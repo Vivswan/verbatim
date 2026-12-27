@@ -1,0 +1,61 @@
+{
+  "schema_version": "ATIF-v1.7",
+  "session_id": "sess-subagent",
+  "trajectory_id": "root",
+  "agent": { "name": "example-agent", "version": "1.0.0" },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-01-02T13:00:00Z",
+      "source": "user",
+      "message": "Research the question."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-01-02T13:00:01Z",
+      "source": "agent",
+      "message": "Delegating.",
+      "tool_calls": [
+        {
+          "tool_call_id": "spawn-1",
+          "function_name": "spawn_subagent",
+          "arguments": { "task": "research" }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "spawn-1",
+            "content": "The answer is 42.",
+            "subagent_trajectory_ref": [
+              { "trajectory_id": "worker", "extra": { "agent_name": "researcher" } }
+            ]
+          }
+        ]
+      },
+      "metrics": { "prompt_tokens": 50, "completion_tokens": 6 }
+    }
+  ],
+  "subagent_trajectories": [
+    {
+      "schema_version": "ATIF-v1.7",
+      "trajectory_id": "worker",
+      "agent": { "name": "researcher", "version": "1.0.0" },
+      "steps": [
+        {
+          "step_id": 1,
+          "timestamp": "2026-01-02T13:00:01.500Z",
+          "source": "user",
+          "message": "research"
+        },
+        {
+          "step_id": 2,
+          "timestamp": "2026-01-02T13:00:02Z",
+          "source": "agent",
+          "message": "The answer is 42.",
+          "metrics": { "prompt_tokens": 20, "completion_tokens": 6 }
+        }
+      ]
+    }
+  ]
+}

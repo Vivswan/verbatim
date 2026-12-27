@@ -6,6 +6,7 @@ How to work in this repository: the setup, the checks and their three tiers, the
 
 ```bash
 bun run bootstrap   # the locked dependencies, and the pre-commit hook through core.hooksPath
+bun scripts/fetch_atif_conformance.ts   # the ATIF conformance suite the tests read, fetched once into .cache/
 bun run check       # lint, typecheck, unit tests, build, knip: what CI runs on every push
 ```
 
