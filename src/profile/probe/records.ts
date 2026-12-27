@@ -1,0 +1,46 @@
+// The probe's step vocabulary: what the runner feeds a harness and what it scripts the recorder to answer. Every
+// harness supplies its own suites, with its own tool names and files, so they are data and this file holds only
+// their shape.
+
+import type { Turn } from "../../harnesses/records.ts";
+import type { JsonObject } from "../../request/records.ts";
+
+/** What the harness must send back after running the scripted tool call; a mismatch fails the probe. */
+export interface ToolCallExpectation {
+  readonly result_contains: string;
+}
+
+/** One tool call the recorder scripts, with what the harness must send back after running it. */
+export interface ToolCall {
+  readonly name: string;
+  readonly arguments: JsonObject;
+  readonly expect: ToolCallExpectation;
+}
+
+/** The recorder's reply. Use empty text for calls alone and an empty call list for text alone. */
+export interface ModelStep {
+  readonly type: "model";
+  readonly text: string;
+  readonly tool_calls: readonly ToolCall[];
+}
+
+/**
+ * One step of a probe: a turn the user takes, or the reply the model gives. Step text and tool call arguments may
+ * carry `{workspace}` and `{home}`; the runner fills them from the sandbox's directories before scripting the
+ * recorder, since a harness's file tools often take absolute paths only.
+ */
+export type ProbeStep = Turn | ModelStep;
+
+/** A file a suite's steps read, placed under the temp home or the temp workspace before the harness starts. */
+export interface ProbeFile {
+  readonly root: "home" | "workspace";
+  readonly path: string;
+  readonly text: string;
+}
+
+/** One hand-authored trajectory of a harness's probe: the steps one session walks through and the files they read. */
+export interface ProbeSuite {
+  readonly name: string;
+  readonly steps: readonly ProbeStep[];
+  readonly files: readonly ProbeFile[];
+}

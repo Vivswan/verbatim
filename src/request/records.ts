@@ -162,6 +162,9 @@ export interface Metrics {
   readonly reasoning_tokens: number;
 }
 
+/** A provider wire format by name: the file stems under `dialects/`, tied to their files by the map keyed on it. */
+export type DialectName = "anthropic" | "openai-responses" | "openai-chat";
+
 /** One provider wire format: where its requests go, both directions of the body, and both directions of usage. */
 export interface Dialect {
   readonly path: string;
