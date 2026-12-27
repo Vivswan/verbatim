@@ -1,0 +1,16 @@
+{
+  "model": "example-model",
+  "max_completion_tokens": 256,
+  "temperature": 0,
+  "stream": true,
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a careful assistant."
+    },
+    {
+      "role": "user",
+      "content": "Say hello."
+    }
+  ]
+}

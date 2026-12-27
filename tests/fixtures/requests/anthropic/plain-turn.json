@@ -1,0 +1,13 @@
+{
+  "model": "example-model",
+  "max_tokens": 256,
+  "temperature": 0,
+  "stream": true,
+  "system": "You are a careful assistant.",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Say hello."
+    }
+  ]
+}

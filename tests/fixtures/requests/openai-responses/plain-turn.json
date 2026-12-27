@@ -1,0 +1,13 @@
+{
+  "model": "example-model",
+  "max_output_tokens": 256,
+  "temperature": 0,
+  "stream": true,
+  "instructions": "You are a careful assistant.",
+  "input": [
+    {
+      "role": "user",
+      "content": "Say hello."
+    }
+  ]
+}

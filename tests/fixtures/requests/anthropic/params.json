@@ -1,0 +1,27 @@
+{
+  "model": "example-model",
+  "max_tokens": 4096,
+  "temperature": 0.5,
+  "top_k": 5,
+  "top_p": 0.9,
+  "stop_sequences": ["END"],
+  "metadata": {
+    "user_id": "user-1"
+  },
+  "tool_choice": {
+    "type": "auto"
+  },
+  "thinking": {
+    "type": "enabled",
+    "budget_tokens": 1024
+  },
+  "stream": false,
+  "service_tier": "auto",
+  "tools": [],
+  "messages": [
+    {
+      "role": "user",
+      "content": "Hi"
+    }
+  ]
+}

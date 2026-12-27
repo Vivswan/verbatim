@@ -1,0 +1,39 @@
+{
+  "model": "example-model",
+  "max_output_tokens": 256,
+  "instructions": "You are a careful assistant.",
+  "input": [
+    {
+      "role": "user",
+      "content": "What is 2+2?"
+    },
+    {
+      "type": "reasoning",
+      "id": "rs_1",
+      "summary": [
+        {
+          "type": "summary_text",
+          "text": "Two and two."
+        }
+      ],
+      "encrypted_content": "sig-1"
+    },
+    {
+      "type": "message",
+      "id": "msg_1",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "4",
+          "annotations": []
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "Thanks"
+    }
+  ]
+}

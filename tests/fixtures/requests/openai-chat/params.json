@@ -1,0 +1,35 @@
+{
+  "model": "example-model",
+  "max_completion_tokens": 1024,
+  "max_tokens": 512,
+  "temperature": 0.5,
+  "reasoning_effort": "high",
+  "top_p": 0.9,
+  "n": 1,
+  "stop": ["END"],
+  "stream": false,
+  "stream_options": {
+    "include_usage": true
+  },
+  "tool_choice": "auto",
+  "parallel_tool_calls": true,
+  "response_format": {
+    "type": "text"
+  },
+  "store": false,
+  "metadata": {
+    "trace": "t-1"
+  },
+  "user": "user-1",
+  "tools": [],
+  "messages": [
+    {
+      "role": "developer",
+      "content": "Be terse."
+    },
+    {
+      "role": "user",
+      "content": "Hi"
+    }
+  ]
+}

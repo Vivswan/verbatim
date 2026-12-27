@@ -1,0 +1,141 @@
+{
+  "model": "example-model",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "read_file",
+        "parameters": {
+          "type": "object"
+        },
+        "strict": true
+      }
+    },
+    {
+      "type": "custom",
+      "custom": {
+        "name": "shell",
+        "description": "Run a command"
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "system",
+      "content": [
+        {
+          "type": "text",
+          "text": "One part.",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ],
+      "name": "ops"
+    },
+    {
+      "role": "developer",
+      "content": [
+        {
+          "type": "text",
+          "text": "Two"
+        },
+        {
+          "type": "text",
+          "text": "parts."
+        }
+      ]
+    },
+    {
+      "role": "developer",
+      "content": []
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Array of one."
+        }
+      ],
+      "name": "alice"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_8",
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "arguments": "{\"path\":\"a\"}"
+          }
+        },
+        {
+          "id": "call_9",
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "arguments": "{\"path\":\"b\",\"id\":9007199254740993}"
+          }
+        },
+        {
+          "id": "call_7",
+          "type": "custom",
+          "custom": {
+            "name": "shell",
+            "input": "ls"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_8",
+      "content": [
+        {
+          "type": "text",
+          "text": "x"
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_9",
+      "content": ""
+    },
+    {
+      "role": "system",
+      "content": "Mid-list reminder."
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "https://example.com/a.png",
+            "detail": "low"
+          }
+        },
+        {
+          "type": "input_audio",
+          "input_audio": {
+            "data": "AAAA",
+            "format": "wav"
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": "Done.",
+      "refusal": null
+    },
+    {
+      "role": "user",
+      "content": []
+    }
+  ]
+}

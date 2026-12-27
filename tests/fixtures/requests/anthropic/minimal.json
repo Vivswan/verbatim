@@ -1,0 +1,5 @@
+{
+  "model": "example-model",
+  "max_tokens": 256,
+  "messages": []
+}

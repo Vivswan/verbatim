@@ -1,0 +1,614 @@
+// The three dialects against their hand-authored bodies, one case list over all of them: a key the neutral form
+// forgets, a spelling render normalizes away, a usage detail read from the wrong level, or a malformed value passed
+// through instead of refused shows here before the recorder's live-vs-derived diff does.
+import { describe, expect, test } from "bun:test";
+import { anthropic } from "../../../src/request/dialects/anthropic.ts";
+import { openaiChat } from "../../../src/request/dialects/openai-chat.ts";
+import { openaiResponses } from "../../../src/request/dialects/openai-responses.ts";
+import { isObject } from "../../../src/request/dialects/util.ts";
+import type {
+  Dialect,
+  JsonObject,
+  Metrics,
+  Part,
+  Request,
+  Role,
+} from "../../../src/request/records.ts";
+import { fixtures, HARNESS, neutralFixture, neutralForm } from "../fixtures.ts";
+
+const READ_FILE_SCHEMA = { type: "object" };
+const SUITES: readonly (readonly [name: string, suite: Suite])[] = [
+  [
+    "anthropic",
+    {
+      dialect: anthropic,
+      empty: { model: "m", max_tokens: 1, messages: [] },
+      usage: {
+        input_tokens: 10,
+        output_tokens: 5,
+        cache_creation_input_tokens: 30,
+        cache_read_input_tokens: 100,
+        output_tokens_details: { thinking_tokens: 2 },
+      },
+      metrics: {
+        input_tokens: 140,
+        output_tokens: 5,
+        cache_read_tokens: 100,
+        cache_write_tokens: 30,
+        reasoning_tokens: 2,
+      },
+      sparseUsage: {
+        input_tokens: 7,
+        output_tokens: 3,
+        cache_creation_input_tokens: null,
+        cache_read_input_tokens: null,
+      },
+      malformedUsage: {
+        input_tokens: 1,
+        output_tokens: 1,
+        output_tokens_details: { thinking_tokens: "2" },
+      },
+      refusals: [
+        ["a message without content", { model: "m", max_tokens: 1, messages: [{ role: "user" }] }],
+        [
+          "a tool_use block without an input object",
+          {
+            model: "m",
+            max_tokens: 1,
+            messages: [{ role: "assistant", content: [{ type: "tool_use", id: "c", name: "n" }] }],
+          },
+        ],
+        [
+          "a text block without text",
+          { model: "m", max_tokens: 1, messages: [{ role: "user", content: [{ type: "text" }] }] },
+        ],
+        [
+          "a temperature that is not a number",
+          { model: "m", max_tokens: 1, messages: [], temperature: "hot" },
+        ],
+        ["a body without messages", { model: "m", max_tokens: 1 }],
+        ["a null max_tokens, which is required", { model: "m", max_tokens: null, messages: [] }],
+        ["a null model", { model: null, max_tokens: 1, messages: [] }],
+        ["a null messages list", { model: "m", max_tokens: 1, messages: null }],
+        [
+          "an enabled thinking budget that is not a number",
+          {
+            model: "m",
+            max_tokens: 1,
+            messages: [],
+            thinking: { type: "enabled", budget_tokens: "big" },
+          },
+        ],
+      ],
+    },
+  ],
+  [
+    "openai-responses",
+    {
+      dialect: openaiResponses,
+      empty: { model: "m", input: [] },
+      usage: {
+        input_tokens: 130,
+        output_tokens: 25,
+        total_tokens: 155,
+        input_tokens_details: { cached_tokens: 100, cache_write_tokens: 30 },
+        output_tokens_details: { reasoning_tokens: 20 },
+      },
+      metrics: {
+        input_tokens: 130,
+        output_tokens: 25,
+        cache_read_tokens: 100,
+        cache_write_tokens: 30,
+        reasoning_tokens: 20,
+      },
+      sparseUsage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
+      malformedUsage: {
+        input_tokens: 1,
+        output_tokens: 1,
+        input_tokens_details: { cached_tokens: "10" },
+      },
+      refusals: [
+        [
+          "a function call whose arguments are not JSON",
+          {
+            model: "m",
+            input: [{ type: "function_call", call_id: "c", name: "n", arguments: "{" }],
+          },
+        ],
+        ["a null model", { model: null, input: [] }],
+        ["a null input, which is optional but not nullable", { model: "m", input: null }],
+        [
+          "an input_image whose supplied image_url is not text",
+          {
+            model: "m",
+            input: [{ role: "user", content: [{ type: "input_image", image_url: 7 }] }],
+          },
+        ],
+        [
+          "a function_call_output without its call id",
+          { model: "m", input: [{ type: "function_call_output", output: "x" }] },
+        ],
+        ["instructions that are not text", { model: "m", input: [], instructions: 7 }],
+        ["a message item without content", { model: "m", input: [{ role: "user" }] }],
+        [
+          "a message item with null content",
+          { model: "m", input: [{ role: "user", content: null }] },
+        ],
+        [
+          "a function_call_output without output",
+          { model: "m", input: [{ type: "function_call_output", call_id: "c" }] },
+        ],
+        [
+          "a reasoning item without a summary",
+          { model: "m", input: [{ type: "reasoning", id: "rs_1" }] },
+        ],
+      ],
+    },
+  ],
+  [
+    "openai-chat",
+    {
+      dialect: openaiChat,
+      empty: { model: "m", messages: [] },
+      usage: {
+        prompt_tokens: 130,
+        completion_tokens: 25,
+        total_tokens: 155,
+        prompt_tokens_details: { cached_tokens: 100, cache_write_tokens: 30 },
+        completion_tokens_details: { reasoning_tokens: 20 },
+      },
+      metrics: {
+        input_tokens: 130,
+        output_tokens: 25,
+        cache_read_tokens: 100,
+        cache_write_tokens: 30,
+        reasoning_tokens: 20,
+      },
+      sparseUsage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+      malformedUsage: {
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        prompt_tokens_details: { cached_tokens: "10" },
+      },
+      refusals: [
+        [
+          "a tool call whose arguments are not JSON",
+          {
+            model: "m",
+            messages: [
+              {
+                role: "assistant",
+                tool_calls: [
+                  { id: "c", type: "function", function: { name: "n", arguments: "{" } },
+                ],
+              },
+            ],
+          },
+        ],
+        [
+          "a tool message without its call id",
+          { model: "m", messages: [{ role: "tool", content: "x" }] },
+        ],
+        [
+          "a message whose role is not a string",
+          { model: "m", messages: [{ role: 1, content: "x" }] },
+        ],
+        ["a reasoning effort that is not text", { model: "m", messages: [], reasoning_effort: 3 }],
+        ["a body without messages", { model: "m" }],
+        ["a user message without content", { model: "m", messages: [{ role: "user" }] }],
+        [
+          "a leading system message without content",
+          { model: "m", messages: [{ role: "system" }] },
+        ],
+        ["a null messages list", { model: "m", messages: null }],
+        ["a null model", { model: null, messages: [] }],
+        [
+          "a function message without content",
+          { model: "m", messages: [{ role: "function", name: "f" }] },
+        ],
+        [
+          "a function message whose content is a list, which the role does not take",
+          {
+            model: "m",
+            messages: [{ role: "function", name: "f", content: [{ type: "text", text: "x" }] }],
+          },
+        ],
+        [
+          "an assistant message carrying an image part, which assistant content does not take",
+          {
+            model: "m",
+            messages: [
+              {
+                role: "assistant",
+                content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }],
+              },
+            ],
+          },
+        ],
+        [
+          "a user message with null content",
+          { model: "m", messages: [{ role: "user", content: null }] },
+        ],
+      ],
+    },
+  ],
+];
+const EVERY_PART: readonly Part[] = [
+  { type: "text", text: "hello-text" },
+  { type: "tool_call", id: "call_1", name: "census_tool", arguments: {} },
+  { type: "tool_result", call_id: "call_1", parts: [{ type: "text", text: "result-text" }] },
+  { type: "image", source: { kind: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+  { type: "reasoning", text: "thought-text" },
+  { type: "opaque", body: { type: "x", marker: "opaque-marker" } },
+];
+const PART_MARKERS = [
+  "hello-text",
+  "census_tool",
+  "result-text",
+  "iVBORw0KGgo=",
+  "thought-text",
+  "opaque-marker",
+];
+const CHAT_UNPLACEABLE: readonly (readonly [role: Role, part: Part])[] = [
+  ["assistant", { type: "tool_result", call_id: "c", parts: [] }],
+  ["assistant", { type: "image", source: { kind: "url", url: "https://example.com/a.png" } }],
+  ["user", { type: "tool_call", id: "c", name: "n", arguments: {} }],
+  ["user", { type: "reasoning", text: "t" }],
+  ["user", { type: "opaque", body: { type: "custom" }, slot: "tool_calls" }],
+];
+
+interface Suite {
+  /** The dialect under test. */
+  readonly dialect: Dialect;
+
+  /** A body with an empty message list, for the tests that add one key to it. */
+  readonly empty: JsonObject;
+
+  /** The provider's usage object in its full shape. */
+  readonly usage: JsonObject;
+
+  /** The metrics the full usage maps to, both ways. */
+  readonly metrics: Metrics;
+
+  /** A usage without its detail objects, whose detail counts read as zero. */
+  readonly sparseUsage: JsonObject;
+
+  /** A usage whose detail count has the wrong type, which parse refuses. */
+  readonly malformedUsage: JsonObject;
+
+  /** Bodies parse refuses, each named by what is wrong with it. */
+  readonly refusals: readonly (readonly [name: string, body: JsonObject])[];
+}
+
+// The object in a rendered body whose content is the given text, wherever the dialect put it.
+function withContent(body: JsonObject, text: string): JsonObject | undefined {
+  const lists = [body.messages, body.input].filter(Array.isArray);
+
+  return lists.flat().find((entry) => isObject(entry) && entry.content === text);
+}
+
+function singleMessage(role: Role, parts: readonly Part[]): Request {
+  return { harness: HARNESS, model: "m", messages: [{ role, parts }], params: {} };
+}
+
+describe.each(SUITES)("%s", (name, suite) => {
+  const { dialect } = suite;
+  const wires = fixtures(name);
+  const shared = wires.flatMap(([scenario, wire]) => {
+    const expected = neutralFixture(scenario);
+
+    return expected === undefined ? [] : [[scenario, wire, expected] as const];
+  });
+
+  test.each(wires)(
+    "render(parse(%s)) reproduces the body, so no key the provider sent is dropped",
+    (_scenario, wire) => {
+      expect(dialect.render(dialect.parse(wire, HARNESS))).toStrictEqual(wire);
+    },
+  );
+
+  test.each(shared)(
+    "%s parses to the neutral form pinned for all dialects",
+    (_scenario, wire, expected) => {
+      expect(neutralForm(dialect.parse(wire, HARNESS))).toStrictEqual(expected);
+    },
+  );
+
+  test("the caller's harness wins over a harness key on the wire, which stays an extra", () => {
+    const onWire = { name: "wire-harness", version: "9" };
+    const request = dialect.parse({ ...suite.empty, harness: onWire }, HARNESS);
+
+    expect(request.harness).toBe(HARNESS);
+    expect(request.params.extras?.harness).toStrictEqual(onWire);
+  });
+
+  test("usage maps to the neutral metrics and back, cache and reasoning counts included", () => {
+    expect(dialect.parseUsage(suite.usage)).toStrictEqual(suite.metrics);
+    expect(dialect.renderUsage(suite.metrics)).toStrictEqual(suite.usage);
+  });
+
+  test("a usage without detail counts reads them as zero, never as a refusal", () => {
+    const metrics = dialect.parseUsage(suite.sparseUsage);
+
+    expect([
+      metrics.cache_read_tokens,
+      metrics.cache_write_tokens,
+      metrics.reasoning_tokens,
+    ]).toEqual([0, 0, 0]);
+  });
+
+  test("a detail count of the wrong type is refused instead of read as zero", () => {
+    expect(() => dialect.parseUsage(suite.malformedUsage)).toThrow();
+  });
+
+  test("a tool a caller adds to a parsed empty tools list renders, and the empty list itself round-trips", () => {
+    const parsed = dialect.parse({ ...suite.empty, tools: [] }, HARNESS);
+    const extended: Request = {
+      ...parsed,
+      tools: [{ type: "function", name: "read_file", parameters: READ_FILE_SCHEMA }],
+    };
+
+    expect(dialect.render(parsed).tools).toStrictEqual([]);
+    expect(JSON.stringify(dialect.render(extended).tools)).toContain('"read_file"');
+  });
+
+  test.each(suite.refusals)(
+    "parse refuses %s instead of passing it through to fail later",
+    (_what, body) => {
+      expect(() => dialect.parse(body, HARNESS)).toThrow();
+    },
+  );
+});
+
+test("chat: a reasoning part has no spelling and is left out of the assistant message, nothing else moves", () => {
+  const request: Request = {
+    harness: HARNESS,
+    model: "example-model",
+    messages: [
+      {
+        role: "assistant",
+        parts: [
+          { type: "reasoning", text: "Two and two.", signature: "sig-1" },
+          { type: "text", text: "4" },
+        ],
+      },
+    ],
+    params: {},
+  };
+
+  expect(openaiChat.render(request)).toStrictEqual({
+    model: "example-model",
+    messages: [{ role: "assistant", content: "4" }],
+  });
+});
+
+test("responses: a string input parses as one bare user message and renders back as the string, until edited", () => {
+  const parsed = openaiResponses.parse({ model: "m", input: "Say hello." }, HARNESS);
+  const edited: Request = {
+    ...parsed,
+    messages: [{ role: "user", parts: [{ type: "text", text: "Say goodbye." }] }],
+  };
+
+  expect(parsed.messages).toStrictEqual([
+    { role: "user", parts: [{ type: "text", text: "Say hello." }] },
+  ]);
+  expect(openaiResponses.render(parsed)).toStrictEqual({ model: "m", input: "Say hello." });
+  expect(openaiResponses.render(edited)).toStrictEqual({
+    model: "m",
+    input: [{ role: "user", content: "Say goodbye." }],
+  });
+});
+
+test("responses: several system blocks render as one instructions string, blocks joined by a blank line", () => {
+  const rendered = openaiResponses.render({
+    harness: HARNESS,
+    model: "m",
+    system: [{ text: "One." }, { text: "Two." }],
+    tools: [],
+    messages: [],
+    params: {},
+  });
+
+  expect(rendered.instructions).toBe("One.\n\nTwo.");
+});
+
+test("a function tool renders in each dialect's own tool shape from one neutral tool", () => {
+  const request: Request = {
+    harness: HARNESS,
+    model: "m",
+    system: [],
+    tools: [
+      {
+        type: "function",
+        name: "read_file",
+        description: "Read a file",
+        parameters: READ_FILE_SCHEMA,
+      },
+    ],
+    messages: [],
+    params: {},
+  };
+
+  expect(anthropic.render(request).tools).toStrictEqual([
+    { name: "read_file", description: "Read a file", input_schema: READ_FILE_SCHEMA },
+  ]);
+  expect(openaiResponses.render(request).tools).toStrictEqual([
+    {
+      type: "function",
+      name: "read_file",
+      description: "Read a file",
+      parameters: READ_FILE_SCHEMA,
+    },
+  ]);
+  expect(openaiChat.render(request).tools).toStrictEqual([
+    {
+      type: "function",
+      function: { name: "read_file", description: "Read a file", parameters: READ_FILE_SCHEMA },
+    },
+  ]);
+});
+
+test("tool call arguments render as the provider's own text, and freshly once a caller changed them", () => {
+  const wire = {
+    model: "m",
+    input: [
+      { type: "function_call", call_id: "c", name: "n", arguments: '{"id": 9007199254740993}' },
+    ],
+  };
+  const parsed = openaiResponses.parse(wire, HARNESS);
+  const [message] = parsed.messages ?? [];
+  const [call] = message?.parts ?? [];
+  if (call?.type !== "tool_call") throw new Error("expected a tool call part");
+
+  const changed: Request = {
+    ...parsed,
+    messages: [{ role: "assistant", parts: [{ ...call, arguments: { id: 1 } }] }],
+  };
+
+  expect(openaiResponses.render(parsed)).toStrictEqual(wire);
+  expect(openaiResponses.render(changed).input).toStrictEqual([
+    { type: "function_call", call_id: "c", name: "n", arguments: '{"id":1}' },
+  ]);
+});
+
+test("an own __proto__ key on the wire survives as an extra instead of setting a prototype", () => {
+  const wire = JSON.parse('{"model":"m","input":[],"__proto__":{"polluted":true}}');
+  const request = openaiResponses.parse(wire, HARNESS);
+
+  expect(Object.hasOwn(request.params.extras ?? {}, "__proto__")).toBe(true);
+  expect(Object.hasOwn(openaiResponses.render(request), "__proto__")).toBe(true);
+});
+
+test("anthropic: a usage whose cache counts exceed its input count is refused, never rendered negative", () => {
+  const metrics = {
+    input_tokens: 10,
+    output_tokens: 1,
+    cache_read_tokens: 8,
+    cache_write_tokens: 8,
+    reasoning_tokens: 0,
+  };
+
+  expect(() => anthropic.renderUsage(metrics)).toThrow(/input_tokens/);
+});
+
+test("responses: a kept reasoning summary renders verbatim while it reads as the part's text, and from the text once edited", () => {
+  const item = {
+    type: "reasoning",
+    id: "rs_9",
+    summary: [
+      { type: "summary_text", text: "a" },
+      { type: "summary_text", text: "b" },
+    ],
+  };
+  const parsed = openaiResponses.parse({ model: "m", input: [item] }, HARNESS);
+  const [message] = parsed.messages ?? [];
+  const [part] = message?.parts ?? [];
+  if (part?.type !== "reasoning") throw new Error("expected a reasoning part");
+
+  const edited: Request = {
+    ...parsed,
+    messages: [{ role: "assistant", parts: [{ ...part, text: "c" }] }],
+  };
+
+  expect(openaiResponses.render(parsed).input).toStrictEqual([item]);
+  expect(openaiResponses.render(edited).input).toStrictEqual([
+    { type: "reasoning", id: "rs_9", summary: [{ type: "summary_text", text: "c" }] },
+  ]);
+});
+
+test.each(SUITES)(
+  "%s: a caller's edit of a parsed message's role wins over the provider role kept in its extras",
+  (name, suite) => {
+    const wire = fixtures(name).find(([scenario]) => scenario === "edge-spellings")?.[1];
+    if (wire === undefined) throw new Error("the edge-spellings fixture exists");
+
+    const parsed = suite.dialect.parse(wire, HARNESS);
+    const messages = (parsed.messages ?? []).map((message) =>
+      message.extras?.role === "system" ? { ...message, role: "assistant" as const } : message,
+    );
+
+    expect(withContent(suite.dialect.render(parsed), "Mid-list reminder.")?.role).toBe("system");
+    expect(
+      withContent(suite.dialect.render({ ...parsed, messages }), "Mid-list reminder.")?.role,
+    ).toBe("assistant");
+  },
+);
+
+test("responses: a text part a caller adds beside a parsed one takes its side's type, the parsed one keeps its own", () => {
+  const wire = {
+    model: "m",
+    input: [
+      { type: "message", role: "assistant", content: [{ type: "input_text", text: "kept" }] },
+    ],
+  };
+  const parsed = openaiResponses.parse(wire, HARNESS);
+  const [message] = parsed.messages ?? [];
+  if (message === undefined) throw new Error("expected a message");
+
+  const extended: Request = {
+    ...parsed,
+    messages: [{ ...message, parts: [...message.parts, { type: "text", text: "added" }] }],
+  };
+
+  expect(openaiResponses.render(extended).input).toStrictEqual([
+    {
+      type: "message",
+      role: "assistant",
+      content: [
+        { type: "input_text", text: "kept" },
+        { type: "output_text", text: "added" },
+      ],
+    },
+  ]);
+});
+
+test.each([
+  ["anthropic", anthropic],
+  ["openai-responses", openaiResponses],
+] as const)(
+  "%s: every part kind renders under either role, so no renderer drops a part",
+  (_name, dialect) => {
+    for (const role of ["user", "assistant"] as const) {
+      const rendered = JSON.stringify(dialect.render(singleMessage(role, EVERY_PART)));
+
+      for (const marker of PART_MARKERS) expect(rendered).toContain(marker);
+    }
+  },
+);
+
+test.each(CHAT_UNPLACEABLE)(
+  "chat: a %s message holding a part the role cannot place is refused by the part's name",
+  (role, part) => {
+    expect(() => openaiChat.render(singleMessage(role, [part]))).toThrow(
+      new RegExp(`${part.type} part .* ${role} message`),
+    );
+  },
+);
+
+test("chat: a system message of several text parts is one block that renders back whole, and as text once edited", () => {
+  const wire = {
+    model: "m",
+    messages: [
+      {
+        role: "system",
+        content: [
+          { type: "text", text: "a" },
+          { type: "text", text: "b" },
+        ],
+      },
+      { role: "user", content: "hi" },
+    ],
+  };
+  const parsed = openaiChat.parse(wire, HARNESS);
+  const [block] = parsed.system ?? [];
+  if (block === undefined) throw new Error("expected one system block");
+
+  const edited: Request = { ...parsed, system: [{ ...block, text: "c" }] };
+
+  expect(block.text).toBe("a\n\nb");
+  expect(openaiChat.render(parsed)).toStrictEqual(wire);
+  expect(openaiChat.render(edited).messages).toStrictEqual([
+    { role: "system", content: "c" },
+    { role: "user", content: "hi" },
+  ]);
+});

@@ -1,0 +1,18 @@
+{
+  "model": "example-model",
+  "max_completion_tokens": 256,
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a careful assistant."
+    },
+    {
+      "role": "system",
+      "content": "Answer briefly."
+    },
+    {
+      "role": "user",
+      "content": "Say hello."
+    }
+  ]
+}
