@@ -7,11 +7,7 @@ import { stripBom } from "./util.ts";
  * record; `v1-minified` is a one-line v1.x document; `v1-document` is anything else, read as one JSON value.
  */
 export type AtifFormat =
-  | "v2-trajectories"
-  | "v2-events"
-  | "v2-events-headerless"
-  | "v1-minified"
-  | "v1-document";
+  "v2-trajectories" | "v2-events" | "v2-events-headerless" | "v1-minified" | "v1-document";
 
 /** The first line of `text`, without a byte order mark, as JSON; undefined when it is not one JSON value. */
 function firstLineJson(text: string): unknown {

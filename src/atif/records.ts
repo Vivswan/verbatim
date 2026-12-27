@@ -635,11 +635,7 @@ export interface StepRecord {
 
 /** One NDJSON line of a trajectories document. */
 export type AtifRecord =
-  | MetaRecord
-  | SessionRecord
-  | TrajectoryRecord
-  | StepRecord
-  | ExtensionRecord;
+  MetaRecord | SessionRecord | TrajectoryRecord | StepRecord | ExtensionRecord;
 
 /** On a trajectory: which harness produced it. */
 export interface VerbatimTrajectoryExtension extends JsonObject {

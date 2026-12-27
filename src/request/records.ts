@@ -77,12 +77,7 @@ export type ResultPart = TextPart | ImagePart | OpaquePart;
 
 /** The parts a message may hold. */
 export type Part =
-  | TextPart
-  | ToolCallPart
-  | ToolResultPart
-  | ImagePart
-  | ReasoningPart
-  | OpaquePart;
+  TextPart | ToolCallPart | ToolResultPart | ImagePart | ReasoningPart | OpaquePart;
 
 /** The two sides of a conversation; a provider's other roles ride in a message's extras. */
 export type Role = "user" | "assistant";
