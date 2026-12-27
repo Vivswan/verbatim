@@ -1,0 +1,70 @@
+// The example harness's constants and shapes: its name and version, the environment it reads, where it keeps
+// sessions, and the prompt, tools, and compaction prompt its script sends, which a profile built from it captures.
+
+import { join } from "node:path";
+import type { FunctionTool, HarnessId, Tool } from "../../request/records.ts";
+import type { SessionDocument } from "../records.ts";
+
+/** The CLI's name for the harness and its folder. */
+export const EXAMPLE_NAME = "example";
+
+/** The version the shipped script reports. */
+export const EXAMPLE_VERSION = "1.0.0";
+
+/** The environment variable naming the model endpoint's origin. */
+export const ENDPOINT_VAR = "EXAMPLE_ENDPOINT";
+
+/** The environment variable naming the model a session that names none is run on. */
+export const MODEL_VAR = "EXAMPLE_MODEL";
+
+/** Where sessions live under a home. */
+export const SESSIONS_DIR = join(".example", "sessions");
+
+/** What a session file's name ends in; the rest is the session id. */
+export const SESSION_SUFFIX = ".json";
+
+/** What a session id may be: one path segment of plain characters, so it names a file and nothing beyond it. */
+export const SESSION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** The workspace file whose text the script appends to its prompt when present. */
+export const AGENTS_FILE = "AGENTS.md";
+
+/** The prompt every request opens with. */
+export const EXAMPLE_PROMPT =
+  "You are the example harness. Answer in one short sentence; read a file with read_file when asked about one.";
+
+/** The user message a compaction turn ends with. */
+export const EXAMPLE_COMPACTION_PROMPT =
+  "Summarize the conversation so far in one paragraph. The summary replaces it.";
+
+/** The output budget every request asks for. */
+export const EXAMPLE_MAX_TOKENS = 1024;
+
+/** The one tool the script offers and runs. */
+export const READ_FILE_TOOL: FunctionTool = {
+  type: "function",
+  name: "read_file",
+  description: "Read a text file by its path under the workspace.",
+  parameters: {
+    type: "object",
+    properties: { path: { type: "string" } },
+    required: ["path"],
+  },
+};
+
+/** Every tool the script offers. */
+export const EXAMPLE_TOOLS: readonly Tool[] = [READ_FILE_TOOL];
+
+/** One session as the store keeps it: the home it was written under, and the document with its blobs. */
+export interface SessionFile {
+  readonly home: string;
+  readonly document: SessionDocument;
+}
+
+/** What frames a request around the trajectory: whose it is, its prompt, its tools, and its compaction prompt. */
+export interface Framing {
+  readonly harness: HarnessId;
+  readonly prompt: string;
+  readonly tools: readonly Tool[];
+  readonly compactionPrompt: string;
+}

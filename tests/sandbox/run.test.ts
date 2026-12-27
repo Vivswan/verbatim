@@ -1,0 +1,278 @@
+// The sandbox is the probe's and `request --live`'s whole path: the example harness through the temp tree, the
+// fence, the inner program, and the recorder. A request that never reached requests.jsonl, a session the harness
+// did not grow, an exit code that hid a failed plug-in, a placement file the script did not see or the derivation
+// did not fold, a fence that broke loopback, a result accepted without the control its fence needs, or a derived
+// request that drifted from the live one would each pass a probe that still ran.
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { harness as example } from "../../src/harnesses/example/harness.ts";
+import { probe } from "../../src/harnesses/example/probe.ts";
+import {
+  EXAMPLE_COMPACTION_PROMPT,
+  EXAMPLE_NAME,
+  EXAMPLE_PROMPT,
+  EXAMPLE_TOOLS,
+  EXAMPLE_VERSION,
+} from "../../src/harnesses/example/records.ts";
+import { deriveRequest, promptFor, requestOf } from "../../src/harnesses/example/request.ts";
+import type { Harness, Placement, Turn } from "../../src/harnesses/records.ts";
+import type { Fence } from "../../src/profile/records.ts";
+import type { FenceChoice } from "../../src/sandbox/fence/records.ts";
+import type { SandboxOptions } from "../../src/sandbox/records.ts";
+import { insideResultOf, openSandbox, type Sandbox } from "../../src/sandbox/run.ts";
+import {
+  documentWith,
+  exampleProfile,
+  MODEL,
+  readFileTurn,
+  scriptedRequests,
+  sessionWith,
+  textTurn,
+} from "../harnesses/example/fixtures.ts";
+import { type TmpdirScope, tmpdirScope } from "./fixtures.ts";
+
+const HELLO: Turn = { type: "user", text: "--hello: say hello." };
+const NOTES_QUESTION: Turn = { type: "user", text: "What does notes.txt say?" };
+const COMPACT: Turn = { type: "compact" };
+const BINARY = (await example.launch.binary()) ?? { path: "", version: EXAMPLE_VERSION };
+const FILES = (placement: Placement) => probe.flatMap((suite) => suite.files(placement));
+const PROFILE = exampleProfile();
+
+function options(fence: FenceChoice, notices: string[]): SandboxOptions {
+  return {
+    harness: example,
+    binary: BINARY,
+    model: MODEL,
+    files: FILES,
+    env: {},
+    fence,
+    notice: (line) => notices.push(line),
+  };
+}
+
+function placementOf(sandbox: Sandbox): Placement {
+  return { home: sandbox.home, workspace: sandbox.workspace };
+}
+
+async function seeded(sandbox: Sandbox): Promise<string> {
+  const written = await example.session.write(sessionWith([]), PROFILE, placementOf(sandbox));
+
+  return written.sessionId;
+}
+
+test("a user turn, its text opening with a dash: one scripted request in requests.jsonl, equal to the derived one with the placed AGENTS.md folded in, and a session one turn longer", async () => {
+  const notices: string[] = [];
+  await using sandbox = await openSandbox(options("none", notices));
+  const sessionId = await seeded(sandbox);
+
+  const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
+
+  expect(run.stderr).toBe("");
+  expect(run.exitCode).toBe(0);
+  expect(run.fence).toBe("none");
+  expect(run.check).toBeUndefined();
+  expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  const [request] = scriptedRequests(run.requestsLog);
+  expect(request).toEqual(deriveRequest(sessionWith([]), PROFILE, HELLO, placementOf(sandbox), {}));
+  expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
+  expect((await example.session.read(run.sessionPath)).trajectory.trajectories[0]?.steps).toEqual([
+    { source: "user", content: [{ type: "text", text: "--hello: say hello." }] },
+    { source: "agent", content: [{ type: "text", text: "Hello." }], stop_reason: "end_turn" },
+  ]);
+  expect(notices).toHaveLength(1);
+});
+
+test("a tool turn: the tool reads the placed file, its result opens the second request, and both requests derive exactly", async () => {
+  await using sandbox = await openSandbox(options("none", []));
+  const sessionId = await seeded(sandbox);
+
+  const run = await sandbox.run({
+    turn: NOTES_QUESTION,
+    sessionId,
+    turns: [readFileTurn("notes.txt"), textTurn("It lists milk, eggs, and bread.")],
+  });
+
+  expect(run.stderr).toBe("");
+  expect(run.exitCode).toBe(0);
+  const after = await example.session.read(run.sessionPath);
+  const steps = after.trajectory.trajectories[0]?.steps ?? [];
+  expect(steps).toHaveLength(3);
+  expect(steps[1]).toEqual({
+    source: "agent",
+    content: [
+      { type: "text", text: "Reading it." },
+      { type: "action", action_id: "call_1" },
+    ],
+    actions: [
+      {
+        action_id: "call_1",
+        name: "read_file",
+        arguments: { path: "notes.txt" },
+        output: [{ type: "text", text: "Milk, eggs, bread.\n" }],
+      },
+    ],
+    stop_reason: "tool_use",
+  });
+
+  const midway = documentWith(steps.slice(0, 2));
+  const framing = {
+    harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
+    prompt: promptFor(EXAMPLE_PROMPT, sandbox.workspace),
+    tools: EXAMPLE_TOOLS,
+    compactionPrompt: EXAMPLE_COMPACTION_PROMPT,
+  };
+  expect(scriptedRequests(run.requestsLog)).toEqual([
+    deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, placementOf(sandbox), {}),
+    requestOf(midway, framing, undefined),
+  ]);
+});
+
+test("a compaction turn: the request ends in the compaction prompt and the reply becomes a compaction step", async () => {
+  await using sandbox = await openSandbox(options("none", []));
+  const sessionId = await seeded(sandbox);
+
+  const run = await sandbox.run({ turn: COMPACT, sessionId, turns: [textTurn("Nothing yet.")] });
+
+  expect(run.stderr).toBe("");
+  expect(run.exitCode).toBe(0);
+  const [request] = scriptedRequests(run.requestsLog);
+  expect(request).toEqual(
+    deriveRequest(sessionWith([]), PROFILE, COMPACT, placementOf(sandbox), {}),
+  );
+  expect(request?.messages?.at(-1)).toEqual({
+    role: "user",
+    parts: [{ type: "text", text: EXAMPLE_COMPACTION_PROMPT }],
+  });
+  expect((await example.session.read(run.sessionPath)).trajectory.trajectories[0]?.steps).toEqual([
+    {
+      source: "system",
+      compaction: { trigger: "manual", boundary: "replace", summary: "Nothing yet." },
+      content: [{ type: "text", text: "Nothing yet." }],
+    },
+  ]);
+});
+
+test("through the fence auto picks here, the recorder answers from inside and the control is on record", async () => {
+  const notices: string[] = [];
+  await using sandbox = await openSandbox(options("auto", notices));
+  const sessionId = await seeded(sandbox);
+
+  const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
+
+  expect(run.stderr).toBe("");
+  expect(run.exitCode).toBe(0);
+  expect(run.fence).toBe(sandbox.fence);
+  expect(run.os).not.toBe("");
+  expect(scriptedRequests(run.requestsLog)).toHaveLength(1);
+  if (sandbox.fence !== "none") {
+    expect(run.check).toMatchObject({ loopback: true, outbound: { reading: "unreachable" } });
+  }
+  expect(notices).toHaveLength(1);
+});
+
+test("a resume of a session the home holds none of starts one under that id, from an empty history", async () => {
+  await using sandbox = await openSandbox(options("none", []));
+
+  const run = await sandbox.run({ turn: HELLO, sessionId: "fresh-1", turns: [textTurn("Hello.")] });
+
+  expect(run.stderr).toBe("");
+  expect(run.exitCode).toBe(0);
+  const [request] = scriptedRequests(run.requestsLog);
+  expect(request?.model).toBe(MODEL);
+  expect(request?.messages).toEqual([
+    { role: "user", parts: [{ type: "text", text: HELLO.text }] },
+  ]);
+  const after = (await example.session.read(run.sessionPath)).trajectory;
+  expect(after.sessions[0]?.session_id).toBe("fresh-1");
+  expect(after.trajectories[0]?.steps).toHaveLength(2);
+});
+
+test("a plug-in that fails inside ends the run with exit 1 and the reason on stderr, the recorder having started", async () => {
+  await using sandbox = await openSandbox(options("none", []));
+  const broken = example.session.locate(sandbox.home, "broken");
+  mkdirSync(dirname(broken), { recursive: true });
+  writeFileSync(broken, "not a session");
+
+  const run = await sandbox.run({ turn: HELLO, sessionId: "broken", turns: [] });
+
+  expect(run.exitCode).toBe(1);
+  expect(run.stderr).toContain("the example script exited 1");
+  expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  expect(existsSync(run.requestsLog)).toBe(false);
+});
+
+const SEED_REFUSES: Harness = {
+  ...example,
+  launch: {
+    ...example.launch,
+    seed: async () => {
+      throw new Error("seed refused");
+    },
+  },
+};
+
+const LEFTOVER_CASES: readonly [name: string, act: (tmp: TmpdirScope) => Promise<void>][] = [
+  [
+    "a successful run",
+    async (tmp) => {
+      await using sandbox = await openSandbox(options("none", []));
+      const sessionId = await seeded(sandbox);
+      await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
+
+      expect(tmp.leftovers()).toHaveLength(1);
+    },
+  ],
+  [
+    "a run whose plug-in failed inside",
+    async () => {
+      await using sandbox = await openSandbox(options("none", []));
+      const broken = example.session.locate(sandbox.home, "broken");
+      mkdirSync(dirname(broken), { recursive: true });
+      writeFileSync(broken, "not a session");
+      await sandbox.run({ turn: HELLO, sessionId: "broken", turns: [] });
+    },
+  ],
+  [
+    "a seed the plug-in refused",
+    async () => {
+      const opening = openSandbox({ ...options("none", []), harness: SEED_REFUSES });
+
+      await expect(opening).rejects.toThrow("seed refused");
+    },
+  ],
+];
+
+test.each(LEFTOVER_CASES)("after %s, nothing is left under the temp root", async (_name, act) => {
+  using tmp = tmpdirScope("verbatim-run-test-");
+  await act(tmp);
+
+  expect(tmp.leftovers()).toEqual([]);
+});
+
+// Hand-written result records, as the inner program's file would hold them.
+const RECORDER = { url: "http://127.0.0.1:1", log: "/recorder/requests.jsonl" };
+const PASSED = { loopback: true, outbound: { reading: "unreachable", code: "ENETUNREACH" } };
+const FAILED = { loopback: true, outbound: { reading: "reachable", code: "ECONNREFUSED" } };
+const RAN_FENCED = { outcome: "ran", os: "linux 6.0", recorder: { ...RECORDER, check: PASSED } };
+const RAN_BARE = { outcome: "ran", os: "linux 6.0", recorder: RECORDER };
+
+const MISFITS: readonly [name: string, record: unknown, fence: Fence, message: string][] = [
+  ["a fenced result with no control", RAN_BARE, "unshare", "without the control it needs"],
+  [
+    "a fenced result whose control failed",
+    { ...RAN_FENCED, recorder: { ...RECORDER, check: FAILED } },
+    "unshare",
+    "without the control it needs",
+  ],
+  ["an unfenced result carrying a control", RAN_FENCED, "none", "carrying a control"],
+];
+
+test.each(MISFITS)("%s is refused by the outer process", (_name, record, fence, message) => {
+  expect(() => insideResultOf(record, fence)).toThrow(message);
+});
+
+test("a result that fits its fence is accepted: a passing control under a fence, none under none", () => {
+  expect(insideResultOf(RAN_FENCED, "unshare").outcome).toBe("ran");
+  expect(insideResultOf(RAN_BARE, "none").outcome).toBe("ran");
+});

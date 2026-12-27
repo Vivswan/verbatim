@@ -3,9 +3,10 @@
 // the request it would send.
 // The reference grammar is here too, because the profile file name is a printed reference.
 
+import type { Blobs } from "../atif/blobs.ts";
 import type { AtifTrajectory } from "../atif/records.ts";
 import type { ProbeSuite } from "../profile/probe/records.ts";
-import type { Exemplars, Profile } from "../profile/records.ts";
+import type { Exemplars, Profile, SlotValues } from "../profile/records.ts";
 import type { DialectName, Request } from "../request/records.ts";
 
 const REF_GRAMMAR =
@@ -85,11 +86,17 @@ export interface Launch {
   compact(input: CompactInput): Promise<void>;
 }
 
+/** A session as ATIF: the document, and the bytes its media parts name by digest. */
+export interface SessionDocument {
+  readonly trajectory: AtifTrajectory;
+  readonly blobs: Blobs;
+}
+
 /** The harness's session store: where a session lives under a home, and the conversion each way. */
 export interface SessionStore {
   locate(home: string, id?: string): string;
-  read(path: string): Promise<AtifTrajectory>;
-  write(trajectory: AtifTrajectory, profile: Profile, target: Placement): Promise<SessionFiles>;
+  read(path: string): Promise<SessionDocument>;
+  write(document: SessionDocument, profile: Profile, target: Placement): Promise<SessionFiles>;
 
   /**
    * Reads the probe's own session files and returns one record of each kind the writer clones, identity fields
@@ -107,13 +114,17 @@ export interface Harness {
   readonly probe: readonly ProbeSuite[];
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
-   * are read from `placement` by the plug-in's own rules. The sandbox and the CLI pass those directories.
+   * are read from `placement` by the plug-in's own rules; the sandbox and the CLI pass those directories. `slots`
+   * holds the values the caller fixes (the CLI's `--date` and `--model`); the plug-in fills every other slot by its
+   * rule, and `date` defaults to today's local date when absent. The derive reads an image's bytes from
+   * `document.blobs` by digest, since the wire carries them inline.
    */
   deriveRequest(
-    trajectory: AtifTrajectory,
+    document: SessionDocument,
     profile: Profile,
     turn: Turn,
     placement: Placement,
+    slots: SlotValues,
   ): Request;
 }
 

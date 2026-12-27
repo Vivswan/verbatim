@@ -21,6 +21,12 @@ export type Fence = "bwrap" | "unshare" | "container" | "none";
 /** A value the probe chose and later found in the prompt; each has a rule that fills it at request time. */
 export type SlotName = "cwd" | "date" | "model" | "os" | "home" | "shell" | "git" | "token-budget";
 
+/**
+ * The slot values the caller fixes: the CLI's `--date` and `--model`; the sandbox's cwd and home come through the
+ * placement. The plug-in fills every slot absent here by its own rule, and `date` defaults to today's local date.
+ */
+export type SlotValues = Partial<Record<SlotName, string>>;
+
 /** A half-open character range in `Prompt.text`: start inclusive, end exclusive. */
 export interface Span {
   readonly start: number;

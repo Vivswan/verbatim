@@ -149,7 +149,7 @@ export interface FieldModification extends Extensible {
   readonly redactions?: readonly RedactionInfo[];
 }
 
-/** Keyed by the modified field's local path on the owning object, `text` or `arguments.api_key` for example. */
+/** Keyed by the modified field's local path on the owning object, `text` or `arguments.api_key` for instance. */
 export type ModifiedFields = Record<string, FieldModification>;
 
 /** Anything whose fields may have been truncated or redacted. */

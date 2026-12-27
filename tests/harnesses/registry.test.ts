@@ -1,7 +1,8 @@
 // A harness name outside its own folder and the registry is a leak of the plug-in boundary: the sandbox, the
 // profile, or the CLI would be special-casing one harness, and adding a harness would take more than one folder and
 // one registry line. Registered plug-ins join the checked set by themselves; the static list is for names not yet
-// registered and for aliases. A name is matched at its own word boundaries only, so `codeX` is not codex while
+// registered and for aliases. Prose counts too: a comment under src/ avoids every registered name, the example
+// plug-in's included. A name is matched at its own word boundaries only, so `codeX` is not codex while
 // `launchAntiGravity` is antigravity. The guard takes a root, so the planted case runs against a scratch tree.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

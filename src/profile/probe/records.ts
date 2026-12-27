@@ -2,7 +2,7 @@
 // harness supplies its own suites, with its own tool names and files, so they are data and this file holds only
 // their shape.
 
-import type { Turn } from "../../harnesses/records.ts";
+import type { Placement, Turn } from "../../harnesses/records.ts";
 import type { JsonObject } from "../../json.ts";
 
 /** What the harness must send back after running the scripted tool call; a mismatch fails the probe. */
@@ -38,9 +38,13 @@ export interface ProbeFile {
   readonly text: string;
 }
 
-/** One hand-authored trajectory of a harness's probe: the steps one session walks through and the files they read. */
+/**
+ * One hand-authored trajectory of a harness's probe: the steps one session walks through and the files they read.
+ * `files` is a function because a path under the home may derive from the workspace by the plug-in's own rule (a
+ * memory file under a folder named for the workspace); the runner calls it with the sandbox's directories.
+ */
 export interface ProbeSuite {
   readonly name: string;
   readonly steps: readonly ProbeStep[];
-  readonly files: readonly ProbeFile[];
+  files(placement: Placement): readonly ProbeFile[];
 }

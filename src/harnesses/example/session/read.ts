@@ -1,0 +1,92 @@
+// Reading a session file: the home note, the ATIF text, and the blobs beside it, the text parsed through the ATIF
+// reader so a document that would not validate is refused here, by rule and line, not downstream. The text is kept
+// as the ATIF writer emitted it, never reparsed and reprinted, so its number spelling survives.
+
+import { readFile } from "node:fs/promises";
+import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
+import { parseAtifV2 } from "../../../atif/read.ts";
+import type { Sha256Urn } from "../../../atif/records.ts";
+import { isJsonObject } from "../../../json.ts";
+import type { SessionDocument } from "../../records.ts";
+import type { SessionFile } from "../records.ts";
+
+const DIGEST_PREFIX = "urn:sha256:";
+
+/** A session file as it sits on disk: the home note, the ATIF document's NDJSON text, and its blobs as base64. */
+export interface SessionText {
+  readonly home: string;
+  readonly atif: string;
+  readonly blobs: Readonly<Record<string, string>>;
+}
+
+function isBlobTable(value: unknown): value is Readonly<Record<string, string>> {
+  return (
+    isJsonObject(value) &&
+    Object.entries(value).every(
+      ([digest, text]) => digest.startsWith(DIGEST_PREFIX) && typeof text === "string",
+    )
+  );
+}
+
+/**
+ * Split the text of a session file into its parts.
+ *
+ * @throws {Error} the text is not a session file: not JSON, no home note, no ATIF text, or blobs not keyed by digest
+ */
+export function splitSessionFile(text: string, path: string): SessionText {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${path} is not an example session file: ${detail}`);
+  }
+
+  if (!isJsonObject(value) || typeof value.home !== "string" || typeof value.atif !== "string") {
+    throw new Error(`${path} is not an example session file`);
+  }
+
+  if (!isBlobTable(value.blobs)) throw new Error(`${path} is not an example session file`);
+
+  return { home: value.home, atif: value.atif, blobs: value.blobs };
+}
+
+// Each stored blob must hash to the digest it sits under, as the ATIF module's own layouts require.
+function blobsOf(table: Readonly<Record<string, string>>, path: string): Blobs {
+  return new Map(
+    Object.entries(table).map(([digest, text]) => {
+      const bytes = new Uint8Array(Buffer.from(text, "base64"));
+      if (sha256Urn(bytes) !== digest) {
+        throw new Error(`${path}: blob ${digest} does not hash to its digest`);
+      }
+
+      return [digest as Sha256Urn, bytes];
+    }),
+  );
+}
+
+/**
+ * Parse the text of a session file.
+ *
+ * @throws {Error} the text is not a session file, or a blob does not hash to its digest
+ * @throws {AtifError} the ATIF text is not a valid document
+ */
+export function parseSessionFile(text: string, path: string): SessionFile {
+  const { home, atif, blobs } = splitSessionFile(text, path);
+  const document: SessionDocument = {
+    trajectory: parseAtifV2(atif).document,
+    blobs: blobsOf(blobs, path),
+  };
+
+  return { home, document };
+}
+
+/**
+ * The document a session file holds, with its blobs.
+ *
+ * @throws {Error} the file is unreadable or not a session file, or a blob does not hash to its digest
+ * @throws {AtifError} the ATIF text is not a valid document
+ */
+export async function read(path: string): Promise<SessionDocument> {
+  return parseSessionFile(await readFile(path, "utf8"), path).document;
+}

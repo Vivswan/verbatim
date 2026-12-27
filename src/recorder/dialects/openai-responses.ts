@@ -8,7 +8,7 @@
 //   otherwise (a null the request allows and the response does not falls back the same way)
 //   tool_choice "auto" and reasoning null stand in where the reference documents no default; service_tier answers
 //   "default" as the simulated served tier, apart from the request field's documented default "auto"
-//   store is echoed although the schema lists it on the request alone: the reference's example payloads carry it
+//   store is echoed although the schema lists it on the request alone: the reference's sample payloads carry it
 //   access_programs is never echoed: null on every response
 //   every output_text part carries empty logprobs, the schema listing the field as required
 
