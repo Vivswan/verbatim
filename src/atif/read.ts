@@ -3,7 +3,7 @@
 // makes the body records authoritative, and the writer rebuilds it. readAtifFile detects the format first.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { isJsonObject } from "../json.ts";
+import { isJsonObject, type JsonObject } from "../json.ts";
 import { type BlobStore, isArchive, openBlobDirectory, readArchive } from "./blobs.ts";
 import { type AtifFormat, detectAtifFormat } from "./detect.ts";
 import {
@@ -14,7 +14,6 @@ import {
   type DocumentMeta,
   type ExtensionRecord,
   type Finding,
-  type JsonObject,
   type MetaRecord,
   type SessionRecord,
   type Step,
@@ -107,21 +106,30 @@ function parseLine(raw: string, line: number): JsonObject {
   return value;
 }
 
-function dropUnknownMetaFields(record: JsonObject, warnings: Finding[]): void {
-  const meta = record.meta;
-  if (!isJsonObject(meta)) return;
+// The line-1 record: a meta record, with the meta fields the reader does not know left off a copy and named in
+// the warnings.
+function metaHeader(record: JsonObject, warnings: Finding[]): JsonObject {
+  if (record.type !== "meta") {
+    throw new AtifError("invalid-meta-header", "line 1 is not a meta record", 1);
+  }
 
-  // The check narrows to read-only JSON; the record owns its meta and drops the fields in place.
-  const fields: JsonObject = meta;
-  for (const field of Object.keys(fields)) {
-    if (META_FIELDS.has(field)) continue;
-    delete fields[field];
+  const meta = record.meta;
+  if (!isJsonObject(meta)) return record;
+
+  const unknown = Object.keys(meta).filter((field) => !META_FIELDS.has(field));
+  if (unknown.length === 0) return record;
+
+  for (const field of unknown) {
     warnings.push({
       rule: "unknown-field",
       message: `ignored unknown meta field "${field}"`,
       line: 1,
     });
   }
+
+  const known = Object.entries(meta).filter(([field]) => META_FIELDS.has(field));
+
+  return { ...record, meta: Object.fromEntries(known) };
 }
 
 function later(a: Timestamp | undefined, b: Timestamp | undefined): boolean {
@@ -445,14 +453,8 @@ export function parseAtifV2(text: string): AtifReadResult {
 
   lines.forEach((raw, index) => {
     const line = index + 1;
-    const record = parseLine(raw, line);
-
-    if (line === 1) {
-      if (record.type !== "meta") {
-        throw new AtifError("invalid-meta-header", "line 1 is not a meta record", line);
-      }
-      dropUnknownMetaFields(record, state.warnings);
-    }
+    const parsed = parseLine(raw, line);
+    const record = line === 1 ? metaHeader(parsed, state.warnings) : parsed;
 
     validateRecord(record, line);
     route(state, record, line);

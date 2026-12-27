@@ -10,7 +10,6 @@ import writeFileAtomic from "write-file-atomic";
 import {
   type Action,
   ATIF_SCHEMA_VERSION,
-  type JsonObject as AtifObject,
   type AtifTrajectory,
   type Step,
 } from "../../atif/records.ts";
@@ -90,7 +89,7 @@ function framingOf(workspace: string, version: string): Framing {
   };
 }
 
-function recordOf(value: unknown, what: string): AtifObject {
+function recordOf(value: unknown, what: string): JsonObject {
   if (!isJsonObject(value)) throw new Error(`${what}: expected an object`);
 
   return value;
@@ -107,7 +106,7 @@ function parseReply(body: unknown): Reply {
     if (block.type !== TOOL_USE_STOP) continue;
     if (typeof block.id !== "string" || typeof block.name !== "string") continue;
 
-    const input = recordOf(block.input, "tool input") as JsonObject;
+    const input = recordOf(block.input, "tool input");
     calls.push({ id: block.id, name: block.name, input });
   }
 

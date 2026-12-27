@@ -125,7 +125,13 @@ export interface ReasoningParams {
   readonly extras?: Extras;
 }
 
-/** Sampling and transport settings; `stream` is the flag that asks for server-sent events. */
+/**
+ * Sampling and transport settings; `stream` is the flag that asks for server-sent events.
+ *
+ * `temperature` belongs to the two OpenAI dialects. The Anthropic Messages API (version 2026-10-21) takes no sampling
+ * parameters, so its dialect never sets this field and writes nothing from it. A `temperature`, `top_k`, or `top_p`
+ * the body carried stays in `extras` and renders back unchanged.
+ */
 export interface Params {
   readonly max_tokens?: number;
   readonly temperature?: number;

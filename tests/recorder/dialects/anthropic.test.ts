@@ -59,7 +59,7 @@ test("a turn with no text has no text block, in the message and in the stream", 
   expect(openings).toStrictEqual([{ ...TOOL_BLOCK, input: {} }]);
 });
 
-test("the event stream follows the streaming reference: start, three events per block, a cumulative delta, stop; the start counts one output token and no reasoning", () => {
+test("the event stream follows the streaming reference: start, three events per block, a cumulative delta carrying the Message Delta Usage fields alone, stop; the start counts one output token and no reasoning", () => {
   const opening = {
     ...MESSAGE,
     content: [],
@@ -113,7 +113,14 @@ test("the event stream follows the streaming reference: start, three events per 
           container: null,
           stop_details: null,
         },
-        usage: WIRE_USAGE,
+        usage: {
+          input_tokens: 18_000,
+          output_tokens: 40,
+          cache_creation_input_tokens: 2_000,
+          cache_read_input_tokens: 100_000,
+          output_tokens_details: { thinking_tokens: 8 },
+          server_tool_use: null,
+        },
       },
     },
     { event: "message_stop", data: { type: "message_stop" } },

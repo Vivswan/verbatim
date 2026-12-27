@@ -185,12 +185,13 @@ function parseThinking(value: JsonObject | undefined): ReasoningParams | undefin
   return withExtras({ budget_tokens: read.number("budget_tokens") }, read.rest());
 }
 
+// The Messages API has no sampling parameters (temperature, top_k, top_p were removed at version 2026-10-21), so a
+// body that still carries one keeps it in the extras, and render writes the neutral temperature nowhere.
 function parseParams(read: WireReader, max_tokens: number | undefined): Params {
-  const temperature = read.optionalNumber("temperature");
   const stream = read.optionalBoolean("stream");
   const reasoning = parseThinking(read.optionalObject("thinking"));
 
-  return withExtras(compact({ max_tokens, temperature, stream, reasoning }), read.rest());
+  return withExtras(compact({ max_tokens, stream, reasoning }), read.rest());
 }
 
 // A count body carries none of the keys only a Messages body takes; the ones present are named together.
@@ -335,7 +336,6 @@ function render(request: Request): JsonObject {
     {
       model: request.model,
       max_tokens: params.max_tokens,
-      temperature: params.temperature,
       stream: params.stream,
       thinking: renderThinking(params.reasoning),
       system: renderSystem(request.system),

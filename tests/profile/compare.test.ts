@@ -429,7 +429,7 @@ test("differences elsewhere are one gap per top-level wire key, with the leaf pa
       { type: "function", name: "read_file", description: "Read.", parameters: { type: "object" } },
     ],
     messages: [{ role: "user", parts: [{ type: "text", text: "Say hello!" }] }],
-    params: { max_tokens: 2048, temperature: 0 },
+    params: { max_tokens: 2048, stream: true },
   };
 
   const remainder = compareRequests(DERIVED, body(other), PROMPT, ANTHROPIC);
@@ -438,7 +438,7 @@ test("differences elsewhere are one gap per top-level wire key, with the leaf pa
     { kind: "max_tokens", note: "derived differs from live at max_tokens" },
     { kind: "messages", note: "derived differs from live at messages[0].content" },
     { kind: "model", note: "derived differs from live at model" },
-    { kind: "temperature", note: "derived differs from live at temperature" },
+    { kind: "stream", note: "derived differs from live at stream" },
     { kind: "tools", note: "derived differs from live at tools[0].description" },
   ]);
 });

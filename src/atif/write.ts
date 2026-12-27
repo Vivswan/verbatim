@@ -3,13 +3,13 @@
 // line passed the record schema and every cross-line rule before any byte leaves. Same document, same bytes.
 import { writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { JsonObject, JsonValue } from "../json.ts";
 import { type Blobs, writeArchive, writeBlobDirectory } from "./blobs.ts";
 import { hydrate } from "./hydrate.ts";
 import { parseAtifV2 } from "./read.ts";
 import {
   AtifError,
   type AtifTrajectory,
-  type JsonObject,
   type ManifestTrajectory,
   type SessionRecord,
   type TrajectoryWithSteps,
@@ -166,7 +166,7 @@ function manifestTrajectory(entry: TrajectoryWithSteps): JsonObject {
 }
 
 function metaRecord(document: AtifTrajectory): JsonObject {
-  const manifest: JsonObject = {};
+  const manifest: Record<string, JsonValue> = {};
   if (document.sessions.length > 0) manifest.sessions = document.sessions.map(sessionRecord);
   if (document.trajectories.length > 0) {
     manifest.trajectories = document.trajectories.map(manifestTrajectory);

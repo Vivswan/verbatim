@@ -13,9 +13,10 @@ import {
 } from "../../scripts/fetch_atif_conformance.ts";
 import { hydrate } from "../../src/atif/hydrate.ts";
 import { parseAtifV2 } from "../../src/atif/read.ts";
-import { type JsonObject, V1_EXTENSION_NAMESPACE } from "../../src/atif/records.ts";
+import { V1_EXTENSION_NAMESPACE } from "../../src/atif/records.ts";
 import { parseAtifV1 } from "../../src/atif/v1.ts";
 import { writeAtifV2 } from "../../src/atif/write.ts";
+import { isJsonObject, type JsonObject } from "../../src/json.ts";
 import { refusal } from "../shared/refusal.ts";
 
 if (!existsSync(ATIF_SPEC_CACHE)) {
@@ -85,31 +86,36 @@ function input(kase: Case, file: string): string {
   return readFileSync(join(kase.dir, file), "utf8");
 }
 
+/** The extensions with the com.harborframework.v1 payload cut to the spec's keys, and dropped once nothing is left. */
+function specExtensions(extensions: JsonObject): JsonObject {
+  const v1 = extensions[V1_EXTENSION_NAMESPACE];
+  if (!isJsonObject(v1)) return extensions;
+
+  const kept = Object.fromEntries(Object.entries(v1).filter(([name]) => V1_SPEC_KEYS.has(name)));
+
+  return Object.fromEntries(
+    Object.entries(extensions).flatMap(([name, payload]) => {
+      if (name !== V1_EXTENSION_NAMESPACE) return [[name, payload]];
+
+      return Object.keys(kept).length === 0 ? [] : [[name, kept]];
+    }),
+  );
+}
+
 /** The record with converter-private keys dropped from every com.harborframework.v1 payload. */
 function specKeysOnly(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(specKeysOnly);
   if (typeof value !== "object" || value === null) return value;
 
-  const result: JsonObject = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (key !== "extensions" || typeof item !== "object" || item === null) {
-      result[key] = specKeysOnly(item);
-      continue;
-    }
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, item]) => {
+      if (key !== "extensions" || !isJsonObject(item)) return [[key, specKeysOnly(item)]];
 
-    const extensions: JsonObject = { ...(item as JsonObject) };
-    const v1 = extensions[V1_EXTENSION_NAMESPACE];
-    if (typeof v1 === "object" && v1 !== null) {
-      const kept = Object.fromEntries(
-        Object.entries(v1).filter(([name]) => V1_SPEC_KEYS.has(name)),
-      );
-      if (Object.keys(kept).length === 0) delete extensions[V1_EXTENSION_NAMESPACE];
-      else extensions[V1_EXTENSION_NAMESPACE] = kept;
-    }
-    if (Object.keys(extensions).length > 0) result[key] = specKeysOnly(extensions);
-  }
+      const extensions = specExtensions(item);
 
-  return result;
+      return Object.keys(extensions).length === 0 ? [] : [[key, specKeysOnly(extensions)]];
+    }),
+  );
 }
 
 function records(text: string): unknown[] {

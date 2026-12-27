@@ -2,7 +2,8 @@
 // list of content blocks (grammar: platform.claude.com/docs/en/build-with-claude/streaming). The recorder's own
 // choices, which the code cannot show as such:
 //   message_start counts one output token and no reasoning tokens
-//   message_delta carries the full rendered usage, not output_tokens alone
+//   message_delta's usage carries the Message Delta Usage fields alone (platform.claude.com/docs/en/api/messages,
+//   Message Delta Usage), cumulative, where the message carries the whole Usage object
 //   container, stop_details, and diagnostics are null on the message; message_delta's delta carries container
 //   and stop_details null beside the stop fields, the reference listing diagnostics on the message alone
 //   a text block carries citations null and a tool_use block a direct caller, the fields the reference lists
@@ -14,6 +15,14 @@ import type { ScriptedTurn, SseEvent, Stamp, Voice } from "../records.ts";
 import { serialDigits } from "./util.ts";
 
 const OPENING_OUTPUT_TOKENS = 1;
+const MESSAGE_DELTA_USAGE_KEYS = [
+  "input_tokens",
+  "output_tokens",
+  "cache_creation_input_tokens",
+  "cache_read_input_tokens",
+  "output_tokens_details",
+  "server_tool_use",
+];
 
 type Block =
   | { readonly type: "text"; readonly text: string; readonly citations: null }
@@ -68,6 +77,20 @@ function message(turn: ScriptedTurn, request: Request, stamp: Stamp): JsonObject
   return envelope(blocks(turn), turn, request, stamp);
 }
 
+// A key renderUsage stopped writing throws here instead of going missing from the event.
+function deltaUsage(turn: ScriptedTurn): JsonObject {
+  const usage = anthropic.renderUsage(turn.usage);
+
+  return Object.fromEntries(
+    MESSAGE_DELTA_USAGE_KEYS.map((key) => {
+      const value = usage[key];
+      if (value === undefined) throw new Error(`usage: renderUsage wrote no ${key}`);
+
+      return [key, value];
+    }),
+  );
+}
+
 // The block as it opens (empty), and the one delta that fills it.
 function openingAndDelta(block: Block): readonly [JsonObject, JsonObject] {
   if (block.type === "text") {
@@ -115,7 +138,7 @@ function events(turn: ScriptedTurn, request: Request, stamp: Stamp): SseEvent[] 
       data: {
         type: "message_delta",
         delta: { stop_reason: turn.stop, stop_sequence: null, container: null, stop_details: null },
-        usage: anthropic.renderUsage(turn.usage),
+        usage: deltaUsage(turn),
       },
     },
     { event: "message_stop", data: { type: "message_stop" } },

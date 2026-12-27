@@ -12,22 +12,27 @@
 import type { ErrorObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { isJsonObject } from "../json.ts";
+import { isJsonObject, type JsonObject } from "../json.ts";
 import atifRecord from "./atif-record.schema.json" with { type: "json" };
 import canonicalActions from "./canonical-actions.schema.json" with { type: "json" };
 import commonDefs from "./common-defs.schema.json" with { type: "json" };
-import { AtifError, type AtifRecord, type JsonObject, type RuleSlug } from "./records.ts";
+import { AtifError, type AtifRecord, type RuleSlug } from "./records.ts";
 import { floatLiteral, isTimestamp } from "./util.ts";
 
 // strictRequired is off as in the spec's own validator: its anyOf branches require properties they do not declare.
 const ajv = addFormats(new Ajv2020({ allErrors: true, strict: true, strictRequired: false }));
 const validateSchema = ajv.addSchema(commonDefs).addSchema(canonicalActions).compile(atifRecord);
-const SCHEMAS: ReadonlyMap<string, JsonObject> = new Map<string, JsonObject>([
-  [atifRecord.$id, atifRecord],
-  [commonDefs.$id, commonDefs],
-  [canonicalActions.$id, canonicalActions],
+// The three schema files as JSON objects: a JSON module's inferred type gives a mixed array's members `?: undefined`,
+// which JsonValue has no room for.
+const ATIF_RECORD = atifRecord as unknown as JsonObject;
+const COMMON_DEFS = commonDefs as unknown as JsonObject;
+const CANONICAL_ACTIONS = canonicalActions as unknown as JsonObject;
+const SCHEMAS: ReadonlyMap<string, JsonObject> = new Map([
+  [atifRecord.$id, ATIF_RECORD],
+  [commonDefs.$id, COMMON_DEFS],
+  [canonicalActions.$id, CANONICAL_ACTIONS],
 ]);
-const RECORD_ROOT: Candidate = { node: atifRecord, base: atifRecord.$id, defs: new Set() };
+const RECORD_ROOT: Candidate = { node: ATIF_RECORD, base: atifRecord.$id, defs: new Set() };
 // Keywords whose subschemas also describe the same value; `if` is a predicate, not a shape, and is skipped.
 const BRANCH_KEYWORDS = ["allOf", "anyOf", "oneOf", "then", "else"];
 // The keys of a canonical action that are not variants; every other declared property names one.

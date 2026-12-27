@@ -4,6 +4,8 @@
 // Two wire fields stay out of the in-memory shapes because the step array is their source of truth: a step's
 // step_id is first_step_id plus its index, and a trajectory's step_count is its step array's length.
 
+import type { JsonObject } from "../json.ts";
+
 /** The reverse-DNS namespace verbatim writes harness extras under; verbatim reserves it, no reader here fills it. */
 export const VERBATIM_EXTENSION_NAMESPACE = "com.github.vivswan.verbatim";
 
@@ -12,9 +14,6 @@ export const V1_EXTENSION_NAMESPACE = "com.harborframework.v1";
 
 /** The one wire version this module reads and writes. */
 export const ATIF_SCHEMA_VERSION = "ATIF-v2.0";
-
-/** A parsed JSON object; opaque payloads keep this shape. */
-export type JsonObject = Record<string, unknown>;
 
 /** Reverse-DNS domain or RFC 3986 URI keys, each mapping to one extension payload. */
 export type Extensions = Record<string, JsonObject>;

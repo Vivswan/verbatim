@@ -3,7 +3,7 @@
 // continuation chains concatenated into one trajectory, embedded subagents flattened into sibling trajectories.
 // The v1 shapes and their parser, which refuses a malformed document, live in v1-document.ts.
 import { isDeepStrictEqual } from "node:util";
-import { isJsonObject } from "../json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../json.ts";
 import { hydrate } from "./hydrate.ts";
 import {
   type Action,
@@ -18,7 +18,6 @@ import {
   type Extensions,
   type FinalMetrics,
   type Finding,
-  type JsonObject,
   type MediaSource,
   type ModelMetadata,
   type OutputContentPart,
@@ -740,7 +739,7 @@ function canonicalFor(
 }
 
 function refDump(ref: V1Ref): JsonObject {
-  const dump: JsonObject = {};
+  const dump: Record<string, JsonValue> = {};
   if (ref.trajectory_id !== undefined) dump.trajectory_id = ref.trajectory_id;
   if (ref.session_id !== undefined) dump.session_id = ref.session_id;
   if (ref.trajectory_path !== undefined) dump.trajectory_path = ref.trajectory_path;
@@ -757,7 +756,7 @@ function actionExtension(
   const refs = results.flatMap((result) => result.subagent_trajectory_ref ?? []);
   const extras = results.map((result) => result.extra).filter((extra) => extra !== undefined);
 
-  const ext: JsonObject = {};
+  const ext: Record<string, JsonValue> = {};
   if (call?.extra !== undefined) ext.tool_call_extra = call.extra;
   if (refs.length > 0) ext.subagent_trajectory_ref = refs.map(refDump);
   if (extras.length > 0) {
@@ -941,7 +940,7 @@ function stepTime(ctx: Upgrade, step: V1Step, where: string): Timestamp | undefi
 }
 
 /** The reasoning and message parts, in that order; a tool-only agent step's empty message adds no part. */
-function stepContent(step: V1Step, ext: JsonObject): ContentPart[] {
+function stepContent(step: V1Step, ext: Record<string, JsonValue>): ContentPart[] {
   const content: ContentPart[] = [];
   if (step.reasoning_content !== undefined) {
     content.push({ type: "reasoning", reasoning: { text: step.reasoning_content } });
@@ -1010,7 +1009,7 @@ function upgradeStep(
 ): Step {
   const { ctx, placement } = frame;
   const where = stepLabel(placement.tid, stepId);
-  const ext: JsonObject = {};
+  const ext: Record<string, JsonValue> = {};
   if (step.llm_call_count !== undefined) ext.llm_call_count = step.llm_call_count;
   if (step.extra !== undefined) ext.extra = step.extra;
 
@@ -1077,7 +1076,7 @@ function trajectoryOf(ctx: Upgrade, placement: Placement, chain: Chain): Traject
   const head = chain.segments[0] as V1Trajectory;
   const isChain = chain.segments.length > 1;
 
-  const ext: JsonObject = { schema_version: head.schema_version };
+  const ext: Record<string, JsonValue> = { schema_version: head.schema_version };
   if (placement.omittedSessionId) ext.omitted_session_id = true;
   if (placement.omittedTrajectoryId) ext.omitted_trajectory_id = true;
   if (!isChain && chain.unresolvedTail !== undefined) {

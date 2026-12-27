@@ -1,14 +1,8 @@
 // The ATIF v1.0 to v1.8 document: its shapes, the parser that holds a JSON value to them and refuses what breaks
 // a v1 rule (naming the suite's v1 slug), and the archival timestamp normalizer, since v1 timestamps are looser
 // than RFC 3339. The upgrade to v2 records lives in v1.ts.
-import { isJsonObject } from "../json.ts";
-import {
-  AtifError,
-  type Finding,
-  type JsonObject,
-  type RuleSlug,
-  type StepSource,
-} from "./records.ts";
+import { isJsonObject, type JsonObject } from "../json.ts";
+import { AtifError, type Finding, type RuleSlug, type StepSource } from "./records.ts";
 import {
   floatLiteral,
   isNonNegativeNumber,

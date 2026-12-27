@@ -171,13 +171,13 @@ test.each(CASES)("%s", (_name, steps, turn, messages) => {
 test("the clone keeps what the live body carries beyond the recomputed fields, and takes the trajectory's model", () => {
   const profile = exampleProfile({
     ...LIVE_REQUESTS,
-    turn: { ...LIVE_REQUESTS.turn, temperature: 0 },
+    turn: { ...LIVE_REQUESTS.turn, metadata: { user_id: "u" } },
   });
 
   const derived = deriveRequest(sessionWith([], "other-model"), profile, THANKS, BARE, {});
 
   expect(derived.model).toBe("other-model");
-  expect(derived.params).toEqual({ max_tokens: 1024, temperature: 0 });
+  expect(derived.params).toEqual({ max_tokens: 1024, extras: { metadata: { user_id: "u" } } });
 });
 
 test("a compaction turn with no live compaction body to clone is refused, as is a trajectory naming no model", () => {

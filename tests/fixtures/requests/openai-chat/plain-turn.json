@@ -1,7 +1,6 @@
 {
   "model": "example-model",
   "max_completion_tokens": 256,
-  "temperature": 0,
   "stream": true,
   "messages": [
     {

@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { isJsonObject, type JsonObject } from "../../../src/json.ts";
 import { anthropic, parseCount } from "../../../src/request/dialects/anthropic.ts";
+import { DIALECTS } from "../../../src/request/dialects/dialects.ts";
 import { openaiChat } from "../../../src/request/dialects/openai-chat.ts";
 import { openaiResponses } from "../../../src/request/dialects/openai-responses.ts";
 import type {
@@ -22,227 +23,209 @@ const COUNT_BODY: JsonObject = {
   system: "s",
   messages: [{ role: "user", content: "Hello" }],
 };
-const SUITES: readonly (readonly [name: DialectName, suite: Suite])[] = [
-  [
-    "anthropic",
-    {
-      dialect: anthropic,
-      empty: { model: "m", max_tokens: 1, messages: [] },
-      usage: {
-        input_tokens: 10,
-        output_tokens: 5,
-        cache_creation_input_tokens: 30,
-        cache_read_input_tokens: 100,
-        output_tokens_details: { thinking_tokens: 2 },
-        cache_creation: null,
-        server_tool_use: null,
-        service_tier: null,
-        inference_geo: null,
-        speed: null,
-      },
-      metrics: {
-        input_tokens: 140,
-        output_tokens: 5,
-        cache_read_tokens: 100,
-        cache_write_tokens: 30,
-        reasoning_tokens: 2,
-      },
-      sparseUsage: {
-        input_tokens: 7,
-        output_tokens: 3,
-        cache_creation_input_tokens: null,
-        cache_read_input_tokens: null,
-      },
-      malformedUsage: {
-        input_tokens: 1,
-        output_tokens: 1,
-        output_tokens_details: { thinking_tokens: "2" },
-      },
-      refusals: [
-        ["a message without content", { model: "m", max_tokens: 1, messages: [{ role: "user" }] }],
-        [
-          "a tool_use block without an input object",
-          {
-            model: "m",
-            max_tokens: 1,
-            messages: [{ role: "assistant", content: [{ type: "tool_use", id: "c", name: "n" }] }],
-          },
-        ],
-        [
-          "a text block without text",
-          { model: "m", max_tokens: 1, messages: [{ role: "user", content: [{ type: "text" }] }] },
-        ],
-        [
-          "a temperature that is not a number",
-          { model: "m", max_tokens: 1, messages: [], temperature: "hot" },
-        ],
-        ["a body without messages", { model: "m", max_tokens: 1 }],
-        ["a null max_tokens, which is required", { model: "m", max_tokens: null, messages: [] }],
-        ["a null model", { model: null, max_tokens: 1, messages: [] }],
-        ["a null messages list", { model: "m", max_tokens: 1, messages: null }],
-        [
-          "an enabled thinking budget that is not a number",
-          {
-            model: "m",
-            max_tokens: 1,
-            messages: [],
-            thinking: { type: "enabled", budget_tokens: "big" },
-          },
-        ],
-      ],
+const SUITE_BODIES: { readonly [N in DialectName]: Omit<Suite, "dialect"> } = {
+  anthropic: {
+    empty: { model: "m", max_tokens: 1, messages: [] },
+    usage: {
+      input_tokens: 10,
+      output_tokens: 5,
+      cache_creation_input_tokens: 30,
+      cache_read_input_tokens: 100,
+      output_tokens_details: { thinking_tokens: 2 },
+      cache_creation: null,
+      server_tool_use: null,
+      service_tier: null,
+      inference_geo: null,
+      speed: null,
     },
-  ],
-  [
-    "openai-responses",
-    {
-      dialect: openaiResponses,
-      empty: { model: "m", input: [] },
-      usage: {
-        input_tokens: 130,
-        output_tokens: 25,
-        total_tokens: 155,
-        input_tokens_details: { cached_tokens: 100, cache_write_tokens: 30 },
-        output_tokens_details: { reasoning_tokens: 20 },
-      },
-      metrics: {
-        input_tokens: 130,
-        output_tokens: 25,
-        cache_read_tokens: 100,
-        cache_write_tokens: 30,
-        reasoning_tokens: 20,
-      },
-      sparseUsage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
-      malformedUsage: {
-        input_tokens: 1,
-        output_tokens: 1,
-        input_tokens_details: { cached_tokens: "10" },
-      },
-      refusals: [
-        [
-          "a function call whose arguments are not JSON",
-          {
-            model: "m",
-            input: [{ type: "function_call", call_id: "c", name: "n", arguments: "{" }],
-          },
-        ],
-        ["a null model", { model: null, input: [] }],
-        ["a null input, which is optional but not nullable", { model: "m", input: null }],
-        [
-          "an input_image whose supplied image_url is not text",
-          {
-            model: "m",
-            input: [{ role: "user", content: [{ type: "input_image", image_url: 7 }] }],
-          },
-        ],
-        [
-          "a function_call_output without its call id",
-          { model: "m", input: [{ type: "function_call_output", output: "x" }] },
-        ],
-        ["instructions that are not text", { model: "m", input: [], instructions: 7 }],
-        ["a message item without content", { model: "m", input: [{ role: "user" }] }],
-        [
-          "a message item with null content",
-          { model: "m", input: [{ role: "user", content: null }] },
-        ],
-        [
-          "a function_call_output without output",
-          { model: "m", input: [{ type: "function_call_output", call_id: "c" }] },
-        ],
-        [
-          "a reasoning item without a summary",
-          { model: "m", input: [{ type: "reasoning", id: "rs_1" }] },
-        ],
-      ],
+    metrics: {
+      input_tokens: 140,
+      output_tokens: 5,
+      cache_read_tokens: 100,
+      cache_write_tokens: 30,
+      reasoning_tokens: 2,
     },
-  ],
-  [
-    "openai-chat",
-    {
-      dialect: openaiChat,
-      empty: { model: "m", messages: [] },
-      usage: {
-        prompt_tokens: 130,
-        completion_tokens: 25,
-        total_tokens: 155,
-        prompt_tokens_details: { cached_tokens: 100, cache_write_tokens: 30 },
-        completion_tokens_details: { reasoning_tokens: 20 },
-      },
-      metrics: {
-        input_tokens: 130,
-        output_tokens: 25,
-        cache_read_tokens: 100,
-        cache_write_tokens: 30,
-        reasoning_tokens: 20,
-      },
-      sparseUsage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
-      malformedUsage: {
-        prompt_tokens: 1,
-        completion_tokens: 1,
-        prompt_tokens_details: { cached_tokens: "10" },
-      },
-      refusals: [
-        [
-          "a tool call whose arguments are not JSON",
-          {
-            model: "m",
-            messages: [
-              {
-                role: "assistant",
-                tool_calls: [
-                  { id: "c", type: "function", function: { name: "n", arguments: "{" } },
-                ],
-              },
-            ],
-          },
-        ],
-        [
-          "a tool message without its call id",
-          { model: "m", messages: [{ role: "tool", content: "x" }] },
-        ],
-        [
-          "a message whose role is not a string",
-          { model: "m", messages: [{ role: 1, content: "x" }] },
-        ],
-        ["a reasoning effort that is not text", { model: "m", messages: [], reasoning_effort: 3 }],
-        ["a body without messages", { model: "m" }],
-        ["a user message without content", { model: "m", messages: [{ role: "user" }] }],
-        [
-          "a leading system message without content",
-          { model: "m", messages: [{ role: "system" }] },
-        ],
-        ["a null messages list", { model: "m", messages: null }],
-        ["a null model", { model: null, messages: [] }],
-        [
-          "a function message without content",
-          { model: "m", messages: [{ role: "function", name: "f" }] },
-        ],
-        [
-          "a function message whose content is a list, which the role does not take",
-          {
-            model: "m",
-            messages: [{ role: "function", name: "f", content: [{ type: "text", text: "x" }] }],
-          },
-        ],
-        [
-          "an assistant message carrying an image part, which assistant content does not take",
-          {
-            model: "m",
-            messages: [
-              {
-                role: "assistant",
-                content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }],
-              },
-            ],
-          },
-        ],
-        [
-          "a user message with null content",
-          { model: "m", messages: [{ role: "user", content: null }] },
-        ],
-      ],
+    sparseUsage: {
+      input_tokens: 7,
+      output_tokens: 3,
+      cache_creation_input_tokens: null,
+      cache_read_input_tokens: null,
     },
-  ],
-];
+    malformedUsage: {
+      input_tokens: 1,
+      output_tokens: 1,
+      output_tokens_details: { thinking_tokens: "2" },
+    },
+    refusals: [
+      ["a message without content", { model: "m", max_tokens: 1, messages: [{ role: "user" }] }],
+      [
+        "a tool_use block without an input object",
+        {
+          model: "m",
+          max_tokens: 1,
+          messages: [{ role: "assistant", content: [{ type: "tool_use", id: "c", name: "n" }] }],
+        },
+      ],
+      [
+        "a text block without text",
+        { model: "m", max_tokens: 1, messages: [{ role: "user", content: [{ type: "text" }] }] },
+      ],
+      ["a body without messages", { model: "m", max_tokens: 1 }],
+      ["a null max_tokens, which is required", { model: "m", max_tokens: null, messages: [] }],
+      ["a null model", { model: null, max_tokens: 1, messages: [] }],
+      ["a null messages list", { model: "m", max_tokens: 1, messages: null }],
+      [
+        "an enabled thinking budget that is not a number",
+        {
+          model: "m",
+          max_tokens: 1,
+          messages: [],
+          thinking: { type: "enabled", budget_tokens: "big" },
+        },
+      ],
+    ],
+  },
+  "openai-responses": {
+    empty: { model: "m", input: [] },
+    usage: {
+      input_tokens: 130,
+      output_tokens: 25,
+      total_tokens: 155,
+      input_tokens_details: { cached_tokens: 100, cache_write_tokens: 30 },
+      output_tokens_details: { reasoning_tokens: 20 },
+    },
+    metrics: {
+      input_tokens: 130,
+      output_tokens: 25,
+      cache_read_tokens: 100,
+      cache_write_tokens: 30,
+      reasoning_tokens: 20,
+    },
+    sparseUsage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
+    malformedUsage: {
+      input_tokens: 1,
+      output_tokens: 1,
+      input_tokens_details: { cached_tokens: "10" },
+    },
+    refusals: [
+      [
+        "a function call whose arguments are not JSON",
+        {
+          model: "m",
+          input: [{ type: "function_call", call_id: "c", name: "n", arguments: "{" }],
+        },
+      ],
+      ["a null model", { model: null, input: [] }],
+      ["a null input, which is optional but not nullable", { model: "m", input: null }],
+      [
+        "an input_image whose supplied image_url is not text",
+        {
+          model: "m",
+          input: [{ role: "user", content: [{ type: "input_image", image_url: 7 }] }],
+        },
+      ],
+      [
+        "a function_call_output without its call id",
+        { model: "m", input: [{ type: "function_call_output", output: "x" }] },
+      ],
+      ["instructions that are not text", { model: "m", input: [], instructions: 7 }],
+      ["a message item without content", { model: "m", input: [{ role: "user" }] }],
+      [
+        "a message item with null content",
+        { model: "m", input: [{ role: "user", content: null }] },
+      ],
+      [
+        "a function_call_output without output",
+        { model: "m", input: [{ type: "function_call_output", call_id: "c" }] },
+      ],
+      [
+        "a reasoning item without a summary",
+        { model: "m", input: [{ type: "reasoning", id: "rs_1" }] },
+      ],
+    ],
+  },
+  "openai-chat": {
+    empty: { model: "m", messages: [] },
+    usage: {
+      prompt_tokens: 130,
+      completion_tokens: 25,
+      total_tokens: 155,
+      prompt_tokens_details: { cached_tokens: 100, cache_write_tokens: 30 },
+      completion_tokens_details: { reasoning_tokens: 20 },
+    },
+    metrics: {
+      input_tokens: 130,
+      output_tokens: 25,
+      cache_read_tokens: 100,
+      cache_write_tokens: 30,
+      reasoning_tokens: 20,
+    },
+    sparseUsage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+    malformedUsage: {
+      prompt_tokens: 1,
+      completion_tokens: 1,
+      prompt_tokens_details: { cached_tokens: "10" },
+    },
+    refusals: [
+      [
+        "a tool call whose arguments are not JSON",
+        {
+          model: "m",
+          messages: [
+            {
+              role: "assistant",
+              tool_calls: [{ id: "c", type: "function", function: { name: "n", arguments: "{" } }],
+            },
+          ],
+        },
+      ],
+      [
+        "a tool message without its call id",
+        { model: "m", messages: [{ role: "tool", content: "x" }] },
+      ],
+      [
+        "a message whose role is not a string",
+        { model: "m", messages: [{ role: 1, content: "x" }] },
+      ],
+      ["a reasoning effort that is not text", { model: "m", messages: [], reasoning_effort: 3 }],
+      ["a body without messages", { model: "m" }],
+      ["a user message without content", { model: "m", messages: [{ role: "user" }] }],
+      ["a leading system message without content", { model: "m", messages: [{ role: "system" }] }],
+      ["a null messages list", { model: "m", messages: null }],
+      ["a null model", { model: null, messages: [] }],
+      [
+        "a function message without content",
+        { model: "m", messages: [{ role: "function", name: "f" }] },
+      ],
+      [
+        "a function message whose content is a list, which the role does not take",
+        {
+          model: "m",
+          messages: [{ role: "function", name: "f", content: [{ type: "text", text: "x" }] }],
+        },
+      ],
+      [
+        "an assistant message carrying an image part, which assistant content does not take",
+        {
+          model: "m",
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }],
+            },
+          ],
+        },
+      ],
+      [
+        "a user message with null content",
+        { model: "m", messages: [{ role: "user", content: null }] },
+      ],
+    ],
+  },
+};
+const SUITES = Object.values(DIALECTS).map(
+  (dialect) => [dialect.name, { dialect, ...SUITE_BODIES[dialect.name] }] as const,
+);
 const EVERY_PART: readonly Part[] = [
   { type: "text", text: "hello-text" },
   { type: "tool_call", id: "call_1", name: "census_tool", arguments: {} },
@@ -487,6 +470,37 @@ test("an own __proto__ key on the wire survives as an extra instead of setting a
 
   expect(Object.hasOwn(request.params.extras ?? {}, "__proto__")).toBe(true);
   expect(Object.hasOwn(openaiResponses.render(request), "__proto__")).toBe(true);
+});
+
+test.each([
+  ["anthropic", { temperature: undefined, extras: { temperature: 0.5, top_k: 5, top_p: 0.9 } }],
+  ["openai-responses", { temperature: 0.5, extras: {} }],
+  ["openai-chat", { temperature: 0.5, extras: { top_p: 0.9 } }],
+] as const)(
+  "%s: temperature is typed where the provider documents it and an extra where the Messages API (2026-10-21) removed it, top_k and top_p beside it",
+  (name, expected) => {
+    const wire = new Map(fixtures(name)).get("params");
+    const { params } = DIALECTS[name].parse(wire, HARNESS);
+    const sampling = ["temperature", "top_k", "top_p"];
+
+    expect(params.temperature).toBe(expected.temperature);
+    expect(
+      Object.fromEntries(
+        Object.entries(params.extras ?? {}).filter(([key]) => sampling.includes(key)),
+      ),
+    ).toStrictEqual(expected.extras);
+  },
+);
+
+test("anthropic: a temperature set on the neutral record renders nowhere, since the Messages API has no key for it", () => {
+  const request: Request = {
+    harness: HARNESS,
+    model: "m",
+    messages: [],
+    params: { max_tokens: 1, temperature: 0.5 },
+  };
+
+  expect(anthropic.render(request)).toStrictEqual({ model: "m", max_tokens: 1, messages: [] });
 });
 
 test("anthropic: a usage whose cache counts exceed its input count is refused with the counts named, never rendered negative", () => {
