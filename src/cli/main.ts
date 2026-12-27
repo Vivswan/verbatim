@@ -1,10 +1,12 @@
 // The bin entry, shipped as dist/cli.js and run under node. It resolves the command path against the tree below,
-// prints the tree or the version, and refuses every command until its implementation lands.
+// prints the tree or the version, and hands the rest of the line to the command file; a leaf with no file yet
+// refuses as not implemented.
 import { parseArgs } from "node:util";
 import { VERSION } from "../version.ts";
+import { runHarnesses } from "./harnesses.ts";
+import { runProfileShow } from "./profile/show.ts";
+import { type Command, EXIT_OK, EXIT_USAGE } from "./records.ts";
 
-const EXIT_OK = 0;
-const EXIT_USAGE = 2;
 const NOTE_COLUMN = 36;
 const ISOLATE = "--isolate auto|bwrap|unshare|container|none";
 const OPTIONS = {
@@ -64,6 +66,10 @@ const TREE: readonly TreeNode[] = [
   },
   { label: "harnesses", note: "plug-ins, versions, profile present or not" },
 ];
+const COMMANDS: Readonly<Record<string, Command>> = {
+  "profile show": runProfileShow,
+  harnesses: runHarnesses,
+};
 
 interface TreeNode {
   /** A command (`to <harness>`), whose first word is its name, or a flag line (`--atif <file>`). */
@@ -140,7 +146,7 @@ function isParseArgsError(error: unknown): error is Error & { readonly code: str
   );
 }
 
-function dispatch(positionals: readonly string[]): number {
+async function dispatch(positionals: readonly string[]): Promise<number> {
   const path = ["verbatim"];
   let choices = commands(TREE);
   let rest = positionals;
@@ -168,11 +174,16 @@ function dispatch(positionals: readonly string[]): number {
     rest = after;
   }
 
-  process.stderr.write(`${path.join(" ")}: not implemented yet\n`);
-  return EXIT_USAGE;
+  const command = COMMANDS[path.slice(1).join(" ")];
+  if (command === undefined) {
+    process.stderr.write(`${path.join(" ")}: not implemented yet\n`);
+    return EXIT_USAGE;
+  }
+
+  return command(rest);
 }
 
-function run(argv: readonly string[]): number {
+async function run(argv: readonly string[]): Promise<number> {
   const { options, command } = splitArgv(argv);
   let values: TopLevelOptions;
 
@@ -202,4 +213,4 @@ function run(argv: readonly string[]): number {
   return dispatch(command);
 }
 
-process.exitCode = run(process.argv.slice(2));
+process.exitCode = await run(process.argv.slice(2));

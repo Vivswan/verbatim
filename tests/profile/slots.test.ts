@@ -1,0 +1,207 @@
+// Each slot rule on hand-written prompts: a rule that marked a word inside a longer one, missed a value, filled the
+// wrong slot, or named a value the machine does not have would make the derived prompt differ from the live one
+// with nothing in the two-run diff to show it.
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { platform, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { JsonObject } from "../../src/json.ts";
+import type { SlotName } from "../../src/profile/records.ts";
+import {
+  fillPrompt,
+  fillRequest,
+  fillSlots,
+  findSlots,
+  localDate,
+  type SlotInputs,
+  type SlotValues,
+  slotValues,
+} from "../../src/profile/slots.ts";
+
+const INPUTS: SlotInputs = {
+  workspace: "/tmp/probe/work",
+  home: "/tmp/probe/home",
+  model: "probe-model-7",
+  date: "2026-01-02",
+  tokenBudget: 190000,
+  env: { SHELL: "/bin/zsh" },
+};
+const VALUES: SlotValues = {
+  cwd: "/tmp/probe/work",
+  home: "/tmp/probe/home",
+  model: "probe-model-7",
+  date: "2026-01-02",
+  os: "linux",
+  shell: "zsh",
+  git: "false",
+  "token-budget": "190000",
+};
+const REQUEST = {
+  harness: { name: "example", version: "1" },
+  model: "{model}",
+  system: [{ text: "cwd {cwd}", extras: { cache: { note: "{date}" } } }],
+  messages: [{ role: "user" as const, parts: [{ type: "text" as const, text: "{home}/x" }] }],
+  params: { max_tokens: 1 },
+};
+const FOUND: readonly [name: string, text: string, marked: string, slots: SlotName[]][] = [
+  ["cwd", "Working directory: /tmp/probe/work", "Working directory: {cwd}", ["cwd"]],
+  [
+    "home",
+    "Memory lives in /tmp/probe/home/memory.md",
+    "Memory lives in {home}/memory.md",
+    ["home"],
+  ],
+  ["model", "You are powered by probe-model-7.", "You are powered by {model}.", ["model"]],
+  ["date", "Today's date is 2026-01-02.", "Today's date is {date}.", ["date"]],
+  ["os", "Platform: linux", "Platform: {os}", ["os"]],
+  ["shell", "Shell: zsh", "Shell: {shell}", ["shell"]],
+  ["git", "Is a git repository: false", "Is a git repository: {git}", ["git"]],
+  [
+    "token-budget",
+    "<budget>190000 tokens left</budget>",
+    "<budget>{token-budget} tokens left</budget>",
+    ["token-budget"],
+  ],
+  [
+    "a value inside a longer word is left alone",
+    "linuxbrew keeps linux tools in /tmp/probe/work2",
+    "linuxbrew keeps {os} tools in /tmp/probe/work2",
+    ["os"],
+  ],
+  [
+    "the home that prefixes a path under it, and the workspace beside it",
+    "cwd /tmp/probe/work, home /tmp/probe/home, skill /tmp/probe/home/skills/a.md",
+    "cwd {cwd}, home {home}, skill {home}/skills/a.md",
+    ["cwd", "home"],
+  ],
+  ["a prompt with no slot value", "Be concise.", "Be concise.", []],
+];
+
+test.each(FOUND)("finds %s", (_name, text, marked, slots) => {
+  const found = findSlots(text, VALUES);
+
+  expect(found).toEqual({ text: marked, slots });
+  expect(fillSlots(found, VALUES)).toBe(text);
+});
+
+test("the rules name the values from the inputs, and a slot with no value is absent", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "verbatim-slots-"));
+  try {
+    await mkdir(join(scratch, ".git"));
+
+    expect(slotValues(INPUTS)).toEqual({ ...VALUES, os: platform() });
+    expect(slotValues({ ...INPUTS, workspace: scratch, env: {}, tokenBudget: undefined })).toEqual({
+      cwd: scratch,
+      home: "/tmp/probe/home",
+      model: "probe-model-7",
+      date: "2026-01-02",
+      os: platform(),
+      git: "true",
+    });
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("filling a slot the request has no value for refuses, naming the rule", () => {
+  const prompt = { text: "Shell: {shell}", slots: ["shell"] as const };
+
+  expect(() => fillSlots(prompt, {})).toThrow(
+    "no value for the shell slot: the login shell's name",
+  );
+});
+
+test("a value equal to another slot's marker name is not read inside that marker", () => {
+  const found = findSlots("cwd /tmp/probe/work and the word cwd", {
+    cwd: "/tmp/probe/work",
+    model: "cwd",
+  });
+
+  expect(found).toEqual({ text: "{model} {cwd} and the word {model}", slots: ["cwd", "model"] });
+});
+
+test("a slot key with no value is no slot: nothing is matched and nothing throws", () => {
+  expect(findSlots("value is undefined", { cwd: undefined })).toEqual({
+    text: "value is undefined",
+    slots: [],
+  });
+});
+
+test("an empty slot value is refused at the boundary rather than matched everywhere", () => {
+  expect(() => findSlots("abc", { cwd: "" })).toThrow("the cwd slot has an empty value");
+});
+
+test("a value that contains a marker is not filled again", () => {
+  const prompt = { text: "{cwd} {home}", slots: ["cwd", "home"] as const };
+
+  expect(fillSlots(prompt, { cwd: "{home}", home: "/h" })).toBe("{home} /h");
+});
+
+test("fillPrompt fills around the unstable spans and moves them to the filled offsets", () => {
+  const prompt = {
+    text: "{cwd} id abc end {model}",
+    slots: ["cwd", "model"] as const,
+    unstable: [{ start: 9, end: 12 }],
+  };
+
+  expect(fillPrompt(prompt, { cwd: "/w", model: "probe-model-7" })).toEqual({
+    text: "/w id abc end probe-model-7",
+    unstable: [{ start: 6, end: 9 }],
+  });
+});
+
+test("fillRequest keeps a property named __proto__, as a provider body may carry one", () => {
+  const extras = JSON.parse('{"__proto__": {"note": "{cwd}"}, "plain": "{cwd}"}') as JsonObject;
+  const request = { ...REQUEST, params: { max_tokens: 1, extras } };
+
+  const filled = fillRequest(request, ["cwd"], VALUES) as unknown as {
+    params: { extras: Record<string, unknown> };
+  };
+
+  expect(Object.keys(filled.params.extras)).toEqual(["__proto__", "plain"]);
+  expect(JSON.stringify(filled.params.extras)).toBe(
+    '{"__proto__":{"note":"/tmp/probe/work"},"plain":"/tmp/probe/work"}',
+  );
+});
+
+test("an empty slot value is refused at fill as well as at find", () => {
+  expect(() => fillSlots({ text: "{cwd}", slots: ["cwd"] }, { cwd: "" })).toThrow(
+    "the cwd slot has an empty value",
+  );
+});
+
+test("fillPrompt leaves a brace word for a slot the prompt does not list alone, span or no span", () => {
+  const prompt = { text: "a {date} b", slots: ["cwd"] as const, unstable: [{ start: 2, end: 6 }] };
+
+  expect(fillPrompt(prompt, { cwd: "/w" })).toEqual({
+    text: "a {date} b",
+    unstable: [{ start: 2, end: 6 }],
+  });
+});
+
+test("fillPrompt refuses an unstable span that cuts through a marker", () => {
+  const prompt = { text: "a {cwd} b", slots: ["cwd"] as const, unstable: [{ start: 2, end: 5 }] };
+
+  expect(() => fillPrompt(prompt, { cwd: "/w" })).toThrow("an unstable span cuts the {cwd} marker");
+});
+
+test("a prompt that already holds a marker is refused rather than misfilled", () => {
+  expect(() => findSlots("literal {cwd} here", VALUES)).toThrow("literal marker {cwd}");
+});
+
+test("localDate prints the local calendar day with two-digit month and day", () => {
+  expect(localDate(new Date(2026, 0, 2, 23, 59))).toBe("2026-01-02");
+  expect(localDate(new Date(2026, 11, 27))).toBe("2026-12-27");
+});
+
+test("fillRequest fills markers in every string of a request and nothing else", () => {
+  const request = REQUEST;
+
+  expect(fillRequest(request, ["cwd", "home", "model", "date"], VALUES)).toEqual({
+    harness: { name: "example", version: "1" },
+    model: "probe-model-7",
+    system: [{ text: "cwd /tmp/probe/work", extras: { cache: { note: "2026-01-02" } } }],
+    messages: [{ role: "user", parts: [{ type: "text", text: "/tmp/probe/home/x" }] }],
+    params: { max_tokens: 1 },
+  });
+});
