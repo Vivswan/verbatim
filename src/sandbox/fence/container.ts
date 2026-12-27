@@ -2,12 +2,15 @@
 // daemon is down does not hide a podman that works. verbatim itself runs inside, from the package root mounted
 // read-only at its own path, so the recorder it starts is inside too; the temp tree and the cache are mounted
 // read-write at their own paths, so every path in the inner program's input holds inside. Each runtime maps the
-// host user its own way, so the files the run writes stay the host user's. The image is never pulled by a run.
+// host user its own way, so the files the run writes stay the host user's. The image is never pulled by a run: it
+// is fetched before the fence, by the profile's prefetch or the end-to-end job, and a runtime without it is absent.
 
+import { spawnSync } from "node:child_process";
 import type { FenceBackend, FencedProgram, FenceMounts } from "./records.ts";
 import { toolAbsent } from "./util.ts";
 
-const IMAGE = "node:24-slim";
+/** The image the container backends run; it must already be present, since the fence pulls nothing. */
+export const CONTAINER_IMAGE = "node:24-slim";
 const INTERPRETER = "node";
 
 interface Runtime {
@@ -42,11 +45,21 @@ function bindFlags(mounts: FenceMounts): readonly string[] {
   ];
 }
 
+// The image must be in the runtime's store already: the fence pulls nothing, so a runtime that cannot show it is
+// not tried. A failed inspection does not tell a missing image from a stopped daemon, and its stderr can carry a
+// local path, so the reason states the fact alone with the exit code.
+function imageAbsent(tool: string): string | undefined {
+  const inspected = spawnSync(tool, ["image", "inspect", CONTAINER_IMAGE], { stdio: "ignore" });
+  if (inspected.status === 0) return undefined;
+
+  return `image ${CONTAINER_IMAGE} not inspectable under ${tool} (exit ${inspected.status ?? "none"})`;
+}
+
 function backendOn(runtime: Runtime): FenceBackend {
   return {
     name: "container",
     tool: runtime.tool,
-    absent: () => toolAbsent(runtime.tool),
+    absent: () => toolAbsent(runtime.tool) ?? imageAbsent(runtime.tool),
     wrap: (program: FencedProgram) => [
       runtime.tool,
       "run",
@@ -58,7 +71,7 @@ function backendOn(runtime: Runtime): FenceBackend {
       "--workdir",
       program.cwd,
       ...bindFlags(program.mounts()),
-      IMAGE,
+      CONTAINER_IMAGE,
       INTERPRETER,
       program.script,
       ...program.args,

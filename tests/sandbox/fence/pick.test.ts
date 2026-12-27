@@ -5,8 +5,11 @@
 // so a production wrapper that breaks on a host where the tool runs fails instead of skipping; none always runs.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { bwrap } from "../../../src/sandbox/fence/bwrap.ts";
-import { containers } from "../../../src/sandbox/fence/container.ts";
+import { CONTAINER_IMAGE, containers } from "../../../src/sandbox/fence/container.ts";
 import { none } from "../../../src/sandbox/fence/none.ts";
 import { pickFence, probeFence } from "../../../src/sandbox/fence/pick.ts";
 import type { FenceBackend } from "../../../src/sandbox/fence/records.ts";
@@ -14,12 +17,13 @@ import { unshare } from "../../../src/sandbox/fence/unshare.ts";
 import { firstLine, packageRoot, runCollected, shippedScript } from "../../../src/sandbox/util.ts";
 
 // The tool's own smoke command, written apart from the production wrap so a broken wrapper fails the probe
-// instead of skipping it: the smallest namespaces bwrap and unshare can make, and a container runtime's `info`.
+// instead of skipping it: the smallest namespaces bwrap and unshare can make, and a container runtime's own
+// inspection of the image the fence runs.
 const SMOKE: ReadonlyMap<string, readonly string[]> = new Map([
   ["bwrap", ["bwrap", "--ro-bind", "/", "/", "--unshare-net", "/bin/sh", "-c", "exit 0"]],
   ["unshare", ["unshare", "--user", "--map-current-user", "--net", "/bin/sh", "-c", "exit 0"]],
-  ["docker", ["docker", "info"]],
-  ["podman", ["podman", "info"]],
+  ["docker", ["docker", "image", "inspect", CONTAINER_IMAGE]],
+  ["podman", ["podman", "image", "inspect", CONTAINER_IMAGE]],
 ]);
 
 function toolRefusal(backend: FenceBackend): string | undefined {
@@ -137,3 +141,28 @@ test.skipIf(REFUSED_OUTRIGHT === undefined)(
     );
   },
 );
+
+// A runtime whose daemon answers but whose store lacks the image: `info` succeeds, `image inspect` fails.
+const STUB_RUNTIME =
+  '#!/bin/sh\ncase "$1" in info) exit 0 ;; *) echo "stub: $*" >&2; exit 1 ;; esac\n';
+
+test("a runtime that answers but lacks the image fails its probe by the image, so auto moves on", async () => {
+  using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
+  const docker = containers.find((backend) => backend.tool === "docker");
+  if (docker === undefined) throw new Error("no docker backend to probe");
+
+  writeFileSync(join(bin.path, "docker"), STUB_RUNTIME);
+  chmodSync(join(bin.path, "docker"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = [bin.path, "/bin", "/usr/bin"].join(delimiter);
+  try {
+    const probe = await probeFence(docker);
+
+    expect(probe.works).toBe(false);
+    if (!probe.works) {
+      expect(probe.reason).toBe(`image ${CONTAINER_IMAGE} not inspectable under docker (exit 1)`);
+    }
+  } finally {
+    process.env.PATH = path;
+  }
+});
