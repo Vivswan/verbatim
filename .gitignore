@@ -1,0 +1,7 @@
+# This repository's own patterns. The fleet sync adds its managed region (OS, editor, Node, and bun templates).
+dist/
+node_modules/
+coverage/
+.worktrees/
+# End-to-end runs fetch harness binaries and fixture suites into this cache.
+.cache/

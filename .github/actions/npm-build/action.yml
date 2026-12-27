@@ -1,0 +1,36 @@
+# This file is repo-owned, seeded once by the fleet sync and never overwritten by a later sync.
+
+name: npm Build
+description: |
+  Builds this repository's npm package for the fleet's publish.
+
+  It runs as the npm-build hook of ci.yml's `npm-next` and `npm-latest` legs, on the judged commit, after the fleet
+  stamped the version into package.json and before it runs `npm publish`. It does not run when there is nothing to
+  publish.
+
+  The contract and examples are the fleet's docs/modules/npm.md.
+
+inputs:
+  version:
+    description: The version being published, already in package.json, which the built CLI reads at run time and the last step checks
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: .bun-version
+    # The check runs dist/cli.js under node, so the action brings its own Node 24 instead of relying on the caller's.
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+    # dist/cli.js reads the version from the package.json beside it (src/version.ts), so the last line fails the job
+    # when the CLI announces any version but the one about to be published.
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        bun install --frozen-lockfile
+        bun run build
+        test "$(node dist/cli.js --version)" = "verbatim $VERSION"

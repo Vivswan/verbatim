@@ -1,0 +1,7 @@
+#!/bin/sh
+# Checks and fails; never writes, stages, installs, or reaches the network. The tests run in CI.
+# `bun run bootstrap` wires this folder through core.hooksPath.
+set -e
+bun run lint
+bun run typecheck
+bun run knip

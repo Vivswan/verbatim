@@ -1,0 +1,43 @@
+{
+  "name": "@vivswan/verbatim",
+  "version": "0.0.0",
+  "description": "Converts agent trajectories (ATIF) to and from coding-agent harness sessions and returns the request a harness would send to the model at the next turn",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Vivswan/verbatim.git"
+  },
+  "homepage": "https://github.com/Vivswan/verbatim#readme",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "verbatim": "dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "GAPS.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "bootstrap": "bun install --frozen-lockfile && git config core.hooksPath .githooks",
+    "check": "bun run lint && bun run typecheck && bun run test && bun run build && bun run knip",
+    "lint": "bun node_modules/.bin/biome ci .",
+    "lint:fix": "bun node_modules/.bin/biome check --write .",
+    "typecheck": "bun node_modules/.bin/tsc -p . && bun node_modules/.bin/tsc -p tsconfig.node-floor.json",
+    "test": "bun scripts/run_tests.ts",
+    "test:e2e": "bun scripts/run_tests.ts --e2e",
+    "build": "bun scripts/build.ts",
+    "knip": "bun node_modules/.bin/knip --treat-config-hints-as-errors"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/bun": "1.5.0",
+    "@types/node": "24.19.5",
+    "knip": "6.46.1",
+    "typescript": "7.1.2"
+  }
+}

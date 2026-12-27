@@ -1,0 +1,8 @@
+# The end-to-end tier: `bun run test:e2e` runs `bun --config=bunfig.e2e.toml test`, so discovery is rooted here and a
+# path outside it matches nothing. The unit tier is bunfig.toml.
+[install]
+auto = "disable"
+
+[test]
+root = "tests/e2e"
+preload = ["./tests/shared/preload.ts"]

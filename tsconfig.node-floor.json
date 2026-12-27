@@ -1,0 +1,9 @@
+{
+  // The shipped surface against the engines floor: src/ runs as dist/cli.js under Node 24, so it is typechecked
+  // against @types/node alone and a bun-only API there fails here before it reaches the bundle.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["src"]
+}
