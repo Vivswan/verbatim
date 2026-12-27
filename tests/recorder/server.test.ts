@@ -1,0 +1,495 @@
+// The recorder through a harness's own door, fetch on loopback, once per dialect: a call routed to the wrong
+// voice, a stream framed so an SSE parser drops events, a queue that does not advance or advances on a side call,
+// or a call missing from requests.jsonl would each let a probe run finish green with the wrong profile.
+import { afterEach, expect, mock, test } from "bun:test";
+import { once } from "node:events";
+import * as fsPromises from "node:fs/promises";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as consumersModule from "node:stream/consumers";
+import { setImmediate } from "node:timers/promises";
+import { createParser, type EventSourceMessage } from "eventsource-parser";
+import { anthropicVoice } from "../../src/recorder/dialects/anthropic.ts";
+import { openaiChatVoice } from "../../src/recorder/dialects/openai-chat.ts";
+import { openaiResponsesVoice } from "../../src/recorder/dialects/openai-responses.ts";
+import type {
+  Answer,
+  Recorded,
+  ScriptedTurn,
+  SseEvent,
+  Stamp,
+  Voice,
+} from "../../src/recorder/records.ts";
+import { DONE_TURN } from "../../src/recorder/script.ts";
+import type { Recorder } from "../../src/recorder/server.ts";
+import { anthropic } from "../../src/request/dialects/anthropic.ts";
+import type { JsonObject } from "../../src/request/records.ts";
+import { fixtures, HARNESS } from "../request/fixtures.ts";
+import { toolTurn } from "./turns.ts";
+
+// The overlap test watches bodies arrive and holds the recorder's first append back, so the two module mocks
+// stand before the server loads. The held append waits for its release; an append that arrives while it waits
+// lands first and then releases it, so a server that let the second call overtake the first shows the reversed
+// order in the log.
+interface Hold {
+  taken: boolean;
+  overtaken: boolean;
+  readonly release: () => void;
+  readonly promise: Promise<void>;
+}
+
+const consumers = { ...consumersModule };
+const fs = { ...fsPromises };
+let hold: Hold | undefined;
+let failNextAppend: Error | undefined;
+let appendHeld = (): void => {};
+let bodyArrived = (): void => {};
+let lineWritten = (_line: string): void => {};
+mock.module("node:stream/consumers", () => ({
+  ...consumers,
+  text: async (stream: Parameters<typeof consumers.text>[0]): Promise<string> => {
+    const body = await consumers.text(stream);
+    bodyArrived();
+
+    return body;
+  },
+}));
+mock.module("node:fs/promises", () => ({
+  ...fs,
+  appendFile: async (...args: Parameters<typeof fs.appendFile>): Promise<void> => {
+    const failing = failNextAppend;
+    failNextAppend = undefined;
+    if (failing !== undefined) throw failing;
+
+    const current = hold;
+    if (current === undefined) {
+      await fs.appendFile(...args);
+      lineWritten(String(args[1]));
+      return;
+    }
+
+    if (!current.taken) {
+      current.taken = true;
+      appendHeld();
+      await current.promise;
+      hold = undefined;
+      await fs.appendFile(...args);
+      lineWritten(String(args[1]));
+      return;
+    }
+
+    current.overtaken = true;
+    await fs.appendFile(...args);
+    lineWritten(String(args[1]));
+    current.release();
+  },
+}));
+const { startRecorder } = await import("../../src/recorder/server.ts");
+
+afterEach(() => {
+  hold = undefined;
+  failNextAppend = undefined;
+  appendHeld = () => {};
+  bodyArrived = () => {};
+  lineWritten = () => {};
+});
+
+// Each voice's fixture folder carries its name; plain-turn asks for a stream, tool-call does not.
+const VOICES: readonly [name: string, voice: Voice][] = [
+  ["anthropic", anthropicVoice],
+  ["openai-responses", openaiResponsesVoice],
+  ["openai-chat", openaiChatVoice],
+];
+const ANTHROPIC = new Map(fixtures("anthropic"));
+const STREAMING = ANTHROPIC.get("plain-turn") as JsonObject;
+const BUFFERED = ANTHROPIC.get("tool-call") as JsonObject;
+const HEADERS = {
+  "content-type": "application/json",
+  "anthropic-version": "2023-06-01",
+  "anthropic-beta": "example-beta-2026-01-01",
+  "openai-beta": "responses=example",
+  "x-api-key": "example-key",
+};
+const USAGE = {
+  input_tokens: 120_000,
+  output_tokens: 40,
+  cache_read_tokens: 100_000,
+  cache_write_tokens: 2_000,
+  reasoning_tokens: 0,
+};
+const FIRST = toolTurn(USAGE);
+const COUNT_BODY: JsonObject = {
+  model: "example-model",
+  messages: [{ role: "user", content: "Hello" }],
+};
+const COUNT_BODIES: readonly [name: string, body: JsonObject][] = [
+  ["the documented count body", COUNT_BODY],
+  ["a generation body", BUFFERED],
+];
+const CREDENTIALS: readonly [header: string, value: string][] = [
+  ["x-api-key", "example-key"],
+  ["authorization", "Bearer example-token"],
+];
+const TRUNCATED_REQUEST = [
+  "POST /v1/messages HTTP/1.1",
+  "Host: 127.0.0.1",
+  "Content-Type: application/json",
+  "Content-Length: 100",
+  "",
+  '{"model":',
+].join("\r\n");
+const SECOND: ScriptedTurn = {
+  text: "Milk and eggs.",
+  tool_calls: [],
+  stop: "end_turn",
+  usage: USAGE,
+};
+const SIDE_CALLS: readonly [
+  name: string,
+  path: string,
+  init: RequestInit,
+  status: number,
+  answer: Answer,
+  errorType: string,
+][] = [
+  [
+    "a path no dialect owns",
+    "/v1/embeddings",
+    { method: "POST", body: "{}" },
+    404,
+    "not_found",
+    "not_found_error",
+  ],
+  [
+    "a method the path does not take",
+    "/v1/messages",
+    { method: "GET" },
+    404,
+    "not_found",
+    "not_found_error",
+  ],
+  [
+    "a body the anthropic dialect refuses",
+    "/v1/messages",
+    { method: "POST", body: "{}" },
+    400,
+    "rejected",
+    "invalid_request_error",
+  ],
+  [
+    "a body the responses dialect refuses",
+    "/v1/responses",
+    { method: "POST", body: "{}" },
+    400,
+    "rejected",
+    "invalid_request_error",
+  ],
+  [
+    "a body the chat dialect refuses",
+    "/v1/chat/completions",
+    { method: "POST", body: "{}" },
+    400,
+    "rejected",
+    "invalid_request_error",
+  ],
+];
+
+async function withRecorder<T>(
+  turns: readonly ScriptedTurn[],
+  run: (recorder: Recorder) => Promise<T>,
+): Promise<T> {
+  const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
+  try {
+    await using recorder = await startRecorder({ directory, harness: HARNESS, turns });
+
+    return await run(recorder);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
+function post(
+  recorder: Recorder,
+  path: string,
+  body: JsonObject,
+  headers: Record<string, string> = HEADERS,
+): Promise<Response> {
+  return fetch(`${recorder.url}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+}
+
+async function recordedLines(recorder: Recorder): Promise<Recorded[]> {
+  const text = await fs.readFile(recorder.log, "utf8");
+
+  return text
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
+// The server stamps each call with its arrival time, so the expected answer is built from the recorded line.
+async function stamps(recorder: Recorder): Promise<Stamp[]> {
+  const lines = await recordedLines(recorder);
+
+  return lines.map((line, index) => ({ serial: index + 1, time: new Date(line.time) }));
+}
+
+// The parser dispatches an event only on its blank line, so a stream missing its last one comes back short. A
+// data line that is not JSON (the [DONE] sentinel) stays a string.
+function frameOf({ event, data }: EventSourceMessage): SseEvent {
+  const payload = data.startsWith("{") ? JSON.parse(data) : data;
+  if (event === undefined) return { data: payload };
+
+  return { event, data: payload };
+}
+
+function parseSse(text: string): readonly SseEvent[] {
+  const events: SseEvent[] = [];
+  const parser = createParser({ onEvent: (message) => events.push(frameOf(message)) });
+  parser.feed(text);
+
+  return events;
+}
+
+test.each(VOICES)(
+  "a buffered %s call gets the voice's message, stamped with the recorded time, and the next call gets the next turn",
+  async (name, voice) => {
+    const wire = new Map(fixtures(name)).get("tool-call") as JsonObject;
+    const request = voice.dialect.parse(wire, HARNESS);
+
+    await withRecorder([FIRST, SECOND], async (recorder) => {
+      const first = await post(recorder, voice.dialect.path, wire);
+      const second = await post(recorder, voice.dialect.path, wire);
+      const [one, two] = await stamps(recorder);
+
+      expect([first.status, first.headers.get("content-type")]).toEqual([200, "application/json"]);
+      expect(await first.json()).toStrictEqual(voice.message(FIRST, request, one as Stamp));
+      expect(await second.json()).toStrictEqual(voice.message(SECOND, request, two as Stamp));
+      expect(recorder.script.sideCalls).toEqual([]);
+    });
+  },
+);
+
+test.each(VOICES)(
+  "a streaming %s call gets the voice's events framed as SSE, which parse back one for one",
+  async (name, voice) => {
+    const wire = new Map(fixtures(name)).get("plain-turn") as JsonObject;
+    const request = voice.dialect.parse(wire, HARNESS);
+
+    await withRecorder([FIRST], async (recorder) => {
+      const response = await post(recorder, voice.dialect.path, wire);
+      const [stamp] = await stamps(recorder);
+
+      expect(response.headers.get("content-type")).toBe("text/event-stream; charset=utf-8");
+      expect(parseSse(await response.text())).toStrictEqual(
+        voice.events(FIRST, request, stamp as Stamp),
+      );
+    });
+  },
+);
+
+test("an empty queue answers the done turn and lists the call as a side call", async () => {
+  await withRecorder([], async (recorder) => {
+    const response = await post(recorder, "/v1/messages", BUFFERED);
+    const [stamp] = await stamps(recorder);
+
+    expect(await response.json()).toStrictEqual(
+      anthropicVoice.message(DONE_TURN, anthropic.parse(BUFFERED, HARNESS), stamp as Stamp),
+    );
+    expect(recorder.script.sideCalls.map((call) => call.answer)).toEqual(["done"]);
+  });
+});
+
+test.each(COUNT_BODIES)(
+  "count_tokens with %s reports the next turn's prescribed input count and leaves it queued",
+  async (_name, body) => {
+    await withRecorder([FIRST], async (recorder) => {
+      const count = await post(recorder, "/v1/messages/count_tokens", body);
+      const turn = await post(recorder, "/v1/messages", BUFFERED);
+
+      expect([count.status, await count.json()]).toStrictEqual([200, { input_tokens: 120_000 }]);
+      expect(((await turn.json()) as JsonObject).stop_reason).toBe("tool_use");
+      expect(recorder.script.sideCalls.map((call) => [call.path, call.answer])).toEqual([
+        ["/v1/messages/count_tokens", "side"],
+      ]);
+    });
+  },
+);
+
+test("count_tokens records the count body parsed as sent, with no budget the wire lacked", async () => {
+  await withRecorder([FIRST], async (recorder) => {
+    await post(recorder, "/v1/messages/count_tokens", COUNT_BODY);
+    const [line] = await recordedLines(recorder);
+
+    expect(line?.request).toStrictEqual({
+      harness: HARNESS,
+      model: "example-model",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hello" }] }],
+      params: {},
+    });
+  });
+});
+
+test.each(CREDENTIALS)(
+  "a %s credential is recorded as presence alone, and its value never reaches the log",
+  async (header, value) => {
+    await withRecorder([FIRST], async (recorder) => {
+      const headers = { "content-type": "application/json", [header]: value };
+      await post(recorder, "/v1/messages", BUFFERED, headers);
+      const [line] = await recordedLines(recorder);
+      const log = await fs.readFile(recorder.log, "utf8");
+
+      expect(line?.authorization).toBe(true);
+      expect(line?.headers).not.toHaveProperty(header);
+      expect(log).not.toContain(value);
+    });
+  },
+);
+
+// The client promises a hundred body bytes, sends nine, and drops the socket; the next call is posted once the
+// unreadable call's line has reached the log, so the two never race.
+test("a client that drops its socket mid-body is recorded as unreadable, and the next call is served", async () => {
+  await withRecorder([FIRST], async (recorder) => {
+    const unreadableLogged = Promise.withResolvers<void>();
+    lineWritten = (line) => {
+      if (line.includes('"answer":"unreadable"')) unreadableLogged.resolve();
+    };
+    const socket = connect(Number(new URL(recorder.url).port), "127.0.0.1");
+    await once(socket, "connect");
+    await new Promise<void>((resolve) => socket.write(TRUNCATED_REQUEST, () => resolve()));
+    await setImmediate();
+    socket.destroy();
+    await unreadableLogged.promise;
+    const next = await post(recorder, "/v1/messages", BUFFERED);
+    const lines = await recordedLines(recorder);
+    const [, second] = await stamps(recorder);
+
+    expect(lines.map((line) => [line.answer, line.path])).toEqual([
+      ["unreadable", "/v1/messages"],
+      ["scripted", "/v1/messages"],
+    ]);
+    expect(lines[0]).toMatchObject({ request: null, body: "", failure: expect.any(String) });
+    expect(await next.json()).toStrictEqual(
+      anthropicVoice.message(FIRST, anthropic.parse(BUFFERED, HARNESS), second as Stamp),
+    );
+  });
+});
+
+// Built without withRecorder, whose dispose would meet the same rejection; the stop in finally meets it too,
+// swallowed there so an assertion failure above it still surfaces.
+test("a write to requests.jsonl that fails still lets the call be answered, and stop rejects with that error", async () => {
+  const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
+  const failure = new Error("the disk is full");
+  try {
+    const recorder = await startRecorder({ directory, harness: HARNESS, turns: [FIRST] });
+    try {
+      failNextAppend = failure;
+      const response = await post(recorder, "/v1/messages", BUFFERED);
+
+      expect(response.status).toBe(200);
+      await expect(recorder.stop()).rejects.toBe(failure);
+    } finally {
+      await recorder.stop().catch(() => undefined);
+    }
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each(SIDE_CALLS)(
+  "%s is refused with its status and error type, recorded as a side call, and takes nothing off the queue",
+  async (_name, path, init, status, answer, errorType) => {
+    await withRecorder([FIRST], async (recorder) => {
+      const refused = await fetch(`${recorder.url}${path}`, { ...init, headers: HEADERS });
+      const turn = await post(recorder, "/v1/messages", BUFFERED);
+
+      expect(refused.status).toBe(status);
+      expect(((await refused.json()) as JsonObject).error).toMatchObject({ type: errorType });
+      expect(((await turn.json()) as JsonObject).stop_reason).toBe("tool_use");
+      expect(recorder.script.sideCalls.map((call) => [call.answer, call.request])).toEqual([
+        [answer, null],
+      ]);
+    });
+  },
+);
+
+test("requests.jsonl keeps every call: raw body, kept headers, credential presence, the parsed Request, and how it was answered", async () => {
+  await withRecorder([FIRST, SECOND], async (recorder) => {
+    const { "x-api-key": _key, ...bare } = HEADERS;
+    await post(recorder, "/v1/messages", STREAMING);
+    await post(recorder, "/v1/messages", BUFFERED, bare);
+    const lines = await recordedLines(recorder);
+
+    for (const line of lines) expect(new Date(line.time).toISOString()).toBe(line.time);
+    expect(lines.map(({ time: _time, ...rest }) => rest)).toStrictEqual([
+      {
+        method: "POST",
+        path: "/v1/messages",
+        dialect: "anthropic",
+        headers: bare,
+        authorization: true,
+        body: JSON.stringify(STREAMING),
+        request: anthropic.parse(STREAMING, HARNESS),
+        answer: "scripted",
+        streamed: true,
+      },
+      {
+        method: "POST",
+        path: "/v1/messages",
+        dialect: "anthropic",
+        headers: bare,
+        authorization: false,
+        body: JSON.stringify(BUFFERED),
+        request: anthropic.parse(BUFFERED, HARNESS),
+        answer: "scripted",
+        streamed: false,
+      },
+    ]);
+  });
+});
+
+// The first append entering its hold and the second body's arrival are both observed; one macrotask after the
+// arrival every microtask of the second call's settle has run, so a server that let it overtake has already
+// released the hold itself, and the test releases only when nothing overtook.
+test("overlapping calls settle in the order their bodies arrived, so the log order, the serials, and the queue agree", async () => {
+  await withRecorder([FIRST, SECOND], async (recorder) => {
+    const first = { ...BUFFERED, model: "first-model" };
+    const second = { ...BUFFERED, model: "second-model" };
+    const { promise, resolve: release } = Promise.withResolvers<void>();
+    const current: Hold = { taken: false, overtaken: false, release, promise };
+    hold = current;
+    const held = Promise.withResolvers<void>();
+    appendHeld = held.resolve;
+    const firstCall = post(recorder, "/v1/messages", first);
+    await held.promise;
+    const arrived = Promise.withResolvers<void>();
+    bodyArrived = arrived.resolve;
+    const secondCall = post(recorder, "/v1/messages", second);
+    await arrived.promise;
+    await setImmediate();
+    if (!current.overtaken) release();
+    const [one, two] = await Promise.all([firstCall, secondCall]);
+    const lines = await recordedLines(recorder);
+    const [stampOne, stampTwo] = await stamps(recorder);
+
+    expect(lines.map((line) => line.request?.model)).toEqual(["first-model", "second-model"]);
+    expect(await one.json()).toStrictEqual(
+      anthropicVoice.message(FIRST, anthropic.parse(first, HARNESS), stampOne as Stamp),
+    );
+    expect(await two.json()).toStrictEqual(
+      anthropicVoice.message(SECOND, anthropic.parse(second, HARNESS), stampTwo as Stamp),
+    );
+  });
+});
+
+test("stopping a recorder twice resolves both times, so an explicit stop beside dispose cannot hang", async () => {
+  const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
+  try {
+    const recorder = await startRecorder({ directory, harness: HARNESS, turns: [] });
+    await recorder.stop();
+
+    await expect(recorder.stop()).resolves.toBeUndefined();
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
