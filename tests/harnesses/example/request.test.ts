@@ -1,0 +1,214 @@
+// The derivation is the example's half of "exact by construction": a step kind mapped to the wrong message, an
+// action lost because its step did not mark it inline, an action's error flag dropped, a compaction that did not
+// restart the history, a compaction turn without the profile's prompt, a listed text spelled without the marker the
+// wire carries, a field of the live body dropped from the clone, or an empty user text sent on to the provider's
+// refusal would each make derived and live disagree while both still parsed; the placement's AGENTS.md fold is
+// pinned live, in the sandbox tests.
+import { expect, test } from "bun:test";
+import type { Step } from "../../../src/atif/records.ts";
+import { EXAMPLE_COMPACTION_PROMPT } from "../../../src/harnesses/example/records.ts";
+import { deriveRequest } from "../../../src/harnesses/example/request.ts";
+import type { Placement, Turn } from "../../../src/harnesses/records.ts";
+import type { Message, Part } from "../../../src/request/records.ts";
+import { exampleProfile, LIVE_REQUESTS, sessionWith } from "./fixtures.ts";
+
+const PROFILE = exampleProfile();
+const THANKS: Turn = { type: "user", text: "Thanks." };
+const LISTED = { type: "text" } as const;
+// A placement whose workspace holds nothing: the prompt stays the base.
+const BARE: Placement = { home: "/nonexistent/home", workspace: "/nonexistent/workspace" };
+
+function user(text: string): Step {
+  return { source: "user", content: [{ type: "text", text }] };
+}
+
+function userMessage(text: string): Message {
+  return { role: "user", parts: [{ type: "text", text }] };
+}
+
+function listedText(text: string): Part {
+  return { type: "text", text, extras: LISTED };
+}
+
+const READ_CALL: Part = {
+  type: "tool_call",
+  id: "call_1",
+  name: "read_file",
+  arguments: { path: "notes.txt" },
+};
+
+const READ_RESULT: Message = {
+  role: "user",
+  parts: [{ type: "tool_result", call_id: "call_1", parts: [{ type: "text", text: "Milk" }] }],
+};
+
+const READ_ACTION = {
+  action_id: "call_1",
+  name: "read_file",
+  arguments: { path: "notes.txt" },
+  output: [{ type: "text", text: "Milk" }],
+} as const;
+
+const READ_STEP: Step = {
+  source: "agent",
+  content: [
+    { type: "text", text: "Reading it." },
+    { type: "action", action_id: "call_1" },
+  ],
+  actions: [READ_ACTION],
+};
+
+const UNMARKED_STEP: Step = { source: "agent", actions: [READ_ACTION] };
+
+const FAILED_STEP: Step = {
+  source: "agent",
+  content: [{ type: "action", action_id: "call_2" }],
+  actions: [
+    {
+      action_id: "call_2",
+      name: "run_shell",
+      arguments: { command: "false" },
+      output: [{ type: "text", text: "exit 1" }],
+      errored: true,
+    },
+  ],
+};
+
+const COMPACTED: Step = {
+  source: "system",
+  compaction: { trigger: "manual", boundary: "replace", summary: "They read notes.txt." },
+  content: [{ type: "text", text: "They read notes.txt." }],
+};
+
+const CASES: readonly [
+  name: string,
+  steps: readonly Step[],
+  turn: Turn,
+  messages: readonly Message[],
+][] = [
+  [
+    "a user step, an agent step with a call, its result, a closing agent step, then the turn",
+    [
+      user("Open notes.txt"),
+      READ_STEP,
+      { source: "agent", content: [{ type: "text", text: "It says Milk." }] },
+    ],
+    THANKS,
+    [
+      userMessage("Open notes.txt"),
+      { role: "assistant", parts: [listedText("Reading it."), READ_CALL] },
+      READ_RESULT,
+      { role: "assistant", parts: [{ type: "text", text: "It says Milk." }] },
+      userMessage("Thanks."),
+    ],
+  ],
+  [
+    "an action its step never marked inline still becomes a call and a result",
+    [user("Open notes.txt"), UNMARKED_STEP],
+    THANKS,
+    [
+      userMessage("Open notes.txt"),
+      { role: "assistant", parts: [READ_CALL] },
+      READ_RESULT,
+      userMessage("Thanks."),
+    ],
+  ],
+  [
+    "an agent step with neither text nor calls sends no assistant message",
+    [user("Open notes.txt"), { source: "agent", content: [] }],
+    THANKS,
+    [userMessage("Open notes.txt"), userMessage("Thanks.")],
+  ],
+  [
+    "an errored action's result carries is_error",
+    [user("Run false"), FAILED_STEP],
+    THANKS,
+    [
+      userMessage("Run false"),
+      {
+        role: "assistant",
+        parts: [
+          { type: "tool_call", id: "call_2", name: "run_shell", arguments: { command: "false" } },
+        ],
+      },
+      {
+        role: "user",
+        parts: [
+          {
+            type: "tool_result",
+            call_id: "call_2",
+            parts: [{ type: "text", text: "exit 1" }],
+            is_error: true,
+          },
+        ],
+      },
+      userMessage("Thanks."),
+    ],
+  ],
+  [
+    "a compaction step restarts the history from its summary",
+    [user("Open notes.txt"), READ_STEP, COMPACTED, user("And now?")],
+    THANKS,
+    [userMessage("They read notes.txt."), userMessage("And now?"), userMessage("Thanks.")],
+  ],
+  [
+    "a compaction turn ends on the profile's compaction prompt",
+    [user("Open notes.txt"), READ_STEP],
+    { type: "compact" },
+    [
+      userMessage("Open notes.txt"),
+      { role: "assistant", parts: [listedText("Reading it."), READ_CALL] },
+      READ_RESULT,
+      userMessage(EXAMPLE_COMPACTION_PROMPT),
+    ],
+  ],
+];
+
+test.each(CASES)("%s", (_name, steps, turn, messages) => {
+  expect(deriveRequest(sessionWith(steps), PROFILE, turn, BARE, {}).messages).toEqual(messages);
+});
+
+test("the clone keeps what the live body carries beyond the recomputed fields, and takes the trajectory's model", () => {
+  const profile = exampleProfile({
+    ...LIVE_REQUESTS,
+    turn: { ...LIVE_REQUESTS.turn, metadata: { user_id: "u" } },
+  });
+
+  const derived = deriveRequest(sessionWith([], "other-model"), profile, THANKS, BARE, {});
+
+  expect(derived.model).toBe("other-model");
+  expect(derived.params).toEqual({ max_tokens: 1024, extras: { metadata: { user_id: "u" } } });
+});
+
+test("a compaction turn with no live compaction body to clone is refused, as is a trajectory naming no model", () => {
+  const profile = exampleProfile({ ...LIVE_REQUESTS, compact: null });
+
+  expect(() => deriveRequest(sessionWith([]), profile, { type: "compact" }, BARE, {})).toThrow(
+    "no compaction request",
+  );
+  expect(() => deriveRequest(sessionWith([], null), PROFILE, THANKS, BARE, {})).toThrow(
+    "names no model",
+  );
+});
+
+test.each([
+  ["a user step with no text", [user("")], THANKS, "a user step has no text"],
+  [
+    "a compaction with an empty summary",
+    [{ source: "system", compaction: { summary: "" } } as Step],
+    THANKS,
+    "a compaction summary has no text",
+  ],
+  ["a user turn with no text", [], { type: "user", text: "" } as Turn, "the user turn has no text"],
+])(
+  "%s is refused, since the provider refuses a message with no content",
+  (_name, steps, turn, message) => {
+    expect(() => deriveRequest(sessionWith(steps), PROFILE, turn, BARE, {})).toThrow(message);
+  },
+);
+
+test("the caller's model slot stands over the trajectory's", () => {
+  const derived = deriveRequest(sessionWith([]), PROFILE, THANKS, BARE, { model: "fixed-model" });
+
+  expect(derived.model).toBe("fixed-model");
+});

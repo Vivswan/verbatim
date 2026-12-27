@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "verbatim profile",
+  "description": "The profile of one harness version as the cache stores it; the rules that reach across fields (the harness the file is read for, derived_exact against gaps.open, the unstable spans inside the prompt in order) are checked by the store.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "harness",
+    "binary",
+    "os",
+    "built_at",
+    "probe_digest",
+    "fence",
+    "prompt",
+    "tools",
+    "wrapping",
+    "request",
+    "exemplars",
+    "side_calls",
+    "derived_exact",
+    "gaps"
+  ],
+  "properties": {
+    "harness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "binary": {
+      "type": "string"
+    },
+    "os": {
+      "type": "string"
+    },
+    "built_at": {
+      "type": "string"
+    },
+    "probe_digest": {
+      "type": "string"
+    },
+    "fence": {
+      "enum": ["bwrap", "unshare", "container", "none"]
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "slots", "unstable"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/slotName"
+          },
+          "uniqueItems": true
+        },
+        "unstable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/span"
+          }
+        }
+      }
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/tool"
+      }
+    },
+    "wrapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["first_turn_prefix", "first_turn_suffix", "tool_result", "compaction_prompt"],
+      "properties": {
+        "first_turn_prefix": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/textPart"
+          }
+        },
+        "first_turn_suffix": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/textPart"
+          }
+        },
+        "tool_result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["prefix", "suffix"],
+          "properties": {
+            "prefix": {
+              "type": "string"
+            },
+            "suffix": {
+              "type": "string"
+            }
+          }
+        },
+        "compaction_prompt": {
+          "type": "string"
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turn", "compact"],
+      "properties": {
+        "turn": {
+          "type": "object"
+        },
+        "compact": {
+          "type": ["object", "null"]
+        }
+      }
+    },
+    "exemplars": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "side_calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "path"],
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "derived_exact": {
+      "type": "boolean"
+    },
+    "gaps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slots", "unstable", "open", "unverified"],
+      "properties": {
+        "slots": {
+          "$ref": "#/$defs/gapList"
+        },
+        "unstable": {
+          "$ref": "#/$defs/gapList"
+        },
+        "open": {
+          "$ref": "#/$defs/gapList"
+        },
+        "unverified": {
+          "$ref": "#/$defs/gapList"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "slotName": {
+      "enum": ["cwd", "date", "model", "os", "home", "shell", "git", "token-budget"]
+    },
+    "span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "textPart": {
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": {
+        "type": {
+          "const": "text"
+        },
+        "text": {
+          "type": "string"
+        },
+        "extras": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "gapList": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "note"],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "tool": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "name"],
+          "properties": {
+            "type": {
+              "const": "function"
+            },
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "parameters": {
+              "type": "object"
+            },
+            "extras": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "body"],
+          "properties": {
+            "type": {
+              "const": "opaque"
+            },
+            "body": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

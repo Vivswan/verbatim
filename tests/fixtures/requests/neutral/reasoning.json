@@ -1,0 +1,45 @@
+{
+  "model": "example-model",
+  "system": [
+    {
+      "text": "You are a careful assistant."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "What is 2+2?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Two and two.",
+          "signature": "sig-1"
+        },
+        {
+          "type": "text",
+          "text": "4"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Thanks"
+        }
+      ]
+    }
+  ],
+  "params": {
+    "max_tokens": 256
+  }
+}

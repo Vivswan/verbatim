@@ -37,6 +37,8 @@ jobs:
         run: bun run lint
       - name: Typecheck
         run: bun run typecheck
+      - name: The ATIF conformance suite the tests read
+        run: bun scripts/fetch_atif_conformance.ts
       - name: Test
         run: bun run test
       - name: Build

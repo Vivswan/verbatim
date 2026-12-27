@@ -1,0 +1,53 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "sess-tool-action",
+  "trajectory_id": "tool-action",
+  "agent": { "name": "example-agent", "version": "1.0.0" },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-01-02T11:00:00Z",
+      "source": "user",
+      "message": "List the files."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-01-02T11:00:01Z",
+      "source": "agent",
+      "message": "Listing.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-1",
+          "function_name": "shell",
+          "arguments": { "command": "ls" },
+          "extra": { "timeout_sec": 30 }
+        }
+      ],
+      "observation": {
+        "results": [
+          { "source_call_id": "call-1", "content": "README.md\n", "extra": { "exit_code": 0 } }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 40,
+        "completion_tokens": 9,
+        "cached_tokens": 10,
+        "cost_usd": 0.5
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-01-02T11:00:03Z",
+      "source": "agent",
+      "message": "One file: README.md.",
+      "metrics": { "prompt_tokens": 60, "completion_tokens": 8, "cost_usd": 0.25 }
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 100,
+    "total_completion_tokens": 17,
+    "total_cached_tokens": 10,
+    "total_cost_usd": 0.75,
+    "total_steps": 3
+  }
+}

@@ -4,9 +4,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import manifest from "../../package.json" with { type: "json" };
+import { verbatim } from "./run.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
-const ENTRY = resolve(REPO_ROOT, "src", "cli", "main.ts");
 const README = readFileSync(resolve(REPO_ROOT, "README.md"), "utf8");
 const FLAG = /^--[a-z-]+$/;
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
@@ -16,9 +16,9 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
     /^verbatim request: not implemented yet$/m,
   ],
   [
-    "a nested leaf command",
-    ["profile", "show", "codex"],
-    /^verbatim profile show: not implemented yet$/m,
+    "a nested leaf command, which parses its own line",
+    ["profile", "show", "codex", "--frobnicate"],
+    /^verbatim profile show: .*--frobnicate/m,
   ],
   ["a branch with no leaf", ["profile"], /^verbatim profile: choose one of show, check$/m],
   ["an unknown command", ["frobnicate"], /^verbatim: unknown command "frobnicate"/],
@@ -32,30 +32,9 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   ],
 ];
 
-interface Outcome {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
 interface TreeLine {
   readonly depth: number;
   readonly label: string;
-}
-
-async function verbatim(...args: string[]): Promise<Outcome> {
-  const child = Bun.spawn(["bun", ENTRY, ...args], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-
-  return { code, stdout, stderr };
 }
 
 // A code span or a code-block line `verbatim <word> ...` names a command and its flags; a code span whose first word

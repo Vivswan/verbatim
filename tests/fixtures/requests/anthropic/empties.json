@@ -1,0 +1,13 @@
+{
+  "model": "example-model",
+  "max_tokens": 256,
+  "system": [],
+  "tools": [],
+  "thinking": {},
+  "messages": [
+    {
+      "role": "user",
+      "content": "Hi"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "model": "example-model",
+  "system": [
+    {
+      "text": "You are a careful assistant."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Say hello."
+        }
+      ]
+    }
+  ],
+  "params": {
+    "max_tokens": 256,
+    "stream": true
+  }
+}

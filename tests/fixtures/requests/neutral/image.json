@@ -1,0 +1,30 @@
+{
+  "model": "example-model",
+  "system": [
+    {
+      "text": "You are a careful assistant."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "What is in this image?"
+        },
+        {
+          "type": "image",
+          "source": {
+            "kind": "base64",
+            "media_type": "image/png",
+            "data": "iVBORw0KGgo="
+          }
+        }
+      ]
+    }
+  ],
+  "params": {
+    "max_tokens": 256
+  }
+}

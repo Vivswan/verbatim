@@ -51,6 +51,10 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue"
 
 The output above is a hand-written example, shortened: a real one carries the harness's whole system prompt and every tool definition as the harness sends them, and `request --as` renders it in a provider's wire shape instead of this neutral one.
 
+`params` holds the settings the dialects share: `max_tokens`, `stream`, `reasoning`, and `temperature`, which the two OpenAI dialects take. Any other provider key rides in the nearest record's `extras`, so a rendered body differs from the parsed one only in key order.
+
+The Anthropic Messages API (version 2026-10-21) takes no sampling parameters. A `temperature`, `top_k`, or `top_p` on an Anthropic body stays in `params.extras` and renders back unchanged, and a `temperature` set on the neutral record renders in the OpenAI shapes alone.
+
 | Command                      | In                                  | Out                                                                     |
 | ---------------------------- | ----------------------------------- | ----------------------------------------------------------------------- |
 | `verbatim to <harness>`      | an ATIF file                        | the harness's session, written into a harness home its own resume finds |

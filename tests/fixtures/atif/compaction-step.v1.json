@@ -1,0 +1,46 @@
+{
+  "schema_version": "ATIF-v1.7",
+  "session_id": "sess-compaction",
+  "trajectory_id": "compaction-step",
+  "agent": { "name": "example-agent", "version": "1.0.0" },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-01-02T12:00:00Z",
+      "source": "user",
+      "message": "Keep going."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-01-02T12:00:01Z",
+      "source": "agent",
+      "message": "Still working.",
+      "llm_call_count": 1,
+      "metrics": { "prompt_tokens": 900, "completion_tokens": 5 }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-01-02T12:00:02Z",
+      "source": "system",
+      "message": "Context compacted.",
+      "observation": {
+        "results": [{ "content": "Summary: the user asked to keep going; the agent kept working." }]
+      },
+      "extra": {
+        "context_management": {
+          "type": "compaction",
+          "boundary": "replace",
+          "tokens_before": 905,
+          "tokens_after": 20
+        }
+      }
+    },
+    {
+      "step_id": 4,
+      "timestamp": "2026-01-02T12:00:03Z",
+      "source": "agent",
+      "message": "Done.",
+      "metrics": { "prompt_tokens": 30, "completion_tokens": 2 }
+    }
+  ]
+}

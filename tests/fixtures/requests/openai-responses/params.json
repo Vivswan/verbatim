@@ -1,0 +1,36 @@
+{
+  "model": "example-model",
+  "max_output_tokens": 1024,
+  "temperature": 0.5,
+  "reasoning": {
+    "effort": "high",
+    "summary": "auto"
+  },
+  "store": false,
+  "include": ["reasoning.encrypted_content"],
+  "parallel_tool_calls": true,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "low"
+  },
+  "tool_choice": "auto",
+  "truncation": "auto",
+  "prompt_cache_key": "cache-1",
+  "stream": false,
+  "metadata": {
+    "trace": "t-1"
+  },
+  "tools": [],
+  "input": [
+    {
+      "role": "developer",
+      "content": "Be terse."
+    },
+    {
+      "role": "user",
+      "content": "Hi"
+    }
+  ]
+}

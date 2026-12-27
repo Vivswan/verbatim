@@ -1,0 +1,184 @@
+// Object.assign and `name[key] = value` merge through [[Set]]. An own `__proto__` key in the source then hits
+// Object.prototype's setter and is dropped; a session record carrying that key is the input that motivated the
+// rule. Object.fromEntries and spread define properties, and a null-prototype object has no setter.
+//
+// The target is an object literal, or a name whose nearest binding is an object-literal initializer. What each
+// binding form of biome's JS grammar (xtask/codegen/js.ungram) does to such a name:
+//   variable declarator, plain name         a target when its initializer is a plain literal, else a shadow
+//   variable declarator, destructured       a shadow
+//   formal parameter                        a target when its default is a plain literal, else a shadow
+//   constructor property parameter          as its formal parameter
+//   rest parameter, catch declaration       a shadow
+//   for-in and for-of declaration           a shadow
+//   function and class declaration name     a shadow in the enclosing scope
+//   function and class expression name      a shadow inside the expression
+//   import binding                          never a target: its declaration is in another module
+//   name in a destructuring default or key  not a binding of the pattern
+//   enum, namespace, import-equals name     out of scope: no merge in this repository targets one
+// The scopes whose own statements are searched: a function body, a block, a static block, a switch clause on its
+// own (the floor refuses fall-through and clause declarations), and the module. A `for (;;)` head, a reassignment
+// after the declaration, a field, and an alias are out of scope.
+// biome.local.jsonc scopes the rule to src/, and tests/lint/no_assignment_merge.test.ts pins one case per row.
+language js(typescript)
+
+// The one null-prototype literal the rule recognizes is a direct `__proto__: null` member, bare or quoted: a
+// computed key defines a property instead, and a nested literal is not the target.
+pattern plain_literal() {
+  JsObjectExpression(members=$members) where {
+    not $members <: some JsPropertyObjectMember(name=$name, value=`null`) where {
+      $name <: r"^[\"']?__proto__[\"']?$"
+    }
+  }
+}
+
+pattern plain_literal_value() {
+  or {
+    plain_literal(),
+    TsAsExpression(expression=plain_literal_value()),
+    TsSatisfiesExpression(expression=plain_literal_value())
+  }
+}
+
+pattern scope_statements($statements) {
+  or {
+    JsFunctionBody(statements=$statements),
+    JsBlockStatement(statements=$statements),
+    JsStaticInitializationBlockClassMember(statements=$statements),
+    JsCaseClause(consequent=$statements),
+    JsDefaultClause(consequent=$statements),
+    JsModule(items=$statements),
+    JsScript(statements=$statements)
+  }
+}
+
+// A name a binding pattern binds: the identifier itself, or one reached through object and array patterns without
+// crossing a default expression or a computed key. Biome 2.6.9 rejected `pattern=` on the property and element
+// nodes while `member=`, `binding=`, and `identifier=` compile, so `until` draws the line instead.
+pattern binds_name($name) {
+  or {
+    JsIdentifierBinding() as $bound where { $bound <: $name },
+    or {
+      JsObjectBindingPattern(),
+      JsArrayBindingPattern()
+    } as $destructured where {
+      $destructured <: contains JsIdentifierBinding() as $bound until or {
+        JsInitializerClause(),
+        JsComputedMemberName()
+      },
+      $bound <: $name
+    }
+  }
+}
+
+// A statement of a scope that binds the name; `$binding` is the node whose initializer decides. A module-level
+// `export const` is a JsExport around a declaration clause, not a variable statement.
+pattern binding_statement($name, $binding) {
+  or {
+    or {
+      JsVariableStatement(declaration=JsVariableDeclaration(declarators=$declarators)),
+      JsExport(export_clause=JsVariableDeclarationClause(declaration=JsVariableDeclaration(declarators=$declarators)))
+    } where {
+      $declarators <: some JsVariableDeclarator(id=$pattern) as $binding where {
+        $pattern <: binds_name($name)
+      }
+    },
+    or {
+      JsFunctionDeclaration(id=$id),
+      JsClassDeclaration(id=$id),
+      JsExport(export_clause=JsFunctionDeclaration(id=$id)),
+      JsExport(export_clause=JsClassDeclaration(id=$id))
+    } as $binding where { $id <: binds_name($name) }
+  }
+}
+
+// A parameter that binds the name; `$binding` is the formal parameter, whose default decides. Only the binding
+// pattern is searched: a callback type's parameter names in an annotation bind nothing here.
+pattern bound_parameter($name, $binding) {
+  or {
+    JsFormalParameter(binding=$pattern) as $binding,
+    JsRestParameter(binding=$pattern) as $binding,
+    TsPropertyParameter(formal_parameter=JsFormalParameter(binding=$pattern) as $binding)
+  } where { $pattern <: binds_name($name) }
+}
+
+pattern function_parameters($parameters) {
+  or {
+    JsFunctionDeclaration(parameters=$parameters),
+    JsFunctionExpression(parameters=$parameters),
+    JsArrowFunctionExpression(parameters=$parameters),
+    JsFunctionExportDefaultDeclaration(parameters=$parameters),
+    JsMethodClassMember(parameters=$parameters),
+    JsMethodObjectMember(parameters=$parameters),
+    JsConstructorClassMember(parameters=$parameters),
+    JsSetterClassMember(parameter=$parameters),
+    JsSetterObjectMember(parameter=$parameters)
+  }
+}
+
+// A node that binds the name for the code inside it other than through a statement list.
+pattern binding_ancestor($name, $binding) {
+  or {
+    function_parameters($parameters) where {
+      $parameters <: or {
+        JsIdentifierBinding() as $binding where { $binding <: $name },
+        JsParameters(items=$items) where { $items <: some bound_parameter($name, $binding) },
+        JsConstructorParameters(parameters=$items) where {
+          $items <: some bound_parameter($name, $binding)
+        },
+        bound_parameter($name, $binding)
+      }
+    },
+    or {
+      JsFunctionExpression(id=$id),
+      JsClassExpression(id=$id)
+    } as $binding where { $id <: binds_name($name) },
+    JsCatchClause(declaration=JsCatchDeclaration(binding=$pattern)) as $binding where {
+      $pattern <: binds_name($name)
+    },
+    or {
+      JsForOfStatement(initializer=JsForVariableDeclaration(declarator=JsVariableDeclarator(id=$pattern))),
+      JsForInStatement(initializer=JsForVariableDeclaration(declarator=JsVariableDeclarator(id=$pattern)))
+    } as $binding where { $pattern <: binds_name($name) }
+  }
+}
+
+// `within` walks the ancestors outward, so the nearest binding of the name decides: a closure sees an outer
+// declaration, and a shadow hides it. Only a plain name bound straight to the literal is a target; a name
+// destructured out of one is a property of it.
+pattern declared_as_plain_literal() {
+  $name where {
+    $name <: within or {
+      scope_statements($statements) where {
+        $statements <: some binding_statement($name, $binding)
+      },
+      binding_ancestor($name, $binding)
+    },
+    $binding <: or {
+      JsVariableDeclarator(id=JsIdentifierBinding(), initializer=JsInitializerClause(expression=plain_literal_value())),
+      JsFormalParameter(binding=JsIdentifierBinding(), initializer=JsInitializerClause(expression=plain_literal_value()))
+    }
+  }
+}
+
+// Element assignment reports at warn, not error, only because src/ still holds sites of that shape (keys from
+// constant lists, never data).
+predicate report($span, $severity) {
+  register_diagnostic(span=$span, message="a merge by assignment goes through the __proto__ setter and drops that key: build the object with Object.fromEntries, or merge into Object.create(null)", severity=$severity)
+}
+
+or {
+  // The node form: a snippet's argument list matches one arity only.
+  JsCallExpression(callee=`Object.assign`, arguments=JsCallArguments(args=[
+    $target, ...
+  ])) as $call where {
+    $target <: or {
+      plain_literal_value(),
+      declared_as_plain_literal()
+    },
+    report($call, "error")
+  },
+  `$target[$key] = $value` as $assignment where {
+    $target <: declared_as_plain_literal(),
+    report($assignment, "warn")
+  }
+}

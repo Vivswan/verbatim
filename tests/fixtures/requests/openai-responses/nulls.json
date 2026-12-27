@@ -1,0 +1,35 @@
+{
+  "model": "example-model",
+  "instructions": null,
+  "max_output_tokens": null,
+  "reasoning": {
+    "summary": null
+  },
+  "tools": [
+    {
+      "type": "function",
+      "name": "noop",
+      "parameters": {
+        "type": "object"
+      },
+      "strict": null
+    }
+  ],
+  "input": [
+    {
+      "type": "reasoning",
+      "id": "rs_4",
+      "summary": [
+        {
+          "type": "summary_text",
+          "text": ""
+        }
+      ],
+      "encrypted_content": null
+    },
+    {
+      "role": "user",
+      "content": "Hi"
+    }
+  ]
+}

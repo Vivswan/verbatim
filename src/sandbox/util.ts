@@ -1,0 +1,205 @@
+// What every sandbox module spawns with and resolves scripts by: a spawn that collects both streams and the exit
+// code, the package root, the shipped copy of a script, which is dist/ in the published package and src/ on a
+// checkout, and the first line of a stream for a diagnostic.
+
+import { spawn } from "node:child_process";
+import { existsSync, lstatSync, readlinkSync, realpathSync, type Stats } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { packageDirectorySync } from "package-directory";
+
+const MAX_LINK_HOPS = 40;
+
+/** What a collected spawn ends with; `code` is -1 when a signal ended the process. */
+export interface Collected {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** Where a collected spawn runs. */
+export interface CollectOptions {
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * The directory holding package.json, whether this module runs from src/ or from the dist/ bundle.
+ *
+ * @throws {Error} no package.json sits above this module
+ */
+export function packageRoot(): string {
+  const start = dirname(fileURLToPath(import.meta.url));
+  const root = packageDirectorySync({ cwd: start });
+  if (root === undefined) throw new Error(`no package.json above ${start}`);
+
+  return realpathSync(root);
+}
+
+/** The shipped copy of a script named by its path under src/ without the extension, or none. */
+export function findShippedScript(name: string): string | undefined {
+  const root = packageRoot();
+  const candidates = [join(root, "dist", `${name}.js`), join(root, "src", `${name}.ts`)];
+
+  return candidates.find((path) => existsSync(path));
+}
+
+/**
+ * The shipped copy of a script, `sandbox/fence/check` say.
+ *
+ * @throws {Error} neither the built copy under dist/ nor the source under src/ exists
+ */
+export function shippedScript(name: string): string {
+  const found = findShippedScript(name);
+  if (found === undefined) throw new Error(`no shipped copy of ${name} under dist/ or src/`);
+
+  return found;
+}
+
+/** `path` resolved against `root` when it stays inside it, else nothing; `root` itself does not count. */
+export function resolveInside(root: string, path: string): string | undefined {
+  const target = resolve(root, path);
+  const inside = relative(root, target);
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+    return undefined;
+  }
+
+  return target;
+}
+
+/** True when `path` is `ancestor` or sits under it; the root is the ancestor of every absolute path. */
+export function within(ancestor: string, path: string): boolean {
+  if (ancestor === sep) return path.startsWith(sep);
+
+  return path === ancestor || path.startsWith(ancestor + sep);
+}
+
+// What sits at a real directory plus one name: its entry, nothing, or a name the kernel can never open.
+function entryAt(path: string): Stats | "missing" | "unopenable" {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) ?? "missing";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return "unopenable";
+
+    throw error;
+  }
+}
+
+type Kind = "directory" | "file" | "missing";
+
+interface Walk {
+  real: string;
+  kind: Kind;
+  hops: number;
+}
+
+// One plain name applied to the real directory the walk reached: an entry moves the walk onto it, a missing name
+// places the walk there, and a link hands back its target's names to be walked next, from the root for an absolute
+// target. A name the kernel can never open, or a link past the hop limit, ends the walk with nothing.
+function step(walk: Walk, name: string): readonly string[] | undefined {
+  const candidate = walk.real === sep ? `${sep}${name}` : `${walk.real}${sep}${name}`;
+  const entry = entryAt(candidate);
+  if (entry === "unopenable") return undefined;
+
+  if (entry === "missing") {
+    walk.real = candidate;
+    walk.kind = "missing";
+    return [];
+  }
+
+  if (entry.isSymbolicLink()) {
+    walk.hops += 1;
+    if (walk.hops > MAX_LINK_HOPS) return undefined;
+
+    const target = readlinkSync(candidate).split(sep);
+    if (target[0] === "") {
+      walk.real = sep;
+      target.shift();
+    }
+
+    return target;
+  }
+
+  walk.real = candidate;
+  walk.kind = entry.isDirectory() ? "directory" : "file";
+
+  return [];
+}
+
+// Where the filesystem would place `path`, walked from the real directory `start` one name at a time as the kernel
+// walks it: `.` is nothing, `..` is the real parent, and anything after a file or a missing name is nothing. Only
+// the split on the separator is lexical. What the filesystem refuses for other reasons (permission, I/O) is thrown.
+function placedBy(start: string, path: string): string | undefined {
+  const names = path.split(sep);
+  const walk: Walk = { real: names[0] === "" ? sep : start, kind: "directory", hops: 0 };
+  if (names[0] === "") names.shift();
+
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index] ?? "";
+    if (walk.kind !== "directory") return undefined;
+    if (name === "" || name === ".") continue;
+
+    if (name === "..") {
+      walk.real = dirname(walk.real);
+      continue;
+    }
+
+    const linked = step(walk, name);
+    if (linked === undefined) return undefined;
+
+    names.splice(index + 1, 0, ...linked);
+  }
+
+  return walk.real;
+}
+
+/**
+ * `path` under `root` as the kernel would place it, when that sits strictly inside the real `root`, else nothing: a
+ * path that climbs out, a link that points out, a dangling link that points out, a name under a file, a name after a
+ * missing one, a loop of links, a name the kernel can never open, and a path with a NUL byte are all nothing.
+ */
+export function realInside(root: string, path: string): string | undefined {
+  if (path === "" || path.includes("\0")) return undefined;
+
+  const realRoot = realpathSync.native(root);
+  const placed = placedBy(realRoot, path);
+
+  return placed !== undefined && placed !== realRoot && within(realRoot, placed)
+    ? placed
+    : undefined;
+}
+
+/** The first non-blank line of a stream, or an empty string. */
+export function firstLine(text: string): string {
+  return text.split("\n").find((line) => line.trim() !== "") ?? "";
+}
+
+/**
+ * Run `argv` to its end and collect what it wrote; a command that cannot start rejects.
+ *
+ * @throws {Error} the command could not be spawned
+ */
+export function runCollected(argv: readonly string[], options: CollectOptions): Promise<Collected> {
+  const [command, ...args] = argv;
+  if (command === undefined) throw new Error("runCollected: empty argv");
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      resolve({
+        code: code ?? -1,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8"),
+      });
+    });
+  });
+}

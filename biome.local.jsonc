@@ -28,6 +28,13 @@
       "style": { "useImportType": "error", "useNodejsImportProtocol": "error" }
     }
   },
+  "plugins": [
+    {
+      "path": "./biome/no_assignment_merge.grit",
+      "includes": ["src/**"],
+      "resolutionKind": "config"
+    }
+  ],
   "overrides": [
     {
       "includes": ["src/**"],

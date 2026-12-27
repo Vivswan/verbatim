@@ -1,0 +1,83 @@
+// A container with no network, one backend per runtime so the pick settles each by its control: a docker whose
+// daemon is down does not hide a podman that works. verbatim itself runs inside, from the package root mounted
+// read-only at its own path, so the recorder it starts is inside too; the temp tree and the cache are mounted
+// read-write at their own paths, so every path in the inner program's input holds inside. Each runtime maps the
+// host user its own way, so the files the run writes stay the host user's. The image is never pulled by a run: it
+// is fetched before the fence, by the profile's prefetch or the end-to-end job, and a runtime without it is absent.
+
+import { spawnSync } from "node:child_process";
+import type { FenceBackend, FencedProgram, FenceMounts } from "./records.ts";
+import { toolAbsent } from "./util.ts";
+
+/** The image the container backends run; it must already be present, since the fence pulls nothing. */
+export const CONTAINER_IMAGE = "node:24-slim";
+const INTERPRETER = "node";
+
+interface Runtime {
+  readonly tool: string;
+  userFlags(): readonly string[];
+}
+
+const DOCKER: Runtime = {
+  tool: "docker",
+  userFlags: () => {
+    const uid = process.getuid?.();
+    const gid = process.getgid?.();
+
+    return uid === undefined || gid === undefined ? [] : ["--user", `${uid}:${gid}`];
+  },
+};
+
+const PODMAN: Runtime = {
+  tool: "podman",
+  userFlags: () => ["--userns=keep-id"],
+};
+
+function bindFlags(mounts: FenceMounts): readonly string[] {
+  const bind = (path: string, readOnly: boolean): readonly string[] => [
+    "--mount",
+    `type=bind,source=${path},target=${path}${readOnly ? ",readonly" : ""}`,
+  ];
+
+  return [
+    ...mounts.writable.flatMap((path) => bind(path, false)),
+    ...mounts.readOnly.flatMap((path) => bind(path, true)),
+  ];
+}
+
+// The image must be in the runtime's store already: the fence pulls nothing, so a runtime that cannot show it is
+// not tried. A failed inspection does not tell a missing image from a stopped daemon, and its stderr can carry a
+// local path, so the reason states the fact alone with the exit code.
+function imageAbsent(tool: string): string | undefined {
+  const inspected = spawnSync(tool, ["image", "inspect", CONTAINER_IMAGE], { stdio: "ignore" });
+  if (inspected.status === 0) return undefined;
+
+  return `image ${CONTAINER_IMAGE} not inspectable under ${tool} (exit ${inspected.status ?? "none"})`;
+}
+
+function backendOn(runtime: Runtime): FenceBackend {
+  return {
+    name: "container",
+    tool: runtime.tool,
+    absent: () => toolAbsent(runtime.tool) ?? imageAbsent(runtime.tool),
+    wrap: (program: FencedProgram) => [
+      runtime.tool,
+      "run",
+      "--rm",
+      "--pull=never",
+      "--network",
+      "none",
+      ...runtime.userFlags(),
+      "--workdir",
+      program.cwd,
+      ...bindFlags(program.mounts()),
+      CONTAINER_IMAGE,
+      INTERPRETER,
+      program.script,
+      ...program.args,
+    ],
+  };
+}
+
+/** The container backends, docker then podman; `auto` and `--isolate container` try them in this order. */
+export const containers: readonly FenceBackend[] = [backendOn(DOCKER), backendOn(PODMAN)];

@@ -132,3 +132,25 @@ Nothing measured yet.
 - `resume` whether resuming a conversation headless also asks the vendor's backend is unverified
 - `store` the step records are a private protobuf schema, read through a recovered description
 - `compaction` no compaction trigger is known
+
+## example
+
+The example harness is a script verbatim ships; it has no prompt slots and nothing that varies between runs. Its rows below are the sandbox's own unverified facts, which every harness's build runs through.
+
+### slots
+
+Nothing: the example's prompt carries no slot.
+
+### unstable
+
+Nothing: the example writes no ids and no timestamps.
+
+### open
+
+Nothing measured yet.
+
+### unverified
+
+- `fence-unshare` `--map-current-user` and `--keep-caps` are documented in unshare(1); the first util-linux release carrying each is unverified, and a machine whose unshare lacks one fails the control with unshare's own message
+- `fence-netns` the control reads a routable connect from a fresh network namespace as having no route (ENETUNREACH) at once, and does not accept EHOSTUNREACH, which a router can answer on a connected host; it is measured on every run and asserted nowhere else
+- `fence-container` the container backends (docker with `--user`, podman with `--userns=keep-id`, both with `--pull=never`, so the `node:24-slim` image must already be present) are unverified until a run with a container runtime

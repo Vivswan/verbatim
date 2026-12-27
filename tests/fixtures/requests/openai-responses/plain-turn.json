@@ -1,0 +1,12 @@
+{
+  "model": "example-model",
+  "max_output_tokens": 256,
+  "stream": true,
+  "instructions": "You are a careful assistant.",
+  "input": [
+    {
+      "role": "user",
+      "content": "Say hello."
+    }
+  ]
+}
