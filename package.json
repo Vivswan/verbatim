@@ -35,13 +35,13 @@
     "knip": "bun node_modules/.bin/knip --treat-config-hints-as-errors"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.11",
     "@types/bun": "1.5.0",
     "@types/node": "24.19.5",
     "@types/which": "3.0.5",
     "@types/write-file-atomic": "4.0.3",
     "eventsource-parser": "4.1.4",
-    "knip": "6.46.1",
+    "knip": "6.57.0",
     "typescript": "7.1.2"
   },
   "dependencies": {
