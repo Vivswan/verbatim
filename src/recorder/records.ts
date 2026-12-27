@@ -1,7 +1,8 @@
 // The recorder's records: a turn as the probe scripts it, a call as requests.jsonl keeps it, and the options a
 // server starts with. A turn's usage rides in the neutral Metrics so each dialect's own renderUsage writes it in
 // that provider's wire names, and the probe prescribes one set of numbers for every dialect.
-import type { Dialect, Harness, JsonObject, Metrics, Request } from "../request/records.ts";
+import type { JsonObject } from "../json.ts";
+import type { Dialect, DialectName, HarnessId, Metrics, Request } from "../request/records.ts";
 
 /** Why the model stopped, in neutral words; each voice spells them in its provider's own. */
 export type StopReason = "end_turn" | "tool_use" | "max_tokens";
@@ -45,7 +46,7 @@ interface CallRecord {
 /** A call a voice answered: a scripted turn, the done turn once the queue was empty, or a side route's answer. */
 export interface Answered extends CallRecord {
   readonly answer: "scripted" | "done" | "side";
-  readonly dialect: string;
+  readonly dialect: DialectName;
   readonly request: Request;
   readonly streamed: boolean;
 }
@@ -53,7 +54,7 @@ export interface Answered extends CallRecord {
 /** A call at a voice's path whose body the dialect refused, answered 400. */
 export interface Rejected extends CallRecord {
   readonly answer: "rejected";
-  readonly dialect: string;
+  readonly dialect: DialectName;
   readonly request: null;
   readonly streamed: false;
 }
@@ -97,12 +98,9 @@ export interface Stamp {
 }
 
 /** The answer side of one dialect: the recorder speaks in it for every call at the dialect's path. */
-export interface Voice {
-  /** The dialect's name, as requests.jsonl records it. */
-  readonly name: string;
-
-  /** The request side: the path the voice answers at, the parse, and the usage rendering. */
-  readonly dialect: Dialect;
+export interface Voice<N extends DialectName = DialectName> {
+  /** The request side: the recorded name, the path the voice answers at, the parse, and the usage rendering. */
+  readonly dialect: Dialect<N>;
 
   /** The one JSON object a non-streaming call gets. */
   message(turn: ScriptedTurn, request: Request, stamp: Stamp): JsonObject;
@@ -120,7 +118,7 @@ export interface RecorderOptions {
   readonly directory: string;
 
   /** The harness every parsed request is attributed to. */
-  readonly harness: Harness;
+  readonly harness: HarnessId;
 
   /** The turns to answer with, in order. */
   readonly turns: readonly ScriptedTurn[];

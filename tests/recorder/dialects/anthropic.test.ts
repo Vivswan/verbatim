@@ -2,10 +2,10 @@
 // the streaming reference lists, or a usage number written under the wrong provider name would pass the recorder
 // and fail inside the harness, where nothing points back here.
 import { expect, test } from "bun:test";
+import type { JsonObject } from "../../../src/json.ts";
 import { anthropicVoice } from "../../../src/recorder/dialects/anthropic.ts";
 import type { ScriptedTurn, Stamp } from "../../../src/recorder/records.ts";
 import { anthropic } from "../../../src/request/dialects/anthropic.ts";
-import type { JsonObject } from "../../../src/request/records.ts";
 import { fixtures, HARNESS } from "../../request/fixtures.ts";
 import { toolTurn } from "../turns.ts";
 

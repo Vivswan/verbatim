@@ -1,5 +1,6 @@
 // Which ATIF a file is, from its first line alone, in the order the spec's migration reference fixes.
-import { isJsonObject, stripBom } from "./util.ts";
+import { isJsonObject } from "../json.ts";
+import { stripBom } from "./util.ts";
 
 /**
  * `v2-trajectories` and `v2-events` are NDJSON with a `meta` header; `v2-events-headerless` opens with an event

@@ -3,13 +3,13 @@
 // recorder's own choices, which the code cannot show as such:
 //   a message of tool calls alone has null content, in the completion and in the opening role chunk
 //   the usage chunk, and the null usage on the other chunks, only under stream_options.include_usage true
+
+import { isJsonObject, type JsonObject } from "../../json.ts";
 import { openaiChat } from "../../request/dialects/openai-chat.ts";
-import { isObject } from "../../request/dialects/util.ts";
-import type { JsonObject, Request } from "../../request/records.ts";
+import type { Request } from "../../request/records.ts";
 import type { ScriptedTurn, SseEvent, Stamp, StopReason, Voice } from "../records.ts";
 import { openaiError, serialDigits } from "./util.ts";
 
-const NAME = "openai-chat";
 const DONE = "[DONE]";
 const FINISH_REASONS: Readonly<Record<StopReason, string>> = {
   end_turn: "stop",
@@ -98,7 +98,7 @@ function deltas(message: AssistantMessage): JsonObject[] {
 function countsUsage(request: Request): boolean {
   const options = request.params.extras?.stream_options;
 
-  return isObject(options) && options.include_usage === true;
+  return isJsonObject(options) && options.include_usage === true;
 }
 
 function events(turn: ScriptedTurn, request: Request, stamp: Stamp): SseEvent[] {
@@ -120,8 +120,7 @@ function events(turn: ScriptedTurn, request: Request, stamp: Stamp): SseEvent[] 
 }
 
 /** The Chat voice, answering at /v1/chat/completions. */
-export const openaiChatVoice: Voice = {
-  name: NAME,
+export const openaiChatVoice: Voice<typeof openaiChat.name> = {
   dialect: openaiChat,
   message,
   events,

@@ -3,16 +3,8 @@
 // kept for fidelity, the content and arguments spellings every provider shares, and the data URL form two
 // providers use for an inline image.
 import { isDeepStrictEqual } from "node:util";
-import type {
-  Extras,
-  ImageSource,
-  JsonObject,
-  JsonValue,
-  Metrics,
-  Part,
-  Role,
-  TextPart,
-} from "../records.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../json.ts";
+import type { Extras, ImageSource, Metrics, Part, Role, TextPart } from "../records.ts";
 
 const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
 
@@ -32,11 +24,6 @@ export interface UsageKeys {
   readonly outputDetails: string;
 }
 
-/** Whether value is a JSON object: not null, not a list. */
-export function isObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
  * Typed reads off one wire object. A read consumes its key; `rest()` is every key no read consumed. A null under an
  * optional key reads as absent and is not consumed, so it stays in the extras and render reproduces it.
@@ -47,7 +34,7 @@ export class WireReader {
   readonly #consumed = new Set<string>();
 
   constructor(value: unknown, context: string) {
-    if (!isObject(value)) throw new Error(`${context}: expected an object`);
+    if (!isJsonObject(value)) throw new Error(`${context}: expected an object`);
 
     this.#object = value;
     this.#context = context;
@@ -116,7 +103,7 @@ export class WireReader {
   /** The object under a required key. */
   object(key: string): JsonObject {
     const value = this.value(key);
-    if (!isObject(value)) throw new Error(`${this.#context}: ${key} must be an object`);
+    if (!isJsonObject(value)) throw new Error(`${this.#context}: ${key} must be an object`);
 
     return value;
   }
@@ -230,7 +217,7 @@ export function nestedRest(outer: WireReader, key: string, inner: WireReader): E
 /** The extras nested under key, and the others, for render to spread at their two levels. */
 export function splitExtras(extras: Extras | undefined, key: string): [Extras, Extras] {
   const [inner, outer] = takeExtra(extras, key);
-  if (!isObject(inner)) return [{}, extras ?? {}];
+  if (!isJsonObject(inner)) return [{}, extras ?? {}];
 
   return [inner, outer];
 }
@@ -291,7 +278,7 @@ export function parseArguments(text: JsonValue | undefined, context: string): Js
     throw new Error(`${context}: arguments are not JSON`);
   }
 
-  if (!isObject(parsed)) throw new Error(`${context}: arguments must encode an object`);
+  if (!isJsonObject(parsed)) throw new Error(`${context}: arguments must encode an object`);
 
   return parsed;
 }

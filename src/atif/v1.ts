@@ -3,6 +3,7 @@
 // continuation chains concatenated into one trajectory, embedded subagents flattened into sibling trajectories.
 // The v1 shapes and their parser, which refuses a malformed document, live in v1-document.ts.
 import { isDeepStrictEqual } from "node:util";
+import { isJsonObject } from "../json.ts";
 import { hydrate } from "./hydrate.ts";
 import {
   type Action,
@@ -31,13 +32,7 @@ import {
   V1_EXTENSION_NAMESPACE,
   type VcsMetadata,
 } from "./records.ts";
-import {
-  floatLiteral,
-  isJsonObject,
-  isNonNegativeInt64,
-  isNonNegativeNumber,
-  type Mutable,
-} from "./util.ts";
+import { floatLiteral, isNonNegativeInt64, isNonNegativeNumber, type Mutable } from "./util.ts";
 import {
   normalizeV1Timestamp,
   parseV1Document,

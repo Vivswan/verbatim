@@ -3,19 +3,13 @@
 // in the nearest record's `extras`, and render writes the extras first and the neutral fields over them, so a field
 // a caller set wins over what the provider sent.
 
-/** Any value JSON can carry. */
-export type JsonValue = string | number | boolean | null | readonly JsonValue[] | JsonObject;
-
-/** A JSON object: string keys, JSON values. */
-export interface JsonObject {
-  readonly [key: string]: JsonValue;
-}
+import type { JsonObject } from "../json.ts";
 
 /** Provider keys the neutral fields did not consume, written back under the rendered fields. */
 export type Extras = JsonObject;
 
 /** The harness that sent, or will send, the request; callers fill it, dialects leave it as given. */
-export interface Harness {
+export interface HarnessId {
   readonly name: string;
   readonly version: string;
 }
@@ -145,7 +139,7 @@ export interface Params {
  * body had no such key and empty where it had an empty one, so render writes back exactly what was there.
  */
 export interface Request {
-  readonly harness: Harness;
+  readonly harness: HarnessId;
   readonly model: string;
   readonly system?: readonly SystemBlock[];
   readonly tools?: readonly Tool[];
@@ -165,11 +159,12 @@ export interface Metrics {
 /** A provider wire format by name: the file stems under `dialects/`, tied to their files by the map keyed on it. */
 export type DialectName = "anthropic" | "openai-responses" | "openai-chat";
 
-/** One provider wire format: where its requests go, both directions of the body, and both directions of usage. */
-export interface Dialect {
+/** One provider wire format: its name, where its requests go, and both directions of the body and of usage. */
+export interface Dialect<N extends DialectName = DialectName> {
+  readonly name: N;
   readonly path: string;
   readonly contentType: string;
-  parse(wire: unknown, harness: Harness): Request;
+  parse(wire: unknown, harness: HarnessId): Request;
   render(request: Request): JsonObject;
   parseUsage(usage: unknown): Metrics;
   renderUsage(metrics: Metrics): JsonObject;

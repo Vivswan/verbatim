@@ -1,6 +1,6 @@
-// Small helpers the ATIF stages share: JSON shape guards, exact JSON parsing, number predicates, and the
-// RFC 3339 clock.
-import { AtifError, type JsonObject, type RuleSlug } from "./records.ts";
+// Small helpers the ATIF stages share: BOM stripping, exact JSON parsing, number predicates, and the RFC 3339
+// clock.
+import { AtifError, type RuleSlug } from "./records.ts";
 
 // RFC 3339 date-time: the spec's Timestamp. The regex is the whole grammar, so Date never guesses a format.
 const RFC3339 =
@@ -39,11 +39,6 @@ export function stripBom(text: string): { readonly text: string; readonly stripp
   const stripped = text.startsWith(BOM);
 
   return { text: stripped ? text.slice(BOM.length) : text, stripped };
-}
-
-/** True for a plain JSON object: not null, not an array. */
-export function isJsonObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** True for an integer from 0 up to, not including, 2^63. */

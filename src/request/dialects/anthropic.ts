@@ -1,12 +1,11 @@
 // Anthropic Messages, POST /v1/messages. Content blocks map one to one onto neutral parts; `cache_control` and every
 // other key the neutral form lacks ride in extras, so a rendered body differs from the parsed one only in key order.
+import { isJsonObject, type JsonObject, type JsonValue } from "../../json.ts";
 import {
   type Dialect,
-  type Harness,
+  type HarnessId,
   type ImagePart,
   type ImageSource,
-  type JsonObject,
-  type JsonValue,
   type Message,
   type Metrics,
   type OpaquePart,
@@ -26,7 +25,6 @@ import {
   bareText,
   compact,
   hasExtras,
-  isObject,
   neutralRole,
   optionalContent,
   requiredContent,
@@ -35,10 +33,21 @@ import {
   wire,
 } from "./util.ts";
 
+const NAME = "anthropic";
 const PATH = "/v1/messages";
 const CONTENT_TYPE = "application/json";
 const BASE64_SOURCE_KEYS = "data,media_type,type";
 const URL_SOURCE_KEYS = "type,url";
+const CREATE_ONLY_KEYS = [
+  "max_tokens",
+  "stop_sequences",
+  "stream",
+  "metadata",
+  "service_tier",
+  "container",
+  "diagnostics",
+  "inference_geo",
+];
 
 function parseText(block: JsonObject): TextPart {
   const read = new WireReader(block, "text block");
@@ -71,7 +80,7 @@ function parseImage(block: JsonObject): ImagePart | OpaquePart {
 }
 
 function parseResultPart(value: JsonValue): ResultPart {
-  if (!isObject(value)) throw new Error("tool_result content: each block must be an object");
+  if (!isJsonObject(value)) throw new Error("tool_result content: each block must be an object");
 
   if (value.type === "text") return parseText(value);
 
@@ -101,7 +110,7 @@ function parseToolCall(block: JsonObject): ToolCallPart {
 }
 
 function parsePart(value: JsonValue): Part {
-  if (!isObject(value)) throw new Error("content: each block must be an object");
+  if (!isJsonObject(value)) throw new Error("content: each block must be an object");
 
   switch (value.type) {
     case "text":
@@ -134,7 +143,7 @@ function parseMessage(value: JsonValue): Message {
 }
 
 function parseSystemBlock(value: JsonValue): SystemBlock {
-  if (!isObject(value) || value.type !== "text") {
+  if (!isJsonObject(value) || value.type !== "text") {
     throw new Error("system: each block must be a text block");
   }
 
@@ -151,7 +160,7 @@ function parseSystem(read: WireReader): readonly SystemBlock[] | undefined {
 
 // A tool without an input schema is one of the provider's own (a server or built-in tool), carried whole.
 function parseTool(value: JsonValue): Tool {
-  if (!isObject(value)) throw new Error("tools: each tool must be an object");
+  if (!isJsonObject(value)) throw new Error("tools: each tool must be an object");
 
   if (value.input_schema === undefined) return { type: "opaque", body: value };
 
@@ -176,8 +185,7 @@ function parseThinking(value: JsonObject | undefined): ReasoningParams | undefin
   return withExtras({ budget_tokens: read.number("budget_tokens") }, read.rest());
 }
 
-function parseParams(read: WireReader): Params {
-  const max_tokens = read.number("max_tokens");
+function parseParams(read: WireReader, max_tokens: number | undefined): Params {
   const temperature = read.optionalNumber("temperature");
   const stream = read.optionalBoolean("stream");
   const reasoning = parseThinking(read.optionalObject("thinking"));
@@ -185,14 +193,47 @@ function parseParams(read: WireReader): Params {
   return withExtras(compact({ max_tokens, temperature, stream, reasoning }), read.rest());
 }
 
-function parse(value: unknown, harness: Harness): Request {
-  const read = new WireReader(value, "request body");
+// A count body carries none of the keys only a Messages body takes; the ones present are named together.
+function refuseCreateOnlyKeys(read: WireReader): void {
+  const present = CREATE_ONLY_KEYS.filter((key) => read.peek(key) !== undefined);
+  if (present.length > 0) {
+    throw new Error(`count_tokens body: no place for ${present.join(", ")} in a count request`);
+  }
+}
+
+function parseBody(read: WireReader, harness: HarnessId, max_tokens?: number): Request {
   const model = read.string("model");
   const system = parseSystem(read);
   const tools = read.optionalList("tools")?.map(parseTool);
   const messages = read.requiredList("messages").map(parseMessage);
 
-  return compact({ harness, model, system, tools, messages, params: parseParams(read) });
+  return compact({
+    harness,
+    model,
+    system,
+    tools,
+    messages,
+    params: parseParams(read, max_tokens),
+  });
+}
+
+function parse(value: unknown, harness: HarnessId): Request {
+  const read = new WireReader(value, "request body");
+
+  return parseBody(read, harness, read.number("max_tokens"));
+}
+
+/**
+ * The POST /v1/messages/count_tokens body: the Messages body of a call that samples nothing, so without the keys
+ * only a Messages body takes.
+ *
+ * @throws {Error} a key only a Messages body takes, named, or whatever the Messages reader refuses
+ */
+export function parseCount(value: unknown, harness: HarnessId): Request {
+  const read = new WireReader(value, "count_tokens body");
+  refuseCreateOnlyKeys(read);
+
+  return parseBody(read, harness);
 }
 
 function renderText(part: TextPart): JsonObject {
@@ -321,24 +362,34 @@ function parseUsage(value: unknown): Metrics {
   };
 }
 
-// Usage renders in the provider's full shape: Metrics carries no extras to reproduce a sparser one.
+// Usage renders in every field the Messages reference lists: Metrics carries no extras to reproduce a sparser one,
+// and the fields it has no count for (cache_creation is the cache write split by TTL) are the reference's null.
 function renderUsage(metrics: Metrics): JsonObject {
-  const cached = metrics.cache_read_tokens + metrics.cache_write_tokens;
-  if (cached > metrics.input_tokens) {
-    throw new Error("usage: input_tokens must cover the cache read and cache write counts");
+  const { input_tokens, cache_read_tokens, cache_write_tokens } = metrics;
+  const cached = cache_read_tokens + cache_write_tokens;
+  if (cached > input_tokens) {
+    throw new Error(
+      `usage: input_tokens ${input_tokens} must cover cache_read_tokens ${cache_read_tokens} and cache_write_tokens ${cache_write_tokens}`,
+    );
   }
 
   return {
-    input_tokens: metrics.input_tokens - cached,
+    input_tokens: input_tokens - cached,
     output_tokens: metrics.output_tokens,
-    cache_creation_input_tokens: metrics.cache_write_tokens,
-    cache_read_input_tokens: metrics.cache_read_tokens,
+    cache_creation_input_tokens: cache_write_tokens,
+    cache_read_input_tokens: cache_read_tokens,
     output_tokens_details: { thinking_tokens: metrics.reasoning_tokens },
+    cache_creation: null,
+    server_tool_use: null,
+    service_tier: null,
+    inference_geo: null,
+    speed: null,
   };
 }
 
 /** The Anthropic Messages dialect. */
-export const anthropic: Dialect = {
+export const anthropic: Dialect<typeof NAME> = {
+  name: NAME,
   path: PATH,
   contentType: CONTENT_TYPE,
   parse,

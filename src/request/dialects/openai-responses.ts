@@ -2,13 +2,12 @@
 // each item is one neutral message: a message item by its role, a function_call or reasoning item an assistant
 // message, a function_call_output item a user message. An item of a kind the neutral form lacks is an opaque part
 // from the `input` list; a content part of such a kind is an opaque part with no list named.
+import { isJsonObject, type JsonObject, type JsonValue } from "../../json.ts";
 import {
   type Dialect,
   type Extras,
-  type Harness,
+  type HarnessId,
   type ImagePart,
-  type JsonObject,
-  type JsonValue,
   type Message,
   type Metrics,
   type OpaquePart,
@@ -32,7 +31,6 @@ import {
   compact,
   hasExtras,
   imageSourceFromUrl,
-  isObject,
   neutralRole,
   parseArguments,
   parseOpenaiUsage,
@@ -47,6 +45,7 @@ import {
   wire,
 } from "./util.ts";
 
+const NAME = "openai-responses";
 const PATH = "/v1/responses";
 const CONTENT_TYPE = "application/json";
 const INPUT_SLOT = "input";
@@ -68,7 +67,7 @@ type ItemPart = ToolCallPart | ToolResultPart | ReasoningPart | OpaquePart;
 
 // A part of a kind with no neutral form (a file, an image by file id, a refusal) is carried whole in its place.
 function parseContentPart(value: JsonValue): ContentPart {
-  if (!isObject(value)) throw new Error("content: each part must be an object");
+  if (!isJsonObject(value)) throw new Error("content: each part must be an object");
 
   const read = new WireReader(value, `${String(value.type)} part`);
   if (typeof value.type === "string" && TEXT_PART_TYPES.has(value.type)) {
@@ -118,7 +117,7 @@ function parseFunctionCallOutput(read: WireReader): Message {
 // Any other summary stays whole in the extras; its texts joined by a blank line stand in as the neutral text.
 function isSoleSummaryText(entries: readonly JsonValue[]): boolean {
   const [only] = entries;
-  if (entries.length !== 1 || !isObject(only)) return false;
+  if (entries.length !== 1 || !isJsonObject(only)) return false;
 
   return (
     only.type === "summary_text" &&
@@ -131,7 +130,7 @@ function isSoleSummaryText(entries: readonly JsonValue[]): boolean {
 // The text a summary stands for: its entries' texts joined by a blank line.
 function summaryText(summary: readonly JsonValue[]): string {
   return summary
-    .map((entry) => (isObject(entry) && typeof entry.text === "string" ? entry.text : ""))
+    .map((entry) => (isJsonObject(entry) && typeof entry.text === "string" ? entry.text : ""))
     .join("\n\n");
 }
 
@@ -153,7 +152,7 @@ function parseReasoning(read: WireReader): Message {
 }
 
 function parseItem(value: JsonValue): Message {
-  if (!isObject(value)) throw new Error("input: each item must be an object");
+  if (!isJsonObject(value)) throw new Error("input: each item must be an object");
 
   const read = new WireReader(value, `${String(value.type ?? "message")} item`);
   switch (value.type) {
@@ -183,7 +182,7 @@ function parseInput(read: WireReader): readonly Message[] | undefined {
 }
 
 function parseTool(value: JsonValue): Tool {
-  if (!isObject(value)) throw new Error("tools: each tool must be an object");
+  if (!isJsonObject(value)) throw new Error("tools: each tool must be an object");
 
   if (value.type !== "function") return { type: "opaque", body: value };
 
@@ -214,7 +213,7 @@ function parseParams(read: WireReader): Params {
   return withExtras(compact({ max_tokens, temperature, stream, reasoning }), read.rest());
 }
 
-function parse(value: unknown, harness: Harness): Request {
+function parse(value: unknown, harness: HarnessId): Request {
   const read = new WireReader(value, "request body");
   const model = read.string("model");
   const instructions = read.optionalString("instructions");
@@ -401,7 +400,8 @@ function renderUsage(metrics: Metrics): JsonObject {
 }
 
 /** The OpenAI Responses dialect. */
-export const openaiResponses: Dialect = {
+export const openaiResponses: Dialect<typeof NAME> = {
+  name: NAME,
   path: PATH,
   contentType: CONTENT_TYPE,
   parse,

@@ -3,7 +3,7 @@
 // their shape.
 
 import type { Turn } from "../../harnesses/records.ts";
-import type { JsonObject } from "../../request/records.ts";
+import type { JsonObject } from "../../json.ts";
 
 /** What the harness must send back after running the scripted tool call; a mismatch fails the probe. */
 export interface ToolCallExpectation {

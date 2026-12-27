@@ -12,11 +12,12 @@
 import type { ErrorObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import { isJsonObject } from "../json.ts";
 import atifRecord from "./atif-record.schema.json" with { type: "json" };
 import canonicalActions from "./canonical-actions.schema.json" with { type: "json" };
 import commonDefs from "./common-defs.schema.json" with { type: "json" };
 import { AtifError, type AtifRecord, type JsonObject, type RuleSlug } from "./records.ts";
-import { floatLiteral, isJsonObject, isTimestamp } from "./util.ts";
+import { floatLiteral, isTimestamp } from "./util.ts";
 
 // strictRequired is off as in the spec's own validator: its anyOf branches require properties they do not declare.
 const ajv = addFormats(new Ajv2020({ allErrors: true, strict: true, strictRequired: false }));

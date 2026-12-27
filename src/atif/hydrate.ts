@@ -2,6 +2,8 @@
 // the in-file lineage as the spec's reference implementation computes them. Structure (lineage indices, step
 // ranges) is always derived; status, times, and rollups fill in where absent, or replace what is declared when
 // `recompute` is set. Idempotent, so a document read from a hydrated file writes back unchanged.
+
+import { isJsonObject } from "../json.ts";
 import type {
   AtifTrajectory,
   FinalMetrics,
@@ -15,7 +17,7 @@ import type {
   TrajectoryWithSteps,
 } from "./records.ts";
 import { V1_EXTENSION_NAMESPACE } from "./records.ts";
-import { compareTimestamps, elapsedMs, isJsonObject, isTimestamp, type Mutable } from "./util.ts";
+import { compareTimestamps, elapsedMs, isTimestamp, type Mutable } from "./util.ts";
 
 const FAILED_STOP_REASONS = new Set(["max_tokens", "errored", "timed_out", "refused"]);
 const TOKEN_FIELDS = [

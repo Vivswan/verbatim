@@ -3,6 +3,7 @@
 // makes the body records authoritative, and the writer rebuilds it. readAtifFile detects the format first.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
+import { isJsonObject } from "../json.ts";
 import { type BlobStore, isArchive, openBlobDirectory, readArchive } from "./blobs.ts";
 import { type AtifFormat, detectAtifFormat } from "./detect.ts";
 import {
@@ -22,7 +23,7 @@ import {
   type TrajectoryRecord,
   type TrajectoryWithSteps,
 } from "./records.ts";
-import { compareTimestamps, isJsonObject, parseJson, stripBom } from "./util.ts";
+import { compareTimestamps, parseJson, stripBom } from "./util.ts";
 import { parseAtifV1 } from "./v1.ts";
 import { validateRecord } from "./validate.ts";
 
@@ -110,9 +111,11 @@ function dropUnknownMetaFields(record: JsonObject, warnings: Finding[]): void {
   const meta = record.meta;
   if (!isJsonObject(meta)) return;
 
-  for (const field of Object.keys(meta)) {
+  // The check narrows to read-only JSON; the record owns its meta and drops the fields in place.
+  const fields: JsonObject = meta;
+  for (const field of Object.keys(fields)) {
     if (META_FIELDS.has(field)) continue;
-    delete meta[field];
+    delete fields[field];
     warnings.push({
       rule: "unknown-field",
       message: `ignored unknown meta field "${field}"`,

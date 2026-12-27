@@ -4,7 +4,8 @@
 
 import { isAbsolute, join } from "node:path";
 import { printHarnessRef } from "../harnesses/records.ts";
-import type { Harness, JsonObject, TextPart, Tool } from "../request/records.ts";
+import type { JsonObject } from "../json.ts";
+import type { HarnessId, TextPart, Tool } from "../request/records.ts";
 
 const CACHE_DIR = "verbatim";
 const PROFILES_DIR = "profiles";
@@ -82,7 +83,7 @@ export interface Gaps<Open extends readonly Gap[] = readonly Gap[]> {
 
 /** What the probe established about a harness version, before the gaps decide which profile shape it is. */
 export interface ProfileFields {
-  readonly harness: Harness;
+  readonly harness: HarnessId;
   readonly binary: string;
   readonly os: string;
   readonly built_at: string;
@@ -145,11 +146,11 @@ export function cacheRoot(env: Readonly<Record<string, string | undefined>>): Ca
 }
 
 /** The one file a conversion reads for a harness version. */
-export function profilePath(root: CacheRoot, harness: Harness): string {
+export function profilePath(root: CacheRoot, harness: HarnessId): string {
   return join(root, PROFILES_DIR, `${printHarnessRef(harness)}.json`);
 }
 
 /** Where `prefetch --keep` leaves the fetched binary and the probe's session files and requests. */
-export function keptDir(root: CacheRoot, harness: Harness): string {
+export function keptDir(root: CacheRoot, harness: HarnessId): string {
   return join(root, KEPT_DIR, printHarnessRef(harness));
 }

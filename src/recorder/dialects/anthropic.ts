@@ -3,19 +3,17 @@
 // choices, which the code cannot show as such:
 //   message_start counts one output token and no reasoning tokens
 //   message_delta carries the full rendered usage, not output_tokens alone
-//   a count body without max_tokens borrows a budget for the parse and has it taken back
 //   container, stop_details, and diagnostics are null on the message; message_delta's delta carries container
 //   and stop_details null beside the stop fields, the reference listing diagnostics on the message alone
 //   a text block carries citations null and a tool_use block a direct caller, the fields the reference lists
+
+import type { JsonObject } from "../../json.ts";
 import { anthropic } from "../../request/dialects/anthropic.ts";
-import { compact, isObject } from "../../request/dialects/util.ts";
-import type { Harness, JsonObject, Request } from "../../request/records.ts";
+import type { Request } from "../../request/records.ts";
 import type { ScriptedTurn, SseEvent, Stamp, Voice } from "../records.ts";
 import { serialDigits } from "./util.ts";
 
-const NAME = "anthropic";
 const OPENING_OUTPUT_TOKENS = 1;
-const BORROWED_BUDGET = 1;
 
 type Block =
   | { readonly type: "text"; readonly text: string; readonly citations: null }
@@ -137,23 +135,8 @@ export function countTokens(next: ScriptedTurn): JsonObject {
   return { input_tokens: next.usage.input_tokens };
 }
 
-/**
- * The count endpoint's body parsed as the Messages reader reads it. That reader requires max_tokens, which a
- * count body has no place for, so one is lent for the parse and taken back from the record.
- *
- * @throws {Error} whatever the Messages reader refuses
- */
-export function parseCountBody(wire: unknown, harness: Harness): Request {
-  if (!isObject(wire) || wire.max_tokens !== undefined) return anthropic.parse(wire, harness);
-
-  const parsed = anthropic.parse({ ...wire, max_tokens: BORROWED_BUDGET }, harness);
-
-  return { ...parsed, params: compact({ ...parsed.params, max_tokens: undefined }) };
-}
-
 /** The Anthropic voice, answering at /v1/messages. */
-export const anthropicVoice: Voice = {
-  name: NAME,
+export const anthropicVoice: Voice<typeof anthropic.name> = {
   dialect: anthropic,
   message,
   events,

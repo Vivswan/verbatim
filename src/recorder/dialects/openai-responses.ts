@@ -11,12 +11,13 @@
 //   store is echoed although the schema lists it on the request alone: the reference's example payloads carry it
 //   access_programs is never echoed: null on every response
 //   every output_text part carries empty logprobs, the schema listing the field as required
+
+import type { JsonObject, JsonValue } from "../../json.ts";
 import { openaiResponses } from "../../request/dialects/openai-responses.ts";
-import type { JsonObject, JsonValue, Request } from "../../request/records.ts";
+import type { Request } from "../../request/records.ts";
 import type { ScriptedTurn, SseEvent, Stamp, Voice } from "../records.ts";
 import { openaiError, serialDigits } from "./util.ts";
 
-const NAME = "openai-responses";
 const INCOMPLETE_REASON = "max_output_tokens";
 const ECHOED: readonly Echoed[] = [
   { name: "temperature", fallback: 1, nullable: true },
@@ -220,8 +221,7 @@ function events(turn: ScriptedTurn, request: Request, stamp: Stamp): SseEvent[] 
 }
 
 /** The Responses voice, answering at /v1/responses. */
-export const openaiResponsesVoice: Voice = {
-  name: NAME,
+export const openaiResponsesVoice: Voice<typeof openaiResponses.name> = {
   dialect: openaiResponses,
   message,
   events,

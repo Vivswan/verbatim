@@ -1,6 +1,6 @@
 // Shared by the voices: the serial's digits every answer id is built on, and the error envelope both OpenAI
 // endpoints answer a refused body with. The null param and code in that envelope are the recorder's choice.
-import type { JsonObject } from "../../request/records.ts";
+import type { JsonObject } from "../../json.ts";
 
 const SERIAL_WIDTH = 6;
 

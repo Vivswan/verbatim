@@ -15,8 +15,10 @@ import {
 } from "node:http";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
-import type { Harness, JsonObject, Request } from "../request/records.ts";
-import { anthropicVoice, countTokens, parseCountBody } from "./dialects/anthropic.ts";
+import type { JsonObject } from "../json.ts";
+import { parseCount } from "../request/dialects/anthropic.ts";
+import type { DialectName, HarnessId, Request } from "../request/records.ts";
+import { anthropicVoice, countTokens } from "./dialects/anthropic.ts";
 import { openaiChatVoice } from "./dialects/openai-chat.ts";
 import { openaiResponsesVoice } from "./dialects/openai-responses.ts";
 import type { Recorded, RecorderOptions, ScriptedTurn, SseEvent, Stamp, Voice } from "./records.ts";
@@ -29,31 +31,26 @@ const CREDENTIAL_HEADERS = ["authorization", "x-api-key"];
 const JSON_TYPE = "application/json";
 const SSE_TYPE = "text/event-stream; charset=utf-8";
 const LINE_BREAK = /\r\n|\r|\n/;
+const VOICES: { readonly [N in DialectName]: Voice<N> } = {
+  anthropic: anthropicVoice,
+  "openai-responses": openaiResponsesVoice,
+  "openai-chat": openaiChatVoice,
+};
 const ROUTES: readonly Route[] = [
-  {
-    path: anthropicVoice.dialect.path,
-    voice: anthropicVoice,
-    parse: anthropicVoice.dialect.parse,
-    kind: "turn",
-  },
+  ...Object.values(VOICES).map(
+    (voice): Route => ({
+      path: voice.dialect.path,
+      voice,
+      parse: voice.dialect.parse,
+      kind: "turn",
+    }),
+  ),
   {
     path: `${anthropicVoice.dialect.path}/count_tokens`,
     voice: anthropicVoice,
-    parse: parseCountBody,
+    parse: parseCount,
     kind: "side",
     answer: countTokens,
-  },
-  {
-    path: openaiResponsesVoice.dialect.path,
-    voice: openaiResponsesVoice,
-    parse: openaiResponsesVoice.dialect.parse,
-    kind: "turn",
-  },
-  {
-    path: openaiChatVoice.dialect.path,
-    voice: openaiChatVoice,
-    parse: openaiChatVoice.dialect.parse,
-    kind: "turn",
   },
 ];
 const ROUTES_BY_PATH = new Map(ROUTES.map((route) => [route.path, route]));
@@ -61,7 +58,7 @@ const ROUTES_BY_PATH = new Map(ROUTES.map((route) => [route.path, route]));
 interface RouteBase {
   readonly path: string;
   readonly voice: Voice;
-  readonly parse: (wire: unknown, harness: Harness) => Request;
+  readonly parse: (wire: unknown, harness: HarnessId) => Request;
 }
 
 type Route =
@@ -149,7 +146,7 @@ function sse(events: readonly SseEvent[]): Reply {
   return { status: 200, contentType: SSE_TYPE, body: events.map(frame).join("") };
 }
 
-function parse(body: string, route: Route, harness: Harness): Request | Error {
+function parse(body: string, route: Route, harness: HarnessId): Request | Error {
   try {
     return route.parse(JSON.parse(body), harness);
   } catch (error) {
@@ -203,7 +200,7 @@ function rejected(call: Call, voice: Voice, error: Error): Outcome {
   return {
     recorded: {
       ...recordedBase(call),
-      dialect: voice.name,
+      dialect: voice.dialect.name,
       request: null,
       answer: "rejected",
       streamed: false,
@@ -213,7 +210,7 @@ function rejected(call: Call, voice: Voice, error: Error): Outcome {
 }
 
 function answered(call: Call, route: Route, request: Request, script: Script): Outcome {
-  const base = { ...recordedBase(call), dialect: route.voice.name, request };
+  const base = { ...recordedBase(call), dialect: route.voice.dialect.name, request };
   const { voice } = route;
 
   if (route.kind === "side") {
@@ -239,7 +236,7 @@ function answered(call: Call, route: Route, request: Request, script: Script): O
   };
 }
 
-function outcome(call: Call, script: Script, harness: Harness): Outcome {
+function outcome(call: Call, script: Script, harness: HarnessId): Outcome {
   if (call.body === null) return unreadable(call);
 
   const [pathname = ""] = call.path.split("?");

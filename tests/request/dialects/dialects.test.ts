@@ -2,13 +2,13 @@
 // forgets, a spelling render normalizes away, a usage detail read from the wrong level, or a malformed value passed
 // through instead of refused shows here before the recorder's live-vs-derived diff does.
 import { describe, expect, test } from "bun:test";
-import { anthropic } from "../../../src/request/dialects/anthropic.ts";
+import { isJsonObject, type JsonObject } from "../../../src/json.ts";
+import { anthropic, parseCount } from "../../../src/request/dialects/anthropic.ts";
 import { openaiChat } from "../../../src/request/dialects/openai-chat.ts";
 import { openaiResponses } from "../../../src/request/dialects/openai-responses.ts";
-import { isObject } from "../../../src/request/dialects/util.ts";
 import type {
   Dialect,
-  JsonObject,
+  DialectName,
   Metrics,
   Part,
   Request,
@@ -17,7 +17,12 @@ import type {
 import { fixtures, HARNESS, neutralFixture, neutralForm } from "../fixtures.ts";
 
 const READ_FILE_SCHEMA = { type: "object" };
-const SUITES: readonly (readonly [name: string, suite: Suite])[] = [
+const COUNT_BODY: JsonObject = {
+  model: "m",
+  system: "s",
+  messages: [{ role: "user", content: "Hello" }],
+};
+const SUITES: readonly (readonly [name: DialectName, suite: Suite])[] = [
   [
     "anthropic",
     {
@@ -29,6 +34,11 @@ const SUITES: readonly (readonly [name: string, suite: Suite])[] = [
         cache_creation_input_tokens: 30,
         cache_read_input_tokens: 100,
         output_tokens_details: { thinking_tokens: 2 },
+        cache_creation: null,
+        server_tool_use: null,
+        service_tier: null,
+        inference_geo: null,
+        speed: null,
       },
       metrics: {
         input_tokens: 140,
@@ -284,7 +294,7 @@ interface Suite {
 function withContent(body: JsonObject, text: string): JsonObject | undefined {
   const lists = [body.messages, body.input].filter(Array.isArray);
 
-  return lists.flat().find((entry) => isObject(entry) && entry.content === text);
+  return lists.flat().find((entry) => isJsonObject(entry) && entry.content === text);
 }
 
 function singleMessage(role: Role, parts: readonly Part[]): Request {
@@ -479,17 +489,45 @@ test("an own __proto__ key on the wire survives as an extra instead of setting a
   expect(Object.hasOwn(openaiResponses.render(request), "__proto__")).toBe(true);
 });
 
-test("anthropic: a usage whose cache counts exceed its input count is refused, never rendered negative", () => {
+test("anthropic: a usage whose cache counts exceed its input count is refused with the counts named, never rendered negative", () => {
   const metrics = {
     input_tokens: 10,
     output_tokens: 1,
-    cache_read_tokens: 8,
-    cache_write_tokens: 8,
+    cache_read_tokens: 7,
+    cache_write_tokens: 5,
     reasoning_tokens: 0,
   };
 
-  expect(() => anthropic.renderUsage(metrics)).toThrow(/input_tokens/);
+  expect(() => anthropic.renderUsage(metrics)).toThrow(
+    /input_tokens 10\b.*cache_read_tokens 7\b.*cache_write_tokens 5\b/,
+  );
 });
+
+test("anthropic: a count_tokens body parses with no budget and renders back whole; the Messages parse refuses it", () => {
+  const parsed = parseCount(COUNT_BODY, HARNESS);
+
+  expect(parsed.params).toStrictEqual({});
+  expect(anthropic.render(parsed)).toStrictEqual(COUNT_BODY);
+  expect(() => anthropic.parse(COUNT_BODY, HARNESS)).toThrow(/max_tokens/);
+});
+
+test.each([
+  [{ max_tokens: 1 }, "max_tokens"],
+  [{ max_tokens: null }, "max_tokens"],
+  [{ stop_sequences: ["x"] }, "stop_sequences"],
+  [{ stream: true }, "stream"],
+  [{ metadata: { user_id: "u" } }, "metadata"],
+  [{ service_tier: "auto" }, "service_tier"],
+  [{ container: "c" }, "container"],
+  [{ diagnostics: { previous_message_id: "msg_example" } }, "diagnostics"],
+  [{ inference_geo: "global" }, "inference_geo"],
+  [{ max_tokens: 1, stream: true }, "max_tokens, stream"],
+])(
+  "anthropic: a count_tokens body carrying %j, which only a Messages body takes, is refused naming %s",
+  (patch, named) => {
+    expect(() => parseCount({ ...COUNT_BODY, ...patch }, HARNESS)).toThrow(named);
+  },
+);
 
 test("responses: a kept reasoning summary renders verbatim while it reads as the part's text, and from the text once edited", () => {
   const item = {

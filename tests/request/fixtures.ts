@@ -3,20 +3,14 @@
 // consecutive same-role messages merged into turns.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import type { JsonObject } from "../../src/json.ts";
 import { compact } from "../../src/request/dialects/util.ts";
-import type {
-  Harness,
-  JsonObject,
-  Message,
-  Part,
-  Request,
-  Tool,
-} from "../../src/request/records.ts";
+import type { HarnessId, Message, Part, Request, Tool } from "../../src/request/records.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "fixtures", "requests");
 
 /** The harness every test hands to parse; no fixture names one. */
-export const HARNESS: Harness = { name: "example-harness", version: "1.0.0" };
+export const HARNESS: HarnessId = { name: "example-harness", version: "1.0.0" };
 
 /** One hand-authored wire body, named by its file. */
 export type Fixture = readonly [name: string, wire: JsonObject];

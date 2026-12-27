@@ -2,12 +2,11 @@
 // system prompt, one block each; a tool message is a user message holding one tool result; an assistant message's
 // tool_calls are its tool call parts. A neutral reasoning part has no spelling here and is left out of a rendered
 // assistant message.
+import { isJsonObject, type JsonObject, type JsonValue } from "../../json.ts";
 import {
   type Dialect,
-  type Harness,
+  type HarnessId,
   type ImagePart,
-  type JsonObject,
-  type JsonValue,
   type Message,
   type Metrics,
   type OpaquePart,
@@ -28,7 +27,6 @@ import {
   bareText,
   compact,
   imageSourceFromUrl,
-  isObject,
   nestedRest,
   neutralRole,
   parseArguments,
@@ -45,6 +43,7 @@ import {
   wire,
 } from "./util.ts";
 
+const NAME = "openai-chat";
 const PATH = "/v1/chat/completions";
 const CONTENT_TYPE = "application/json";
 const SYSTEM_ROLES = new Set(["system", "developer"]);
@@ -59,7 +58,7 @@ const USAGE_KEYS: UsageKeys = {
 type ContentPart = TextPart | ImagePart | OpaquePart;
 
 function parseContentPart(value: JsonValue): ContentPart {
-  if (!isObject(value)) throw new Error("content: each part must be an object");
+  if (!isJsonObject(value)) throw new Error("content: each part must be an object");
 
   const read = new WireReader(value, `${String(value.type)} part`);
   if (value.type === "text")
@@ -112,7 +111,7 @@ function parseContentFor(
 }
 
 function parseToolCall(value: JsonValue): ToolCallPart | OpaquePart {
-  if (!isObject(value)) throw new Error("tool_calls: each call must be an object");
+  if (!isJsonObject(value)) throw new Error("tool_calls: each call must be an object");
 
   if (value.type !== "function") return { type: "opaque", body: value, slot: TOOL_CALLS_SLOT };
 
@@ -153,7 +152,7 @@ function parseMessage(value: JsonValue): Message {
 // The text a content list stands for: its parts' texts joined by a blank line.
 function contentText(content: readonly JsonValue[]): string {
   return content
-    .map((part) => (isObject(part) && typeof part.text === "string" ? part.text : ""))
+    .map((part) => (isJsonObject(part) && typeof part.text === "string" ? part.text : ""))
     .join("\n\n");
 }
 
@@ -171,13 +170,13 @@ function parseSystemMessage(value: JsonValue): SystemBlock {
 }
 
 function isTextPart(value: JsonValue): boolean {
-  return isObject(value) && value.type === "text" && typeof value.text === "string";
+  return isJsonObject(value) && value.type === "text" && typeof value.text === "string";
 }
 
 // A leading system or developer message made of text is part of the system prompt; one with any other content
 // stays a message, its role in the extras, so nothing it carries is reshaped.
 function isSystemPrompt(value: JsonValue): boolean {
-  if (!isObject(value) || typeof value.role !== "string" || !SYSTEM_ROLES.has(value.role)) {
+  if (!isJsonObject(value) || typeof value.role !== "string" || !SYSTEM_ROLES.has(value.role)) {
     return false;
   }
 
@@ -189,7 +188,7 @@ function isSystemPrompt(value: JsonValue): boolean {
 }
 
 function parseTool(value: JsonValue): Tool {
-  if (!isObject(value)) throw new Error("tools: each tool must be an object");
+  if (!isJsonObject(value)) throw new Error("tools: each tool must be an object");
 
   if (value.type !== "function") return { type: "opaque", body: value };
 
@@ -216,7 +215,7 @@ function parseParams(read: WireReader): Params {
   return withExtras(compact({ max_tokens, temperature, stream, reasoning }), read.rest());
 }
 
-function parse(value: unknown, harness: Harness): Request {
+function parse(value: unknown, harness: HarnessId): Request {
   const read = new WireReader(value, "request body");
   const model = read.string("model");
   const tools = read.optionalList("tools")?.map(parseTool);
@@ -395,7 +394,8 @@ function renderUsage(metrics: Metrics): JsonObject {
 }
 
 /** The OpenAI Chat Completions dialect. */
-export const openaiChat: Dialect = {
+export const openaiChat: Dialect<typeof NAME> = {
+  name: NAME,
   path: PATH,
   contentType: CONTENT_TYPE,
   parse,

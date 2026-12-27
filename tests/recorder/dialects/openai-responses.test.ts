@@ -2,10 +2,10 @@
 // event missing from the sequence the streaming reference lists, a sequence number off by one, or usage written
 // under the wrong detail key would pass the recorder and fail inside the harness.
 import { expect, test } from "bun:test";
+import type { JsonObject, JsonValue } from "../../../src/json.ts";
 import { openaiResponsesVoice } from "../../../src/recorder/dialects/openai-responses.ts";
 import type { ScriptedTurn, SseEvent, Stamp } from "../../../src/recorder/records.ts";
 import { openaiResponses } from "../../../src/request/dialects/openai-responses.ts";
-import type { JsonObject, JsonValue } from "../../../src/request/records.ts";
 import { fixtures, HARNESS } from "../../request/fixtures.ts";
 import { toolTurn } from "../turns.ts";
 

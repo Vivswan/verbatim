@@ -10,6 +10,7 @@ import { join } from "node:path";
 import * as consumersModule from "node:stream/consumers";
 import { setImmediate } from "node:timers/promises";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
+import type { JsonObject } from "../../src/json.ts";
 import { anthropicVoice } from "../../src/recorder/dialects/anthropic.ts";
 import { openaiChatVoice } from "../../src/recorder/dialects/openai-chat.ts";
 import { openaiResponsesVoice } from "../../src/recorder/dialects/openai-responses.ts";
@@ -19,12 +20,10 @@ import type {
   ScriptedTurn,
   SseEvent,
   Stamp,
-  Voice,
 } from "../../src/recorder/records.ts";
 import { DONE_TURN } from "../../src/recorder/script.ts";
 import type { Recorder } from "../../src/recorder/server.ts";
 import { anthropic } from "../../src/request/dialects/anthropic.ts";
-import type { JsonObject } from "../../src/request/records.ts";
 import { fixtures, HARNESS } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
 
@@ -96,11 +95,9 @@ afterEach(() => {
 });
 
 // Each voice's fixture folder carries its name; plain-turn asks for a stream, tool-call does not.
-const VOICES: readonly [name: string, voice: Voice][] = [
-  ["anthropic", anthropicVoice],
-  ["openai-responses", openaiResponsesVoice],
-  ["openai-chat", openaiChatVoice],
-];
+const VOICES = [anthropicVoice, openaiResponsesVoice, openaiChatVoice].map(
+  (voice) => [voice.dialect.name, voice] as const,
+);
 const ANTHROPIC = new Map(fixtures("anthropic"));
 const STREAMING = ANTHROPIC.get("plain-turn") as JsonObject;
 const BUFFERED = ANTHROPIC.get("tool-call") as JsonObject;
@@ -123,10 +120,6 @@ const COUNT_BODY: JsonObject = {
   model: "example-model",
   messages: [{ role: "user", content: "Hello" }],
 };
-const COUNT_BODIES: readonly [name: string, body: JsonObject][] = [
-  ["the documented count body", COUNT_BODY],
-  ["a generation body", BUFFERED],
-];
 const CREDENTIALS: readonly [header: string, value: string][] = [
   ["x-api-key", "example-key"],
   ["authorization", "Bearer example-token"],
@@ -300,21 +293,32 @@ test("an empty queue answers the done turn and lists the call as a side call", a
   });
 });
 
-test.each(COUNT_BODIES)(
-  "count_tokens with %s reports the next turn's prescribed input count and leaves it queued",
-  async (_name, body) => {
-    await withRecorder([FIRST], async (recorder) => {
-      const count = await post(recorder, "/v1/messages/count_tokens", body);
-      const turn = await post(recorder, "/v1/messages", BUFFERED);
+test("count_tokens reports the next turn's prescribed input count and leaves it queued", async () => {
+  await withRecorder([FIRST], async (recorder) => {
+    const count = await post(recorder, "/v1/messages/count_tokens", COUNT_BODY);
+    const turn = await post(recorder, "/v1/messages", BUFFERED);
 
-      expect([count.status, await count.json()]).toStrictEqual([200, { input_tokens: 120_000 }]);
-      expect(((await turn.json()) as JsonObject).stop_reason).toBe("tool_use");
-      expect(recorder.script.sideCalls.map((call) => [call.path, call.answer])).toEqual([
-        ["/v1/messages/count_tokens", "side"],
-      ]);
-    });
-  },
-);
+    expect([count.status, await count.json()]).toStrictEqual([200, { input_tokens: 120_000 }]);
+    expect(((await turn.json()) as JsonObject).stop_reason).toBe("tool_use");
+    expect(recorder.script.sideCalls.map((call) => [call.path, call.answer])).toEqual([
+      ["/v1/messages/count_tokens", "side"],
+    ]);
+  });
+});
+
+test("count_tokens refuses a generation body, whose max_tokens has no place in a count, and leaves the turn queued", async () => {
+  await withRecorder([FIRST], async (recorder) => {
+    const count = await post(recorder, "/v1/messages/count_tokens", BUFFERED);
+    const turn = await post(recorder, "/v1/messages", BUFFERED);
+
+    expect(count.status).toBe(400);
+    expect(JSON.stringify(await count.json())).toContain("max_tokens");
+    expect(((await turn.json()) as JsonObject).stop_reason).toBe("tool_use");
+    expect(recorder.script.sideCalls.map((call) => [call.path, call.answer])).toEqual([
+      ["/v1/messages/count_tokens", "rejected"],
+    ]);
+  });
+});
 
 test("count_tokens records the count body parsed as sent, with no budget the wire lacked", async () => {
   await withRecorder([FIRST], async (recorder) => {
