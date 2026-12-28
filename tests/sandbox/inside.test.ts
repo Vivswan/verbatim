@@ -18,6 +18,7 @@ test("an unknown harness comes back as a failure result with its reason, never a
     fence: "none",
     paths: {
       root: scratch.path,
+      osHome: home,
       home,
       configDir: join(home, ".config"),
       workspace: join(scratch.path, "workspace"),

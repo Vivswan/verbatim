@@ -11,9 +11,9 @@ import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { extract } from "tar";
 import which from "which";
-import type { Binary, CompactInput, EnvInput, ResumeInput } from "../records.ts";
-import { unlimited } from "../records.ts";
-import { CONFIG_DIR_VARIABLE, HARNESS_NAME } from "./records.ts";
+import type { Binary, CompactInput, EnvInput, Placement, ResumeInput } from "../records.ts";
+import { isDefaultLayout, unlimited } from "../records.ts";
+import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "./records.ts";
 import { sessionPath } from "./session/locate.ts";
 
 const BINARY_NAME = "claude";
@@ -204,18 +204,38 @@ export async function fetchBinary(version: string, into: string): Promise<Binary
   return { path, version };
 }
 
+// The variable is set only off the default layout, so a default install's run keeps its config file where the
+// binary keeps it then, beside the config directory under HOME.
+function homeVariables(placement: Placement): Record<string, string> {
+  return isDefaultLayout(placement, homeUnder)
+    ? { HOME: placement.osHome }
+    : { HOME: placement.osHome, [CONFIG_DIR_VARIABLE]: placement.home };
+}
+
+/**
+ * The environment the binary is spawned with: this process's, the placement's homes over it, and no inherited
+ * config directory in the default layout, so the binary reads the directory the writer and the derive use.
+ */
+export function binaryEnvironment(placement: Placement): NodeJS.ProcessEnv {
+  const { [CONFIG_DIR_VARIABLE]: _inherited, ...rest } = process.env;
+
+  return { ...rest, ...homeVariables(placement) };
+}
+
 /** Nothing: with the quiet switches set the binary pulls nothing at start. */
 export async function seed(_home: string): Promise<void> {}
 
-/** The environment that points the binary at the recorder and the home, asks for the model, and keeps it quiet. */
+/**
+ * The environment that points the binary at the recorder and the placement's homes, asks for the model, and keeps
+ * it quiet.
+ */
 export async function env(input: EnvInput): Promise<Record<string, string>> {
   const models = Object.fromEntries(PROBE_MODEL_VARIABLES.map((name) => [name, input.model]));
 
   return {
     ...QUIET_VARIABLES,
     ...models,
-    HOME: input.home,
-    [CONFIG_DIR_VARIABLE]: input.home,
+    ...homeVariables(input),
     ANTHROPIC_BASE_URL: input.recorderUrl,
     ANTHROPIC_AUTH_TOKEN: AUTH_TOKEN,
   };
@@ -248,11 +268,12 @@ export async function turnArgs(
 
 async function headless(input: ResumeInput): Promise<void> {
   const args = await turnArgs(input.home, input.workspace, input.sessionId, input.text);
-  const { code, stdout, stderr } = await run(input.binary.path, args, input.workspace, {
-    ...process.env,
-    HOME: input.home,
-    [CONFIG_DIR_VARIABLE]: input.home,
-  });
+  const { code, stdout, stderr } = await run(
+    input.binary.path,
+    args,
+    input.workspace,
+    binaryEnvironment(input),
+  );
   if (code !== 0) {
     const output = [stderr.trim(), stdout.trim()].filter((text) => text !== "").join("\n");
     throw new Error(

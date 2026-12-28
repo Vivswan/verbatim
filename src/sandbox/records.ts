@@ -8,10 +8,20 @@ import type { Fence } from "../profile/records.ts";
 import type { ScriptedTurn } from "../recorder/records.ts";
 import type { FenceChoice, NetworkCheck } from "./fence/records.ts";
 
+/**
+ * Where the sandbox lays the harness home: `default` is the plug-in's place under the OS home, as the harness has it
+ * when nothing names its home; `apart` is a directory of its own, for a placement whose harness home the caller
+ * named, so a file laid under the OS home's default tree never reaches it.
+ */
+export type HomeLayout = "default" | "apart";
+
 /** What a sandbox is opened with. */
 export interface SandboxOptions {
   /** The plug-in to run. */
   readonly harness: Harness;
+
+  /** Where the harness home sits in the tree. */
+  readonly homeLayout: HomeLayout;
 
   /** The binary the plug-in runs, whose version requests.jsonl attributes every call to. */
   readonly binary: Binary;
@@ -19,7 +29,7 @@ export interface SandboxOptions {
   /** The model id the plug-in's environment asks for. */
   readonly model: string;
 
-  /** The files laid under the home and the workspace before the plug-in's seed, given the directories made. */
+  /** The files laid under the placement's roots before the plug-in's seed, given the directories made. */
   files(placement: Placement): readonly ProbeFile[];
 
   /** Environment laid over the plug-in's own, for the switches a probe sets (a compaction limit, say). */
@@ -32,12 +42,13 @@ export interface SandboxOptions {
   readonly notice: (line: string) => void;
 }
 
-/** The temp tree a sandbox owns: one root, removed whole when the sandbox is disposed. */
-export interface SandboxPaths {
+/** The temp tree a sandbox owns: one root, removed whole when the sandbox is disposed, holding the placement's three roots. */
+export interface SandboxPaths extends Placement {
+  /** The canonical mkdtemp root everything below is under. */
   readonly root: string;
-  readonly home: string;
+
+  /** The OS home's `.config`, which `XDG_CONFIG_HOME` names inside the fence. */
   readonly configDir: string;
-  readonly workspace: string;
 }
 
 /** One run inside an open sandbox: the turn to take, the session it continues, and what the recorder answers. */

@@ -84,7 +84,11 @@ test("each suite compacts, every compaction answered by a summary in the templat
 });
 
 test("the suite members lay down instruction files and skills that differ in id, name, and text", () => {
-  const placement = { home: "/home/example", workspace: "/home/example/project" };
+  const placement = {
+    home: "/home/example",
+    osHome: "/home/example",
+    workspace: "/home/example/project",
+  };
   const perSuite = PROBE.map((suite) => {
     const files = suite.files(placement);
     const skills = files.filter((file) => file.path.endsWith("SKILL.md"));

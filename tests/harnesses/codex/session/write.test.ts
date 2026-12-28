@@ -139,7 +139,7 @@ function firstText(item: Record<string, unknown> | undefined): string | undefine
 
 const STORE = "(the store's)";
 const NEXT_TURN = { type: "user", text: "Next." } as const;
-const PLACEMENT = { home: "/home/example/.codex", workspace: WORKSPACE };
+const PLACEMENT = { home: "/home/example/.codex", osHome: "/home/example", workspace: WORKSPACE };
 // The derivation's slots are the caller's: the date the fixtures were recorded on, and one model, so the
 // comparison is over what the document gives the request (the trajectory's own model fallback is pinned in
 // request.test.ts).

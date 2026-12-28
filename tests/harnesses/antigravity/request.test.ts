@@ -4,7 +4,7 @@
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   deriveRequest,
   unstableSpan,
@@ -62,7 +62,7 @@ function placementIn(dir: string, withRules: boolean): Placement {
   }
   if (withRules) writeFileSync(join(workspace, "AGENTS.md"), RULES);
 
-  return { home, workspace };
+  return { home, osHome: home, workspace };
 }
 
 // The placement paths and the two time slots become markers, so the expectation is a fixture.
@@ -92,7 +92,11 @@ test("the fixture conversation plus one user turn derives the expected request",
 
     // agy's cwd and home never end in a separator, so a placement spelled with them, filled and derived as the
     // CLI would, derives the same request.
-    const slashed = { home: `${placement.home}/`, workspace: `${placement.workspace}/` };
+    const slashed = {
+      home: `${placement.home}/`,
+      osHome: `${placement.osHome}/`,
+      workspace: `${placement.workspace}/`,
+    };
     const slashedFill = filledFor(fixture, document, slashed);
     expect(
       deriveRequest(document, slashedFill.profile, SAY_HELLO, slashed, slashedFill.values),
@@ -150,6 +154,24 @@ test("the time slots are the local wall clock with offset and UTC seconds, as ag
       /The current local time is: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\./,
     );
     expect(texts).toMatch(/timestamp=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z sender=system/);
+  });
+});
+
+// agy keeps the store and the app data under HOME alone, so a harness home apart from the OS home is no agy run.
+test("a placement whose harness home is not its OS home is refused by name before anything is derived; the one-directory placement derives", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const document = await readTrajectory(fixtureDb(dir));
+    const { profile, values } = filledFor(await profileFixture(), document, placement);
+    const apart = { ...placement, osHome: join(dir, "other") };
+    const spelled = { ...placement, osHome: `${placement.home}${sep}.${sep}` };
+
+    expect(() => deriveRequest(document, profile, SAY_HELLO, apart, values)).toThrow(
+      "the harness home must be the OS home",
+    );
+    expect(deriveRequest(document, profile, SAY_HELLO, spelled, values)).toEqual(
+      deriveRequest(document, profile, SAY_HELLO, placement, values),
+    );
   });
 });
 
@@ -405,7 +427,11 @@ test("the skills block keeps its shape with one newline before its close, with n
     },
   };
   await withScratch(async (dir) => {
-    const placement = { home: join(dir, "home"), workspace: join(dir, "bare") };
+    const placement = {
+      home: join(dir, "home"),
+      osHome: join(dir, "home"),
+      workspace: join(dir, "bare"),
+    };
     mkdirSync(placement.workspace, { recursive: true });
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(tight, document, placement);

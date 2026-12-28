@@ -9,7 +9,9 @@ import { parse } from "yaml";
 import type { Placement } from "../../records.ts";
 import { probe } from "../probe.ts";
 
-const CONFIG_SKILLS_DIR = "skills";
+/** The personal skills directory under the config directory. */
+export const CONFIG_SKILLS_DIR = "skills";
+
 const WORKSPACE_SKILLS_DIR = join(".claude", "skills");
 const SKILL_FILE = "SKILL.md";
 const FRONTMATTER = /^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/;
@@ -132,7 +134,7 @@ function nameOfEntry(line: string): string {
 
 function probeSkillNames(): Set<string> {
   const names = new Set<string>();
-  const placement = { home: "", workspace: "" };
+  const placement: Placement = { home: "", osHome: "", workspace: "" };
   for (const suite of probe) {
     for (const file of suite.files(placement)) {
       if (!file.path.endsWith(SKILL_FILE)) continue;

@@ -43,6 +43,7 @@ const PROFILE = exampleProfile();
 function options(fence: FenceChoice, notices: string[]): SandboxOptions {
   return {
     harness: example,
+    homeLayout: "default",
     binary: BINARY,
     model: MODEL,
     files: FILES,
@@ -53,7 +54,7 @@ function options(fence: FenceChoice, notices: string[]): SandboxOptions {
 }
 
 function placementOf(sandbox: Sandbox): Placement {
-  return { home: sandbox.home, workspace: sandbox.workspace };
+  return { home: sandbox.home, osHome: sandbox.osHome, workspace: sandbox.workspace };
 }
 
 async function seeded(sandbox: Sandbox): Promise<string> {

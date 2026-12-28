@@ -29,7 +29,11 @@ test("the two suite members place different files, so the blocks built from them
   const [first, second] = PROBE;
   if (first === undefined || second === undefined) throw new Error("two suite members expected");
 
-  const placement = { home: "/home/example/.codex", workspace: "/home/example/project" };
+  const placement = {
+    home: "/home/example/.codex",
+    osHome: "/home/example",
+    workspace: "/home/example/project",
+  };
   const firstFiles = first.files(placement);
   const secondFiles = second.files(placement);
 

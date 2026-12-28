@@ -65,7 +65,7 @@ import { wrappingOf } from "./wrapping.ts";
 const PROBE_MODEL = "probe-model";
 
 // The placement a suite's files are read at for the digest: any fixed one, so a changed file changes the digest.
-const DIGEST_PLACEMENT: Placement = { home: "/home", workspace: "/workspace" };
+const DIGEST_PLACEMENT: Placement = { home: "/home", osHome: "/os-home", workspace: "/workspace" };
 
 // The fences whose image this process has pulled.
 const FENCES_PREPARED = new Set<FenceChoice>();
@@ -504,6 +504,7 @@ async function writerGaps(
   const model = modelOf(entry.trajectory) ?? PROBE_MODEL;
   await using sandbox = await openSandbox({
     harness: input.plugin,
+    homeLayout: "default",
     binary: input.binary,
     model,
     files: () => [],
@@ -511,7 +512,11 @@ async function writerGaps(
     fence: input.fence,
     notice: input.notice,
   });
-  const placement = { home: sandbox.home, workspace: sandbox.workspace };
+  const placement: Placement = {
+    home: sandbox.home,
+    osHome: sandbox.osHome,
+    workspace: sandbox.workspace,
+  };
   const given: SessionDocument = { trajectory: entry.trajectory, blobs: new Map() };
   let written: SessionFiles;
   try {

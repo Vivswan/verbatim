@@ -9,7 +9,11 @@ import type { JsonObject } from "../../../src/json.ts";
 import type { ModelStep, ProbeSuite } from "../../../src/profile/probe/records.ts";
 import { profileFixture } from "./shared.ts";
 
-const PLACEMENT = { home: "/tmp/example-home", workspace: "/tmp/example-workspace" };
+const PLACEMENT = {
+  home: "/tmp/example-home",
+  osHome: "/tmp/example-home",
+  workspace: "/tmp/example-workspace",
+};
 
 function filled(value: JsonObject): JsonObject {
   return JSON.parse(

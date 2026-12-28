@@ -144,6 +144,42 @@ test("--check with a workspace holding an AGENTS.md derives against the placemen
   expect(JSON.parse(derived.stdout).system).toContain("Answer in one line.");
 }, 60_000);
 
+test("--home fills the home slot as given, and without it the harness home sits where the plug-in lays it under --os-home", async () => {
+  const root = cacheRoot(process.env);
+  const stored = await readProfile(root, { name: "example", version: "1.0.0" });
+  const harnessHome = join(fx.work, "harness-home");
+  const osHome = join(fx.work, "os-home");
+  await mkdir(harnessHome, { recursive: true });
+  await mkdir(osHome, { recursive: true });
+  const { derived_exact: _exact, gaps, ...fields } = stored;
+  await writeProfile(
+    root,
+    profileOf(
+      {
+        ...fields,
+        prompt: {
+          ...stored.prompt,
+          text: `${stored.prompt.text} The home is {home}.`,
+          slots: ["home"],
+        },
+      },
+      { ...gaps, slots: [{ kind: "home", note: "the harness home path" }] },
+    ),
+  );
+  try {
+    const turn = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next."];
+    const named = await verbatim(...turn, "--home", harnessHome, "--os-home", osHome);
+    const defaulted = await verbatim(...turn, "--os-home", osHome);
+
+    expect(named.code).toBe(0);
+    expect(JSON.parse(named.stdout).system[0].text).toContain(`The home is ${harnessHome}.`);
+    expect(defaulted.code).toBe(0);
+    expect(JSON.parse(defaulted.stdout).system[0].text).toContain(`The home is ${osHome}.`);
+  } finally {
+    await writeProfile(root, stored);
+  }
+});
+
 test("a marker the document itself spells, in a turn or a tool result, survives derive, and --check agrees", async () => {
   const path = join(fx.work, "spelled.atif.jsonl");
   await writeFile(path, writeAtifV2(SPELLED));

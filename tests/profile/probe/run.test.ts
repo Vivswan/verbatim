@@ -169,6 +169,7 @@ test("a user turn scripted with more replies than the harness draws fails the pr
 function sandboxLeaving(root: string, requestsLog: string): Sandbox {
   const paths = {
     root,
+    osHome: join(root, "home"),
     home: join(root, "home"),
     configDir: join(root, "config"),
     workspace: join(root, "workspace"),

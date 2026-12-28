@@ -14,7 +14,12 @@ import {
 } from "../../../src/harnesses/claude-code/records.ts";
 import { readRows } from "../../../src/harnesses/claude-code/session/rows.ts";
 import { writeRows, writeSession } from "../../../src/harnesses/claude-code/session/write.ts";
-import type { Placement, SessionDocument, SessionFiles } from "../../../src/harnesses/records.ts";
+import type {
+  Placement,
+  SessionDocument,
+  SessionFiles,
+  SessionTarget,
+} from "../../../src/harnesses/records.ts";
 import type { Profile, SlotValues } from "../../../src/profile/records.ts";
 import { fillProfile, localDate, rendererOf, slotValues } from "../../../src/profile/slots.ts";
 import { contentViolationsOf, violationsOf } from "./session/invariants.ts";
@@ -118,7 +123,7 @@ export function rowsOf<T>(path: string): T[] {
 export function writeChecked(
   document: SessionDocument,
   profile: Profile,
-  target: Placement,
+  target: SessionTarget,
 ): SessionFiles {
   const written = writeSession(document, profile, target);
   const files = written.paths.filter((file) => SESSION_FILE_SUFFIX.test(file));

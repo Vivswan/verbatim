@@ -1,6 +1,7 @@
 // The probe OpenCode is driven through: one suite whose session touches each record kind the store has, in this
-// harness's own tool names and argument keys. The files are what the sandbox lays down first: the placement file
-// and the memory file the prompt quotes, a skill the listing names, and the note the tools read and edit.
+// harness's own tool names and argument keys. The files are what the sandbox lays down first: in the workspace the
+// placement file, a skill the listing names, and the note the tools read and edit; under the OS home's XDG config
+// directory the memory file the prompt quotes.
 
 import type { ProbeSuite } from "../../profile/probe/records.ts";
 
@@ -52,7 +53,7 @@ export const PROBE: readonly ProbeSuite[] = [
         text: "# Probe placement\n\nAlways answer in one line.\n",
       },
       {
-        root: "home",
+        root: "osHome",
         path: ".config/opencode/AGENTS.md",
         text: "# Probe memory\n\nThe user prefers short answers.\n",
       },
@@ -162,7 +163,7 @@ export const PROBE: readonly ProbeSuite[] = [
         text: "# Other placement\n\nPrefer bullet lists.\n",
       },
       {
-        root: "home",
+        root: "osHome",
         path: ".config/opencode/AGENTS.md",
         text: "# Other memory\n\nThe user likes detail.\n",
       },

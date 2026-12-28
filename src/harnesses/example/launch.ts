@@ -59,6 +59,11 @@ async function fetch(version: string, into: string): Promise<Binary> {
   return { path, version };
 }
 
+// The example keeps its sessions under a home shaped like the OS home, so that is where it lives by default.
+function homeUnder(osHome: string): string {
+  return osHome;
+}
+
 async function seed(): Promise<void> {}
 
 async function env(input: EnvInput): Promise<Record<string, string>> {
@@ -91,6 +96,7 @@ async function compact(input: CompactInput): Promise<void> {
 export const launch: Launch = {
   binary,
   fetch,
+  homeUnder,
   seed,
   env,
   resume,

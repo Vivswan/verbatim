@@ -44,7 +44,9 @@ const TREE: readonly TreeNode[] = [
     children: [
       { label: "--atif <file>" },
       { label: "--turn <text> | --compact", note: "the next user turn, or a compaction" },
-      { label: "--home <dir> --workspace <dir>", note: "placement files; default: new temp dirs" },
+      { label: "--home <dir>", note: "the harness's own home; default: under --os-home" },
+      { label: "--os-home <dir>", note: "HOME as the harness sees it; default: a temp dir" },
+      { label: "--workspace <dir>", note: "the session's cwd; default: a temp dir" },
       { label: "--model <id>", note: "the model slot; default: the trajectory's" },
       { label: "--date <YYYY-MM-DD>", note: "the date slot; default: today" },
       { label: "--as neutral|wire|anthropic|openai-responses|openai-chat" },

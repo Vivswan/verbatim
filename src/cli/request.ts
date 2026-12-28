@@ -28,8 +28,9 @@ import {
   fenceChoice,
   heldBinary,
   ISOLATE_OPTION,
+  layoutOf,
   notice,
-  placementFiles,
+  placementLayout,
   placementOf,
   profileFor,
   type ResolvedHarness,
@@ -39,13 +40,14 @@ import {
 } from "./util.ts";
 
 const USAGE =
-  "usage: verbatim request <harness>[@<version>] --atif <file> (--turn <text> | --compact) [--home <dir>] [--workspace <dir>] [--model <id>] [--date <YYYY-MM-DD>] [--as <shape>] [--check | --live] [--isolate <fence>]";
+  "usage: verbatim request <harness>[@<version>] --atif <file> (--turn <text> | --compact) [--home <dir>] [--os-home <dir>] [--workspace <dir>] [--model <id>] [--date <YYYY-MM-DD>] [--as <shape>] [--check | --live] [--isolate <fence>]";
 const SHAPES = ["neutral", "wire", "anthropic", "openai-responses", "openai-chat"] as const;
 const OPTIONS = {
   atif: { type: "string" },
   turn: { type: "string" },
   compact: { type: "boolean" },
   home: { type: "string" },
+  "os-home": { type: "string" },
   workspace: { type: "string" },
   model: { type: "string" },
   date: { type: "string" },
@@ -66,6 +68,7 @@ interface Settings {
   readonly model: string;
   readonly date: string;
   readonly home: string | undefined;
+  readonly osHome: string | undefined;
   readonly workspace: string | undefined;
 }
 
@@ -104,6 +107,7 @@ function settingsOf(values: Record<string, string | boolean | undefined>): Setti
     model,
     date,
     home: typeof values.home === "string" ? values.home : undefined,
+    osHome: typeof values["os-home"] === "string" ? values["os-home"] : undefined,
     workspace: typeof values.workspace === "string" ? values.workspace : undefined,
   };
 }
@@ -152,8 +156,11 @@ function render(
   return `${JSON.stringify(DIALECTS[shape].render(request), null, 2)}\n`;
 }
 
-// The live run: the session written into the sandbox's home, one turn taken, the first scripted call kept. The
+// The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
+// plug-in reads), the session written into the sandbox's home, one turn taken, the first scripted call kept. The
 // binary and the sandbox go on the caller's stack, so a comparison that follows reads the placement the turn ran in.
+// A harness home the caller named apart from its default place is laid apart from the OS home, as the caller has
+// it, so a file under the OS home's default tree never lands on one of its files.
 async function captureLive(
   resolved: ResolvedHarness,
   profile: Profile,
@@ -163,22 +170,31 @@ async function captureLive(
 ): Promise<{ live: { request: Request; body: string }; placement: Placement }> {
   await fetchForFence(fence, notice);
   const binary = stack.use(await heldBinary(resolved));
-  const files = [
-    ...(await placementFiles(settings.home, "home")),
-    ...(await placementFiles(settings.workspace, "workspace")),
-  ];
+  const given = stack.use(
+    await placementOf(resolved.plugin, {
+      home: settings.home,
+      osHome: settings.osHome,
+      workspace: settings.workspace,
+    }),
+  );
+  const files = await placementLayout(resolved.plugin, given);
   const sandbox = stack.use(
     await openSandbox({
       harness: resolved.plugin,
+      homeLayout: layoutOf(resolved.plugin, given),
       binary,
       model: settings.model,
-      files: () => files,
+      files,
       env: {},
       fence,
       notice,
     }),
   );
-  const placement = { home: sandbox.home, workspace: sandbox.workspace };
+  const placement: Placement = {
+    home: sandbox.home,
+    osHome: sandbox.osHome,
+    workspace: sandbox.workspace,
+  };
   const written = await resolved.plugin.session.write(settings.session, profile, placement);
   const outcome = await runTurn(
     sandbox,
@@ -232,14 +248,18 @@ async function liveMode(
   return EXIT_OK;
 }
 
-// Derived: allowed only from an exact profile, in the placement given or two empty temp directories.
+// Derived: allowed only from an exact profile, in the placement given, the rest of it empty temp directories.
 async function derivedMode(
   resolved: ResolvedHarness,
   profile: Profile,
   settings: Settings,
 ): Promise<number> {
   refuseInexact(resolved, profile);
-  await using placement = await placementOf(settings.home, settings.workspace);
+  await using placement = await placementOf(resolved.plugin, {
+    home: settings.home,
+    osHome: settings.osHome,
+    workspace: settings.workspace,
+  });
   process.stdout.write(
     render(derive(resolved, profile, settings, placement), settings.shape, resolved, undefined),
   );

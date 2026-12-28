@@ -34,7 +34,11 @@ import { vary } from "../../shared/variation.ts";
 const FIXTURES = resolve(import.meta.dir, "../../fixtures/sessions/codex");
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../fixtures/atif");
 const PROFILE = JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile;
-const PLACEMENT = { home: "/home/example/.codex", workspace: "/home/example/project" };
+const PLACEMENT = {
+  home: "/home/example/.codex",
+  osHome: "/home/example",
+  workspace: "/home/example/project",
+};
 const RECORDED = { date: "2026-03-04" };
 const FRESH_THREAD = "00000000-0000-4000-8000-00000000aa01";
 // Codex derives the base item's id as the v5 UUID of the text under the v5 UUID of the thread id in the OID
@@ -113,7 +117,7 @@ function fresh(id = FRESH_THREAD): SessionDocument {
   };
 }
 
-/** A placement laid under a temp root from `home/...` and `workspace/...` paths, removed on every exit. */
+/** A placement laid under a temp root from `home/...`, `os-home/...`, and `workspace/...` paths, removed on every exit. */
 async function withPlacement<T>(
   files: Readonly<Record<string, string>>,
   run: (placement: Placement) => T | Promise<T>,
@@ -125,10 +129,12 @@ async function withPlacement<T>(
       writeFileSync(join(root, path), text);
     }
     mkdirSync(join(root, "home"), { recursive: true });
+    mkdirSync(join(root, "os-home"), { recursive: true });
     mkdirSync(join(root, "workspace"), { recursive: true });
 
     return await run({
       home: realpathSync(join(root, "home")),
+      osHome: realpathSync(join(root, "os-home")),
       workspace: realpathSync(join(root, "workspace")),
     });
   } finally {
@@ -272,6 +278,54 @@ test("a moved home re-injects the skills block alone, a moved workspace nothing 
   expect(derive(PLACEMENT, tomorrow)[5]).toMatchObject({
     content: [{ text: expect.stringContaining("<current_date>2026-03-05</current_date>") }],
   });
+});
+
+// Measured on the binary with HOME and CODEX_HOME apart: the `.agents/skills` host root is HOME's, and a skill
+// under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.
+test("a real placement: the `.agents/skills` root and its skill come from the OS home, not the harness home's decoy; the home's own skills, AGENTS.md, and installation id from the harness home", async () => {
+  await withPlacement(
+    {
+      "os-home/.agents/skills/tide/SKILL.md": "---\nname: tide\ndescription: Turns.\n---\n",
+      "home/.agents/skills/decoy/SKILL.md": "---\nname: decoy\ndescription: Never listed.\n---\n",
+      "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
+      "home/skills/.system/skill-creator/SKILL.md":
+        "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
+      "home/AGENTS.md": "# Home\n\nBe brief.\n",
+      "home/installation_id": "00000000-0000-4000-8000-0000000000bb",
+      "os-home/AGENTS.md": "# Never read\n",
+      "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
+    },
+    (placement) => {
+      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+      const [, developer, user] = inputOf(request);
+
+      expect(texts(developer)[0]).toBe(
+        [
+          "<skills_instructions>",
+          "## Skills",
+          SKILLS_INTRO,
+          "### Skill roots",
+          `- \`r0\` = \`${placement.home}/skills\``,
+          `- \`r1\` = \`${placement.osHome}/.agents/skills\``,
+          `- \`r2\` = \`${placement.home}/skills/.system\``,
+          `- \`r3\` = \`${placement.workspace}/.agents/skills\``,
+          "### Available skills",
+          "- skill-creator: (file: r2/skill-creator/SKILL.md)",
+          "- greet: (file: r3/greet/SKILL.md)",
+          "- mine: (file: r0/mine/SKILL.md)",
+          "- tide: (file: r1/tide/SKILL.md)",
+          "</skills_instructions>",
+        ].join("\n"),
+      );
+      expect(texts(developer)[0]).not.toContain("decoy");
+      expect(texts(user)[0]).toBe(
+        `# AGENTS.md instructions for ${placement.workspace}\n\n<INSTRUCTIONS>\n# Home\n\nBe brief.\n</INSTRUCTIONS>`,
+      );
+      expect(metadataOf(request)).toMatchObject({
+        "x-codex-installation-id": "00000000-0000-4000-8000-0000000000bb",
+      });
+    },
+  );
 });
 
 test("the placement's files decide the listing (roots in Codex's order, entries by rank, a hidden skill left out), the AGENTS.md text (the home's trimmed before the project-doc marker), and the installation id", async () => {
@@ -487,7 +541,7 @@ test("the project documents share Codex's 32768-byte budget: a document of that 
       "workspace/sub/AGENTS.md": "# Sub\n",
     },
     (placement) => {
-      const sub = { home: placement.home, workspace: join(placement.workspace, "sub") };
+      const sub = { ...placement, workspace: join(placement.workspace, "sub") };
 
       expect(instructionsAt(sub)).toBe("r".repeat(32_768));
     },
@@ -515,7 +569,7 @@ test("AGENTS.override.md outranks AGENTS.md, and a project root marked by .git a
       "workspace/sub/AGENTS.md": "# Sub\n",
     },
     (placement) => {
-      const sub = { home: placement.home, workspace: join(placement.workspace, "sub") };
+      const sub = { ...placement, workspace: join(placement.workspace, "sub") };
       const [, , user] = inputOf(
         deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, sub, {}),
       );

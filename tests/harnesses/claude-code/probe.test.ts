@@ -6,7 +6,11 @@ import { probe } from "../../../src/harnesses/claude-code/probe.ts";
 import { skillOfText } from "../../../src/harnesses/claude-code/request/skills.ts";
 import type { ModelStep, ProbeStep } from "../../../src/profile/probe/records.ts";
 
-const PLACEMENT = { home: "/tmp/example-home", workspace: "/tmp/example-work" };
+const PLACEMENT = {
+  home: "/tmp/example-home",
+  osHome: "/tmp/example-home",
+  workspace: "/tmp/example-work",
+};
 
 function modelSteps(steps: readonly ProbeStep[]): ModelStep[] {
   return steps.filter((step): step is ModelStep => step.type === "model");

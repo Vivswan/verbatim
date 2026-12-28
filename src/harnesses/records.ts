@@ -3,6 +3,7 @@
 // the request it would send.
 // The reference grammar is here too, because the profile file name is a printed reference.
 
+import { resolve } from "node:path";
 import type { Blobs } from "../atif/blobs.ts";
 import type { AtifTrajectory } from "../atif/records.ts";
 import type { ProbeSuite } from "../profile/probe/records.ts";
@@ -54,10 +55,39 @@ export interface Binary {
   readonly version: string;
 }
 
-/** The temp home and workspace a run happens in. */
-export interface Placement {
+/**
+ * Where a session sits: the harness home it is written under, laid out so the harness's own resume finds it (its
+ * config directory, or the home its default store hangs from), and the workspace it claims as its cwd.
+ */
+export interface SessionTarget {
   readonly home: string;
   readonly workspace: string;
+}
+
+/**
+ * The three roots a run has: the session's home and workspace, and the OS home the harness reads by `HOME` (its
+ * `~/...` paths). A harness whose default store hangs from `HOME` has one directory under both names; neither ever
+ * stands in for the other.
+ */
+export interface Placement extends SessionTarget {
+  readonly osHome: string;
+}
+
+/**
+ * Whether a placement is a default install's: the harness home at the plug-in's own place under the OS home, in any
+ * spelling, where the harness runs with nothing naming its home.
+ */
+export function isDefaultLayout(
+  placement: Placement,
+  homeUnder: (osHome: string) => string,
+): boolean {
+  return resolve(placement.home) === resolve(homeUnder(placement.osHome));
+}
+
+/** A path under one root of a placement, relative to it: a file, or a directory read whole. */
+export interface PlacementPath {
+  readonly root: keyof Placement;
+  readonly path: string;
 }
 
 /** What the harness's environment must point at: the recorder's URL and the model id to ask for. */
@@ -86,9 +116,9 @@ export interface SessionFiles {
 }
 
 /**
- * How a harness is started: found or fetched, its home seeded, its environment set, then resumed or compacted. The
- * caller owns `into` and its removal, and `fetch` writes the binary under it. The caller then passes the installed or
- * the fetched binary to `resume` and `compact`.
+ * How a harness is started: found or fetched, its home placed under the OS home and seeded, its environment set,
+ * then resumed or compacted. The caller owns `into` and its removal, and `fetch` writes the binary under it. The
+ * caller then passes the installed or the fetched binary to `resume` and `compact`.
  */
 export interface Launch {
   /** The installed binary and the version it reports, or nothing when none is installed. */
@@ -97,10 +127,13 @@ export interface Launch {
   /** The binary of `version` fetched under `into`. */
   fetch(version: string, into: string): Promise<Binary>;
 
+  /** The harness home the harness lays out under an OS home when nothing else names one: its own default. */
+  homeUnder(osHome: string): string;
+
   /** Whatever the harness needs in a home before its first run, fetched before the fence closes. */
   seed(home: string): Promise<void>;
 
-  /** The environment that points the harness at the recorder and the model, and confines it to the home. */
+  /** The environment that points the harness at the recorder and the model, and confines it to the placement's homes. */
   env(input: EnvInput): Promise<Record<string, string>>;
 
   /** Continues the session under `sessionId`, or starts one under that id when the home holds none. */
@@ -150,7 +183,7 @@ export interface SessionStore {
   files(home: string, id: string): readonly string[];
 
   /** Writes the document as a session under `target.home` claiming `target.workspace`, cloning the profile's exemplars. */
-  write(document: SessionDocument, profile: Profile, target: Placement): Promise<SessionFiles>;
+  write(document: SessionDocument, profile: Profile, target: SessionTarget): Promise<SessionFiles>;
 
   /**
    * Reads the probe's own session files and returns one record of each kind the writer clones, identity fields
@@ -166,6 +199,13 @@ export interface Harness {
   readonly launch: Launch;
   readonly session: SessionStore;
   readonly probe: readonly ProbeSuite[];
+
+  /**
+   * The paths under the placement's two homes this harness reads for a request, each a file or a directory read
+   * whole: what a live run lays into the sandbox from a caller's homes and what `deriveRequest` reads, so nothing
+   * else under a home is ever opened. The workspace is the session's cwd and is laid whole.
+   */
+  placementPaths(placement: Placement): readonly PlacementPath[];
 
   /**
    * Where and how this harness prints a slot's canonical value: the text as it spells it (a date as
@@ -190,7 +230,8 @@ export interface Harness {
 
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
-   * are read from `placement` by the plug-in's own rules; the sandbox and the CLI pass those directories. `slots`
+   * are read from `placement` by the plug-in's own rules, each from the root the harness reads it under; the sandbox
+   * and the CLI pass those directories. `slots`
    * holds the values the caller fixes (the CLI's `--date` and `--model`); the plug-in fills every other slot by its
    * rule, and `date` defaults to today's local date when absent. The derive reads an image's bytes from
    * `document.blobs` by digest, since the wire carries them inline.

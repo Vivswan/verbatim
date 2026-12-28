@@ -1,6 +1,6 @@
 // How OpenCode is started: found on PATH or fetched from the npm registry the vendor's installer pulls from, its
-// config written into the temp home, then run headless for one more turn, or asked over its own HTTP API for a
-// compaction. Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced
+// config written into the OS home's XDG config directory and its store kept under the harness home's XDG data
+// directory, then run headless for one more turn, or asked over its own HTTP API for a compaction. Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced
 // request equalled the unfenced one byte for byte. The context limit sits above the input tokens the plug-in has
 // the recorder report on the reply before a compaction, plus the output limit, so only the probe's own compaction
 // runs.
@@ -25,7 +25,7 @@ import type { ReadableStream as WebStream } from "node:stream/web";
 import { promisify } from "node:util";
 import { extract } from "tar";
 import which from "which";
-import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
+import type { Binary, CompactInput, EnvInput, Launch, Placement, ResumeInput } from "../records.ts";
 import {
   CONTEXT_LIMIT,
   OUTPUT_LIMIT,
@@ -70,19 +70,20 @@ interface Server {
   stop(): Promise<void>;
 }
 
-/** The variables that confine the harness to a home; `OPENCODE_CONFIG` is where `env` writes the config. */
+/** The variables that confine the harness to the placement's homes; `OPENCODE_CONFIG` is where `env` writes the config. */
 interface HomeEnv extends Record<string, string> {
   readonly OPENCODE_CONFIG: string;
 }
 
-function homeEnv(home: string): HomeEnv {
+// The store is the data directory under the harness home; the config, the cache, and the state are the OS home's.
+function homeEnv(placement: Placement): HomeEnv {
   return {
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_DATA_HOME: join(home, ".local", "share"),
-    XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_STATE_HOME: join(home, ".local", "state"),
-    OPENCODE_CONFIG: join(home, ...CONFIG_DIR, CONFIG_FILE),
+    HOME: placement.osHome,
+    XDG_CONFIG_HOME: join(placement.osHome, ".config"),
+    XDG_DATA_HOME: join(placement.home, ".local", "share"),
+    XDG_CACHE_HOME: join(placement.osHome, ".cache"),
+    XDG_STATE_HOME: join(placement.osHome, ".local", "state"),
+    OPENCODE_CONFIG: join(placement.osHome, ...CONFIG_DIR, CONFIG_FILE),
     ANTHROPIC_API_KEY: API_KEY,
   };
 }
@@ -110,11 +111,11 @@ function config(recorderUrl: string, model: string): Record<string, unknown> {
   };
 }
 
-function run(binary: Binary, args: readonly string[], cwd: string, home: string): Promise<Run> {
+function run(binary: Binary, args: readonly string[], placement: Placement): Promise<Run> {
   return new Promise((resolve, reject) => {
     const child = spawn(binary.path, args, {
-      cwd,
-      env: { ...process.env, ...homeEnv(home) },
+      cwd: placement.workspace,
+      env: { ...process.env, ...homeEnv(placement) },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -138,11 +139,11 @@ function run(binary: Binary, args: readonly string[], cwd: string, home: string)
 }
 
 /** Reads the server's address and password from its output, one whole line at a time. */
-function startServer(binary: Binary, cwd: string, home: string): Promise<Server> {
+function startServer(binary: Binary, placement: Placement): Promise<Server> {
   return new Promise((resolve, reject) => {
     const child = spawn(binary.path, ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
-      cwd,
-      env: { ...process.env, ...homeEnv(home) },
+      cwd: placement.workspace,
+      env: { ...process.env, ...homeEnv(placement) },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const lines: string[] = [];
@@ -295,11 +296,16 @@ export const launch: Launch = {
     return { path, version: resolved };
   },
 
+  // The store and the config both hang from HOME through the XDG directories, so the harness home is the OS home.
+  homeUnder(osHome: string): string {
+    return osHome;
+  },
+
   async seed(): Promise<void> {},
 
   async env(input: EnvInput): Promise<Record<string, string>> {
-    const env = homeEnv(input.home);
-    mkdirSync(join(input.home, ...CONFIG_DIR), { recursive: true });
+    const env = homeEnv(input);
+    mkdirSync(join(input.osHome, ...CONFIG_DIR), { recursive: true });
     writeFileSync(
       env.OPENCODE_CONFIG,
       `${JSON.stringify(config(input.recorderUrl, input.model), null, 2)}\n`,
@@ -320,7 +326,7 @@ export const launch: Launch = {
     ];
     if (!holds(input.home, input.sessionId)) args.push("--title", SESSION_TITLE);
 
-    const result = await run(input.binary, [...args, input.text], input.workspace, input.home);
+    const result = await run(input.binary, [...args, input.text], input);
     if (result.status !== 0) {
       throw new Error(
         `opencode run exited ${result.status}:\n${result.stdout.slice(-1000)}\n${result.stderr.slice(-1000)}`,
@@ -329,7 +335,7 @@ export const launch: Launch = {
   },
 
   async compact(input: CompactInput): Promise<void> {
-    const server = await startServer(input.binary, input.workspace, input.home);
+    const server = await startServer(input.binary, input);
     try {
       const directory = `?location[directory]=${encodeURIComponent(input.workspace)}`;
       await post(server, `/api/session/${input.sessionId}/compact${directory}`);

@@ -3,8 +3,8 @@
 import type { Harness } from "../records.ts";
 import { binary, compact, env, fetchBinary, resume, seed, tokensBeforeCompact } from "./launch.ts";
 import { probe } from "./probe.ts";
-import { HARNESS_NAME } from "./records.ts";
-import { deriveRequest } from "./request/derive.ts";
+import { HARNESS_NAME, homeUnder } from "./records.ts";
+import { deriveRequest, placementPaths } from "./request/derive.ts";
 import { unstableSpan } from "./request/unstable.ts";
 import { exemplarsOf } from "./session/exemplars.ts";
 import { files, mint, pick } from "./session/locate.ts";
@@ -15,7 +15,16 @@ import { writeSession } from "./session/write.ts";
 export const harness: Harness = {
   name: HARNESS_NAME,
   dialect: "anthropic",
-  launch: { binary, fetch: fetchBinary, seed, env, resume, compact, tokensBeforeCompact },
+  launch: {
+    binary,
+    fetch: fetchBinary,
+    homeUnder,
+    seed,
+    env,
+    resume,
+    compact,
+    tokensBeforeCompact,
+  },
   session: {
     mint,
     pick,
@@ -25,6 +34,7 @@ export const harness: Harness = {
     exemplars: exemplarsOf,
   },
   probe,
+  placementPaths,
   unstableSpan,
   deriveRequest,
 };

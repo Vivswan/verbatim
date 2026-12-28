@@ -2,7 +2,9 @@
 // rows; the chain rows link by `parentUuid` and carry the transcript, the side rows are the harness's own
 // bookkeeping between them. Every row keeps keys this file does not name, so each shape is open-ended.
 
+import { join } from "node:path";
 import type { JsonObject, JsonValue } from "../../json.ts";
+import { isDefaultLayout, type Placement, type PlacementPath } from "../records.ts";
 
 /** The harness's name in the CLI and the registry. */
 export const HARNESS_NAME = "claude-code";
@@ -12,6 +14,12 @@ export const STORE_VERSION = "2.1.353";
 
 /** The variable the harness reads its config directory from; sessions live under it. */
 export const CONFIG_DIR_VARIABLE = "CLAUDE_CONFIG_DIR";
+
+/** The config directory under the OS home when the variable is not set. */
+export const DEFAULT_CONFIG_DIR = ".claude";
+
+/** The config file whose `userID` is the request's `device_id`. */
+export const CONFIG_FILE = ".claude.json";
 
 /** The directory under the config dir that holds one folder per workspace. */
 export const PROJECTS_DIR = "projects";
@@ -324,6 +332,21 @@ export interface TrajectoryRecord {
   readonly file: string;
   readonly after: readonly StoreRow[];
   readonly meta?: SubagentMeta;
+}
+
+/** The config directory the binary uses under an OS home when nothing names one. */
+export function homeUnder(osHome: string): string {
+  return join(osHome, DEFAULT_CONFIG_DIR);
+}
+
+/**
+ * Where the config file sits: beside the default config directory, under the OS home, or inside a config directory
+ * the variable names, as measured with HOME apart.
+ */
+export function configFileOf(placement: Placement): PlacementPath {
+  return isDefaultLayout(placement, homeUnder)
+    ? { root: "osHome", path: CONFIG_FILE }
+    : { root: "home", path: CONFIG_FILE };
 }
 
 /** Whether a row kind links by `parentUuid`. */

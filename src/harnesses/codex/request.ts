@@ -39,7 +39,7 @@ import type { Profile, SlotValues } from "../../profile/records.ts";
 import { spanNamer, type UnstableRule } from "../../profile/unstable.ts";
 import { openaiResponses } from "../../request/dialects/openai-responses.ts";
 import type { Request } from "../../request/records.ts";
-import type { Placement, SessionDocument, Turn } from "../records.ts";
+import type { Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
 import { type InjectedKind, PASSTHROUGH_KEY, type PartExtension } from "./records.ts";
 import { exemplarOf, ItemBuilder, retainedAcross } from "./session/items.ts";
 import {
@@ -580,10 +580,10 @@ function exemplarSystemSkills(exemplar: string): Skill[] {
 }
 
 // Codex's roots in its order (`host_roots.rs`), each with its symlinks resolved as Codex canonicalizes it: the
-// home's own `skills`, the home's `.agents/skills`, the system root it installs under the home, then
-// `.agents/skills` from the project root down to the workspace, each path once; a skill reached under two roots
-// is listed under the first (`host_merge.rs`), and a root with no skill to list has no alias. The system root of
-// a home Codex has not run in lists what it installs on its first run.
+// home's own `skills`, the OS home's `.agents/skills` (by HOME, not CODEX_HOME: measured with the two apart), the
+// system root it installs under the home, then `.agents/skills` from the project root down to the workspace, each
+// path once; a skill reached under two roots is listed under the first (`host_merge.rs`), and a root with no skill
+// to list has no alias. The system root of a home Codex has not run in lists what it installs on its first run.
 function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
   const canonical = (configured: string): string => resolvedPath(configured) ?? configured;
   const host = (configured: string, rank: number): SkillRoot => {
@@ -594,7 +594,7 @@ function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
   const system = canonical(join(placement.home, SYSTEM_SKILLS));
   const roots: SkillRoot[] = [
     host(join(placement.home, USER_SKILLS), USER_RANK),
-    host(join(placement.home, AGENTS_SKILLS), USER_RANK),
+    host(join(placement.osHome, AGENTS_SKILLS), USER_RANK),
     {
       path: system,
       rank: SYSTEM_RANK,
@@ -1062,6 +1062,19 @@ export function deriveRequest(
   }
 
   return openaiResponses.parse(body, profile.harness);
+}
+
+/**
+ * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, and
+ * its installation id under the harness home, and the `.agents/skills` host root under the OS home.
+ */
+export function placementPaths(): readonly PlacementPath[] {
+  return [
+    { root: "home", path: USER_SKILLS },
+    { root: "home", path: HOME_AGENTS },
+    { root: "home", path: INSTALLATION_FILE },
+    { root: "osHome", path: AGENTS_SKILLS },
+  ];
 }
 
 /**

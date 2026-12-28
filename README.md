@@ -18,6 +18,10 @@ npx -y @vivswan/verbatim --help
 | `verbatim from <harness> --home H --out run.atif.jsonl`         | a session in a harness home | ATIF, with a `blobs/` directory or a `.atif.tar.zst` beside it |
 | `verbatim request <harness> --atif run.atif.jsonl --turn "..."` | ATIF and a turn             | the next request, as JSON                                      |
 
+`request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--os-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is the session's cwd.
+
+`--os-home` and `--workspace` default to new temp directories, so a real home enters a request only when named: `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --os-home ~`.
+
 Hand-written example, shortened:
 
 ```bash

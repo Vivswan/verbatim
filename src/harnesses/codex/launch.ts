@@ -1,10 +1,11 @@
 // How codex-cli is found, fetched, pointed at the recorder, and driven. `binary` reads the version the codex on
 // PATH prints. `fetch` unpacks the platform package from the npm registry (the @openai/codex package itself is a
 // launcher; the binary lives in the -<os>-<arch> package beside it, and a link at the folder's top names it for
-// `binary`; CODEX_NPM_REGISTRY names another registry
-// root, for a mirror or a test), never on win32, where the sandbox has no fence. `env` writes the config.toml a private CODEX_HOME reads: the endpoint, the model, analytics and web
-// search off, a low auto-compact limit. `resume` runs one more turn headless, seeding a session_meta line first
-// when the home holds no thread under the id, which is how a session starts under an id the caller chose.
+// `binary`; CODEX_NPM_REGISTRY names another registry root, for a mirror or a test), never on win32, where the
+// sandbox has no fence. `env` writes the config.toml a private CODEX_HOME reads: the endpoint, the model, analytics
+// and web search off, a low auto-compact limit; it names HOME too, which the binary's host roots come from.
+// `resume` runs one more turn headless, seeding a session_meta line first when the home holds no thread under the
+// id, which is how a session starts under an id the caller chose.
 // `compact` is a resume too: at this version compaction fires at the start of the next turn once the last
 // reported total passed the limit, so that turn's first model call is the compaction.
 
@@ -15,7 +16,7 @@ import { access, constants, mkdir, readdir, rm, symlink, writeFile } from "node:
 import { join, relative } from "node:path";
 import { extract } from "tar";
 import which from "which";
-import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
+import type { Binary, CompactInput, EnvInput, Launch, Placement, ResumeInput } from "../records.ts";
 import { pastLimit } from "../records.ts";
 import { MODEL_PROVIDER } from "./records.ts";
 import { locate } from "./session/locate.ts";
@@ -32,6 +33,7 @@ const VENDOR_DIR = join("package", "vendor");
 const API_KEY_VARIABLE = "OPENAI_API_KEY";
 const API_KEY = "verbatim";
 const CONFIG_FILE = "config.toml";
+const DEFAULT_HOME_DIR = ".codex";
 const AUTO_COMPACT_TOKEN_LIMIT = 20000;
 const TOKENS_BEFORE_COMPACT = pastLimit(95_000, AUTO_COMPACT_TOKEN_LIMIT);
 const COMPACTION_TURN_TEXT = "Continue.";
@@ -50,6 +52,11 @@ const TARGET_TRIPLE: Readonly<Record<string, string>> = {
   "darwin-x64": "x86_64-apple-darwin",
   "darwin-arm64": "aarch64-apple-darwin",
 };
+
+// The two homes as the binary reads them: its host roots from HOME, everything of its own from CODEX_HOME.
+function homesOf(placement: Placement): Record<string, string> {
+  return { HOME: placement.osHome, CODEX_HOME: placement.home };
+}
 
 // Values the caller gives are TOML basic strings: JSON's escaping is TOML's for them.
 function configText(input: EnvInput): string {
@@ -84,11 +91,11 @@ async function run(
   path: string,
   args: readonly string[],
   cwd: string,
-  home: string,
+  homes: Readonly<Record<string, string>>,
 ): Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
   const child = spawn(path, args, {
     cwd,
-    env: { ...process.env, CODEX_HOME: home, [API_KEY_VARIABLE]: API_KEY },
+    env: { ...process.env, ...homes, [API_KEY_VARIABLE]: API_KEY },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = "";
@@ -106,7 +113,9 @@ async function run(
 
 // A codex that is there but answers badly is named, never mistaken for no codex at all.
 async function versionOf(path: string, home: string): Promise<string> {
-  const { code, stdout, stderr } = await run(path, ["--version"], process.cwd(), home);
+  const { code, stdout, stderr } = await run(path, ["--version"], process.cwd(), {
+    CODEX_HOME: home,
+  });
   if (code !== 0) throw new Error(`${path} --version exited ${code}: ${stderr.trim()}`);
 
   const version = VERSION_LINE.exec(stdout)?.groups?.version;
@@ -151,7 +160,7 @@ async function turn(input: ResumeInput): Promise<void> {
   }
 
   const args = ["exec", ...RESUME_FLAGS, "resume", input.sessionId, "--", input.text];
-  const { code, stderr } = await run(input.binary.path, args, input.workspace, input.home);
+  const { code, stderr } = await run(input.binary.path, args, input.workspace, homesOf(input));
   if (code !== 0) {
     throw new Error(
       `codex exec resume ${input.sessionId} exited ${code}: ${stderr.slice(-STDERR_TAIL)}`,
@@ -194,6 +203,10 @@ export const launch: Launch = {
     return { path, version: reported };
   },
 
+  homeUnder(osHome: string): string {
+    return join(osHome, DEFAULT_HOME_DIR);
+  },
+
   async seed(home: string): Promise<void> {
     await mkdir(home, { recursive: true });
   },
@@ -202,7 +215,7 @@ export const launch: Launch = {
     await mkdir(input.home, { recursive: true });
     await writeFile(join(input.home, CONFIG_FILE), configText(input));
 
-    return { CODEX_HOME: input.home, [API_KEY_VARIABLE]: API_KEY };
+    return { ...homesOf(input), [API_KEY_VARIABLE]: API_KEY };
   },
 
   resume: turn,

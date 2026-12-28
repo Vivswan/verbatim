@@ -223,6 +223,7 @@ async function sessionRoundTrip(
   await fetchForFence(profile.fence, () => {});
   await using sandbox = await openSandbox({
     harness: subject.plugin,
+    homeLayout: "default",
     binary: subject.binary,
     model: MODEL,
     files: () => [],

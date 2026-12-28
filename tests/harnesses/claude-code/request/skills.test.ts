@@ -64,7 +64,7 @@ test("the placement's skills come config directory first, then workspace, in fol
     );
     skill(join(workspace, ".claude", "skills"), "alpha", "name: alpha\ndescription: First by name");
     skill(join(home, "skills"), "nod", "name: nod\ndescription: Nods");
-    expect(placementSkills({ home, workspace }).map((item) => item.name)).toEqual([
+    expect(placementSkills({ home, osHome: home, workspace }).map((item) => item.name)).toEqual([
       "nod",
       "alpha",
       "tally",
@@ -81,7 +81,7 @@ test("the cloned listing keeps the bundled entries, drops the probe's skill, and
       "tally",
       "name: tally\ndescription: Counts the notes",
     );
-    expect(withSkillListing(CLONED, { home, workspace })).toBe(
+    expect(withSkillListing(CLONED, { home, osHome: home, workspace })).toBe(
       [
         "# Environment",
         "You are powered by the model m.",
@@ -89,7 +89,9 @@ test("the cloned listing keeps the bundled entries, drops the probe's skill, and
         "Today's date is 2026-03-04.",
       ].join("\n\n"),
     );
-    expect(withSkillListing("No listing here.", { home, workspace })).toBe("No listing here.");
+    expect(withSkillListing("No listing here.", { home, osHome: home, workspace })).toBe(
+      "No listing here.",
+    );
   });
 });
 
@@ -99,19 +101,21 @@ test("a listing left with no skill drops its section; a description over two lin
     const workspace = join(scratch, "work");
     const inside =
       "# Environment\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(inside, { home, workspace })).toBe(
+    expect(withSkillListing(inside, { home, osHome: home, workspace })).toBe(
       "# Environment\n\nToday's date is 2026-03-04.",
     );
     const atStart =
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(atStart, { home, workspace })).toBe("Today's date is 2026-03-04.");
+    expect(withSkillListing(atStart, { home, osHome: home, workspace })).toBe(
+      "Today's date is 2026-03-04.",
+    );
     const atEnd =
       "# Environment\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe";
-    expect(withSkillListing(atEnd, { home, workspace })).toBe("# Environment");
+    expect(withSkillListing(atEnd, { home, osHome: home, workspace })).toBe("# Environment");
 
     const twoLines =
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n- long: First line\n  second line\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(twoLines, { home, workspace })).toBe(
+    expect(withSkillListing(twoLines, { home, osHome: home, workspace })).toBe(
       "The following skills are available for use with the Skill tool:\n\n- long: First line\n  second line\n\nToday's date is 2026-03-04.",
     );
   });
@@ -138,7 +142,9 @@ test("a skill the model may not invoke, and folders the skills page reserves, st
       "anthropic-skills:extra",
       "name: reserved-too\ndescription: Reserved",
     );
-    expect(placementSkills({ home, workspace }).map((item) => item.name)).toEqual(["listed"]);
+    expect(placementSkills({ home, osHome: home, workspace }).map((item) => item.name)).toEqual([
+      "listed",
+    ]);
   });
 });
 
@@ -158,7 +164,7 @@ test("the listing cuts a long description at 1,536 characters and shows angle br
     );
     const listing = withSkillListing(
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe",
-      { home, workspace },
+      { home, osHome: home, workspace },
     );
     const lines = listing.split("\n");
     expect(lines.find((line) => line.startsWith("- long:"))?.length).toBe("- long: ".length + 1536);

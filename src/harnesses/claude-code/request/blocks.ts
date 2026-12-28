@@ -3,7 +3,7 @@
 // live request are the profile module's: it fills them before the derive sees the profile.
 
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Placement } from "../../records.ts";
 import { PROJECTS_DIR } from "../records.ts";
 import { projectSlug } from "../session/locate.ts";
@@ -143,9 +143,14 @@ export function instructionsText(placement: Placement): string | undefined {
   );
 }
 
-/** The memory reminder that follows the instructions, when the home holds a memory file for the workspace. */
+/** The auto-memory file's path under the config directory for a workspace, by the store's slug rule over the resolved path, as the binary names its cwd. */
+export function memoryPath(workspace: string): string {
+  return join(PROJECTS_DIR, projectSlug(resolve(workspace)), MEMORY_FILE);
+}
+
+/** The memory reminder that follows the instructions, when the config directory holds a memory file for the workspace. */
 export function memoryText(placement: Placement): string | undefined {
-  const file = join(placement.home, PROJECTS_DIR, projectSlug(placement.workspace), MEMORY_FILE);
+  const file = join(placement.home, memoryPath(placement.workspace));
   if (!existsSync(file)) return undefined;
 
   const quoted = loadedMemory(readFileSync(file, "utf8").trimEnd()).map((line) =>

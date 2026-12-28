@@ -13,7 +13,7 @@ import { isDeepStrictEqual } from "node:util";
 import { v7 } from "uuid";
 import { rootTrajectory } from "../../../atif/model.ts";
 import type { ModelMetadata, Step, TrajectoryWithSteps } from "../../../atif/records.ts";
-import type { Placement, SessionDocument, SessionFiles } from "../../../harnesses/records.ts";
+import type { SessionDocument, SessionFiles, SessionTarget } from "../../../harnesses/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../json.ts";
 import type { Profile } from "../../../profile/records.ts";
 import {
@@ -264,7 +264,7 @@ interface Numbering {
 /** What one writing run gives its body: where lines go, who builds items, and the thread being written. */
 interface BodyRun {
   readonly profile: Profile;
-  readonly target: Placement;
+  readonly target: SessionTarget;
   readonly lines: Lines;
   readonly builder: ItemBuilder;
   readonly trajectory: TrajectoryWithSteps;
@@ -564,7 +564,7 @@ function sessionMeta(
   trajectory: TrajectoryWithSteps,
   id: string,
   startTime: string,
-  target: Placement,
+  target: SessionTarget,
 ): Record<string, JsonValue> {
   const payload =
     kept === undefined ? freshMeta(profile) : { ...jsonOf(kept.rollout.meta.payload) };
@@ -840,7 +840,7 @@ function displacedOf(steps: readonly Step[]): boolean[] {
 /** The body of the file: the steps as lines, with the bookkeeping fresh lines need before the final pass. */
 class Body {
   readonly #profile: Profile;
-  readonly #target: Placement;
+  readonly #target: SessionTarget;
   readonly #lines: Lines;
   readonly #builder: ItemBuilder;
   readonly #threadId: string;
@@ -1121,7 +1121,7 @@ function checkActions(trajectory: TrajectoryWithSteps): void {
 export async function write(
   document: SessionDocument,
   profile: Profile,
-  target: Placement,
+  target: SessionTarget,
 ): Promise<SessionFiles> {
   const trajectory = rootTrajectory(document.trajectory);
   checkModels(trajectory);

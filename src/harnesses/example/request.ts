@@ -13,8 +13,13 @@ import type { Profile, SlotValues } from "../../profile/records.ts";
 import { spanNamer } from "../../profile/unstable.ts";
 import { anthropic } from "../../request/dialects/anthropic.ts";
 import type { Message, Part, Request, ToolResultPart } from "../../request/records.ts";
-import type { Placement, SessionDocument, Turn } from "../records.ts";
+import type { Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
 import { AGENTS_FILE, EXAMPLE_MAX_TOKENS, type Framing, LOCAL_COMMAND_PREFIX } from "./records.ts";
+
+/** The example reads nothing under either home: its prompt takes the workspace's AGENTS.md alone. */
+export function placementPaths(): readonly PlacementPath[] {
+  return [];
+}
 
 /** The model a document's first trajectory names, or none. */
 export function modelOf(document: AtifTrajectory): string | undefined {

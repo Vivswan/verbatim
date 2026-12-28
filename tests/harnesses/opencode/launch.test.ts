@@ -14,26 +14,24 @@ const BINARY = "opencode";
 // The input tokens an answer reported that the harness did not compact at the next turn (GAPS.md's compaction row).
 const MEASURED_NOT_COMPACTED = 2000;
 
-test("env writes the config that points the harness at the recorder and confines it to the home", async () => {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-env-"));
+test("env writes the config into the OS home's config directory, points the harness at the recorder, and confines it: the store under the harness home, everything else under the OS home", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-env-"));
+  const home = join(root, "home");
+  const osHome = join(root, "os-home");
   try {
     const env = await launch.env({
       home,
-      workspace: join(home, "ws"),
+      osHome,
+      workspace: join(root, "ws"),
       recorderUrl: "http://127.0.0.1:4242",
       model: "probe-model",
     });
-    for (const key of [
-      "XDG_CONFIG_HOME",
-      "XDG_DATA_HOME",
-      "XDG_CACHE_HOME",
-      "XDG_STATE_HOME",
-      "OPENCODE_CONFIG",
-    ]) {
-      expect(env[key], key).toStartWith(`${home}/`);
+    expect(env.XDG_DATA_HOME).toBe(join(home, ".local", "share"));
+    for (const key of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG"]) {
+      expect(env[key], key).toStartWith(`${osHome}/`);
     }
 
-    expect(env.HOME).toBe(home);
+    expect(env.HOME).toBe(osHome);
     expect(env.ANTHROPIC_API_KEY).toBeDefined();
     const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
       model: string;
@@ -63,7 +61,7 @@ test("env writes the config that points the harness at the recorder and confines
     expect(launch.tokensBeforeCompact).toBeLessThan(limit?.context ?? 0);
     expect([config.update, config.share]).toEqual(["disable", "disabled"]);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

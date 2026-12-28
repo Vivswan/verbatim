@@ -3,7 +3,7 @@
 import type { Harness } from "../records.ts";
 import { launch } from "./launch.ts";
 import { PROBE } from "./probe.ts";
-import { deriveRequest, unstableSpan } from "./request.ts";
+import { deriveRequest, placementPaths, unstableSpan } from "./request.ts";
 import { exemplars } from "./session/exemplars.ts";
 import { files, pick } from "./session/locate.ts";
 import { readSession } from "./session/read.ts";
@@ -16,6 +16,7 @@ export const harness: Harness = {
   launch,
   session: { mint, pick, read: readSession, files, write, exemplars },
   probe: PROBE,
+  placementPaths,
   unstableSpan,
   deriveRequest,
 };

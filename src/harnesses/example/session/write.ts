@@ -9,7 +9,7 @@ import { sha256Urn } from "../../../atif/blobs.ts";
 import type { AtifTrajectory } from "../../../atif/records.ts";
 import { writeAtifV2 } from "../../../atif/write.ts";
 import type { Profile } from "../../../profile/records.ts";
-import type { Placement, SessionDocument, SessionFiles } from "../../records.ts";
+import type { SessionDocument, SessionFiles, SessionTarget } from "../../records.ts";
 import type { SessionFile } from "../records.ts";
 import { locate } from "./locate.ts";
 
@@ -55,7 +55,7 @@ export function renderSessionFile(file: SessionFile): string {
 export async function write(
   document: SessionDocument,
   _profile: Profile,
-  target: Placement,
+  target: SessionTarget,
 ): Promise<SessionFiles> {
   const sessionId = sessionIdOf(document.trajectory);
   const path = locate(target.home, sessionId);

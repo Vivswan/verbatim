@@ -21,7 +21,7 @@ import type { Mutable } from "../../../atif/util.ts";
 import { messageOf } from "../../../error.ts";
 import { isJsonObject } from "../../../json.ts";
 import type { Profile } from "../../../profile/records.ts";
-import type { Placement, SessionDocument, SessionFiles } from "../../records.ts";
+import type { SessionDocument, SessionFiles, SessionTarget } from "../../records.ts";
 import type {
   Conversation,
   ModelUsage,
@@ -688,7 +688,7 @@ function unchangedHeader(header: Trajectory, record: Conversation): boolean {
 }
 
 // agy records its workspace as a canonical file URL, with no trailing separator however the placement spells it.
-function workspaceUri(target: Placement): string {
+function workspaceUri(target: SessionTarget): string {
   return pathToFileURL(resolve(target.workspace)).href;
 }
 
@@ -710,7 +710,7 @@ function metadataOf(
   header: Trajectory,
   base: TrajectoryMetadata,
   identity: Identity,
-  target: Placement,
+  target: SessionTarget,
 ): TrajectoryMetadata {
   const workspace = workspaceUri(target);
   const { created_at: _retained, ...own } = base;
@@ -737,7 +737,7 @@ function metadataOf(
  * @returns the database path
  * @throws {Error} the conversation already exists
  */
-export function startConversation(id: string, target: Placement): string {
+export function startConversation(id: string, target: SessionTarget): string {
   const path = locate(target.home, id);
   mkdirSync(dirname(path), { recursive: true });
   writeConversation(path, {
@@ -766,7 +766,7 @@ export function startConversation(id: string, target: Placement): string {
 export async function writeTrajectory(
   document: SessionDocument,
   profile: Profile,
-  target: Placement,
+  target: SessionTarget,
 ): Promise<SessionFiles> {
   const { trajectories } = document.trajectory;
   const [trajectory, ...rest] = trajectories;

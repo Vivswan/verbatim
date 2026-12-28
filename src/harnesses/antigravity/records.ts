@@ -2,7 +2,9 @@
 // SQLite `steps` table holds it and its payload as the recovered `.proto` decodes it, with the names the reader,
 // the writer, and the exemplars share.
 
+import { resolve } from "node:path";
 import type { JsonObject } from "../../json.ts";
+import type { Placement } from "../records.ts";
 
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "antigravity";
@@ -242,4 +244,22 @@ export interface Conversation {
   readonly metadata: TrajectoryMetadata;
   readonly tables: SideTables;
   readonly steps: readonly StoredStep[];
+}
+
+/**
+ * The one home agy has: it keeps its store and its app data under HOME alone, so a placement names one directory as
+ * the harness home and the OS home, in any spelling, and one that names two is for a run agy cannot make. The
+ * directory comes back resolved, as agy prints it and as the slots render it.
+ *
+ * @throws {Error} the harness home is not the OS home
+ */
+export function homeOf(placement: Placement): string {
+  const home = resolve(placement.home);
+  if (home !== resolve(placement.osHome)) {
+    throw new Error(
+      `${HARNESS_NAME} keeps its store and app data under HOME alone, so the harness home must be the OS home; got ${placement.home} and ${placement.osHome}`,
+    );
+  }
+
+  return home;
 }

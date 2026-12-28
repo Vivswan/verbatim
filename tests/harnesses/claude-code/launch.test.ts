@@ -4,21 +4,71 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { binary, env, turnArgs } from "../../../src/harnesses/claude-code/launch.ts";
+import {
+  binary,
+  binaryEnvironment,
+  env,
+  turnArgs,
+} from "../../../src/harnesses/claude-code/launch.ts";
 import { sessionPath } from "../../../src/harnesses/claude-code/session/locate.ts";
 import { WORKSPACE, withScratch } from "./fixtures.ts";
 
-test("env points every model variable at the probe model, the endpoint at the recorder, and the config dir at the home", async () => {
+test("the binary's environment drops an inherited CLAUDE_CONFIG_DIR in the default layout and sets the harness home apart from it; a shell spawned with it sees the same", () => {
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = "/tmp/example-inherited";
+  try {
+    const workspace = "/tmp/example-work";
+    const byDefault = binaryEnvironment({
+      home: "/tmp/example-os/.claude",
+      osHome: "/tmp/example-os",
+      workspace,
+    });
+    const apart = binaryEnvironment({
+      home: "/tmp/example-cfg",
+      osHome: "/tmp/example-os",
+      workspace,
+    });
+
+    expect(byDefault).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+    expect(byDefault.HOME).toBe("/tmp/example-os");
+    expect(apart.CLAUDE_CONFIG_DIR).toBe("/tmp/example-cfg");
+    const variables = (environment: NodeJS.ProcessEnv): string =>
+      Bun.spawnSync(["sh", "-c", "set"], {
+        env: environment as Record<string, string>,
+      }).stdout.toString();
+    expect(variables(byDefault)).not.toContain("CLAUDE_CONFIG_DIR=");
+    expect(variables(apart)).toContain("CLAUDE_CONFIG_DIR=");
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previous;
+  }
+});
+
+test("env sets CLAUDE_CONFIG_DIR only off the default layout: a config directory at its place under the OS home runs as a default install, with the variable unset", async () => {
+  const variables = await env({
+    recorderUrl: "http://127.0.0.1:4242",
+    home: "/tmp/example-os-home/.claude",
+    osHome: "/tmp/example-os-home",
+    workspace: "/tmp/example-work",
+    model: "probe-model",
+  });
+
+  expect(variables.HOME).toBe("/tmp/example-os-home");
+  expect(variables).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+});
+
+test("env points every model variable at the probe model, the endpoint at the recorder, HOME at the OS home, and the config dir at the harness home", async () => {
   const variables = await env({
     recorderUrl: "http://127.0.0.1:4242",
     home: "/tmp/example-home",
+    osHome: "/tmp/example-os-home",
     workspace: "/tmp/example-work",
     model: "probe-model",
   });
   expect(variables).toMatchObject({
     ANTHROPIC_BASE_URL: "http://127.0.0.1:4242",
     CLAUDE_CONFIG_DIR: "/tmp/example-home",
-    HOME: "/tmp/example-home",
+    HOME: "/tmp/example-os-home",
     ANTHROPIC_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_OPUS_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_SONNET_MODEL: "probe-model",

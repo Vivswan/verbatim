@@ -30,7 +30,7 @@ async function drive(
   check: NetworkCheck | undefined,
 ): Promise<InsideResult> {
   const harness = harnessNamed(input.harness);
-  const { home, workspace, configDir } = input.paths;
+  const { home, osHome, workspace, configDir } = input.paths;
   await using recorder = await startRecorder({
     directory: input.logDirectory,
     harness: { name: input.harness, version: input.binary.version },
@@ -42,17 +42,18 @@ async function drive(
     const env = await harness.launch.env({
       recorderUrl: recorder.url,
       home,
+      osHome,
       workspace,
       model: input.model,
     });
-    Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: configDir }, env, input.env);
+    Object.assign(process.env, { HOME: osHome, XDG_CONFIG_HOME: configDir }, env, input.env);
 
     const { turn, sessionId } = input.run;
     const binary = input.binary;
     if (turn.type === "user") {
-      await harness.launch.resume({ binary, home, workspace, sessionId, text: turn.text });
+      await harness.launch.resume({ binary, home, osHome, workspace, sessionId, text: turn.text });
     } else {
-      await harness.launch.compact({ binary, home, workspace, sessionId });
+      await harness.launch.compact({ binary, home, osHome, workspace, sessionId });
     }
 
     return { outcome: "ran", os, recorder: started };

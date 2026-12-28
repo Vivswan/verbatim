@@ -28,7 +28,7 @@ import type {
 import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/records.ts";
 import type { JsonObject } from "../../../json.ts";
 import type { Profile } from "../../../profile/records.ts";
-import type { Placement, SessionDocument, SessionFiles } from "../../records.ts";
+import type { SessionDocument, SessionFiles, SessionTarget } from "../../records.ts";
 import {
   compactionOutcome,
   DATABASE_SIDECARS,
@@ -1043,7 +1043,7 @@ function sessionRow(
   ids: ReadonlyMap<string, string>,
   project: ProjectRow,
   profile: Profile,
-  target: Placement,
+  target: SessionTarget,
   where: string,
 ): SessionRow {
   const exemplar = exemplarOf(profile, "session");
@@ -1243,7 +1243,7 @@ function writeSession(
 export async function write(
   document: SessionDocument,
   profile: Profile,
-  target: Placement,
+  target: SessionTarget,
 ): Promise<SessionFiles> {
   const { trajectory, blobs } = document;
   const roots = trajectory.trajectories.filter(

@@ -2,7 +2,7 @@
 // harness supplies its own suites, with its own tool names and files, so they are data and this file holds only
 // their shape.
 
-import type { Placement, Turn } from "../../harnesses/records.ts";
+import type { Placement, PlacementPath, Turn } from "../../harnesses/records.ts";
 import type { JsonObject } from "../../json.ts";
 
 /** What the harness must send back after running the scripted tool call; a mismatch fails the probe. */
@@ -31,10 +31,8 @@ export interface ModelStep {
  */
 export type ProbeStep = Turn | ModelStep;
 
-/** A file a suite's steps read, placed under the temp home or the temp workspace before the harness starts. */
-export interface ProbeFile {
-  readonly root: "home" | "workspace";
-  readonly path: string;
+/** A file a suite's steps read, placed under the named root of the placement before the harness starts. */
+export interface ProbeFile extends PlacementPath {
   readonly text: string;
 }
 

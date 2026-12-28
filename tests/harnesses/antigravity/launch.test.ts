@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import {
   accessSync,
   constants,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -104,6 +105,43 @@ test("fetch refuses a download whose sha512 is not the manifest's", async () => 
   });
 });
 
+test("env names HOME as the one home beside the gateway variables, and refuses a placement with two homes", async () => {
+  const input = {
+    home: "/tmp/example-home",
+    osHome: "/tmp/example-home/",
+    workspace: "/tmp/example-work",
+    recorderUrl: "http://127.0.0.1:4242",
+    model: "probe-model",
+  };
+
+  expect(await launch.env(input)).toMatchObject({
+    HOME: "/tmp/example-home",
+    AGY_LLM_GATEWAY_URL: "http://127.0.0.1:4242",
+    AGY_LLM_GATEWAY_MODELS: "probe-model",
+  });
+  await expect(launch.env({ ...input, osHome: "/tmp/example-other" })).rejects.toThrow(
+    "the harness home must be the OS home",
+  );
+});
+
+test("a resume whose harness home is not its OS home is refused by name before the store is written or the binary runs", async () => {
+  await withScratch(async (dir) => {
+    const home = join(dir, "home");
+
+    await expect(
+      launch.resume({
+        home,
+        osHome: join(dir, "other"),
+        workspace: dir,
+        sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+        text: "Hi.",
+        binary: { path: join(dir, "no-such-agy"), version: "0.0.0" },
+      }),
+    ).rejects.toThrow("the harness home must be the OS home");
+    expect(existsSync(home)).toBe(false);
+  });
+});
+
 test("agy output that is not one JSON result refuses by name without echoing it", async () => {
   await withScratch(async (dir) => {
     const fake = join(dir, "agy");
@@ -114,6 +152,7 @@ test("agy output that is not one JSON result refuses by name without echoing it"
 
     const run = launch.resume({
       home,
+      osHome: home,
       workspace,
       sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
       text: "Hi.",

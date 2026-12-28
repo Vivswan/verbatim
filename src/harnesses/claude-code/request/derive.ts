@@ -9,17 +9,22 @@ import type { Blobs } from "../../../atif/blobs.ts";
 import type { TrajectoryWithSteps } from "../../../atif/records.ts";
 import { verbatimExtension } from "../../../atif/records.ts";
 import { messageOf } from "../../../error.ts";
-import type { Placement, SessionDocument, Turn } from "../../../harnesses/records.ts";
+import type {
+  Placement,
+  PlacementPath,
+  SessionDocument,
+  Turn,
+} from "../../../harnesses/records.ts";
 import type { JsonObject } from "../../../json.ts";
 import { isJsonObject } from "../../../json.ts";
 import type { LiveRequests, Profile, SlotValues } from "../../../profile/records.ts";
 import { anthropic } from "../../../request/dialects/anthropic.ts";
 import type { Request } from "../../../request/records.ts";
-import type { Block, RowRecord } from "../records.ts";
+import { type Block, configFileOf, type RowRecord } from "../records.ts";
 import { messageHash } from "../session/hash.ts";
 import { mainTrajectoryOf } from "../session/write.ts";
-import { instructionsText, memoryText, type Values } from "./blocks.ts";
-import { withSkillListing } from "./skills.ts";
+import { instructionsText, memoryPath, memoryText, type Values } from "./blocks.ts";
+import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
   byHash,
   composeMessages,
@@ -31,7 +36,6 @@ import {
 
 const EPHEMERAL = { type: "ephemeral" };
 const TEXT = "text";
-const CONFIG_FILE = ".claude.json";
 const INSTRUCTIONS_OPENING = "<system-reminder>\nCodebase and user instructions are shown below.";
 const MEMORY_OPENING = "<system-reminder>\nAuto-memory is shown below.";
 const SYSTEM_ROLE = "system";
@@ -198,8 +202,9 @@ function withTurn(messages: WireMessage[], turn: Turn, exemplars: LiveRequests):
   return [...messages, { role: "user", content: [prompt] }];
 }
 
-function deviceId(home: string): string {
-  const file = join(home, CONFIG_FILE);
+function deviceId(placement: Placement): string {
+  const { root, path } = configFileOf(placement);
+  const file = join(placement[root], path);
   if (!existsSync(file)) return "";
 
   let parsed: unknown;
@@ -215,12 +220,21 @@ function deviceId(home: string): string {
 function metadataOf(values: Values, sessionId: string): JsonObject {
   return {
     user_id: JSON.stringify({
-      device_id: deviceId(values.placement.home),
+      device_id: deviceId(values.placement),
       account_uuid: "",
       session_id: sessionId,
       cc_entrypoint: values.entrypoint,
     }),
   };
+}
+
+/** What the harness reads under the homes for a request: the config directory's skills and memory file for the workspace, and the config file where the layout keeps it. */
+export function placementPaths(placement: Placement): readonly PlacementPath[] {
+  return [
+    { root: "home", path: CONFIG_SKILLS_DIR },
+    { root: "home", path: memoryPath(placement.workspace) },
+    configFileOf(placement),
+  ];
 }
 
 /**

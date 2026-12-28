@@ -1,5 +1,6 @@
 // How agy is started: found on PATH or fetched from the vendor's release manifest into the directory given, its
-// home left empty, pointed at the recorder through its gateway variables with its updater off, resumed headless,
+// home left empty, pointed at the recorder through its gateway variables with its updater off and HOME at its one
+// home, resumed headless,
 // and compacted by the `/compact` turn. agy refuses to resume an id it never saw, so a session the home lacks is
 // first written empty under that id. The installer takes no version pin, so `fetch` serves only the version the
 // manifest names and refuses any other by name.
@@ -20,8 +21,9 @@ import { promisify } from "node:util";
 import { extract } from "tar";
 import which from "which";
 import { isJsonObject } from "../../json.ts";
-import type { Binary, CompactInput, EnvInput, Launch, Placement, ResumeInput } from "../records.ts";
+import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
 import { unlimited } from "../records.ts";
+import { homeOf } from "./records.ts";
 import { locate } from "./session/locate.ts";
 import { startConversation } from "./session/write.ts";
 
@@ -151,11 +153,17 @@ async function fetchBinary(version: string, into: string): Promise<Binary> {
   return fetchRelease(`${MANIFEST_BASE_URL}/${platform()}.json`, version, into);
 }
 
+// agy keeps its store and its app data under HOME alone, so the harness home is the OS home.
+function homeUnder(osHome: string): string {
+  return osHome;
+}
+
 // agy pulls nothing at start: a run in an empty home inside the fence completes without a seed.
 async function seed(): Promise<void> {}
 
 async function env(input: EnvInput): Promise<Record<string, string>> {
   return {
+    HOME: homeOf(input),
     AGY_LLM_GATEWAY_URL: input.recorderUrl,
     AGY_LLM_GATEWAY_API_KEY: GATEWAY_API_KEY,
     AGY_LLM_GATEWAY_WIRE_PROTOCOL: GATEWAY_WIRE_PROTOCOL,
@@ -167,14 +175,15 @@ async function env(input: EnvInput): Promise<Record<string, string>> {
 // One headless turn on a conversation: agy prints one JSON result; anything else is refused without echoing it.
 async function printTurn(
   binary: Binary,
-  placement: Placement,
+  home: string,
+  workspace: string,
   sessionId: string,
   text: string,
 ): Promise<void> {
   const args = [...PRINT_ARGS, "--conversation", sessionId, "-p", text];
   const { stdout } = await run(binary.path, args, {
-    cwd: placement.workspace,
-    env: { ...process.env, HOME: placement.home },
+    cwd: workspace,
+    env: { ...process.env, HOME: home },
     maxBuffer: OUTPUT_LIMIT,
   });
   let result: unknown;
@@ -191,20 +200,24 @@ async function printTurn(
 }
 
 async function resume(input: ResumeInput): Promise<void> {
-  if (!existsSync(locate(input.home, input.sessionId))) startConversation(input.sessionId, input);
+  const home = homeOf(input);
+  if (!existsSync(locate(home, input.sessionId))) {
+    startConversation(input.sessionId, { home, workspace: input.workspace });
+  }
 
-  await printTurn(input.binary, input, input.sessionId, input.text);
+  await printTurn(input.binary, home, input.workspace, input.sessionId, input.text);
 }
 
 // agy compacts a conversation when told `/compact` as a turn, headless included.
 async function compact(input: CompactInput): Promise<void> {
-  await printTurn(input.binary, input, input.sessionId, COMPACT_COMMAND);
+  await printTurn(input.binary, homeOf(input), input.workspace, input.sessionId, COMPACT_COMMAND);
 }
 
 /** The launch half of the plug-in. */
 export const launch: Launch = {
   binary,
   fetch: fetchBinary,
+  homeUnder,
   seed,
   env,
   resume,

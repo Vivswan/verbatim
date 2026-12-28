@@ -43,6 +43,7 @@ const SKILL =
 
 interface Scratch {
   readonly home: string;
+  readonly osHome: string;
   readonly workspace: string;
   readonly document: SessionDocument;
   [Symbol.dispose](): void;
@@ -53,17 +54,19 @@ async function scratch(): Promise<Scratch> {
   const dispose = (): void => rmSync(root, { recursive: true, force: true });
   try {
     const home = join(root, "home");
+    const osHome = join(root, "os-home");
     const workspace = join(root, "workspace");
-    mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    mkdirSync(join(osHome, ".config", "opencode"), { recursive: true });
     mkdirSync(join(workspace, ".opencode", "skill", "example-skill"), { recursive: true });
-    writeFileSync(join(home, ".config", "opencode", "AGENTS.md"), MEMORY);
+    writeFileSync(join(osHome, ".config", "opencode", "AGENTS.md"), MEMORY);
     writeFileSync(join(workspace, "AGENTS.md"), PLACEMENT);
     writeFileSync(join(workspace, ".opencode", "skill", "example-skill", "SKILL.md"), SKILL);
     const store = join(root, "store");
     buildStore(store, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
     const document = await read(locate(store));
 
-    return { home, workspace, document, [Symbol.dispose]: dispose };
+    return { home, osHome, workspace, document, [Symbol.dispose]: dispose };
   } catch (error) {
     dispose();
     throw error;
@@ -78,7 +81,7 @@ function derive(
   slots: SlotValues = {},
   profile: Profile = PROFILE,
 ): ReturnType<typeof deriveRequest> {
-  const placement = { home: place.home, workspace: place.workspace };
+  const placement = { home: place.home, osHome: place.osHome, workspace: place.workspace };
   const values: SlotValues = {
     ...slotValues({
       ...placement,
@@ -179,13 +182,41 @@ test("the skill listing and the instruction sections come from the placement, th
   expect(listing).toContain(
     "<name>Example Skill</name>\n    <description>Marks the example session</description>",
   );
-  const expected = `</available_skills>\n\nInstructions from: ${place.home}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `;
+  const expected = `</available_skills>\n\nInstructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `;
   expect(long).toContain(expected);
+});
+
+// The config directory is the OS home's XDG one; the one-home placement read it under the harness home, where this
+// harness keeps only its store.
+test("a real placement, the harness home outside the OS home: the instruction file and the skill come from the OS home's config directory, and the ones under the harness home's are not read", async () => {
+  using place = await scratch();
+  const decoys = join(place.home, ".config", "opencode");
+  const global = join(place.osHome, ".config", "opencode", "skill", "global-skill");
+  mkdirSync(join(decoys, "skill", "decoy-skill"), { recursive: true });
+  mkdirSync(global, { recursive: true });
+  writeFileSync(join(decoys, "AGENTS.md"), "# Decoy memory\n\nNever quoted.\n");
+  writeFileSync(
+    join(decoys, "skill", "decoy-skill", "SKILL.md"),
+    "---\nname: Decoy\ndescription: Never listed\n---\n",
+  );
+  writeFileSync(
+    join(global, "SKILL.md"),
+    "---\nname: Global Skill\ndescription: From the OS home\n---\n",
+  );
+
+  const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+
+  expect(long).toContain(
+    `Instructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}`,
+  );
+  expect(long).toContain("<id>global-skill</id>");
+  expect(long).not.toContain("decoy");
+  expect(long).not.toContain("Never quoted");
 });
 
 test("a placement without instruction files or skills yields no sections and only the built-in skills", async () => {
   using place = await scratch();
-  rmSync(join(place.home, ".config", "opencode", "AGENTS.md"));
+  rmSync(join(place.osHome, ".config", "opencode", "AGENTS.md"));
   rmSync(join(place.workspace, "AGENTS.md"));
   rmSync(join(place.workspace, ".opencode"), { recursive: true });
   const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
@@ -437,7 +468,7 @@ test("a compaction whose keepID names no step before it is refused as unmeasured
 
 test("a later skill source replaces an earlier one of the same id before the listing filter, and the autoinvoke flag decides over the opt-out", async () => {
   using place = await scratch();
-  const global = join(place.home, ".config", "opencode", "skills");
+  const global = join(place.osHome, ".config", "opencode", "skills");
   const project = join(place.workspace, ".opencode", "skills");
   mkdirSync(join(global, "shadowed"), { recursive: true });
   mkdirSync(join(project, "shadowed"), { recursive: true });
@@ -551,7 +582,7 @@ test("a document naming no model anywhere, with no model slot, is refused by the
       ],
     },
   };
-  const placement = { home: place.home, workspace: place.workspace };
+  const placement = { home: place.home, osHome: place.osHome, workspace: place.workspace };
   expect(() =>
     deriveRequest(nameless, PROFILE, { type: "user", text: "x" }, placement, {}),
   ).toThrow(

@@ -39,7 +39,7 @@ function fakeCodex(dir: string, exit = 0, versionLine = "codex-cli 9.9.9"): stri
   const path = join(dir, "codex");
   writeFileSync(
     path,
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${versionLine}"; exit 0; fi\nprintf '%s\\n' "$@" > "$CODEX_HOME/args.txt"\npwd > "$CODEX_HOME/cwd.txt"\necho "fake failure" >&2\nexit ${exit}\n`,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${versionLine}"; exit 0; fi\nprintf '%s\\n' "$@" > "$CODEX_HOME/args.txt"\npwd > "$CODEX_HOME/cwd.txt"\nprintf '%s\\n' "$HOME" > "$CODEX_HOME/home.txt"\necho "fake failure" >&2\nexit ${exit}\n`,
   );
   chmodSync(path, 0o755);
 
@@ -66,17 +66,18 @@ async function withPath<T>(path: string, run: () => Promise<T>): Promise<T> {
   return await run();
 }
 
-test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts", async () => {
+test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, and names both homes", async () => {
   await withDir(async (home) => {
     const env = await launch.env({
       home,
+      osHome: home,
       workspace: join(home, "ws"),
       recorderUrl: "http://127.0.0.1:4242",
       model: "example-model",
     });
     const config = readFileSync(join(home, "config.toml"), "utf8");
 
-    expect(env).toEqual({ CODEX_HOME: home, OPENAI_API_KEY: expect.any(String) });
+    expect(env).toEqual({ HOME: home, CODEX_HOME: home, OPENAI_API_KEY: expect.any(String) });
     expect(config).toContain('model = "example-model"');
     expect(config).toContain('model_provider = "verbatim"');
     expect(config).toContain('base_url = "http://127.0.0.1:4242/v1"');
@@ -125,7 +126,7 @@ test("resume refuses a home whose sessions path cannot be read, rather than seed
     writeFileSync(join(home, "sessions"), "not a directory");
 
     await expect(
-      launch.resume({ home, workspace: dir, sessionId: SESSION, text: "x", binary }),
+      launch.resume({ home, osHome: dir, workspace: dir, sessionId: SESSION, text: "x", binary }),
     ).rejects.toThrow("ENOTDIR");
     expect(existsSync(join(home, "args.txt"))).toBe(false);
   });
@@ -136,10 +137,17 @@ test("resume runs the given binary in the workspace: the headless flags, then re
     const home = join(dir, "home");
     const workspace = join(dir, "ws");
     const binary = { path: fakeCodex(dir), version: "9.9.9" };
-    await launch.env({ home, workspace, recorderUrl: "http://127.0.0.1:1", model: "m" });
+    await launch.env({
+      home,
+      osHome: dir,
+      workspace,
+      recorderUrl: "http://127.0.0.1:1",
+      model: "m",
+    });
     await launch.seed(home);
     await launch.resume({
       home,
+      osHome: dir,
       workspace: dir,
       sessionId: SESSION,
       text: "-C is text here",
@@ -158,6 +166,7 @@ test("resume runs the given binary in the workspace: the headless flags, then re
     ]);
     // The stand-in prints its physical working directory, so a scratch root behind a symlink is resolved too.
     expect(readFileSync(join(home, "cwd.txt"), "utf8").trimEnd()).toBe(realpathSync(dir));
+    expect(readFileSync(join(home, "home.txt"), "utf8").trimEnd()).toBe(dir);
   });
 });
 
@@ -166,8 +175,22 @@ test("resume on a home without the thread seeds one session_meta line under the 
     const home = join(dir, "home");
     const binary = { path: fakeCodex(dir), version: "9.9.9" };
     await launch.seed(home);
-    await launch.resume({ home, workspace: dir, sessionId: SESSION, text: "Hello.", binary });
-    await launch.resume({ home, workspace: dir, sessionId: SESSION, text: "Again.", binary });
+    await launch.resume({
+      home,
+      osHome: dir,
+      workspace: dir,
+      sessionId: SESSION,
+      text: "Hello.",
+      binary,
+    });
+    await launch.resume({
+      home,
+      osHome: dir,
+      workspace: dir,
+      sessionId: SESSION,
+      text: "Again.",
+      binary,
+    });
 
     const path = locate(home, SESSION);
     const lines = readFileSync(path, "utf8").trimEnd().split("\n");
@@ -199,6 +222,7 @@ test("compact is one more resumed turn, and a non-zero exit surfaces with the bi
     await launch.seed(home);
     await launch.compact({
       home,
+      osHome: dir,
       workspace: dir,
       sessionId: SESSION,
       binary: { path: fakeCodex(dir), version: "9.9.9" },
@@ -207,7 +231,14 @@ test("compact is one more resumed turn, and a non-zero exit surfaces with the bi
 
     const failing = { path: fakeCodex(join(dir, "home"), 3), version: "9.9.9" };
     await expect(
-      launch.resume({ home, workspace: dir, sessionId: SESSION, text: "x", binary: failing }),
+      launch.resume({
+        home,
+        osHome: dir,
+        workspace: dir,
+        sessionId: SESSION,
+        text: "x",
+        binary: failing,
+      }),
     ).rejects.toThrow("exited 3: fake failure");
   });
 });

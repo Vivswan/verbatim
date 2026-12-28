@@ -3,8 +3,9 @@
 // regenerated for the placement. A drift here is exactly the diff `request --check` would print.
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { readAtifFile } from "../../../../src/atif/read.ts";
+import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import {
   byHash,
@@ -18,6 +19,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import type { Placement, SessionDocument, Turn } from "../../../../src/harnesses/records.ts";
 import type { SlotValues } from "../../../../src/profile/records.ts";
 import { localDate } from "../../../../src/profile/slots.ts";
+import { anthropic } from "../../../../src/request/dialects/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
 import {
   FOREIGN_ATIF,
@@ -72,7 +74,7 @@ test("a session the store wrote: its last request's messages verbatim, then what
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
       {},
     );
     const messages = request.messages ?? [];
@@ -113,7 +115,7 @@ test("the system blocks and tools of a written session come from its own last sh
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
       {},
     );
     expect(request.system?.map((block) => block.text.slice(0, 30))).toEqual([
@@ -153,7 +155,12 @@ test("the request index resolves every hash against the composed conversation, s
 test("a compaction turn opens a user message with the profile's compaction prompt after a response, or appends it to a waiting user message", async () => {
   await withScratch((home) => {
     const document = readSession(beforeCompaction(home));
-    const request = derive(document, { type: "compact" }, { home, workspace: WORKSPACE }, {});
+    const request = derive(
+      document,
+      { type: "compact" },
+      { home, osHome: home, workspace: WORKSPACE },
+      {},
+    );
     const [before, last] = (request.messages ?? []).slice(-2);
     expect(before?.role).toBe("assistant");
     expect(last).toEqual({
@@ -163,9 +170,95 @@ test("a compaction turn opens a user message with the profile's compaction promp
   });
   const foreign = foreignDocument();
   await withScratch((home) => {
-    const request = derive(foreign, { type: "compact" }, { home, workspace: WORKSPACE }, {});
+    const request = derive(
+      foreign,
+      { type: "compact" },
+      { home, osHome: home, workspace: WORKSPACE },
+      {},
+    );
     const last = request.messages?.at(-1);
     expect(texts(last)).toEqual(["Thanks.", COMPACTION_PROMPT]);
+  });
+});
+
+// Measured on 2.1.353 with HOME and CLAUDE_CONFIG_DIR apart: the skills, the memory file, and the config file holding
+// the device id all come from the config directory, and nothing under the OS home's `.claude` is read.
+test("a real placement: the skills, the memory reminder, and the device id come from the config directory, and the same files under the OS home's .claude are not read", async () => {
+  const foreign = foreignDocument();
+  await withScratch((osHome) => {
+    const home = join(osHome, "cfg");
+    const workspace = join(osHome, "work");
+    const slug = projectSlug(workspace);
+    mkdirSync(workspace, { recursive: true });
+    for (const [path, text] of [
+      [join(home, "skills", "mine", "SKILL.md"), "---\nname: mine\ndescription: Mine\n---\n"],
+      [
+        join(osHome, ".claude", "skills", "decoy", "SKILL.md"),
+        "---\nname: decoy\ndescription: Decoy\n---\n",
+      ],
+      [
+        join(home, "projects", slug, "memory", "MEMORY.md"),
+        "# Memory\n\n- from the config directory\n",
+      ],
+      [
+        join(osHome, ".claude", "projects", slug, "memory", "MEMORY.md"),
+        "# Memory\n\n- from the OS home\n",
+      ],
+      [join(home, ".claude.json"), JSON.stringify({ userID: "cfg-device" })],
+      [join(osHome, ".claude.json"), JSON.stringify({ userID: "os-device" })],
+    ] as const) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+
+    const request = derive(
+      foreign,
+      { type: "user", text: "Next." },
+      { home, osHome, workspace },
+      {},
+    );
+    const [first, systemTurn] = request.messages ?? [];
+    const memory = texts(first).find((text) => text.includes("Auto-memory")) ?? "";
+    const listing = texts(systemTurn)[0] ?? "";
+    const rendered = JSON.stringify(anthropic.render(request));
+
+    expect(listing).toContain("- mine: Mine");
+    expect(listing).not.toContain("decoy");
+    expect(memory).toContain(`Contents of ${join(home, "projects", slug, "memory", "MEMORY.md")}`);
+    expect(memory).toContain("from the config directory");
+    expect(memory).not.toContain("from the OS home");
+    expect(rendered).toContain("cfg-device");
+    expect(rendered).not.toContain("os-device");
+  });
+});
+
+// The binary names its cwd resolved, so a relative or slash-ended workspace has the memory file of its resolved path.
+test("the memory file's path follows the resolved workspace: a trailing slash or a relative spelling names the same file", () => {
+  expect(memoryPath("/tmp/example-work/")).toBe(memoryPath("/tmp/example-work"));
+  expect(memoryPath(".")).toBe(memoryPath(process.cwd()));
+  expect(memoryPath(".")).not.toContain("/-/");
+});
+
+// Measured on 2.1.353 in the default layout, the variable unset: the binary keeps `.claude.json` beside the config
+// directory under HOME, where a default install has it, not inside the config directory.
+test("a default install's placement, the config directory at its place under the OS home: the device id comes from the OS home's .claude.json, and one inside the config directory is not read", async () => {
+  const foreign = foreignDocument();
+  await withScratch((osHome) => {
+    const home = join(osHome, ".claude");
+    const workspace = join(osHome, "work");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(osHome, ".claude.json"), JSON.stringify({ userID: "os-device" }));
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ userID: "cfg-device" }));
+
+    const rendered = JSON.stringify(
+      anthropic.render(
+        derive(foreign, { type: "user", text: "Next." }, { home, osHome, workspace }, {}),
+      ),
+    );
+
+    expect(rendered).toContain("os-device");
+    expect(rendered).not.toContain("cfg-device");
   });
 });
 
@@ -180,7 +273,12 @@ test("a document from elsewhere opens with the harness's reminders regenerated f
     mkdirSync(memoryDir, { recursive: true });
     writeFileSync(join(memoryDir, "MEMORY.md"), "# Memory\n\n- likes tests\n");
 
-    const request = derive(foreign, { type: "user", text: "Next." }, { home, workspace }, {});
+    const request = derive(
+      foreign,
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace },
+      {},
+    );
     const [first, systemTurn, ...rest] = request.messages ?? [];
     const opening = texts(first);
     expect(opening).toHaveLength(4);
@@ -232,7 +330,7 @@ test("a reminder for a file the placement lacks is left out rather than quoted e
     const request = derive(
       foreign,
       { type: "user", text: "Next." },
-      { home: scratch, workspace: scratch },
+      { home: scratch, osHome: scratch, workspace: scratch },
       {},
     );
     expect(texts(request.messages?.[0]).map((text) => text.slice(0, 29))).toEqual([
@@ -249,7 +347,7 @@ test("a slot the caller fixes wins over the rule: the date and the model as give
     const request = derive(
       foreign,
       { type: "user", text: "Next." },
-      { home: scratch, workspace: scratch },
+      { home: scratch, osHome: scratch, workspace: scratch },
       slots,
     );
     expect(request.model).toBe("other-model");
@@ -270,7 +368,7 @@ test("a session whose last request follows the opening attachments gets one syst
     const request = derive(
       readSession(path),
       { type: "user", text: "Go on." },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
       {},
     );
     const roles = (request.messages ?? []).map((message) => message.extras?.role ?? message.role);
@@ -287,7 +385,12 @@ test("a document written here and read back still opens with the reminders and t
     writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
     const written = writeChecked(foreign, profile(), { home, workspace });
     const back = readSession(written.paths[0] ?? "");
-    const request = derive(back, { type: "user", text: "Next." }, { home, workspace }, {});
+    const request = derive(
+      back,
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace },
+      {},
+    );
     const [first, second] = request.messages ?? [];
     expect(texts(first)[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(second).toMatchObject({ extras: { role: "system" } });
@@ -300,7 +403,7 @@ test("after a compaction the conversation restarts with the summary, then the ro
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
       {},
     );
     const messages = request.messages ?? [];
@@ -321,7 +424,7 @@ test("a compact turn on a session the harness never opened still opens it with t
     const workspace = join(scratch, "work");
     mkdirSync(workspace, { recursive: true });
     writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
-    const request = derive(foreign, { type: "compact" }, { home, workspace }, {});
+    const request = derive(foreign, { type: "compact" }, { home, osHome: home, workspace }, {});
     const [first, second] = request.messages ?? [];
     expect(texts(first)[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(second).toMatchObject({ extras: { role: "system" } });
@@ -365,7 +468,7 @@ test("an action no content part names still sends its tool_use, as the writer st
     const request = derive(
       bare,
       { type: "user", text: "Next." },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
       {},
     );
     const [, , response, result] = request.messages ?? [];
@@ -397,14 +500,14 @@ test("a read session edited before its last request is derived from the edit, no
     const prompt = derive(
       edit(0, "An edited first prompt."),
       { type: "user", text: "Next." },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
       {},
     );
     expect(texts(prompt.messages?.[0]).at(-1)).toBe("An edited first prompt.");
     const reply = derive(
       edit(7, "An edited reply."),
       { type: "user", text: "Next." },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
       {},
     );
     expect(texts(reply.messages?.[4])).toEqual(["An edited reply."]);
@@ -426,7 +529,7 @@ test("a read session edited before its last request is derived from the edit, no
       },
     };
     const turn = { type: "user" as const, text: "Next." };
-    const placement = { home, workspace: WORKSPACE };
+    const placement = { home, osHome: home, workspace: WORKSPACE };
     const whole = derive(read, turn, placement).messages ?? [];
     const grown = derive(inserted, turn, placement).messages ?? [];
     expect(grown.length).toBe(whole.length + 1);
@@ -446,7 +549,7 @@ test("the memory reminder quotes the first 200 lines of the memory file, as the 
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
     );
     const memory = texts(request.messages?.[0]).find((text) =>
       text.includes("Auto-memory is shown below."),
@@ -475,7 +578,11 @@ test("a block-level HTML comment leaves the instruction reminder, closing wherev
         "",
       ].join("\n"),
     );
-    const request = derive(foreignDocument(), { type: "user", text: "Next." }, { home, workspace });
+    const request = derive(
+      foreignDocument(),
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace },
+    );
     const instructions = texts(request.messages?.[0]).find((text) =>
       text.includes("Codebase and user instructions"),
     );
@@ -505,7 +612,11 @@ test("a code fence closes only on its own character, at least its length, with n
         "",
       ].join("\n"),
     );
-    const request = derive(foreignDocument(), { type: "user", text: "Next." }, { home, workspace });
+    const request = derive(
+      foreignDocument(),
+      { type: "user", text: "Next." },
+      { home, osHome: home, workspace },
+    );
     const instructions = texts(request.messages?.[0]).find((text) =>
       text.includes("Codebase and user instructions"),
     );
@@ -526,7 +637,7 @@ test("the memory reminder stops at 25 KB before the 200th line, the newlines bet
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, workspace: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE },
     );
     const memory = texts(request.messages?.[0]).find((text) =>
       text.includes("Auto-memory is shown below."),

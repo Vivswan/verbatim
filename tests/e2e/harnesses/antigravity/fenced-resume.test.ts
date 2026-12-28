@@ -48,6 +48,7 @@ test("a written conversation resumes and compacts under the installed agy inside
   const profile = await profileFixture();
   await using sandbox = await openSandbox({
     harness,
+    homeLayout: "default",
     binary,
     model: MODEL,
     files: () => [],

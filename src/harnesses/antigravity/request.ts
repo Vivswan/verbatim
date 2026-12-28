@@ -24,8 +24,8 @@ import {
 } from "../../profile/unstable.ts";
 import { openaiChat } from "../../request/dialects/openai-chat.ts";
 import type { Message, Request, SystemBlock } from "../../request/records.ts";
-import type { Placement, SessionDocument, Turn } from "../records.ts";
-import { INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "./records.ts";
+import type { Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
+import { homeOf, INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "./records.ts";
 import { answered, instantOf, textOf } from "./session/util.ts";
 import { conversationIdOf } from "./session/write.ts";
 
@@ -464,8 +464,9 @@ function baseOf(profile: Profile, turn: Turn): Request {
 /**
  * The request agy would send for `turn` on the document's trajectory, in the neutral shape.
  *
- * @throws {Error} the trajectory names no model and the slots give none, the date slot is not a calendar date in
- *   YYYY-MM-DD, a step's time is not RFC 3339, or the profile holds no compaction request for a compaction turn
+ * @throws {Error} the placement's harness home is not its OS home, the trajectory names no model and the slots give
+ *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, or the profile holds
+ *   no compaction request for a compaction turn
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -481,6 +482,8 @@ export function deriveRequest(
       `antigravity derives one trajectory per conversation; the document has ${trajectories.length}`,
     );
   }
+  // agy has one home, which the home slot already filled; a placement with two is for a run it cannot make.
+  homeOf(placement);
   const workspace = resolve(placement.workspace);
   const model = slots.model ?? modelOf(document.trajectory);
   if (model === undefined) {
@@ -508,6 +511,11 @@ export function deriveRequest(
   const conversation = conversationNameOf(profile, conversationIdOf(trajectory));
 
   return { ...base, system: systemBlocks(base.system ?? [], workspace, conversation), messages };
+}
+
+/** agy reads nothing under its home for a request: the rule files and the skills it prints are the workspace's. */
+export function placementPaths(): readonly PlacementPath[] {
+  return [];
 }
 
 /**

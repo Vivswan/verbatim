@@ -16,7 +16,11 @@ const PROFILE = exampleProfile();
 const THANKS: Turn = { type: "user", text: "Thanks." };
 const LISTED = { type: "text" } as const;
 // A placement whose workspace holds nothing: the prompt stays the base.
-const BARE: Placement = { home: "/nonexistent/home", workspace: "/nonexistent/workspace" };
+const BARE: Placement = {
+  home: "/nonexistent/home",
+  osHome: "/nonexistent/home",
+  workspace: "/nonexistent/workspace",
+};
 
 function user(text: string): Step {
   return { source: "user", content: [{ type: "text", text }] };
@@ -214,7 +218,11 @@ test("the caller's model slot stands over the trajectory's", () => {
 });
 
 test("a user text opening with a slash is a command the script answers itself: the derive refuses it by name, as the live turn draws no call", () => {
-  const placement: Placement = { home: "/home/user/.example", workspace: "/home/user/project" };
+  const placement: Placement = {
+    home: "/home/user",
+    osHome: "/home/user",
+    workspace: "/home/user/project",
+  };
 
   expect(() =>
     deriveRequest(

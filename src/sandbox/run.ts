@@ -143,6 +143,7 @@ async function runOnce(
 ): Promise<SandboxRun> {
   const paths: SandboxPaths = {
     root: home.root,
+    osHome: home.osHome,
     home: home.home,
     configDir: home.configDir,
     workspace: home.workspace,
@@ -196,7 +197,9 @@ export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
   const canonical: SandboxOptions = { ...options, binary };
   const picked = await pickFence(options.fence, options.notice);
   await using stack = new AsyncDisposableStack();
-  const home = stack.use(await makeHome(options.files));
+  const home = stack.use(
+    await makeHome(options.homeLayout, options.harness.launch.homeUnder, options.files),
+  );
   await options.harness.launch.seed(home.home);
 
   const kept = stack.move();
@@ -204,6 +207,7 @@ export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
 
   return {
     root: home.root,
+    osHome: home.osHome,
     home: home.home,
     configDir: home.configDir,
     workspace: home.workspace,

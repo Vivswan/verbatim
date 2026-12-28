@@ -123,6 +123,7 @@ test.skipIf(installed() === undefined)(
       });
       const env = await launch.env({
         home,
+        osHome: home,
         workspace,
         recorderUrl: recorder.url,
         model: "example-model",
@@ -132,11 +133,12 @@ test.skipIf(installed() === undefined)(
       await launch.resume({
         binary,
         home,
+        osHome: home,
         workspace,
         sessionId: files.sessionId,
         text: "One more.",
       });
-      await launch.compact({ binary, home, workspace, sessionId: files.sessionId });
+      await launch.compact({ binary, home, osHome: home, workspace, sessionId: files.sessionId });
       const calls = readFileSync(recorder.log, "utf8")
         .split("\n")
         .filter(Boolean)

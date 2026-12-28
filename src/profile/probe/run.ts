@@ -32,7 +32,7 @@ const BASE_USAGE: Metrics = {
   reasoning_tokens: 0,
 };
 
-// The marks a suite's text carries for the sandbox's two directories.
+// The marks a suite's text carries for the sandbox's workspace and harness home.
 const WORKSPACE_MARK = "{workspace}";
 const HOME_MARK = "{home}";
 
@@ -358,6 +358,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
   const sandbox = options.sandboxes.use(
     await openSandbox({
       harness: options.plugin,
+      homeLayout: "default",
       binary: options.binary,
       model: options.model,
       files: suite.files,
@@ -366,7 +367,11 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
       notice: options.notice,
     }),
   );
-  const placement = { home: sandbox.home, workspace: sandbox.workspace };
+  const placement: Placement = {
+    home: sandbox.home,
+    osHome: sandbox.osHome,
+    workspace: sandbox.workspace,
+  };
   const sessionId = options.plugin.session.mint();
   const fresh = freshDocument(sessionId, options.plugin.name, options.model);
   const beforeCompact: Metrics = {

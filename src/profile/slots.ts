@@ -61,7 +61,7 @@ const MEASURED_KEYS = Object.keys(FIELD_KINDS).filter(
 ) as MeasuredKey[];
 const sameText: SlotRenderer = (_name, value) => ({ before: "", text: value });
 
-/** What the rules read: the placement, the model, the day, the budget the harness reports, and the environment. */
+/** What the rules read: the session's workspace and harness home, the model, the day, the budget the harness reports, and the environment. */
 export interface SlotInputs {
   readonly workspace: string;
   readonly home: string;

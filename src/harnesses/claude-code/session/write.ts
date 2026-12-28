@@ -16,7 +16,7 @@ import {
   type TrajectoryWithSteps,
   verbatimExtension,
 } from "../../../atif/records.ts";
-import type { Placement, SessionDocument, SessionFiles } from "../../../harnesses/records.ts";
+import type { SessionDocument, SessionFiles, SessionTarget } from "../../../harnesses/records.ts";
 import { isJsonObject, type JsonObject } from "../../../json.ts";
 import type { Profile } from "../../../profile/records.ts";
 import { anthropic } from "../../../request/dialects/anthropic.ts";
@@ -1160,7 +1160,7 @@ export function mainTrajectoryOf(document: AtifTrajectory): TrajectoryWithSteps 
 export function writeSession(
   document: SessionDocument,
   profile: Profile,
-  target: Placement,
+  target: SessionTarget,
 ): SessionFiles {
   const main = mainTrajectoryOf(document.trajectory);
   const sessionId = SESSION_ID_GRAMMAR.test(main.trajectory_id) ? main.trajectory_id : randomUUID();
