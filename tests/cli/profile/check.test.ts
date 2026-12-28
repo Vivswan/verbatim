@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cacheRoot } from "../../../src/profile/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store.ts";
+import { BUILD_CAP } from "../../shared/constants.ts";
 import { type Fixture, fixture } from "../commands.ts";
 import { verbatim } from "../run.ts";
 
@@ -10,36 +11,44 @@ let fx: Fixture;
 
 beforeAll(async () => {
   fx = await fixture();
-}, 60_000);
+}, BUILD_CAP);
 
 afterAll(async () => {
   await fx[Symbol.asyncDispose]();
 });
 
-test("right after a build there is no drift, exit 0", async () => {
-  const outcome = await verbatim("profile", "check", "example");
-
-  expect(outcome.code).toBe(0);
-  expect(outcome.stdout).toBe("example@1.0.0: no drift\n");
-}, 30_000);
-
-test("a changed prompt in the stored profile is drift: the diff on stdout and exit 1", async () => {
-  const root = cacheRoot(process.env);
-  const stored = await readProfile(root, { name: "example", version: "1.0.0" });
-  await writeProfile(root, {
-    ...stored,
-    prompt: { ...stored.prompt, text: `${stored.prompt.text} Be brief.` },
-  });
-  try {
+test(
+  "right after a build there is no drift, exit 0",
+  async () => {
     const outcome = await verbatim("profile", "check", "example");
 
-    expect(outcome.code).toBe(1);
-    expect(outcome.stdout).toContain("--- prompt.text\tstored\n+++ prompt.text\trebuilt\n");
-    expect(outcome.stdout).toContain("- Be brief.\n".slice(1));
-  } finally {
-    await writeProfile(root, stored);
-  }
-}, 30_000);
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toBe("example@1.0.0: no drift\n");
+  },
+  BUILD_CAP,
+);
+
+test(
+  "a changed prompt in the stored profile is drift: the diff on stdout and exit 1",
+  async () => {
+    const root = cacheRoot(process.env);
+    const stored = await readProfile(root, { name: "example", version: "1.0.0" });
+    await writeProfile(root, {
+      ...stored,
+      prompt: { ...stored.prompt, text: `${stored.prompt.text} Be brief.` },
+    });
+    try {
+      const outcome = await verbatim("profile", "check", "example");
+
+      expect(outcome.code).toBe(1);
+      expect(outcome.stdout).toContain("--- prompt.text\tstored\n+++ prompt.text\trebuilt\n");
+      expect(outcome.stdout).toContain("- Be brief.\n".slice(1));
+    } finally {
+      await writeProfile(root, stored);
+    }
+  },
+  BUILD_CAP,
+);
 
 test("a version with no profile is refused naming the prefetch command", async () => {
   const outcome = await verbatim("profile", "check", "example@4.4.4");

@@ -10,6 +10,7 @@ import { agentStep, document, toolAction, userStep } from "../../src/profile/pro
 import { cacheRoot, profileOf } from "../../src/profile/records.ts";
 import { readProfile, writeProfile } from "../../src/profile/store.ts";
 import { exampleProfile } from "../profile/profiles.ts";
+import { BUILD_CAP } from "../shared/constants.ts";
 import { type Fixture, fixture } from "./commands.ts";
 import { verbatim } from "./run.ts";
 
@@ -70,7 +71,7 @@ let fx: Fixture;
 
 beforeAll(async () => {
   fx = await fixture();
-}, 60_000);
+}, BUILD_CAP);
 
 afterAll(async () => {
   await fx[Symbol.asyncDispose]();

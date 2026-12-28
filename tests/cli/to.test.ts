@@ -6,6 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeAtifV2 } from "../../src/atif/write.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
+import { BUILD_CAP } from "../shared/constants.ts";
 import { type Fixture, fixture } from "./commands.ts";
 import { verbatim } from "./run.ts";
 
@@ -13,7 +14,7 @@ let fx: Fixture;
 
 beforeAll(async () => {
   fx = await fixture();
-}, 60_000);
+}, BUILD_CAP);
 
 afterAll(async () => {
   await fx[Symbol.asyncDispose]();

@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readAtifFile } from "../../src/atif/read.ts";
+import { BUILD_CAP } from "../shared/constants.ts";
 import { type Fixture, fixture } from "./commands.ts";
 import { verbatim } from "./run.ts";
 
@@ -18,7 +19,7 @@ beforeAll(async () => {
     const written = await verbatim("to", "example", "--atif", fx.atif(name), "--home", home);
     if (written.code !== 0) throw new Error(written.stderr);
   }
-}, 60_000);
+}, BUILD_CAP);
 
 afterAll(async () => {
   await fx[Symbol.asyncDispose]();
