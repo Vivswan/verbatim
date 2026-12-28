@@ -57,23 +57,19 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/pins
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+
+      # The script merges the artifacts into the pins file and prints the pins that moved, `name@version` each. The
+      # assignment stands alone, so the script's exit is the step's.
       - name: Move the pins
         id: bump
-        shell: bash
         env:
           PINS: ${{ runner.temp }}/pins
         run: |
-          for file in "$PINS"/*; do
-            [ -f "$file" ] || continue
-            version=$(tr -d '[:space:]' < "$file")
-            [ -n "$version" ] || continue
-            jq --arg harness "$(basename "$file")" --arg version "$version" '.[$harness] = $version' \
-              tests/e2e/pins.json > "$RUNNER_TEMP/pins.json"
-            mv "$RUNNER_TEMP/pins.json" tests/e2e/pins.json
-          done
-          moved=$(jq -r -s '.[0] as $before | .[1] | to_entries
-            | map(select(.value != $before[.key]) | "\(.key)@\(.value)") | join(", ")' \
-            <(git show HEAD:tests/e2e/pins.json) tests/e2e/pins.json)
+          moved=$(bun scripts/bump_pins.ts "$PINS" tests/e2e/pins.json)
           echo "moved=$moved" >> "$GITHUB_OUTPUT"
 
       # Only when a pin moved: the action closes an open bump pull request when the branch holds no diff, and a night
