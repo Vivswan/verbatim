@@ -6,7 +6,7 @@
 import type { Blobs } from "../atif/blobs.ts";
 import type { AtifTrajectory } from "../atif/records.ts";
 import type { ProbeSuite } from "../profile/probe/records.ts";
-import type { Exemplars, Profile, SlotValues } from "../profile/records.ts";
+import type { Exemplars, Profile, SlotName, SlotValues } from "../profile/records.ts";
 import type { DialectName, Request } from "../request/records.ts";
 
 const REF_GRAMMAR =
@@ -112,6 +112,12 @@ export interface Harness {
   readonly launch: Launch;
   readonly session: SessionStore;
   readonly probe: readonly ProbeSuite[];
+
+  /**
+   * A slot's canonical value as this harness writes it into its prompt (a date as `Sun Dec 27 2026`, a git state
+   * as `yes`); the value itself when absent. The slot finder searches for this rendering and the derive fills with it.
+   */
+  slotText?(name: SlotName, value: string): string;
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
    * are read from `placement` by the plug-in's own rules; the sandbox and the CLI pass those directories. `slots`

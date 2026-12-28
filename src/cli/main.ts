@@ -1,11 +1,15 @@
 // The bin entry, shipped as dist/cli.js and run under node. It resolves the command path against the tree below,
-// prints the tree or the version, and hands the rest of the line to the command file; a leaf with no file yet
-// refuses as not implemented.
+// prints the tree or the version, and hands the rest of the line to the command file.
 import { parseArgs } from "node:util";
 import { VERSION } from "../version.ts";
+import { runFrom } from "./from.ts";
 import { runHarnesses } from "./harnesses.ts";
+import { runPrefetch } from "./prefetch.ts";
+import { runProfileCheck } from "./profile/check.ts";
 import { runProfileShow } from "./profile/show.ts";
 import { type Command, EXIT_OK, EXIT_USAGE } from "./records.ts";
+import { runRequest } from "./request.ts";
+import { runTo } from "./to.ts";
 
 const NOTE_COLUMN = 36;
 const ISOLATE = "--isolate auto|bwrap|unshare|container|none";
@@ -15,16 +19,17 @@ const OPTIONS = {
 } as const;
 const TREE: readonly TreeNode[] = [
   {
-    label: "to <harness>",
+    label: "to <harness>[@<version>]",
     note: "ATIF in, the harness's own session out",
     children: [
       { label: "--atif <file>" },
       { label: "--home <dir>", note: "laid out so the harness's resume finds it" },
       { label: "--workspace <dir>", note: "the session's cwd; default: the ATIF's" },
+      { label: ISOLATE, note: "for the profile built on first use" },
     ],
   },
   {
-    label: "from <harness>",
+    label: "from <harness>[@<version>]",
     note: "a session in a harness home in, ATIF out",
     children: [
       { label: "--home <dir>" },
@@ -34,7 +39,7 @@ const TREE: readonly TreeNode[] = [
     ],
   },
   {
-    label: "request <harness>",
+    label: "request <harness>[@<version>]",
     note: "the harness's request at the next turn",
     children: [
       { label: "--atif <file>" },
@@ -44,7 +49,8 @@ const TREE: readonly TreeNode[] = [
       { label: "--date <YYYY-MM-DD>", note: "the date slot; default: today" },
       { label: "--as neutral|wire|anthropic|openai-responses|openai-chat" },
       { label: "--check", note: "derived vs live; exit 1 on any remainder" },
-      { label: "--live", note: "the real binary inside the fence", children: [{ label: ISOLATE }] },
+      { label: "--live", note: "the real binary inside the fence" },
+      { label: ISOLATE, note: "for --live, --check, and the profile built on first use" },
     ],
   },
   {
@@ -67,7 +73,12 @@ const TREE: readonly TreeNode[] = [
   { label: "harnesses", note: "plug-ins, versions, profile present or not" },
 ];
 const COMMANDS: Readonly<Record<string, Command>> = {
+  to: runTo,
+  from: runFrom,
+  request: runRequest,
+  prefetch: runPrefetch,
   "profile show": runProfileShow,
+  "profile check": runProfileCheck,
   harnesses: runHarnesses,
 };
 

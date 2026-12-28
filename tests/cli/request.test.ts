@@ -1,0 +1,304 @@
+// `request` is the product: a derived request that differs from what the harness sends, a --check that passes on
+// a difference or prints on none, an inexact profile served as derived, or a wrong --as shape would each hand a
+// caller a request the harness never sends.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { writeAtifV2 } from "../../src/atif/write.ts";
+import { agentStep, document, toolAction, userStep } from "../../src/profile/probe/suite/util.ts";
+import { cacheRoot, profileOf } from "../../src/profile/records.ts";
+import { readProfile, writeProfile } from "../../src/profile/store.ts";
+import { exampleProfile } from "../profile/profiles.ts";
+import { type Fixture, fixture } from "./commands.ts";
+import { verbatim } from "./run.ts";
+
+// A trajectory whose own words spell slot markers: a user turn and a tool result, which no filler may touch.
+const SPELLED = document("probe-spelled", [
+  userStep("What does the file say about {model}?"),
+  agentStep("Reading.", [
+    toolAction("call-1", "read_file", { path: "notes.txt" }, "the file says {cwd} and {home}"),
+  ]),
+  agentStep("It mentions them."),
+]);
+
+const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
+  [
+    "no --atif",
+    ["--turn", "x"],
+    /^verbatim request: usage: verbatim request <harness>\[@<version>\] --atif .*\[--check \| --live\] \[--isolate <fence>\]/,
+  ],
+  ["neither --turn nor --compact", ["--atif", "ATIF"], /one of --turn <text> or --compact/],
+  [
+    "both --turn and --compact",
+    ["--atif", "ATIF", "--turn", "x", "--compact"],
+    /one of --turn <text> or --compact/,
+  ],
+  [
+    "an unknown --as",
+    ["--atif", "ATIF", "--turn", "x", "--as", "xml"],
+    /--as takes one of neutral, wire, anthropic/,
+  ],
+  [
+    "a malformed --date",
+    ["--atif", "ATIF", "--turn", "x", "--date", "yesterday"],
+    /--date takes YYYY-MM-DD/,
+  ],
+  [
+    "--check with --live",
+    ["--atif", "ATIF", "--turn", "x", "--check", "--live"],
+    /--check runs both; drop --live/,
+  ],
+  [
+    "--check with --as",
+    ["--atif", "ATIF", "--turn", "x", "--check", "--as", "wire"],
+    /--check prints the remainder, not a request; drop --as/,
+  ],
+  [
+    "--check with --as neutral, the shape the printed request defaults to",
+    ["--atif", "ATIF", "--turn", "x", "--check", "--as", "neutral"],
+    /--check prints the remainder, not a request; drop --as/,
+  ],
+];
+
+let fx: Fixture;
+
+beforeAll(async () => {
+  fx = await fixture();
+}, 60_000);
+
+afterAll(async () => {
+  await fx[Symbol.asyncDispose]();
+});
+
+test.each(["fresh", "long", "after-compaction", "with-image", "with-subagent"])(
+  "%s: the derived wire body equals the live one, and --check prints nothing with exit 0",
+  async (name) => {
+    const turn = ["--atif", fx.atif(name), "--turn", "Next."];
+    const derived = await verbatim("request", "example", ...turn, "--as", "wire");
+    const live = await verbatim("request", "example", ...turn, "--as", "wire", "--live");
+    const check = await verbatim("request", "example", ...turn, "--check");
+    const compaction = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif(name),
+      "--compact",
+      "--check",
+    );
+
+    expect(derived.code).toBe(0);
+    expect(live.code).toBe(0);
+    expect(derived.stdout).toBe(live.stdout);
+    expect(check).toMatchObject({ code: 0, stdout: "" });
+    expect(compaction).toMatchObject({ code: 0, stdout: "" });
+  },
+  60_000,
+);
+
+test("--check with a workspace holding an AGENTS.md derives against the placement the live turn ran in", async () => {
+  const workspace = join(fx.work, "agents-workspace");
+  await mkdir(workspace, { recursive: true });
+  await writeFile(join(workspace, "AGENTS.md"), "Answer in one line.\n");
+
+  const check = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--workspace",
+    workspace,
+    "--check",
+  );
+  const derived = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--workspace",
+    workspace,
+    "--as",
+    "wire",
+  );
+
+  expect(check).toMatchObject({ code: 0, stdout: "" });
+  expect(JSON.parse(derived.stdout).system).toContain("Answer in one line.");
+}, 60_000);
+
+test("a marker the document itself spells, in a turn or a tool result, survives derive, and --check agrees", async () => {
+  const path = join(fx.work, "spelled.atif.jsonl");
+  await writeFile(path, writeAtifV2(SPELLED));
+
+  const derived = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    path,
+    "--turn",
+    "Explain {model} on {date}.",
+  );
+  const check = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    path,
+    "--turn",
+    "Explain {model} on {date}.",
+    "--check",
+  );
+
+  expect(derived.code).toBe(0);
+  const messages = JSON.parse(derived.stdout).messages as { parts: { text?: string }[] }[];
+  expect(messages.at(-1)?.parts[0]?.text).toBe("Explain {model} on {date}.");
+  expect(JSON.stringify(messages)).toContain("the file says {cwd} and {home}");
+  expect(JSON.parse(derived.stdout).model).toBe("probe-model");
+  expect(check).toMatchObject({ code: 0, stdout: "" });
+}, 60_000);
+
+test("a slot marked in a measured field the plug-in copies is filled for the request: the control for the fill", async () => {
+  const root = cacheRoot(process.env);
+  const stored = await readProfile(root, { name: "example", version: "1.0.0" });
+  const workspace = join(fx.work, "control-workspace");
+  await mkdir(workspace, { recursive: true });
+  const { derived_exact: _exact, gaps, ...fields } = stored;
+  await writeProfile(
+    root,
+    profileOf(
+      {
+        ...fields,
+        prompt: {
+          ...stored.prompt,
+          text: `${stored.prompt.text} The workspace is {cwd}.`,
+          slots: ["cwd"],
+        },
+      },
+      { ...gaps, slots: [{ kind: "cwd", note: "the workspace path the session claims" }] },
+    ),
+  );
+  try {
+    const derived = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+      "--workspace",
+      workspace,
+    );
+
+    expect(derived.code).toBe(0);
+    expect(JSON.parse(derived.stdout).system[0].text).toContain(`The workspace is ${workspace}.`);
+    expect(JSON.parse(derived.stdout).system[0].text).not.toContain("{cwd}");
+  } finally {
+    await writeProfile(root, stored);
+  }
+});
+
+test("--as neutral and --as anthropic print the same request in the two shapes; a slot value comes from the flags", async () => {
+  const neutral = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--model",
+    "other-model",
+  );
+  const anthropic = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+    "--as",
+    "anthropic",
+    "--model",
+    "other-model",
+  );
+
+  expect(JSON.parse(neutral.stdout)).toMatchObject({
+    model: "other-model",
+    messages: expect.any(Array),
+  });
+  expect(JSON.parse(anthropic.stdout)).toMatchObject({ model: "other-model", max_tokens: 1024 });
+  expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
+    role: "user",
+    parts: [{ type: "text", text: "Next." }],
+  });
+});
+
+test("an inexact profile refuses the derived request, names the open gap kinds, and points at --live", async () => {
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  await writeProfile(root, exampleProfile({ ...exact }, ["system", "tools"]));
+  try {
+    const derived = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+    );
+    const live = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+      "--live",
+    );
+
+    expect(derived.code).toBe(2);
+    expect(derived.stderr).toBe(
+      "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools; run with --live\n",
+    );
+    expect(live.code).toBe(0);
+  } finally {
+    await writeProfile(root, exact);
+  }
+}, 30_000);
+
+test("--check with a derive that disagrees prints the wire diff and exits 1", async () => {
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  await writeProfile(root, {
+    ...exact,
+    prompt: { ...exact.prompt, text: `${exact.prompt.text} Be brief.` },
+  });
+  try {
+    const check = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+      "--check",
+    );
+
+    expect(check.code).toBe(1);
+    expect(check.stdout).toContain("--- system\tderived\n+++ system\tlive\n");
+    expect(check.stdout).toContain("Be brief.");
+  } finally {
+    await writeProfile(root, exact);
+  }
+}, 30_000);
+
+test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => {
+  const outcome = await verbatim(
+    "request",
+    "example",
+    ...args.map((arg) => (arg === "ATIF" ? fx.atif("fresh") : arg)),
+  );
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toMatch(stderr);
+});

@@ -19,7 +19,8 @@ export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
 export type Fence = "bwrap" | "unshare" | "container" | "none";
 
 /** A value the probe chose and later found in the prompt; each has a rule that fills it at request time. */
-export type SlotName = "cwd" | "date" | "model" | "os" | "home" | "shell" | "git" | "token-budget";
+export type SlotName =
+  "cwd" | "date" | "model" | "os" | "home" | "shell" | "git" | "token-budget" | "timezone";
 
 /**
  * The slot values the caller fixes: the CLI's `--date` and `--model`; the sandbox's cwd and home come through the

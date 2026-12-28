@@ -11,9 +11,9 @@ const README = readFileSync(resolve(REPO_ROOT, "README.md"), "utf8");
 const FLAG = /^--[a-z-]+$/;
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   [
-    "a leaf command",
-    ["request", "claude-code", "--atif", "run.atif.jsonl"],
-    /^verbatim request: not implemented yet$/m,
+    "a leaf command, which names an unknown harness before it opens a file",
+    ["request", "nope", "--atif", "run.atif.jsonl"],
+    /^verbatim request: unknown harness "nope"/m,
   ],
   [
     "a nested leaf command, which parses its own line",
@@ -26,9 +26,9 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   ["an unknown top-level option", ["--frobnicate"], /^verbatim: .*--frobnicate/],
   ["a top-level option given a value", ["--version=1"], /^verbatim: .*--version/],
   [
-    "--version after a command, which is that command's",
+    "--version after a command, which is that command's to refuse",
     ["to", "x", "--version"],
-    /^verbatim to: not implemented yet$/m,
+    /^verbatim to: Unknown option '--version'/m,
   ],
 ];
 

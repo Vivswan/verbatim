@@ -8,11 +8,14 @@ import { join } from "node:path";
 import type { JsonObject } from "../../src/json.ts";
 import type { SlotName } from "../../src/profile/records.ts";
 import {
+  fillProfile,
   fillPrompt,
   fillRequest,
   fillSlots,
   findSlots,
   localDate,
+  markMeasured,
+  profileSlots,
   type SlotInputs,
   type SlotValues,
   slotValues,
@@ -35,6 +38,7 @@ const VALUES: SlotValues = {
   shell: "zsh",
   git: "false",
   "token-budget": "190000",
+  timezone: "Europe/Paris",
 };
 const REQUEST = {
   harness: { name: "example", version: "1" },
@@ -43,6 +47,25 @@ const REQUEST = {
   messages: [{ role: "user" as const, parts: [{ type: "text" as const, text: "{home}/x" }] }],
   params: { max_tokens: 1 },
 };
+const MEASURED = {
+  prompt: {
+    text: "cwd {cwd}",
+    slots: ["cwd"] as SlotName[],
+    unstable: [] as { start: number; end: number }[],
+  },
+  tools: [{ type: "function" as const, name: "read", description: "under {cwd}" }],
+  wrapping: {
+    first_turn_prefix: [{ type: "text" as const, text: "<env>{os}</env>" }],
+    first_turn_suffix: [],
+    tool_result: { prefix: "", suffix: "" },
+    compaction_prompt: "",
+  },
+  request: {
+    turn: { model: "{model}", messages: [{ content: [{ text: "on {date}" }] }] },
+    compact: { system: "{home}" },
+  },
+};
+
 const FOUND: readonly [name: string, text: string, marked: string, slots: SlotName[]][] = [
   ["cwd", "Working directory: /tmp/probe/work", "Working directory: {cwd}", ["cwd"]],
   [
@@ -62,6 +85,7 @@ const FOUND: readonly [name: string, text: string, marked: string, slots: SlotNa
     "<budget>{token-budget} tokens left</budget>",
     ["token-budget"],
   ],
+  ["timezone", "Zone: Europe/Paris", "Zone: {timezone}", ["timezone"]],
   [
     "a value inside a longer word is left alone",
     "linuxbrew keeps linux tools in /tmp/probe/work2",
@@ -89,7 +113,11 @@ test("the rules name the values from the inputs, and a slot with no value is abs
   try {
     await mkdir(join(scratch, ".git"));
 
-    expect(slotValues(INPUTS)).toEqual({ ...VALUES, os: platform() });
+    expect(slotValues(INPUTS)).toEqual({
+      ...VALUES,
+      os: platform(),
+      timezone: expect.any(String),
+    });
     expect(slotValues({ ...INPUTS, workspace: scratch, env: {}, tokenBudget: undefined })).toEqual({
       cwd: scratch,
       home: "/tmp/probe/home",
@@ -97,6 +125,7 @@ test("the rules name the values from the inputs, and a slot with no value is abs
       date: "2026-01-02",
       os: platform(),
       git: "true",
+      timezone: expect.any(String),
     });
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -118,6 +147,26 @@ test("a value equal to another slot's marker name is not read inside that marker
   });
 
   expect(found).toEqual({ text: "{model} {cwd} and the word {model}", slots: ["cwd", "model"] });
+});
+
+test("a plug-in's rendering of a value is what the finder searches for and the filler writes", () => {
+  const render = (name: SlotName, value: string): string => {
+    if (name === "date") return "Sun Dec 27 2026";
+    if (name !== "git") return value;
+
+    return value === "true" ? "yes" : "no";
+  };
+  const text = "Today's date: Sun Dec 27 2026\nIs directory a git repo: no";
+  const values = { date: "2026-12-27", git: "false" };
+
+  const found = findSlots(text, values, render);
+
+  expect(found).toEqual({
+    text: "Today's date: {date}\nIs directory a git repo: {git}",
+    slots: ["date", "git"],
+  });
+  expect(fillSlots(found, values, render)).toBe(text);
+  expect(fillSlots(found, values)).toBe("Today's date: 2026-12-27\nIs directory a git repo: false");
 });
 
 test("a slot key with no value is no slot: nothing is matched and nothing throws", () => {
@@ -164,10 +213,13 @@ test("fillRequest keeps a property named __proto__, as a provider body may carry
   );
 });
 
-test("an empty slot value is refused at fill as well as at find", () => {
+test("an empty slot value, raw or rendered, is refused at fill as well as at find", () => {
   expect(() => fillSlots({ text: "{cwd}", slots: ["cwd"] }, { cwd: "" })).toThrow(
     "the cwd slot has an empty value",
   );
+  expect(() =>
+    fillSlots({ text: "{date}", slots: ["date"] }, { date: "2026-12-27" }, () => ""),
+  ).toThrow("the date slot has an empty value");
 });
 
 test("fillPrompt leaves a brace word for a slot the prompt does not list alone, span or no span", () => {
@@ -204,4 +256,71 @@ test("fillRequest fills markers in every string of a request and nothing else", 
     messages: [{ role: "user", parts: [{ type: "text", text: "/tmp/probe/home/x" }] }],
     params: { max_tokens: 1 },
   });
+});
+
+test("profileSlots is every slot marked in the prompt or anywhere in the measured fields, in rule order", () => {
+  expect(profileSlots(MEASURED)).toEqual(["cwd", "home", "model", "date", "os"]);
+  expect(
+    profileSlots({
+      ...MEASURED,
+      tools: [],
+      wrapping: { ...MEASURED.wrapping, first_turn_prefix: [] },
+      request: { turn: {}, compact: null },
+    }),
+  ).toEqual(["cwd"]);
+});
+
+test("fillProfile fills every measured field, moves the prompt's spans, and leaves no slot to fill", () => {
+  const spanned = {
+    ...MEASURED,
+    prompt: { ...MEASURED.prompt, text: "{cwd} id abc end", unstable: [{ start: 9, end: 12 }] },
+  };
+
+  const filled = fillProfile(spanned, VALUES);
+
+  expect(filled.prompt).toEqual({
+    text: "/tmp/probe/work id abc end",
+    slots: [],
+    unstable: [{ start: 19, end: 22 }],
+  });
+  expect(filled.tools).toEqual([
+    { type: "function", name: "read", description: "under /tmp/probe/work" },
+  ]);
+  expect(filled.wrapping.first_turn_prefix).toEqual([{ type: "text", text: "<env>linux</env>" }]);
+  expect(filled.request).toEqual({
+    turn: { model: "probe-model-7", messages: [{ content: [{ text: "on 2026-01-02" }] }] },
+    compact: { system: "/tmp/probe/home" },
+  });
+});
+
+test("markMeasured marks every measured field in one pass, the prompt's text included", () => {
+  const raw = {
+    prompt: { text: "cwd /tmp/probe/work", slots: [] as SlotName[], unstable: [] },
+    tools: [{ type: "function" as const, name: "read", description: "under /tmp/probe/work" }],
+    wrapping: {
+      ...MEASURED.wrapping,
+      first_turn_prefix: [{ type: "text" as const, text: "<env>linux</env>" }],
+    },
+    request: { turn: { model: "probe-model-7" }, compact: null },
+  };
+
+  const marked = markMeasured(raw, VALUES);
+
+  expect(marked.prompt.text).toBe("cwd {cwd}");
+  expect(marked.tools[0]?.description).toBe("under {cwd}");
+  expect(marked.wrapping.first_turn_prefix[0]?.text).toBe("<env>{os}</env>");
+  expect(marked.request.turn).toEqual({ model: "{model}" });
+});
+
+test("a measured string that already spells a marker is refused by its field path", () => {
+  const raw = {
+    ...MEASURED,
+    prompt: { text: "plain", slots: [] as SlotName[], unstable: [] },
+    request: { turn: {}, compact: null },
+    wrapping: { ...MEASURED.wrapping, first_turn_prefix: [] },
+  };
+
+  expect(() => markMeasured(raw, VALUES)).toThrow(
+    "tools[0].description contains the literal marker {cwd}",
+  );
 });

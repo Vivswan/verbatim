@@ -3,6 +3,9 @@
 /** The command did what was asked. */
 export const EXIT_OK = 0;
 
+/** A check found a remainder or a drift; the report went to stdout. */
+export const EXIT_DRIFT = 1;
+
 /** A usage error or a refusal; the reason went to stderr. */
 export const EXIT_USAGE = 2;
 

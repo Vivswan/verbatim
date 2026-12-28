@@ -81,3 +81,22 @@ function backendOn(runtime: Runtime): FenceBackend {
 
 /** The container backends, docker then podman; `auto` and `--isolate container` try them in this order. */
 export const containers: readonly FenceBackend[] = [backendOn(DOCKER), backendOn(PODMAN)];
+
+/**
+ * Pull the image the container backends run, through the first runtime on PATH, docker then podman; what the
+ * fence never does, done before it by whatever fetches for a fenced run.
+ *
+ * @throws {Error} neither runtime is on PATH, or the pull exited non-zero
+ */
+export async function pullImage(notice: (line: string) => void): Promise<void> {
+  const runtime = [DOCKER, PODMAN].find((candidate) => toolAbsent(candidate.tool) === undefined);
+  if (runtime === undefined) {
+    throw new Error(`no container runtime on PATH to pull ${CONTAINER_IMAGE} with: docker, podman`);
+  }
+
+  notice(`pulling ${CONTAINER_IMAGE} with ${runtime.tool}`);
+  const pulled = spawnSync(runtime.tool, ["pull", CONTAINER_IMAGE], { stdio: "ignore" });
+  if (pulled.status !== 0) {
+    throw new Error(`${runtime.tool} pull ${CONTAINER_IMAGE} exited ${pulled.status ?? "none"}`);
+  }
+}
