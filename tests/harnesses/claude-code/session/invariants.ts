@@ -5,15 +5,15 @@
 // regenerated some rows and not the references to them would pass every content test and fail here; the negative
 // controls beside this file see each check fail by name.
 import { existsSync, readFileSync } from "node:fs";
+import { getInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, Step } from "../../../../src/atif/records.ts";
-import type { ReferenceField, StoreRow } from "../../../../src/harnesses/claude-code/records.ts";
+import type { ReferenceField } from "../../../../src/harnesses/claude-code/records.ts";
 import {
   isChainKind,
   META_CALL_FIELD,
   RESULT_CALL_FIELD,
   RESULT_SOURCE_FIELD,
   referencesOf,
-  valueAtPath,
 } from "../../../../src/harnesses/claude-code/records.ts";
 
 // The chain row kind that carries each block kind; a wire message a side row carries is not a row of the chain.
@@ -156,7 +156,7 @@ function referenceViolations(rows: readonly Row[]): string[] {
     for (const field of referencesOf(row.type)) {
       if (field.path === "parentUuid" || field.path === "logicalParentUuid") continue;
 
-      for (const named of valuesOf(valueAtPath(row as StoreRow, field.path), field.list)) {
+      for (const named of valuesOf(getInUnsafe<unknown>(row, field.path), field.list)) {
         const violation = referenceViolation(field, named, index, known);
         if (violation !== undefined) violations.push(`row ${index + 1}: ${violation}`);
       }

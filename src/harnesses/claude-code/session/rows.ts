@@ -2,6 +2,7 @@
 // the line and the version named. Every row keeps its unknown keys; only what the conversion reads is checked.
 
 import { readFileSync } from "node:fs";
+import { getInUnsafe } from "@thi.ng/paths";
 import { isJsonObject } from "../../../json.ts";
 import {
   type ApiRequestBlobRow,
@@ -59,10 +60,7 @@ function fieldOf(
   check: (value: unknown) => boolean,
   where: Where,
 ): void {
-  const value = path
-    .split(".")
-    .reduce<unknown>((holder, key) => (isJsonObject(holder) ? holder[key] : undefined), row);
-  if (check(value)) return;
+  if (check(getInUnsafe<unknown>(row, path))) return;
 
   throw new StoreError(where, `row type ${row.type} lacks a valid ${path}`);
 }

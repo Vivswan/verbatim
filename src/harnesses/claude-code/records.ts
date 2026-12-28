@@ -354,36 +354,3 @@ export interface ReferenceField {
   /** A boundary names rows it preserved from before itself. */
   readonly before?: boolean;
 }
-
-/** The value at a dotted path of a row, or undefined where the path breaks off. */
-export function valueAtPath(row: StoreRow, path: string): unknown {
-  return path.split(".").reduce<unknown>((value, key) => {
-    return typeof value === "object" && value !== null
-      ? (value as Record<string, unknown>)[key]
-      : undefined;
-  }, row);
-}
-
-/** The row with `value` at a dotted path, the key removed where `value` is undefined; a broken path is left alone. */
-export function withValueAtPath(row: StoreRow, path: string, value: unknown): StoreRow {
-  const keys = path.split(".");
-  const place = (holder: unknown, depth: number): unknown => {
-    if (typeof holder !== "object" || holder === null) return holder;
-
-    const key = keys[depth] as string;
-    const record = holder as Record<string, unknown>;
-    if (depth === keys.length - 1) {
-      if (value === undefined) {
-        const { [key]: _gone, ...rest } = record;
-
-        return rest;
-      }
-
-      return { ...record, [key]: value };
-    }
-
-    return key in record ? { ...record, [key]: place(record[key], depth + 1) } : record;
-  };
-
-  return place(row, 0) as StoreRow;
-}

@@ -9,6 +9,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateIn } from "@thi.ng/paths";
 import type { Action, Step, TrajectoryWithSteps } from "../../../../src/atif/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/records.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/records.ts";
@@ -44,6 +46,12 @@ const SPAWNING_CALL = "toolu_004";
 // Another call of the main trajectory, for the sidechain's link to move to.
 const OTHER_CALL = "toolu_001";
 
+// The second call of the sidechain's two-call response, whose answer the derived layouts move or take away.
+const SECOND_CALL = "toolu_202";
+
+// A uuid no fixture row holds, for a row a derived layout adds.
+const ADDED_ROW_UUID = "00000000-0000-4000-8000-000000000109";
+
 // The step fields whose deletion the store answers by rule: a null stop reason, a time taken from the row before.
 const TIMED = new Set(["stop_reason", "start_time", "end_time"]);
 
@@ -57,6 +65,47 @@ interface Mutation {
   readonly refusal?: RegExp;
 }
 
+/** The record a step or an action carries: the rows it was read from, each at its file line. */
+type RecordLike = {
+  entries: {
+    line: number;
+    row: Json & { apiBlockIndex?: number; message?: { content?: unknown } };
+  }[];
+};
+
+/** The fields of a sidechain row a derived layout reads or sets. */
+interface SideRow {
+  readonly type: string;
+  readonly uuid?: string;
+  readonly parentUuid?: string | null;
+  readonly timestamp?: string;
+  readonly apiBlockIndex?: number;
+  readonly toolInputStreamMs?: number;
+  readonly message?: { readonly id?: string; readonly content?: unknown };
+}
+
+/** The fixture sidechain's two-call response: its call rows, their result rows, and the rows around them. */
+interface TwoCallResponse {
+  readonly before: readonly SideRow[];
+  readonly calls: readonly [SideRow, SideRow];
+  readonly results: readonly [SideRow, SideRow];
+  readonly after: readonly SideRow[];
+}
+
+/** One mutation on the document it applies to. */
+interface Case {
+  readonly name: string;
+  readonly mutation: Mutation;
+  readonly base: SessionDocument;
+}
+
+/** A document and the mutations run on it, each case named under the family's label. */
+interface Family {
+  readonly label: string;
+  readonly base: SessionDocument;
+  readonly mutations: readonly Mutation[];
+}
+
 // A scalar changed in its own kind: text grows, a number steps, a time moves a second, a boolean flips.
 function changed(value: unknown): unknown {
   if (typeof value === "number") return value + 1;
@@ -65,31 +114,6 @@ function changed(value: unknown): unknown {
   if (ISO_TIME.test(value)) return new Date(Date.parse(value) + 1000).toISOString();
 
   return `${value} edited`;
-}
-
-function valueAt(object: unknown, path: Path): unknown {
-  return path.reduce<unknown>((value, key) => (value as Json)[key], object);
-}
-
-function setAt(object: unknown, path: Path, value: unknown): unknown {
-  const [head, ...rest] = path;
-  if (head === undefined) return value;
-
-  if (Array.isArray(object)) {
-    const copy = [...object];
-    copy[head as number] = setAt(copy[head as number], rest, value);
-
-    return copy;
-  }
-
-  const record = object as Json;
-  if (rest.length === 0 && value === undefined) {
-    const { [head]: _gone, ...kept } = record;
-
-    return kept;
-  }
-
-  return { ...record, [head]: setAt(record[head], rest, value) };
 }
 
 // Every scalar the step carries, by path, except structure.
@@ -111,16 +135,7 @@ function withStep(
   index: number,
   edit: (step: Step) => Step,
 ): SessionDocument {
-  const trajectories = document.trajectory.trajectories.map((trajectory, position) =>
-    position === at
-      ? {
-          ...trajectory,
-          steps: trajectory.steps.map((step, i) => (i === index ? edit(step) : step)),
-        }
-      : trajectory,
-  );
-
-  return { ...document, trajectory: { ...document.trajectory, trajectories } };
+  return updateIn(document, ["trajectory", "trajectories", at, "steps", index], edit);
 }
 
 function withSteps(
@@ -128,11 +143,7 @@ function withSteps(
   at: number,
   edit: (steps: readonly Step[]) => Step[],
 ): SessionDocument {
-  const trajectories = document.trajectory.trajectories.map((trajectory, position) =>
-    position === at ? { ...trajectory, steps: edit(trajectory.steps) } : trajectory,
-  );
-
-  return { ...document, trajectory: { ...document.trajectory, trajectories } };
+  return updateIn(document, ["trajectory", "trajectories", at, "steps"], edit);
 }
 
 // Every present scalar changed alone, and deleted alone where the store answers a deletion: a count or a
@@ -144,7 +155,7 @@ function fieldMutations(step: Step, at: number, index: number): Mutation[] {
   const omit = (path: Path): Mutation => ({
     name: `${where}: omit ${path.join(".")}`,
     apply: (document) =>
-      withStep(document, at, index, (target) => setAt(target, path, undefined) as Step),
+      withStep(document, at, index, (target) => deleteInUnsafe(target, path) as Step),
   });
   const required = /a compaction step names its trigger, tokens_before, and tokens_after/;
 
@@ -157,7 +168,7 @@ function fieldMutations(step: Step, at: number, index: number): Mutation[] {
             document,
             at,
             index,
-            (target) => setAt(target, path, changed(valueAt(target, path))) as Step,
+            (target) => setInUnsafe(target, path, changed(getInUnsafe(target, path))) as Step,
           ),
       }),
     ),
@@ -245,15 +256,7 @@ function linkMutations(document: SessionDocument): Mutation[] {
     const withLink = (
       target: SessionDocument,
       link: (fields: TrajectoryWithSteps["trajectory"]) => TrajectoryWithSteps["trajectory"],
-    ): SessionDocument => ({
-      ...target,
-      trajectory: {
-        ...target.trajectory,
-        trajectories: target.trajectory.trajectories.map((item, position) =>
-          position === at ? { ...item, trajectory: link(item.trajectory) } : item,
-        ),
-      },
-    });
+    ): SessionDocument => updateIn(target, ["trajectory", "trajectories", at, "trajectory"], link);
 
     return [
       {
@@ -418,91 +421,6 @@ function removalMutations(trajectory: TrajectoryWithSteps, at: number): Mutation
   return mutations;
 }
 
-function withoutFalseError(action: Action): Action {
-  if (action.errored !== false) return action;
-
-  const { errored: _flag, ...rest } = action;
-
-  return rest;
-}
-
-// What the reader derives rather than stores, so a change on one side shows on the other: a step's end is the time
-// of its row that reads back last, or its own start when it is one row or has no end; an action that did not error
-// carries no flag; actions come back in the order their parts have in the content, the unnamed ones last.
-function normalized(step: Step): Step {
-  if (step.source !== "agent") return step;
-
-  const named = step.content ?? [];
-  const order = new Map(
-    named.flatMap((part, index) =>
-      part.type === "action" ? [[part.action_id, index] as const] : [],
-    ),
-  );
-  // An action no part names still has its block in the store, after the parts, so the reader shows a part for it.
-  const unnamed = (step.actions ?? []).filter((action) => !order.has(action.action_id));
-  const parts = [
-    ...named,
-    ...unnamed.map((action) => ({ type: "action" as const, action_id: action.action_id })),
-  ];
-  const rank = (action: Action): number => order.get(action.action_id) ?? named.length;
-  // A result without an end sits at the end of the result before it, in the order the actions are given, or at
-  // the step's start.
-  let last = step.start_time;
-  const timedActions = (step.actions ?? []).map((action) => {
-    if (action.output === undefined) return action;
-
-    last = action.end_time ?? last;
-
-    return last === undefined ? action : { ...action, end_time: last };
-  });
-  const actions = timedActions.map(withoutFalseError).sort((a, b) => rank(a) - rank(b));
-  // The reader takes the end from the row that reads back last: a response row's time where one follows every
-  // result in the file, otherwise the end of the result that sits last, by its recorded line, a result without a
-  // line after every recorded one in the actions' order. A response of one row carries its start on that row.
-  const lineOf = (action: Action): number =>
-    Math.max(...(recordBehind(action)?.entries.map((entry) => entry.line) ?? [Infinity]));
-  const lastResult = timedActions
-    .map((action, sequence) => ({ action, sequence }))
-    .filter(({ action }) => action.output !== undefined)
-    .sort((a, b) => lineOf(a.action) - lineOf(b.action) || a.sequence - b.sequence)
-    .at(-1)?.action;
-  const single = parts.length <= 1 ? step.start_time : (step.end_time ?? step.start_time);
-  const end = endsOnResponseRow(step) ? single : (lastResult?.end_time ?? single);
-
-  return {
-    ...step,
-    ...(parts.length === 0 ? {} : { content: parts }),
-    ...(actions.length === 0 ? {} : { actions }),
-    ...(end === undefined ? {} : { end_time: end }),
-  };
-}
-
-// What the reader exposed, as it is; the store's derivation rules apply to the expected side alone.
-function exposedOf(document: SessionDocument): Step[][] {
-  return document.trajectory.trajectories.map((trajectory) =>
-    withoutNamespace([...trajectory.steps]),
-  );
-}
-
-// A step whose start was dropped starts where the row before it ended, as the writer times a row from elsewhere,
-// and the first step where the trajectory does; the store's other derivations follow from that start.
-function expectedOf(document: SessionDocument): Step[][] {
-  return document.trajectory.trajectories.map(({ steps, trajectory }) => {
-    let clock = trajectory.start_time;
-
-    return steps.map((step) => {
-      const start = step.start_time ?? clock;
-      const timedStep = normalized({
-        ...step,
-        ...(start === undefined ? {} : { start_time: start }),
-      });
-      clock = timedStep.end_time ?? timedStep.start_time ?? clock;
-
-      return withoutNamespace(timedStep);
-    });
-  });
-}
-
 // A recorded response row stands for a block by identity: a call by its id, another block by its kind and rank.
 // A row whose block is gone is a new row to the writer, so a boundary that preserved it no longer does; the
 // expected conversation applies the same rule to the mutated document's records before composing it.
@@ -515,13 +433,6 @@ function identityOf(block: { type?: unknown; id?: unknown }, ranks: Map<string, 
 
   return `${type}#${rank}`;
 }
-
-type RecordLike = {
-  entries: {
-    line: number;
-    row: Json & { apiBlockIndex?: number; message?: { content?: unknown } };
-  }[];
-};
 
 function recordBehind(item: Step | Action): RecordLike | undefined {
   return item.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record as RecordLike | undefined;
@@ -569,21 +480,105 @@ function restoredAsRecorded(step: Step, record: RecordLike): boolean {
   return live.length === recorded.length && live.every((identity, at) => identity === recorded[at]);
 }
 
-// Whether the step's last row in the file is a response row: its record's last line past every result's, with the
-// response restored as recorded; a rendered response is one group at its first line, so every result follows it.
+// Where a result's row sits in the file: its recorded line, or past every recorded line where the writer adds it.
+function resultLine(action: Action): number {
+  return Math.max(...(recordBehind(action)?.entries.map((entry) => entry.line) ?? [Infinity]));
+}
+
+// Whether the step's last row in the file is a response row, as the writer lays the rows out: a rendered response
+// is one group at its first line, so every result follows it; a restored one ends on its record's last line unless
+// the row of an answered action sits past it, and an action without an output has no row.
 function endsOnResponseRow(step: Step): boolean {
   const record = recordBehind(step);
   if (record === undefined || !restoredAsRecorded(step, record)) return false;
 
   const responseLast = Math.max(...record.entries.map((entry) => entry.line));
-  const resultLast = Math.max(
-    -1,
-    ...(step.actions ?? []).flatMap(
-      (action) => recordBehind(action)?.entries.map((entry) => entry.line) ?? [],
+  const answered = (step.actions ?? []).filter((action) => action.output !== undefined);
+
+  return responseLast > Math.max(-1, ...answered.map(resultLine));
+}
+
+function withoutFalseError(action: Action): Action {
+  if (action.errored !== false) return action;
+
+  const { errored: _flag, ...rest } = action;
+
+  return rest;
+}
+
+// What the reader derives rather than stores, so a change on one side shows on the other: a step's end is the time
+// of its row that reads back last, or its own start when it is one row or has no end; an action that did not error
+// carries no flag; actions come back in the order their parts have in the content, the unnamed ones last.
+function normalized(step: Step): Step {
+  if (step.source !== "agent") return step;
+
+  const named = step.content ?? [];
+  const order = new Map(
+    named.flatMap((part, index) =>
+      part.type === "action" ? [[part.action_id, index] as const] : [],
     ),
   );
+  // An action no part names still has its block in the store, after the parts, so the reader shows a part for it.
+  const unnamed = (step.actions ?? []).filter((action) => !order.has(action.action_id));
+  const parts = [
+    ...named,
+    ...unnamed.map((action) => ({ type: "action" as const, action_id: action.action_id })),
+  ];
+  const rank = (action: Action): number => order.get(action.action_id) ?? named.length;
+  // A result without an end sits at the end of the result before it, in the order the actions are given, or at
+  // the step's start.
+  let last = step.start_time;
+  const timedActions = (step.actions ?? []).map((action) => {
+    if (action.output === undefined) return action;
 
-  return responseLast > resultLast;
+    last = action.end_time ?? last;
+
+    return last === undefined ? action : { ...action, end_time: last };
+  });
+  const actions = timedActions.map(withoutFalseError).sort((a, b) => rank(a) - rank(b));
+  // The reader takes the end from the row that reads back last: a response row's time where one follows every
+  // result in the file, otherwise the end of the result that sits last, by its recorded line, a result without a
+  // line after every recorded one in the actions' order. A response of one row carries its start on that row.
+  const lastResult = timedActions
+    .map((action, sequence) => ({ action, sequence }))
+    .filter(({ action }) => action.output !== undefined)
+    .sort((a, b) => resultLine(a.action) - resultLine(b.action) || a.sequence - b.sequence)
+    .at(-1)?.action;
+  const single = parts.length <= 1 ? step.start_time : (step.end_time ?? step.start_time);
+  const end = endsOnResponseRow(step) ? single : (lastResult?.end_time ?? single);
+
+  return {
+    ...step,
+    ...(parts.length === 0 ? {} : { content: parts }),
+    ...(actions.length === 0 ? {} : { actions }),
+    ...(end === undefined ? {} : { end_time: end }),
+  };
+}
+
+// What the reader exposed, as it is; the store's derivation rules apply to the expected side alone.
+function exposedOf(document: SessionDocument): Step[][] {
+  return document.trajectory.trajectories.map((trajectory) =>
+    withoutNamespace([...trajectory.steps]),
+  );
+}
+
+// A step whose start was dropped starts where the row before it ended, as the writer times a row from elsewhere,
+// and the first step where the trajectory does; the store's other derivations follow from that start.
+function expectedOf(document: SessionDocument): Step[][] {
+  return document.trajectory.trajectories.map(({ steps, trajectory }) => {
+    let clock = trajectory.start_time;
+
+    return steps.map((step) => {
+      const start = step.start_time ?? clock;
+      const timedStep = normalized({
+        ...step,
+        ...(start === undefined ? {} : { start_time: start }),
+      });
+      clock = timedStep.end_time ?? timedStep.start_time ?? clock;
+
+      return withoutNamespace(timedStep);
+    });
+  });
 }
 
 function withLiveRecords(step: Step): Step {
@@ -622,41 +617,39 @@ function conversationOf(document: SessionDocument, live = false): unknown {
   return composeMessages({ ...main, steps }, document.blobs).messages;
 }
 
-interface SideRow {
-  readonly type: string;
-  readonly uuid?: string;
-  readonly parentUuid?: string | null;
-  readonly timestamp?: string;
-  readonly apiBlockIndex?: number;
-  readonly toolInputStreamMs?: number;
-  readonly message?: { readonly id?: string; readonly content?: unknown };
+// The positions of the trajectories `document` differs from `base` in.
+function changedTrajectories(document: SessionDocument, base: SessionDocument): number[] {
+  return document.trajectory.trajectories.flatMap((trajectory, at) =>
+    isDeepStrictEqual(trajectory, base.trajectory.trajectories[at]) ? [] : [at],
+  );
 }
 
-// A response whose text row follows its result in the file, derived from the sidechain's two-call response: the
-// reader takes that response's end from the text row, so the writer gives that row the end and chains from it. The
-// derived home is read into memory and removed at once.
-function interleavedDocument(): SessionDocument {
+// A sidechain derived from the fixture's, with the two-call response's rows laid out by `layout`; the derived home
+// is read into memory and removed at once.
+function derivedDocument(
+  layout: (response: TwoCallResponse) => readonly SideRow[],
+): SessionDocument {
   const rows = rowsOf<SideRow>(FULL_SIDECHAIN);
   const at = rows.findIndex((row) => row.message?.id === "msg_102");
-  const [call, other, result] = rows.slice(at, at + 3);
-  if (call === undefined || other === undefined || result === undefined) {
+  const [first, second, firstResult, secondResult] = rows.slice(at, at + 4);
+  if (
+    first === undefined ||
+    second === undefined ||
+    firstResult === undefined ||
+    secondResult === undefined
+  ) {
     throw new Error("no two-call response with its results");
   }
 
-  const { toolInputStreamMs: _measured, ...text } = other;
-  const file = chained([
-    ...rows.slice(0, at),
-    call,
-    result,
-    {
-      ...text,
-      message: { ...other.message, content: [{ type: "text", text: "Counting." }] },
-      apiBlockIndex: 1,
-      timestamp: "2026-03-04T09:00:09.500Z",
-    },
-    ...rows.slice(at + 4),
-  ]);
-  const home = mkdtempSync(join(tmpdir(), "verbatim-claude-code-interleaved-"));
+  const file = chained(
+    layout({
+      before: rows.slice(0, at),
+      calls: [first, second],
+      results: [firstResult, secondResult],
+      after: rows.slice(at + 4),
+    }),
+  );
+  const home = mkdtempSync(join(tmpdir(), "verbatim-claude-code-derived-"));
   try {
     return readSession(derivedSession(home, file as unknown as StoreRow[]));
   } finally {
@@ -664,30 +657,131 @@ function interleavedDocument(): SessionDocument {
   }
 }
 
-/** One mutation on the document it applies to. */
-interface Case {
-  readonly name: string;
-  readonly mutation: Mutation;
-  readonly base: SessionDocument;
+// A text row of the response built from a call row, under the call's uuid unless another is given; the measured
+// input stream time is a call's alone.
+function textRow(
+  call: SideRow,
+  apiBlockIndex: number,
+  timestamp: string,
+  uuid = call.uuid,
+): SideRow {
+  const { toolInputStreamMs: _measured, ...row } = call;
+
+  return {
+    ...row,
+    uuid,
+    message: { ...call.message, content: [{ type: "text", text: "Counting." }] },
+    apiBlockIndex,
+    timestamp,
+  };
 }
 
+function withActions(document: SessionDocument, edit: (action: Action) => Action): SessionDocument {
+  return updateIn(document, ["trajectory", "trajectories"], (trajectories) =>
+    trajectories.map((trajectory) => ({
+      ...trajectory,
+      steps: trajectory.steps.map((step) =>
+        step.actions === undefined ? step : { ...step, actions: step.actions.map(edit) },
+      ),
+    })),
+  );
+}
+
+// The second call answered, ending after every recorded row.
+function answeredSecond(action: Action): Action {
+  if (action.action_id !== SECOND_CALL) return action;
+
+  return { ...action, output: [{ type: "text", text: "2" }], end_time: "2026-03-04T09:00:09.700Z" };
+}
+
+// The second call with its result gone, and the time the result gave it with it.
+function clearedSecond(action: Action): Action {
+  if (action.action_id !== SECOND_CALL) return action;
+
+  const { output: _gone, end_time: _timed, ...rest } = action;
+
+  return rest;
+}
+
+// The fixture documents and the case table follow their builders, so the dependencies read top to bottom.
 const read = readSession(FULL_SESSION);
-const interleaved = interleavedDocument();
-const cases: Case[] = [
-  ...read.trajectory.trajectories.flatMap((trajectory, at) => [
-    ...trajectory.steps.flatMap((step, index) => [
-      ...fieldMutations(step, at, index),
-      ...structuralMutations(step, at, index),
-    ]),
-    ...combinedMutations(trajectory, at),
-    ...removalMutations(trajectory, at),
-  ]),
-  ...linkMutations(read),
-].map((mutation) => ({ name: mutation.name, mutation, base: read }));
-cases.push(
-  ...interleaved.trajectory.trajectories
-    .flatMap((trajectory, at) => combinedMutations(trajectory, at))
-    .map((mutation) => ({ name: `interleaved: ${mutation.name}`, mutation, base: interleaved })),
+
+// The second call turned into a text row after the first result, the second result gone: the response's last row
+// follows a result in the file.
+const interleaved = derivedDocument(
+  ({ before, calls: [first, second], results: [firstResult], after }) => [
+    ...before,
+    first,
+    firstResult,
+    textRow(second, 1, "2026-03-04T09:00:09.500Z"),
+    ...after,
+  ],
+);
+
+// The interleaved document changes the sidechain alone, so the combined family runs again on that trajectory only;
+// the main trajectory's cases are the ones the fixture document runs.
+const interleavedChanges = changedTrajectories(interleaved, read);
+const interleavedMutations = interleaved.trajectory.trajectories.flatMap((trajectory, at) =>
+  interleavedChanges.includes(at) ? combinedMutations(trajectory, at) : [],
+);
+
+// The sidechain cut after its two calls: two actions no result row answers.
+const pending = derivedDocument(({ before, calls }) => [...before, ...calls]);
+
+// A text row between the two results, as the response's third block: a recorded result on each side of the
+// response's last row.
+const straddled = derivedDocument(
+  ({ before, calls, results: [firstResult, secondResult], after }) => [
+    ...before,
+    ...calls,
+    firstResult,
+    textRow(calls[1], 2, "2026-03-04T09:00:09.100Z", ADDED_ROW_UUID),
+    secondResult,
+    ...after,
+  ],
+);
+
+const families: Family[] = [
+  {
+    label: "",
+    base: read,
+    mutations: [
+      ...read.trajectory.trajectories.flatMap((trajectory, at) => [
+        ...trajectory.steps.flatMap((step, index) => [
+          ...fieldMutations(step, at, index),
+          ...structuralMutations(step, at, index),
+        ]),
+        ...combinedMutations(trajectory, at),
+        ...removalMutations(trajectory, at),
+      ]),
+      ...linkMutations(read),
+    ],
+  },
+  { label: "interleaved: ", base: interleaved, mutations: interleavedMutations },
+  // An action answered where the store holds no result row for it: the writer adds the row after every recorded
+  // one, so the step ends on it.
+  {
+    label: "pending: ",
+    base: pending,
+    mutations: [
+      { name: `answer ${SECOND_CALL}`, apply: (document) => withActions(document, answeredSecond) },
+    ],
+  },
+  // A recorded result whose action no longer carries an output: the writer writes no row for it, so the step ends
+  // on the text row before it.
+  {
+    label: "straddled: ",
+    base: straddled,
+    mutations: [
+      {
+        name: `clear the result of ${SECOND_CALL}`,
+        apply: (document) => withActions(document, clearedSecond),
+      },
+    ],
+  },
+];
+const cases: Case[] = families.flatMap(({ label, base, mutations }) =>
+  mutations.map((mutation) => ({ name: `${label}${mutation.name}`, mutation, base })),
 );
 
 test.each(cases.map((item) => [item.name, item] as const))(

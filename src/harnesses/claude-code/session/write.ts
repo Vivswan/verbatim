@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import type { Blobs } from "../../../atif/blobs.ts";
 import {
   type Action,
@@ -39,8 +40,6 @@ import {
   SUBAGENTS_DIR,
   type SubagentMeta,
   type TrajectoryRecord,
-  valueAtPath,
-  withValueAtPath,
 } from "../records.ts";
 import { composeMessages } from "../request/wire.ts";
 import { type HashedMessage, messageHash, resultDigest } from "./hash.ts";
@@ -487,21 +486,6 @@ function responseMessage(
   };
 }
 
-// A response's first row carries the step's start; a later last row carries the step's end where no result row
-// follows, since the reader takes the end from the step's last row and the start from its first.
-function rowTime(
-  index: number,
-  last: number,
-  answered: boolean,
-  start: string,
-  end: string,
-): string | undefined {
-  if (index === 0) return start;
-  if (index === last && !answered) return end;
-
-  return undefined;
-}
-
 // A step's start and end as the rows get them: its own, or for a start it dropped the time of the row before it,
 // and for an end it dropped its start.
 function stepTimes(step: Step, chain: Chain): { readonly start: string; readonly end: string } {
@@ -519,12 +503,11 @@ function synthesizedAssistantRows(step: Step, context: Context, chain: Chain): S
     throw new Error("an agent step with no content and no actions has no row in this store");
   }
 
-  const answered = (step.actions ?? []).some((action) => action.output !== undefined);
-  const { start, end } = stepTimes(step, chain);
+  const { start } = stepTimes(step, chain);
 
   return blocks.map((block, index) => ({
     ...exemplar,
-    ...identityOf(context, chain, rowTime(index, blocks.length - 1, answered, start, end)),
+    ...identityOf(context, chain, index === 0 ? start : undefined),
     message: responseMessage(step, exemplar, block, id, context),
     apiBlockIndex: index,
     requestedModel: modelOf(step, context),
@@ -675,15 +658,14 @@ function renderedAgentRows(
   const fallback =
     first === undefined ? exemplarOf(context, "assistant") : responseTemplate(first.row);
   const templates = new Map(recorded.map(({ entry, identity }) => [identity, entry.row]));
-  const answered = (step.actions ?? []).some((action) => action.output !== undefined);
-  const { start, end } = stepTimes(step, chain);
+  const { start } = stepTimes(step, chain);
   const rows: StoreRow[] = blocks.map((block, index) => {
     const recordedRow = templates.get(identities[index] ?? "");
     const own = typeof recordedRow?.timestamp === "string" ? recordedRow.timestamp : undefined;
 
     return {
       ...restoredResponseRow(step, recordedRow ?? fallback, block, context),
-      ...identityOf(context, chain, rowTime(index, blocks.length - 1, answered, start, end) ?? own),
+      ...identityOf(context, chain, index === 0 ? start : own),
       apiBlockIndex: index,
     };
   });
@@ -705,8 +687,8 @@ function renderedAgentRows(
 
 // The recorded rows stand for byte identity while the step has as many blocks as rows, with the same identities in
 // the same order. Otherwise per-row fields would land on the wrong rows, so the response is rendered. The rows are
-// restored in file order, each with the block at its position. The step's times go to the first and last rows of
-// the file, where the reader took them from; a middle row keeps its own.
+// restored in file order, each with the block at its position. The step's start goes to the first row of the file,
+// where the reader took it from; a later row keeps its own.
 function restoredAgentRows(
   step: Step,
   record: RowRecord,
@@ -727,14 +709,12 @@ function restoredAgentRows(
     return [renderedAgentRows(step, recorded, blocks, identities, context, chain)];
   }
 
-  const answered = (step.actions ?? []).some((action) => action.output !== undefined);
-  const last = blocks.length - 1;
-  const { start, end } = stepTimes(step, chain);
+  const { start } = stepTimes(step, chain);
 
   return recorded.map(({ entry, position }, index) => {
     const row = restoredResponseRow(
       step,
-      timed(restored(entry, context), rowTime(index, last, answered, start, end), chain),
+      timed(restored(entry, context), index === 0 ? start : undefined, chain),
       blocks[position] as Block,
       context,
     );
@@ -881,13 +861,17 @@ function settledReferences(
   for (const field of referencesOf(row.type)) {
     if (field.target !== "row" || OWN_PASSES.has(field.path)) continue;
 
-    const value = valueAtPath(out, field.path);
+    // An absent field stays absent: the library's setter would build the path to it.
+    const value = getInUnsafe<unknown>(out, field.path);
     if (value === undefined) continue;
 
     const settledValue = field.list
       ? (Array.isArray(value) ? value : []).flatMap((uuid) => follow(uuid) ?? [])
       : follow(value);
-    out = withValueAtPath(out, field.path, settledValue);
+    out =
+      settledValue === undefined
+        ? deleteInUnsafe(out, field.path)
+        : setInUnsafe(out, field.path, settledValue);
   }
 
   return out;
@@ -1004,7 +988,7 @@ function callHolders(rows: readonly StoreRow[]): Map<string, string> {
 // Whether a call reference the schema lists on the row names a call no row holds.
 function namesNoCall(row: StoreRow, holders: ReadonlyMap<string, string>): boolean {
   return referencesOf(row.type).some((field) => {
-    const value = field.target === "call" ? valueAtPath(row, field.path) : undefined;
+    const value = field.target === "call" ? getInUnsafe<unknown>(row, field.path) : undefined;
 
     return value !== undefined && !holders.has(String(value));
   });
@@ -1017,7 +1001,11 @@ function sourced(row: StoreRow, holders: ReadonlyMap<string, string>): StoreRow 
   const [block] = blocksOfMessage(isJsonObject(row.message) ? row.message : {});
   if (block?.type !== "tool_result") return row;
 
-  return withValueAtPath(row, RESULT_SOURCE_FIELD, holders.get(String(block[RESULT_CALL_FIELD])));
+  const holder = holders.get(String(block[RESULT_CALL_FIELD]));
+
+  return holder === undefined
+    ? deleteInUnsafe(row, RESULT_SOURCE_FIELD)
+    : setInUnsafe(row, RESULT_SOURCE_FIELD, holder);
 }
 
 // The one pass that settles every cross-row reference from the final rows: a result's source is the row that holds

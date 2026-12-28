@@ -5,6 +5,7 @@
     "": {
       "name": "@vivswan/verbatim",
       "dependencies": {
+        "@thi.ng/paths": "5.2.52",
         "ajv": "8.21.0",
         "ajv-formats": "3.0.1",
         "diff": "10.0.1",
@@ -145,6 +146,14 @@
     "@sindresorhus/merge-streams": ["@sindresorhus/merge-streams@4.0.0", "", {}, "sha512-tlqY9xq5ukxTUZBmoOp+m61cqwQD5pHJtFY3Mn8CA8ps6yghLH/Hw8UPdqg4OLmFW3IFlcXnQNmo/dh8HzXYIQ=="],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
+
+    "@thi.ng/api": ["@thi.ng/api@8.12.29", "", {}, "sha512-baKwW9MkKDmkSG24lkMS2S/hRH6j0qBFwVGqYvf2wfC0e9mzY1+wDuTv81YDuhqYDCkiphAKxqoiWXRw/E6B8w=="],
+
+    "@thi.ng/checks": ["@thi.ng/checks@3.11.4", "", {}, "sha512-9snDZP8Ckh5z7coRcAX9IKBzxK/xic0jNHcmYRl5gd9YbIPJ/27WrHefIM3JgPvb2rXfQNIBn5l2HBfZeNOnZg=="],
+
+    "@thi.ng/errors": ["@thi.ng/errors@2.6.20", "", {}, "sha512-sYD1/yWSG9yhe51p2sF+k3y2E+3/7xNl+n7UcxKar6gFCGMRrw69qgtDpenUjTl+VNBwOhGbPgW9Um3BtDcabA=="],
+
+    "@thi.ng/paths": ["@thi.ng/paths@5.2.52", "", { "dependencies": { "@thi.ng/api": "^8.12.29", "@thi.ng/checks": "^3.11.4", "@thi.ng/errors": "^2.6.20" } }, "sha512-0mLvs2Y8hSvm+DULc0DWIur7YU1oBzl+5ah59qlCoyltnma0CMHqYRI98Z7H7g2T49j1pzY7zGuSbEDzKrnAqA=="],
 
     "@tybys/wasm-util": ["@tybys/wasm-util@0.10.5", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA=="],
 
