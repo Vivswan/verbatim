@@ -25,8 +25,35 @@ import {
 
 const BINARY = "opencode";
 const PROFILE = fixture<Profile>("profile.json");
-const SUMMARY =
-  "## Objective\n- Fix the typo.\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n## Work State\n### Completed\n- Done.\n\n### Active\n- (none)\n\n### Blocked\n- (none)\n\n## Next Move\n1. (none)\n\n## Relevant Files\n- `notes.txt`: the note\n\n## Important Context\n- (none)";
+const SUMMARY = [
+  "## Objective",
+  "- Fix the typo.",
+  "",
+  "## Requirements",
+  "- (none)",
+  "",
+  "## Decisions",
+  "- (none)",
+  "",
+  "## Work State",
+  "### Completed",
+  "- Done.",
+  "",
+  "### Active",
+  "- (none)",
+  "",
+  "### Blocked",
+  "- (none)",
+  "",
+  "## Next Move",
+  "1. (none)",
+  "",
+  "## Relevant Files",
+  "- `notes.txt`: the note",
+  "",
+  "## Important Context",
+  "- (none)",
+].join("\n");
 const EXPECTED_ROLES = ["user", "assistant", "user", "assistant", "user", "assistant", "user"];
 
 function installed(): string | undefined {
