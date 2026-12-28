@@ -1,19 +1,133 @@
-# Runs this repository's release acceptance tests: the tier that is critical for a release but need not run on every
-# merge (slow, environment-heavy, or network-bound). The managed ci.yml calls it on the release PR and on a dispatch,
-# where all-green blocks on it; the nightly starter calls it on the schedule (docs/all-green.md, "The release-gate hook").
+# Runs this repository's release acceptance tier: the end-to-end tests, each harness tests/e2e/pins.json names proved
+# against its real binary (tests/e2e/harness.test.ts). The managed ci.yml calls it on the release PR and on a
+# dispatch, where all-green blocks on it; the nightly calls it on the schedule, at the pinned versions and again at
+# latest (docs/all-green.md, "The release-gate hook").
 #
 # This file is repo-owned, seeded once by the fleet sync and never overwritten by a later sync.
 #
-# Replace the no-op job with this repository's tiers; the caller passes the repository's secrets and caps at contents: read.
+# The caller passes the repository's secrets and caps at contents: read. No step needs a model key: the provider step
+# exists for the caller that asks for it, and stands down without the key.
 
 name: Release Gate
 
 on:
   workflow_call:
+    inputs:
+      latest:
+        description: Run each harness at its newest release instead of the version tests/e2e/pins.json names, and publish the version a green harness resolved to as the artifact pin-<harness>.
+        type: boolean
+        default: false
+      provider:
+        description: Post one request each harness's job rendered to the model provider with max_tokens 1 when the ANTHROPIC_API_KEY secret is set, else print a notice and pass.
+        type: boolean
+        default: false
 
 jobs:
-  noop:
+  # The matrix is the pins file's keys, so a new harness is one line there and nothing here.
+  matrix:
     runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 5
+    outputs:
+      harnesses: ${{ steps.pins.outputs.harnesses }}
     steps:
-      - run: echo "release-gate hook - nothing configured"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: pins
+        run: echo "harnesses=$(jq -c 'keys' tests/e2e/pins.json)" >> "$GITHUB_OUTPUT"
+
+  # One job per harness. The fence is the container: GitHub's Ubuntu image blocks unprivileged bubblewrap, docker is
+  # on it, and prefetch pulls node:24-slim itself. The binaries and the profile cache sit under the runner's temp,
+  # where the provider step finds them after the test.
+  e2e:
+    needs: [matrix]
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: ${{ fromJSON(needs.matrix.outputs.harnesses) }}
+    runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      HARNESS: ${{ matrix.harness }}
+      VERBATIM_E2E_ISOLATE: container
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: The folders the binaries and the profiles live in
+        run: |
+          echo "VERBATIM_E2E_BINARIES=$RUNNER_TEMP/harness-binaries" >> "$GITHUB_ENV"
+          echo "VERBATIM_E2E_CACHE=$RUNNER_TEMP/verbatim-cache" >> "$GITHUB_ENV"
+
+      # The pins file is the test's one input, narrowed to this job's harness; at latest its pin reads `latest`, which
+      # the test resolves to the newest release.
+      - name: The one pin this job runs
+        id: pin
+        env:
+          LATEST: ${{ inputs.latest }}
+        run: |
+          jq --arg harness "$HARNESS" --arg latest "$LATEST" \
+            '{ ($harness): (if $latest == "true" then "latest" else .[$harness] end) }' \
+            tests/e2e/pins.json > "$RUNNER_TEMP/pins.json"
+          mv "$RUNNER_TEMP/pins.json" tests/e2e/pins.json
+          echo "version=$(jq -r --arg harness "$HARNESS" '.[$harness]' tests/e2e/pins.json)" >> "$GITHUB_OUTPUT"
+
+      # The binary at a pinned version comes from the Actions cache, keyed by harness and version; latest is fetched
+      # afresh every run, so no cached entry stands in for a newer release.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !inputs.latest }}
+        with:
+          path: ${{ runner.temp }}/harness-binaries
+          key: harness-binary-${{ runner.os }}-${{ runner.arch }}-${{ matrix.harness }}-${{ steps.pin.outputs.version }}
+
+      # The step output the test writes is the version the harness was green at; a skipped harness writes none.
+      - name: End to end
+        id: e2e
+        run: bun run test:e2e
+
+      # The live request of the harness, rendered by verbatim's Anthropic dialect, at one output token, through the
+      # shipped bundle under the node the package requires, as a user runs it. The model is the request's own slot,
+      # since the provider serves none the fixture names, and the three sampling fields go, since the API version the
+      # step names rejects them while a harness on an older version still sends them.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.provider && steps.e2e.outputs[matrix.harness] != ''
+        with:
+          node-version: 24
+      - name: The shipped bundle
+        if: inputs.provider && steps.e2e.outputs[matrix.harness] != ''
+        run: bun run build
+      - name: The provider accepts one rendered request
+        if: inputs.provider && steps.e2e.outputs[matrix.harness] != ''
+        # Named, so bash runs with pipefail and a refused request fails the step through the pipe.
+        shell: bash
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          VERSION: ${{ steps.e2e.outputs[matrix.harness] }}
+          PIN: ${{ steps.pin.outputs.version }}
+          MODEL: claude-opus-5-5
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::notice::ANTHROPIC_API_KEY is not set; the provider check stands down"
+            exit 0
+          fi
+          export PATH="$VERBATIM_E2E_BINARIES/$HARNESS@$PIN:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
+          node dist/cli.js request "$HARNESS@$VERSION" --atif tests/fixtures/atif/text-turn.atif.jsonl \
+            --turn "Say hello." --live --as anthropic --model "$MODEL" --isolate container \
+            | jq 'del(.temperature, .top_p, .top_k) | .max_tokens = 1 | .stream = false' > "$RUNNER_TEMP/request.json"
+          curl --fail-with-body --silent --show-error https://api.anthropic.com/v1/messages \
+            -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2026-10-21" \
+            -H "content-type: application/json" --data @"$RUNNER_TEMP/request.json" \
+            | jq '{model, stop_reason, usage}'
+
+      - name: The version the harness was green at
+        if: inputs.latest && steps.e2e.outputs[matrix.harness] != ''
+        env:
+          VERSION: ${{ steps.e2e.outputs[matrix.harness] }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pin"
+          printf '%s\n' "$VERSION" > "$RUNNER_TEMP/pin/$HARNESS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.latest && steps.e2e.outputs[matrix.harness] != ''
+        with:
+          name: pin-${{ matrix.harness }}
+          path: ${{ runner.temp }}/pin/${{ matrix.harness }}
