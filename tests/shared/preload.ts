@@ -1,5 +1,4 @@
-// Refuses a run that skipped scripts/run_tests.ts: a bare `bun test` inherits the developer's real HOME, and a test
-// that writes a harness home would land in it. The second check is the launcher's own proof that HOME moved.
+// Refuses a run that skipped scripts/run_tests.ts, since a bare `bun test` keeps the developer's real HOME.
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { sep } from "node:path";
@@ -14,4 +13,28 @@ const home = realpathSync(process.env.HOME ?? "");
 const scratchRoot = realpathSync(tmpdir());
 if (!home.startsWith(scratchRoot + sep)) {
   throw new Error(`the test launcher must point HOME under ${scratchRoot}; it is ${home}`);
+}
+
+const tier = process.env.VERBATIM_TEST_TIER;
+if (tier !== "unit" && tier !== "e2e") {
+  throw new Error(
+    `the test launcher must name the tier as unit or e2e; it is ${JSON.stringify(tier)}`,
+  );
+}
+
+if (tier === "unit") {
+  const { HARNESSES } = await import("../../src/harnesses/registry.ts");
+  for (const plugin of HARNESSES) {
+    if (plugin.name === "example") continue;
+    const reached = await plugin.launch
+      .binary()
+      .then((found) => found?.path)
+      .catch((error: unknown) => `a binary whose version line failed to parse (${String(error)})`);
+    if (reached !== undefined) {
+      throw new Error(
+        `the unit tier can reach ${plugin.name}: ${reached}; a unit test must never run a harness, ` +
+          "so the launcher's PATH is wrong (scripts/run_tests.ts, UNIT_TOOLS) or the run skipped it",
+      );
+    }
+  }
 }
