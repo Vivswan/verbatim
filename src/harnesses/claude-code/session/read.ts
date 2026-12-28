@@ -1,0 +1,685 @@
+// One Claude Code session file into an ATIF document with nothing dropped. Each chain row becomes a step, except
+// that the rows of one model response fold into one agent step and a tool result folds into the action it answers;
+// the side rows between chain rows ride on the entry of the row that followed them, and the rows that trail the
+// last chain row ride on the trajectory. Sidechain files beside the session become sibling trajectories.
+
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
+import type { Blobs } from "../../../atif/blobs.ts";
+import {
+  type Action,
+  ATIF_SCHEMA_VERSION,
+  type ContentPart,
+  type EnvironmentDefinition,
+  type Extensions,
+  type OutputContentPart,
+  type SessionRecord,
+  type Sha256Urn,
+  type Step,
+  type StepMetrics,
+  type ToolDefinition,
+  type Trajectory,
+  type TrajectoryWithSteps,
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
+} from "../../../atif/records.ts";
+import { isJsonObject, type JsonObject } from "../../../json.ts";
+import { anthropic } from "../../../request/dialects/anthropic.ts";
+import type { SessionDocument } from "../../records.ts";
+import {
+  type ApiRequestShapeRow,
+  type AssistantRow,
+  type Attachment,
+  type AttachmentRow,
+  type Block,
+  HARNESS_NAME,
+  isChainRow,
+  type RowEntry,
+  type RowRecord,
+  SESSION_FILE_SUFFIX,
+  type SideRow,
+  STORE_VERSION,
+  type StoreRow,
+  SUBAGENT_META_SUFFIX,
+  SUBAGENTS_DIR,
+  type SubagentMeta,
+  type SystemRow,
+  type TrajectoryRecord,
+  type UserRow,
+} from "../records.ts";
+
+import { resultDigest } from "./hash.ts";
+import { partsOfContent, type ReadPart } from "./parts.ts";
+import { type Line, readRows, StoreError } from "./rows.ts";
+
+const SUBAGENT_REASON = "subagent";
+const META_KIND = "meta";
+
+/** Where a trajectory's rows came from and what it is to the document. */
+interface Source {
+  readonly file: string;
+  readonly path: string;
+  readonly sessionId: string;
+  readonly trajectoryId: string;
+  readonly parent?: {
+    readonly action: Action | undefined;
+    readonly stepId: number | undefined;
+    readonly meta: SubagentMeta | undefined;
+  };
+}
+
+/** A tool result waiting to join its action. */
+interface ResultDraft {
+  readonly entry: RowEntry;
+  readonly output: readonly OutputContentPart[];
+  readonly errored: boolean;
+  readonly time: string;
+}
+
+/** One model response as its rows arrive: blocks by index, results by call id. */
+interface AgentDraft {
+  readonly kind: "agent";
+  readonly first: AssistantRow;
+  readonly entries: RowEntry[];
+  readonly blocks: Map<number, ReadPart>;
+  readonly results: Map<string, ResultDraft>;
+  /** The row with the highest block index so far: the one that saw the response end. */
+  last: AssistantRow;
+  end: string;
+}
+
+/** A step that needs no folding. */
+interface StepDraft {
+  readonly kind: "step";
+  readonly step: Step;
+}
+
+type Draft = AgentDraft | StepDraft;
+
+/** What a whole file yields: its steps, the bytes they name, what trailed them, and the trajectory header's parts. */
+interface Built {
+  readonly steps: readonly Step[];
+  readonly blobs: ReadonlyMap<Sha256Urn, Uint8Array>;
+  readonly after: readonly StoreRow[];
+  readonly shape: ApiRequestShapeRow | undefined;
+  readonly environment: Attachment | undefined;
+  readonly model: string | undefined;
+  readonly cwd: string | undefined;
+}
+
+function without(object: object, key: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(object).filter(([name]) => name !== key));
+}
+
+// A user row's content is the step's; a response row keeps the kind of its one block, and a call's id, so the
+// writer can tell which recorded row stood for which block when the blocks change.
+function withoutContent(row: UserRow | AssistantRow): StoreRow {
+  if (row.type === "user") return { ...row, message: without(row.message, "content") };
+
+  const kinds = row.message.content.map((block) =>
+    block.type === "tool_use" && typeof block.id === "string"
+      ? { type: block.type, id: block.id }
+      : { type: block.type },
+  );
+
+  return { ...row, message: { ...row.message, content: kinds } };
+}
+
+function withoutResultContent(row: UserRow, block: Block): StoreRow {
+  return { ...row, message: { ...row.message, content: [without(block, "content")] } };
+}
+
+// The payload is JSON by construction, parsed from the file; the store's own row shapes carry an open index.
+function recordExtension(record: RowRecord): Extensions {
+  return { [VERBATIM_EXTENSION_NAMESPACE]: { record } as unknown as JsonObject };
+}
+
+function recordOf(step: Step): RowRecord {
+  return verbatimExtension("step", step)?.record as unknown as RowRecord;
+}
+
+// A zero cache or reasoning count is the count's absence; leaving it out keeps a step equal to one that never had it.
+function metricsOf(row: AssistantRow): StepMetrics {
+  const usage = anthropic.parseUsage(row.message.usage);
+  const { cache_read_tokens, cache_write_tokens, reasoning_tokens } = usage;
+
+  return {
+    input_tokens: usage.input_tokens,
+    output_tokens: usage.output_tokens,
+    ...(cache_read_tokens === 0 ? {} : { cache_read_tokens }),
+    ...(cache_write_tokens === 0 ? {} : { cache_write_tokens }),
+    ...(reasoning_tokens === 0 ? {} : { reasoning_tokens }),
+    response_id: row.message.id,
+  };
+}
+
+function actionOf(read: ReadPart, result: ResultDraft | undefined): Action | undefined {
+  if (read.action === undefined) return undefined;
+  if (result === undefined) return read.action;
+
+  return {
+    ...read.action,
+    ...(result.errored ? { errored: true } : {}),
+    output: result.output,
+    end_time: result.time,
+    extensions: recordExtension({ entries: [result.entry] }),
+  };
+}
+
+function stepOfAgent(draft: AgentDraft): Step {
+  const indices = [...draft.blocks.keys()].sort((a, b) => a - b);
+  const content: ContentPart[] = [];
+  const actions: Action[] = [];
+  for (const index of indices) {
+    const read = draft.blocks.get(index) as ReadPart;
+    content.push(read.part);
+    const action = actionOf(read, draft.results.get(read.action?.action_id ?? ""));
+    if (action !== undefined) actions.push(action);
+  }
+
+  const last = draft.last.message;
+
+  return {
+    source: "agent",
+    start_time: draft.first.timestamp,
+    end_time: draft.end,
+    model: { name: last.model },
+    ...(last.stop_reason === null ? {} : { stop_reason: last.stop_reason }),
+    metrics: metricsOf(draft.last),
+    content,
+    ...(actions.length === 0 ? {} : { actions }),
+    extensions: recordExtension({ entries: draft.entries }),
+  };
+}
+
+/** Folds a file's rows into steps, in file order. */
+class Builder {
+  readonly #file: string;
+  readonly #drafts: Draft[] = [];
+  readonly #blobs = new Map<Sha256Urn, Uint8Array>();
+  #pending: StoreRow[] = [];
+  #shape: ApiRequestShapeRow | undefined;
+  #environment: Attachment | undefined;
+  #model: string | undefined;
+  #cwd: string | undefined;
+
+  constructor(file: string) {
+    this.#file = file;
+  }
+
+  add({ row, line }: Line): void {
+    if (!isChainRow(row)) {
+      this.#addSide(row);
+      return;
+    }
+
+    this.#cwd ??= row.cwd;
+    switch (row.type) {
+      case "user":
+        this.#addUser(row, line);
+        return;
+      case "assistant":
+        this.#addAssistant(row, line);
+        return;
+      case "system":
+        this.#addSystem(row, line);
+        return;
+      case "attachment":
+        this.#addAttachment(row, line);
+        return;
+    }
+  }
+
+  finish(): Built {
+    return {
+      steps: this.#drafts.map((draft) => (draft.kind === "step" ? draft.step : stepOfAgent(draft))),
+      blobs: this.#blobs,
+      after: this.#pending,
+      shape: this.#shape,
+      environment: this.#environment,
+      model: this.#model,
+      cwd: this.#cwd,
+    };
+  }
+
+  #addSide(row: SideRow): void {
+    if (row.type === "api-request-shape") this.#shape = row;
+
+    this.#pending.push(row);
+  }
+
+  #entry(row: StoreRow, line: number): RowEntry {
+    const before = this.#pending;
+    this.#pending = [];
+
+    return { line, before, row };
+  }
+
+  #pushStep(step: Step): void {
+    this.#drafts.push({ kind: "step", step });
+  }
+
+  // Keeps the bytes a read part carried and hands back the parts.
+  #take(reads: readonly ReadPart[]): ContentPart[] {
+    for (const { blob } of reads) {
+      if (blob !== undefined) this.#blobs.set(blob[0], blob[1]);
+    }
+
+    return reads.map(({ part }) => part);
+  }
+
+  #addUser(row: UserRow, line: number): void {
+    const { content } = row.message;
+    if (typeof content !== "string" && content[0]?.type === "tool_result") {
+      this.#addResults(row, content, line);
+      return;
+    }
+
+    if (
+      row.isCompactSummary === true &&
+      typeof content === "string" &&
+      this.#addSummary(row, content, line)
+    ) {
+      return;
+    }
+
+    const harnessWrote = row.isMeta === true || row.isCompactSummary === true;
+    this.#pushStep({
+      source: harnessWrote ? "system" : "user",
+      start_time: row.timestamp,
+      content: this.#take(partsOfContent(content, harnessWrote ? META_KIND : undefined)),
+      extensions: recordExtension({ entries: [this.#entry(withoutContent(row), line)] }),
+    });
+  }
+
+  // The summary the harness writes after a boundary is that compaction's summary, not a turn of its own.
+  #addSummary(row: UserRow, summary: string, line: number): boolean {
+    const at = this.#openCompaction();
+    const draft = at === undefined ? undefined : this.#drafts[at];
+    if (at === undefined || draft?.kind !== "step" || draft.step.compaction === undefined)
+      return false;
+
+    const record = recordOf(draft.step);
+    this.#drafts[at] = {
+      kind: "step",
+      step: {
+        ...draft.step,
+        compaction: { ...draft.step.compaction, summary },
+        extensions: recordExtension({
+          entries: [...record.entries, this.#entry(withoutContent(row), line)],
+        }),
+      },
+    };
+
+    return true;
+  }
+
+  // The boundary a summary belongs to: the latest one, with only the harness's attachments written since.
+  #openCompaction(): number | undefined {
+    for (let index = this.#drafts.length - 1; index >= 0; index -= 1) {
+      const draft = this.#drafts[index];
+      if (draft?.kind !== "step") return undefined;
+
+      const { compaction } = draft.step;
+      if (compaction !== undefined) return compaction.summary === undefined ? index : undefined;
+      if (draft.step.source !== "system") return undefined;
+    }
+
+    return undefined;
+  }
+
+  #addResults(row: UserRow, blocks: readonly Block[], line: number): void {
+    const where = { file: this.#file, line };
+    const [block] = blocks;
+    if (blocks.length !== 1 || block === undefined) {
+      throw new StoreError(
+        where,
+        `a tool result row with ${blocks.length} results; the ${STORE_VERSION} store writes one per row`,
+      );
+    }
+
+    if (typeof block.tool_use_id !== "string")
+      throw new StoreError(where, "tool result names no tool_use_id");
+
+    const draft = this.#agentDraftWithAction(block.tool_use_id);
+    if (draft === undefined)
+      throw new StoreError(where, `tool result for unknown call ${block.tool_use_id}`);
+
+    const content = block.content;
+    const output =
+      typeof content === "string" || Array.isArray(content)
+        ? (this.#take(partsOfContent(content as string | readonly Block[])) as OutputContentPart[])
+        : [];
+    if (draft.results.has(block.tool_use_id)) {
+      throw new StoreError(where, `a second result for call ${block.tool_use_id}`);
+    }
+
+    draft.results.set(block.tool_use_id, {
+      entry: {
+        ...this.#entry(withoutResultContent(row, block), line),
+        digest: resultDigest(block),
+      },
+      output,
+      errored: block.is_error === true,
+      time: row.timestamp,
+    });
+    draft.end = row.timestamp;
+  }
+
+  #agentDraftWithAction(id: string): AgentDraft | undefined {
+    for (let index = this.#drafts.length - 1; index >= 0; index -= 1) {
+      const draft = this.#drafts[index];
+      if (draft?.kind !== "agent") continue;
+
+      for (const { action } of draft.blocks.values()) {
+        if (action?.action_id === id) return draft;
+      }
+    }
+
+    return undefined;
+  }
+
+  #addAssistant(row: AssistantRow, line: number): void {
+    this.#model = row.message.model;
+    const where = { file: this.#file, line };
+    const [block] = row.message.content;
+    if (row.message.content.length !== 1 || block === undefined) {
+      throw new StoreError(
+        where,
+        `an assistant row with ${row.message.content.length} blocks; the ${STORE_VERSION} store writes one per row`,
+      );
+    }
+
+    const read = partsOfContent([block])[0] as ReadPart;
+    this.#take([read]);
+    const entry = this.#entry(withoutContent(row), line);
+    const draft = this.#agentDraftOf(row.message.id);
+    const index = row.apiBlockIndex ?? 0;
+    if (draft?.blocks.has(index)) {
+      throw new StoreError(where, `response ${row.message.id} has two rows for block ${index}`);
+    }
+
+    if (draft !== undefined) {
+      draft.entries.push(entry);
+      draft.blocks.set(index, read);
+      if (index >= (draft.last.apiBlockIndex ?? 0)) draft.last = row;
+      draft.end = row.timestamp;
+      return;
+    }
+
+    this.#drafts.push({
+      kind: "agent",
+      first: row,
+      entries: [entry],
+      blocks: new Map([[index, read]]),
+      results: new Map(),
+      last: row,
+      end: row.timestamp,
+    });
+  }
+
+  #agentDraftOf(messageId: string): AgentDraft | undefined {
+    for (let index = this.#drafts.length - 1; index >= 0; index -= 1) {
+      const draft = this.#drafts[index];
+      if (draft?.kind === "agent" && draft.first.message.id === messageId) return draft;
+    }
+
+    return undefined;
+  }
+
+  #addSystem(row: SystemRow, line: number): void {
+    const { trigger, preTokens, postTokens } = row.compactMetadata;
+    this.#pushStep({
+      source: "system",
+      start_time: row.timestamp,
+      compaction: { trigger, tokens_before: preTokens, tokens_after: postTokens },
+      extensions: recordExtension({ entries: [this.#entry(row, line)] }),
+    });
+  }
+
+  #addAttachment(row: AttachmentRow, line: number): void {
+    if (row.attachment.type === "environment") this.#environment ??= row.attachment;
+
+    const content: ContentPart[] = [];
+    for (const fragment of row.rendered ?? []) {
+      content.push(...this.#take(partsOfContent(fragment.content, row.attachment.type)));
+    }
+
+    this.#pushStep({
+      source: "system",
+      start_time: row.timestamp,
+      ...(content.length === 0 ? {} : { content }),
+      extensions: recordExtension({ entries: [this.#entry(row, line)] }),
+    });
+  }
+}
+
+function toolDefinitionOf(tool: JsonObject): ToolDefinition {
+  const { name, description, input_schema } = tool;
+
+  return {
+    name: typeof name === "string" ? name : "",
+    ...(typeof description === "string" ? { description } : {}),
+    ...(isJsonObject(input_schema) ? { input_schema } : {}),
+  };
+}
+
+function systemInstructionsOf(shape: ApiRequestShapeRow): string {
+  return shape.shape.system
+    .map((block) => block.text)
+    .filter((text): text is string => typeof text === "string")
+    .join("\n\n");
+}
+
+function environmentOf(built: Built): EnvironmentDefinition | undefined {
+  const snapshot = built.environment?.snapshot;
+  const fields = isJsonObject(snapshot) ? snapshot : {};
+  const cwd = typeof fields.workingDirectory === "string" ? fields.workingDirectory : built.cwd;
+  if (cwd === undefined) return undefined;
+
+  return {
+    cwd,
+    ...(typeof fields.platform === "string" ? { os: fields.platform } : {}),
+    ...(typeof fields.osVersion === "string" ? { os_version: fields.osVersion } : {}),
+    ...(typeof fields.shell === "string" ? { shell: fields.shell } : {}),
+  };
+}
+
+function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
+  const environment = environmentOf(built);
+  const record: TrajectoryRecord = {
+    file: source.file,
+    after: built.after,
+    ...(source.parent?.meta === undefined ? {} : { meta: source.parent.meta }),
+  };
+  const first = built.steps[0];
+  const last = built.steps.at(-1);
+
+  return {
+    ...(source.parent === undefined
+      ? {}
+      : {
+          parent_trajectory_id: source.sessionId,
+          parent_reason: SUBAGENT_REASON,
+          ...(source.parent.action === undefined
+            ? {}
+            : { parent_action_id: source.parent.action.action_id }),
+          ...(source.parent.stepId === undefined ? {} : { parent_step_id: source.parent.stepId }),
+        }),
+    ...(first?.start_time === undefined ? {} : { start_time: first.start_time }),
+    ...(last === undefined ? {} : { end_time: last.end_time ?? last.start_time }),
+    first_step_id: 1,
+    agent: {
+      name: HARNESS_NAME,
+      version: STORE_VERSION,
+      ...(built.model === undefined ? {} : { model: { name: built.model } }),
+      ...(built.shape === undefined
+        ? {}
+        : {
+            system_instructions: systemInstructionsOf(built.shape),
+            tools: built.shape.shape.tools.map(toolDefinitionOf),
+          }),
+    },
+    ...(environment === undefined ? {} : { environments: [environment] }),
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        harness: { name: HARNESS_NAME, version: STORE_VERSION },
+        record,
+      } as unknown as JsonObject,
+    },
+  };
+}
+
+/** One file's trajectory with the bytes its parts name. */
+interface ReadTrajectory {
+  readonly trajectory: TrajectoryWithSteps;
+  readonly blobs: ReadonlyMap<Sha256Urn, Uint8Array>;
+}
+
+function trajectoryOf(source: Source, lines: readonly Line[]): ReadTrajectory {
+  const builder = new Builder(source.path);
+  for (const line of lines) builder.add(line);
+
+  const built = builder.finish();
+
+  return {
+    trajectory: {
+      type: "trajectory",
+      session_id: source.sessionId,
+      trajectory_id: source.trajectoryId,
+      trajectory: trajectoryHeaderOf(source, built),
+      steps: built.steps,
+    },
+    blobs: built.blobs,
+  };
+}
+
+function sessionIdOf(path: string, lines: readonly Line[]): string {
+  for (const { row } of lines) {
+    if (isChainRow(row)) return row.sessionId;
+  }
+
+  throw new StoreError({ file: path, line: 1 }, "session file has no chain rows");
+}
+
+function sidechainFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+
+  const files: string[] = [];
+  for (const name of readdirSync(dir).sort()) {
+    const path = join(dir, name);
+    if (statSync(path, { throwIfNoEntry: false })?.isDirectory() === true) {
+      files.push(...sidechainFiles(path));
+    } else if (SESSION_FILE_SUFFIX.test(name)) {
+      files.push(path);
+    }
+  }
+
+  return files;
+}
+
+function metaOf(file: string): SubagentMeta | undefined {
+  const metaPath = file.replace(SESSION_FILE_SUFFIX, SUBAGENT_META_SUFFIX);
+  if (!existsSync(metaPath)) return undefined;
+
+  const where = { file: metaPath, line: 1 };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(metaPath, "utf8"));
+  } catch (error) {
+    throw new StoreError(
+      where,
+      `not JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  if (!isJsonObject(parsed) || typeof parsed.toolUseId !== "string") {
+    throw new StoreError(where, "subagent meta lacks its toolUseId");
+  }
+
+  return parsed as SubagentMeta;
+}
+
+function spawningStep(
+  main: TrajectoryWithSteps,
+  callId: string | undefined,
+): { action: Action; stepId: number } | undefined {
+  if (callId === undefined) return undefined;
+
+  for (const [index, step] of main.steps.entries()) {
+    const action = step.actions?.find((candidate) => candidate.action_id === callId);
+    if (action !== undefined) return { action, stepId: index + 1 };
+  }
+
+  return undefined;
+}
+
+function agentIdOf(file: string, lines: readonly Line[]): string {
+  for (const { row } of lines) {
+    if (isChainRow(row) && typeof row.agentId === "string") return row.agentId;
+  }
+
+  return basename(file).replace(SESSION_FILE_SUFFIX, "");
+}
+
+function sidechainTrajectory(
+  file: string,
+  sessionPath: string,
+  main: TrajectoryWithSteps,
+): ReadTrajectory {
+  const lines = readRows(file);
+  const meta = metaOf(file);
+  const spawning = spawningStep(main, meta?.toolUseId);
+
+  return trajectoryOf(
+    {
+      file: relative(dirname(sessionPath), file),
+      path: file,
+      sessionId: main.trajectory_id,
+      trajectoryId: agentIdOf(file, lines),
+      parent: { action: spawning?.action, stepId: spawning?.stepId, meta },
+    },
+    lines,
+  );
+}
+
+/**
+ * The session file at `path`, with its sidechains, as one ATIF document with the bytes its images name.
+ *
+ * @throws {StoreError} a row is not of this store version, or a result answers no call
+ */
+export function readSession(path: string): SessionDocument {
+  const lines = readRows(path);
+  const sessionId = sessionIdOf(path, lines);
+  const main = trajectoryOf(
+    { file: basename(path), path, sessionId, trajectoryId: sessionId },
+    lines,
+  );
+  const sidechains = sidechainFiles(join(dirname(path), sessionId, SUBAGENTS_DIR)).map((file) =>
+    sidechainTrajectory(file, path, main.trajectory),
+  );
+  const { start_time, end_time } = main.trajectory.trajectory;
+  const session: SessionRecord = {
+    type: "session",
+    session_id: sessionId,
+    session: {
+      ...(start_time === undefined ? {} : { start_time }),
+      ...(end_time === undefined ? {} : { end_time }),
+    },
+  };
+  const blobs: Blobs = new Map([main, ...sidechains].flatMap((read) => [...read.blobs]));
+
+  return {
+    trajectory: {
+      meta: {
+        schema_version: ATIF_SCHEMA_VERSION,
+        document_type: "trajectories",
+        ...(start_time === undefined ? {} : { create_time: start_time }),
+      },
+      sessions: [session],
+      trajectories: [main.trajectory, ...sidechains.map((read) => read.trajectory)],
+      extensions: [],
+    },
+    blobs,
+  };
+}

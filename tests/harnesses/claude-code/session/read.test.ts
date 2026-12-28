@@ -1,0 +1,257 @@
+// Where each kind of row lands in ATIF: a mapping that slipped (a tool result on the wrong action, a thinking block
+// read as text, an image without its bytes, a sidechain detached from the call that spawned it) would still produce
+// a valid document.
+import { expect, test } from "bun:test";
+import type { Step } from "../../../../src/atif/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../../src/atif/records.ts";
+import { writeAtifV2 } from "../../../../src/atif/write.ts";
+import {
+  blockOfPart,
+  partsOfContent,
+} from "../../../../src/harnesses/claude-code/session/parts.ts";
+import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { AGENT_ID, FULL_SESSION, SESSION_ID, WORKSPACE } from "../fixtures.ts";
+
+const HELLO_DIGEST = "urn:sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+const { trajectory: document, blobs } = readSession(FULL_SESSION);
+const [main, sidechain] = document.trajectories;
+const steps = main?.steps ?? [];
+
+function step(index: number): Step {
+  const found = steps[index - 1];
+  if (found === undefined) throw new Error(`no step ${index}`);
+
+  return found;
+}
+
+function injectedKind(
+  part: Step["content"] extends readonly (infer P)[] | undefined ? P : never,
+): string | undefined {
+  return (
+    part.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as { injected?: { kind: string } } | undefined
+  )?.injected?.kind;
+}
+
+test("the document is valid ATIF v2 with one session, the main trajectory, and the sidechain", () => {
+  expect(() => writeAtifV2(document)).not.toThrow();
+  expect(document.sessions.map((session) => session.session_id)).toEqual([SESSION_ID]);
+  expect(document.trajectories.map((trajectory) => trajectory.trajectory_id)).toEqual([
+    SESSION_ID,
+    AGENT_ID,
+  ]);
+});
+
+test("the trajectory header carries the harness, the model, the prompt and tools of the last shape, and the environment", () => {
+  expect(main?.trajectory.agent).toMatchObject({
+    name: "claude-code",
+    version: "2.1.353",
+    model: { name: "example-model" },
+  });
+  expect(main?.trajectory.agent.system_instructions).toStartWith(
+    "You are a Claude agent, built on Anthropic's Claude Agent SDK.\n\n\nYou are an agent",
+  );
+  expect(main?.trajectory.agent.tools?.map((tool) => tool.name)).toEqual(["Read", "Bash", "Agent"]);
+  expect(main?.trajectory.environments).toEqual([
+    { cwd: WORKSPACE, os: "linux", os_version: "Linux 6.6.0-example", shell: "bash" },
+  ]);
+  expect(
+    verbatimExtension("trajectory", main?.trajectory ?? { agent: { name: "" } })?.harness,
+  ).toEqual({ name: "claude-code", version: "2.1.353" });
+});
+
+test("a user text row is a user step with its text as one bare part", () => {
+  expect(step(1)).toMatchObject({
+    source: "user",
+    start_time: "2026-03-04T09:00:00.000Z",
+    content: [{ type: "text", text: "Read notes.txt and summarize it." }],
+  });
+  expect(step(1).content?.[0]?.extensions).toBeUndefined();
+});
+
+test("each attachment row is a system step whose parts name the injected kind; an unrendered one has no parts", () => {
+  const kinds = [2, 3, 4, 5].map((index) => injectedKind((step(index).content ?? [])[0] as never));
+  expect(kinds).toEqual(["environment", "model", "instructions", "date"]);
+  expect(step(2).content?.[0]).toMatchObject({
+    type: "text",
+    text: expect.stringContaining("# Environment"),
+  });
+  expect(step(6)).toEqual({
+    source: "system",
+    start_time: "2026-03-04T09:00:00.000Z",
+    extensions: expect.anything(),
+  });
+});
+
+test("the rows of one response fold into one agent step, in block order, with the call's result on its action", () => {
+  const agent = step(7);
+  expect(agent.source).toBe("agent");
+  expect(agent.content?.map((part) => part.type)).toEqual(["text", "action"]);
+  expect(agent.actions).toEqual([
+    expect.objectContaining({
+      action_id: "toolu_001",
+      name: "Read",
+      arguments: { file_path: `${WORKSPACE}/notes.txt` },
+      output: [{ type: "text", text: "1\tprobe notes\n2\t" }],
+      end_time: "2026-03-04T09:00:02.000Z",
+    }),
+  ]);
+  expect(agent).toMatchObject({
+    model: { name: "example-model" },
+    stop_reason: "tool_use",
+    end_time: "2026-03-04T09:00:02.000Z",
+  });
+  expect(agent.metrics).toEqual({ input_tokens: 120, output_tokens: 8, response_id: "msg_001" });
+});
+
+test("a thinking block is a reasoning part with its signature, and usage counts are inclusive", () => {
+  const agent = step(8);
+  expect(agent.content?.[0]).toMatchObject({
+    type: "reasoning",
+    reasoning: { text: "The file has one line.", signature: "c2lnbmF0dXJl" },
+  });
+  expect(agent.metrics).toEqual({
+    input_tokens: 160,
+    output_tokens: 12,
+    cache_read_tokens: 100,
+    cache_write_tokens: 20,
+    reasoning_tokens: 6,
+    response_id: "msg_002",
+  });
+});
+
+test("an image in a tool result is an image part by digest and size, its bytes a blob of the document", () => {
+  const [image] = step(11).actions?.[0]?.output ?? [];
+  expect(image).toEqual({
+    type: "image",
+    source: { media_type: "image/png", digest: HELLO_DIGEST, size_bytes: 5 },
+  });
+  expect([...blobs.keys()]).toEqual([HELLO_DIGEST]);
+  expect(Buffer.from(blobs.get(HELLO_DIGEST) ?? []).toString("utf8")).toBe("hello");
+});
+
+test("an is_error result marks its action errored", () => {
+  expect(step(12).actions?.[0]).toMatchObject({
+    name: "Bash",
+    errored: true,
+    output: [{ type: "text", text: expect.stringContaining("cannot access") }],
+  });
+  expect(step(7).actions?.[0]?.errored).toBeUndefined();
+});
+
+test("a compaction boundary and its summary row are one system step with the compaction and its summary", () => {
+  expect(step(15)).toMatchObject({
+    source: "system",
+    compaction: {
+      trigger: "manual",
+      tokens_before: 500,
+      tokens_after: 120,
+      summary: expect.stringContaining("The notes say: probe notes"),
+    },
+  });
+  expect(step(15).content).toBeUndefined();
+  expect(step(16)).toMatchObject({
+    source: "system",
+    content: [{ type: "text", text: expect.stringContaining("local-command-caveat") }],
+  });
+  expect(injectedKind((step(16).content ?? [])[0] as never)).toBe("meta");
+  expect(steps).toHaveLength(16);
+});
+
+test("a sidechain is a sibling trajectory under the call that spawned it, with its agent id and meta", () => {
+  expect(sidechain?.trajectory).toMatchObject({
+    parent_trajectory_id: SESSION_ID,
+    parent_reason: "subagent",
+    parent_action_id: "toolu_004",
+    parent_step_id: 13,
+  });
+  expect(sidechain?.steps.map((item) => item.source)).toEqual([
+    "user",
+    "system",
+    "agent",
+    "agent",
+    "agent",
+  ]);
+  expect(sidechain?.steps[3]?.actions?.map((action) => action.action_id)).toEqual([
+    "toolu_201",
+    "toolu_202",
+  ]);
+  const record = verbatimExtension(
+    "trajectory",
+    sidechain?.trajectory ?? { agent: { name: "" } },
+  ) as unknown as { record?: { file: string; meta?: { toolUseId: string } } } | undefined;
+  expect(record?.record).toMatchObject({
+    file: `${SESSION_ID}/subagents/agent-${AGENT_ID}.jsonl`,
+    meta: { toolUseId: "toolu_004" },
+  });
+});
+
+test("side rows ride on the step that followed them, and the trailing ones on the trajectory", () => {
+  const record = verbatimExtension("step", step(7))?.record as {
+    entries: { before: { type: string }[] }[];
+  };
+  expect(record.entries[0]?.before.map((row) => row.type)).toEqual([
+    "api-request-route",
+    "api-request-shape",
+    "api-request-blob",
+    "api-request-blob",
+    "api-request",
+  ]);
+  const trailing = verbatimExtension(
+    "trajectory",
+    main?.trajectory ?? { agent: { name: "" } },
+  ) as unknown as { record: { after: { type: string }[] } };
+  expect(trailing.record.after.map((row) => row.type)).toEqual(["cost-state"]);
+});
+
+test("an image source's other keys survive the trip through the part and back", () => {
+  const block = {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: "aGVsbG8=", note: "kept" },
+    cache_control: { type: "ephemeral" },
+  };
+  const [read] = partsOfContent([block]);
+  if (read === undefined || read.blob === undefined) throw new Error("the image did not read");
+
+  const blobs = new Map([read.blob]);
+  expect(blockOfPart(read.part, [], blobs)).toEqual(block);
+});
+
+test("a document block reads as a document part by digest and writes back with its bytes; audio has no block", () => {
+  const block = {
+    type: "document",
+    source: { type: "base64", media_type: "application/pdf", data: "aGVsbG8=" },
+  };
+  const [read] = partsOfContent([block]);
+  if (read === undefined || read.blob === undefined) throw new Error("the document did not read");
+
+  expect(read.part).toMatchObject({
+    type: "document",
+    source: { media_type: "application/pdf", digest: HELLO_DIGEST },
+  });
+  expect(blockOfPart(read.part, [], new Map([read.blob]))).toEqual(block);
+  expect(() =>
+    blockOfPart(
+      { type: "audio", source: { media_type: "audio/wav", digest: HELLO_DIGEST } },
+      [],
+      new Map(),
+    ),
+  ).toThrow(/no block for a audio part/);
+});
+
+test("a text part's own text and kind win over the keys its block carried", () => {
+  const part = {
+    type: "text" as const,
+    text: "edited",
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        extras: { type: "text", text: "old", cache_control: { type: "ephemeral" } },
+      },
+    },
+  };
+  expect(blockOfPart(part, [], new Map())).toEqual({
+    type: "text",
+    text: "edited",
+    cache_control: { type: "ephemeral" },
+  });
+});

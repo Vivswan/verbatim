@@ -1,0 +1,269 @@
+// The request Claude Code would send at the next turn, built the way the harness builds it: the probe's own live
+// request cloned from the profile the profile module handed over filled, its conversation replaced by the one the
+// steps compose, the file-quoting reminders regenerated from the placement, and the new turn added. A session this store
+// wrote carries the exact messages of its last request; those are taken verbatim and only what came after is composed.
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Blobs } from "../../../atif/blobs.ts";
+import type { TrajectoryWithSteps } from "../../../atif/records.ts";
+import { verbatimExtension } from "../../../atif/records.ts";
+import type { Placement, SessionDocument, Turn } from "../../../harnesses/records.ts";
+import type { JsonObject } from "../../../json.ts";
+import { isJsonObject } from "../../../json.ts";
+import type { LiveRequests, Profile, SlotValues } from "../../../profile/records.ts";
+import { anthropic } from "../../../request/dialects/anthropic.ts";
+import type { Request } from "../../../request/records.ts";
+import type { Block, RowRecord } from "../records.ts";
+import { messageHash } from "../session/hash.ts";
+import { mainTrajectoryOf } from "../session/write.ts";
+import { instructionsText, memoryText, type Values } from "./blocks.ts";
+import { withSkillListing } from "./skills.ts";
+import {
+  byHash,
+  composeMessages,
+  type RequestIndex,
+  reassemble,
+  requestIndexOf,
+  type WireMessage,
+} from "./wire.ts";
+
+const EPHEMERAL = { type: "ephemeral" };
+const TEXT = "text";
+const CONFIG_FILE = ".claude.json";
+const INSTRUCTIONS_OPENING = "<system-reminder>\nCodebase and user instructions are shown below.";
+const MEMORY_OPENING = "<system-reminder>\nAuto-memory is shown below.";
+const SYSTEM_ROLE = "system";
+
+// A session the harness itself opened carries its attachment rows; one verbatim wrote has none, and the harness
+// opens it afresh, so the derive opens it the same way.
+function harnessOpened(trajectory: TrajectoryWithSteps): boolean {
+  return trajectory.steps.some((step) => {
+    const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
+
+    return record?.entries[0]?.row.type === "attachment";
+  });
+}
+
+function entrypointOf(trajectory: TrajectoryWithSteps, fallback: string): string {
+  for (const step of trajectory.steps) {
+    const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
+    const entrypoint = record?.entries[0]?.row.entrypoint;
+    if (typeof entrypoint === "string") return entrypoint;
+  }
+
+  return fallback;
+}
+
+function entrypointOfBody(body: JsonObject): string | undefined {
+  const [first] = Array.isArray(body.system) ? body.system : [];
+  const text = isJsonObject(first) && typeof first.text === "string" ? first.text : "";
+
+  return /cc_entrypoint=([^;]+);/.exec(text)?.[1];
+}
+
+function withCache(block: Block): Block {
+  return { ...block, cache_control: EPHEMERAL };
+}
+
+function messagesOf(body: JsonObject): WireMessage[] {
+  if (!Array.isArray(body.messages)) return [];
+
+  return body.messages.filter(isJsonObject).map((message) => ({
+    role: message.role as WireMessage["role"],
+    content:
+      typeof message.content === "string"
+        ? [{ type: TEXT, text: message.content }]
+        : ((message.content ?? []) as Block[]),
+  }));
+}
+
+// A reminder that quotes a file is regenerated for this placement; any other block is kept as cloned.
+function regenerated(block: Block, values: Values): Block | undefined {
+  const text = typeof block.text === "string" ? block.text : "";
+  if (text.startsWith(INSTRUCTIONS_OPENING)) {
+    const own = instructionsText(values.placement);
+
+    return own === undefined ? undefined : { ...block, text: own };
+  }
+
+  if (text.startsWith(MEMORY_OPENING)) {
+    const own = memoryText(values.placement);
+
+    return own === undefined ? undefined : { ...block, text: own };
+  }
+
+  return block;
+}
+
+// The probe's first message opens with the harness's reminders and ends with the user's text.
+function openingBlocks(exemplar: WireMessage | undefined, values: Values): Block[] {
+  const blocks: Block[] = [];
+  for (const block of (exemplar?.content ?? []).slice(0, -1)) {
+    const kept = regenerated(block, values);
+    if (kept !== undefined) blocks.push(kept);
+  }
+
+  return blocks;
+}
+
+// A trajectory from elsewhere starts a session here: its first user message gets the reminders the probe's first
+// message opened with, and the probe's system turn follows it with the skill listing recomputed for the placement.
+function withFirstTurn(
+  messages: WireMessage[],
+  exemplars: readonly WireMessage[],
+  values: Values,
+): WireMessage[] {
+  const [first, ...rest] = messages;
+  if (first === undefined || first.role !== "user") return messages;
+
+  const [opening, systemTurn] = exemplars;
+  const opened = { ...first, content: [...openingBlocks(opening, values), ...first.content] };
+  if (systemTurn?.role !== SYSTEM_ROLE) return [opened, ...rest];
+
+  const content = systemTurn.content.map((block) =>
+    typeof block.text === "string"
+      ? { ...block, text: withSkillListing(block.text, values.placement) }
+      : block,
+  );
+
+  return [opened, { ...systemTurn, content }, ...rest];
+}
+
+// The last indexed request is exact up to the step it produced, and stands in for the composition while the two
+// agree. The composition alone says what the harness sends in two cases: the index names a message the composition
+// never produced (reassemble answers undefined, an original index the session's own rows cannot resolve), or the
+// steps before the indexed one changed, so the composed prefix no longer equals the request's messages in order
+// and length (an edited history). A compaction after the indexed step restarts the conversation, so the index
+// stands for nothing then.
+function indexedMessages(
+  trajectory: TrajectoryWithSteps,
+  index: RequestIndex,
+  blobs: Blobs,
+): WireMessage[] | undefined {
+  const last = index.requests.at(-1);
+  const step = last === undefined ? undefined : index.stepOf.get(last.id);
+  if (last === undefined || step === undefined) return undefined;
+  if (trajectory.steps.slice(step).some((item) => item.compaction !== undefined)) return undefined;
+
+  const composed = composeMessages(trajectory, blobs);
+  const exact = reassemble(last, index, byHash(composed.seen));
+  if (exact === undefined) return undefined;
+
+  const from = composed.countBefore.get(step) ?? composed.messages.length;
+  const prefix = composed.messages.slice(0, from);
+  const agrees =
+    exact.length === prefix.length &&
+    exact.every((message, at) => messageHash(message) === messageHash(prefix[at] as WireMessage));
+  if (!agrees) return undefined;
+
+  return [...exact, ...composed.messages.slice(from)];
+}
+
+// A session this store wrote names the system blocks and tools of its last request; they stand in for the clone's,
+// behind the billing header the clone keeps, with the cache breakpoints the harness puts on every prompt block.
+function ownShape(index: RequestIndex, body: JsonObject): JsonObject {
+  const last = index.requests.at(-1);
+  const shape = last === undefined ? undefined : index.shapes.get(last.shapeHash);
+  if (shape === undefined) return {};
+
+  const [header] = Array.isArray(body.system) ? body.system : [];
+  const system = [...(header === undefined ? [] : [header]), ...shape.shape.system.map(withCache)];
+
+  return { system: system as unknown as JsonObject[], tools: shape.shape.tools };
+}
+
+function compactionPrompt(exemplars: LiveRequests): Block {
+  const last = messagesOf(exemplars.compact ?? {}).at(-1);
+  const block = last?.content.at(-1);
+  if (last?.role !== "user" || block?.type !== TEXT) {
+    throw new Error("the profile's compaction request does not end in the compaction prompt");
+  }
+
+  return block;
+}
+
+function withTurn(messages: WireMessage[], turn: Turn, exemplars: LiveRequests): WireMessage[] {
+  if (turn.type === "user") {
+    return [...messages, { role: "user", content: [withCache({ type: TEXT, text: turn.text })] }];
+  }
+
+  const prompt = compactionPrompt(exemplars);
+  const last = messages.at(-1);
+  if (last?.role === "user") {
+    return [...messages.slice(0, -1), { ...last, content: [...last.content, prompt] }];
+  }
+
+  return [...messages, { role: "user", content: [prompt] }];
+}
+
+function deviceId(home: string): string {
+  const file = join(home, CONFIG_FILE);
+  if (!existsSync(file)) return "";
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `${file} is not JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  return isJsonObject(parsed) && typeof parsed.userID === "string" ? parsed.userID : "";
+}
+
+function metadataOf(values: Values, sessionId: string): JsonObject {
+  return {
+    user_id: JSON.stringify({
+      device_id: deviceId(values.placement.home),
+      account_uuid: "",
+      session_id: sessionId,
+      cc_entrypoint: values.entrypoint,
+    }),
+  };
+}
+
+/**
+ * The request the harness would send next for `document`, at `turn`, placed in `placement`. `profile` arrives with
+ * its slots filled by the profile module; `slots` holds the values the caller fixed, of which the model names the
+ * one the request asks for; an image's bytes come from the document's blobs.
+ *
+ * @throws {Error} the document has no main trajectory, the profile's compaction request ends in no prompt, or an
+ *   image names a blob the document lacks; a request index the session cannot resolve is not an error, the
+ *   composition stands in for it
+ */
+export function deriveRequest(
+  document: SessionDocument,
+  profile: Profile,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues,
+): Request {
+  const main = mainTrajectoryOf(document.trajectory);
+  const index = requestIndexOf(main);
+  const exemplars = profile.request;
+  const body =
+    turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
+  const model = slots.model ?? main.trajectory.agent.model?.name ?? String(body.model ?? "");
+  const values: Values = {
+    placement,
+    model,
+    entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
+  };
+  const composed = indexedMessages(main, index, document.blobs) ?? [
+    ...composeMessages(main, document.blobs).messages,
+  ];
+  const opened = harnessOpened(main)
+    ? composed
+    : withFirstTurn(composed, messagesOf(exemplars.turn), values);
+  const wire: JsonObject = {
+    ...body,
+    ...ownShape(index, body),
+    model,
+    metadata: metadataOf(values, main.trajectory_id),
+    messages: withTurn(opened, turn, exemplars) as unknown as JsonObject[],
+  };
+
+  return anthropic.parse(wire, profile.harness);
+}

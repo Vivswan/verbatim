@@ -2,7 +2,7 @@
 
 Per harness, what verbatim fills by rule, what the harness itself varies, what still differs between the derived request and the live one, and what no probe has measured. A harness serves a derived `request` only while its `open` list is empty; until then `request` points at `--live`.
 
-Every row below is unmeasured until the first `verbatim prefetch` of that harness: the slots and unstable kinds are the rules the build will apply, written from each harness's documented behavior, and the build's own measurement replaces them.
+Until the first `verbatim prefetch` of a harness, its rows are rules written from documented behavior or from a plug-in's own fenced probe, as each section says; the build's own measurement replaces them.
 
 Every row starts with its kind in backticks. The end-to-end job matches these kinds against the `gaps` field of the profile it builds, and a kind the profile reports with no row here fails that job.
 
@@ -15,32 +15,68 @@ Every row starts with its kind in backticks. The end-to-end job matches these ki
 
 ## claude-code
 
+Measured on 2.1.353 with the plug-in's own fenced probe (`unshare --user --map-current-user --keep-caps --net`, loopback raised, the recorder in the model's place); the profile build has not run yet, so the slots and unstable kinds below are what that probe showed and the build's own two-run measurement replaces them.
+
 ### slots
 
-- `cwd` the working directory the session claims
-- `date` today's date
-- `model` the model id
-- `os` the operating system line
-- `shell` the shell the harness reports
-- `git` whether the workspace is a git repository, and its branch
-- `home` paths under the harness's config directory
-- `token-budget` the context budget the harness states
+- `cwd` the working directory: the environment block's primary working directory and the instruction-file paths
+- `date` the date block of the system turn
+- `model` the model block of the system turn and the response's `model`
+- `os` the environment block's Platform line, node's platform name; the OS Version line, the kernel name and release, is cloned from the probe (see `os-version-line` under unverified)
+- `shell` the environment block's Shell line
+- `git` the environment block's "Is a git repository" line
+- `home` the auto-memory file's path under the config directory
+- `token-budget` not carried at 2.1.353: the probe's requests state no context budget
+- `timezone` not carried at 2.1.353: the probe's requests state the local calendar date and no zone name; the slot is filled with the IANA zone name the runtime resolves, which no span takes until the live build marks one
 
 ### unstable
 
 - `uuid` record ids
 - `timestamp` record timestamps
-- `session-id` the session id
+- `session-id` the session id, in every row and in `metadata.user_id`
+- `device-id` the `device_id` in `metadata.user_id`, generated per config directory at first start; the derive reads it from the config file's `userID`, which matched in the probe and which no page documents
+- `message-id` the response ids the recorder assigns, stored on every assistant row
+- `request-id` the `api-request` ids and digests
 
 ### open
 
-Nothing measured yet.
+- `dangling-user-turn` a written session that ends in a user turn without a response: the harness's resume closed it with a response of its own (model `<synthetic>`, text "No response requested.") before the new turn, which the composition does not add
+- `adjacent-user-rows` two user rows in a row (a compaction summary and the turn after it) went to the model as one user message with two text blocks, the summary with a trailing newline; the composition keeps them as two messages
+- `compaction-tail` the compaction request omits the messages it preserves verbatim after the summary: the manual compaction in the probe left out the last response, the automatic one kept it; the derived compaction request appends the prompt to the whole conversation
+- `listings` the deferred-tool and agent listings of the system turn are cloned from the probe; a placement with its own agents under .claude/agents, or a home with plugins, differs (the skill listing is computed from the placement's SKILL.md files, the bundled entries cloned)
 
 ### unverified
 
-- `probe` the probe suite has not run against this harness; every slot above is a declared rule, not a measurement
-- `injected-blocks` the blocks the harness adds on its own (file-changed notices, token reminders, environment, date) are reproduced by rule only where the probe diff proves it
-- `compaction` forcing compaction through the auto-compact window and a reported usage is plausible and unmeasured
+- `subagent-write` whether the harness's resume reads a sidechain verbatim wrote is unmeasured; the probe showed only the harness's own `subagents/agent-<id>.jsonl` with its `.meta.json`
+- `multi-result-row` a user row carrying two tool results was not seen: the harness wrote one row per result, and the reader refuses a row with more
+- `store-serialization` the rows' key order and the string-or-blocks form of a message's content are reproduced as the probe showed them; a row shape the probe did not exercise (a user message with an image, a redacted thinking block) is carried whole but its exact bytes are unverified
+- `platform-packages` the npm platform package was checked for linux-x64 only; the other seven suffixes are taken from the wrapper package's optional dependencies
+- `after-compaction-order` the request after a compaction is composed as the probe showed it: the summary with the reminders written around it, its system turn, then the rows the boundary names as preserved and the turn the harness had not answered, then what follows; one automatic compaction is the evidence until the live profile build diffs the suite
+- `is-sandbox` `IS_SANDBOX=1` is set as the facts list it; the environment reference does not document it, and the probe ran the same with it
+- `small-fast-model` `ANTHROPIC_SMALL_FAST_MODEL` is not set: the 2.1.353 binary names only `ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION`, and the environment reference lists the variable as replaced by `ANTHROPIC_DEFAULT_HAIKU_MODEL`, which is set
+- `skill-frontmatter` a skill without a description is listed by the first non-empty line of its body, and one with malformed frontmatter with no fields and no description even when its body has a line, as the skills page reads; neither was in the probe
+- `skill-when-to-use` `when_to_use` is appended to the description in the listing, as the skills page says; the separator the harness puts between them is not stated, and one space is written
+- `skill-listing-text` the combined description is cut at 1,536 characters and its angle brackets shown as entities, as the skills page says, the cut taken before the escaping since the page does not order the two; the characters the harness drops from a skill name and how a skill reached through more than one folder is listed once are not stated
+- `foreign-system-step` a system step from another harness with text and no compaction is written as a user row marked meta, the store's shape for context that is not a request; what the harness sends for it on resume is unmeasured
+- `skill-paths` a skill with `paths:` in its frontmatter activates only for matching files, as the skills page says; whether its entry stays in the listing is not stated there, and the listing keeps it
+- `skill-order` several skills in one folder listed in folder-name order, which in the probe was also their creation order; a skill whose description is a multi-line block is listed as the frontmatter gives it
+- `os-version-line` the environment block's OS Version line is the probe machine's kernel name and release, cloned as it is; the live build's two runs on one machine do not vary it, so a request derived on another machine carries the probe's line until the live diff says what the harness prints there
+- `store-fields` the store facts the writer relies on come from the probe and no page: one assistant row per response block with `apiBlockIndex`, the rows of one response sharing `message.id`, `toolInputStreamMs` on a call's row, `sourceToolAssistantUUID` on a result row naming the row of its call, and a `call-started` row with `toolUseId`, `promptUuid`, and `lastRowUuid`
+- `memory-limit` the memory reminder quotes the first 200 lines or 25 KB of the memory file, whichever comes first, as the memory page says; where a cut falls inside a line is not stated, and that line is dropped whole
+- `instruction-comments` block-level HTML comments are left out of the instruction reminder and comments inside code fences kept, as the memory page says; a comment opens where a line starts with `<!--`, closes wherever `-->` falls, and the text after the closer is kept, which the page does not decide
+- `summary-row-form` a compaction summary row whose content is a text block rather than a string is read as a system step of its own, not folded onto its boundary; the probe wrote a string
+- `locate-before-first-turn` a session asked for before the harness wrote it has a path directly under projects/, since its folder is the workspace's and the locator is not told the workspace; the path does not exist, which is what the probe runner reads
+
+A session read from one workspace and written for another gets the target workspace as the `cwd` of every row and its folder under projects/, since `--workspace` is the cwd the session claims; the same workspace writes the rows byte for byte.
+
+Settled by the probe, each with its control:
+
+- `--permission-prompts none` is accepted at 2.1.353; `--permission-prompts bogus` is refused naming `host, none`
+- `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` with a reported input usage of 99500 on the turn before starts the next turn with a `compact_boundary` of trigger `auto`; without the variable, the same usage starts no compaction
+- `/compact` through `claude -p --resume` writes a boundary of trigger `manual`
+- the prompt follows `--`: under a scratch config directory with no network, `claude -p --output-format json -- -v` took `-v` as the prompt (exit 1, a JSON result with `terminal_reason` `api_error` and no version line), where `claude -p --output-format json -v` printed `2.1.353 (Claude Code)` and exited 0; `turnArgs` puts `--` before every prompt
+- `claude -p --resume` accepts a session verbatim wrote from another harness's trajectory, chain rows only: it answered the new turn, opened the session with the instruction and attribution reminders and the system turn as for a fresh one, dropped the turns before the synthesized compaction boundary, and appended its own rows after the written ones
+- a workspace whose converted name passes 200 characters gets a projects/ folder named by the first 200 characters, a dash, and the Java-style 32-bit hash of the full path in base 36: three paths of 210, 235, and 250 converted characters matched, and sha256, sha1, md5, fnv1a, djb2, and cyrb53 over the path or the slug did not
 
 ## codex
 

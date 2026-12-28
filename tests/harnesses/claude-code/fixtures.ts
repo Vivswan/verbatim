@@ -1,0 +1,176 @@
+// The fixture side every claude-code test shares: the hand-authored home, the profile, and a scratch home that is
+// removed however the test ends.
+
+import { expect } from "bun:test";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../src/atif/records.ts";
+import { harness } from "../../../src/harnesses/claude-code/harness.ts";
+import {
+  isChainKind,
+  SESSION_FILE_SUFFIX,
+  type StoreRow,
+} from "../../../src/harnesses/claude-code/records.ts";
+import { readRows } from "../../../src/harnesses/claude-code/session/rows.ts";
+import { writeRows, writeSession } from "../../../src/harnesses/claude-code/session/write.ts";
+import type { Placement, SessionDocument, SessionFiles } from "../../../src/harnesses/records.ts";
+import type { Profile, SlotValues } from "../../../src/profile/records.ts";
+import { fillProfile, localDate, rendererOf, slotValues } from "../../../src/profile/slots.ts";
+import { contentViolationsOf, violationsOf } from "./session/invariants.ts";
+
+const ROOT = resolve(import.meta.dir, "..", "..", "fixtures", "sessions", "claude-code");
+
+// The model the fixture profile was measured with.
+const PROBE_MODEL = "example-model";
+
+/** The example session id the full fixture uses. */
+export const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+
+/** The example subagent id the full fixture uses. */
+export const AGENT_ID = "aaaa000000000001";
+
+/** The example workspace the full fixture's rows claim. */
+export const WORKSPACE = "/home/example/project";
+
+/** The hand-authored home holding one session with one sidechain. */
+export const FULL_HOME = join(ROOT, "full", "home");
+
+/** The session file inside the full home. */
+export const FULL_SESSION = join(
+  FULL_HOME,
+  "projects",
+  "-home-example-project",
+  `${SESSION_ID}.jsonl`,
+);
+
+/** The sidechain transcript and its meta file inside the full home. */
+export const FULL_SIDECHAIN = join(
+  FULL_HOME,
+  "projects",
+  "-home-example-project",
+  SESSION_ID,
+  "subagents",
+  `agent-${AGENT_ID}.jsonl`,
+);
+
+/** A hand-authored ATIF document from another harness. */
+export const FOREIGN_ATIF = join(ROOT, "foreign.atif.jsonl");
+
+/** The hand-authored profile for the fixture's store version. */
+export function profile(): Profile {
+  return JSON.parse(readFileSync(join(ROOT, "profile.json"), "utf8")) as Profile;
+}
+
+/**
+ * The fixture profile with its slots filled for `placement`, as the profile module hands it to the derive; the
+ * caller's `fixed` values win, and the shell defaults where the environment names none.
+ */
+export function filledProfile(placement: Placement, fixed: SlotValues = {}): Profile {
+  const env = { ...process.env, SHELL: process.env.SHELL ?? "/bin/bash" };
+  const values = {
+    ...slotValues({
+      ...placement,
+      model: fixed.model ?? PROBE_MODEL,
+      date: fixed.date ?? localDate(),
+      env,
+    }),
+    ...fixed,
+  };
+
+  return fillProfile(profile(), values, rendererOf(harness));
+}
+
+/** `value` with this plug-in's own extension namespace removed throughout, so what the reader exposes compares alone. */
+export function withoutNamespace<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(withoutNamespace) as T;
+  if (typeof value !== "object" || value === null) return value;
+
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "extensions" && !Array.isArray(item)) {
+      const { [VERBATIM_EXTENSION_NAMESPACE]: _own, ...rest } = item as Record<string, unknown>;
+      if (Object.keys(rest).length > 0) result[key] = rest;
+    } else {
+      result[key] = withoutNamespace(item);
+    }
+  }
+
+  return result as T;
+}
+
+/** Runs `body` with a scratch directory that is removed on every path. */
+export async function withScratch<T>(body: (dir: string) => T | Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "verbatim-claude-code-"));
+  try {
+    return await body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The rows of a session file, through the store's own reader, so a row the store would refuse fails the test. */
+export function rowsOf<T>(path: string): T[] {
+  return readRows(path).map(({ row }) => row as unknown as T);
+}
+
+/** Writes `document` and fails the test unless every file written holds together and carries the document. */
+export function writeChecked(
+  document: SessionDocument,
+  profile: Profile,
+  target: Placement,
+): SessionFiles {
+  const written = writeSession(document, profile, target);
+  const files = written.paths.filter((file) => SESSION_FILE_SUFFIX.test(file));
+  for (const path of files) {
+    expect(violationsOf(path, written.paths[0])).toEqual([]);
+  }
+
+  document.trajectory.trajectories.forEach((trajectory, index) => {
+    const one = { ...document.trajectory, trajectories: [trajectory] };
+    expect(contentViolationsOf(one, files[index] ?? "")).toEqual([]);
+  });
+
+  return written;
+}
+
+/** A row with the fields a chain of rows is linked by. */
+export interface LinkedRow {
+  readonly type: string;
+  readonly uuid?: string;
+  readonly parentUuid?: string | null;
+}
+
+/** `rows` with every chain row's parent set to the chain row before it, as the store links a file. */
+export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
+  let previous: string | null = null;
+
+  return rows.map((row) => {
+    if (!isChainKind(row.type)) return row;
+
+    const linked = { ...row, parentUuid: previous };
+    previous = row.uuid ?? null;
+
+    return linked;
+  });
+}
+
+/**
+ * A home derived from the fixture under `home`: the main transcript and the sidechain's meta copied byte for byte,
+ * the sidechain's rows as given; the main file's path comes back for the reader.
+ */
+export function derivedSession(home: string, rows: readonly StoreRow[]): string {
+  const main = join(home, relative(FULL_HOME, FULL_SESSION));
+  const sidechain = join(home, relative(FULL_HOME, FULL_SIDECHAIN));
+  const meta = (path: string) => path.replace(SESSION_FILE_SUFFIX, ".meta.json");
+  writeRows(sidechain, rows);
+  copyFileSync(FULL_SESSION, main);
+  copyFileSync(meta(FULL_SIDECHAIN), meta(sidechain));
+
+  return main;
+}
+
+/** The sidechain transcript among the paths a write returned. */
+export function sidechainPathOf(paths: readonly string[]): string {
+  return paths.find((path) => /subagents\/agent-[^/]+\.jsonl$/.test(path)) ?? "";
+}

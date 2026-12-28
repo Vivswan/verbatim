@@ -85,7 +85,7 @@ verbatim request --live        the real binary, exact by construction
 
 | Harness       | `to` (ATIF to session)             | `from` (session to ATIF)   | `request` (next turn)              |
 | ------------- | ---------------------------------- | -------------------------- | ---------------------------------- |
-| `claude-code` | [yes](GAPS.md#claude-code)         | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code)         |
+| `claude-code` | [yes](GAPS.md#claude-code)         | [yes](GAPS.md#claude-code) | [see GAPS.md](GAPS.md#claude-code) |
 | `codex`       | [yes](GAPS.md#codex)               | [yes](GAPS.md#codex)       | [see GAPS.md](GAPS.md#codex)       |
 | `opencode`    | [yes](GAPS.md#opencode)            | [yes](GAPS.md#opencode)    | [see GAPS.md](GAPS.md#opencode)    |
 | `antigravity` | [see GAPS.md](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [see GAPS.md](GAPS.md#antigravity) |

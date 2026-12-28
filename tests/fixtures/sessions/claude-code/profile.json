@@ -1,0 +1,529 @@
+{
+  "harness": {
+    "name": "claude-code",
+    "version": "2.1.353"
+  },
+  "binary": "/home/example/.local/bin/claude",
+  "os": "linux",
+  "built_at": "2026-03-04T08:00:00Z",
+  "probe_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "fence": "unshare",
+  "derived_exact": true,
+  "prompt": {
+    "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;\n\nYou are a Claude agent, built on Anthropic's Claude Agent SDK.\n\n\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
+    "slots": [],
+    "unstable": []
+  },
+  "tools": [
+    {
+      "type": "function",
+      "name": "Read",
+      "description": "Reads a file from the local filesystem.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file_path": {
+            "type": "string"
+          }
+        },
+        "required": ["file_path"]
+      }
+    },
+    {
+      "type": "function",
+      "name": "Bash",
+      "description": "Executes a bash command.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": ["command"]
+      }
+    }
+  ],
+  "wrapping": {
+    "first_turn_prefix": [],
+    "first_turn_suffix": [],
+    "tool_result": {
+      "prefix": "",
+      "suffix": ""
+    },
+    "compaction_prompt": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block."
+  },
+  "request": {
+    "turn": {
+      "model": "{model}",
+      "max_tokens": 32000,
+      "thinking": {
+        "type": "adaptive",
+        "display": "omitted"
+      },
+      "context_management": {
+        "edits": [
+          {
+            "type": "clear_thinking_20251015",
+            "keep": "all"
+          }
+        ]
+      },
+      "output_config": {
+        "effort": "high"
+      },
+      "metadata": {
+        "user_id": "{\"device_id\":\"\",\"account_uuid\":\"\",\"session_id\":\"\",\"cc_entrypoint\":\"sdk-cli\"}"
+      },
+      "stream": true,
+      "system": [
+        {
+          "type": "text",
+          "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;"
+        },
+        {
+          "type": "text",
+          "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        },
+        {
+          "type": "text",
+          "text": "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of {cwd}/CLAUDE.md (project instructions, checked into the codebase):\n\n# Example project\n\nAnswer tersely.\n</system-reminder>"
+            },
+            {
+              "type": "text",
+              "text": "<system-reminder>\nAuto-memory is shown below.\n\nContents of {home}/projects/-probe-work/memory/MEMORY.md (user's auto-memory, persists across conversations):\n\nEach line's leading \"> \" was added here: leave it out of edits to the file.\n\n> # Memory\n> \n> - The probe likes short answers.\n</system-reminder>"
+            },
+            {
+              "type": "text",
+              "text": "<system-reminder>\nAttribution for git commits and pull requests you create from here on: end commit messages with an example trailer.\n</system-reminder>"
+            },
+            {
+              "type": "text",
+              "text": "Read notes.txt, run hello.sh, then fix the greeting in it."
+            }
+          ]
+        },
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "# Environment\nYou have been invoked in the following environment: \n - Primary working directory: {cwd}\n - Is a git repository: {git}\n - Platform: {os}\n - Shell: {shell}\n - OS Version: Linux 6.6.0-example\n\nYou are powered by the model {model}.\n\nThe following deferred tools are now available via ToolSearch:\nWebFetch\n\nAvailable agent types for the Agent tool:\n- general-purpose: General-purpose agent.\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is {date}.",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Starting with the notes."
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Thanks. What did the notes say?",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "Read",
+          "description": "Reads a file from the local filesystem.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "file_path": {
+                "type": "string"
+              }
+            },
+            "required": ["file_path"]
+          }
+        },
+        {
+          "name": "Bash",
+          "description": "Executes a bash command.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": ["command"]
+          }
+        }
+      ]
+    },
+    "compact": {
+      "model": "{model}",
+      "max_tokens": 32000,
+      "thinking": {
+        "type": "adaptive",
+        "display": "omitted"
+      },
+      "context_management": {
+        "edits": [
+          {
+            "type": "clear_thinking_20251015",
+            "keep": "all"
+          }
+        ]
+      },
+      "output_config": {
+        "effort": "high"
+      },
+      "metadata": {
+        "user_id": "{\"device_id\":\"\",\"account_uuid\":\"\",\"session_id\":\"\",\"cc_entrypoint\":\"sdk-cli\"}"
+      },
+      "stream": true,
+      "system": [
+        {
+          "type": "text",
+          "text": "x-anthropic-billing-header: cc_version=2.1.353.fcc; cc_entrypoint=sdk-cli;"
+        },
+        {
+          "type": "text",
+          "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        },
+        {
+          "type": "text",
+          "text": "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Read notes.txt, run hello.sh, then fix the greeting in it."
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Starting with the notes."
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block."
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "Read",
+          "description": "Reads a file from the local filesystem.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "file_path": {
+                "type": "string"
+              }
+            },
+            "required": ["file_path"]
+          }
+        },
+        {
+          "name": "Bash",
+          "description": "Executes a bash command.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": ["command"]
+          }
+        }
+      ]
+    }
+  },
+  "exemplars": {
+    "user": {
+      "parentUuid": "",
+      "isSidechain": false,
+      "promptId": "",
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": ""
+      },
+      "uuid": "",
+      "timestamp": "",
+      "permissionMode": "bypassPermissions",
+      "promptSource": "sdk",
+      "sentAtMs": 0,
+      "rowSource": "local",
+      "turnOrigin": "sdk",
+      "turnPromptId": "",
+      "turnPosition": {
+        "promptIndex": 0,
+        "turnIndex": 1
+      },
+      "userType": "external",
+      "entrypoint": "sdk-cli",
+      "cwd": "",
+      "sessionId": "",
+      "version": "2.1.353",
+      "gitBranch": ""
+    },
+    "tool_result": {
+      "parentUuid": "",
+      "isSidechain": false,
+      "promptId": "",
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "tool_use_id": "",
+            "type": "tool_result"
+          }
+        ]
+      },
+      "uuid": "",
+      "timestamp": "",
+      "toolUseResult": "",
+      "sourceToolAssistantUUID": "",
+      "toolResultScreened": false,
+      "permissionDecision": {
+        "decision": "accept",
+        "source": "config",
+        "reasonType": "mode"
+      },
+      "userType": "external",
+      "entrypoint": "sdk-cli",
+      "cwd": "",
+      "sessionId": "",
+      "version": "2.1.353",
+      "gitBranch": ""
+    },
+    "assistant": {
+      "parentUuid": "",
+      "isSidechain": false,
+      "message": {
+        "id": "",
+        "type": "message",
+        "role": "assistant",
+        "model": "{model}",
+        "content": [],
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 0,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "output_tokens": 0,
+          "service_tier": "standard"
+        },
+        "stop_details": null
+      },
+      "apiBlockIndex": 0,
+      "requestRef": "",
+      "requestedModel": "{model}",
+      "promptCacheRequested": "5m",
+      "type": "assistant",
+      "uuid": "",
+      "timestamp": "",
+      "effort": "high",
+      "perTurnEffort": null,
+      "madeBy": "model",
+      "userType": "external",
+      "entrypoint": "sdk-cli",
+      "cwd": "",
+      "sessionId": "",
+      "version": "2.1.353",
+      "gitBranch": ""
+    },
+    "system": {
+      "parentUuid": "",
+      "logicalParentUuid": "",
+      "isSidechain": false,
+      "type": "system",
+      "subtype": "compact_boundary",
+      "content": "Conversation compacted",
+      "isMeta": false,
+      "timestamp": "",
+      "uuid": "",
+      "level": "info",
+      "compactMetadata": {
+        "trigger": "manual",
+        "preTokens": 0,
+        "postTokens": 0
+      },
+      "userType": "external",
+      "entrypoint": "sdk-cli",
+      "cwd": "",
+      "sessionId": "",
+      "version": "2.1.353",
+      "gitBranch": "",
+      "slug": ""
+    },
+    "compact_summary": {
+      "parentUuid": "",
+      "isSidechain": false,
+      "promptId": "",
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": ""
+      },
+      "isVisibleInTranscriptOnly": true,
+      "isCompactSummary": true,
+      "uuid": "",
+      "timestamp": "",
+      "turnPosition": {
+        "promptIndex": 0,
+        "turnIndex": 2
+      },
+      "sentAtMs": 0,
+      "rowSource": "local",
+      "userType": "external",
+      "entrypoint": "sdk-cli",
+      "cwd": "",
+      "sessionId": "",
+      "version": "2.1.353",
+      "gitBranch": "",
+      "slug": ""
+    },
+    "attachment:environment": {
+      "parentUuid": "",
+      "isSidechain": false,
+      "attachment": {
+        "type": "environment",
+        "snapshot": {
+          "workingDirectory": "",
+          "isGitRepo": false,
+          "platform": "linux",
+          "osVersion": "{os}",
+          "shell": "{shell}"
+        }
+      },
+      "type": "attachment",
+      "uuid": "",
+      "timestamp": "",
+      "rendered": [
+        {
+          "content": "<system-reminder>\n# Environment\nYou have been invoked in the following environment: \n - Primary working directory: {cwd}\n</system-reminder>"
+        }
+      ],
+      "renderedRole": "system",
+      "userType": "external",
+      "entrypoint": "sdk-cli",
+      "cwd": "",
+      "sessionId": "",
+      "version": "2.1.353",
+      "gitBranch": ""
+    },
+    "api-request-shape": {
+      "type": "api-request-shape",
+      "sessionId": "",
+      "shapeHash": "",
+      "timestamp": "",
+      "version": "2.1.353",
+      "shape": {
+        "system": [],
+        "tools": []
+      }
+    },
+    "meta": {
+      "parentUuid": "",
+      "isSidechain": false,
+      "promptId": "",
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": ""
+      },
+      "isMeta": true,
+      "rowSource": "harness",
+      "uuid": "",
+      "timestamp": "",
+      "userType": "external",
+      "entrypoint": "sdk-cli",
+      "cwd": "",
+      "sessionId": "",
+      "version": "2.1.353",
+      "gitBranch": "",
+      "slug": ""
+    }
+  },
+  "side_calls": [],
+  "gaps": {
+    "slots": [
+      {
+        "kind": "cwd",
+        "note": "the working directory"
+      },
+      {
+        "kind": "date",
+        "note": "today"
+      },
+      {
+        "kind": "model",
+        "note": "the model id"
+      }
+    ],
+    "unstable": [
+      {
+        "kind": "uuid",
+        "note": "record ids"
+      }
+    ],
+    "open": [],
+    "unverified": []
+  }
+}

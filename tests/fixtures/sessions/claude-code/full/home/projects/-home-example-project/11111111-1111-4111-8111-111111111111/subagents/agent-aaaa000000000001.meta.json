@@ -1,0 +1,9 @@
+{
+  "agentType": "general-purpose",
+  "isBuiltIn": true,
+  "description": "Count the notes",
+  "toolUseId": "toolu_004",
+  "spawnDepth": 1,
+  "model": "example-model",
+  "finished": true
+}

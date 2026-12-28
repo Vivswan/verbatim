@@ -41,6 +41,7 @@
     "@types/which": "3.0.5",
     "@types/write-file-atomic": "4.0.3",
     "eventsource-parser": "4.1.4",
+    "just-permutations": "2.2.1",
     "knip": "6.57.0",
     "typescript": "7.1.2"
   },
@@ -51,6 +52,7 @@
     "execa": "10.2.1",
     "package-directory": "8.2.0",
     "protobufjs": "8.8.1",
+    "sort-keys": "6.0.1",
     "tar": "8.2.2",
     "uuid": "14.0.3",
     "which": "7.0.0",

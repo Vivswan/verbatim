@@ -1,0 +1,389 @@
+// The Claude Code session store at the one version this plug-in reads and writes. A session is one NDJSON file of
+// rows; the chain rows link by `parentUuid` and carry the transcript, the side rows are the harness's own
+// bookkeeping between them. Every row keeps keys this file does not name, so each shape is open-ended.
+
+import type { JsonObject, JsonValue } from "../../json.ts";
+
+/** The harness's name in the CLI and the registry. */
+export const HARNESS_NAME = "claude-code";
+
+/** The store version these shapes describe; a file from another version is refused by name. */
+export const STORE_VERSION = "2.1.353";
+
+/** The variable the harness reads its config directory from; sessions live under it. */
+export const CONFIG_DIR_VARIABLE = "CLAUDE_CONFIG_DIR";
+
+/** The directory under the config dir that holds one folder per workspace. */
+export const PROJECTS_DIR = "projects";
+
+/** The directory beside a session file, under a folder named by the session, that holds its sidechains. */
+export const SUBAGENTS_DIR = "subagents";
+
+/** The suffix of a session file and of a sidechain's transcript. */
+export const SESSION_SUFFIX = ".jsonl";
+
+/** The suffix of the file beside a sidechain transcript that describes the agent. */
+export const SUBAGENT_META_SUFFIX = ".meta.json";
+
+/** A session transcript's file suffix, the main file or a sidechain, as the store names them. */
+export const SESSION_FILE_SUFFIX = /\.jsonl(\.record)?$/;
+
+/** The row kinds that carry the transcript and link by `parentUuid`. */
+export const CHAIN_KINDS = ["user", "assistant", "system", "attachment"] as const;
+
+/** The row kinds the harness writes between chain rows: its request index, usage, and queue bookkeeping. */
+export const SIDE_KINDS = [
+  "api-request",
+  "api-request-shape",
+  "api-request-blob",
+  "api-request-route",
+  "atis-latch",
+  "call-started",
+  "cost-state",
+  "last-prompt",
+  "mode",
+  "queue-operation",
+  "tools-used",
+] as const;
+
+/** The system row subtype that marks a compaction. */
+export const COMPACT_BOUNDARY = "compact_boundary";
+
+// The link every chain row carries to the row before it.
+const CHAIN_LINKS: readonly ReferenceField[] = [{ path: "parentUuid", target: "row" }];
+
+/** The one field of a result row that names the assistant row holding its call. */
+export const RESULT_SOURCE_FIELD = "sourceToolAssistantUUID";
+
+/** The one field of a tool result block that names its call. */
+export const RESULT_CALL_FIELD = "tool_use_id";
+
+/** The one field of a sidechain's meta file that names the call that spawned it. */
+export const META_CALL_FIELD = "toolUseId";
+
+/**
+ * Every field of an assistant row the 2.1.353 store writes, classified. A row rendered for a block no recorded row
+ * stood for takes the response's first row's response and identity fields and nothing else, so a field this roster
+ * does not name, a call's or a new one, reaches no new row.
+ */
+export const ASSISTANT_ROW_FIELDS = {
+  type: "response",
+  message: "response",
+  requestRef: "response",
+  requestedModel: "response",
+  promptCacheRequested: "response",
+  effort: "response",
+  perTurnEffort: "response",
+  madeBy: "response",
+  userType: "response",
+  entrypoint: "response",
+  version: "response",
+  gitBranch: "response",
+  uuid: "identity",
+  parentUuid: "identity",
+  timestamp: "identity",
+  apiBlockIndex: "identity",
+  isSidechain: "identity",
+  sessionId: "identity",
+  cwd: "identity",
+  agentId: "identity",
+  toolInputStreamMs: "call",
+} as const satisfies Readonly<Record<string, AssistantFieldKind>>;
+
+/**
+ * Every field of every row kind that names another row, request, or call: the one table the writer repairs by and
+ * the checker reads by. Tool input, text, and every other payload are opaque, whatever keys they carry.
+ */
+export const ROW_REFERENCES: Readonly<Record<ChainKind | SideKind, readonly ReferenceField[]>> = {
+  user: [...CHAIN_LINKS, { path: RESULT_SOURCE_FIELD, target: "row" }],
+  assistant: [...CHAIN_LINKS, { path: "requestRef", target: "request" }],
+  attachment: CHAIN_LINKS,
+  system: [
+    ...CHAIN_LINKS,
+    { path: "logicalParentUuid", target: "row" },
+    { path: "compactMetadata.preservedMessages.uuids", target: "row", list: true, before: true },
+    { path: "compactMetadata.preservedMessages.allUuids", target: "row", list: true, before: true },
+    { path: "compactMetadata.preservedMessages.anchorUuid", target: "row" },
+    { path: "compactMetadata.preservedSegment.headUuid", target: "row", before: true },
+    { path: "compactMetadata.preservedSegment.anchorUuid", target: "row" },
+    { path: "compactMetadata.preservedSegment.tailUuid", target: "row", before: true },
+  ],
+  "last-prompt": [{ path: "leafUuid", target: "row" }],
+  "call-started": [
+    { path: "promptUuid", target: "row" },
+    { path: "lastRowUuid", target: "row" },
+    { path: "toolUseId", target: "call" },
+  ],
+  "api-request": [{ path: "base", target: "request" }],
+  "api-request-shape": [],
+  "api-request-blob": [],
+  "api-request-route": [],
+  "atis-latch": [],
+  "cost-state": [],
+  mode: [],
+  "queue-operation": [],
+  "tools-used": [],
+};
+
+/** A row kind that links by `parentUuid`. */
+export type ChainKind = (typeof CHAIN_KINDS)[number];
+
+/** A row kind written between chain rows. */
+export type SideKind = (typeof SIDE_KINDS)[number];
+
+/** Any row: the keys below are the ones read, the rest ride along. */
+export interface StoreRow {
+  readonly [key: string]: unknown;
+  readonly type: string;
+}
+
+/** What every chain row carries. */
+export interface ChainFields extends StoreRow {
+  readonly uuid: string;
+  readonly parentUuid: string | null;
+  readonly isSidechain: boolean;
+  readonly timestamp: string;
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly version: string;
+  readonly gitBranch: string;
+  readonly userType: string;
+  readonly entrypoint: string;
+  readonly agentId?: string;
+}
+
+/** A content block of the Messages API: text, thinking, tool_use, tool_result, image; the keys depend on `type`. */
+export interface Block {
+  readonly [key: string]: unknown;
+  readonly type: string;
+}
+
+/** A user message: the user's text as a string, or blocks (a tool result, an image, a text). */
+export interface UserMessage {
+  readonly role: "user";
+  readonly content: string | readonly Block[];
+}
+
+/** The user's turn, a tool's result, or text the harness wrote in the user's voice (`isMeta`, `isCompactSummary`). */
+export interface UserRow extends ChainFields {
+  readonly type: "user";
+  readonly message: UserMessage;
+  readonly isMeta?: boolean;
+  readonly isCompactSummary?: boolean;
+  readonly toolUseResult?: JsonValue;
+}
+
+/** The Messages API response object, as the harness stores it with one block of its content per row. */
+export interface AssistantMessage {
+  readonly [key: string]: unknown;
+  readonly id: string;
+  readonly type: "message";
+  readonly role: "assistant";
+  readonly model: string;
+  readonly content: readonly Block[];
+  readonly stop_reason: string | null;
+  readonly usage: JsonObject;
+}
+
+/**
+ * One block of one model response; rows sharing `message.id` are one response, ordered by `apiBlockIndex`. A
+ * response the harness made up itself (model `<synthetic>`, closing a turn it could not answer) has one block and
+ * no index.
+ */
+export interface AssistantRow extends ChainFields {
+  readonly type: "assistant";
+  readonly message: AssistantMessage;
+  readonly apiBlockIndex?: number;
+}
+
+/** How a field of an assistant row relates to its response: the response's, the row's own identity, or the call's. */
+export type AssistantFieldKind = "response" | "identity" | "call";
+
+/** What a compaction replaced and what it cost. */
+export interface CompactMetadata {
+  readonly [key: string]: unknown;
+  readonly trigger: string;
+  readonly preTokens: number;
+  readonly postTokens: number;
+}
+
+/** The compaction boundary: a new chain root whose `logicalParentUuid` points at the row it follows. */
+export interface SystemRow extends ChainFields {
+  readonly type: "system";
+  readonly subtype: typeof COMPACT_BOUNDARY;
+  readonly content: string;
+  readonly compactMetadata: CompactMetadata;
+}
+
+/** Which message a rendered attachment joins: the user's, the system turn, or none when it is not sent. */
+export type RenderedRole = "user" | "system" | null;
+
+/** The attachment's own fields; `type` names its kind (environment, date, instructions, skill_listing, ...). */
+export interface Attachment {
+  readonly [key: string]: unknown;
+  readonly type: string;
+}
+
+/** One rendered fragment: a message's content, as a string or as blocks. */
+export interface RenderedFragment {
+  readonly content: string | readonly Block[];
+}
+
+/** A block the harness injected into the conversation; `rendered` holds the fragments it sent, when it sent any. */
+export interface AttachmentRow extends ChainFields {
+  readonly type: "attachment";
+  readonly attachment: Attachment;
+  readonly rendered?: readonly RenderedFragment[];
+  readonly renderedRole?: RenderedRole;
+}
+
+/** Where a cache breakpoint sat in the sent request, as a path into its body. */
+export interface CacheControlPath {
+  readonly path: readonly (string | number)[];
+  readonly value: JsonObject;
+}
+
+/**
+ * One request the harness sent: its parameters, the shape it used, and the messages as hashes. `tail` names the
+ * last messages; `base` and `keep` say which earlier request supplied the ones before them.
+ */
+export interface ApiRequestRow extends StoreRow {
+  readonly type: "api-request";
+  readonly id: string;
+  readonly timestamp: string;
+  readonly shapeHash: string;
+  readonly params: JsonObject;
+  readonly cacheControl: readonly CacheControlPath[];
+  readonly base?: string;
+  readonly keep: number;
+  readonly tail: readonly string[];
+}
+
+/** The system blocks and tools a request used, stored once per distinct `shapeHash`. */
+export interface ApiRequestShapeRow extends StoreRow {
+  readonly type: "api-request-shape";
+  readonly shapeHash: string;
+  readonly shape: {
+    readonly system: readonly Block[];
+    readonly tools: readonly JsonObject[];
+  };
+}
+
+/** A sent message no chain row holds verbatim, stored once by its hash. */
+export interface ApiRequestBlobRow extends StoreRow {
+  readonly type: "api-request-blob";
+  readonly hash: string;
+  readonly message: {
+    readonly role: string;
+    readonly content: readonly Block[];
+  };
+}
+
+/** A bookkeeping row whose fields this plug-in carries but does not read. */
+export interface BookkeepingRow extends StoreRow {
+  readonly type: Exclude<SideKind, "api-request" | "api-request-shape" | "api-request-blob">;
+}
+
+/** A row that links by `parentUuid`. */
+export type ChainRow = UserRow | AssistantRow | SystemRow | AttachmentRow;
+
+/** A row written between chain rows. */
+export type SideRow = ApiRequestRow | ApiRequestShapeRow | ApiRequestBlobRow | BookkeepingRow;
+
+/** Any row of a session file. */
+export type Row = ChainRow | SideRow;
+
+/** The file beside a sidechain transcript: the agent's type, the tool call that spawned it, and its model. */
+export interface SubagentMeta {
+  readonly [key: string]: unknown;
+  readonly toolUseId: string;
+}
+
+/** One harness row behind a step or action: the row minus the content the step carries, where it sat, and what led it. */
+export interface RowEntry {
+  readonly line: number;
+  readonly before: readonly StoreRow[];
+  readonly row: StoreRow;
+  /**
+   * The hash of the content the record left out, on a row whose other fields restate it (a result's
+   * `toolUseResult`); the writer keeps those fields only while the content hashes the same.
+   */
+  readonly digest?: string;
+}
+
+/** The harness's own rows behind one step or action, kept so the writer puts them back in file order. */
+export interface RowRecord {
+  readonly entries: readonly RowEntry[];
+}
+
+/** What the trajectory's extension holds besides the harness: the file the rows came from and what trailed them. */
+export interface TrajectoryRecord {
+  readonly file: string;
+  readonly after: readonly StoreRow[];
+  readonly meta?: SubagentMeta;
+}
+
+/** Whether a row kind links by `parentUuid`. */
+export function isChainKind(type: string): type is ChainKind {
+  return (CHAIN_KINDS as readonly string[]).includes(type);
+}
+
+/** Whether a row links by `parentUuid`. */
+export function isChainRow(row: Row): row is ChainRow {
+  return isChainKind(row.type);
+}
+
+/** Whether a row kind is one the harness writes between chain rows. */
+export function isSideKind(type: string): type is SideKind {
+  return (SIDE_KINDS as readonly string[]).includes(type);
+}
+
+/** The reference fields of a row kind; a kind outside the store has none. */
+export function referencesOf(type: string): readonly ReferenceField[] {
+  return isChainKind(type) || isSideKind(type) ? ROW_REFERENCES[type] : [];
+}
+
+/** What a reference names: a chain row by uuid, a request row by id, or a tool call by its block id. */
+export type ReferenceTarget = "row" | "request" | "call";
+
+/** One field of a row kind that carries a reference, by its dotted path; `list` where it holds several. */
+export interface ReferenceField {
+  readonly path: string;
+  readonly target: ReferenceTarget;
+  readonly list?: boolean;
+  /** A boundary names rows it preserved from before itself. */
+  readonly before?: boolean;
+}
+
+/** The value at a dotted path of a row, or undefined where the path breaks off. */
+export function valueAtPath(row: StoreRow, path: string): unknown {
+  return path.split(".").reduce<unknown>((value, key) => {
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)[key]
+      : undefined;
+  }, row);
+}
+
+/** The row with `value` at a dotted path, the key removed where `value` is undefined; a broken path is left alone. */
+export function withValueAtPath(row: StoreRow, path: string, value: unknown): StoreRow {
+  const keys = path.split(".");
+  const place = (holder: unknown, depth: number): unknown => {
+    if (typeof holder !== "object" || holder === null) return holder;
+
+    const key = keys[depth] as string;
+    const record = holder as Record<string, unknown>;
+    if (depth === keys.length - 1) {
+      if (value === undefined) {
+        const { [key]: _gone, ...rest } = record;
+
+        return rest;
+      }
+
+      return { ...record, [key]: value };
+    }
+
+    return key in record ? { ...record, [key]: place(record[key], depth + 1) } : record;
+  };
+
+  return place(row, 0) as StoreRow;
+}
