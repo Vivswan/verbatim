@@ -9,8 +9,15 @@ import type { Conversation } from "../../../../src/harnesses/antigravity/records
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/session/store.ts";
 import type { JsonObject } from "../../../../src/json.ts";
-import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { CONVERSATION, EXPECTED_ATIF, fixtureDb, withoutRecords, withScratch } from "../shared.ts";
+import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import {
+  CONVERSATION,
+  EXPECTED_ATIF,
+  FIXTURES,
+  fixtureDb,
+  withoutRecords,
+  withScratch,
+} from "../shared.ts";
 
 // Every record the reader placed, on steps and on actions, back in store order.
 function recordsInOrder(document: AtifTrajectory): unknown[] {
@@ -316,4 +323,23 @@ test("a user step with no text reads as a step with no content, not an empty par
 
   expect(step?.source).toBe("user");
   expect(step?.content).toBeUndefined();
+});
+
+// agy stores a slash command as an item of its own beside an empty text chunk, and lists the turn by its response
+// text in its own captured requests; a reader that took the empty chunk would list an empty request.
+test("a user step whose text items say nothing reads as its response text, as a slash command is stored", async () => {
+  await withScratch(async (dir) => {
+    const path = join(dir, "shapes.db");
+    buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
+    const document = await readTrajectory(path);
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const command = steps.find((step) => {
+      const record = verbatimExtension("step", step)?.record as
+        | Conversation["steps"][number]
+        | undefined;
+      return record?.columns.idx === 6;
+    });
+
+    expect(command?.content).toEqual([{ type: "text", text: "/compact" }]);
+  });
 });

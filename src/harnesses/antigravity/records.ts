@@ -53,6 +53,9 @@ export const INJECTED_SYSTEM_MESSAGE = "system_message";
 /** The id grammar a conversation database is named by: one path segment of plain characters. */
 export const CONVERSATION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+/** A UUID as agy spells its ids, as a pattern source for the writer's whole-string test and the derive's text search. */
+export const UUID_SOURCE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
 /** The step statuses the probe produced. */
 export const STEP_STATUS = {
   done: "CORTEX_STEP_STATUS_DONE",

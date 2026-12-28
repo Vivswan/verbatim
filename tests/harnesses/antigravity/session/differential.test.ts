@@ -8,13 +8,18 @@ import { DatabaseSync } from "node:sqlite";
 import type { ContentPart, Step, Trajectory } from "../../../../src/atif/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../../src/atif/records.ts";
 import { compareTimestamps } from "../../../../src/atif/util.ts";
-import { KIND_OF_TYPE } from "../../../../src/harnesses/antigravity/records.ts";
+import {
+  HARNESS_NAME,
+  KIND_OF_TYPE,
+  STORE_VERSION,
+} from "../../../../src/harnesses/antigravity/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import type { SessionDocument } from "../../../../src/harnesses/records.ts";
 import { isJsonObject } from "../../../../src/json.ts";
+import type { Profile } from "../../../../src/profile/records.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { FIXTURES, fixtureDb, profileFixture, withScratch } from "../shared.ts";
+import { FIXTURES, fixtureDb, profileFixture, respellings, withScratch } from "../shared.ts";
 
 /** The placement every edit is written to. */
 const WORKSPACE = "/home/user/project";
@@ -80,6 +85,27 @@ const UNKNOWN_ACTION: readonly (readonly [Path, unknown])[] = [
   [["uri"], "tool://shell"],
 ];
 
+/** The header keys the schema requires, so never deleted alone: the agent record and its name. */
+const REQUIRED_HEADER = new Set(["agent", "agent.name"]);
+
+/**
+ * Every optional key a store-read header carries, and what its deletion alone must do: the start is the header's
+ * own and the agent and the environments the writer's, so each survives, the retained record re-rendered only when
+ * the start goes.
+ */
+const HEADER_DELETIONS: Readonly<Record<string, HeaderOutcome>> = {
+  start_time: "rendered",
+  "agent.version": "retained",
+  environments: "retained",
+  "environments.0.cwd": "retained",
+};
+
+/** What a header rendered from the exemplar retains: no side rows, and no workspace URI past the placement's. */
+const RENDERED_RECORD: RetainedRecord = {
+  tables: { gen_metadata: [], executor_metadata: [], parent_references: [], battle_mode_infos: [] },
+  furtherUris: [],
+};
+
 /** Fields ATIF allows on a header and the store has no home for. */
 const UNKNOWN_HEADER: readonly (readonly [Path, unknown])[] = [
   [["title"], "A title"],
@@ -105,6 +131,35 @@ interface Mutation {
 }
 
 type Outcome = "refused" | "survives";
+
+/**
+ * What a header edit must do: survive with the record the reader retained kept (`retained`) or taken from the
+ * exemplar (`rendered`), or be refused on its own branch.
+ */
+type HeaderOutcome = "retained" | "rendered" | "refused";
+
+/** The record the reader retained on a header: its side tables whole, and the workspace URIs after the first. */
+interface RetainedRecord {
+  readonly tables: unknown;
+  readonly furtherUris: unknown;
+}
+
+/** One fixture's header under test: the document it heads, the profile written with, and where the writes go. */
+interface HeaderFixture {
+  readonly name: string;
+  readonly document: SessionDocument;
+  readonly header: Trajectory;
+  readonly profile: Profile;
+  readonly dir: string;
+}
+
+/** One edit of a header: what was done, the path it lies on, the header after it, and what the write must do. */
+interface HeaderEdit {
+  readonly name: string;
+  readonly path: Path;
+  readonly header: Trajectory;
+  readonly outcome: HeaderOutcome;
+}
 
 interface Edit {
   readonly value: unknown;
@@ -373,7 +428,23 @@ function* unknownMutations(step: Step): Generator<Mutation> {
   };
 }
 
-// A step of a kind the reader never renders refuses every edit, so every outcome is a refusal.
+// A time respelled to its own instant is no edit: the writer keeps the retained record, whatever the step's kind.
+function respelledTime(step: Step, mutation: Mutation): boolean {
+  const key = String(mutation.path[mutation.path.length - 1]);
+  if (!TIME_KEYS.has(key)) return false;
+
+  const before = at(step, mutation.path);
+  const after = at(mutation.step, mutation.path);
+
+  return (
+    typeof before === "string" &&
+    typeof after === "string" &&
+    compareTimestamps(before, after) === 0
+  );
+}
+
+// A step of a kind the reader never renders refuses every edit but a respelled time, so every other outcome is a
+// refusal.
 function unrendered(step: Step): boolean {
   const record = verbatimExtension("step", step)?.record;
   const type =
@@ -390,7 +461,9 @@ function* mutationsOf(step: Step): Generator<Mutation> {
     ...unknownMutations(step),
   ];
 
-  yield* unrendered(step) ? all.map((one) => ({ ...one, outcome: "refused" as const })) : all;
+  yield* unrendered(step)
+    ? all.map((one) => (respelledTime(step, one) ? one : { ...one, outcome: "refused" as const }))
+    : all;
 }
 
 function withStep(document: SessionDocument, index: number, step: Step): SessionDocument {
@@ -457,20 +530,25 @@ function signatures(step: Step): (string | undefined)[] {
 }
 
 // Read back as given: the same times to the digit (then the spelling the reader gives takes the original's
-// place, so that the whole can be compared as one), the same signatures, and the same everything else.
+// place, so that the whole can be compared as one), and the same everything else, verbatim's extensions aside.
+function expectAsGiven(back: unknown, given: unknown, label: string): void {
+  let aligned = clone(back);
+  for (const [path, text] of times(given, [])) {
+    const read = at(back, path);
+    expect(typeof read, `${label}: ${path.join(".")}`).toBe("string");
+    expect(compareTimestamps(text, read as string), `${label}: ${path.join(".")}`).toBe(0);
+    aligned = withValue(aligned, path, () => text);
+  }
+  expect(stripped(aligned), label).toEqual(stripped(given));
+}
+
+// Steps read back as given, each signature by its text first.
 function expectReadBackAsGiven(back: readonly Step[], given: readonly Step[], label: string): void {
   expect(back.length, label).toBe(given.length);
   for (const [index, original] of given.entries()) {
     const step = back[index] as Step;
     expect(signatures(step), `${label}: signatures of step ${index}`).toEqual(signatures(original));
-    let aligned = clone(step);
-    for (const [path, text] of times(original, [])) {
-      const read = at(step, path);
-      expect(typeof read, `${label}: ${path.join(".")}`).toBe("string");
-      expect(compareTimestamps(text, read as string), `${label}: ${path.join(".")}`).toBe(0);
-      aligned = withValue(aligned, path, () => text);
-    }
-    expect(stripped(aligned), `${label}: step ${index}`).toEqual(stripped(original));
+    expectAsGiven(step, original, `${label}: step ${index}`);
   }
 }
 
@@ -594,10 +672,117 @@ test.each(CONVERSATIONS)(
   },
 );
 
-// The header's agent is the harness identity and its environments the placement; the writer sets both, so the
-// start is the one header field an edit can take away.
+// The record a header carries under verbatim's namespace, in the two parts the writer keeps only while the header's
+// own fields are unchanged: the side tables, and the workspace URIs after the first, which it rewrites.
+function retainedRecord(header: Trajectory): RetainedRecord | undefined {
+  const record = verbatimExtension("trajectory", header)?.record;
+  if (!isJsonObject(record) || !isJsonObject(record.metadata)) return undefined;
+  const uris = record.metadata.workspace_uris;
+
+  return { tables: record.tables, furtherUris: Array.isArray(uris) ? uris.slice(1) : [] };
+}
+
+// The header's agent is the harness identity and its environments the placement, both the writer's by its own
+// rule, so a header read back carries the writer's values there; every other field comes back as given, times by
+// instant and verbatim's extensions aside, and the retained record as the edit's outcome says.
+function expectHeaderAsGiven(
+  back: Trajectory,
+  given: Trajectory,
+  outcome: HeaderOutcome,
+  label: string,
+): void {
+  const { agent: _harness, environments: _placement, ...content } = given;
+  const { agent, environments, ...backContent } = back;
+  expect(agent, label).toEqual({ name: HARNESS_NAME, version: STORE_VERSION });
+  expect(environments, label).toEqual([{ cwd: WORKSPACE }]);
+  expectAsGiven(backContent, content, label);
+  expect(retainedRecord(back), `${label}: the retained record`).toEqual(
+    outcome === "retained" ? retainedRecord(given) : RENDERED_RECORD,
+  );
+}
+
+// One header edit written: refused on its own branch, or read back under the writer's header rule, whichever the
+// edit's outcome allows.
+async function attemptedHeaderEdit(fixture: HeaderFixture, edit: HeaderEdit): Promise<void> {
+  const label = `${fixture.name}: ${edit.name}`;
+  let written: { readonly paths: readonly string[] };
+  try {
+    written = await writeTrajectory(withHeader(fixture.document, edit.header), fixture.profile, {
+      home: join(fixture.dir, label),
+      workspace: WORKSPACE,
+    });
+  } catch (error) {
+    expect(
+      onBranch(refusedPath(error), ["trajectory", ...edit.path]),
+      `${label}: ${String(error)}`,
+    ).toBe(true);
+    expect(edit.outcome, `${label}: refused, though the writer derives or owns it`).toBe("refused");
+
+    return;
+  }
+
+  expect(edit.outcome, `${label}: written, though the store has no home for it`).not.toBe(
+    "refused",
+  );
+  const back = await readTrajectory(written.paths[0] as string);
+  const produced = back.trajectory.trajectories[0]?.trajectory;
+  if (produced === undefined)
+    throw new Error(`${label}: the written conversation has no trajectory`);
+
+  expectHeaderAsGiven(produced, edit.header, edit.outcome, label);
+}
+
+// Every optional key of the header and of its agent deleted alone, as the step test deletes a step's keys, each to
+// the outcome listed for it; a key with none listed fails here, so a header the reader learns to expose is classified.
+function* headerDeletions(fixture: HeaderFixture): Generator<HeaderEdit> {
+  for (const path of keys(fixture.header, [])) {
+    const key = path.join(".");
+    if (REQUIRED_HEADER.has(key)) continue;
+
+    const outcome = HEADER_DELETIONS[key];
+    if (outcome === undefined) {
+      throw new Error(
+        `${fixture.name}: trajectory.${key} has no listed outcome; classify its deletion`,
+      );
+    }
+
+    yield {
+      name: `delete trajectory.${key}`,
+      path,
+      header: withoutKey(fixture.header, path),
+      outcome,
+    };
+  }
+}
+
+// The start respelled to its own instant changes nothing the header owns, so the retained record stays.
+function* headerRespellings(fixture: HeaderFixture): Generator<HeaderEdit> {
+  if (fixture.header.start_time === undefined) return;
+
+  for (const start of respellings(fixture.header.start_time)) {
+    yield {
+      name: `respell trajectory.start_time as ${start}`,
+      path: ["start_time"],
+      header: { ...fixture.header, start_time: start },
+      outcome: "retained",
+    };
+  }
+}
+
+// A field of the header or its agent the store has no home for, added; the writer refuses each by its path.
+function* headerAdditions(fixture: HeaderFixture): Generator<HeaderEdit> {
+  for (const [path, value] of UNKNOWN_HEADER) {
+    yield {
+      name: `add trajectory.${path.join(".")}`,
+      path,
+      header: withAdded(fixture.header, path, value),
+      outcome: "refused",
+    };
+  }
+}
+
 test.each(CONVERSATIONS)(
-  "a %s header without its start writes without one, and a header field the store has no home for is refused",
+  "every optional field of a %s header or its agent deleted alone survives under the writer's header rule or refuses on its branch, as listed, a respelled start keeps the retained record, and a header field the store has no home for is refused",
   async (name, build) => {
     const profile = await profileFixture();
     await withScratch(async (dir) => {
@@ -605,30 +790,14 @@ test.each(CONVERSATIONS)(
       const header = document.trajectory.trajectories[0]?.trajectory;
       if (header === undefined) throw new Error("the fixture has no trajectory");
 
-      const { start_time: _removed, ...unstarted } = header;
-      const written = await writeTrajectory(withHeader(document, unstarted), profile, {
-        home: join(dir, "unstarted"),
-        workspace: WORKSPACE,
-      });
-      const back = await readTrajectory(written.paths[0] as string);
-      const { extensions: _record, ...produced } = back.trajectory.trajectories[0]?.trajectory ?? {
-        agent: { name: "" },
-      };
-      expect(produced, name).toEqual({ agent: header.agent, environments: [{ cwd: WORKSPACE }] });
-
-      for (const [path, value] of UNKNOWN_HEADER) {
-        const label = `${name}: add trajectory.${path.join(".")}`;
-        const edited = withHeader(document, withAdded(header, path, value));
-        try {
-          await writeTrajectory(edited, profile, { home: join(dir, label), workspace: WORKSPACE });
-          throw new Error(`${label}: written, though the store has no home for it`);
-        } catch (error) {
-          expect(
-            onBranch(refusedPath(error), ["trajectory", ...path]),
-            `${label}: ${String(error)}`,
-          ).toBe(true);
-        }
-      }
+      const fixture: HeaderFixture = { name, document, header, profile, dir };
+      const edits = [
+        ...headerDeletions(fixture),
+        ...headerRespellings(fixture),
+        ...headerAdditions(fixture),
+      ];
+      expect(edits.length, name).toBeGreaterThan(10);
+      for (const edit of edits) await attemptedHeaderEdit(fixture, edit);
     });
   },
 );

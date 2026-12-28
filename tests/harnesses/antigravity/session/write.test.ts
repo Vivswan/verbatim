@@ -11,13 +11,25 @@ import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/session/store.ts";
-import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
+import {
+  startConversation,
+  writeTrajectory,
+} from "../../../../src/harnesses/antigravity/session/write.ts";
 import type { SessionDocument } from "../../../../src/harnesses/records.ts";
-import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { CONVERSATION, fixtureDb, profileFixture, withoutRecords, withScratch } from "../shared.ts";
+import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import {
+  CONVERSATION,
+  FIXTURES,
+  fixtureDb,
+  profileFixture,
+  respellings,
+  withoutRecords,
+  withScratch,
+} from "../shared.ts";
 
 const ATIF_FIXTURES = join(import.meta.dir, "../../../fixtures/atif");
 const WORKSPACE = "/home/user/project";
+const SHAPES = join(FIXTURES, "conversation-shapes.json");
 
 function fromAtifFixture(name: string): SessionDocument {
   return { trajectory: readAtifFile(join(ATIF_FIXTURES, name)).document, blobs: new Map() };
@@ -279,6 +291,102 @@ test("a header unchanged since read keeps its further workspace URIs, its trajec
   });
 });
 
+// agy records its workspace as a canonical file URL, so a placement spelled with a trailing separator must not reach
+// the store as one, whether the conversation is written whole or started empty.
+test("a workspace spelled with a trailing separator stores the same URI as one without, on a written and on a started conversation", async () => {
+  const profile = await profileFixture();
+  await withScratch(async (dir) => {
+    const document = await readTrajectory(fixtureDb(dir));
+    const firstUri = async (name: string, workspace: string): Promise<string | undefined> => {
+      const written = await writeTrajectory(document, profile, {
+        home: join(dir, name),
+        workspace,
+      });
+      return readConversation(written.paths[0] as string).metadata.workspace_uris?.[0];
+    };
+
+    const plain = await firstUri("plain", WORKSPACE);
+    expect(plain).toBe("file:///home/user/project");
+    expect(await firstUri("slashed", `${WORKSPACE}/`)).toBe(plain);
+
+    const started = startConversation("started", {
+      home: join(dir, "started"),
+      workspace: `${WORKSPACE}/`,
+    });
+    expect(readConversation(started).metadata.workspace_uris?.[0]).toBe(plain);
+  });
+});
+
+// A stored step's payload with the stamp the writer renews set aside, so a retained record compares whole.
+function unstamped(conversation: Conversation): unknown[] {
+  return conversation.steps.map((step) => {
+    const { source_trajectory_step_info: _stamp, ...metadata } = step.payload.metadata ?? {};
+
+    return { ...step.payload, metadata };
+  });
+}
+
+/** Every time a step carries, its actions' included: the key, the value, and the step with that time replaced. */
+function timesOf(
+  step: Step,
+): { readonly at: string; readonly time: string; with(time: string): Step }[] {
+  const own = (["start_time", "end_time"] as const).flatMap((key) => {
+    const time = step[key];
+    return time === undefined
+      ? []
+      : [{ at: key, time, with: (t: string): Step => ({ ...step, [key]: t }) }];
+  });
+  const actions = (step.actions ?? []).flatMap((action, index) =>
+    (["start_time", "end_time"] as const).flatMap((key) => {
+      const time = action[key];
+      if (time === undefined) return [];
+      const with_ = (t: string): Step => {
+        const list = [...(step.actions ?? [])];
+        list[index] = { ...action, [key]: t };
+        return { ...step, actions: list };
+      };
+      return [{ at: `actions.${index}.${key}`, time, with: with_ }];
+    }),
+  );
+
+  return [...own, ...actions];
+}
+
+// A time respelled to its own instant changes nothing the step says, so the step is written from the record it
+// retained, and what agy alone put there (an error step's effect, a checkpoint's step index, a step of a kind the
+// reader never renders) survives as it does for an untouched step; the step's own times and its actions' alike.
+test("a step with any of its times respelled to its own instant is written from its retained record, as an untouched step is", async () => {
+  const profile = await profileFixture();
+  await withScratch(async (dir) => {
+    const shapes = join(dir, "shapes.db");
+    buildFixture(SHAPES, shapes);
+    for (const [name, source] of [
+      ["fixture", fixtureDb(dir)],
+      ["shapes", shapes],
+    ] as const) {
+      const document = await readTrajectory(source);
+      const stored = unstamped(readConversation(source));
+      const steps = document.trajectory.trajectories[0]?.steps ?? [];
+      for (const [index, step] of steps.entries()) {
+        for (const timed of timesOf(step)) {
+          for (const respelled of respellings(timed.time)) {
+            const label = `${name} step ${index} ${timed.at} ${respelled}`;
+            const edited = withSteps(document, (list) => {
+              list[index] = timed.with(respelled);
+              return list;
+            });
+            const written = await writeTrajectory(edited, profile, {
+              home: join(dir, label),
+              workspace: WORKSPACE,
+            });
+            expect(unstamped(readConversation(written.paths[0] as string)), label).toEqual(stored);
+          }
+        }
+      }
+    }
+  });
+});
+
 test("a tool's arguments are the tool's JSON: an extensions key and a plainly spelled time inside them survive byte for byte", async () => {
   const profile = await profileFixture();
   await withScratch(async (dir) => {
@@ -490,5 +598,40 @@ test("a step of a kind the reader never renders writes back unchanged, and refus
     await expect(
       writeTrajectory(edited, profile, { home: join(dir, "b"), workspace: WORKSPACE }),
     ).rejects.toThrow("CORTEX_STEP_TYPE_GIT_COMMIT changed since it was read");
+  });
+});
+
+// The id the derive writes into the prompt is the one the writer names the conversation by, so the two share one
+// rule: the session id, else the trajectory id, whichever is a UUID, else a minted one.
+test("a document with no session id is written under its trajectory id when that is a UUID, else under a minted one", async () => {
+  const profile = await profileFixture();
+  await withScratch(async (dir) => {
+    const document = await readTrajectory(fixtureDb(dir));
+    const [trajectory] = document.trajectory.trajectories;
+    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+    const { session_id: _session, ...unsessioned } = trajectory;
+    const withTrajectory = (entry: typeof unsessioned): SessionDocument => ({
+      ...document,
+      trajectory: { ...document.trajectory, trajectories: [entry] },
+    });
+
+    const byTrajectory = await writeTrajectory(withTrajectory(unsessioned), profile, {
+      home: join(dir, "by-trajectory"),
+      workspace: WORKSPACE,
+    });
+    expect(byTrajectory.sessionId).toBe(trajectory.trajectory_id);
+    expect(readConversation(byTrajectory.paths[0] as string).trajectory.cascade_id).toBe(
+      trajectory.trajectory_id,
+    );
+
+    const minted = await writeTrajectory(
+      withTrajectory({ ...unsessioned, trajectory_id: "fresh" }),
+      profile,
+      { home: join(dir, "minted"), workspace: WORKSPACE },
+    );
+    expect(minted.sessionId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(minted.sessionId).not.toBe(trajectory.trajectory_id);
   });
 });

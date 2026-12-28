@@ -385,7 +385,7 @@
         },
         {
           "role": "user",
-          "content": "<USER_REQUEST>\nRead notes.txt, run echo, write out.txt, edit it, then read both.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {date}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to {model}. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          "content": "Continue"
         },
         {
           "role": "assistant",

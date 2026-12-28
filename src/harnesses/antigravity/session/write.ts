@@ -6,9 +6,8 @@
 // record back from the wire, does not hand back as the document gave it; so nothing a conversion loses passes.
 
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isDeepStrictEqual } from "node:util";
 import type {
   Action,
   ContentPart,
@@ -40,6 +39,7 @@ import {
   STEP_STATUS,
   STEP_TYPE,
   TRAJECTORY_META,
+  UUID_SOURCE,
 } from "../records.ts";
 import { firstDifference } from "./difference.ts";
 import { locate } from "./locate.ts";
@@ -48,20 +48,39 @@ import { hasEnumValue, STEP, TRAJECTORY_METADATA } from "./schema.ts";
 import { writeConversation } from "./store.ts";
 import { isoToTimestamp, ran, reasoningOf, textOf } from "./util.ts";
 
+/** The project agy files a CLI conversation under when the metadata names none. */
 const DEFAULT_PROJECT = "default-cli-project";
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A whole string that is a UUID, the only id the writer keeps as given. */
+const UUID = new RegExp(`^${UUID_SOURCE}$`, "i");
+
+/** The enum a stop reason must name. */
 const STOP_REASON_ENUM = "exa.codeium_common_pb.StopReason";
+
+/** The enum a model name is kept under; a name outside it goes to the free-text model info. */
 const MODEL_ENUM = "exa.codeium_common_pb.Model";
+
+/** A text that spells a decimal. */
 const DIGITS = /^\d+$/;
+
+/** The largest error code the wire keeps. */
 const UINT32_MAX = 4294967295;
+
+/** The position a step is compared under, so the free-JSON positions of the difference table apply to it. */
+const STEP_POSITION = "steps.0";
+
+/** The side tables of a conversation written from nowhere. */
 const NO_TABLES: SideTables = {
   gen_metadata: [],
   executor_metadata: [],
   parent_references: [],
   battle_mode_infos: [],
 };
-// The keys the store has a home for, per record kind: what the reader exposes and nothing more, so a key outside
-// them would be dropped on write; it is refused by its path instead.
+
+/**
+ * The keys the store has a home for, per record kind: what the reader exposes and nothing more, so a key outside
+ * them would be dropped on write; it is refused by its path instead.
+ */
 const KNOWN = {
   trajectory: ["agent", "start_time", "environments", "extensions"],
   agent: ["name", "version"],
@@ -106,7 +125,8 @@ const KNOWN = {
   error: ["code", "message"],
   compaction: ["summary"],
 } as const satisfies Record<string, readonly string[]>;
-// ATIF's token counts and the usage fields agy keeps them in.
+
+/** ATIF's token counts and the usage fields agy keeps them in. */
 const USAGE_FIELDS = [
   ["input_tokens", "input_tokens"],
   ["output_tokens", "output_tokens"],
@@ -490,14 +510,16 @@ function retainedOf(step: Step): StoredStep[] | undefined {
   return [own, ...results];
 }
 
-// Unchanged since read: the reader, given the retained records, produces this very step.
+// Unchanged since read: the reader, given the retained records, produces this very step, times by instant and
+// extensions aside as the read-back compares.
 function unchangedSinceRead(step: Step): StoredStep[] | undefined {
   const records = retainedOf(step);
   if (records === undefined) return undefined;
 
   const [produced, ...rest] = stepsOf(records);
+  if (rest.length > 0) return undefined;
 
-  return rest.length === 0 && isDeepStrictEqual(produced, step) ? records : undefined;
+  return firstDifference(step, produced, STEP_POSITION) === undefined ? records : undefined;
 }
 
 // A changed step is rendered from the ATIF, whole: a model step with the results of the actions that ran, so a
@@ -620,11 +642,20 @@ function storedStepsOf(steps: readonly Step[], profile: Profile, identity: Ident
   return stored;
 }
 
-function identityOf(trajectory: TrajectoryWithSteps): Identity {
+/**
+ * The conversation id a document's session goes by, as the writer names it: its session id, else its trajectory id,
+ * whichever is a UUID; none when neither is, and the writer mints one.
+ */
+export function conversationIdOf(trajectory: TrajectoryWithSteps): string | undefined {
   const session = trajectory.session_id ?? "";
+  if (UUID.test(session)) return session;
 
+  return UUID.test(trajectory.trajectory_id) ? trajectory.trajectory_id : undefined;
+}
+
+function identityOf(trajectory: TrajectoryWithSteps): Identity {
   return {
-    conversationId: UUID.test(session) ? session : crypto.randomUUID(),
+    conversationId: conversationIdOf(trajectory) ?? crypto.randomUUID(),
     trajectoryId: UUID.test(trajectory.trajectory_id)
       ? trajectory.trajectory_id
       : crypto.randomUUID(),
@@ -645,17 +676,18 @@ function trajectoryRecord(header: Trajectory): Conversation | undefined {
   };
 }
 
-function withoutExtensions(header: Trajectory): Omit<Trajectory, "extensions"> {
-  const { extensions: _dropped, ...rest } = header;
+// Unchanged since read: the reader, given the retained record, produces this very header in the fields the header
+// owns, times by instant and extensions aside as the read-back compares; the agent and the environments are the
+// writer's, so a change there changes nothing the record holds.
+function unchangedHeader(header: Trajectory, record: Conversation): boolean {
+  const produced = contentOf(trajectoryHeader(record, "trajectory.extensions"));
 
-  return rest;
+  return firstDifference(contentOf(header), produced, "") === undefined;
 }
 
-// Unchanged since read: the reader, given the retained record, produces this very header, its record aside.
-function unchangedHeader(header: Trajectory, record: Conversation): boolean {
-  const produced = trajectoryHeader(record, "trajectory.extensions");
-
-  return isDeepStrictEqual(withoutExtensions(produced), withoutExtensions(header));
+// agy records its workspace as a canonical file URL, with no trailing separator however the placement spells it.
+function workspaceUri(target: Placement): string {
+  return pathToFileURL(resolve(target.workspace)).href;
 }
 
 // The trajectory row and metadata written. The identity is the writer's: trajectory_id, cascade_id, and
@@ -678,7 +710,7 @@ function metadataOf(
   identity: Identity,
   target: Placement,
 ): TrajectoryMetadata {
-  const workspace = pathToFileURL(target.workspace).href;
+  const workspace = workspaceUri(target);
   const { created_at: _retained, ...own } = base;
   const metadata: Fields = {
     ...own,
@@ -711,7 +743,7 @@ export function startConversation(id: string, target: Placement): string {
     metadata: {
       created_at: isoToTimestamp(new Date().toISOString()),
       root_conversation_id: id,
-      workspace_uris: [pathToFileURL(target.workspace).href],
+      workspace_uris: [workspaceUri(target)],
       project_id: DEFAULT_PROJECT,
     },
     tables: NO_TABLES,
@@ -722,8 +754,8 @@ export function startConversation(id: string, target: Placement): string {
 }
 
 /**
- * Write one ATIF trajectory as a new conversation under the target home, keeping its conversation and trajectory
- * ids where they are UUIDs and its metadata and side tables where its header is unchanged since they were read.
+ * Write one ATIF trajectory as a new conversation under the target home, named by `conversationIdOf`, keeping its
+ * trajectory id where it is a UUID and its metadata and side tables where its header is unchanged since they were read.
  *
  * @returns the conversation id agy resumes by, and the database path
  * @throws {Error} the document holds no trajectory or more than one, a field the store has no home for is

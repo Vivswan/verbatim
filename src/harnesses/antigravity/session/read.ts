@@ -213,16 +213,19 @@ function orphanToolStep(step: StoredStep): Step {
   return { ...agentStep(step, [], [action]), extensions: recordOf(step) };
 }
 
-// The user's text parts are agy's text items; a store with none keeps the one response text.
+// The user's text parts are agy's text items while any of them says something; a store whose items say nothing (a
+// slash command is an item of its own beside an empty text chunk) keeps the one response text, as agy's own list
+// of the user's requests does.
 function userStep(step: StoredStep): Step {
   const input = step.payload.user_input ?? {};
   const items = (input.items ?? []).flatMap((item) =>
     typeof item.text === "string" ? [textPart(item.text)] : [],
   );
   const response = input.user_response ?? "";
-  if (items.length === 0 && response !== "") items.push(textPart(response));
+  const content =
+    items.every((item) => item.text === "") && response !== "" ? [textPart(response)] : items;
   const atif = envelopeOf(step, "user");
-  if (items.length > 0) atif.content = items;
+  if (content.length > 0) atif.content = content;
 
   return atif;
 }

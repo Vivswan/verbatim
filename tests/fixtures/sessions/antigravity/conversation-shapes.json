@@ -8,7 +8,7 @@
   "metadata": {
     "created_at": { "seconds": "1767312000" },
     "root_conversation_id": "d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1",
-    "workspace_uris": ["file:///home/user/shapes"],
+    "workspace_uris": ["file:///home/user/shapes", "file:///home/user/shapes-second"],
     "project_id": "default-cli-project"
   },
   "tables": {
@@ -175,6 +175,19 @@
           }
         },
         "user_input": {
+          "user_response": "/compact",
+          "items": [
+            {
+              "item": {
+                "slash_command": {
+                  "info": { "name": "compact", "type": "SLASH_COMMAND_TYPE_SYSTEM" }
+                },
+                "scope_item": "slash_command"
+              },
+              "chunk": "item"
+            },
+            { "text": "", "chunk": "text" }
+          ],
           "user_config": { "planner_config": { "plan_model": "MODEL_PLACEHOLDER_M341" } }
         },
         "step": "user_input"

@@ -1,13 +1,17 @@
 // Shared by the antigravity tests: the fixture paths, a scratch directory removed on every path, the fixture
-// database built into it, and the record extensions stripped from a document so the ATIF fields can be compared
-// on their own.
+// database built into it, the profile filled as the derive is handed it, and the record extensions stripped from a
+// document so the ATIF fields can be compared on their own.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { modelOf } from "../../../src/atif/model.ts";
 import type { AtifTrajectory, Extensible } from "../../../src/atif/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../src/atif/records.ts";
+import { harness } from "../../../src/harnesses/antigravity/harness.ts";
+import type { Placement, SessionDocument } from "../../../src/harnesses/records.ts";
 import type { JsonObject } from "../../../src/json.ts";
-import type { Profile } from "../../../src/profile/records.ts";
+import type { Profile, SlotValues } from "../../../src/profile/records.ts";
+import { fillProfile, localDate, rendererOf, slotValues } from "../../../src/profile/slots.ts";
 import { buildFixture } from "../../fixtures/sessions/antigravity/build.ts";
 
 export const FIXTURES = join(import.meta.dir, "../../fixtures/sessions/antigravity");
@@ -39,6 +43,43 @@ export async function profileFixture(): Promise<Profile> {
   return (await Bun.file(PROFILE).json()) as Profile;
 }
 
+/** A profile filled for one request, and the slot values it was filled by, which the derive is handed as well. */
+export interface FilledProfile {
+  readonly profile: Profile;
+  readonly values: SlotValues;
+}
+
+/** The two slot values a caller fixes, the CLI's `--model` and `--date`; the rest come from the placement and the rules. */
+export interface FixedSlots {
+  readonly model?: string;
+  readonly date?: string;
+}
+
+/**
+ * `profile` filled for a request on `document` in `placement`, as the CLI and the build hand it to the derive: the
+ * caller's model and date, else the document's model and today, through the slot rules.
+ *
+ * @throws {Error} neither the slots nor the document name a model
+ */
+export function filledFor(
+  profile: Profile,
+  document: SessionDocument,
+  placement: Placement,
+  slots: FixedSlots = {},
+): FilledProfile {
+  const model = slots.model ?? modelOf(document.trajectory);
+  if (model === undefined) throw new Error("the document names no model; give one in the slots");
+
+  const values = slotValues({
+    ...placement,
+    model,
+    date: slots.date ?? localDate(),
+    env: process.env,
+  });
+
+  return { profile: fillProfile(profile, values, rendererOf(harness)), values };
+}
+
 function withoutRecord<T extends Extensible>(owner: T): T {
   const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
   if (payload === undefined || !("record" in payload)) return owner;
@@ -67,4 +108,13 @@ export function withoutRecords(document: AtifTrajectory): AtifTrajectory {
       }),
     })),
   };
+}
+
+/** The same instant spelled otherwise: with the +00:00 offset, and without a fraction that is zero. */
+export function respellings(time: string): string[] {
+  const spellings = [time.replace(/Z$/, "+00:00")];
+  const unfractioned = time.replace(/\.0+Z$/, "Z");
+  if (unfractioned !== time) spellings.push(unfractioned);
+
+  return spellings;
 }

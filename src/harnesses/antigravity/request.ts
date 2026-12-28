@@ -1,23 +1,26 @@
-// The next-turn Chat Completions request as agy would send it. The profile's live request is the base: its wire
-// body is parsed, its slots filled by the profile's rules, and only what the trajectory and the placement decide
-// is recomputed, each by one rule here. The rules are what the probe showed on agy 1.6.4; the tests' profile
-// fixture holds the exemplar of each block they produce. A compaction is the `/compact` turn: the history, that
-// turn, and agy's summary instruction, which the profile's compaction body carries.
+// The next-turn Chat Completions request as agy would send it. The profile arrives with its measured fields filled
+// for this request, so its live request is the base: its wire body is parsed, and only what the trajectory and the
+// placement decide is recomputed, each by one rule here. The rules are what the probe showed on agy 1.6.4; the
+// tests' profile fixture holds the exemplar of each block they produce. A compaction is the `/compact` turn: the
+// history behind the compaction body's opening message, that turn, the notice, and agy's summary instruction, both
+// taken from the profile's compaction body.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
-import type { Action, Step, TrajectoryWithSteps } from "../../atif/records.ts";
+import { modelOf } from "../../atif/model.ts";
+import type { Action, Step } from "../../atif/records.ts";
 import { verbatimExtension } from "../../atif/records.ts";
 import type { JsonObject } from "../../json.ts";
 import { isJsonObject } from "../../json.ts";
-import type { Profile, SlotValues } from "../../profile/records.ts";
-import { fillRequest, localDate } from "../../profile/slots.ts";
+import type { Profile, SlotName, SlotValues } from "../../profile/records.ts";
+import { localDate } from "../../profile/slots.ts";
 import { openaiChat } from "../../request/dialects/openai-chat.ts";
 import type { Message, Request, SystemBlock } from "../../request/records.ts";
 import type { Placement, SessionDocument, Turn } from "../records.ts";
-import { INJECTED_SYSTEM_MESSAGE } from "./records.ts";
+import { INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "./records.ts";
 import { answered, instantOf, textOf } from "./session/util.ts";
+import { conversationIdOf } from "./session/write.ts";
 
 const SKILLS_DIR = join(".agents", "skills");
 const SKILL_FILE = "SKILL.md";
@@ -46,14 +49,30 @@ const COMPACT_TURN = "/compact";
 const TOOL_ERROR_PREFIX = "Encountered error in tool execution: ";
 const FRONTMATTER = /^---\r?\n(?<head>[\s\S]*?)\r?\n---/;
 const LOCAL_DATE = /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})$/;
+const UUID_IN_TEXT = new RegExp(UUID_SOURCE, "gi");
 
 /** The rule files agy reads from the workspace, in the order the derived prompt lists them. */
 export const RULE_FILES: readonly string[] = ["GEMINI.md", "AGENTS.md"];
 
-interface Skill {
+/** One skill as the prompt lists it: the frontmatter's name and description, and the SKILL.md path. */
+export interface Skill {
   readonly name: string;
   readonly path: string;
   readonly description: string;
+}
+
+/** The conversation the prompt names: the probe's own ids as the profile's prompt spells them, and the one to write. */
+interface ConversationName {
+  readonly probeIds: readonly string[];
+  readonly id: string;
+}
+
+/**
+ * A slot's text as agy prints it: a path slot resolved, since agy prints its cwd and home with no trailing
+ * separator and one would leave a double slash in every path built on it; any other value as it is.
+ */
+export function slotText(name: SlotName, value: string): string {
+  return name === "cwd" || name === "home" ? resolve(value) : value;
 }
 
 function pad(value: number): string {
@@ -160,9 +179,13 @@ function skillLine(skill: Skill): string {
   return `- ${skill.name} (${skill.path}): ${skill.description}`;
 }
 
-// The skills list sits between its header and the block's close; the workspace's own lines are rebuilt from the
-// placement, the built-in ones kept, and every skill sorted by name.
-function withSkills(prompt: string, workspace: string, skills: readonly Skill[]): string {
+/**
+ * The prompt with its skills list rebuilt: the workspace's own lines replaced by `skills`, the built-in ones kept,
+ * every skill sorted by name. Every path is normalized as `workspace` is, so a line is the workspace's own when it
+ * lies under the workspace's skills directory, and a kept line never carries the separator a filled slot brought.
+ * Pure: the placement's skills are read by the derive and handed in.
+ */
+export function withSkills(prompt: string, workspace: string, skills: readonly Skill[]): string {
   const header = prompt.indexOf(SKILLS_HEADER);
   if (header === -1) return prompt;
 
@@ -170,14 +193,25 @@ function withSkills(prompt: string, workspace: string, skills: readonly Skill[])
   const close = prompt.indexOf(SKILLS_CLOSE, listStart);
   if (close === -1) throw new Error("the system prompt's skills block has no closing tag");
 
-  const own = `${join(workspace, SKILLS_DIR)}/`;
+  const own = `${join(workspace, SKILLS_DIR)}${sep}`;
   const lines = prompt.slice(listStart, close).split("\n");
   const listed: Skill[] = [];
   const rest: string[] = [];
   for (const line of lines) {
     const groups = SKILL_LINE.exec(line)?.groups;
-    if (groups === undefined) rest.push(line);
-    else if (!(groups.path as string).startsWith(own)) listed.push(groups as unknown as Skill);
+    if (groups === undefined) {
+      rest.push(line);
+      continue;
+    }
+
+    const path = resolve(groups.path as string);
+    if (!path.startsWith(own)) {
+      listed.push({
+        name: groups.name as string,
+        path,
+        description: groups.description as string,
+      });
+    }
   }
   const sorted = [...listed, ...skills].sort(byName).map(skillLine);
 
@@ -201,13 +235,68 @@ function withUserRules(prompt: string, workspace: string): string {
   return stripped.replace(SKILLS_CLOSE, () => `${SKILLS_CLOSE}${block}`);
 }
 
-function systemBlocks(blocks: readonly SystemBlock[], workspace: string): SystemBlock[] {
+// agy sends its system prompt as a content list of one text part; a block whose text is rewritten keeps that
+// spelling, so the wire carries the new text where the live request carries its own.
+function withText(block: SystemBlock, text: string): SystemBlock {
+  const content = block.extras?.content;
+  if (!Array.isArray(content) || content.length !== 1 || !isJsonObject(content[0])) {
+    return { ...block, text };
+  }
+
+  return { ...block, text, extras: { ...block.extras, content: [{ ...content[0], text }] } };
+}
+
+// The prompt names the conversation agy runs, twice on 1.6.4 (its id line and its artifact directory); the probe's
+// own id is every UUID the profile's unstable spans lie in, and the derive writes the id the session is written
+// under in its place, so the span matches by rule and not by where it sits.
+function probeConversationIds(profile: Profile): string[] {
+  const ids = new Set<string>();
+  for (const match of profile.prompt.text.matchAll(UUID_IN_TEXT)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (profile.prompt.unstable.some((span) => span.start >= start && span.end <= end)) {
+      ids.add(match[0]);
+    }
+  }
+
+  return [...ids];
+}
+
+function conversationNameOf(
+  profile: Profile,
+  id: string | undefined,
+): ConversationName | undefined {
+  if (id === undefined) return undefined;
+  const probeIds = probeConversationIds(profile);
+
+  return probeIds.length === 0 ? undefined : { probeIds, id };
+}
+
+function withConversation(text: string, conversation: ConversationName | undefined): string {
+  if (conversation === undefined) return text;
+
+  return conversation.probeIds.reduce(
+    (out, probeId) => out.replaceAll(probeId, conversation.id),
+    text,
+  );
+}
+
+function systemBlocks(
+  blocks: readonly SystemBlock[],
+  workspace: string,
+  conversation: ConversationName | undefined,
+): SystemBlock[] {
   const skills = workspaceSkills(workspace);
 
-  return blocks.map((block) => ({
-    ...block,
-    text: withUserRules(withSkills(block.text, workspace, skills), workspace),
-  }));
+  return blocks.map((block) =>
+    withText(
+      block,
+      withConversation(
+        withUserRules(withSkills(block.text, workspace, skills), workspace),
+        conversation,
+      ),
+    ),
+  );
 }
 
 function timeOf(field: string, iso: string): Date {
@@ -258,11 +347,18 @@ function isInjectedSystemMessage(step: Step): boolean {
   );
 }
 
-/** What the history walk carries from step to step. */
+/** What the history walk carries from step to step, and what its first message came from once one is there. */
 interface History {
   readonly messages: Message[];
   readonly requests: string[];
   settingsShown: boolean;
+  opening?: "user" | "summary" | "other";
+}
+
+/** The messages a history walk produced, and what the first of them came from. */
+interface HistoryWalk {
+  readonly messages: Message[];
+  readonly opening: History["opening"];
 }
 
 function stepTime(step: Step, now: Date): Date {
@@ -276,37 +372,33 @@ function addStep(history: History, step: Step, model: string, now: Date): void {
   if (step.compaction !== undefined) {
     history.messages.length = 0;
     history.messages.push(text(contextSummary(step, history.requests, stepTime(step, now))));
-  } else if (step.source === "user") {
+    history.opening = "summary";
+    return;
+  }
+
+  const added: Message[] = [];
+  if (step.source === "user") {
     const userText = textOf(step.content);
     const change = history.settingsShown ? "" : settingsChange(model);
-    history.messages.push(text(`${userRequest(userText, stepTime(step, now))}${change}`));
+    added.push(text(`${userRequest(userText, stepTime(step, now))}${change}`));
     history.requests.push(userText);
     history.settingsShown = true;
   } else if (step.source === "agent") {
-    history.messages.push(...assistantMessages(step));
+    added.push(...assistantMessages(step));
   } else if (isInjectedSystemMessage(step)) {
-    history.messages.push(text(systemMessage(textOf(step.content))));
+    added.push(text(systemMessage(textOf(step.content))));
   }
+  if (history.messages.length === 0 && added.length > 0) {
+    history.opening = step.source === "user" ? "user" : "other";
+  }
+  history.messages.push(...added);
 }
 
-function historyMessages(steps: readonly Step[], model: string, now: Date): Message[] {
+function historyMessages(steps: readonly Step[], model: string, now: Date): HistoryWalk {
   const history: History = { messages: [], requests: [], settingsShown: false };
   for (const step of steps) addStep(history, step, model, now);
 
-  return history.messages;
-}
-
-// The gateway model id is the caller's slot value, else the trajectory's: its agent's model, or the first model a
-// step names.
-function modelOf(trajectory: TrajectoryWithSteps, slots: SlotValues): string {
-  const named =
-    slots.model ??
-    trajectory.trajectory.agent.model?.name ??
-    trajectory.steps.find((step) => step.model?.name !== undefined)?.model?.name;
-  if (named === undefined)
-    throw new Error("the trajectory names no model, so there is no model to ask for");
-
-  return named;
+  return { messages: history.messages, opening: history.opening };
 }
 
 // The turn's instant: the date slot, else today, at midnight local; a derivation never reads the wall clock's time.
@@ -327,19 +419,34 @@ function turnTime(date: string): Date {
   return time;
 }
 
-// The compaction body's last message is agy's summary instruction, the one part of it a trajectory never changes.
-function compactionInstruction(profile: Profile): Message {
+/** The two parts of a compaction request no trajectory changes: what agy opens the history with, and its summary instruction at the end. */
+interface CompactionFrame {
+  readonly opening: Message;
+  readonly instruction: Message;
+}
+
+// The compaction body's first message stands in for the first history message (`Continue` on 1.6.4), and its last
+// is agy's summary instruction.
+function compactionFrame(compaction: Request): CompactionFrame {
+  const opening = compaction.messages?.[0];
+  const instruction = compaction.messages?.at(-1);
+  if (opening === undefined || instruction === undefined) {
+    throw new Error("the profile's compaction request has no messages");
+  }
+
+  return { opening, instruction };
+}
+
+// The live body the turn clones from: the compaction body for a compaction, else the turn body.
+function baseOf(profile: Profile, turn: Turn): Request {
+  if (turn.type !== "compact") return openaiChat.parse(profile.request.turn, profile.harness);
   if (profile.request.compact === null) {
     throw new Error(
       "the profile holds no compaction request; the probe build found none for this version",
     );
   }
 
-  const parsed = openaiChat.parse(profile.request.compact, profile.harness);
-  const last = parsed.messages?.at(-1);
-  if (last === undefined) throw new Error("the profile's compaction request has no messages");
-
-  return last;
+  return openaiChat.parse(profile.request.compact, profile.harness);
 }
 
 /**
@@ -362,37 +469,31 @@ export function deriveRequest(
       `antigravity derives one trajectory per conversation; the document has ${trajectories.length}`,
     );
   }
-  // agy's cwd never ends in a separator; a placement's workspace spelled with one would leave a double slash
-  // in every path the slot fills and defeat the prefix that tells the probe's own skill lines apart.
   const workspace = resolve(placement.workspace);
-  const model = modelOf(trajectory, slots);
-  const date = slots.date ?? localDate();
-  const now = turnTime(date);
+  const model = slots.model ?? modelOf(document.trajectory);
+  if (model === undefined) {
+    throw new Error("the trajectory names no model, so there is no model to ask for");
+  }
+
+  const now = turnTime(slots.date ?? localDate());
   const { steps } = trajectory;
   const firstUser = !steps.some((step: Step) => step.source === "user");
   const change = firstUser ? settingsChange(model) : "";
   const turnText = turn.type === "compact" ? COMPACT_TURN : turn.text;
+  // The notice says the server restarted; a conversation agy starts on this turn gets none.
+  const notice = steps.length === 0 ? [] : [text(systemMessage(resumeNotice(now)))];
+  const base = baseOf(profile, turn);
+  const history = historyMessages(steps, model, now);
+  const frame = turn.type === "compact" ? compactionFrame(base) : undefined;
+  // Measured on a history that opens with a user turn; one that opens with a context summary keeps it.
+  if (frame !== undefined && history.opening === "user") history.messages[0] = frame.opening;
   const messages = [
-    ...historyMessages(steps, model, now),
+    ...history.messages,
     text(`${userRequest(turnText, now)}${change}`),
-    text(systemMessage(resumeNotice(now))),
+    ...notice,
+    ...(frame === undefined ? [] : [frame.instruction]),
   ];
+  const conversation = conversationNameOf(profile, conversationIdOf(trajectory));
 
-  const wire = turn.type === "compact" ? profile.request.compact : profile.request.turn;
-  const base = openaiChat.parse(wire ?? profile.request.turn, profile.harness);
-  const values: SlotValues = {
-    ...slots,
-    cwd: workspace,
-    home: placement.home,
-    model,
-    date,
-  };
-  const instruction = turn.type === "compact" ? [compactionInstruction(profile)] : [];
-  const filled = fillRequest({ ...base, messages: instruction }, profile.prompt.slots, values);
-
-  return {
-    ...filled,
-    system: systemBlocks(filled.system ?? [], workspace),
-    messages: [...messages, ...(filled.messages ?? [])],
-  };
+  return { ...base, system: systemBlocks(base.system ?? [], workspace, conversation), messages };
 }
