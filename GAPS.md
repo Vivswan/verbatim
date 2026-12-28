@@ -180,22 +180,26 @@ Nothing measured yet: the probe suite has not run through the profile build.
 
 ## antigravity
 
+Measured by hand-driven runs of agy 1.6.4 inside the `unshare` fence against the recorder, through agy's gateway mode (`AGY_LLM_GATEWAY_*`, Chat Completions) with no account; each line is one observation and the control that would have shown it false.
+
+- `home`: `HOME` alone moves the store to `<home>/.gemini/antigravity-cli`. Control: the fenced temp home held the conversation, and the real home was never read.
+- `resume`: `agy --conversation <id> -p` continues a conversation inside the fence with nothing but the gateway reachable. Control: with loopback down the gateway call failed with "network is unreachable" and the run ended in ERROR_MESSAGE steps, so an attempt to leave the fence is loud.
+- `writer`: a conversation verbatim wrote resumes the same way, and the captured request's messages are byte-equal to agy's own resume of the conversation it wrote itself, the local-time slot aside. Control: the same comparison against a run whose first user step lacked agy's configuration snapshot differed in one block, the settings change, so the comparison does see a missing field.
+- `quiet`: the environment sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (https://antigravity.google/docs/cli/troubleshooting/), and agy writes `telemetry_force_disabled` into a fresh home itself with no account. Control: a run without the variable showed the updater attempting and failing inside the fence (`updater/update_status.json`).
+- `fetch`: the vendor's install script pins no version; it installs whatever `manifests/<os>_<arch>.json` names, so `fetch` refuses any other version by name. Control: the script's own text, read in full.
+- `compaction`: `agy --conversation <id> -p "/compact"` compacts headless, as https://antigravity.google/docs/commands/compact/ documents: the request carries the history, the `/compact` turn, the notice, and agy's summary instruction; the store gains a CHECKPOINT step; the next turn opens with a `<CONTEXT_SUMMARY>` block instead of the history. Control: the recorder captured the compaction request inside the fence and the checkpoint decoded from the database; a plain turn produced neither.
+- `store`: the store is read through the `.proto` closure the agy-reader project recovered from the 1.6.4 release binary, compiled into `src/harnesses/antigravity/session/descriptor.json` by `scripts/build_antigravity_descriptor.ts` at a pinned upstream commit; the transcript mirror under `brain/<id>/.system_generated/logs/` is the cross-check, never the source. Control: every field the mirror prints agreed with the decoded database on the probe's conversations.
+
 ### slots
 
-- `cwd` the working directory the conversation claims
-- `date` today's date
-- `model` the model id
-- `os` the operating system line
-- `shell` the shell the harness reports
-- `git` whether the workspace is a git repository, and its branch
-- `home` paths under the harness's home directory
-- `token-budget` the context budget the harness states
+- `cwd` the workspace path in the rule file paths and the workspace skill paths of the system prompt
+- `home` the home path in the built-in skill paths of the system prompt
+- `date` the local wall-clock time with offset in every user turn's `<ADDITIONAL_METADATA>` block and in a context summary's `generated at`, and the UTC second in the resume notice's `timestamp=`; the derived turn's time is the date slot at 00:00:00 local, never the wall clock
+- `model` the gateway model id in the first turn's `<USER_SETTINGS_CHANGE>` block
 
 ### unstable
 
-- `step-id` step ids
-- `timestamp` step timestamps
-- `conversation-id` the conversation id
+- `timestamp` the two time slots above are the only run-to-run variation seen in the request; the store's own ids (conversation, trajectory, execution, message) never reach the request
 
 ### open
 
@@ -203,8 +207,27 @@ Nothing measured yet.
 
 ### unverified
 
-- `probe` the probe suite has not run against this harness; every slot above is a declared rule, not a measurement
-- `writer` nothing writes the conversation database but the harness; `to` and `request` ship only once a written conversation resumes inside the fence and the captured request carries the history, and refuse with that reason until then; `from` and `prefetch` ship either way
-- `resume` whether resuming a conversation headless also asks the vendor's backend is unverified
-- `store` the step records are a private protobuf schema, read through a recovered description
-- `compaction` no compaction trigger is known
+- `probe` the probe suite has not run through the profile build; the rules above come from the hand-driven runs
+- `resume-start` agy refuses to resume an id it never saw ("conversation not found"), so a session the home lacks is written empty under that id and agy starts it on the first turn; that the first turn's request then equals a plain `agy -p` run's is unmeasured
+- `thinking-replay` how a stored thinking text goes back through the gateway is unmeasured; the derived request omits it
+- `error-replay` whether an ERROR_MESSAGE step is replayed in later requests is unmeasured; the derived request omits it
+- `rule-files` only a workspace AGENTS.md was seen; the derived request lists GEMINI.md before AGENTS.md and reads neither from ancestor directories
+- `skills` the skills list is rebuilt from `.agents/skills/*/SKILL.md` in the workspace, sorted by name among the built-in ones, as one run with one workspace skill showed
+- `memory` agy keeps no memory file kind, so the suite has no memory step
+- `atif-fields` the store has a home only for the fields the reader exposes, listed under `atif-kept`; the writer refuses any other ATIF field by its path, and drops extensions outside the verbatim namespace, document-level extensions, and blobs without a word, pending one policy for every plug-in
+- `atif-kept` a trajectory's agent name and version, start time, and environment cwd; a step's source, times, content, actions, model name, five token counts, response id, error code and message, stop reason, and compaction summary; an action's id, name, arguments, text output, errored flag, error, and times; a part's text, reasoning text and signature, and action marker
+- `compaction-fields` agy's checkpoint holds the summary and nothing else a compaction may say (trigger, boundary, token counts); the `/compact` user step before it is the trigger, and the writer refuses any other compaction field by its path
+- `context-summary` the `<CONTEXT_SUMMARY>` block after a compaction lists the user requests before it; whether agy caps that list, and what it sends when a conversation holds more than one checkpoint, is unmeasured
+- `rule-locations` only a workspace `AGENTS.md` and `GEMINI.md` are read; the other locations agy documents are not: `.agents/AGENTS.md`, `.agents/GEMINI.md`, `.agents/rules/*.md`, `.agents/rules.json`, `.agents/skills.json`, the legacy `.agent/` tree, `~/.gemini/GEMINI.md`, `~/.gemini/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.gemini/config/rules`, `~/.gemini/config/skills`, `~/.agents/skills`, and plugins
+- `model-name` the store keeps agy's placeholder for the gateway model (`MODEL_PLACEHOLDER_M341`), not the gateway name; the ATIF step's model name is that placeholder, and the mirror carries the gateway name; a model name outside agy's enum is written to the step's `model_info.model_name`, which agy's own steps do not carry, and whether agy replays such a step is unmeasured
+- `subagents` a subagent's conversation is its own database; it is not read as a sibling trajectory
+- `headless-listing` since 1.6.4 a conversation created with `-p` shows in `/resume` and the Agent View (showHeadlessSessions is on by default) but stays out of `@conversation:` autocomplete, `session/list` under `agy acp`, and search until resumed interactively, per the CLI changelog; `locate` reads the directory and is unaffected
+- `changed-steps` a step unchanged since the reader produced it is written from the record it retained, so agy's own fields (render info, retry info, the error effect, the configuration snapshot) survive; a step changed in ATIF is rendered from the ATIF and the profile's blanked exemplar, and those fields are dropped for that step
+- `read-back` before anything is written the whole conversation is decoded back and read as the reader would read it, and the first field that is not the document as given (extensions aside, times by instant to every digit) refuses by path: an empty text the wire drops, an enum's zero name, a fraction digit or leap second the store cannot keep, a result a neighbouring step would claim
+- `header-fields` the trajectory row, metadata, and side tables come from the record while the header is unchanged since read, with only the ids, the first workspace URI, and the start rewritten; a changed header renders from the exemplar, and its further workspace URIs, source, and side tables are gone
+- `part-boundaries` agy keeps one response text, one thinking text, and one signature per model step, in the reader's order (reasoning, text, action markers), one message per system step, one result text per action, and the user's text parts as items; the read-back refuses a changed step that has more, or has them out of that order, by the first part's path
+- `empty-lists` the reader gives no key where the store holds nothing, so a changed step's `content: []`, `actions: []`, or an action's `output: []` refuses by that path; the same with no key reads back as given
+- `zero-counts` agy's wire drops a zero token count and a zero error code, keeps an error code in 32 bits, and keeps a count as a decimal a JSON number past the safe integers cannot spell; the writer refuses a rendered step whose metrics carry a 0 or a count past 2^53, or whose error code is 0 or above 4294967295, naming the path
+- `parallel-results` the results of parallel calls are read by id and written back in the order the store held them; which order agy sends them in when they were stored out of call order is unmeasured
+- `side-tables` gen_metadata, executor_metadata, parent_references, and battle_mode_infos ride on the trajectory's record as read and are written back whole; agy decodes them on resume (a row that is not its protobuf makes it report the conversation as not found), so only rows read from agy's own store are ever written, and a trajectory from elsewhere writes them empty, which the fenced start of a fresh id shows agy accepts
+- `media` agy's store carries images through its own media store, which no probe has exercised; a document's blobs are not written

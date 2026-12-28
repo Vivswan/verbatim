@@ -49,6 +49,7 @@
     "ajv-formats": "3.0.1",
     "diff": "10.0.1",
     "package-directory": "8.2.0",
+    "protobufjs": "8.8.1",
     "tar": "8.2.2",
     "which": "7.0.0",
     "write-file-atomic": "8.0.0",

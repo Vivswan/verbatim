@@ -1,0 +1,114 @@
+// One record of each kind the writer clones, taken from the plug-in's own probe conversation with its identity
+// blanked: the step kinds by their decoded payloads, and the trajectory metadata. The build stores them under
+// `Profile.exemplars`; a trajectory from another harness is written from them, so what agy needs beside the text
+// (its configuration snapshot on a user step, its source metadata on the trajectory) comes from agy itself.
+
+import type { JsonObject } from "../../../json.ts";
+import type { Exemplars } from "../../../profile/records.ts";
+import type { SessionFiles } from "../../records.ts";
+import type { StepKind, StepPayload, StoredStep, TrajectoryMetadata } from "../records.ts";
+import { EXEMPLAR, KIND_OF_TYPE } from "../records.ts";
+import { readConversation } from "./store.ts";
+
+// What names the probe run rather than the kind: times, ids, and the text and calls the writer sets itself.
+const BLANKED_METADATA = [
+  "created_at",
+  "viewable_at",
+  "finished_generating_at",
+  "last_completed_chunk_at",
+  "started_at",
+  "completed_at",
+  "tool_call",
+  "model_usage",
+  "execution_id",
+  "model_api_content_id",
+  "internal_metadata",
+  "source_trajectory_step_info",
+];
+const BLANKED_BODY: Readonly<Record<string, readonly string[]>> = {
+  user_input: ["user_response", "items", "client_message_id"],
+  planner_response: [
+    "response",
+    "modified_response",
+    "thinking",
+    "raw_thinking",
+    "thinking_signature",
+    "message_id",
+    "provider_assigned_message_id",
+    "tool_calls",
+    "stop_reason",
+  ],
+  generic: ["args", "result"],
+  system_message: ["message", "agent_message", "render_info"],
+  error_message: ["error", "effect"],
+  checkpoint: [
+    "session_summary",
+    "included_step_index_end",
+    "captured_user_requests",
+    "summary_prompt_content_id",
+    "summary_content_id",
+  ],
+};
+const BLANKED_TRAJECTORY = ["created_at", "root_conversation_id", "initialization_state_id"];
+
+function without(record: object, keys: readonly string[]): JsonObject {
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (!keys.includes(key)) kept[key] = value;
+  }
+
+  return kept as JsonObject;
+}
+
+function blankedPayload(payload: StepPayload): StepPayload {
+  const blanked: Record<string, unknown> = without(payload, ["error", "step"]);
+  if (payload.metadata !== undefined)
+    blanked.metadata = without(payload.metadata, BLANKED_METADATA);
+  const body = payload.step;
+  const held =
+    body === undefined ? undefined : (payload as unknown as Record<string, unknown>)[body];
+  if (body !== undefined && typeof held === "object" && held !== null) {
+    blanked[body] = without(held, BLANKED_BODY[body] ?? []);
+  }
+
+  return blanked as unknown as StepPayload;
+}
+
+function blankedStep(step: StoredStep): JsonObject {
+  return {
+    columns: { ...step.columns, idx: 0 },
+    payload: blankedPayload(step.payload),
+  } as unknown as JsonObject;
+}
+
+function blankedTrajectory(metadata: TrajectoryMetadata): JsonObject {
+  const blanked: Record<string, unknown> = without(metadata, BLANKED_TRAJECTORY);
+  if (Array.isArray(metadata.workspaces)) {
+    blanked.workspaces = [{ workspace_folder_absolute_uri: "file://{cwd}", repository: {} }];
+  }
+  blanked.workspace_uris = ["file://{cwd}"];
+
+  return blanked as JsonObject;
+}
+
+/**
+ * The exemplars of a probe conversation: the first step of each kind, and the trajectory metadata, identity
+ * blanked.
+ *
+ * @throws {Error} the conversation is not a store of the version this plug-in reads
+ */
+export async function exemplars(files: SessionFiles): Promise<Exemplars> {
+  const [path] = files.paths;
+  if (path === undefined) throw new Error(`conversation ${files.sessionId} has no database path`);
+
+  const conversation = readConversation(path);
+  const found: Record<string, JsonObject> = {
+    [EXEMPLAR.trajectoryMetadata]: blankedTrajectory(conversation.metadata),
+  };
+  for (const step of conversation.steps) {
+    const kind = KIND_OF_TYPE[step.payload.type as StepKind];
+    if (kind !== undefined && !(kind in found)) found[kind] = blankedStep(step);
+  }
+
+  return found;
+}

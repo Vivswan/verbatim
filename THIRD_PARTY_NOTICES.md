@@ -209,3 +209,33 @@ They are licensed under the Apache License, Version 2.0, reproduced in full belo
    See the License for the specific language governing permissions and
    limitations under the License.
 ```
+
+## Antigravity conversation store descriptor
+
+The file `src/harnesses/antigravity/session/descriptor.json` is the protobuf schema of the Antigravity CLI's conversation store: the messages and enums its three stored message types reach, compiled by `scripts/build_antigravity_descriptor.ts` from the `.proto` sources of the agy-reader project at https://github.com/mjacobs/agy-reader, commit 8eabeb067b1c5dbe24257b8066829d28ed1029ca, directory `artifacts/proto-snapshots/agy-1.6.4-043f28fec0cb/proto`, into protobufjs's JSON form. It is part of this package. The descriptors were extracted by that project from Google's released agy binary and describe Google's wire format.
+
+The agy-reader project is licensed under the MIT License, reproduced in full below.
+
+```text
+MIT License
+
+Copyright (c) 2026 Matthew Jacobs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

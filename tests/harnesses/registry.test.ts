@@ -44,7 +44,7 @@ function patternFor(words: readonly string[]): RegExp {
 
 function mentionsOutsideOwnFolder(root: string): string[] {
   const findings: string[] = [];
-  for (const path of pathsUnder(root, (entry) => entry.isFile())) {
+  for (const path of pathsUnder(root, (entry) => entry.isFile() && entry.name.endsWith(".ts"))) {
     if (path === REGISTRY) continue;
 
     const text = wordsOf(readFileSync(join(root, path), "utf8"));
@@ -61,7 +61,7 @@ test("no harness name appears under src/ outside its own folder and the registry
   expect(mentionsOutsideOwnFolder(SRC)).toEqual([]);
 });
 
-test("every spelling is seen, a cross-harness mention included; unrelated names and allowed places pass", () => {
+test("every spelling is seen, a cross-harness mention included; unrelated names, data files, and allowed places pass", () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-registry-guard-"));
   try {
     mkdirSync(join(root, "sandbox"));
@@ -80,6 +80,10 @@ test("every spelling is seen, a cross-harness mention included; unrelated names 
       "const home = env.CODEX_HOME; // unlike Claude Code's\n",
     );
     writeFileSync(join(root, REGISTRY), 'import { harness as codex } from "./codex/harness.ts";\n');
+    writeFileSync(
+      join(root, "harnesses", "codex", "descriptor.json"),
+      '{"enum": "MODEL_CODEX_LEGACY", "note": "opencode and antigravity"}\n',
+    );
 
     expect(mentionsOutsideOwnFolder(root)).toEqual([
       "harnesses/codex/launch.ts names claude-code",

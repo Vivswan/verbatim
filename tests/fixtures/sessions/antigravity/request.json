@@ -1,0 +1,205 @@
+{
+  "harness": {
+    "name": "antigravity",
+    "version": "1.6.4"
+  },
+  "model": "MODEL_PLACEHOLDER_M341",
+  "system": [
+    {
+      "text": "<identity>\nYou are an example assistant working with a USER in {workspace}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({workspace}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n- zeta-skill ({workspace}/.agents/skills/zeta-skill/SKILL.md): The last skill by name.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{workspace}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{workspace}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n"
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "<USER_REQUEST>\nRead notes.txt, then the missing one.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to MODEL_PLACEHOLDER_M341. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Reading it."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "read_file",
+          "arguments": {
+            "Path": "/home/user/project/notes.txt"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "tool_result",
+          "call_id": "call_1",
+          "parts": [
+            {
+              "type": "text",
+              "text": "{\"output\":\"Showing lines 1-1 of 1\\nalpha line\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Now the missing one."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_2",
+          "name": "read_file",
+          "arguments": {
+            "Path": "/home/user/project/missing.txt"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "tool_result",
+          "call_id": "call_2",
+          "parts": [
+            {
+              "type": "text",
+              "text": "{\"error\":\"Encountered error in tool execution: file does not exist\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "text",
+          "text": "All done."
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "<USER_REQUEST>\nOne more turn.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={utc} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Resumed reply."
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Both at once."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_5",
+          "name": "read_file",
+          "arguments": {
+            "Path": "/home/user/project/notes.txt"
+          }
+        },
+        {
+          "type": "tool_call",
+          "id": "call_6",
+          "name": "read_file",
+          "arguments": {
+            "Path": "/home/user/project/AGENTS.md"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "tool_result",
+          "call_id": "call_5",
+          "parts": [
+            {
+              "type": "text",
+              "text": "{\"output\":\"Showing lines 1-1 of 1\\nalpha line\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "tool_result",
+          "call_id": "call_6",
+          "parts": [
+            {
+              "type": "text",
+              "text": "{\"output\":\"Showing lines 1-3 of 3\\n# AGENTS.md\\n\\nAnswer in one short line.\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "<USER_REQUEST>\nSay hello.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={utc} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>"
+        }
+      ]
+    }
+  ],
+  "params": {
+    "max_tokens": 4096,
+    "stream": true,
+    "extras": {
+      "stream_options": {
+        "include_usage": true
+      }
+    }
+  }
+}

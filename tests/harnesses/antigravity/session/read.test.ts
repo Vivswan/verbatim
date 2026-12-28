@@ -1,0 +1,319 @@
+// A reader change that dropped a field, paired a tool result with the wrong call, or stopped marking the text agy
+// injects would still produce a valid document; these pin each step kind's ATIF against a hand-authored
+// expectation and every record against the stored step it came from.
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import type { AtifTrajectory, VerbatimTrajectoryExtension } from "../../../../src/atif/records.ts";
+import { verbatimExtension } from "../../../../src/atif/records.ts";
+import type { Conversation } from "../../../../src/harnesses/antigravity/records.ts";
+import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { writeConversation } from "../../../../src/harnesses/antigravity/session/store.ts";
+import type { JsonObject } from "../../../../src/json.ts";
+import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { CONVERSATION, EXPECTED_ATIF, fixtureDb, withoutRecords, withScratch } from "../shared.ts";
+
+// Every record the reader placed, on steps and on actions, back in store order.
+function recordsInOrder(document: AtifTrajectory): unknown[] {
+  const records: Conversation["steps"][number][] = [];
+  for (const step of document.trajectories[0]?.steps ?? []) {
+    const own = verbatimExtension("step", step)?.record;
+    if (own !== undefined) records.push(own as unknown as Conversation["steps"][number]);
+    for (const action of step.actions ?? []) {
+      const record = verbatimExtension("action", action)?.record;
+      if (record !== undefined) records.push(record as unknown as Conversation["steps"][number]);
+    }
+  }
+
+  return records.sort((a, b) => a.columns.idx - b.columns.idx);
+}
+
+test("the fixture conversation reads into the expected ATIF document, records aside", async () => {
+  const expected = (await Bun.file(EXPECTED_ATIF).json()) as AtifTrajectory;
+  const { trajectory } = await withScratch((dir) => readTrajectory(fixtureDb(dir)));
+
+  expect(withoutRecords(trajectory)).toEqual(expected);
+});
+
+test("every stored step is carried by the step or action it became, nothing dropped", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const { trajectory: document } = await withScratch((dir) => readTrajectory(fixtureDb(dir)));
+
+  expect(recordsInOrder(document)).toEqual([...fixture.steps]);
+  expect(verbatimExtension("trajectory", document.trajectories[0]?.trajectory ?? {})).toEqual({
+    harness: { name: "antigravity", version: "1.6.4" },
+    record: {
+      trajectory: { ...fixture.trajectory },
+      metadata: fixture.metadata,
+      tables: fixture.tables,
+    },
+  } as unknown as VerbatimTrajectoryExtension);
+});
+
+test("a tool step answering no call of the step before it becomes a model step holding that one action", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const orphan: Conversation = {
+    ...fixture,
+    steps: fixture.steps.map((step) =>
+      step.columns.idx === 2
+        ? {
+            ...step,
+            payload: {
+              ...step.payload,
+              metadata: {
+                ...step.payload.metadata,
+                tool_call: { id: "call_x", name: "read_file", arguments_json: "{}" },
+              },
+            },
+          }
+        : step,
+    ),
+  };
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "orphan.db");
+    writeConversation(path, orphan);
+
+    return readTrajectory(path);
+  });
+  const steps = trajectory.trajectories[0]?.steps ?? [];
+
+  expect(steps).toHaveLength(10);
+  expect(steps[1]?.actions?.[0]?.output).toBeUndefined();
+  expect(steps[2]).toMatchObject({
+    source: "agent",
+    start_time: "2026-01-01T00:00:02.300000000Z",
+    content: [{ type: "action", action_id: "call_x" }],
+    actions: [
+      {
+        action_id: "call_x",
+        name: "read_file",
+        output: [{ type: "text", text: "Showing lines 1-1 of 1\nalpha line" }],
+      },
+    ],
+  });
+  expect(verbatimExtension("action", steps[2]?.actions?.[0] ?? {})).toBeUndefined();
+  expect(verbatimExtension("step", steps[2] ?? {})?.record).toEqual(
+    orphan.steps[2] as unknown as JsonObject,
+  );
+});
+
+test("an answered call whose output is empty text keeps an empty output, not none", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const silent: Conversation = {
+    ...fixture,
+    steps: fixture.steps.map((step) =>
+      step.columns.idx === 2
+        ? {
+            ...step,
+            payload: { ...step.payload, generic: { ...step.payload.generic, result: {} } },
+          }
+        : step,
+    ),
+  };
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "silent.db");
+    writeConversation(path, silent);
+
+    return readTrajectory(path);
+  });
+
+  expect(trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.output).toEqual([
+    { type: "text", text: "" },
+  ]);
+});
+
+test("a second result for the same call stays a step of its own with its record, never dropped", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const second = fixture.steps[2] as Conversation["steps"][number];
+  const doubled: Conversation = {
+    ...fixture,
+    steps: fixture.steps
+      .flatMap((step) => (step.columns.idx === 2 ? [step, second] : [step]))
+      .map((step, idx) => ({ ...step, columns: { ...step.columns, idx } })),
+  };
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "doubled.db");
+    writeConversation(path, doubled);
+
+    return readTrajectory(path);
+  });
+  const steps = trajectory.trajectories[0]?.steps ?? [];
+
+  expect(steps).toHaveLength(10);
+  expect(steps[1]?.actions).toHaveLength(1);
+  expect(steps[2]?.actions?.[0]?.action_id).toBe("call_1");
+  expect(verbatimExtension("step", steps[2] ?? {})?.record).toMatchObject({ columns: { idx: 3 } });
+});
+
+test("two calls sharing an id take their results by position, and a call beyond the results stays unanswered", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const planner = fixture.steps[1] as Conversation["steps"][number];
+  const result = fixture.steps[2] as Conversation["steps"][number];
+  const call = planner.payload.planner_response?.tool_calls?.[0];
+  if (call === undefined) throw new Error("the fixture's second step has no call");
+
+  const twin = { ...call, arguments_json: '{"Path":"/home/user/project/other.txt"}' };
+  const shared: Conversation = {
+    ...fixture,
+    steps: [
+      fixture.steps[0] as Conversation["steps"][number],
+      {
+        ...planner,
+        payload: {
+          ...planner.payload,
+          planner_response: { ...planner.payload.planner_response, tool_calls: [call, twin] },
+        },
+      },
+      result,
+      ...fixture.steps.slice(3),
+    ].map((step, idx) => ({ ...step, columns: { ...step.columns, idx } })),
+  };
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "shared.db");
+    writeConversation(path, shared);
+
+    return readTrajectory(path);
+  });
+  const actions = trajectory.trajectories[0]?.steps[1]?.actions ?? [];
+
+  expect(actions).toHaveLength(2);
+  expect(actions[0]?.output).toEqual([
+    { type: "text", text: "Showing lines 1-1 of 1\nalpha line" },
+  ]);
+  expect(actions[0]?.arguments).toEqual({ Path: "/home/user/project/notes.txt" });
+  expect(actions[1]?.arguments).toEqual({ Path: "/home/user/project/other.txt" });
+  expect(actions[1]?.output).toBeUndefined();
+  expect(trajectory.trajectories[0]?.steps).toHaveLength(9);
+});
+
+test("a checkpoint reads as a compaction step with its summary, model, and usage", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const checkpoint: Conversation["steps"][number] = {
+    columns: { idx: 13, step_format: 0, has_subtrajectory: 0 },
+    payload: {
+      type: "CORTEX_STEP_TYPE_CHECKPOINT",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: {
+        created_at: { seconds: "1767225710" },
+        source: "CORTEX_STEP_SOURCE_SYSTEM",
+        model_usage: { model: "MODEL_PLACEHOLDER_M341", input_tokens: "50", output_tokens: "9" },
+      },
+      checkpoint: {
+        session_summary: "<summary>Read notes.txt; the missing file was missing.</summary>",
+        included_step_index_end: 13,
+        captured_user_requests: [{ text: "Read notes.txt, then the missing one." }],
+      },
+    },
+  };
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "compacted.db");
+    writeConversation(path, { ...fixture, steps: [...fixture.steps, checkpoint] });
+
+    return readTrajectory(path);
+  });
+  const step = trajectory.trajectories[0]?.steps.at(-1);
+
+  expect(step).toMatchObject({
+    source: "system",
+    start_time: "2026-01-01T00:01:50.000000000Z",
+    model: { name: "MODEL_PLACEHOLDER_M341" },
+    metrics: { input_tokens: 50, output_tokens: 9 },
+    compaction: { summary: "<summary>Read notes.txt; the missing file was missing.</summary>" },
+  });
+  expect(step?.content).toBeUndefined();
+});
+
+test("a thinking signature, every usage count, an action's error code, and argument absence all come through", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const steps = fixture.steps.map((step) => {
+    if (step.columns.idx === 1) {
+      return {
+        ...step,
+        payload: {
+          ...step.payload,
+          metadata: {
+            ...step.payload.metadata,
+            model_usage: {
+              ...step.payload.metadata?.model_usage,
+              cache_write_tokens: "3",
+              thinking_output_tokens: "4",
+            },
+          },
+          planner_response: {
+            ...step.payload.planner_response,
+            thinking_signature: "c2ln",
+            tool_calls: [{ id: "call_1", name: "read_file" }],
+          },
+        },
+      };
+    }
+    if (step.columns.idx === 2) {
+      return { ...step, payload: { ...step.payload, generic: { args: {} } } };
+    }
+    if (step.columns.idx === 4) {
+      return {
+        ...step,
+        payload: { ...step.payload, error: { ...step.payload.error, error_code: 7 } },
+      };
+    }
+
+    return step;
+  });
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "fields.db");
+    writeConversation(path, { ...fixture, steps });
+
+    return readTrajectory(path);
+  });
+  const [, first, second] = trajectory.trajectories[0]?.steps ?? [];
+
+  expect(first?.content?.[0]).toEqual({
+    type: "reasoning",
+    reasoning: { text: "The user wants the notes file.", signature: "c2ln" },
+  });
+  expect(first?.metrics).toMatchObject({ cache_write_tokens: 3, reasoning_tokens: 4 });
+  expect(first?.actions?.[0]?.arguments).toBeUndefined();
+  expect(second?.actions?.[0]?.error).toEqual({ code: "7", message: "file does not exist" });
+});
+
+test("a workspace URI that is not a file URL refuses with the database path and the URI", async () => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const path = join(dir, "uri.db");
+    writeConversation(path, {
+      ...fixture,
+      metadata: { ...fixture.metadata, workspace_uris: ["ssh://host/x"] },
+    });
+
+    await expect(readTrajectory(path)).rejects.toThrow(
+      `${path}: the conversation's workspace URI "ssh://host/x"`,
+    );
+  });
+});
+
+test("a user step with no text reads as a step with no content, not an empty part", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const silent = {
+    ...fixture,
+    steps: fixture.steps.map((step) =>
+      step.columns.idx === 6
+        ? {
+            ...step,
+            payload: {
+              ...step.payload,
+              user_input: { user_config: step.payload.user_input?.user_config },
+            },
+          }
+        : step,
+    ),
+  };
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "silent-user.db");
+    writeConversation(path, silent);
+
+    return readTrajectory(path);
+  });
+  const step = trajectory.trajectories[0]?.steps[4];
+
+  expect(step?.source).toBe("user");
+  expect(step?.content).toBeUndefined();
+});

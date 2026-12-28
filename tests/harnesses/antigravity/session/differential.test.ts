@@ -1,0 +1,654 @@
+// Edited fields survive the store or receive a refusal naming their path, fields the store has no home for are
+// refused, and unchanged rows stay identical; rules below. The comparison here is the test's own, not the
+// writer's: verbatim's extensions aside, every field as given, each time by its exact instant, each signature by
+// its text, so a loss the writer's own check could share goes unshared.
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { ContentPart, Step, Trajectory } from "../../../../src/atif/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../../src/atif/records.ts";
+import { compareTimestamps } from "../../../../src/atif/util.ts";
+import { KIND_OF_TYPE } from "../../../../src/harnesses/antigravity/records.ts";
+import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
+import type { SessionDocument } from "../../../../src/harnesses/records.ts";
+import { isJsonObject } from "../../../../src/json.ts";
+import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { FIXTURES, fixtureDb, profileFixture, withScratch } from "../shared.ts";
+
+/** The placement every edit is written to. */
+const WORKSPACE = "/home/user/project";
+
+/** The hand-written fixture of the shapes the main fixture lacks. */
+const SHAPES = join(FIXTURES, "conversation-shapes.json");
+
+/** The first number past 32 bits. */
+const PAST_UINT32 = 4294967296;
+
+/** The first number past the safe integers. */
+const PAST_SAFE = 2 ** 53;
+
+/** A text that spells a decimal. */
+const DECIMAL = /^\d+$/;
+
+/** The fields a time lives in. */
+const TIME_KEYS = new Set(["start_time", "end_time"]);
+
+/** A time's second, with any fraction, to put another fraction behind. */
+const SECOND = /(\d{2}:\d{2}:\d{2})(\.\d+)?Z$/;
+
+/** Every table of the store, compared row for row after an unchanged write. */
+const TABLES = [
+  "trajectory_meta",
+  "steps",
+  "gen_metadata",
+  "executor_metadata",
+  "parent_references",
+  "trajectory_metadata_blob",
+  "battle_mode_infos",
+];
+
+/** Keys an edit leaves alone: discriminators, identities (an action's name among them), and extensions. */
+const FIXED = new Set(["type", "source", "action_id", "extensions"]);
+
+/** Keys a part cannot be without. */
+const REQUIRED = new Set(["text", "reasoning"]);
+
+/** The zero name of each enum the store keeps, which the wire drops. */
+const UNSPECIFIED: Record<string, string> = {
+  stop_reason: "STOP_REASON_UNSPECIFIED",
+  name: "MODEL_UNSPECIFIED",
+};
+
+/** Fields ATIF allows on a step and the store has no home for, one of each record kind. */
+const UNKNOWN_STEP: readonly (readonly [Path, unknown])[] = [
+  [["citations"], [{ uri: "https://example.com/" }]],
+  [["event_ids"], ["evt-1"]],
+  [["agent_name"], "worker"],
+  [["metrics", "cost_usd"], 0.5],
+  [["metrics", "duration_ms"], 5],
+  [["model", "provider"], "example"],
+];
+
+/** Fields ATIF allows on an action and the store has no home for. */
+const UNKNOWN_ACTION: readonly (readonly [Path, unknown])[] = [
+  [["executor"], "client"],
+  [["approval"], { decision: "approved", authority: "user" }],
+  [["canonical"], { type: "shell_command", shell_command: {} }],
+  [["metrics"], { input_tokens: 1 }],
+  [["model"], { name: "example-model" }],
+  [["uri"], "tool://shell"],
+];
+
+/** Fields ATIF allows on a header and the store has no home for. */
+const UNKNOWN_HEADER: readonly (readonly [Path, unknown])[] = [
+  [["title"], "A title"],
+  [["tags"], ["example"]],
+  [["final_metrics"], { total_steps: 1 }],
+  [["status"], "completed"],
+  [["agent", "role"], "lead"],
+  [["environments", 0, "os"], "linux"],
+];
+
+interface Mutation {
+  /** What was done, for the failure message. */
+  readonly name: string;
+
+  /** The path within the step a refusal must lie on: one of the two is a prefix of the other. */
+  readonly path: Path;
+
+  /** The step after the edit. */
+  readonly step: Step;
+
+  /** Refused when the store has no home for the edit; survives when it must read back; else either. */
+  readonly outcome?: Outcome;
+}
+
+type Outcome = "refused" | "survives";
+
+interface Edit {
+  readonly value: unknown;
+  readonly outcome?: Outcome;
+}
+
+type Path = readonly (string | number)[];
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function at(value: unknown, path: Path): unknown {
+  return path.reduce<unknown>(
+    (node, key) => (node as Record<string, unknown>)[key as string],
+    value,
+  );
+}
+
+function withValue<T>(value: T, path: Path, replace: (leaf: unknown) => unknown): T {
+  const copy = clone(value);
+  const parent = at(copy, path.slice(0, -1)) as Record<string, unknown>;
+  const last = path[path.length - 1] as string;
+  parent[last] = replace(parent[last]);
+
+  return copy;
+}
+
+// A value set at a path whose records may not exist yet, each missing one created on the way.
+function withAdded<T>(value: T, path: Path, added: unknown): T {
+  const copy = clone(value);
+  let node = copy as unknown as Record<string, unknown>;
+  for (const key of path.slice(0, -1)) {
+    node[key as string] ??= {};
+    node = node[key as string] as Record<string, unknown>;
+  }
+  node[path[path.length - 1] as string] = added;
+
+  return copy;
+}
+
+function withoutKey<T>(value: T, path: Path): T {
+  const copy = clone(value);
+  const parent = at(copy, path.slice(0, -1)) as Record<string, unknown>;
+  delete parent[path[path.length - 1] as string];
+
+  return copy;
+}
+
+function fixed(path: Path, key: string): boolean {
+  return FIXED.has(key) || (key === "name" && path[0] === "actions");
+}
+
+function* leaves(value: unknown, path: Path): Generator<Path> {
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) yield* leaves(item, [...path, index]);
+  } else if (isJsonObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      if (!fixed(path, key)) yield* leaves(item, [...path, key]);
+    }
+  } else if (value !== undefined) {
+    yield path;
+  }
+}
+
+function* keys(value: unknown, path: Path): Generator<Path> {
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) yield* keys(item, [...path, index]);
+  } else if (isJsonObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      const inPart = path.includes("content") || path.includes("output");
+      if (fixed(path, key) || (inPart && REQUIRED.has(key))) continue;
+
+      yield [...path, key];
+      yield* keys(item, [...path, key]);
+    }
+  }
+}
+
+// The mutations, over the two hand-written fixtures: each leaf set to a value of its kind, every text also to
+// the empty text the wire drops, an enum also to its zero name, and a number or a decimal text, whatever its
+// field, to the edges the wire has (zero, past 32 bits, past the safe integers, a padded spelling, and the
+// canonical spelling, which must survive); a time to ten fraction digits and to a leap
+// second, which must refuse, and to a tenth digit of zero and the +00:00 spelling, which must survive; a
+// signature to a non-base64 text; each optional key deleted alone; a part appended, the first
+// removed, the parts reversed; each action's output removed; and a field of each record kind the store has no
+// home for added. A refusal must name a prefix of the mutated path; anything else must read back as given.
+// Ten fraction digits and a leap second the store cannot keep, so they must refuse; a tenth digit of zero and
+// the +00:00 spelling name the stored instant exactly, so they must survive.
+function timeEdits(leaf: string): Edit[] {
+  const second = SECOND.exec(leaf);
+  if (second === null) return [];
+
+  const whole = leaf.slice(0, second.index + 8);
+
+  return [
+    { value: `${whole}.1234567899Z`, outcome: "refused" },
+    { value: `${leaf.slice(0, 10)}T23:59:60Z`, outcome: "refused" },
+    { value: `${whole}.1234567890Z`, outcome: "survives" },
+    { value: `${leaf.slice(0, -1)}+00:00`, outcome: "survives" },
+  ];
+}
+
+function edits(leaf: unknown, key: string): Edit[] {
+  if (typeof leaf === "number")
+    return [leaf + 1, 0, PAST_UINT32, PAST_SAFE].map((value) => ({ value }));
+  if (typeof leaf === "boolean") return [{ value: !leaf }];
+  if (typeof leaf !== "string") return [{ value: leaf }];
+
+  const texts: unknown[] = [`${leaf} (edited)`, ""];
+  const held: Edit[] = [];
+  if (DECIMAL.test(leaf)) {
+    texts.push("0", String(PAST_UINT32), String(PAST_SAFE), `0${leaf}`);
+    held.push({ value: String(Number(leaf)), outcome: "survives" });
+  }
+  if (key === "signature") texts.push("sig-xyz");
+  const zero = UNSPECIFIED[key];
+  if (zero !== undefined) texts.push(zero);
+  if (TIME_KEYS.has(key)) held.push(...timeEdits(leaf));
+
+  return [...texts.map((value) => ({ value })), ...held];
+}
+
+// A deletion that would leave an action without its marker, or a marker without its action, is not a document.
+function keepsReferences(step: Step, path: Path): boolean {
+  const [head] = path;
+  if (head === "content" && path.length === 1) return (step.actions ?? []).length === 0;
+  if (head === "actions" && path.length === 1) return false;
+  if (head === "actions" && path.length === 2) return false;
+  if (head === "content" && path.length === 2) {
+    const part = at(step, path) as ContentPart;
+
+    return part.type !== "action";
+  }
+
+  return true;
+}
+
+// Every leaf set to each of its edit values, and every optional key deleted alone.
+function* fieldMutations(step: Step): Generator<Mutation> {
+  const fieldOf = (path: Path): string => String(path[path.length - 1]);
+  for (const path of leaves(step, [])) {
+    for (const { value, outcome } of edits(at(step, path), fieldOf(path))) {
+      yield {
+        name: `set ${path.join(".")} to ${JSON.stringify(value)}`,
+        path,
+        step: withValue(step, path, () => value),
+        ...(outcome === undefined ? {} : { outcome }),
+      };
+    }
+  }
+  for (const path of keys(step, [])) {
+    if (keepsReferences(step, path)) {
+      yield { name: `delete ${path.join(".")}`, path, step: withoutKey(step, path) };
+    }
+  }
+}
+
+// A part appended, the first part removed, the parts reversed, and each action's output removed.
+function* shapeMutations(step: Step): Generator<Mutation> {
+  const content = step.content ?? [];
+  const appended: ContentPart = { type: "text", text: "appended" };
+  yield {
+    name: "append text part",
+    path: ["content"],
+    step: { ...step, content: [...content, appended] },
+  };
+  if (step.source === "agent") {
+    const reasoning: ContentPart = { type: "reasoning", reasoning: { text: "revised analysis" } };
+    yield {
+      name: "append reasoning part",
+      path: ["content"],
+      step: { ...step, content: [...content, reasoning] },
+    };
+  }
+  if (content[0] !== undefined && content[0].type !== "action") {
+    yield {
+      name: "remove first part",
+      path: ["content"],
+      step: { ...step, content: content.slice(1) },
+    };
+  }
+  if (content.length > 1) {
+    yield {
+      name: "reverse parts",
+      path: ["content"],
+      step: { ...step, content: [...content].reverse() },
+    };
+  }
+  for (const [index, action] of (step.actions ?? []).entries()) {
+    if (action.output === undefined) continue;
+
+    const { output: _removed, ...pending } = action;
+    const actions = [...(step.actions ?? [])];
+    actions[index] = pending;
+    yield {
+      name: `remove output of ${action.action_id}`,
+      path: ["actions", index, "output"],
+      step: { ...step, actions },
+    };
+  }
+}
+
+// Each record the step or an action carries set to the empty record, which the wire cannot tell from none; a
+// second reasoning part beside a signed one, signed in canonical base64 and in none, since the store holds one
+// signature per step.
+function* emptiedAndDoubled(step: Step): Generator<Mutation> {
+  for (const key of ["error", "model", "metrics", "compaction"] as const) {
+    if (step[key] !== undefined) {
+      yield { name: `empty ${key}`, path: [key], step: { ...step, [key]: {} } };
+    }
+  }
+  for (const [index, action] of (step.actions ?? []).entries()) {
+    for (const key of ["error", "arguments"] as const) {
+      if (action[key] === undefined) continue;
+
+      const actions = [...(step.actions ?? [])];
+      actions[index] = { ...action, [key]: {} };
+      yield {
+        name: `empty actions.${index}.${key}`,
+        path: ["actions", index, key],
+        step: { ...step, actions },
+      };
+    }
+  }
+  const content = step.content ?? [];
+  const signed = content.findIndex(
+    (part) => part.type === "reasoning" && part.reasoning.signature !== undefined,
+  );
+  if (signed === -1) return;
+
+  for (const signature of ["Yg==", "!!!"]) {
+    const second: ContentPart = { type: "reasoning", reasoning: { text: "second", signature } };
+    const added = [...content.slice(0, signed + 1), second, ...content.slice(signed + 1)];
+    yield {
+      name: `second signature ${signature}`,
+      path: ["content", signed + 1, "reasoning", "signature"],
+      step: { ...step, content: added },
+      outcome: "refused",
+    };
+  }
+}
+
+// A field the store has no home for, added to the step, to each action, to each reasoning part, and as a part.
+function* unknownMutations(step: Step): Generator<Mutation> {
+  const added = (path: Path, value: unknown): Mutation => ({
+    name: `add ${path.join(".")}`,
+    path,
+    step: withAdded(step, path, value),
+    outcome: "refused",
+  });
+  for (const [path, value] of UNKNOWN_STEP) yield added(path, value);
+  for (const [index] of (step.actions ?? []).entries()) {
+    for (const [path, value] of UNKNOWN_ACTION) yield added(["actions", index, ...path], value);
+  }
+  for (const [index, part] of (step.content ?? []).entries()) {
+    if (part.type === "reasoning") yield added(["content", index, "reasoning", "summarized"], true);
+  }
+  const data: ContentPart = { type: "data", data: { key: "value" } };
+  const content = step.content ?? [];
+  yield {
+    name: "append data part",
+    path: ["content", content.length, "type"],
+    step: { ...step, content: [...content, data] },
+    outcome: "refused",
+  };
+}
+
+// A step of a kind the reader never renders refuses every edit, so every outcome is a refusal.
+function unrendered(step: Step): boolean {
+  const record = verbatimExtension("step", step)?.record;
+  const type =
+    isJsonObject(record) && isJsonObject(record.payload) ? record.payload.type : undefined;
+
+  return typeof type === "string" && !(type in KIND_OF_TYPE);
+}
+
+function* mutationsOf(step: Step): Generator<Mutation> {
+  const all = [
+    ...fieldMutations(step),
+    ...shapeMutations(step),
+    ...emptiedAndDoubled(step),
+    ...unknownMutations(step),
+  ];
+
+  yield* unrendered(step) ? all.map((one) => ({ ...one, outcome: "refused" as const })) : all;
+}
+
+function withStep(document: SessionDocument, index: number, step: Step): SessionDocument {
+  const [trajectory] = document.trajectory.trajectories;
+  if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+
+  const steps = [...trajectory.steps];
+  steps[index] = step;
+
+  return {
+    ...document,
+    trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
+  };
+}
+
+function withHeader(document: SessionDocument, header: Trajectory): SessionDocument {
+  const [trajectory] = document.trajectory.trajectories;
+  if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [{ ...trajectory, trajectory: header }],
+    },
+  };
+}
+
+// The value with verbatim's extensions gone, and an extensions record left empty gone with them.
+function stripped<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(stripped) as T;
+  if (!isJsonObject(value)) return value;
+
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "extensions" && isJsonObject(item)) {
+      const { [VERBATIM_EXTENSION_NAMESPACE]: _own, ...others } = item;
+      if (Object.keys(others).length > 0) out.extensions = stripped(others);
+    } else {
+      out[key] = stripped(item);
+    }
+  }
+
+  return out as T;
+}
+
+/** Every time leaf of a value, by path. */
+function* times(value: unknown, path: Path): Generator<readonly [Path, string]> {
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) yield* times(item, [...path, index]);
+  } else if (isJsonObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      if (TIME_KEYS.has(key) && typeof item === "string") yield [[...path, key], item];
+      else yield* times(item, [...path, key]);
+    }
+  }
+}
+
+/** Every reasoning signature of a step, in part order. */
+function signatures(step: Step): (string | undefined)[] {
+  return (step.content ?? []).flatMap((part) =>
+    part.type === "reasoning" ? [part.reasoning.signature] : [],
+  );
+}
+
+// Read back as given: the same times to the digit (then the spelling the reader gives takes the original's
+// place, so that the whole can be compared as one), the same signatures, and the same everything else.
+function expectReadBackAsGiven(back: readonly Step[], given: readonly Step[], label: string): void {
+  expect(back.length, label).toBe(given.length);
+  for (const [index, original] of given.entries()) {
+    const step = back[index] as Step;
+    expect(signatures(step), `${label}: signatures of step ${index}`).toEqual(signatures(original));
+    let aligned = clone(step);
+    for (const [path, text] of times(original, [])) {
+      const read = at(step, path);
+      expect(typeof read, `${label}: ${path.join(".")}`).toBe("string");
+      expect(compareTimestamps(text, read as string), `${label}: ${path.join(".")}`).toBe(0);
+      aligned = withValue(aligned, path, () => text);
+    }
+    expect(stripped(aligned), `${label}: step ${index}`).toEqual(stripped(original));
+  }
+}
+
+/** The path a refusal names: the message up to its first separator, split on dots. */
+function refusedPath(error: unknown): string[] {
+  const message = error instanceof Error ? error.message : String(error);
+
+  return message.slice(0, message.indexOf(": ")).split(".");
+}
+
+// On one branch: the refusal names the edit, a field under it, or a record above it (a list edited whole may
+// come back wrong at one of its items).
+function onBranch(refused: readonly string[], edited: Path): boolean {
+  const shared = Math.min(refused.length, edited.length);
+
+  return refused.slice(0, shared).every((segment, index) => segment === String(edited[index]));
+}
+
+function shapesDb(dir: string): string {
+  const path = join(dir, "shapes.db");
+  buildFixture(SHAPES, path);
+
+  return path;
+}
+
+const CONVERSATIONS: readonly (readonly [string, (dir: string) => string])[] = [
+  ["fixture", fixtureDb],
+  ["shapes", shapesDb],
+];
+
+function rows(path: string, table: string): string[] {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return db
+      .prepare(`SELECT * FROM ${table}`)
+      .all()
+      .map((row) =>
+        JSON.stringify(row, (_key, value: unknown) =>
+          value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value,
+        ),
+      )
+      .sort();
+  } finally {
+    db.close();
+  }
+}
+
+function expectRefusedOnBranch(
+  error: unknown,
+  mutation: Mutation,
+  edited: Path,
+  label: string,
+): void {
+  expect(onBranch(refusedPath(error), edited), `${label}: ${String(error)}`).toBe(true);
+  expect(mutation.outcome, `${label}: refused, though it names what the store keeps`).not.toBe(
+    "survives",
+  );
+}
+
+// One edit written under `home`: refused on its own branch, or read back as given; true when refused.
+async function attempted(
+  document: SessionDocument,
+  index: number,
+  mutation: Mutation,
+  profile: Awaited<ReturnType<typeof profileFixture>>,
+  home: string,
+  label: string,
+): Promise<boolean> {
+  const mutated = withStep(document, index, mutation.step);
+  const edited: Path = ["steps", index, ...mutation.path];
+  let written: { readonly paths: readonly string[] };
+  try {
+    written = await writeTrajectory(mutated, profile, { home, workspace: WORKSPACE });
+  } catch (error) {
+    expectRefusedOnBranch(error, mutation, edited, label);
+
+    return true;
+  }
+
+  expect(mutation.outcome, `${label}: written, though the store has no home for it`).not.toBe(
+    "refused",
+  );
+  const back = await readTrajectory(written.paths[0] as string);
+  expectReadBackAsGiven(
+    back.trajectory.trajectories[0]?.steps ?? [],
+    mutated.trajectory.trajectories[0]?.steps ?? [],
+    label,
+  );
+
+  return false;
+}
+
+test.each(CONVERSATIONS)(
+  "every edit of a %s step alone survives the store, or is refused on its own branch",
+  async (name, build) => {
+    const profile = await profileFixture();
+    let cases = 0;
+    let refusals = 0;
+    await withScratch(async (dir) => {
+      const document = await readTrajectory(build(dir));
+      const steps = document.trajectory.trajectories[0]?.steps ?? [];
+      for (const [index, step] of steps.entries()) {
+        for (const mutation of mutationsOf(step)) {
+          cases += 1;
+          const label = `${name} step ${index}: ${mutation.name}`;
+          const refused = await attempted(
+            document,
+            index,
+            mutation,
+            profile,
+            join(dir, `home-${cases}`),
+            label,
+          );
+          if (refused) refusals += 1;
+        }
+      }
+    });
+
+    expect(cases).toBeGreaterThan(50);
+    console.log(`differential cases (${name}): ${cases}, refused: ${refusals}`);
+  },
+);
+
+// The header's agent is the harness identity and its environments the placement; the writer sets both, so the
+// start is the one header field an edit can take away.
+test.each(CONVERSATIONS)(
+  "a %s header without its start writes without one, and a header field the store has no home for is refused",
+  async (name, build) => {
+    const profile = await profileFixture();
+    await withScratch(async (dir) => {
+      const document = await readTrajectory(build(dir));
+      const header = document.trajectory.trajectories[0]?.trajectory;
+      if (header === undefined) throw new Error("the fixture has no trajectory");
+
+      const { start_time: _removed, ...unstarted } = header;
+      const written = await writeTrajectory(withHeader(document, unstarted), profile, {
+        home: join(dir, "unstarted"),
+        workspace: WORKSPACE,
+      });
+      const back = await readTrajectory(written.paths[0] as string);
+      const { extensions: _record, ...produced } = back.trajectory.trajectories[0]?.trajectory ?? {
+        agent: { name: "" },
+      };
+      expect(produced, name).toEqual({ agent: header.agent, environments: [{ cwd: WORKSPACE }] });
+
+      for (const [path, value] of UNKNOWN_HEADER) {
+        const label = `${name}: add trajectory.${path.join(".")}`;
+        const edited = withHeader(document, withAdded(header, path, value));
+        try {
+          await writeTrajectory(edited, profile, { home: join(dir, label), workspace: WORKSPACE });
+          throw new Error(`${label}: written, though the store has no home for it`);
+        } catch (error) {
+          expect(
+            onBranch(refusedPath(error), ["trajectory", ...path]),
+            `${label}: ${String(error)}`,
+          ).toBe(true);
+        }
+      }
+    });
+  },
+);
+
+test.each(CONVERSATIONS)(
+  "an unchanged %s conversation written back has the same rows in every table",
+  async (_name, build) => {
+    const profile = await profileFixture();
+    await withScratch(async (dir) => {
+      const source = build(dir);
+      const document = await readTrajectory(source);
+      // Written back where it was: the workspace is the conversation's own.
+      const workspace =
+        document.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd ?? WORKSPACE;
+      const written = await writeTrajectory(document, profile, { home: dir, workspace });
+      const target = written.paths[0] as string;
+
+      for (const table of TABLES) {
+        expect(rows(target, table), table).toEqual(rows(source, table));
+      }
+    });
+  },
+);

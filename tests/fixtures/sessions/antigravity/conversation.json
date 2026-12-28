@@ -1,0 +1,510 @@
+{
+  "trajectory": {
+    "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+    "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0",
+    "trajectory_type": 4,
+    "source": 17
+  },
+  "metadata": {
+    "created_at": {
+      "seconds": "1767225600"
+    },
+    "root_conversation_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0",
+    "workspace_uris": ["file:///home/user/project"],
+    "project_id": "default-cli-project"
+  },
+  "tables": {
+    "gen_metadata": [],
+    "executor_metadata": [],
+    "parent_references": [],
+    "battle_mode_infos": []
+  },
+  "steps": [
+    {
+      "columns": {
+        "idx": 0,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_USER_INPUT",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225601",
+            "nanos": 500000000
+          },
+          "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "user_input": {
+          "items": [
+            {
+              "text": "Read notes.txt, then the missing one.",
+              "chunk": "text"
+            }
+          ],
+          "user_response": "Read notes.txt, then the missing one.",
+          "user_config": {
+            "planner_config": {
+              "plan_model": "MODEL_PLACEHOLDER_M341"
+            }
+          }
+        },
+        "step": "user_input"
+      }
+    },
+    {
+      "columns": {
+        "idx": 1,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225602"
+          },
+          "completed_at": {
+            "seconds": "1767225602",
+            "nanos": 250000000
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "model_usage": {
+            "model": "MODEL_PLACEHOLDER_M341",
+            "input_tokens": "10",
+            "output_tokens": "5",
+            "response_id": "chatcmpl-000001"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 1,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "planner_response": {
+          "response": "Reading it.",
+          "thinking": "The user wants the notes file.",
+          "message_id": "chatcmpl-000001",
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "name": "read_file",
+              "arguments_json": "{\"Path\":\"/home/user/project/notes.txt\"}"
+            }
+          ],
+          "stop_reason": "STOP_REASON_STOP_PATTERN"
+        },
+        "step": "planner_response"
+      }
+    },
+    {
+      "columns": {
+        "idx": 2,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_GENERIC",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225602",
+            "nanos": 300000000
+          },
+          "completed_at": {
+            "seconds": "1767225602",
+            "nanos": 400000000
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "tool_call": {
+            "id": "call_1",
+            "name": "read_file",
+            "arguments_json": "{\"Path\":\"/home/user/project/notes.txt\"}"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 2,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "generic": {
+          "args": {
+            "Path": "/home/user/project/notes.txt"
+          },
+          "result": {
+            "result": "Showing lines 1-1 of 1\nalpha line"
+          }
+        },
+        "step": "generic"
+      }
+    },
+    {
+      "columns": {
+        "idx": 3,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225603"
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "model_usage": {
+            "model": "MODEL_PLACEHOLDER_M341",
+            "input_tokens": "20",
+            "output_tokens": "5",
+            "response_id": "chatcmpl-000002"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 3,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "planner_response": {
+          "response": "Now the missing one.",
+          "message_id": "chatcmpl-000002",
+          "tool_calls": [
+            {
+              "id": "call_2",
+              "name": "read_file",
+              "arguments_json": "{\"Path\":\"/home/user/project/missing.txt\"}"
+            }
+          ],
+          "stop_reason": "STOP_REASON_STOP_PATTERN"
+        },
+        "step": "planner_response"
+      }
+    },
+    {
+      "columns": {
+        "idx": 4,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_GENERIC",
+        "status": "CORTEX_STEP_STATUS_ERROR",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225603",
+            "nanos": 100000000
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "tool_call": {
+            "id": "call_2",
+            "name": "read_file",
+            "arguments_json": "{\"Path\":\"/home/user/project/missing.txt\"}"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 4,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "error": {
+          "short_error": "file does not exist",
+          "full_error": "file does not exist"
+        },
+        "generic": {
+          "args": {
+            "Path": "/home/user/project/missing.txt"
+          }
+        },
+        "step": "generic"
+      }
+    },
+    {
+      "columns": {
+        "idx": 5,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225604"
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "model_usage": {
+            "model": "MODEL_PLACEHOLDER_M341",
+            "input_tokens": "30",
+            "output_tokens": "5",
+            "response_id": "chatcmpl-000003"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 5,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "planner_response": {
+          "response": "All done.",
+          "message_id": "chatcmpl-000003",
+          "stop_reason": "STOP_REASON_STOP_PATTERN"
+        },
+        "step": "planner_response"
+      }
+    },
+    {
+      "columns": {
+        "idx": 6,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_USER_INPUT",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225700"
+          },
+          "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 6,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "user_input": {
+          "items": [
+            {
+              "text": "One more turn.",
+              "chunk": "text"
+            }
+          ],
+          "user_response": "One more turn.",
+          "user_config": {
+            "planner_config": {
+              "plan_model": "MODEL_PLACEHOLDER_M341"
+            }
+          }
+        },
+        "step": "user_input"
+      }
+    },
+    {
+      "columns": {
+        "idx": 7,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225700",
+            "nanos": 10000000
+          },
+          "source": "CORTEX_STEP_SOURCE_SYSTEM",
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 7,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "system_message": {
+          "message": "[Message] timestamp=2026-01-01T00:01:40Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed."
+        },
+        "step": "system_message"
+      }
+    },
+    {
+      "columns": {
+        "idx": 8,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225701"
+          },
+          "source": "CORTEX_STEP_SOURCE_SYSTEM",
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 8,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "error_message": {
+          "error": {
+            "short_error": "API error (attempt 1): request failed: example gateway refused the call",
+            "error_id": "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0-1",
+            "error_code": 2
+          },
+          "effect": "ERROR_EFFECT_RETRY_TRANSIENT"
+        },
+        "step": "error_message"
+      }
+    },
+    {
+      "columns": {
+        "idx": 9,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225705"
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "model_usage": {
+            "model": "MODEL_PLACEHOLDER_M341",
+            "input_tokens": "40",
+            "output_tokens": "5",
+            "response_id": "chatcmpl-000004"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 9,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "planner_response": {
+          "response": "Resumed reply.",
+          "message_id": "chatcmpl-000004",
+          "stop_reason": "STOP_REASON_STOP_PATTERN"
+        },
+        "step": "planner_response"
+      }
+    },
+    {
+      "columns": {
+        "idx": 10,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225720"
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "model_usage": {
+            "model": "MODEL_PLACEHOLDER_M341",
+            "input_tokens": "50",
+            "output_tokens": "6",
+            "response_id": "chatcmpl-000005"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 10,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "planner_response": {
+          "response": "Both at once.",
+          "message_id": "chatcmpl-000005",
+          "tool_calls": [
+            {
+              "id": "call_5",
+              "name": "read_file",
+              "arguments_json": "{\"Path\":\"/home/user/project/notes.txt\"}"
+            },
+            {
+              "id": "call_6",
+              "name": "read_file",
+              "arguments_json": "{\"Path\":\"/home/user/project/AGENTS.md\"}"
+            }
+          ],
+          "stop_reason": "STOP_REASON_STOP_PATTERN"
+        },
+        "step": "planner_response"
+      }
+    },
+    {
+      "columns": {
+        "idx": 11,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_GENERIC",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225720",
+            "nanos": 100000000
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "tool_call": {
+            "id": "call_6",
+            "name": "read_file",
+            "arguments_json": "{\"Path\":\"/home/user/project/AGENTS.md\"}"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 11,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "generic": {
+          "args": {
+            "Path": "/home/user/project/AGENTS.md"
+          },
+          "result": {
+            "result": "Showing lines 1-3 of 3\n# AGENTS.md\n\nAnswer in one short line."
+          }
+        },
+        "step": "generic"
+      }
+    },
+    {
+      "columns": {
+        "idx": 12,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_GENERIC",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "created_at": {
+            "seconds": "1767225720",
+            "nanos": 200000000
+          },
+          "source": "CORTEX_STEP_SOURCE_MODEL",
+          "tool_call": {
+            "id": "call_5",
+            "name": "read_file",
+            "arguments_json": "{\"Path\":\"/home/user/project/notes.txt\"}"
+          },
+          "source_trajectory_step_info": {
+            "trajectory_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+            "step_index": 12,
+            "cascade_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0"
+          }
+        },
+        "generic": {
+          "args": {
+            "Path": "/home/user/project/notes.txt"
+          },
+          "result": {
+            "result": "Showing lines 1-1 of 1\nalpha line"
+          }
+        },
+        "step": "generic"
+      }
+    }
+  ]
+}

@@ -1,0 +1,242 @@
+// The conversation store's record shapes at the one agy version this plug-in reads and writes: a step as the
+// SQLite `steps` table holds it and its payload as the recovered `.proto` decodes it, with the names the reader,
+// the writer, and the exemplars share.
+
+import type { JsonObject } from "../../json.ts";
+
+/** The CLI's name for this plug-in and its folder name. */
+export const HARNESS_NAME = "antigravity";
+
+/** The agy version whose store this plug-in reads and writes, and whose `.proto` closure it carries. */
+export const STORE_VERSION = "1.6.4";
+
+/** The conversation directory under a home, as agy lays it out; `HOME` is the only knob that moves it. */
+export const STORE_DIR = ".gemini/antigravity-cli";
+
+/** The step types the probe produced, by the enum names the `.proto` gives them. */
+export const STEP_TYPE = {
+  userInput: "CORTEX_STEP_TYPE_USER_INPUT",
+  plannerResponse: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+  generic: "CORTEX_STEP_TYPE_GENERIC",
+  systemMessage: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+  errorMessage: "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+  checkpoint: "CORTEX_STEP_TYPE_CHECKPOINT",
+} as const;
+
+/** A step type this plug-in renders from ATIF; every other type is kept only as the record it was read from. */
+export type StepKind = (typeof STEP_TYPE)[keyof typeof STEP_TYPE];
+
+/** The exemplar kind of each rendered step type, which is also the payload field its body sits under. */
+export const KIND_OF_TYPE: Readonly<Record<StepKind, string>> = {
+  [STEP_TYPE.userInput]: "user_input",
+  [STEP_TYPE.plannerResponse]: "planner_response",
+  [STEP_TYPE.generic]: "generic",
+  [STEP_TYPE.systemMessage]: "system_message",
+  [STEP_TYPE.errorMessage]: "error_message",
+  [STEP_TYPE.checkpoint]: "checkpoint",
+};
+
+/** The exemplar keys the writer clones from a profile: one per rendered step kind, and the trajectory metadata. */
+export const EXEMPLAR = {
+  trajectoryMetadata: "trajectory_metadata",
+  userInput: KIND_OF_TYPE[STEP_TYPE.userInput],
+  plannerResponse: KIND_OF_TYPE[STEP_TYPE.plannerResponse],
+  generic: KIND_OF_TYPE[STEP_TYPE.generic],
+  systemMessage: KIND_OF_TYPE[STEP_TYPE.systemMessage],
+  errorMessage: KIND_OF_TYPE[STEP_TYPE.errorMessage],
+  checkpoint: KIND_OF_TYPE[STEP_TYPE.checkpoint],
+} as const;
+
+/** The text agy injected as a system message, not typed by the user. */
+export const INJECTED_SYSTEM_MESSAGE = "system_message";
+
+/** The id grammar a conversation database is named by: one path segment of plain characters. */
+export const CONVERSATION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** The step statuses the probe produced. */
+export const STEP_STATUS = {
+  done: "CORTEX_STEP_STATUS_DONE",
+  error: "CORTEX_STEP_STATUS_ERROR",
+} as const;
+
+/** Who produced a step, by the enum names the `.proto` gives them. */
+export const STEP_SOURCE = {
+  user: "CORTEX_STEP_SOURCE_USER_EXPLICIT",
+  model: "CORTEX_STEP_SOURCE_MODEL",
+  system: "CORTEX_STEP_SOURCE_SYSTEM",
+} as const;
+
+/** The trajectory type and source agy writes for a CLI conversation. */
+export const TRAJECTORY_META = { trajectory_type: 4, source: 17 } as const;
+
+/** A `google.protobuf.Timestamp` as the decoder renders it: seconds as a decimal string, nanos as a number. */
+export interface ProtoTimestamp {
+  readonly seconds?: string;
+  readonly nanos?: number;
+}
+
+/** A tool call as agy stores it, with the arguments still JSON text; absent where the call carried none. */
+export interface StoredToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments_json?: string;
+}
+
+/** What the model call behind a step cost; the counts are uint64 and so arrive as decimal strings. */
+export interface ModelUsage {
+  readonly model?: string;
+  readonly input_tokens?: string;
+  readonly output_tokens?: string;
+  readonly cache_read_tokens?: string;
+  readonly cache_write_tokens?: string;
+  readonly thinking_output_tokens?: string;
+  readonly response_id?: string;
+}
+
+/** Which trajectory and conversation a step belongs to, as agy stamps every step. */
+export interface SourceStepInfo {
+  readonly trajectory_id?: string;
+  readonly step_index?: number;
+  readonly cascade_id?: string;
+}
+
+/** The step's envelope: when, by whom, which tool call it answers, and what the model call cost. */
+export interface StepMetadata {
+  readonly created_at?: ProtoTimestamp;
+  readonly completed_at?: ProtoTimestamp;
+  readonly source?: string;
+  readonly tool_call?: StoredToolCall;
+  readonly model_usage?: ModelUsage;
+  readonly model_info?: JsonObject;
+  readonly source_trajectory_step_info?: SourceStepInfo;
+}
+
+/** The user's text and the configuration snapshot agy takes with it. */
+export interface UserInput {
+  readonly user_response?: string;
+  readonly items?: readonly JsonObject[];
+  readonly user_config?: JsonObject;
+}
+
+/** The model's reply: its text, its thinking with the provider's signature over it, and the tool calls it made. */
+export interface PlannerResponse {
+  readonly response?: string;
+  readonly thinking?: string;
+  readonly thinking_signature?: string;
+  readonly message_id?: string;
+  readonly tool_calls?: readonly StoredToolCall[];
+  readonly stop_reason?: string;
+}
+
+/** A tool's run: its arguments as agy stringified them, and its result text. */
+export interface GenericStep {
+  readonly args?: Readonly<Record<string, string>>;
+  readonly result?: { readonly result?: string };
+}
+
+/** A message agy injects on its own behalf; `message` is the text the model sees. */
+export interface SystemMessage {
+  readonly message?: string;
+}
+
+/** Why a step failed. */
+export interface ErrorDetails {
+  readonly short_error?: string;
+  readonly full_error?: string;
+  readonly user_error_message?: string;
+  readonly model_error_message?: string;
+  readonly error_code?: number;
+}
+
+/** An error agy reports as a step of its own. */
+export interface ErrorMessage {
+  readonly error?: ErrorDetails;
+}
+
+/** A compaction: the summary the model wrote and the user requests it stood for. */
+export interface Checkpoint {
+  readonly session_summary?: string;
+  readonly included_step_index_end?: number;
+  readonly captured_user_requests?: readonly { readonly text?: string }[];
+}
+
+/**
+ * A `gemini_coder.Step` as the decoder renders it: `step` names the one body field set, and `type` and `status`
+ * are absent where the stored value is the enum's zero, which no step this plug-in reads has.
+ */
+export interface DecodedStep {
+  readonly type?: string;
+  readonly status?: string;
+  readonly metadata?: StepMetadata;
+  readonly error?: ErrorDetails;
+  readonly step?: string;
+  readonly user_input?: UserInput;
+  readonly planner_response?: PlannerResponse;
+  readonly generic?: GenericStep;
+  readonly system_message?: SystemMessage;
+  readonly error_message?: ErrorMessage;
+  readonly checkpoint?: Checkpoint;
+}
+
+/** A stored step's payload once the store has seen its type and status. */
+export interface StepPayload extends DecodedStep {
+  readonly type: string;
+  readonly status: string;
+}
+
+/** The decoded `exa.cortex_pb.CortexTrajectoryMetadata`: where the conversation ran and when it began. */
+export interface TrajectoryMetadata {
+  readonly workspaces?: readonly JsonObject[];
+  readonly created_at?: ProtoTimestamp;
+  readonly root_conversation_id?: string;
+  readonly workspace_uris?: readonly string[];
+  readonly project_id?: string;
+}
+
+/** The `trajectory_meta` row. */
+export interface TrajectoryRow {
+  readonly trajectory_id: string;
+  readonly cascade_id: string;
+  readonly trajectory_type: number;
+  readonly source: number;
+}
+
+/** The columns of a `steps` row besides its payload, the blobs as base64 so the record is JSON. */
+export interface StepColumns {
+  readonly idx: number;
+  readonly step_format: number;
+  readonly has_subtrajectory: number;
+  readonly error_details?: string;
+  readonly permissions?: string;
+  readonly task_details?: string;
+  readonly render_info?: string;
+}
+
+/** One stored step: its row's columns and its decoded payload. */
+export interface StoredStep {
+  readonly columns: StepColumns;
+  readonly payload: StepPayload;
+}
+
+/** A row of one of the tables beside the steps, its blob as base64; `size` is `gen_metadata`'s own column. */
+export interface SideRow {
+  readonly idx: number;
+  readonly data?: string;
+  readonly size?: number;
+}
+
+/** The four tables beside the steps, kept whole as read: agy's own, never decoded. */
+export interface SideTables {
+  readonly gen_metadata: readonly SideRow[];
+  readonly executor_metadata: readonly SideRow[];
+  readonly parent_references: readonly SideRow[];
+  readonly battle_mode_infos: readonly SideRow[];
+}
+
+/** One conversation as the store holds it. */
+export interface Conversation {
+  readonly trajectory: TrajectoryRow;
+  readonly metadata: TrajectoryMetadata;
+  readonly tables: SideTables;
+  readonly steps: readonly StoredStep[];
+}

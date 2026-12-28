@@ -1,0 +1,467 @@
+{
+  "harness": {
+    "name": "antigravity",
+    "version": "1.6.4"
+  },
+  "binary": "/home/user/.local/bin/agy",
+  "os": "Linux 6.0.0",
+  "built_at": "2026-01-01T00:00:00Z",
+  "probe_digest": "urn:sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "fence": "unshare",
+  "prompt": {
+    "text": "<identity>\nYou are an example assistant working with a USER in {cwd}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({cwd}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{cwd}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{cwd}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n",
+    "slots": ["cwd", "home", "model", "date"],
+    "unstable": []
+  },
+  "tools": [
+    {
+      "type": "function",
+      "name": "read_file",
+      "description": "Read a file. Path must be absolute.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "Path": {
+            "type": "string"
+          },
+          "StartLine": {
+            "type": "integer"
+          },
+          "EndLine": {
+            "type": "integer"
+          },
+          "ByteOffset": {
+            "type": "integer"
+          }
+        },
+        "required": ["Path"]
+      }
+    },
+    {
+      "type": "function",
+      "name": "run_command",
+      "description": "Run a shell command.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "CommandLine": {
+            "type": "string"
+          },
+          "toolSummary": {
+            "type": "string"
+          },
+          "WaitMsBeforeAsync": {
+            "type": "integer"
+          },
+          "IsDaemon": {
+            "type": "boolean"
+          },
+          "NotificationTimeoutSeconds": {
+            "type": "integer"
+          }
+        },
+        "required": ["CommandLine", "toolSummary", "WaitMsBeforeAsync"]
+      }
+    },
+    {
+      "type": "function",
+      "name": "write_file",
+      "description": "Create a file. Path must be absolute.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "Path": {
+            "type": "string"
+          },
+          "Content": {
+            "type": "string"
+          },
+          "Append": {
+            "type": "boolean"
+          },
+          "Overwrite": {
+            "type": "boolean"
+          },
+          "ArtifactMetadata": {
+            "type": "object"
+          }
+        },
+        "required": ["Path", "Content"]
+      }
+    },
+    {
+      "type": "function",
+      "name": "edit_file",
+      "description": "Replace text in a file. Path must be absolute.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "Path": {
+            "type": "string"
+          },
+          "Target": {
+            "type": "string"
+          },
+          "Replacement": {
+            "type": "string"
+          },
+          "Edits": {
+            "type": "array"
+          },
+          "ArtifactMetadata": {
+            "type": "object"
+          }
+        },
+        "required": ["Path"]
+      }
+    }
+  ],
+  "wrapping": {
+    "first_turn_prefix": [],
+    "first_turn_suffix": [
+      {
+        "type": "text",
+        "text": "\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to {model}. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+      }
+    ],
+    "tool_result": {
+      "prefix": "{\"output\":\"",
+      "suffix": "\"}"
+    },
+    "compaction_prompt": ""
+  },
+  "request": {
+    "turn": {
+      "model": "{model}",
+      "max_completion_tokens": 4096,
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "description": "Read a file. Path must be absolute.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "Path": {
+                  "type": "string"
+                },
+                "StartLine": {
+                  "type": "integer"
+                },
+                "EndLine": {
+                  "type": "integer"
+                },
+                "ByteOffset": {
+                  "type": "integer"
+                }
+              },
+              "required": ["Path"]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "run_command",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "CommandLine": {
+                  "type": "string"
+                },
+                "toolSummary": {
+                  "type": "string"
+                },
+                "WaitMsBeforeAsync": {
+                  "type": "integer"
+                },
+                "IsDaemon": {
+                  "type": "boolean"
+                },
+                "NotificationTimeoutSeconds": {
+                  "type": "integer"
+                }
+              },
+              "required": ["CommandLine", "toolSummary", "WaitMsBeforeAsync"]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "write_file",
+            "description": "Create a file. Path must be absolute.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "Path": {
+                  "type": "string"
+                },
+                "Content": {
+                  "type": "string"
+                },
+                "Append": {
+                  "type": "boolean"
+                },
+                "Overwrite": {
+                  "type": "boolean"
+                },
+                "ArtifactMetadata": {
+                  "type": "object"
+                }
+              },
+              "required": ["Path", "Content"]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "edit_file",
+            "description": "Replace text in a file. Path must be absolute.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "Path": {
+                  "type": "string"
+                },
+                "Target": {
+                  "type": "string"
+                },
+                "Replacement": {
+                  "type": "string"
+                },
+                "Edits": {
+                  "type": "array"
+                },
+                "ArtifactMetadata": {
+                  "type": "object"
+                }
+              },
+              "required": ["Path"]
+            }
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "<identity>\nYou are an example assistant working with a USER in {cwd}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({cwd}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{cwd}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{cwd}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n"
+        },
+        {
+          "role": "user",
+          "content": "<USER_REQUEST>\nRead notes.txt, run echo, write out.txt, edit it, then read both.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {date}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to {model}. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+        }
+      ]
+    },
+    "compact": {
+      "model": "{model}",
+      "max_completion_tokens": 4096,
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "description": "Read a file. Path must be absolute.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "Path": {
+                  "type": "string"
+                },
+                "StartLine": {
+                  "type": "integer"
+                },
+                "EndLine": {
+                  "type": "integer"
+                },
+                "ByteOffset": {
+                  "type": "integer"
+                }
+              },
+              "required": ["Path"]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "run_command",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "CommandLine": {
+                  "type": "string"
+                },
+                "toolSummary": {
+                  "type": "string"
+                },
+                "WaitMsBeforeAsync": {
+                  "type": "integer"
+                },
+                "IsDaemon": {
+                  "type": "boolean"
+                },
+                "NotificationTimeoutSeconds": {
+                  "type": "integer"
+                }
+              },
+              "required": ["CommandLine", "toolSummary", "WaitMsBeforeAsync"]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "write_file",
+            "description": "Create a file. Path must be absolute.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "Path": {
+                  "type": "string"
+                },
+                "Content": {
+                  "type": "string"
+                },
+                "Append": {
+                  "type": "boolean"
+                },
+                "Overwrite": {
+                  "type": "boolean"
+                },
+                "ArtifactMetadata": {
+                  "type": "object"
+                }
+              },
+              "required": ["Path", "Content"]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "edit_file",
+            "description": "Replace text in a file. Path must be absolute.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "Path": {
+                  "type": "string"
+                },
+                "Target": {
+                  "type": "string"
+                },
+                "Replacement": {
+                  "type": "string"
+                },
+                "Edits": {
+                  "type": "array"
+                },
+                "ArtifactMetadata": {
+                  "type": "object"
+                }
+              },
+              "required": ["Path"]
+            }
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "<identity>\nYou are an example assistant working with a USER in {cwd}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({cwd}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{cwd}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{cwd}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n"
+        },
+        {
+          "role": "user",
+          "content": "<USER_REQUEST>\nRead notes.txt, run echo, write out.txt, edit it, then read both.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {date}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to {model}. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+        },
+        {
+          "role": "assistant",
+          "content": "All done."
+        },
+        {
+          "role": "user",
+          "content": "<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {date}.\n</ADDITIONAL_METADATA>"
+        },
+        {
+          "role": "user",
+          "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={date} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>"
+        },
+        {
+          "role": "user",
+          "content": "You have been working on the task described above but have not yet completed\nit. Write a continuation summary that will allow you (or another instance of\nyourself) to resume work efficiently in a future context window where the\nfull conversation history will NOT be available-only this summary.\n\nWrap your response in <summary></summary> tags.\n\n\nYou are {model} in {cwd}.\n\nON-DEMAND COMPACTION:\nThe user triggered this compaction. Follow any instructions in their latest message, if present."
+        }
+      ]
+    }
+  },
+  "exemplars": {
+    "trajectory_metadata": {
+      "workspaces": [
+        {
+          "workspace_folder_absolute_uri": "file://{cwd}",
+          "repository": {}
+        }
+      ],
+      "workspace_uris": ["file://{cwd}"],
+      "source_metadata": {
+        "cli_invocation_mode": "CLI_INVOCATION_MODE_PRINT"
+      },
+      "project_id": "default-cli-project",
+      "interaction_mode": "INTERACTION_MODE_NON_INTERACTIVE"
+    },
+    "user_input": {
+      "columns": {
+        "idx": 0,
+        "step_format": 0,
+        "has_subtrajectory": 0
+      },
+      "payload": {
+        "type": "CORTEX_STEP_TYPE_USER_INPUT",
+        "status": "CORTEX_STEP_STATUS_DONE",
+        "metadata": {
+          "source": "CORTEX_STEP_SOURCE_USER_EXPLICIT"
+        },
+        "user_input": {
+          "user_config": {
+            "planner_config": {
+              "plan_model": "MODEL_PLACEHOLDER_M341"
+            }
+          }
+        }
+      }
+    }
+  },
+  "side_calls": [],
+  "derived_exact": true,
+  "gaps": {
+    "slots": [
+      {
+        "kind": "cwd",
+        "note": "the workspace path in the rule file paths and the skills list"
+      },
+      {
+        "kind": "home",
+        "note": "the home path in the built-in skills list"
+      },
+      {
+        "kind": "date",
+        "note": "the local time in every user turn's additional metadata"
+      }
+    ],
+    "unstable": [],
+    "open": [],
+    "unverified": []
+  }
+}
