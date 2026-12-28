@@ -11,6 +11,7 @@ import type {
   Placement,
   Harness as Plugin,
   SessionDocument,
+  SessionFiles,
   Turn,
 } from "../harnesses/records.ts";
 import type { JsonObject } from "../json.ts";
@@ -62,6 +63,7 @@ const RUNS = [1, 2] as const;
 const EXCERPT_CHARS = 40;
 const COMPACTION_KIND = "compaction";
 const SESSION_KIND = "session";
+const WRITER_KIND = "writer";
 
 /** What a build runs with. */
 export interface BuildInput {
@@ -267,9 +269,14 @@ function probeGaps(input: BuildInput, draft: Profile, run: Run): Gap[] {
   );
 }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 // The writer's suite: each trajectory written through the plug-in, continued live by its next turn and a
 // compaction, and derived from the trajectory as given for the turn and as the harness then holds it for the
-// compaction, which is what `request` and `to` do.
+// compaction, which is what `request` and `to` do. A throw from the writer is the plug-in refusing a path its
+// store cannot carry: this member's gap, not the build's failure.
 async function writerGaps(
   input: BuildInput,
   draft: Profile,
@@ -287,7 +294,13 @@ async function writerGaps(
   });
   const placement = { home: sandbox.home, workspace: sandbox.workspace };
   const given: SessionDocument = { trajectory: entry.trajectory, blobs: new Map() };
-  const written = await input.plugin.session.write(given, draft, placement);
+  let written: SessionFiles;
+  try {
+    written = await input.plugin.session.write(given, draft, placement);
+  } catch (error) {
+    return [{ kind: WRITER_KIND, note: `writer ${entry.name}: ${messageOf(error)}` }];
+  }
+
   const gaps: Gap[] = [];
 
   for (const turn of [entry.turn, { type: "compact" } as const satisfies Turn]) {
@@ -300,10 +313,7 @@ async function writerGaps(
     try {
       outcome = await runTurn(sandbox, turn, written.sessionId, [SUMMARY_TURN], label);
     } catch (error) {
-      gaps.push({
-        kind: SESSION_KIND,
-        note: error instanceof Error ? error.message : String(error),
-      });
+      gaps.push({ kind: SESSION_KIND, note: messageOf(error) });
       break;
     }
 
