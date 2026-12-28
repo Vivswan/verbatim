@@ -14,20 +14,20 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { EXAMPLE_VERSION } from "../src/harnesses/example/records.ts";
+import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../src/harnesses/example/records.ts";
 import { parseNetworkCheck } from "../src/sandbox/fence/network.ts";
+import { SANDBOX_SCRIPTS } from "../src/sandbox/util.ts";
 import { pathsUnder } from "./shared/paths_under.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const BUILD = join(REPO_ROOT, "scripts", "build.ts");
-const SCRIPTS = ["sandbox/inside", "sandbox/fence/check", "harnesses/example/script"];
 const SHEBANG = "#!/usr/bin/env node\n";
 const VERSION = "0.0.0-built";
 const EXECUTABLE = 0o111;
 const ANSWERS = [
   ["cli.js", ["--version"], 0, `verbatim ${VERSION}\n`],
-  ["harnesses/example/script.js", ["--version"], 0, `${EXAMPLE_VERSION}\n`],
-  ["sandbox/inside.js", [], 1, ""],
+  [`${EXAMPLE_SCRIPT}.js`, ["--version"], 0, `${EXAMPLE_VERSION}\n`],
+  [`${SANDBOX_SCRIPTS.inside}.js`, [], 1, ""],
 ] as const;
 
 function run(
@@ -55,11 +55,11 @@ function buildPackage(root: string): string {
   return dist;
 }
 
-test("the build emits the cli and the three scripts the sandbox resolves, each running as the package will", () => {
+test("the build emits the cli and every script the sandbox resolves, each running as the package will", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
   const dist = buildPackage(scratch.path);
-  // The names src/sandbox/run.ts, src/sandbox/fence/pick.ts, and src/harnesses/example/launch.ts resolve by.
-  const expected = ["cli.js", ...SCRIPTS.map((name) => `${name}.js`)].sort();
+  const scripts = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
+  const expected = ["cli.js", ...scripts.map((name) => `${name}.js`)].sort();
 
   expect(pathsUnder(dist, (entry) => entry.isFile())).toEqual(expected);
   for (const file of expected) {
@@ -73,17 +73,23 @@ test("the build emits the cli and the three scripts the sandbox resolves, each r
     expect(run(dist, script, args)).toEqual({ code, stdout });
   }
 
-  const check = run(dist, "sandbox/fence/check.js", []);
+  const check = run(dist, `${SANDBOX_SCRIPTS.check}.js`, []);
   expect(check.code).toBe(0);
   expect(parseNetworkCheck(JSON.parse(check.stdout))).toBeDefined();
 });
 
 // A checkout holding only what the build script loads, so the repository's own dist/ never stands in for a test's.
 function scratchCheckout(root: string): string {
-  for (const file of [join("scripts", "build.ts"), join("tests", "shared", "paths_under.ts")]) {
+  for (const file of [
+    join("scripts", "build.ts"),
+    join("src", "harnesses", "example", "records.ts"),
+    join("src", "sandbox", "util.ts"),
+    join("tests", "shared", "paths_under.ts"),
+  ]) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(REPO_ROOT, file), join(root, file));
   }
+  symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
 
   return join(root, "scripts", "build.ts");
 }

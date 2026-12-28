@@ -8,10 +8,9 @@ import { pathToFileURL } from "node:url";
 import { findShippedScript, runCollected, shippedScript } from "../../sandbox/util.ts";
 import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
 import { parseHarnessRef } from "../records.ts";
-import { ENDPOINT_VAR, EXAMPLE_NAME, MODEL_VAR } from "./records.ts";
+import { ENDPOINT_VAR, EXAMPLE_NAME, EXAMPLE_SCRIPT, MODEL_VAR } from "./records.ts";
 import { locate } from "./session/locate.ts";
 
-const SCRIPT = "harnesses/example/script";
 const VERSION_FLAG = "--version";
 const MODULE_EXTENSIONS: ReadonlyMap<string, string> = new Map([
   [".ts", ".mts"],
@@ -42,7 +41,7 @@ async function reportedVersion(path: string): Promise<string> {
 }
 
 async function binary(): Promise<Binary | undefined> {
-  const path = findShippedScript(SCRIPT);
+  const path = findShippedScript(EXAMPLE_SCRIPT);
   if (path === undefined) return undefined;
 
   return { path, version: await reportedVersion(path) };
@@ -51,7 +50,7 @@ async function binary(): Promise<Binary | undefined> {
 // The version is held to the reference grammar, since the launcher repeats it and the profile is named by it.
 async function fetch(version: string, into: string): Promise<Binary> {
   parseHarnessRef(`${EXAMPLE_NAME}@${version}`);
-  const source = shippedScript(SCRIPT);
+  const source = shippedScript(EXAMPLE_SCRIPT);
   const path = join(into, launcherName(source));
   await mkdir(into, { recursive: true });
   await writeFile(path, launcherFor(source, version));

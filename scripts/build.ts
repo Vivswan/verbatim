@@ -1,5 +1,5 @@
-// Bundles the four programs the package runs as processes, one file each for node with every import inlined, at
-// the paths src/sandbox/util.ts resolves a shipped script by. The version is not in the bundle: src/version.ts
+// Bundles the programs the package runs as processes, one file each for node with every import inlined, at the
+// paths src/sandbox/util.ts resolves a shipped script by. The version is not in the bundle: src/version.ts
 // reads the package.json one level up at run time.
 import {
   chmodSync,
@@ -11,12 +11,14 @@ import {
   statSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { EXAMPLE_SCRIPT } from "../src/harnesses/example/records.ts";
+import { SANDBOX_SCRIPTS } from "../src/sandbox/util.ts";
 import { pathsUnder } from "../tests/shared/paths_under.ts";
 
 const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
 const SRC = join(REPO_ROOT, "src");
 const DIST = join(REPO_ROOT, "dist");
-const SCRIPTS = ["sandbox/inside", "sandbox/fence/check", "harnesses/example/script"];
+const SCRIPTS = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
 
 // The entries, the cli's in memory: Bun names every output [dir]/[name].js under root, and the bin is dist/cli.js.
 const CLI_ENTRY = join(SRC, "cli.ts");

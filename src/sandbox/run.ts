@@ -25,11 +25,11 @@ import {
   firstLine,
   packageRoot,
   runCollected,
+  SANDBOX_SCRIPTS,
   shippedScript,
   within,
 } from "./util.ts";
 
-const INSIDE_SCRIPT = "sandbox/inside";
 const RUNS_DIR = "runs";
 const INPUT_FILE = "input.json";
 const RESULT_FILE = "result.json";
@@ -162,7 +162,7 @@ async function runOnce(
   await writeFile(inputPath, JSON.stringify(inside));
 
   const argv = backend.wrap({
-    script: shippedScript(INSIDE_SCRIPT),
+    script: shippedScript(SANDBOX_SCRIPTS.inside),
     args: [inputPath, resultPath],
     cwd: paths.workspace,
     mounts: () => mountsFor(paths.root, options.binary.path),

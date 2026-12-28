@@ -11,6 +11,9 @@ export const EXAMPLE_NAME = "example";
 /** The version the shipped script reports. */
 export const EXAMPLE_VERSION = "1.0.0";
 
+/** The shipped script, named by its path under src/ without the extension, as the sandbox resolves one. */
+export const EXAMPLE_SCRIPT = "harnesses/example/script";
+
 /** The environment variable naming the model endpoint's origin. */
 export const ENDPOINT_VAR = "EXAMPLE_ENDPOINT";
 

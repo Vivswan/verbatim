@@ -23,6 +23,7 @@ import {
   EXAMPLE_COMPACTION_PROMPT,
   EXAMPLE_NAME,
   EXAMPLE_PROMPT,
+  EXAMPLE_SCRIPT,
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
   type Framing,
@@ -40,7 +41,7 @@ const PLACEHOLDER_KEY = "example";
 const TOOL_USE_STOP = "tool_use";
 const COMPACTION_TRIGGER = "manual";
 const COMPACTION_BOUNDARY = "replace";
-const USAGE = "usage: script.ts --session=<file> (--text=<text> | --compact), or --version";
+const USAGE = `usage: ${EXAMPLE_SCRIPT} --session=<file> (--text=<text> | --compact), or --version`;
 const FLAGS = {
   session: { type: "string" },
   text: { type: "string" },

@@ -14,7 +14,13 @@ import { none } from "../../../src/sandbox/fence/none.ts";
 import { pickFence, probeFence } from "../../../src/sandbox/fence/pick.ts";
 import type { FenceBackend } from "../../../src/sandbox/fence/records.ts";
 import { unshare } from "../../../src/sandbox/fence/unshare.ts";
-import { firstLine, packageRoot, runCollected, shippedScript } from "../../../src/sandbox/util.ts";
+import {
+  firstLine,
+  packageRoot,
+  runCollected,
+  SANDBOX_SCRIPTS,
+  shippedScript,
+} from "../../../src/sandbox/util.ts";
 
 // The tool's own smoke command, written apart from the production wrap so a broken wrapper fails the probe
 // instead of skipping it: the smallest namespaces bwrap and unshare can make, and a container runtime's own
@@ -51,7 +57,7 @@ const REFUSED_OUTRIGHT = SKIPPABLE.find(([backend, refusal]) => {
 test("the check script prints its reading on this host, loopback answering", async () => {
   const root = packageRoot();
   const argv = none.wrap({
-    script: shippedScript("sandbox/fence/check"),
+    script: shippedScript(SANDBOX_SCRIPTS.check),
     args: [],
     cwd: root,
     mounts: () => ({ writable: [], readOnly: [] }),
@@ -65,7 +71,7 @@ test("the check script prints its reading on this host, loopback answering", asy
 for (const [backend, refusal] of SKIPPABLE) {
   const skipped = refusal === undefined ? "" : ` (skipped: ${refusal})`;
   test.skipIf(refusal !== undefined)(
-    `${backend.name} under ${backend.tool} fences the network: inside it loopback answers and a routable connect has no route${skipped}`,
+    `${backend.name} under ${backend.tool} fences the network: inside it loopback answers and the outbound connection has no route${skipped}`,
     async () => {
       expect(await probeFence(backend)).toEqual({
         fence: backend.name,

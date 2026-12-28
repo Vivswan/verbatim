@@ -28,16 +28,16 @@ export interface FenceBackend {
   wrap(program: FencedProgram): readonly string[];
 }
 
-/** What a connect to a routable address showed: no route out, a host that answered, or nothing conclusive. */
+/** What the outbound connection showed: no route, an answering host, or nothing conclusive. */
 export type OutboundReading = "unreachable" | "reachable" | "undecided";
 
-/** The routable connect's reading with what the socket said: an error code, `connected`, or `timeout`. */
+/** The outbound reading with what the socket said: an error code, `connected`, or `timeout`. */
 export interface OutboundProbe {
   readonly reading: OutboundReading;
   readonly code: string;
 }
 
-/** The control a fence passes before it is trusted: loopback connects, a routable address has no route. */
+/** The control a fence passes before it is trusted: loopback answers and the outbound connection has no route. */
 export interface NetworkCheck {
   readonly loopback: boolean;
   readonly outbound: OutboundProbe;

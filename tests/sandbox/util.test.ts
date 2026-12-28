@@ -15,7 +15,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { realInside, within } from "../../src/sandbox/util.ts";
+import { EXAMPLE_SCRIPT } from "../../src/harnesses/example/records.ts";
+import { realInside, SANDBOX_SCRIPTS, within } from "../../src/sandbox/util.ts";
 
 // The checkout, whose src/sandbox/util.ts is copied into each scratch tree and whose node_modules it imports from.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
@@ -30,7 +31,7 @@ const TREES: readonly [tree: string, extension: string][] = [
 ];
 
 // The names the sandbox resolves by, laid as empty stubs in each tree.
-const SCRIPTS = ["sandbox/inside", "sandbox/fence/check", "harnesses/example/script"];
+const SCRIPTS = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
 
 // `{root}` and `{ws}` stand for the corpus root and the workspace, so absolute paths can be asked too.
 const ASKED: readonly string[] = [

@@ -13,6 +13,7 @@ import { startRecorder } from "../recorder/server.ts";
 import { checkNetwork, describeCheck, fenceHolds } from "./fence/network.ts";
 import type { NetworkCheck } from "./fence/records.ts";
 import type { InsideInput, InsideRecorder, InsideResult } from "./records.ts";
+import { SANDBOX_SCRIPTS } from "./util.ts";
 
 function harnessNamed(name: string): Harness {
   const harness = HARNESSES.find((candidate) => candidate.name === name);
@@ -86,7 +87,7 @@ export async function runInside(input: InsideInput): Promise<InsideResult> {
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const [inputPath, resultPath] = process.argv.slice(2);
   if (inputPath === undefined || resultPath === undefined) {
-    throw new Error("usage: inside.ts <input.json> <result.json>");
+    throw new Error(`usage: ${SANDBOX_SCRIPTS.inside} <input.json> <result.json>`);
   }
 
   const result = await runInside(JSON.parse(readFileSync(inputPath, "utf8")));

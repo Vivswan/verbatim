@@ -1,6 +1,6 @@
 // What every sandbox module spawns with and resolves scripts by: a spawn that collects both streams and the exit
-// code, the package root, the shipped copy of a script, which is dist/ in the published package and src/ on a
-// checkout, and the first line of a stream for a diagnostic.
+// code, the package root, the sandbox's own scripts and the shipped copy of any script, which is dist/ in the
+// published package and src/ on a checkout, and the first line of a stream for a diagnostic.
 
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, readlinkSync, realpathSync, type Stats } from "node:fs";
@@ -13,6 +13,12 @@ const MAX_LINK_HOPS = 40;
 
 // Where this module runs: src/sandbox/ on a checkout, or the directory of the dist/ bundle it was inlined into.
 const HERE = realpathSync(dirname(fileURLToPath(import.meta.url)));
+
+/** The sandbox's own shipped scripts, each named by its path under src/ without the extension. */
+export const SANDBOX_SCRIPTS = {
+  inside: "sandbox/inside",
+  check: "sandbox/fence/check",
+} as const;
 
 /** What a collected spawn ends with; `code` is -1 when a signal ended the process. */
 export interface Collected {
@@ -64,7 +70,7 @@ export function findShippedScript(name: string): string | undefined {
 }
 
 /**
- * The shipped copy of a script, `sandbox/fence/check` say.
+ * The shipped copy of a script named by its path under src/ without the extension, `SANDBOX_SCRIPTS.check` say.
  *
  * @throws {Error} the copy in this module's tree does not exist
  */

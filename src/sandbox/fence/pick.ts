@@ -2,7 +2,7 @@
 // first of bwrap, unshare, the container runtimes whose control passes, else none with a notice naming each
 // failure. The control is the shipped check script run inside the backend, never the backend's own word.
 
-import { firstLine, packageRoot, runCollected, shippedScript } from "../util.ts";
+import { firstLine, packageRoot, runCollected, SANDBOX_SCRIPTS, shippedScript } from "../util.ts";
 import { bwrap } from "./bwrap.ts";
 import { containers } from "./container.ts";
 import { describeCheck, fenceHolds, parseNetworkCheck } from "./network.ts";
@@ -17,7 +17,6 @@ import type {
 import { unshare } from "./unshare.ts";
 
 const AUTO_ORDER: readonly FenceBackend[] = [bwrap, unshare, ...containers];
-const CHECK_SCRIPT = "sandbox/fence/check";
 
 function failed(backend: FenceBackend, reason: string): FenceProbe {
   return { fence: backend.name, tool: backend.tool, works: false, reason };
@@ -44,7 +43,7 @@ export async function probeFence(backend: FenceBackend): Promise<FenceProbe> {
 
   const root = packageRoot();
   const argv = backend.wrap({
-    script: shippedScript(CHECK_SCRIPT),
+    script: shippedScript(SANDBOX_SCRIPTS.check),
     args: [],
     cwd: root,
     mounts: () => ({ writable: [], readOnly: [root] }),
