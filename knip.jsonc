@@ -1,6 +1,13 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": ["src/cli/main.ts", "scripts/*.ts", "tests/**/*.test.ts"],
+  "entry": [
+    "src/cli/main.ts",
+    "src/sandbox/inside.ts",
+    "src/sandbox/fence/check.ts",
+    "src/harnesses/example/script.ts",
+    "scripts/*.ts",
+    "tests/**/*.test.ts"
+  ],
   "project": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"],
   "ignoreExportsUsedInFile": true
 }

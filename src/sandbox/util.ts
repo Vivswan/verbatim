@@ -8,7 +8,11 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packageDirectorySync } from "package-directory";
 
+// The kernel's limit on symlink hops in one path walk, 40 on Linux, which the walk below mirrors.
 const MAX_LINK_HOPS = 40;
+
+// Where this module runs: src/sandbox/ on a checkout, or the directory of the dist/ bundle it was inlined into.
+const HERE = realpathSync(dirname(fileURLToPath(import.meta.url)));
 
 /** What a collected spawn ends with; `code` is -1 when a signal ended the process. */
 export interface Collected {
@@ -29,31 +33,46 @@ export interface CollectOptions {
  * @throws {Error} no package.json sits above this module
  */
 export function packageRoot(): string {
-  const start = dirname(fileURLToPath(import.meta.url));
-  const root = packageDirectorySync({ cwd: start });
-  if (root === undefined) throw new Error(`no package.json above ${start}`);
+  const root = packageDirectorySync({ cwd: HERE });
+  if (root === undefined) throw new Error(`no package.json above ${HERE}`);
 
   return realpathSync(root);
 }
 
+/** True when `path` is `ancestor` or sits under it; the root is the ancestor of every absolute path. */
+export function within(ancestor: string, path: string): boolean {
+  if (ancestor === sep) return path.startsWith(sep);
+
+  return path === ancestor || path.startsWith(ancestor + sep);
+}
+
+// The copy in the tree this module runs in: the bundle under dist/ reads dist/, and a checkout reads src/, so a
+// stale build beside the source is never what a run spawns.
+function shippedPath(name: string): string {
+  const root = packageRoot();
+
+  return within(join(root, "dist"), HERE)
+    ? join(root, "dist", `${name}.js`)
+    : join(root, "src", `${name}.ts`);
+}
+
 /** The shipped copy of a script named by its path under src/ without the extension, or none. */
 export function findShippedScript(name: string): string | undefined {
-  const root = packageRoot();
-  const candidates = [join(root, "dist", `${name}.js`), join(root, "src", `${name}.ts`)];
+  const path = shippedPath(name);
 
-  return candidates.find((path) => existsSync(path));
+  return existsSync(path) ? path : undefined;
 }
 
 /**
  * The shipped copy of a script, `sandbox/fence/check` say.
  *
- * @throws {Error} neither the built copy under dist/ nor the source under src/ exists
+ * @throws {Error} the copy in this module's tree does not exist
  */
 export function shippedScript(name: string): string {
-  const found = findShippedScript(name);
-  if (found === undefined) throw new Error(`no shipped copy of ${name} under dist/ or src/`);
+  const path = shippedPath(name);
+  if (!existsSync(path)) throw new Error(`no shipped copy of ${name} at ${path}`);
 
-  return found;
+  return path;
 }
 
 /** `path` resolved against `root` when it stays inside it, else nothing; `root` itself does not count. */
@@ -65,13 +84,6 @@ export function resolveInside(root: string, path: string): string | undefined {
   }
 
   return target;
-}
-
-/** True when `path` is `ancestor` or sits under it; the root is the ancestor of every absolute path. */
-export function within(ancestor: string, path: string): boolean {
-  if (ancestor === sep) return path.startsWith(sep);
-
-  return path === ancestor || path.startsWith(ancestor + sep);
 }
 
 // What sits at a real directory plus one name: its entry, nothing, or a name the kernel can never open.

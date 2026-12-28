@@ -7,7 +7,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isJsonObject } from "../json.ts";
 import { cacheRoot, type Fence } from "../profile/records.ts";
-import { fenceHolds, parseNetworkCheck } from "./fence/check.ts";
+import { fenceHolds, parseNetworkCheck } from "./fence/network.ts";
 import { pickFence } from "./fence/pick.ts";
 import type { FenceBackend, FenceMounts, FenceProbe } from "./fence/records.ts";
 import { makeHome, type SandboxHome } from "./home.ts";

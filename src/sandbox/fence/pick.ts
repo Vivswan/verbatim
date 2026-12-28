@@ -4,8 +4,8 @@
 
 import { firstLine, packageRoot, runCollected, shippedScript } from "../util.ts";
 import { bwrap } from "./bwrap.ts";
-import { describeCheck, fenceHolds, parseNetworkCheck } from "./check.ts";
 import { containers } from "./container.ts";
+import { describeCheck, fenceHolds, parseNetworkCheck } from "./network.ts";
 import { NONE_NOTICE, none } from "./none.ts";
 import type {
   FenceBackend,

@@ -6,14 +6,31 @@ import {
   mkdirSync,
   mkdtempDisposableSync,
   openSync,
+  readFileSync,
   realpathSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { realInside, within } from "../../src/sandbox/util.ts";
+
+// The checkout, whose src/sandbox/util.ts is copied into each scratch tree and whose node_modules it imports from.
+const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+
+// The resolver's path under either tree.
+const UTIL = join("sandbox", "util.ts");
+
+// Each tree a shipped script may be read from, with the extension its copy carries there.
+const TREES: readonly [tree: string, extension: string][] = [
+  ["dist", ".js"],
+  ["src", ".ts"],
+];
+
+// The names the sandbox resolves by, laid as empty stubs in each tree.
+const SCRIPTS = ["sandbox/inside", "sandbox/fence/check", "harnesses/example/script"];
 
 // `{root}` and `{ws}` stand for the corpus root and the workspace, so absolute paths can be asked too.
 const ASKED: readonly string[] = [
@@ -144,4 +161,28 @@ test.each(CHAINS)("a chain of %i links resolves exactly when the kernel resolves
   const text = `${ws}${sep}hop-${length}`;
 
   expect(realInside(ws, `hop-${length}`)).toBe(kernelPlaces(text));
+});
+
+// A checkout that keeps a stale build holds both trees; the resolver reads the one it runs in, so what the
+// tests and a developer's run spawn is the source, and what the dist/ bundle spawns is its own build.
+test("a checkout holding both trees resolves a shipped script from the tree this module runs in", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-shipped-test-"));
+  const root = realpathSync(scratch.path);
+  const util = readFileSync(join(REPO_ROOT, "src", UTIL));
+  writeFileSync(join(root, "package.json"), "{}\n");
+  symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
+  for (const [tree, extension] of TREES) {
+    for (const name of SCRIPTS) {
+      mkdirSync(dirname(join(root, tree, name)), { recursive: true });
+      writeFileSync(join(root, tree, `${name}${extension}`), "");
+    }
+    writeFileSync(join(root, tree, UTIL), util);
+  }
+
+  for (const [tree, extension] of TREES) {
+    const module = await import(pathToFileURL(join(root, tree, UTIL)).href);
+    const expected = SCRIPTS.map((name) => join(root, tree, `${name}${extension}`));
+
+    expect(SCRIPTS.map((name) => module.findShippedScript(name))).toEqual(expected);
+  }
 });

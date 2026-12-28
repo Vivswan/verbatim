@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import type { Harness } from "../harnesses/records.ts";
 import { HARNESSES } from "../harnesses/registry.ts";
 import { startRecorder } from "../recorder/server.ts";
-import { checkNetwork, describeCheck, fenceHolds } from "./fence/check.ts";
+import { checkNetwork, describeCheck, fenceHolds } from "./fence/network.ts";
 import type { NetworkCheck } from "./fence/records.ts";
 import type { InsideInput, InsideRecorder, InsideResult } from "./records.ts";
 

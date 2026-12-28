@@ -43,7 +43,55 @@ jobs:
         run: bun run test
       - name: Build
         run: bun run build
-      - name: The bundle under Node 24
+      # Each built program once under the node on PATH, in the one mode that needs no model, no network, and no
+      # harness beyond the example's own script; each exit code is the program's own contract.
+      - name: The cli under Node 24
         run: node dist/cli.js --version
+      - name: The fence check under Node 24
+        run: node dist/sandbox/fence/check.js
+      - name: The example script under Node 24
+        run: node dist/harnesses/example/script.js --version
+      - name: The in-fence driver under Node 24
+        # One example turn against the recorder with no fence: exit 0 is the driver's word that the turn ran. $PWD and
+        # $RUNNER_TEMP expand unquoted inside the JSON; a hosted runner's paths hold no quote or backslash.
+        run: |
+          root="$RUNNER_TEMP/inside"
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/home/.config" "$root/workspace"
+          cat > "$root/input.json" <<EOF
+          {
+            "harness": "example",
+            "binary": { "path": "$PWD/dist/harnesses/example/script.js", "version": "1.0.0" },
+            "model": "example-model",
+            "fence": "none",
+            "paths": {
+              "root": "$root",
+              "home": "$root/home",
+              "configDir": "$root/home/.config",
+              "workspace": "$root/workspace"
+            },
+            "logDirectory": "$root/recorder",
+            "env": {},
+            "run": {
+              "turn": { "type": "user", "text": "Say hello." },
+              "sessionId": "ci-turn",
+              "turns": [
+                {
+                  "text": "Hello.",
+                  "tool_calls": [],
+                  "stop": "end_turn",
+                  "usage": {
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": 0
+                  }
+                }
+              ]
+            }
+          }
+          EOF
+          node dist/sandbox/inside.js "$root/input.json" "$root/result.json"
       - name: Dead code
         run: bun run knip

@@ -7,7 +7,7 @@ import {
   fenceHolds,
   outboundReadingOf,
   parseNetworkCheck,
-} from "../../../src/sandbox/fence/check.ts";
+} from "../../../src/sandbox/fence/network.ts";
 import type { NetworkCheck } from "../../../src/sandbox/fence/records.ts";
 
 const DECISIONS: readonly [loopback: boolean, code: string, holds: boolean][] = [
@@ -21,7 +21,7 @@ const DECISIONS: readonly [loopback: boolean, code: string, holds: boolean][] = 
 ];
 
 test.each(DECISIONS)(
-  "loopback %p and a routable connect ending %s proves a fence: %p",
+  "loopback %p and an outbound connection ending %s proves a fence: %p",
   (loopback, code, holds) => {
     const check: NetworkCheck = { loopback, outbound: { reading: outboundReadingOf(code), code } };
 
