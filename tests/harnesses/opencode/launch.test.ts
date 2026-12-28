@@ -75,3 +75,28 @@ test("binary reports nothing when PATH has no opencode, and the version line oth
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("fetching latest asks the registry's tag for a version and then names that version, never a tarball named latest", async () => {
+  const seen: string[] = [];
+  const real = globalThis.fetch;
+  const target = `${process.platform}-${process.arch}`;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    seen.push(url);
+    if (url.endsWith("/latest")) return new Response(JSON.stringify({ version: "9.9.9" }));
+
+    return new Response(null, { status: 500 });
+  }) as typeof fetch;
+  const dir = mkdtempSync(join(tmpdir(), "verbatim-opencode-fetch-"));
+  try {
+    await expect(launch.fetch("latest", dir)).rejects.toThrow("answered 500");
+    expect(seen).toEqual([
+      `https://registry.npmjs.org/@opencode%2Fcli-${target}/latest`,
+      `https://registry.npmjs.org/@opencode/cli-${target}/-/cli-${target}-9.9.9.tgz`,
+    ]);
+    expect(seen[1]).not.toContain("latest");
+  } finally {
+    globalThis.fetch = real;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

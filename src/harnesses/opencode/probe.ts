@@ -36,9 +36,11 @@ const SUMMARY = [
 ].join("\n");
 
 /**
- * Two suite members: a fresh session through every tool kind, a second user turn, then compaction; and a shorter
- * session under a placement whose instruction files and skill differ in name and text, so a derived request that
- * cloned the first placement's text instead of reading the placement would differ there.
+ * Two suite members: a fresh session through every tool kind, a second user turn, a compaction, a turn after it,
+ * whose request carries the checkpoint the harness built, and a second compaction, whose prompt asks to update
+ * that checkpoint; and a shorter session under a placement whose instruction files and skill differ in name and
+ * text, so a derived request that cloned the first placement's text instead of reading the placement would differ
+ * there.
  */
 export const PROBE: readonly ProbeSuite[] = [
   {
@@ -143,6 +145,10 @@ export const PROBE: readonly ProbeSuite[] = [
       { type: "model", text: "Done.", tool_calls: [] },
       { type: "user", text: "Thanks." },
       { type: "model", text: "You are welcome.", tool_calls: [] },
+      { type: "compact" },
+      { type: "model", text: SUMMARY, tool_calls: [] },
+      { type: "user", text: "Thanks again." },
+      { type: "model", text: "Any time.", tool_calls: [] },
       { type: "compact" },
       { type: "model", text: SUMMARY, tool_calls: [] },
     ],

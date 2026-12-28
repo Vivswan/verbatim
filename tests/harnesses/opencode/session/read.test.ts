@@ -46,12 +46,14 @@ function steps(document: AtifTrajectory, id: string): readonly Step[] {
   return entry.steps;
 }
 
-test("locate names the only root session and refuses an id the store lacks", async () => {
+test("locate names the only root session, places any id without opening the store, and read refuses an id the store lacks", async () => {
   const { home, location } = await readFixture();
   try {
     expect(location.endsWith(`#${ROOT}`)).toBe(true);
     expect(locate(home, CHILD).endsWith(`#${CHILD}`)).toBe(true);
-    expect(() => locate(home, "ses_nowhere")).toThrow("no session ses_nowhere");
+    const unwritten = join(home, "unwritten");
+    expect(locate(unwritten, CHILD)).toBe(locate(home, CHILD).replace(home, unwritten));
+    await expect(read(locate(home, "ses_nowhere"))).rejects.toThrow("no session ses_nowhere");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

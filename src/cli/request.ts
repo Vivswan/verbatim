@@ -2,6 +2,8 @@
 // only when the profile is exact; `--live` runs the real binary in the sandbox on the written session; `--check`
 // runs both and prints what remains.
 import { parseArgs } from "node:util";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import { modelOf } from "../atif/model.ts";
 import { readAtifFile } from "../atif/read.ts";
 import type { Placement, SessionDocument, Turn } from "../harnesses/records.ts";
@@ -52,7 +54,8 @@ const OPTIONS = {
   live: { type: "boolean" },
   ...ISOLATE_OPTION,
 } as const;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+// ajv-formats' full date format: four-digit year, the month's length, leap years.
+const isCalendarDay = addFormats(new Ajv2020()).compile({ type: "string", format: "date" });
 
 type Shape = (typeof SHAPES)[number];
 
@@ -87,7 +90,9 @@ function settingsOf(values: Record<string, string | boolean | undefined>): Setti
   if (model === undefined) throw new Error("the trajectory names no model; pass --model <id>");
 
   const date = typeof values.date === "string" ? values.date : localDate();
-  if (!DATE.test(date)) throw new Error(`--date takes YYYY-MM-DD, not ${date}`);
+  if (!isCalendarDay(date)) {
+    throw new Error(`--date takes a calendar day as YYYY-MM-DD, not ${date}`);
+  }
 
   return {
     session,

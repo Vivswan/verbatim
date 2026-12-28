@@ -3,21 +3,32 @@
 // plus verbatim's namespace. A column the writer invents or drops, or a data key it reorders, shows up here as
 // a row diff before a resume of the written session would fail.
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseAtifV2 } from "../../../../src/atif/read.ts";
 import {
   type AtifTrajectory,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/records.ts";
+import { writeAtifV2 } from "../../../../src/atif/write.ts";
+import { HARNESS_NAME, SESSION_TITLE } from "../../../../src/harnesses/opencode/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { SessionDocument } from "../../../../src/harnesses/records.ts";
 import type { Profile } from "../../../../src/profile/records.ts";
 import { ACTION_REFUSALS } from "../refusals.ts";
-import { buildStore, fixture, type RowsFixture, type SchemaFixture, tableRows } from "./store.ts";
+import {
+  buildStore,
+  fixture,
+  type RowsFixture,
+  type SchemaFixture,
+  stripNamespace,
+  tableRows,
+} from "./store.ts";
 
 const WORKSPACE = "/home/example/project";
 const TABLES: readonly [string, string][] = [
@@ -115,28 +126,6 @@ const FRESH_TRAJECTORY: AtifTrajectory = {
 
 const FRESH: SessionDocument = { trajectory: FRESH_TRAJECTORY, blobs: new Map() };
 
-function stripNamespace(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripNamespace);
-  if (typeof value !== "object" || value === null) return value;
-
-  const out: Record<string, unknown> = {};
-  for (const [key, inner] of Object.entries(value)) {
-    if (key === "extensions" && !Array.isArray(inner)) {
-      const kept = Object.fromEntries(
-        Object.entries(inner as Record<string, unknown>).filter(
-          ([name]) => name !== VERBATIM_EXTENSION_NAMESPACE,
-        ),
-      );
-      if (Object.keys(kept).length > 0) out[key] = kept;
-      continue;
-    }
-
-    out[key] = stripNamespace(inner);
-  }
-
-  return out;
-}
-
 /** The project id is the harness's own digest; every other project column must come back. */
 function blankProject(row: Record<string, unknown>): Record<string, unknown> {
   if ("project_id" in row) return { ...row, project_id: "" };
@@ -172,12 +161,166 @@ test("to(from(s)) writes the fixture rows back byte for byte, the project id asi
   }
 });
 
-test("from(to(x)) is x plus verbatim's namespace", async () => {
+test("a document written to an ATIF file and parsed back, the derived fields the file carries included, writes and reads back as itself", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-file-"));
+  const source = join(scratch, "source");
+  const home = join(scratch, "home");
+  try {
+    buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+    const stored = await read(locate(source));
+    const [root, ...others] = stored.trajectory.trajectories;
+    if (root === undefined) throw new Error("the fixture has no trajectory");
+
+    // The session row's start precedes its first message, as a live session's does; the file's rollups count
+    // from it, and the writer must derive them the same way.
+    const earlier = new Date(Date.parse(root.trajectory.start_time ?? "") - 1000).toISOString();
+    const document = {
+      ...stored.trajectory,
+      sessions: stored.trajectory.sessions.map((record) => ({
+        ...record,
+        session: { ...record.session, start_time: earlier },
+      })),
+      trajectories: [
+        { ...root, trajectory: { ...root.trajectory, start_time: earlier } },
+        ...others,
+      ],
+    };
+    const fromFile = parseAtifV2(writeAtifV2(document)).document;
+    const [entry] = fromFile.trajectories;
+    expect(entry?.trajectory.status).toBeDefined();
+    expect(entry?.trajectory.ancestor_trajectory_ids).toBeDefined();
+    expect(entry?.trajectory.final_metrics).toBeDefined();
+
+    const files = await write({ trajectory: fromFile, blobs: stored.blobs }, PROFILE, {
+      home,
+      workspace: WORKSPACE,
+    });
+    const back = await read(locate(home, files.sessionId));
+    expect(stripNamespace(back.trajectory)).toEqual(stripNamespace(document));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("a write refused after the store was created leaves a fresh home empty, and an existing home's store intact", async () => {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-refused-"));
+  try {
+    const [entry] = FRESH_TRAJECTORY.trajectories;
+    if (entry === undefined) throw new Error("the fresh document is short");
+
+    // A stop reason the store lacks is refused while the rows are built, after the store exists.
+    const refused: SessionDocument = {
+      blobs: new Map(),
+      trajectory: {
+        ...FRESH_TRAJECTORY,
+        trajectories: [
+          {
+            ...entry,
+            steps: entry.steps.map((step) =>
+              step.source === "agent" ? { ...step, stop_reason: "cancelled" } : step,
+            ),
+          },
+        ],
+      },
+    };
+    await expect(write(refused, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
+      `${HARNESS_NAME} refuses trajectories[0].steps[1].stop_reason: stop reason "cancelled" has no finish in the store`,
+    );
+    expect(existsSync(databasePath(home))).toBe(false);
+    expect(existsSync(join(home, ".local"))).toBe(false);
+
+    // A home named with a trailing slash keeps the home itself.
+    await expect(
+      write(refused, PROFILE, { home: `${home}/`, workspace: WORKSPACE }),
+    ).rejects.toThrow(
+      `${HARNESS_NAME} refuses trajectories[0].steps[1].stop_reason: stop reason "cancelled" has no finish in the store`,
+    );
+    expect(existsSync(home)).toBe(true);
+    expect(existsSync(join(home, ".local"))).toBe(false);
+
+    // A directory that stood before the write stays; only what the write made goes.
+    mkdirSync(join(home, ".local", "share"), { recursive: true });
+    await expect(write(refused, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
+      `${HARNESS_NAME} refuses trajectories[0].steps[1].stop_reason: stop reason "cancelled" has no finish in the store`,
+    );
+    expect(existsSync(join(home, ".local", "share"))).toBe(true);
+    expect(existsSync(join(home, ".local", "share", "opencode"))).toBe(false);
+
+    // The same document again is refused once the store exists, by the session id it already holds.
+    const files = await write(FRESH, PROFILE, { home, workspace: WORKSPACE });
+    await expect(write(refused, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
+      `${HARNESS_NAME} refuses trajectories[0].trajectory_id: session ses_fresh00000000000000000000001 is already in`,
+    );
+    const back = await read(locate(home, files.sessionId));
+    expect(back.trajectory.trajectories).toHaveLength(1);
+    expect(tableRows(files.paths[0] ?? "", "session_v2", "id")).toHaveLength(1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an agent step with no model name anywhere, or an empty provider, is refused by name: the harness decodes neither", async () => {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-model-"));
+  try {
+    const [entry] = FRESH_TRAJECTORY.trajectories;
+    if (entry === undefined) throw new Error("the fresh document is short");
+
+    const { model: _agentModel, ...agent } = entry.trajectory.agent;
+    const nameless: SessionDocument = {
+      blobs: new Map(),
+      trajectory: {
+        ...FRESH_TRAJECTORY,
+        trajectories: [
+          {
+            ...entry,
+            trajectory: { ...entry.trajectory, agent },
+            steps: entry.steps.map(({ model: _model, ...step }) => step),
+          },
+        ],
+      },
+    };
+    await expect(write(nameless, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
+      "opencode refuses trajectories[0].steps[1].model: the store holds no model named undefined",
+    );
+
+    const emptyProvider: SessionDocument = {
+      blobs: new Map(),
+      trajectory: {
+        ...FRESH_TRAJECTORY,
+        trajectories: [
+          {
+            ...entry,
+            trajectory: {
+              ...entry.trajectory,
+              agent: { ...agent, model: { name: "example-model", provider: "" } },
+            },
+          },
+        ],
+      },
+    };
+    await expect(write(emptyProvider, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
+      'opencode refuses trajectories[0].trajectory.agent.model: the store holds no model named "example-model" under provider ""',
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("from(to(x)) is x plus verbatim's namespace, and the session title the harness would otherwise ask a model for", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-fresh-"));
   try {
     const files = await write(FRESH, PROFILE, { home, workspace: WORKSPACE });
     const back = await read(locate(home, files.sessionId));
-    expect(stripNamespace(back.trajectory)).toEqual(FRESH_TRAJECTORY);
+    const [session] = FRESH_TRAJECTORY.sessions;
+    const [entry] = FRESH_TRAJECTORY.trajectories;
+    if (session === undefined || entry === undefined)
+      throw new Error("the fresh document is short");
+
+    expect(stripNamespace(back.trajectory)).toEqual({
+      ...FRESH_TRAJECTORY,
+      sessions: [{ ...session, session: { ...session.session, title: SESSION_TITLE } }],
+      trajectories: [{ ...entry, trajectory: { ...entry.trajectory, title: SESSION_TITLE } }],
+    });
     expect(back.blobs.size).toBe(0);
     const step = back.trajectory.trajectories[0]?.steps[1];
     expect(step?.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record).toMatchObject({ seq: 2 });
@@ -187,13 +330,14 @@ test("from(to(x)) is x plus verbatim's namespace", async () => {
       "assistant@2",
       "assistant@3",
     ]);
-    expect(JSON.parse(String(rows[1]?.data))).toMatchObject({
+    const stored = JSON.parse(String(rows[1]?.data)) as { model: unknown };
+    expect(stored).toMatchObject({
       agent: "build",
-      model: { id: "example-model", providerID: "anthropic", variant: "default" },
       finish: "tool-calls",
       rawFinish: "tool_use",
       tokens: { input: 500, output: 8, reasoning: 0, cache: { read: 0, write: 0 } },
     });
+    expect(stored.model).toEqual({ id: "example-model", providerID: "anthropic" });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -204,7 +348,7 @@ test("a session already in the store is refused, and so is a document with two r
   try {
     await write(FRESH, PROFILE, { home, workspace: WORKSPACE });
     await expect(write(FRESH, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
-      "is already in",
+      `${HARNESS_NAME} refuses trajectories[0].trajectory_id: session ses_fresh00000000000000000000001 is already in`,
     );
     const twoRoots: SessionDocument = {
       blobs: FRESH.blobs,
@@ -217,7 +361,7 @@ test("a session already in the store is refused, and so is a document with two r
       },
     };
     await expect(write(twoRoots, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
-      "one root trajectory",
+      `${HARNESS_NAME} refuses trajectories: an OpenCode session is one root trajectory; the document has 2`,
     );
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -402,7 +546,7 @@ const REFUSED: readonly { readonly name: string; readonly step: Step; readonly s
       start_time: "2026-02-01T08:00:05.000Z",
       content: [{ type: "text", text: "note" }],
     },
-    says: "a system step without a compaction has no row",
+    says: `${HARNESS_NAME} refuses trajectories[0].steps[3].source: a system step without a compaction has no row in this store`,
   },
   {
     name: "an agent step carrying a compaction",
@@ -413,7 +557,7 @@ const REFUSED: readonly { readonly name: string; readonly step: Step; readonly s
       content: [],
       actions: [],
     },
-    says: "only a system step may carry a compaction",
+    says: `${HARNESS_NAME} refuses trajectories[0].steps[3].compaction: only a system step may carry a compaction in this store; this one's source is agent`,
   },
 ];
 
@@ -438,7 +582,7 @@ for (const { name, step, says } of REFUSED) {
   });
 }
 
-test("a blob that does not hash to its digest is refused", async () => {
+test("a blob that does not hash to its digest is refused by the part's path", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-blob-"));
   try {
     const digest =
@@ -469,7 +613,7 @@ test("a blob that does not hash to its digest is refused", async () => {
       },
     };
     await expect(write(document, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
-      "does not hash to it",
+      `${HARNESS_NAME} refuses trajectories[0].steps[0].content[1].source.digest: the blob under it does not hash to it`,
     );
   } finally {
     rmSync(home, { recursive: true, force: true });

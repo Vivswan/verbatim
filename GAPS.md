@@ -181,14 +181,17 @@ The store is `~/.local/share/opencode/opencode.db` in WAL mode: `session_v2`, `s
 
 The request is Anthropic Messages at `/v1/messages?beta=true`: four system blocks, the first and last cache-marked, the last tool cache-marked, and the last content block of the last message cache-marked.
 
+The probe suite ran through the profile build on 2026-12-27 with the runner adjusted locally for a database store; on main the build stops before the first turn (the `probe` row). Every row below is that build's measurement of the 2.6.7 binary unless it says otherwise; the vendor's pages document none of it, so another version is unmeasured until its own build.
+
 ### slots
 
-- `cwd` the working directory and workspace root in the environment block, and the workspace instruction file's path
+- `cwd` the working directory and workspace root in the environment block, the workspace instruction file's path, and the paths tool results quote
 - `date` the `Today's date:` line, in `Date.toDateString()` form
 - `model` the model block's name and id
 - `os` the `Platform:` line
 - `home` the memory file's path under the config directory
-- `git` the `Is directory a git repo:` line
+- `git` the `Is directory a git repo:` line, measured as `no`; `yes` is the plug-in's rendering for a git workspace, unverified (`git-workspace`)
+- `shell` the login shell the shell tool's description names
 
 ### unstable
 
@@ -197,44 +200,60 @@ The request is Anthropic Messages at `/v1/messages?beta=true`: four system block
 - `session-id` the session id
 - `project-id` the project id, a digest of the directory by a scheme of the harness's own; the writer mints its own and the harness adds a second project row for the directory on resume, which the session's resume does not depend on
 
+The two runs' prompts agreed to the byte: none of these reaches the request.
+
 ### open
 
-Nothing measured yet: the probe suite has not run through the profile build.
+- `writer` every member of the build's suite (fresh, long, after-compaction, with-image, with-subagent) is refused at `trajectories[0].trajectory.status`, the first field the store has no home for; behind it stand the agent name and version, the compaction's boundary, token count, and text, the action's canonical overlay, the child's parent action and reason, and the image result (`atif-fields`); derived stays off while this row stands
 
 ### unverified
 
-- `probe` the probe suite has not run through the profile build; the rules above were written from a probe driven by hand against the recorder
-- `reasoning` no probe produced a reasoning part; its row shape and its rendering are unverified
-- `subagent` no probe ran the subagent tool; a child session reads as a sibling trajectory with its parent, the link to the calling action is unverified
+- `probe` the profile build on main stops before the first turn: the runner mints a session id the harness refuses (`Expected a string starting with "ses"`) and reads the `<database>#<id>` location as a file; the rows here came through a runner adjusted locally for both, and the build on main has yet to repeat them
+- `reasoning` no probe produced a reasoning part; its row shape and its rendering are unverified, and the writer refuses one by its path
+- `subagent` no probe ran the subagent tool; a child session reads as a sibling trajectory with its parent, and the link to the calling action is unverified; the build's with-subagent member, written from elsewhere, resumed with its history
 - `skills` the workspace `.opencode/skill` directory was probed and the harness watched three more: `skills` in the workspace, `skill` and `skills` under the config directory; the vendor's skills page documents only the plural ones plus `.claude/skills` and `.agents/skills`, which are unprobed
 - `skill-precedence` the vendor's skills page ranks sources by family, a later one replacing an earlier skill of the same id: built-in, `.claude/skills`, `.agents/skills`, the config directory's `skills`, the project's `.opencode/skills`, then config entries; this plug-in scans the config directory's `skill` and `skills` and then the workspace's `skill` and `skills`, in that order, and the rank of a singular directory against its plural is unmeasured
-- `totals` the session row's token columns equalled the assistant messages' sums in the probe; whether a compaction call's tokens count toward them is unmeasured, and the writer sums agent steps only
 - `instructions` the two instruction files probed are the config directory's AGENTS.md and the workspace's AGENTS.md; CLAUDE.md and the `instructions` config key are watched by the harness and unprobed
-- `title` the harness updates a resumed session's title when `--title` is passed; the launch passes it only when the session is new, and a resumed session's title is unmeasured
-- `fetch` the npm tarball route is the installer's own and is unexercised by a test
-- `checkpoint` the post-compaction request was seen with exactly the kept user turn in its recent context; a compaction that keeps anything else is refused by the derivation until measured
+- `fetch` the npm tarball route is the installer's own: every prefetch of this measurement fetched `@opencode/cli-linux-x64` 2.6.7 from it and the binary printed `opencode v2.6.7`; `latest` is read at the registry's `@opencode%2Fcli-<target>/latest` route, which answered on 2026-12-27 with the version it names; no test fetches either live
 - `docs` the `run` flags other than `--standalone`, the `OPENCODE_CONFIG` variable, and the title, summary, and compaction agent pins are measured against the binary; the vendor's CLI, config, and providers pages (read 2026-12-27) document the background service, `--standalone`, `providers` with `settings.baseURL`, `agents`, `model`, `update`, `compaction`, and `instructions` but not those
 - `routes` the server page documents the compact route, the experimental wait route, and `location[directory]` as a query most routes take; its effect on those two, the password `serve` prints, and the basic-auth user `opencode` are measured, not documented
 - `attachments` only image attachments were probed; the writer and the derivation refuse any other media part by name
-- `pending` a call with neither output nor error is stored with status `pending` and no content, the writer's choice for an unanswered call until the live build shows what the harness writes
+- `pending` the probe answers every call, so an unanswered one is unmeasured: the writer stores it with status `pending` and no content, and the derivation sends no result for it
 - `errored-flag` an action marked `errored` without error details, or carrying details with `errored: false`, is refused by name: the store holds a failed call only with its error, and invents none
-- `result-kinds` a call's result is stored as text items only; a result part of any other kind, on an answered or a failed call, is refused by name, and a stored result item of another kind is refused on read
-- `unnamed-action` an action the step's content never names is refused with `action <id> has no part in the step's content; the store places a call by its part, so an unnamed call has no position`; a round trip would otherwise hand back a marker the user never wrote
+- `result-kinds` a call's result is stored as text items only; a result part of any other kind, on an answered or a failed call, is refused by name (the `writer` row above), and a stored result item of another kind is refused on read
+- `unnamed-action` an action the step's content never names, and a content part naming an action the step lacks, are both refused by name before a row is written; the harness's own store places every call by its part, so no live run holds either
 - `listing-escaping` skill names and descriptions enter the listing as the probe showed them, unescaped; a name with XML characters is unmeasured
-- `slot-format` the harness prints the date as `Sun Dec 27 2026` and the git line as `no`, where the shared slot rules render `YYYY-MM-DD` and `false`; until a rule renders per harness, the build will not mark those two slots in this prompt
-- `checkpoint-text` the checkpoint block's framing text and its `[User]:` line are the probe's capture; the live profile build measures them again
+- `git-workspace` no probe member runs in a git workspace; the build marked the `no` rendering at eleven places beyond the env line (`If there is {git} exact match` in the edit tool's description among them), so a derive for a git workspace is unmeasured and would misprint them
+- `overflow-bound` the compaction leaves the last user turn out of its request once the last reply overflowed; the bound is measured, not derived: one 95000-token reply was over it with a 20000 context and under it with 100000 (output 4000), so the derivation uses context less output; the docs state window less a buffer (15 percent, at least 16000); cached tokens and inclusivity are unmeasured
+- `kept-tools` a compaction whose recent context would hold a tool call, an attachment, or an earlier compaction is refused by the derivation; the probe kept a user text and an assistant text only
+- `compaction-again` an overflowed compaction with no user turn after the last completed one is refused by the derivation as unmeasured
+- `auto-compaction` a user turn after a reply reporting 95000 input tokens against the 100000 context opened with the harness's own compaction, which the recorder's generic summary failed (`compaction.failed`), so `request --live` on such a session fails; what starts it, when the same reply drew none inside its own turn, is unmeasured; the docs' threshold (window less a buffer of at least 16000) puts 95000 over 84000
+- `atif-fields` the store has a home only for the fields the reader exposes, listed under `atif-kept`; the writer refuses any other ATIF field by its path, an extension outside verbatim's namespace, a document-level extension record, and the header's `create_time` included, and lets a field the file derives (lineage, status, end time, rollups) pass while it equals the derivation
+- `atif-kept` a trajectory's parent id, title, start time, agent model name and provider, and environment cwd (the placement's); a user step's time, one text part, and the image parts after it; an agent step's agent name, times, model, content, actions, token counts and cost, error, and stop reason; a compaction step's time, trigger, summary, metrics, and error; an action's id, name, arguments, text output, errored flag, error, and times
+- `atif-named` the agent's name is the harness's own and its version the profile's: the store names neither, so another name or version is refused by path rather than rewritten; the profile build's own suite trajectories name agent `verbatim-probe` at version `0` and are refused with them, the `writer` row naming the first field the walk meets
+- `compaction-fields` the compaction row holds the trigger as its reason and the summary, nothing else a compaction may say (boundary, token counts, event or step bounds, a text part); the writer refuses any other compaction field by its path
 - `archive` the install tarball's `package/bin/opencode` layout was seen for linux-x64 only
-- `error-output` a failed call that also produced text is derived with that text inside the error JSON's `content` array, the key the probe's error framing carried empty; no live request showed a failed call with text, and the live build settles the shape
 
 ### settled
 
 - `install` the vendor's script installs the latest line without a pin (2.6.7 on 2026-12-27), from `@opencode/cli-<os>-<arch>` on the npm registry; `--version` pins
 - `resume` `opencode run --session <id>` creates the session when the id is new and continues it when it exists; a store the writer built from the profile's schema exemplar resumed with its history in the request, an image attachment and a compaction checkpoint included
+- `decode` a row the harness cannot decode fails the turn with a 500: a session model without a provider, an assistant `finish` outside `stop`, `length`, `tool-calls`, `content-filter`, `error`, `unknown`, or a compaction `reason` outside `auto`, `manual`; the writer fills the plug-in's provider and translates or refuses those words
+- `variant` the harness writes no `variant` on a message's model; the `variant: "default"` the writer once invented made its compaction summarize the last user turn instead of keeping it (19 messages in the request against 17 for the same session), so the writer carries a variant only where the record kept one
 - `seed` the harness starts offline: its model catalog fetch fails and the bundled catalog serves; the fenced run's five requests equalled the unfenced run's byte for byte after ids and paths
-- `quiet` `--title=<text>` skips the title call (five requests with it, seven without: the title call and its retry); `update: "disable"` and `share: "disabled"` in the config; `--standalone` keeps the harness from starting its background service, which otherwise outlives the run
-- `compaction` the model's `limit.context` in the provider config is the threshold: an answer reporting 19500 input tokens against a 20000 limit triggered it and 2000 did not; a summary off the harness's template fails the compaction
-- `compaction-timing` the compaction after an overflowing final answer starts after the session goes idle, and `run` exits on idle, so the reliable trigger is the next turn's first call
+- `quiet` `--title=<text>` on a new session skips the title call; an untitled session the store already holds is named through a model call at its next turn whatever `--title` says, so the writer titles every session it writes; `update: "disable"` and `share: "disabled"` in the config; `--standalone` keeps the harness from starting its background service, which otherwise outlives the run
+- `title` a session the store holds with a title keeps it on resume; the writer gives an untitled trajectory the title `verbatim session`
+- `compaction` the in-turn bound is measured, not derived: an answer reporting 19500 input tokens against a 20000 context (output 4000) triggered it, 2000 did not, and 95000 against 100000 did not; the derivation uses context less output, which fits all three; the docs (https://opencode.ai/docs/compaction) state window less a buffer (15 percent, at least 16000); a summary off the harness's template fails the compaction
+- `compaction-timing` an overflowing final answer triggers the compaction inside the same `run`, before it exits: the turn's own recorder log held the summary call and its retry
 - `compaction-route` `POST /api/session/{id}/compact` on `opencode serve` compacts headless and `POST /api/experimental/session/{id}/wait` returns when it is done, both called with the workspace as the `location[directory]` query and basic auth with the password `serve` prints
+- `compaction-request` the compaction request carries the whole history and then the compaction prompt; once the last reply overflowed, it carries the history before the last user turn instead, which the harness keeps
+- `compaction-idle` a compaction asked of a history that ends on a completed compaction draws no model call from the harness; the derivation refuses it by name
+- `compaction-prompt` once the history holds a checkpoint, the compaction prompt opens with the harness's update preamble (`Update the existing checkpoint in the conversation above into one consolidated summary.`) in place of the first paragraph, the rest unchanged; the derivation carries that preamble
+- `model-column` the harness leaves the session row's `model` null for a session it creates through `run`; the writer sets it from the trajectory's agent model, and the written sessions' requests matched the derive with it
+- `checkpoint` a compaction names the last user message as `keepID`, with and without overflow (both rows showed it); the next turn's checkpoint renders every message from it as `[User]: text` and `[Assistant]: text`, blank-line separated, inside `<recent-context>`, measured after the overflowing one and matched by the derive after the other; a compaction written from elsewhere names none, and its checkpoint is the summary alone
+- `slot-format` the harness prints the date as `Sun Dec 27 2026` and the git line as `no`; the plug-in renders both, and the build marked both in the prompt; `yes` for a git workspace is unverified
+- `error-output` a failed call that also produced text is sent as the error JSON with that text inside its `content` array; the build's long member carries one
+- `totals` the session row's token columns add every model call's tokens, the compaction calls' included; a failed compaction leaves no row but still counts, so the writer's sum of the steps it has can trail the harness's by that call
 - `store` the writer needs `project`, `session_v2`, `session_message`, `session_part`, and `event_sequence`; the harness creates `instruction_state` and its blobs itself on resume
 
 ## antigravity

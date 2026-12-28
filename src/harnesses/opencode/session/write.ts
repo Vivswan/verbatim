@@ -2,38 +2,51 @@
 // per content part. Each column comes from the step's own field, else from the identity record the reader kept,
 // else from the profile's exemplar of that row kind, so a session read from the store writes back as it was and
 // one from elsewhere gets rows shaped like the harness's own. A home with no store gets one from the profile's
-// schema exemplar.
+// schema exemplar. The store has a home only for the fields the reader exposes; any other ATIF field would be
+// dropped or rewritten on write, so it is refused by its path first.
 
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Blobs } from "../../../atif/blobs.ts";
+import { isDeepStrictEqual } from "node:util";
+import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
+import { hydrate } from "../../../atif/hydrate.ts";
 import type {
   Action,
   AtifTrajectory,
   ContentPart,
+  DataPart,
   Extensible,
   MediaPart,
+  SessionRecord,
   Step,
   Timestamp,
+  Trajectory,
   TrajectoryWithSteps,
 } from "../../../atif/records.ts";
-import { verbatimExtension } from "../../../atif/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/records.ts";
 import type { JsonObject } from "../../../json.ts";
 import type { Profile } from "../../../profile/records.ts";
 import type { Placement, SessionDocument, SessionFiles } from "../../records.ts";
 import {
   compactionOutcome,
   DATABASE_SIDECARS,
+  finishOf,
+  HARNESS_NAME,
   imageBytes,
+  type MessageFinish,
   type MessageRow,
   type MessageTokens,
   type MessageType,
   namedActions,
   type PartRow,
+  PROVIDER_ID,
   type ProjectRow,
   partIdentityOf,
+  reasonOf,
+  refusal,
+  SESSION_TITLE,
   type SessionRow,
   stepKind,
   TABLE_COLUMNS,
@@ -49,12 +62,87 @@ const SESSION_ID_PREFIX = "ses_";
 const MESSAGE_ID_PREFIX = "msg_";
 const SLUG_PREFIX = "verbatim-";
 const SLUG_LENGTH = 6;
-const RAW_FINISH: Readonly<Record<string, string>> = {
+const RAW_FINISH: Readonly<Partial<Record<MessageFinish, string>>> = {
   stop: "end_turn",
   "tool-calls": "tool_use",
   length: "max_tokens",
 };
 const ROW_KEYS = new Set(["id", "seq", "time_created", "time_updated", "idle", "ordinal", "files"]);
+// The ATIF keys the store has a home for, per record kind: what the reader exposes and nothing more; every
+// record's extensions may hold verbatim's namespace, which the reader wrote, and no other.
+const KNOWN = {
+  meta: ["schema_version", "document_type", "extensions"],
+  entry: ["type", "session_id", "trajectory_id", "trajectory", "steps"],
+  trajectory: [
+    "parent_trajectory_id",
+    "title",
+    "start_time",
+    "agent",
+    "environments",
+    "extensions",
+  ],
+  agent: ["name", "version", "model", "extensions"],
+  model: ["name", "provider", "extensions"],
+  environment: ["cwd", "extensions"],
+  sessionRecord: ["type", "session_id", "session"],
+  session: ["title", "start_time", "extensions"],
+  userStep: ["source", "start_time", "content", "extensions"],
+  agentStep: [
+    "source",
+    "agent_name",
+    "start_time",
+    "end_time",
+    "model",
+    "content",
+    "actions",
+    "error",
+    "stop_reason",
+    "metrics",
+    "extensions",
+  ],
+  compactionStep: ["source", "start_time", "compaction", "metrics", "error", "extensions"],
+  compaction: ["trigger", "summary", "extensions"],
+  error: ["code", "message", "extensions"],
+  metrics: [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "cost_usd",
+    "extensions",
+  ],
+  action: [
+    "action_id",
+    "name",
+    "arguments",
+    "output",
+    "errored",
+    "error",
+    "start_time",
+    "end_time",
+    "extensions",
+  ],
+  text: ["type", "text", "extensions"],
+  outputText: ["type", "text", "extensions"],
+  marker: ["type", "action_id", "extensions"],
+  image: ["type", "source", "extensions"],
+  imageSource: ["digest", "media_type", "size_bytes", "filename"],
+  data: ["type", "data", "extensions"],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+// The fields the ATIF file writer derives from the steps and the lineage: a value equal to the derivation says
+// nothing the store lacks, so it passes, and any other value is refused.
+const DERIVED: Readonly<Record<"trajectory" | "session", readonly string[]>> = {
+  trajectory: [
+    "ancestor_trajectory_ids",
+    "child_trajectory_ids",
+    "trajectory_depth",
+    "status",
+    "end_time",
+    "final_metrics",
+  ],
+  session: ["end_time", "final_metrics"],
+};
 const SESSION_PASSTHROUGH = [
   "workspace_id",
   "fork_session_id",
@@ -98,6 +186,18 @@ interface Rows {
   readonly parts: PartRow[];
 }
 
+/** The session row's `model` column decoded; both fields absent where the column is null. */
+interface SessionModel {
+  readonly id?: string;
+  readonly providerID?: string;
+}
+
+/** The derived fields a record may carry, and the record as the file writer would derive them again. */
+interface Derived {
+  readonly keys: readonly string[];
+  readonly from: JsonObject;
+}
+
 /** Hands out sequence numbers for one session, in order. */
 class Sequence {
   #seq = 0;
@@ -111,6 +211,329 @@ class Sequence {
 
   get last(): number {
     return this.#seq;
+  }
+}
+
+function refuse(path: string, detail: string): never {
+  throw refusal(path, detail);
+}
+
+// Every record's extensions may hold verbatim's namespace, the reader's own; another namespace has no home.
+function knownExtensions(value: unknown, path: string): void {
+  if (typeof value !== "object" || value === null) return;
+
+  for (const namespace of Object.keys(value)) {
+    if (namespace !== VERBATIM_EXTENSION_NAMESPACE) {
+      refuse(`${path}.${namespace}`, `the store has no field for it`);
+    }
+  }
+}
+
+function knownKeys(
+  record: object,
+  allowed: readonly string[],
+  path: string,
+  derived?: Derived,
+): void {
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "extensions" && allowed.includes(key)) {
+      knownExtensions(value, `${path}.extensions`);
+      continue;
+    }
+
+    if (allowed.includes(key)) continue;
+
+    if (derived?.keys.includes(key) === true) {
+      if (isDeepStrictEqual(value, derived.from[key])) continue;
+
+      refuse(`${path}.${key}`, `the store has no field for it, and the steps derive another value`);
+    }
+
+    refuse(`${path}.${key}`, `the store has no field for it`);
+  }
+}
+
+// An image's blob is held to its digest and its size, so a stored attachment reads back as the document gave it.
+function knownImage(part: MediaPart, path: string, blobs: Blobs): void {
+  knownKeys(part, KNOWN.image, path);
+  knownKeys(part.source, KNOWN.imageSource, `${path}.source`);
+  const { digest, size_bytes: size } = part.source;
+  const bytes = digest === undefined ? undefined : blobs.get(digest);
+  if (digest === undefined || bytes === undefined) {
+    refuse(`${path}.source.digest`, "the document carries no blob under it to store inline");
+  }
+
+  if (sha256Urn(bytes) !== digest) {
+    refuse(`${path}.source.digest`, "the blob under it does not hash to it");
+  }
+
+  if (size !== undefined && bytes.byteLength !== size) {
+    refuse(`${path}.source.size_bytes`, `the blob under ${digest} holds ${bytes.byteLength} bytes`);
+  }
+}
+
+// A data part is the reader's word for a row of a type it has no part for; one spelling a type the store has a
+// part for would read back as that part.
+function knownData(part: DataPart, path: string): void {
+  knownKeys(part, KNOWN.data, path);
+  const inner = part.data.type;
+  if (typeof inner !== "string" || inner === "text" || inner === "tool") {
+    refuse(
+      `${path}.data.type`,
+      `the store holds a data part as a row of its own type, which cannot be ${JSON.stringify(inner)}`,
+    );
+  }
+}
+
+// A user step holds text and image parts, an agent step text, markers, and data parts; a reasoning part is
+// unmeasured and any other kind has no row here.
+function knownPart(part: ContentPart, path: string, kind: "user" | "agent", blobs: Blobs): void {
+  if (part.type === "text") {
+    knownKeys(part, KNOWN.text, path);
+    return;
+  }
+
+  if (part.type === "image" && kind === "user") {
+    knownImage(part, path, blobs);
+    return;
+  }
+
+  if (part.type === "action" && kind === "agent") {
+    knownKeys(part, KNOWN.marker, path);
+    return;
+  }
+
+  if (part.type === "data" && kind === "agent") {
+    knownData(part, path);
+    return;
+  }
+
+  refuse(
+    `${path}.type`,
+    `the store holds no ${JSON.stringify(part.type)} part in ${kind === "user" ? "a user" : "an agent"} step; it carries text, image attachments, and tool calls`,
+  );
+}
+
+// The store holds a failed call by its error alone, so an errored flag that disagrees with the error, or stands
+// without one, has no row; the reader gives the flag back only beside an error.
+function knownErrored(action: Action, path: string): void {
+  if (action.errored === true && action.error === undefined) {
+    refuse(
+      `${path}.errored`,
+      "the action is marked errored without error details; the store holds none to invent",
+    );
+  }
+
+  if (action.errored === false) {
+    const detail =
+      action.error === undefined
+        ? "the store holds a failed call by its error alone, and gives the flag back only beside one"
+        : "the action carries error details with errored false; the store has no such state";
+    refuse(`${path}.errored`, detail);
+  }
+}
+
+function knownAction(action: Action, path: string): void {
+  knownKeys(action, KNOWN.action, path);
+  knownErrored(action, path);
+  if (action.error !== undefined) knownKeys(action.error, KNOWN.error, `${path}.error`);
+  for (const [index, part] of (action.output ?? []).entries()) {
+    if (part.type !== "text") {
+      refuse(
+        `${path}.output[${index}].type`,
+        `the store holds text results only, not a result part of type ${JSON.stringify(part.type)}`,
+      );
+    }
+
+    knownKeys(part, KNOWN.outputText, `${path}.output[${index}]`);
+  }
+}
+
+// A user message is one text with its attachments after it, so a user step holds one text part first and image
+// parts after; a second text, or an image before the text, would come back joined or reordered.
+function knownUserContent(step: Step, path: string): void {
+  const [first, ...rest] = step.content ?? [];
+  if (first?.type !== "text") {
+    refuse(
+      `${path}.content[0]`,
+      "the store holds a user message as one text, then its attachments",
+    );
+  }
+
+  const second = rest.findIndex((part) => part.type === "text");
+  if (second !== -1) {
+    refuse(
+      `${path}.content[${second + 1}]`,
+      "the store holds a user message as one text, then its attachments",
+    );
+  }
+}
+
+function knownParts(step: Step, path: string, kind: "user" | "agent", blobs: Blobs): void {
+  for (const [index, part] of (step.content ?? []).entries()) {
+    knownPart(part, `${path}.content[${index}]`, kind, blobs);
+  }
+}
+
+// A user step is checked as one text with its attachments, an agent step as text, markers, and data parts with
+// every call named by a marker, and a compaction step as its summary or its error.
+function knownStep(step: Step, path: string, blobs: Blobs): void {
+  const kind = stepKind(step, path);
+  if (kind === "user") {
+    knownKeys(step, KNOWN.userStep, path);
+    knownUserContent(step, path);
+    knownParts(step, path, "user", blobs);
+  } else if (kind === "agent") {
+    knownKeys(step, KNOWN.agentStep, path);
+    if (step.model !== undefined) knownKeys(step.model, KNOWN.model, `${path}.model`);
+    for (const [index, action] of (step.actions ?? []).entries()) {
+      knownAction(action, `${path}.actions[${index}]`);
+    }
+
+    knownParts(step, path, "agent", blobs);
+    namedActions(step, path);
+  } else {
+    knownKeys(step, KNOWN.compactionStep, path);
+    knownKeys(step.compaction ?? {}, KNOWN.compaction, `${path}.compaction`);
+    compactionOutcome(step, path);
+  }
+
+  if (step.error !== undefined) knownKeys(step.error, KNOWN.error, `${path}.error`);
+  if (step.metrics !== undefined) knownKeys(step.metrics, KNOWN.metrics, `${path}.metrics`);
+}
+
+// The store names the harness itself and the version that wrote the row, keys the session by the root's id, and
+// gives it one directory, which the placement decides; the file writer's step numbering starts at one.
+function knownTrajectory(
+  entry: TrajectoryWithSteps,
+  derived: TrajectoryWithSteps,
+  path: string,
+  rootId: string,
+  profile: Profile,
+  blobs: Blobs,
+): void {
+  knownKeys(entry, KNOWN.entry, path);
+  if (entry.session_id !== undefined && entry.session_id !== rootId) {
+    refuse(`${path}.session_id`, `the store keys the session by the root trajectory's id`);
+  }
+
+  const { trajectory } = entry;
+  const {
+    first_step_id: firstStepId,
+    step_count: stepCount,
+    ...fields
+  } = trajectory as Trajectory & {
+    readonly step_count?: unknown;
+  };
+  if (firstStepId !== undefined && firstStepId !== 1) {
+    refuse(`${path}.trajectory.first_step_id`, `the store numbers steps from one`);
+  }
+
+  if (stepCount !== undefined && stepCount !== entry.steps.length) {
+    refuse(`${path}.trajectory.step_count`, `the store holds ${entry.steps.length} steps here`);
+  }
+
+  knownKeys(fields, KNOWN.trajectory, `${path}.trajectory`, {
+    keys: DERIVED.trajectory,
+    from: derived.trajectory as unknown as JsonObject,
+  });
+  knownKeys(trajectory.agent, KNOWN.agent, `${path}.trajectory.agent`);
+  if (trajectory.agent.name !== HARNESS_NAME) {
+    refuse(`${path}.trajectory.agent.name`, `the store names the harness itself`);
+  }
+
+  const { version, model } = trajectory.agent;
+  if (version !== undefined && version !== profile.harness.version) {
+    refuse(
+      `${path}.trajectory.agent.version`,
+      `the store names the version that writes the row, ${profile.harness.version}`,
+    );
+  }
+
+  if (model !== undefined) knownKeys(model, KNOWN.model, `${path}.trajectory.agent.model`);
+  const environments = trajectory.environments ?? [];
+  if (environments.length > 1) {
+    refuse(`${path}.trajectory.environments[1]`, `the store holds one directory`);
+  }
+
+  for (const [index, environment] of environments.entries()) {
+    knownKeys(environment, KNOWN.environment, `${path}.trajectory.environments[${index}]`);
+  }
+
+  for (const [index, step] of entry.steps.entries()) {
+    knownStep(step, `${path}.steps[${index}]`, blobs);
+  }
+}
+
+// The session record is read off the root's row, so what it supplies can say nothing the root does not.
+function knownSession(
+  record: SessionRecord,
+  derived: SessionRecord,
+  path: string,
+  root: TrajectoryWithSteps,
+): void {
+  knownKeys(record, KNOWN.sessionRecord, path);
+  if (record.session_id !== root.trajectory_id) {
+    refuse(`${path}.session_id`, `the store keys the session by the root trajectory's id`);
+  }
+
+  knownKeys(record.session, KNOWN.session, `${path}.session`, {
+    keys: DERIVED.session,
+    from: derived.session as unknown as JsonObject,
+  });
+  for (const key of ["title", "start_time"] as const) {
+    const given = record.session[key];
+    if (given !== undefined && given !== root.trajectory[key]) {
+      refuse(`${path}.session.${key}`, `the store holds one ${key}, the root trajectory's`);
+    }
+  }
+}
+
+// The document with every derived field removed, so the file writer's derivation fills them again from the steps,
+// the lineage, and the declared start, as it did when the file was written, and a declared value is held to it.
+function withoutDerived(document: AtifTrajectory): AtifTrajectory {
+  const trajectories = document.trajectories.map((entry) => ({
+    ...entry,
+    trajectory: Object.fromEntries(
+      Object.entries(entry.trajectory).filter(([key]) => !DERIVED.trajectory.includes(key)),
+    ) as unknown as Trajectory,
+  }));
+  const sessions = document.sessions.map((record) => ({
+    ...record,
+    session: Object.fromEntries(
+      Object.entries(record.session).filter(([key]) => !DERIVED.session.includes(key)),
+    ),
+  }));
+
+  return { ...document, trajectories, sessions };
+}
+
+/**
+ * Refuse, by its path, every field the store has no home for: on the document header, the session records, the
+ * trajectories and their steps, and the document's own extension records. A field the ATIF file writer derives
+ * passes while it equals the derivation; an extension outside verbatim's namespace is refused like any other field.
+ *
+ * @throws {Error} the first such field, by path
+ */
+function refuseUncarried(
+  document: SessionDocument,
+  root: TrajectoryWithSteps,
+  profile: Profile,
+): void {
+  const { trajectory, blobs } = document;
+  knownKeys(trajectory.meta, KNOWN.meta, "meta");
+  const derived = hydrate(withoutDerived(trajectory));
+  for (const [index, entry] of trajectory.trajectories.entries()) {
+    const again = derived.trajectories[index] ?? entry;
+    knownTrajectory(entry, again, `trajectories[${index}]`, root.trajectory_id, profile, blobs);
+  }
+
+  for (const [index, record] of trajectory.sessions.entries()) {
+    knownSession(record, derived.sessions[index] ?? record, `sessions[${index}]`, root);
+  }
+
+  for (const index of trajectory.extensions.keys()) {
+    refuse(`extensions[${index}]`, `the store has no field for an extension record`);
   }
 }
 
@@ -143,12 +566,7 @@ function recordOf(owner: Extensible): JsonObject {
 }
 
 function dataFields(record: JsonObject): Record<string, unknown> {
-  const data: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record)) {
-    if (!ROW_KEYS.has(key)) data[key] = value;
-  }
-
-  return data;
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !ROW_KEYS.has(key)));
 }
 
 function exemplarOf(profile: Profile, kind: ExemplarKind): JsonObject {
@@ -170,9 +588,14 @@ function text(step: Step): string {
 }
 
 /** An image attachment with its bytes from the blobs, in the store's inline form. */
-function attachment(part: MediaPart, blobs: Blobs, kept: JsonObject | undefined): JsonObject {
+function attachment(
+  part: MediaPart,
+  blobs: Blobs,
+  kept: JsonObject | undefined,
+  where: string,
+): JsonObject {
   return {
-    data: Buffer.from(imageBytes(part, blobs)).toString("base64"),
+    data: Buffer.from(imageBytes(part, blobs, where)).toString("base64"),
     mime: part.source.media_type,
     source: kept?.source ?? { type: "inline" },
     name: part.source.filename ?? "",
@@ -204,8 +627,8 @@ function toolStatus(outcome: ToolOutcome, record: JsonObject): string {
 }
 
 /** The call's state in the store's key order: status, input, its text result, its error, then what the record kept. */
-function toolState(action: Action, record: JsonObject): Record<string, unknown> {
-  const outcome = toolOutcome(action);
+function toolState(action: Action, record: JsonObject, where: string): Record<string, unknown> {
+  const outcome = toolOutcome(action, where);
   const {
     status: _status,
     input: _input,
@@ -233,7 +656,7 @@ function toolTime(action: Action, recorded: unknown): Record<string, unknown> {
   return time;
 }
 
-function toolData(action: Action, exemplar: JsonObject): Record<string, unknown> {
+function toolData(action: Action, exemplar: JsonObject, where: string): Record<string, unknown> {
   const record = verbatimExtension("action", action)?.record ?? {};
   const { type, status, state, time, ...rest } = dataFields(record);
 
@@ -242,26 +665,26 @@ function toolData(action: Action, exemplar: JsonObject): Record<string, unknown>
     id: action.action_id,
     name: action.name,
     executed: record.executed ?? exemplar.executed ?? false,
-    state: toolState(action, record),
+    state: toolState(action, record, where),
     time: toolTime(action, time),
     ...rest,
   };
 }
 
+// `where` is the action's path for a marker, the part's own otherwise.
 function partData(
   part: ContentPart,
   action: Action | undefined,
   profile: Profile,
+  where: string,
 ): Record<string, unknown> {
   if (part.type === "text") return { type: "text", text: part.text };
 
-  if (action !== undefined) return toolData(action, exemplarOf(profile, "part.tool"));
+  if (action !== undefined) return toolData(action, exemplarOf(profile, "part.tool"), where);
 
   if (part.type === "data") return { ...part.data };
 
-  if (part.type === "reasoning") return { type: "reasoning", text: part.reasoning.text ?? "" };
-
-  throw new Error(`a ${part.type} part has no place in an OpenCode assistant message`);
+  refuse(`${where}.type`, `the store holds no ${JSON.stringify(part.type)} part in an agent step`);
 }
 
 /**
@@ -286,16 +709,21 @@ function partTimes(
 }
 
 /** One row per content part in order; every action is named by a part, or the step is refused. */
-function partRows(step: Step, message: MessageRow, profile: Profile): PartRow[] {
-  const actions = new Map(namedActions(step).map((action) => [action.action_id, action]));
+function partRows(step: Step, message: MessageRow, profile: Profile, where: string): PartRow[] {
+  const actions = new Map(namedActions(step, where).map((action) => [action.action_id, action]));
+  const positions = new Map((step.actions ?? []).map((action, index) => [action.action_id, index]));
   const rows: PartRow[] = [];
-  for (const part of step.content ?? []) {
+  for (const [index, part] of (step.content ?? []).entries()) {
     const action = part.type === "action" ? actions.get(part.action_id) : undefined;
     const kept =
       action === undefined
         ? partIdentityOf(part)
         : (verbatimExtension("action", action)?.record ?? {});
-    const data = partData(part, action, profile);
+    const path =
+      action === undefined
+        ? `${where}.content[${index}]`
+        : `${where}.actions[${positions.get(action.action_id)}]`;
+    const data = partData(part, action, profile, path);
     const times = partTimes(kept, action, message.time_created);
     rows.push({
       message_id: message.id,
@@ -338,38 +766,77 @@ function messageRow(
   };
 }
 
-function userData(step: Step, record: JsonObject, blobs: Blobs): Record<string, unknown> {
+function userData(
+  step: Step,
+  record: JsonObject,
+  blobs: Blobs,
+  where: string,
+): Record<string, unknown> {
   const created = ms(step.start_time, 0);
   const keptFiles = Array.isArray(record.files) ? (record.files as JsonObject[]) : [];
-  const files = (step.content ?? [])
-    .filter(
-      (part): part is MediaPart =>
-        part.type !== "text" &&
-        part.type !== "action" &&
-        part.type !== "data" &&
-        part.type !== "reasoning",
-    )
-    .map((part, index) => attachment(part, blobs, keptFiles[index]));
+  const files: JsonObject[] = [];
+  for (const [index, part] of (step.content ?? []).entries()) {
+    if (part.type !== "image") continue;
+
+    files.push(attachment(part, blobs, keptFiles[files.length], `${where}.content[${index}]`));
+  }
+
   const { time: _time, files: _files, ...rest } = dataFields(record);
 
   return { time: { created }, text: text(step), files, ...rest };
 }
 
+function sessionModelOf(session: SessionRow): SessionModel {
+  if (session.model === null) return {};
+
+  const { id, providerID } = JSON.parse(session.model) as JsonObject;
+
+  return {
+    ...(typeof id === "string" ? { id } : {}),
+    ...(typeof providerID === "string" ? { providerID } : {}),
+  };
+}
+
+/**
+ * A model as the store spells it, under the plug-in's provider where none is named.
+ *
+ * @throws {Error} the name or the provider is empty, which the harness refuses to decode
+ */
+function storeModel(
+  name: string | undefined,
+  provider: string | undefined,
+  where: string,
+): JsonObject {
+  const providerID = provider ?? PROVIDER_ID;
+  if (name === undefined || name === "" || providerID === "") {
+    refuse(
+      where,
+      `the store holds no model named ${JSON.stringify(name)} under provider ${JSON.stringify(providerID)}`,
+    );
+  }
+
+  return { id: name, providerID };
+}
+
+/**
+ * The message's model: the step's, else the session's. A variant only where the record kept one: the harness
+ * writes none of its own, and the `default` the writer once invented made its compaction keep less.
+ */
 function assistantModel(
   step: Step,
   record: JsonObject,
-  exemplar: JsonObject,
   session: SessionRow,
+  where: string,
 ): JsonObject {
-  const sessionModel = JSON.parse(session.model ?? "{}") as JsonObject;
-  const recordModel = (record.model ?? {}) as JsonObject;
-  const exemplarModel = (exemplar.model ?? {}) as JsonObject;
+  const sessionModel = sessionModelOf(session);
+  const variant = ((record.model ?? {}) as JsonObject).variant;
+  const model = storeModel(
+    step.model?.name ?? sessionModel.id,
+    step.model?.provider ?? sessionModel.providerID,
+    `${where}.model`,
+  );
 
-  return {
-    id: step.model?.name ?? String(sessionModel.id ?? ""),
-    providerID: step.model?.provider ?? String(sessionModel.providerID ?? ""),
-    variant: recordModel.variant ?? exemplarModel.variant ?? "default",
-  };
+  return { ...model, ...(typeof variant === "string" ? { variant } : {}) };
 }
 
 /** The step's own times, with the stream marks ATIF has no field for taken from the record. */
@@ -400,6 +867,7 @@ function assistantData(
   record: JsonObject,
   exemplar: JsonObject,
   session: SessionRow,
+  where: string,
 ): Record<string, unknown> {
   const {
     time,
@@ -410,11 +878,12 @@ function assistantData(
     error,
     ...rest
   } = dataFields(record);
-  const finish = step.stop_reason;
+  const finish =
+    step.stop_reason === undefined ? undefined : finishOf(step.stop_reason, `${where}.stop_reason`);
   const data: Record<string, unknown> = {
     time: assistantTime(step, time),
     agent: step.agent_name ?? String(exemplar.agent ?? ""),
-    model: assistantModel(step, record, exemplar, session),
+    model: assistantModel(step, record, session, where),
     content: content ?? [],
   };
   if (finish !== undefined) {
@@ -431,29 +900,32 @@ function assistantData(
 }
 
 /** The compaction's status follows the step's outcome; the record's wording stands only while it is not the failed case. */
-function compactionStatus(step: Step, recorded: unknown): string {
-  if (compactionOutcome(step) === "failed") return "failed";
+function compactionStatus(step: Step, recorded: unknown, where: string): string {
+  if (compactionOutcome(step, where) === "failed") return "failed";
 
   return typeof recorded === "string" && recorded !== "failed" ? recorded : "completed";
 }
 
+/** A compaction row; the kept message, the model, and the summary stand only on a completed one. */
 function compactionData(
   step: Step,
   record: JsonObject,
   session: SessionRow,
+  where: string,
 ): Record<string, unknown> {
   const created = ms(step.start_time, 0);
   const { time: _time, status, model, error, metadata, ...rest } = dataFields(record);
   const errored = errorData(step, error, "compaction.failed");
+  const summary = step.compaction?.summary;
   const data: Record<string, unknown> = {};
-  if (metadata !== undefined) data.metadata = metadata;
+  if (summary !== undefined && metadata !== undefined) data.metadata = metadata;
   data.time = { created };
-  data.status = compactionStatus(step, status);
-  data.reason = step.compaction?.trigger ?? "auto";
-  if (step.compaction?.summary !== undefined) {
-    const sessionModel = model ?? (session.model === null ? undefined : JSON.parse(session.model));
-    if (sessionModel !== undefined) data.model = sessionModel;
-    data.summary = step.compaction.summary;
+  data.status = compactionStatus(step, status, where);
+  data.reason = reasonOf(step.compaction?.trigger ?? "auto", `${where}.compaction.trigger`);
+  if (summary !== undefined) {
+    const kept = model ?? (session.model === null ? undefined : sessionModelOf(session));
+    if (kept !== undefined) data.model = kept;
+    data.summary = summary;
   }
 
   if (errored !== undefined) data.error = errored;
@@ -484,15 +956,23 @@ function stepRows(
   profile: Profile,
   sequence: Sequence,
   blobs: Blobs,
+  where: string,
 ): Rows {
   const record = recordOf(step);
   const created = ms(step.start_time, session.time_created);
   const messages: MessageRow[] = [];
   const parts: PartRow[] = [];
-  const kind = stepKind(step);
+  const kind = stepKind(step, where);
   if (kind === "user") {
     messages.push(
-      messageRow(record, session.id, "user", userData(step, record, blobs), created, sequence),
+      messageRow(
+        record,
+        session.id,
+        "user",
+        userData(step, record, blobs, where),
+        created,
+        sequence,
+      ),
     );
   } else if (kind === "agent") {
     const exemplar = exemplarOf(profile, "message.assistant");
@@ -500,19 +980,19 @@ function stepRows(
       record,
       session.id,
       "assistant",
-      assistantData(step, record, exemplar, session),
+      assistantData(step, record, exemplar, session, where),
       created,
       sequence,
     );
     messages.push(message);
-    parts.push(...partRows(step, message, profile));
+    parts.push(...partRows(step, message, profile, where));
   } else {
     messages.push(
       messageRow(
         record,
         session.id,
         "compaction",
-        compactionData(step, record, session),
+        compactionData(step, record, session, where),
         created,
         sequence,
       ),
@@ -524,6 +1004,7 @@ function stepRows(
   return { session, messages, parts };
 }
 
+/** The session's totals as the harness adds them up: every model call's tokens, the compaction calls' included. */
 function sumMetrics(
   steps: readonly Step[],
 ): Pick<
@@ -544,7 +1025,7 @@ function sumMetrics(
     tokens_cache_write: 0,
   };
   for (const step of steps) {
-    if (step.source !== "agent") continue;
+    if (step.source === "user") continue;
     const counted = tokens(step);
     total.cost += step.metrics?.cost_usd ?? 0;
     total.tokens_input += counted.input;
@@ -563,6 +1044,7 @@ function sessionRow(
   project: ProjectRow,
   profile: Profile,
   target: Placement,
+  where: string,
 ): SessionRow {
   const exemplar = exemplarOf(profile, "session");
   const record = (verbatimExtension("trajectory", entry.trajectory)?.record ?? {}) as JsonObject;
@@ -575,8 +1057,9 @@ function sessionRow(
       ? record.time_updated
       : ms(lastStep?.end_time ?? lastStep?.start_time, created);
   const model = trajectory.agent.model;
-  const passthrough: Record<string, unknown> = {};
-  for (const key of SESSION_PASSTHROUGH) passthrough[key] = record[key] ?? exemplar[key] ?? null;
+  const passthrough = Object.fromEntries(
+    SESSION_PASSTHROUGH.map((key) => [key, record[key] ?? exemplar[key] ?? null]),
+  );
   const parent = trajectory.parent_trajectory_id;
 
   return {
@@ -586,12 +1069,12 @@ function sessionRow(
     slug: String(record.slug ?? exemplar.slug ?? mintSlug()),
     parent_id: parent === undefined ? null : (ids.get(parent) ?? parent),
     directory: target.workspace,
-    title: trajectory.title ?? null,
+    title: trajectory.title ?? SESSION_TITLE,
     version: profile.harness.version,
     model:
       model === undefined
-        ? ((exemplar.model as string | null) ?? null)
-        : JSON.stringify({ id: model.name, providerID: model.provider }),
+        ? null
+        : JSON.stringify(storeModel(model.name, model.provider, `${where}.trajectory.agent.model`)),
     time_created: created,
     time_updated: updated,
     ...sumMetrics(entry.steps),
@@ -667,7 +1150,23 @@ function projectRow(
   return row;
 }
 
-function openStore(database: string, profile: Profile): DatabaseSync {
+/** The directories the database's path still lacks, deepest first: what opening a fresh store creates. */
+function missingDirectories(database: string): string[] {
+  const missing: string[] = [];
+  for (let dir = dirname(database); !existsSync(dir); dir = dirname(dir)) missing.push(dir);
+
+  return missing;
+}
+
+// The file, its sidecars, and the directories this write made for it go; what stood before the write stays.
+function removeStore(database: string, created: readonly string[]): void {
+  for (const suffix of ["", ...DATABASE_SIDECARS]) rmSync(database + suffix, { force: true });
+  for (const dir of created) {
+    if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir);
+  }
+}
+
+function openStore(database: string, created: readonly string[], profile: Profile): DatabaseSync {
   const fresh = !existsSync(database);
   if (fresh) mkdirSync(dirname(database), { recursive: true });
 
@@ -678,9 +1177,7 @@ function openStore(database: string, profile: Profile): DatabaseSync {
     checkSchema(db);
   } catch (error) {
     db.close();
-    if (fresh) {
-      for (const suffix of ["", ...DATABASE_SIDECARS]) rmSync(database + suffix, { force: true });
-    }
+    if (fresh) removeStore(database, created);
 
     throw error;
   }
@@ -705,6 +1202,7 @@ function writeSession(
   session: SessionRow,
   profile: Profile,
   blobs: Blobs,
+  where: string,
 ): void {
   const sequence = new Sequence();
   const record = (verbatimExtension("trajectory", entry.trajectory)?.record ?? {}) as JsonObject;
@@ -713,7 +1211,9 @@ function writeSession(
     session.id,
     sequence,
   );
-  const rows = entry.steps.map((step) => stepRows(step, session, profile, sequence, blobs));
+  const rows = entry.steps.map((step, index) =>
+    stepRows(step, session, profile, sequence, blobs, `${where}.steps[${index}]`),
+  );
   insert(db, "session_v2", session as unknown as Record<string, unknown>);
   for (const row of [...leading, ...rows.flatMap((made) => made.messages)]) {
     insert(db, "session_message", row as unknown as Record<string, unknown>);
@@ -736,8 +1236,9 @@ function writeSession(
  * Write a document's trajectories into the store under `target.home`, each claiming `target.workspace`.
  *
  * @returns the root session's id and the database file
- * @throws {Error} the document has no single root trajectory, a session id is already in the store, the profile
- *   lacks an exemplar the rows need, or a media part names a blob the document does not carry
+ * @throws {Error} the document has no single root trajectory, a field the store has no home for (by its path), a
+ *   session id already in the store, a missing exemplar, or a media part naming a blob the document does not
+ *   carry; a store this write created is removed again
  */
 export async function write(
   document: SessionDocument,
@@ -750,11 +1251,18 @@ export async function write(
   );
   const [root, ...moreRoots] = roots;
   if (root === undefined || moreRoots.length > 0) {
-    throw new Error(`an OpenCode session is one root trajectory; the document has ${roots.length}`);
+    refuse(
+      "trajectories",
+      `an OpenCode session is one root trajectory; the document has ${roots.length}`,
+    );
   }
 
+  refuseUncarried(document, root, profile);
   const database = databasePath(target.home);
-  const db = openStore(database, profile);
+  const fresh = !existsSync(database);
+  const created = fresh ? missingDirectories(database) : [];
+  const db = openStore(database, created, profile);
+  let written = false;
   try {
     const ids = sessionIds(trajectory);
     const exists = db.prepare("SELECT id FROM session_v2 WHERE id = ?");
@@ -764,13 +1272,14 @@ export async function write(
         {}) as JsonObject;
       const keptProject = (rootRecord.project ?? {}) as JsonObject;
       const project = projectRow(db, profile, target.workspace, keptProject);
-      for (const entry of trajectory.trajectories) {
-        const session = sessionRow(entry, ids, project, profile, target);
+      for (const [index, entry] of trajectory.trajectories.entries()) {
+        const where = `trajectories[${index}]`;
+        const session = sessionRow(entry, ids, project, profile, target, where);
         if (exists.get(session.id) !== undefined) {
-          throw new Error(`session ${session.id} is already in ${database}`);
+          refuse(`${where}.trajectory_id`, `session ${session.id} is already in ${database}`);
         }
 
-        writeSession(db, entry, session, profile, blobs);
+        writeSession(db, entry, session, profile, blobs, where);
       }
 
       db.exec("COMMIT");
@@ -779,8 +1288,11 @@ export async function write(
       throw error;
     }
 
+    written = true;
+
     return { sessionId: ids.get(root.trajectory_id) ?? root.trajectory_id, paths: [database] };
   } finally {
     db.close();
+    if (!written && fresh) removeStore(database, created);
   }
 }

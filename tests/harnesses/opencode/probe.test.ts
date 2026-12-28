@@ -58,14 +58,29 @@ test("file paths go through the workspace placeholder, so absolute-path-only too
   }
 });
 
-test("each suite ends with a compaction answered by a summary in the template the harness checks", () => {
+test("each suite compacts, every compaction answered by a summary in the template the harness checks; the first compacts again after a turn, so the build measures the checkpoint and the update prompt", () => {
   for (const suite of PROBE) {
-    const [compact, summary] = suite.steps.slice(-2);
-    expect(compact?.type, `${suite.name} does not end with a compaction`).toBe("compact");
-    const text = summary?.type === "model" ? summary.text : "";
-    for (const heading of TEMPLATE_HEADINGS)
-      expect(text, `${suite.name}: ${heading}`).toContain(heading);
+    const compactions = suite.steps.flatMap((step, at) => (step.type === "compact" ? [at] : []));
+    expect(compactions.length, `${suite.name} has no compaction`).toBeGreaterThan(0);
+    for (const at of compactions) {
+      const summary = suite.steps[at + 1];
+      const text = summary?.type === "model" ? summary.text : "";
+      for (const heading of TEMPLATE_HEADINGS)
+        expect(text, `${suite.name}: ${heading}`).toContain(heading);
+    }
   }
+
+  const [first] = PROBE;
+  const compactions = (first?.steps ?? []).flatMap((step, at) =>
+    step.type === "compact" ? [at] : [],
+  );
+  const [one, two] = compactions;
+  expect(compactions).toHaveLength(2);
+  if (one === undefined || two === undefined)
+    throw new Error("the first suite compacts less than twice");
+
+  const between = first?.steps.slice(one + 1, two) ?? [];
+  expect(between.some((step) => step.type === "user")).toBe(true);
 });
 
 test("the suite members lay down instruction files and skills that differ in id, name, and text", () => {

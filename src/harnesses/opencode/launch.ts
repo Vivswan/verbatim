@@ -1,7 +1,10 @@
 // How OpenCode is started: found on PATH or fetched from the npm registry the vendor's installer pulls from, its
 // config written into the temp home, then run headless for one more turn, or asked over its own HTTP API for a
 // compaction. Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced
-// request equalled the unfenced one byte for byte.
+// request equalled the unfenced one byte for byte. The context limit sits above the 95000 input tokens the probe
+// runner reports on the reply before a compaction, plus the output limit, so only the probe's own compaction runs.
+// A new session is started with `--title`, which keeps the harness from naming it through a model call; the
+// writer titles every session it writes for the same reason.
 
 import { execFile, spawn } from "node:child_process";
 import {
@@ -22,12 +25,14 @@ import { promisify } from "node:util";
 import { extract } from "tar";
 import which from "which";
 import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
+import { CONTEXT_LIMIT, OUTPUT_LIMIT, PROVIDER_ID, SESSION_TITLE } from "./records.ts";
 import { databasePath, openStoreCopy } from "./session/util.ts";
 
 const BINARY_NAME = "opencode";
 const VERSION_LINE = /^opencode v?(\S+)/;
 const REGISTRY = "https://registry.npmjs.org";
 const PACKAGE_SCOPE = "@opencode";
+const LATEST = "latest";
 const ARCHIVE_BINARY = "package/bin/opencode";
 const TARGETS: Readonly<Record<string, string>> = {
   "linux-x64": "linux-x64",
@@ -35,13 +40,9 @@ const TARGETS: Readonly<Record<string, string>> = {
   "darwin-x64": "darwin-x64",
   "darwin-arm64": "darwin-arm64",
 };
-const PROVIDER = "anthropic";
 const API_KEY = "sk-none";
 const CONFIG_DIR = [".config", "opencode"] as const;
 const CONFIG_FILE = "opencode.json";
-const CONTEXT_LIMIT = 20000;
-const OUTPUT_LIMIT = 4000;
-const SESSION_TITLE = "verbatim session";
 const SERVER_URL = /http:\/\/127\.0\.0\.1:\d+/;
 const SERVER_PASSWORD = /server password (\S+)/;
 const SERVER_USER = "opencode";
@@ -80,14 +81,14 @@ function homeEnv(home: string): HomeEnv {
 }
 
 function config(recorderUrl: string, model: string): Record<string, unknown> {
-  const pinned = `${PROVIDER}/${model}`;
+  const pinned = `${PROVIDER_ID}/${model}`;
 
   return {
     update: "disable",
     share: "disabled",
     model: pinned,
     providers: {
-      [PROVIDER]: {
+      [PROVIDER_ID]: {
         settings: { baseURL: `${recorderUrl}/v1`, apiKey: API_KEY },
         models: {
           [model]: { name: model, limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT } },
@@ -205,6 +206,28 @@ function startServer(binary: Binary, cwd: string, home: string): Promise<Server>
   });
 }
 
+/**
+ * The version a reference means: itself, or the one the registry's `latest` tag names, so the tarball fetched and
+ * the profile written are both named by a version. The tag is read at the registry API's scoped-package route,
+ * the scope separator percent-encoded.
+ *
+ * @throws {Error} the registry did not answer, or its answer names no version
+ */
+async function resolveVersion(target: string, version: string): Promise<string> {
+  if (version !== LATEST) return version;
+
+  const url = `${REGISTRY}/${PACKAGE_SCOPE}%2Fcli-${target}/${LATEST}`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`fetching ${url} answered ${response.status}`);
+
+  const manifest = (await response.json()) as { version?: unknown };
+  if (typeof manifest.version !== "string" || manifest.version === "") {
+    throw new Error(`${url} names no version`);
+  }
+
+  return manifest.version;
+}
+
 async function post(server: Server, path: string): Promise<void> {
   const response = await fetch(`${server.url}${path}`, {
     method: "POST",
@@ -244,14 +267,15 @@ export const launch: Launch = {
       throw new Error(`no opencode build is published for ${process.platform}-${process.arch}`);
     }
 
-    const url = `${REGISTRY}/${PACKAGE_SCOPE}/cli-${target}/-/cli-${target}-${version}.tgz`;
+    const resolved = await resolveVersion(target, version);
+    const url = `${REGISTRY}/${PACKAGE_SCOPE}/cli-${target}/-/cli-${target}-${resolved}.tgz`;
     const response = await fetch(url);
     if (!response.ok || response.body === null) {
       throw new Error(`fetching ${url} answered ${response.status}`);
     }
 
     mkdirSync(into, { recursive: true });
-    const archive = join(into, `cli-${target}-${version}.tgz`);
+    const archive = join(into, `cli-${target}-${resolved}.tgz`);
     const unpacked = join(into, ARCHIVE_BINARY);
     const path = join(into, BINARY_NAME);
     try {
@@ -275,7 +299,7 @@ export const launch: Launch = {
       rmSync(join(into, ARCHIVE_BINARY.split("/")[0] ?? ""), { recursive: true, force: true });
     }
 
-    return { path, version };
+    return { path, version: resolved };
   },
 
   async seed(): Promise<void> {},

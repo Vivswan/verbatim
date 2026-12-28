@@ -41,7 +41,12 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   [
     "a malformed --date",
     ["--atif", "ATIF", "--turn", "x", "--date", "yesterday"],
-    /--date takes YYYY-MM-DD/,
+    /--date takes a calendar day as YYYY-MM-DD, not yesterday/,
+  ],
+  [
+    "a --date the calendar lacks",
+    ["--atif", "ATIF", "--turn", "x", "--date", "2026-02-30"],
+    /--date takes a calendar day as YYYY-MM-DD, not 2026-02-30/,
   ],
   [
     "--check with --live",
@@ -94,6 +99,15 @@ test.each(["fresh", "long", "after-compaction", "with-image", "with-subagent"])(
   },
   60_000,
 );
+
+test("--date takes a calendar day, a leap day included; the example's prompt carries no date slot, so the body is the same", async () => {
+  const turn = ["--atif", fx.atif("fresh"), "--turn", "Next.", "--as", "wire"];
+  const dated = await verbatim("request", "example", ...turn, "--date", "2024-02-29");
+  const undated = await verbatim("request", "example", ...turn);
+
+  expect(dated.code).toBe(0);
+  expect(dated.stdout).toBe(undated.stdout);
+}, 60_000);
 
 test("--check with a workspace holding an AGENTS.md derives against the placement the live turn ran in", async () => {
   const workspace = join(fx.work, "agents-workspace");
