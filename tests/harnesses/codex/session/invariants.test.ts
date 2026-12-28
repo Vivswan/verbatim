@@ -1,0 +1,338 @@
+// The checker's own guard: a fixture that holds every invariant passes it, and each relation broken alone, in a
+// copy of a fixture's lines, comes back named, and nothing else does. A checker that stopped checking something
+// would pass the broken file here and the write tests would be asserting nothing about it.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { brokenInvariants, RELATIONS } from "./invariants.ts";
+
+const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
+
+interface Line {
+  type: string;
+  ordinal: number;
+  payload: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
+function linesOf(name: string): Line[] {
+  return readFileSync(join(FIXTURES, name), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Line);
+}
+
+function firstWindowOf(lines: readonly Line[]): string {
+  const window = lines[0]?.payload.context_window as { window_id?: string } | undefined;
+
+  return String(window?.window_id);
+}
+
+function at(lines: Line[], type: string, which = 0): Line {
+  const line = lines.filter((candidate) => candidate.type === type)[which];
+  if (line === undefined) throw new Error(`no ${type} line ${which}`);
+
+  return line;
+}
+
+function metadataOf(line: Line): Record<string, unknown> {
+  if (line.metadata === undefined) throw new Error(`line ${line.ordinal} has no metadata`);
+
+  return line.metadata;
+}
+
+function entriesOf(line: Line): Record<string, unknown>[] {
+  return line.payload.replacement_history_metadata as Record<string, unknown>[];
+}
+
+test.each(["text-turn.jsonl", "tool-calls.jsonl", "compaction.jsonl", "two-answers.jsonl"])(
+  "%s holds every invariant as written",
+  (name) => {
+    const lines = linesOf(name);
+
+    expect(brokenInvariants(lines, firstWindowOf(lines))).toEqual([]);
+  },
+);
+
+// Each control: the relation it breaks, the fixture, the one edit, and the detail the checker must give.
+const CONTROLS: readonly {
+  readonly relation: (typeof RELATIONS)[number];
+  readonly edit: string;
+  readonly fixture: string;
+  readonly breakIt: (lines: Line[]) => void;
+  readonly named: RegExp;
+}[] = [
+  {
+    relation: "ordinal",
+    edit: "ordinals contiguous",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      at(lines, "turn_context").ordinal += 1;
+    },
+    named: /^\d+ at position \d+$/,
+  },
+  {
+    relation: "history-number",
+    edit: "history numbers contiguous",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      metadataOf(at(lines, "response_item", 2)).history_sequence = 9;
+    },
+    named: /^history_sequence 9 at item 3$/,
+  },
+  {
+    relation: "sampled",
+    edit: "an item samples through an earlier item",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      metadataOf(at(lines, "response_item", 4)).sampled_through_sequence = 5;
+    },
+    named: /^item 5 sampled through 5, which is not an earlier item$/,
+  },
+  {
+    relation: "history-length",
+    edit: "a compaction's history and metadata have one length",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      const history = at(lines, "compacted").payload.replacement_history as unknown[];
+      history.push(history.at(-1));
+    },
+    named: /differ in length$/,
+  },
+  {
+    relation: "history-order",
+    edit: "a compaction's history numbers rise",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      const payload = at(lines, "compacted").payload;
+      const history = payload.replacement_history as unknown[];
+      const entries = entriesOf(at(lines, "compacted"));
+      const [firstItem, secondItem] = history;
+      const [firstEntry, secondEntry] = entries;
+      if (firstEntry === undefined || secondEntry === undefined)
+        throw new Error("two entries expected");
+
+      history[0] = secondItem;
+      history[1] = firstItem;
+      entries[0] = secondEntry;
+      entries[1] = firstEntry;
+    },
+    named: /history number 2 after 3$/,
+  },
+  {
+    relation: "history-retained",
+    edit: "a retained history item carries its line's number",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      const [first] = entriesOf(at(lines, "compacted"));
+      if (first !== undefined) first.history_sequence = 1;
+    },
+    named: /history item msg_dev_2 carries 1\/0\/false, its line 2\/0\/false$/,
+  },
+  {
+    relation: "history-new",
+    edit: "a new history item takes the next number",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      const last = entriesOf(at(lines, "compacted")).at(-1);
+      if (last !== undefined) last.history_sequence = 7;
+    },
+    named: /new history number 7, expected 6$/,
+  },
+  {
+    relation: "history-new",
+    edit: "a new history item never takes a number an item has",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      const [first] = at(lines, "compacted").payload.replacement_history as Record<
+        string,
+        unknown
+      >[];
+      if (first !== undefined) first.id = "msg_new";
+    },
+    named: /new history number 2 is an item's already$/,
+  },
+  {
+    relation: "history-retained",
+    edit: "a retained history entry carries its line's metadata",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      const [first] = entriesOf(at(lines, "compacted"));
+      if (first !== undefined) first.client_authored = true;
+    },
+    named: /history item msg_dev_2 carries 2\/0\/true, its line 2\/0\/false$/,
+  },
+  {
+    relation: "latest-usage",
+    edit: "a compaction carries the usage record before it whole",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      (at(lines, "compacted").payload.latest_token_usage_record as Record<string, unknown>).model =
+        "other-model";
+    },
+    named: /the record before it is resp_0001, or the record differs$/,
+  },
+  {
+    relation: "sampled",
+    edit: "a history entry samples through an earlier item",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      const last = entriesOf(at(lines, "compacted")).at(-1);
+      if (last !== undefined) last.sampled_through_sequence = 6;
+    },
+    named: /entry 6 sampled through 6, which is not an earlier item$/,
+  },
+  {
+    relation: "window-number",
+    edit: "window numbers count the chain",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      at(lines, "compacted").payload.window_number = 2;
+    },
+    named: /^window_number 2, expected 1$/,
+  },
+  {
+    relation: "window-previous",
+    edit: "each window follows the one before",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      at(lines, "compacted").payload.previous_window_id = "elsewhere";
+    },
+    named: /^previous_window_id elsewhere at window 1$/,
+  },
+  {
+    relation: "window-first",
+    edit: "each window names the thread's first",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      at(lines, "compacted").payload.first_window_id = "elsewhere";
+    },
+    named: /^first_window_id elsewhere$/,
+  },
+  {
+    relation: "latest-usage",
+    edit: "a compaction names the usage record before it",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      at(lines, "compacted").payload.latest_token_usage_record = { response_id: "resp_9999" };
+    },
+    named: /names usage resp_9999, the record before it is resp_0001/,
+  },
+  {
+    relation: "usage-turn",
+    edit: "a usage record carries the active turn",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      at(lines, "token_usage_record").payload.turn_id = "elsewhere";
+    },
+    named: /^usage resp_0001 carries turn_id elsewhere and root_turn_id [0-9a-f-]+ under turn /,
+  },
+  {
+    relation: "turn-empty",
+    edit: "a turn context is followed by an item before the next",
+    fixture: "second-turn.jsonl",
+    breakIt: (lines) => {
+      const second = at(lines, "turn_context", 1);
+      const copy = JSON.parse(JSON.stringify(second)) as Line;
+      lines.splice(lines.indexOf(second), 0, copy);
+      for (const [index, line] of lines.entries()) line.ordinal = index;
+    },
+    named: /^turn [0-9a-f-]+ has no item before the turn at \d+$/,
+  },
+  {
+    relation: "turn-empty",
+    edit: "a final turn context is followed by an item before the end of the file",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      const copy = JSON.parse(JSON.stringify(at(lines, "turn_context"))) as Line;
+      copy.ordinal = lines.length;
+      lines.push(copy);
+    },
+    named: /^turn [0-9a-f-]+ has no item before the end of the file$/,
+  },
+  {
+    relation: "history-new",
+    edit: "an empty id retains nothing: a history entry with one is a new item",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      at(lines, "response_item", 1).payload.id = "";
+      const [first] = at(lines, "compacted").payload.replacement_history as Record<
+        string,
+        unknown
+      >[];
+      if (first !== undefined) first.id = "";
+    },
+    named: /^compaction at \d+: new history number 2 is an item's already$/,
+  },
+  {
+    relation: "usage-turn",
+    edit: "a usage record's root turn is the active turn too",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      at(lines, "token_usage_record").payload.root_turn_id = "elsewhere";
+    },
+    named: /^usage resp_0001 carries turn_id [0-9a-f-]+ and root_turn_id elsewhere under turn /,
+  },
+  {
+    relation: "usage-turn",
+    edit: "a usage record sits inside a turn",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      const usage = at(lines, "token_usage_record");
+      const turn = at(lines, "turn_context");
+      lines.splice(lines.indexOf(usage), 1);
+      lines.splice(lines.indexOf(turn), 0, usage);
+      for (const [index, line] of lines.entries()) line.ordinal = index;
+    },
+    named: /under turn \(none\)$/,
+  },
+  {
+    relation: "usage-numeric",
+    edit: "a usage record's counts are numbers",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      (at(lines, "token_usage_record").payload.usage as Record<string, unknown>).input_tokens = "5";
+    },
+    named: /^usage resp_0001: usage\.input_tokens not a number$/,
+  },
+  {
+    relation: "usage-turn-total",
+    edit: "a turn total is the sum of the turn's records",
+    fixture: "tool-calls.jsonl",
+    breakIt: (lines) => {
+      (
+        at(lines, "token_usage_record", 1).payload.turn_token_usage as Record<string, unknown>
+      ).output_tokens = 1;
+    },
+    named: /^usage resp_0002: not the sum of the turn's records so far$/,
+  },
+  {
+    relation: "usage-thread-total",
+    edit: "a thread total is the sum of the thread's records",
+    fixture: "tool-calls.jsonl",
+    breakIt: (lines) => {
+      (
+        at(lines, "token_usage_record", 2).payload.thread_token_usage as Record<string, unknown>
+      ).input_tokens = 1;
+    },
+    named: /^usage resp_0003: not the sum of the thread's records so far$/,
+  },
+];
+
+test.each(CONTROLS.map((control) => [control.edit, control] as const))(
+  "broken alone, the checker names it: %s",
+  (_edit, control) => {
+    const lines = linesOf(control.fixture);
+    control.breakIt(lines);
+    const findings = brokenInvariants(lines, firstWindowOf(lines));
+    const relations = findings.map((message) => message.slice(0, message.indexOf(": ")));
+    const details = findings.map((message) => message.slice(message.indexOf(": ") + 2));
+
+    expect(new Set(relations)).toEqual(new Set([control.relation]));
+    expect(details.some((detail) => control.named.test(detail))).toBe(true);
+  },
+);
+
+test("the controls break every relation the checker holds", () => {
+  expect(new Set(CONTROLS.map((control) => control.relation))).toEqual(new Set(RELATIONS));
+});

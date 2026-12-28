@@ -1,0 +1,655 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "codex-cli 0.179.0 rollout line",
+  "description": "One line of a rollout file as codex-cli 0.179.0 writes it: the census of the fields each line kind carries, the ones a conversion reads marked required; a line kind or an item kind outside the discriminators is one this version does not write.",
+  "$ref": "#/$defs/line",
+  "$defs": {
+    "line": {
+      "type": "object",
+      "required": ["timestamp", "ordinal", "type", "payload"],
+      "properties": {
+        "timestamp": {
+          "type": "string"
+        },
+        "ordinal": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "discriminator": {
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/sessionMetaLine"
+        },
+        {
+          "$ref": "#/$defs/turnContextLine"
+        },
+        {
+          "$ref": "#/$defs/worldStateLine"
+        },
+        {
+          "$ref": "#/$defs/responseItemLine"
+        },
+        {
+          "$ref": "#/$defs/eventMsgLine"
+        },
+        {
+          "$ref": "#/$defs/tokenUsageLine"
+        },
+        {
+          "$ref": "#/$defs/compactedLine"
+        }
+      ]
+    },
+    "sessionMetaLine": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "session_meta"
+        },
+        "payload": {
+          "type": "object",
+          "required": ["id", "timestamp", "cwd", "cli_version"],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "cli_version": {
+              "type": "string"
+            },
+            "base_instructions": {
+              "type": "object",
+              "required": ["text"],
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              }
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "runtime_workspace_roots": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "originator": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "thread_source": {
+              "type": "string"
+            },
+            "model_provider": {
+              "type": "string"
+            },
+            "history_mode": {
+              "type": "string"
+            },
+            "account_scoped": {
+              "type": "boolean"
+            },
+            "context_window": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "turnContextLine": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "turn_context"
+        },
+        "payload": {
+          "type": "object",
+          "required": ["turn_id", "cwd", "model"],
+          "properties": {
+            "turn_id": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "root_turn_id": {
+              "type": "string"
+            },
+            "approval_policy": {
+              "type": "string"
+            },
+            "approvals_reviewer": {
+              "type": "string"
+            },
+            "sandbox_policy": {
+              "type": "object"
+            },
+            "permission_profile": {
+              "type": "object"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "disabled_plugin_ids": {
+              "type": "array"
+            },
+            "multi_agent_version": {
+              "type": "string"
+            },
+            "realtime_active": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "worldStateLine": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "world_state"
+        },
+        "payload": {
+          "type": "object",
+          "required": ["full", "state"],
+          "properties": {
+            "full": {
+              "type": "boolean"
+            },
+            "state": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "responseItemLine": {
+      "type": "object",
+      "required": ["metadata"],
+      "properties": {
+        "type": {
+          "const": "response_item"
+        },
+        "payload": {
+          "$ref": "#/$defs/item"
+        },
+        "metadata": {
+          "type": "object",
+          "required": ["history_sequence", "sampled_through_sequence", "client_authored"],
+          "properties": {
+            "history_sequence": {
+              "type": "integer"
+            },
+            "sampled_through_sequence": {
+              "type": "integer"
+            },
+            "client_authored": {
+              "type": "boolean"
+            },
+            "retained_source": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "object",
+                  "properties": {
+                    "message_id": {
+                      "type": "string"
+                    },
+                    "turn_id": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "complete": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "user_input_order": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "eventMsgLine": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event_msg"
+        },
+        "payload": {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          },
+          "if": {
+            "properties": {
+              "type": {
+                "const": "token_count"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "$ref": "#/$defs/tokenCountEvent"
+          }
+        }
+      }
+    },
+    "tokenUsageLine": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "token_usage_record"
+        },
+        "payload": {
+          "type": "object",
+          "required": ["response_id", "model", "usage", "turn_token_usage", "thread_token_usage"],
+          "properties": {
+            "response_id": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "usage": {
+              "$ref": "#/$defs/usage"
+            },
+            "turn_token_usage": {
+              "$ref": "#/$defs/usage"
+            },
+            "thread_token_usage": {
+              "$ref": "#/$defs/usage"
+            },
+            "thread_id": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "root_turn_id": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "compactedLine": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "compacted"
+        },
+        "payload": {
+          "type": "object",
+          "required": ["message", "replacement_history", "window_id", "window_number"],
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "replacement_history": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/item"
+              }
+            },
+            "window_id": {
+              "type": "string"
+            },
+            "window_number": {
+              "type": "integer"
+            },
+            "replacement_history_metadata": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "first_window_id": {
+              "type": "string"
+            },
+            "previous_window_id": {
+              "type": "string"
+            },
+            "compaction_response_id": {
+              "type": "string"
+            },
+            "latest_token_usage_record": {
+              "type": ["object", "null"]
+            },
+            "retained_context": {
+              "type": ["object", "null"]
+            },
+            "resume_metadata": {
+              "type": ["object", "null"]
+            }
+          }
+        }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "required": [
+        "input_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+        "total_tokens"
+      ],
+      "properties": {
+        "input_tokens": {
+          "type": "number"
+        },
+        "cached_input_tokens": {
+          "type": "number"
+        },
+        "cache_write_input_tokens": {
+          "type": "number"
+        },
+        "output_tokens": {
+          "type": "number"
+        },
+        "reasoning_output_tokens": {
+          "type": "number"
+        },
+        "total_tokens": {
+          "type": "number"
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": ["type"],
+      "discriminator": {
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["role", "content"],
+          "properties": {
+            "type": {
+              "const": "message"
+            },
+            "id": {
+              "type": "string"
+            },
+            "role": {
+              "enum": ["developer", "user", "assistant"]
+            },
+            "status": {
+              "type": "string"
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/messagePart"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["call_id", "name", "arguments"],
+          "properties": {
+            "type": {
+              "const": "function_call"
+            },
+            "id": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["call_id", "output"],
+          "properties": {
+            "type": {
+              "const": "function_call_output"
+            },
+            "id": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": "string"
+            },
+            "output": {
+              "$ref": "#/$defs/output"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["call_id", "name", "input"],
+          "properties": {
+            "type": {
+              "const": "custom_tool_call"
+            },
+            "id": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "input": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["call_id", "output"],
+          "properties": {
+            "type": {
+              "const": "custom_tool_call_output"
+            },
+            "id": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": "string"
+            },
+            "output": {
+              "$ref": "#/$defs/output"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["summary"],
+          "properties": {
+            "type": {
+              "const": "reasoning"
+            },
+            "id": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reasoningPart"
+              }
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reasoningPart"
+              }
+            },
+            "encrypted_content": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "additional_tools"
+            }
+          }
+        }
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      }
+    },
+    "output": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/messagePart"
+          }
+        }
+      ]
+    },
+    "messagePart": {
+      "type": "object",
+      "required": ["type"],
+      "discriminator": {
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["text"],
+          "properties": {
+            "type": {
+              "const": "input_text"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["text"],
+          "properties": {
+            "type": {
+              "const": "output_text"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["image_url"],
+          "properties": {
+            "type": {
+              "const": "input_image"
+            },
+            "image_url": {
+              "type": "string"
+            }
+          }
+        }
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      }
+    },
+    "reasoningPart": {
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": {
+        "type": {
+          "enum": ["summary_text", "reasoning_text"]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "tokenCountEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "token_count"
+        },
+        "info": {
+          "type": ["object", "null"],
+          "properties": {
+            "total_token_usage": {
+              "$ref": "#/$defs/usage"
+            },
+            "last_token_usage": {
+              "$ref": "#/$defs/usage"
+            },
+            "model_context_window": {
+              "type": ["integer", "null"]
+            },
+            "last_usage_includes_reasoning": {
+              "type": "boolean"
+            }
+          }
+        },
+        "rate_limits": {
+          "type": ["object", "null"]
+        }
+      }
+    }
+  }
+}

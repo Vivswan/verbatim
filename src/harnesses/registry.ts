@@ -2,9 +2,10 @@
 // is one import of the `harness` export of `src/harnesses/<name>/harness.ts` and one entry here; removing it is
 // deleting them.
 
+import { harness as codex } from "./codex/harness.ts";
 import { harness as example } from "./example/harness.ts";
 import { harness as opencode } from "./opencode/harness.ts";
 import type { Harness } from "./records.ts";
 
 /** The plug-ins verbatim ships, each found by the CLI through its `name`. */
-export const HARNESSES: readonly Harness[] = [example, opencode];
+export const HARNESSES: readonly Harness[] = [example, codex, opencode];
