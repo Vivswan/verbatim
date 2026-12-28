@@ -10,9 +10,11 @@ if (process.env.VERBATIM_TEST_LAUNCHER !== "1") {
 }
 
 const home = realpathSync(process.env.HOME ?? "");
-const scratchRoot = realpathSync(tmpdir());
-if (!home.startsWith(scratchRoot + sep)) {
-  throw new Error(`the test launcher must point HOME under ${scratchRoot}; it is ${home}`);
+const temp = realpathSync(tmpdir());
+if (!temp.startsWith(home + sep)) {
+  throw new Error(
+    `the test launcher must point the temp directory inside HOME ${home}; it is ${temp}`,
+  );
 }
 
 const tier = process.env.VERBATIM_TEST_TIER;

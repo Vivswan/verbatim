@@ -1,7 +1,9 @@
-// Every test run goes through here, with HOME and the XDG directories under a scratch directory removed when it ends.
+// Every test run goes through here, with HOME, the temp directory, and the XDG directories under a scratch directory
+// removed when it ends.
 // The unit tier's PATH is one scratch bin, so no unit test can reach a harness installed on the machine.
+// A run killed outright never reaches its cleanup, so each run starts by sweeping the homes of runs that are gone.
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
@@ -13,6 +15,29 @@ const TIER_MARK = "VERBATIM_TEST_TIER";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
 const UNIT_TOOLS = ["node", "git", "sh", "ip", "unshare", "bwrap", "docker", "podman"];
+const HOME_PREFIX = "verbatim-test-home-";
+const HOME_NAME = new RegExp(`^${HOME_PREFIX}([1-9]\\d*)-[A-Za-z0-9]{6}$`);
+
+// Only ESRCH says the owner is gone: EPERM is a live process of another user, and any other answer keeps the home.
+function isGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+// A home's name carries the pid of the launcher that owns it, in the exact shape mkdtemp makes of HOME_PREFIX:
+// the pid, a dash, and six random characters. A pid reused by an unrelated process keeps that one home until the
+// run after it.
+function sweepStaleHomes(root: string): void {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const owner = HOME_NAME.exec(entry.name)?.[1];
+    if (owner === undefined || !entry.isDirectory() || !isGone(Number(owner))) continue;
+    rmSync(join(root, entry.name), { recursive: true, force: true });
+  }
+}
 
 /** The unit tier's whole PATH: one scratch bin holding the running bun and the UNIT_TOOLS found on the host. */
 function unitPath(home: string): string {
@@ -32,8 +57,14 @@ function launcherEnv(home: string, tier: "unit" | "e2e"): Record<string, string>
     if (value !== undefined) env[key] = value;
   }
 
+  const tmp = join(home, "tmp");
+  mkdirSync(tmp);
+
   return Object.assign(env, {
     HOME: home,
+    TMPDIR: tmp,
+    TMP: tmp,
+    TEMP: tmp,
     XDG_CACHE_HOME: join(home, ".cache"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local", "share"),
@@ -49,7 +80,8 @@ async function runTests(
   args: readonly string[],
   tier: "unit" | "e2e",
 ): Promise<number> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-test-home-"));
+  sweepStaleHomes(tmpdir());
+  using home = mkdtempDisposableSync(join(tmpdir(), `${HOME_PREFIX}${process.pid}-`));
   let child: Subprocess | undefined;
   const forward = (signal: NodeJS.Signals): void => {
     child?.kill(signal);
@@ -60,14 +92,13 @@ async function runTests(
   try {
     child = Bun.spawn([...command, ...args], {
       cwd: REPO_ROOT,
-      env: launcherEnv(home, tier),
+      env: launcherEnv(home.path, tier),
       stdio: ["inherit", "inherit", "inherit"],
     });
     return await child.exited;
   } finally {
     process.off("SIGINT", forward);
     process.off("SIGTERM", forward);
-    rmSync(home, { recursive: true, force: true });
   }
 }
 

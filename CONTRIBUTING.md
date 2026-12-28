@@ -18,7 +18,7 @@ Bun develops the code and Node 24 runs it: code under `src/` uses `node:` APIs o
 | unit       | CI on every push and pull request, `.github/workflows/checks.yml`                                                                     | `bun run test`: every test under `tests/` except `tests/e2e/`; no real harness, no model key                 |
 | end to end | the release gate and the nightly, `.github/workflows/release-gate.yml` and `nightly.yml`, once the end-to-end job lands with the core | `bun run test:e2e`: the real harnesses at their pinned versions, once the end-to-end job lands with the core |
 
-`bun run test` goes through `scripts/run_tests.ts`, which points `HOME` and the XDG directories at a scratch directory and removes it after the run; a bare `bun test` refuses to start.
+`bun run test` goes through `scripts/run_tests.ts`, which points `HOME`, the temp directory (`TMPDIR`, `TMP`, `TEMP`), and the XDG directories at a scratch directory named `verbatim-test-home-<pid>-*` under the system temp directory and removes it after the run; a bare `bun test` refuses to start. A run killed outright leaves its directory behind, and the next launcher start removes every one whose pid is gone, never a live run's.
 
 The launcher's one reserved first argument is `--e2e` (what `bun run test:e2e` passes), which selects `bunfig.e2e.toml`. Everything after it goes to `bun test` unchanged, so one file is `bun run test ./tests/cli/main.test.ts` and one test is `bun run test -t "<name pattern>"`.
 
