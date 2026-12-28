@@ -5,13 +5,18 @@
 // host user its own way, so the files the run writes stay the host user's. The image is never pulled by a run: it
 // is fetched before the fence, by the profile's prefetch or the end-to-end job, and a runtime without it is absent.
 
-import { spawnSync } from "node:child_process";
+import { execa, execaSync } from "execa";
 import type { FenceBackend, FencedProgram, FenceMounts } from "./records.ts";
 import { toolAbsent } from "./util.ts";
 
 /** The image the container backends run; it must already be present, since the fence pulls nothing. */
 export const CONTAINER_IMAGE = "node:24-slim";
+
+// What runs the script inside the image: the node its tag names.
 const INTERPRETER = "node";
+
+// A runtime command read by its exit code alone: nothing it prints is kept, and a non-zero exit is not thrown.
+const EXIT_CODE_ONLY = { stdio: "ignore", reject: false } as const;
 
 interface Runtime {
   readonly tool: string;
@@ -49,10 +54,10 @@ function bindFlags(mounts: FenceMounts): readonly string[] {
 // not tried. A failed inspection does not tell a missing image from a stopped daemon, and its stderr can carry a
 // local path, so the reason states the fact alone with the exit code.
 function imageAbsent(tool: string): string | undefined {
-  const inspected = spawnSync(tool, ["image", "inspect", CONTAINER_IMAGE], { stdio: "ignore" });
-  if (inspected.status === 0) return undefined;
+  const inspected = execaSync(tool, ["image", "inspect", CONTAINER_IMAGE], EXIT_CODE_ONLY);
+  if (inspected.exitCode === 0) return undefined;
 
-  return `image ${CONTAINER_IMAGE} not inspectable under ${tool} (exit ${inspected.status ?? "none"})`;
+  return `image ${CONTAINER_IMAGE} not inspectable under ${tool} (exit ${inspected.exitCode ?? "none"})`;
 }
 
 function backendOn(runtime: Runtime): FenceBackend {
@@ -95,8 +100,8 @@ export async function pullImage(notice: (line: string) => void): Promise<void> {
   }
 
   notice(`pulling ${CONTAINER_IMAGE} with ${runtime.tool}`);
-  const pulled = spawnSync(runtime.tool, ["pull", CONTAINER_IMAGE], { stdio: "ignore" });
-  if (pulled.status !== 0) {
-    throw new Error(`${runtime.tool} pull ${CONTAINER_IMAGE} exited ${pulled.status ?? "none"}`);
+  const pulled = await execa(runtime.tool, ["pull", CONTAINER_IMAGE], EXIT_CODE_ONLY);
+  if (pulled.exitCode !== 0) {
+    throw new Error(`${runtime.tool} pull ${CONTAINER_IMAGE} exited ${pulled.exitCode ?? "none"}`);
   }
 }

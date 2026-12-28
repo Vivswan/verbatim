@@ -2,10 +2,10 @@
 // code, the package root, the sandbox's own scripts and the shipped copy of any script, which is dist/ in the
 // published package and src/ on a checkout, and the first line of a stream for a diagnostic.
 
-import { spawn } from "node:child_process";
 import { existsSync, lstatSync, readlinkSync, realpathSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execa } from "execa";
 import { packageDirectorySync } from "package-directory";
 
 // The kernel's limit on symlink hops in one path walk, 40 on Linux, which the walk below mirrors.
@@ -197,27 +197,27 @@ export function firstLine(text: string): string {
  *
  * @throws {Error} the command could not be spawned
  */
-export function runCollected(argv: readonly string[], options: CollectOptions): Promise<Collected> {
+export async function runCollected(
+  argv: readonly string[],
+  options: CollectOptions,
+): Promise<Collected> {
   const [command, ...args] = argv;
   if (command === undefined) throw new Error("runCollected: empty argv");
 
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      resolve({
-        code: code ?? -1,
-        stdout: Buffer.concat(stdout).toString("utf8"),
-        stderr: Buffer.concat(stderr).toString("utf8"),
-      });
-    });
+  // The caller's env is the whole environment, and the streams come back as written and whole. An exit code or a
+  // signal is an outcome, never a throw.
+  const result = await execa(command, args, {
+    cwd: options.cwd,
+    env: options.env,
+    extendEnv: false,
+    stdin: "ignore",
+    stripFinalNewline: false,
+    maxBuffer: Number.POSITIVE_INFINITY,
+    reject: false,
   });
+
+  // Neither an exit code nor a signal: the command never ran, and the result is execa's error saying why.
+  if (result.exitCode === undefined && result.signal === undefined) throw result;
+
+  return { code: result.exitCode ?? -1, stdout: result.stdout, stderr: result.stderr };
 }
