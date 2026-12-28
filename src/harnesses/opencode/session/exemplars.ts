@@ -1,0 +1,124 @@
+// The records the writer clones, read from this harness's own probe session: the store's schema and migration
+// ids, and one row or row `data` of each kind with its identity fields blanked, so a written session carries the
+// harness's own column values wherever the trajectory says nothing.
+
+import type { DatabaseSync } from "node:sqlite";
+import type { JsonObject } from "../../../json.ts";
+import type { Exemplars } from "../../../profile/records.ts";
+import type { SessionFiles } from "../../records.ts";
+import type { MessageType } from "../records.ts";
+import { openStoreCopy } from "./util.ts";
+
+const MESSAGE_KINDS: readonly MessageType[] = ["user", "assistant", "compaction", "idle"];
+const PART_KINDS = ["text", "tool"] as const;
+const BLANK_SESSION_COLUMNS = [
+  "id",
+  "project_id",
+  "parent_id",
+  "slug",
+  "directory",
+  "title",
+  "model",
+  "time_created",
+  "time_updated",
+  "time_busy",
+  "time_idle",
+  "time_compacting",
+] as const;
+const BLANK_PROJECT_COLUMNS = [
+  "id",
+  "worktree",
+  "time_created",
+  "time_updated",
+  "time_active",
+] as const;
+const BLANK_DATA_KEYS = [
+  "time",
+  "text",
+  "files",
+  "summary",
+  "metadata",
+  "model",
+  "error",
+  "content",
+] as const;
+
+function blanked(row: JsonObject, keys: readonly string[]): JsonObject {
+  const copy: Record<string, unknown> = { ...row };
+  for (const key of keys) {
+    if (key in copy) copy[key] = null;
+  }
+
+  return copy as JsonObject;
+}
+
+function dataExemplar(
+  db: DatabaseSync,
+  table: string,
+  column: string,
+  kind: string,
+): JsonObject | undefined {
+  const row = db
+    .prepare(`SELECT data FROM ${table} WHERE ${column} = ? ORDER BY rowid LIMIT 1`)
+    .get(kind) as { data: string } | undefined;
+  if (row === undefined) return undefined;
+
+  return blanked(JSON.parse(row.data) as JsonObject, BLANK_DATA_KEYS);
+}
+
+function schemaExemplar(db: DatabaseSync): JsonObject {
+  const statements = (
+    db.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid").all() as {
+      sql: string;
+    }[]
+  ).map((row) => row.sql);
+  const migrations = (
+    db.prepare("SELECT id FROM migration ORDER BY rowid").all() as { id: string }[]
+  ).map((row) => row.id);
+
+  return { statements, migrations };
+}
+
+/**
+ * The exemplars of a probe session's store.
+ *
+ * @param files - what the probe's writer or resume left: the session id and the database file
+ * @returns `schema`, `project`, `session`, one `message.<type>` per message kind found, one `part.<type>` per part kind found
+ * @throws {Error} the store is missing, another version's, or has no such session
+ */
+export async function exemplars(files: SessionFiles): Promise<Exemplars> {
+  const database = files.paths[0];
+  if (database === undefined) {
+    throw new Error("the probe session names no database file");
+  }
+
+  using store = openStoreCopy(database);
+  const db = store.db;
+  const session = db.prepare("SELECT * FROM session_v2 WHERE id = ?").get(files.sessionId) as
+    | JsonObject
+    | undefined;
+  if (session === undefined) {
+    throw new Error(`no session ${files.sessionId} in ${database}`);
+  }
+
+  const project = db
+    .prepare("SELECT * FROM project WHERE id = ?")
+    .get(String(session.project_id)) as JsonObject | undefined;
+  const found: Record<string, JsonObject> = {
+    schema: schemaExemplar(db),
+    session: blanked(session, BLANK_SESSION_COLUMNS),
+  };
+  if (project !== undefined) found.project = blanked(project, BLANK_PROJECT_COLUMNS);
+
+  for (const kind of MESSAGE_KINDS) {
+    const data = dataExemplar(db, "session_message", "type", kind);
+    if (data !== undefined) found[`message.${kind}`] = data;
+  }
+
+  for (const kind of PART_KINDS) {
+    const data = dataExemplar(db, "session_part", "type", kind);
+    if (data !== undefined) found[`part.${kind}`] = data;
+  }
+
+  return found;
+}

@@ -1,0 +1,324 @@
+// How OpenCode is started: found on PATH or fetched from the npm registry the vendor's installer pulls from, its
+// config written into the temp home, then run headless for one more turn, or asked over its own HTTP API for a
+// compaction. Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced
+// request equalled the unfenced one byte for byte.
+
+import { execFile, spawn } from "node:child_process";
+import {
+  chmodSync,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebStream } from "node:stream/web";
+import { promisify } from "node:util";
+import { extract } from "tar";
+import which from "which";
+import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
+import { databasePath, openStoreCopy } from "./session/util.ts";
+
+const BINARY_NAME = "opencode";
+const VERSION_LINE = /^opencode v?(\S+)/;
+const REGISTRY = "https://registry.npmjs.org";
+const PACKAGE_SCOPE = "@opencode";
+const ARCHIVE_BINARY = "package/bin/opencode";
+const TARGETS: Readonly<Record<string, string>> = {
+  "linux-x64": "linux-x64",
+  "linux-arm64": "linux-arm64",
+  "darwin-x64": "darwin-x64",
+  "darwin-arm64": "darwin-arm64",
+};
+const PROVIDER = "anthropic";
+const API_KEY = "sk-none";
+const CONFIG_DIR = [".config", "opencode"] as const;
+const CONFIG_FILE = "opencode.json";
+const CONTEXT_LIMIT = 20000;
+const OUTPUT_LIMIT = 4000;
+const SESSION_TITLE = "verbatim session";
+const SERVER_URL = /http:\/\/127\.0\.0\.1:\d+/;
+const SERVER_PASSWORD = /server password (\S+)/;
+const SERVER_USER = "opencode";
+const SERVER_START_MS = 30000;
+const RUN_MS = 300000;
+
+const execFileAsync = promisify(execFile);
+
+interface Run {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+interface Server {
+  readonly url: string;
+  readonly password: string;
+  stop(): Promise<void>;
+}
+
+/** The variables that confine the harness to a home; `OPENCODE_CONFIG` is where `env` writes the config. */
+interface HomeEnv extends Record<string, string> {
+  readonly OPENCODE_CONFIG: string;
+}
+
+function homeEnv(home: string): HomeEnv {
+  return {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_STATE_HOME: join(home, ".local", "state"),
+    OPENCODE_CONFIG: join(home, ...CONFIG_DIR, CONFIG_FILE),
+    ANTHROPIC_API_KEY: API_KEY,
+  };
+}
+
+function config(recorderUrl: string, model: string): Record<string, unknown> {
+  const pinned = `${PROVIDER}/${model}`;
+
+  return {
+    update: "disable",
+    share: "disabled",
+    model: pinned,
+    providers: {
+      [PROVIDER]: {
+        settings: { baseURL: `${recorderUrl}/v1`, apiKey: API_KEY },
+        models: {
+          [model]: { name: model, limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT } },
+        },
+      },
+    },
+    agents: {
+      title: { model: pinned },
+      summary: { model: pinned },
+      compaction: { model: pinned },
+    },
+  };
+}
+
+function run(binary: Binary, args: readonly string[], cwd: string, home: string): Promise<Run> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary.path, args, {
+      cwd,
+      env: { ...process.env, ...homeEnv(home) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    const timer = setTimeout(() => child.kill("SIGTERM"), RUN_MS);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
+
+/**
+ * Whether the home's store already holds the session; a home with no store holds none.
+ *
+ * @throws {Error} the store cannot be read, or is another version's
+ */
+function sessionExists(home: string, sessionId: string): boolean {
+  const database = databasePath(home);
+  if (!existsSync(database)) return false;
+
+  using store = openStoreCopy(database);
+
+  return store.db.prepare("SELECT id FROM session_v2 WHERE id = ?").get(sessionId) !== undefined;
+}
+
+/** Reads the server's address and password from its output, one whole line at a time. */
+function startServer(binary: Binary, cwd: string, home: string): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary.path, ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
+      cwd,
+      env: { ...process.env, ...homeEnv(home) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const lines: string[] = [];
+    let settled = false;
+    let url: string | undefined;
+    let password: string | undefined;
+    const closed = new Promise<void>((done) => {
+      child.once("close", () => done());
+    });
+    const stop = (): Promise<void> => {
+      child.kill("SIGTERM");
+
+      return closed;
+    };
+    const settle = (outcome: () => void): void => {
+      if (settled) return;
+
+      settled = true;
+      clearTimeout(timer);
+      outcome();
+    };
+    const timer = setTimeout(
+      () =>
+        settle(() =>
+          stop().then(() =>
+            reject(
+              new Error(
+                `opencode serve printed no address in ${SERVER_START_MS} ms:\n${lines.join("\n")}`,
+              ),
+            ),
+          ),
+        ),
+      SERVER_START_MS,
+    );
+    const watch = (line: string): void => {
+      lines.push(line);
+      url ??= SERVER_URL.exec(line)?.[0];
+      password ??= SERVER_PASSWORD.exec(line)?.[1];
+      if (url === undefined || password === undefined) return;
+
+      const found = { url, password, stop };
+      settle(() => resolve(found));
+    };
+    createInterface({ input: child.stdout }).on("line", watch);
+    createInterface({ input: child.stderr }).on("line", watch);
+    child.on("error", (error) => settle(() => reject(error)));
+    closed.then(() =>
+      settle(() =>
+        reject(
+          new Error(`opencode serve exited before printing its address:\n${lines.join("\n")}`),
+        ),
+      ),
+    );
+  });
+}
+
+async function post(server: Server, path: string): Promise<void> {
+  const response = await fetch(`${server.url}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Basic ${Buffer.from(`${SERVER_USER}:${server.password}`).toString("base64")}`,
+      "content-type": "application/json",
+    },
+    body: "{}",
+  });
+  if (!response.ok) {
+    throw new Error(
+      `POST ${path} answered ${response.status}: ${(await response.text()).slice(0, 300)}`,
+    );
+  }
+}
+
+/** This harness's launch: `run --standalone` for a turn, `serve` plus its compact route for a compaction. */
+export const launch: Launch = {
+  async binary(): Promise<Binary | undefined> {
+    const path = which.sync(BINARY_NAME, { nothrow: true });
+    if (path === null) return undefined;
+
+    const { stdout } = await execFileAsync(path, ["--version"]);
+    const version = VERSION_LINE.exec(stdout.trim())?.[1];
+    if (version === undefined) {
+      throw new Error(
+        `${path} --version printed ${JSON.stringify(stdout.trim())}, not an opencode version line`,
+      );
+    }
+
+    return { path, version };
+  },
+
+  async fetch(version: string, into: string): Promise<Binary> {
+    const target = TARGETS[`${process.platform}-${process.arch}`];
+    if (target === undefined) {
+      throw new Error(`no opencode build is published for ${process.platform}-${process.arch}`);
+    }
+
+    const url = `${REGISTRY}/${PACKAGE_SCOPE}/cli-${target}/-/cli-${target}-${version}.tgz`;
+    const response = await fetch(url);
+    if (!response.ok || response.body === null) {
+      throw new Error(`fetching ${url} answered ${response.status}`);
+    }
+
+    mkdirSync(into, { recursive: true });
+    const archive = join(into, `cli-${target}-${version}.tgz`);
+    const unpacked = join(into, ARCHIVE_BINARY);
+    const path = join(into, BINARY_NAME);
+    try {
+      await pipeline(
+        Readable.fromWeb(response.body as unknown as WebStream),
+        createWriteStream(archive),
+      );
+      await extract({
+        file: archive,
+        cwd: into,
+        filter: (entry) => entry.replace(/^\.\//, "") === ARCHIVE_BINARY,
+      });
+      if (!existsSync(unpacked)) {
+        throw new Error(`${url} holds no ${ARCHIVE_BINARY}`);
+      }
+
+      renameSync(unpacked, path);
+      chmodSync(path, 0o755);
+    } finally {
+      rmSync(archive, { force: true });
+      rmSync(join(into, ARCHIVE_BINARY.split("/")[0] ?? ""), { recursive: true, force: true });
+    }
+
+    return { path, version };
+  },
+
+  async seed(): Promise<void> {},
+
+  async env(input: EnvInput): Promise<Record<string, string>> {
+    const env = homeEnv(input.home);
+    mkdirSync(join(input.home, ...CONFIG_DIR), { recursive: true });
+    writeFileSync(
+      env.OPENCODE_CONFIG,
+      `${JSON.stringify(config(input.recorderUrl, input.model), null, 2)}\n`,
+    );
+
+    return env;
+  },
+
+  async resume(input: ResumeInput): Promise<void> {
+    const args = [
+      "run",
+      "--standalone",
+      "--format",
+      "json",
+      "--auto",
+      "--session",
+      input.sessionId,
+    ];
+    if (!sessionExists(input.home, input.sessionId)) args.push("--title", SESSION_TITLE);
+
+    const result = await run(input.binary, [...args, input.text], input.workspace, input.home);
+    if (result.status !== 0) {
+      throw new Error(
+        `opencode run exited ${result.status}:\n${result.stdout.slice(-1000)}\n${result.stderr.slice(-1000)}`,
+      );
+    }
+  },
+
+  async compact(input: CompactInput): Promise<void> {
+    const server = await startServer(input.binary, input.workspace, input.home);
+    try {
+      const directory = `?location[directory]=${encodeURIComponent(input.workspace)}`;
+      await post(server, `/api/session/${input.sessionId}/compact${directory}`);
+      await post(server, `/api/experimental/session/${input.sessionId}/wait${directory}`);
+    } finally {
+      await server.stop();
+    }
+  },
+};

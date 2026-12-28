@@ -1,0 +1,77 @@
+// The launch's environment and binary lookup: the config file env() writes points every provider call at the
+// recorder, pins the one model for the turn and the three side agents, keeps the context limit above the output
+// limit so a reported usage can cross it, and the variables confine the harness to the temp home; binary() reports
+// the version from PATH or nothing. A pin that stopped reaching the harness would pass the unit tier and only
+// show in a real run.
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { launch } from "../../../src/harnesses/opencode/launch.ts";
+
+const BINARY = "opencode";
+
+test("env writes the config that points the harness at the recorder and confines it to the home", async () => {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-env-"));
+  try {
+    const env = await launch.env({
+      home,
+      workspace: join(home, "ws"),
+      recorderUrl: "http://127.0.0.1:4242",
+      model: "probe-model",
+    });
+    for (const key of [
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_CACHE_HOME",
+      "XDG_STATE_HOME",
+      "OPENCODE_CONFIG",
+    ]) {
+      expect(env[key], key).toStartWith(`${home}/`);
+    }
+
+    expect(env.HOME).toBe(home);
+    expect(env.ANTHROPIC_API_KEY).toBeDefined();
+    const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
+      model: string;
+      providers: Record<
+        string,
+        {
+          settings: { baseURL: string };
+          models: Record<string, { limit: { context: number; output: number } }>;
+        }
+      >;
+      agents: Record<string, { model: string }>;
+      update: string;
+      share: string;
+    };
+    const [provider] = Object.keys(config.providers);
+    const settings = config.providers[provider ?? ""];
+    expect(settings?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
+    expect(Object.keys(settings?.models ?? {})).toEqual(["probe-model"]);
+    expect(config.model).toBe(`${provider}/probe-model`);
+    for (const agent of ["title", "summary", "compaction"]) {
+      expect(config.agents[agent]?.model, agent).toBe(`${provider}/probe-model`);
+    }
+
+    const limit = settings?.models["probe-model"]?.limit;
+    expect((limit?.context ?? 0) > (limit?.output ?? 0)).toBe(true);
+    expect([config.update, config.share]).toEqual(["disable", "disabled"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("binary reports nothing when PATH has no opencode, and the version line otherwise", async () => {
+  const saved = process.env.PATH;
+  const dir = mkdtempSync(join(tmpdir(), "verbatim-opencode-bin-"));
+  try {
+    process.env.PATH = dir;
+    expect(await launch.binary()).toBeUndefined();
+    writeFileSync(join(dir, BINARY), "#!/bin/sh\necho 'opencode v9.9.9'\n", { mode: 0o755 });
+    expect(await launch.binary()).toEqual({ path: join(dir, BINARY), version: "9.9.9" });
+  } finally {
+    process.env.PATH = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

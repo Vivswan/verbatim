@@ -3,7 +3,8 @@
 // deleting them.
 
 import { harness as example } from "./example/harness.ts";
+import { harness as opencode } from "./opencode/harness.ts";
 import type { Harness } from "./records.ts";
 
 /** The plug-ins verbatim ships, each found by the CLI through its `name`. */
-export const HARNESSES: readonly Harness[] = [example];
+export const HARNESSES: readonly Harness[] = [example, opencode];

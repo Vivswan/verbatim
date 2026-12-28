@@ -71,7 +71,7 @@ A derived `request` is served only where that build showed it byte-equal to the 
 | ------------- | ---------------------------------- | -------------------------- | ---------------------------------- |
 | `claude-code` | [yes](GAPS.md#claude-code)         | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code)         |
 | `codex`       | [yes](GAPS.md#codex)               | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)               |
-| `opencode`    | [yes](GAPS.md#opencode)            | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)            |
+| `opencode`    | [yes](GAPS.md#opencode)            | [yes](GAPS.md#opencode)    | [see GAPS.md](GAPS.md#opencode)    |
 | `antigravity` | [see GAPS.md](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [see GAPS.md](GAPS.md#antigravity) |
 
 [GAPS.md](GAPS.md) lists, per harness, what is filled by rule, what varies run to run, what is still open, and what no run has verified. [CONTRIBUTING.md](https://github.com/Vivswan/verbatim/blob/main/CONTRIBUTING.md) says how to work in the repository and how a harness is added.

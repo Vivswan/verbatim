@@ -1,0 +1,677 @@
+{
+  "project": [
+    {
+      "id": "0123456789abcdef0123456789abcdef01234567",
+      "worktree": "/home/example/project",
+      "vcs": null,
+      "name": "Example project",
+      "icon_url": null,
+      "icon_url_override": null,
+      "icon_color": "#336699",
+      "time_created": 1736935200000,
+      "time_updated": 1736935200000,
+      "time_initialized": null,
+      "time_active": 1736935200100,
+      "time_archived": null,
+      "sandboxes": "[]",
+      "commands": "[\"bun test\"]"
+    }
+  ],
+  "session_v2": [
+    {
+      "id": "ses_example000000000000000000root",
+      "project_id": "0123456789abcdef0123456789abcdef01234567",
+      "workspace_id": null,
+      "parent_id": null,
+      "fork_session_id": null,
+      "fork_boundary": null,
+      "slug": "quiet-harbor",
+      "directory": "/home/example/project",
+      "path": "",
+      "title": "example session",
+      "version": "2.6.7",
+      "share_url": null,
+      "summary_additions": null,
+      "summary_deletions": null,
+      "summary_files": null,
+      "summary_diffs": null,
+      "metadata": null,
+      "cost": 0,
+      "tokens_input": 4400,
+      "tokens_output": 95,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 300,
+      "tokens_cache_write": 100,
+      "revert": null,
+      "permission": null,
+      "agent": null,
+      "model": "{\"id\":\"example-model\",\"providerID\":\"anthropic\"}",
+      "time_created": 1736935201000,
+      "time_updated": 1736935230000,
+      "time_busy": 1736935229000,
+      "time_idle": 1736935230000,
+      "time_viewed": null,
+      "idle_outcome": "succeeded",
+      "time_compacting": null,
+      "time_archived": null,
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "doorbell": 0
+    },
+    {
+      "id": "ses_example00000000000000000child",
+      "project_id": "0123456789abcdef0123456789abcdef01234567",
+      "workspace_id": null,
+      "parent_id": "ses_example000000000000000000root",
+      "fork_session_id": null,
+      "fork_boundary": null,
+      "slug": "small-helper",
+      "directory": "/home/example/project",
+      "path": "",
+      "title": "explore the notes",
+      "version": "2.6.7",
+      "share_url": null,
+      "summary_additions": null,
+      "summary_deletions": null,
+      "summary_files": null,
+      "summary_diffs": null,
+      "metadata": null,
+      "cost": 0,
+      "tokens_input": 500,
+      "tokens_output": 12,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "permission": null,
+      "agent": null,
+      "model": "{\"id\":\"example-model\",\"providerID\":\"anthropic\"}",
+      "time_created": 1736935212000,
+      "time_updated": 1736935213000,
+      "time_busy": 1736935212500,
+      "time_idle": 1736935213000,
+      "time_viewed": null,
+      "idle_outcome": "succeeded",
+      "time_compacting": null,
+      "time_archived": null,
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "doorbell": 0
+    }
+  ],
+  "session_message": [
+    {
+      "id": "msg_example0000000000000000u1",
+      "session_id": "ses_example000000000000000000root",
+      "type": "user",
+      "seq": 5,
+      "time_created": 1736935201000,
+      "time_updated": 1736935201000,
+      "data": {
+        "time": {
+          "created": 1736935201000
+        },
+        "text": "Read notes.txt and fix the typo.",
+        "files": []
+      }
+    },
+    {
+      "id": "msg_example0000000000000000a1",
+      "session_id": "ses_example000000000000000000root",
+      "type": "assistant",
+      "seq": 6,
+      "time_created": 1736935202000,
+      "time_updated": 1736935203000,
+      "data": {
+        "time": {
+          "created": 1736935202000,
+          "firstToken": 1736935202200,
+          "streamed": 1736935202400,
+          "completed": 1736935203000
+        },
+        "agent": "build",
+        "model": {
+          "id": "example-model",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "tool-calls",
+        "rawFinish": "tool_use",
+        "cost": 0,
+        "tokens": {
+          "input": 1000,
+          "output": 20,
+          "reasoning": 0,
+          "cache": {
+            "read": 100,
+            "write": 100
+          }
+        }
+      }
+    },
+    {
+      "id": "msg_example0000000000000000a2",
+      "session_id": "ses_example000000000000000000root",
+      "type": "assistant",
+      "seq": 14,
+      "time_created": 1736935204000,
+      "time_updated": 1736935205000,
+      "data": {
+        "time": {
+          "created": 1736935204000,
+          "firstToken": 1736935204200,
+          "streamed": 1736935204400,
+          "completed": 1736935205000
+        },
+        "agent": "build",
+        "model": {
+          "id": "example-model",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "tool-calls",
+        "rawFinish": "tool_use",
+        "cost": 0,
+        "tokens": {
+          "input": 1100,
+          "output": 25,
+          "reasoning": 0,
+          "cache": {
+            "read": 200,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "msg_example0000000000000000a3",
+      "session_id": "ses_example000000000000000000root",
+      "type": "assistant",
+      "seq": 22,
+      "time_created": 1736935206000,
+      "time_updated": 1736935207000,
+      "data": {
+        "time": {
+          "created": 1736935206000,
+          "firstToken": 1736935206200,
+          "streamed": 1736935206400,
+          "completed": 1736935207000
+        },
+        "agent": "build",
+        "model": {
+          "id": "example-model",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "stop",
+        "rawFinish": "end_turn",
+        "cost": 0,
+        "tokens": {
+          "input": 1200,
+          "output": 30,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "msg_example0000000000000000i1",
+      "session_id": "ses_example000000000000000000root",
+      "type": "idle",
+      "seq": 28,
+      "time_created": 1736935207100,
+      "time_updated": 1736935207100,
+      "data": {
+        "time": {
+          "created": 1736935207100
+        },
+        "outcome": "succeeded"
+      }
+    },
+    {
+      "id": "msg_example0000000000000000u2",
+      "session_id": "ses_example000000000000000000root",
+      "type": "user",
+      "seq": 31,
+      "time_created": 1736935220000,
+      "time_updated": 1736935220000,
+      "data": {
+        "time": {
+          "created": 1736935220000
+        },
+        "text": "What is in this picture?",
+        "files": [
+          {
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+            "mime": "image/png",
+            "source": {
+              "type": "inline"
+            },
+            "name": "dot.png"
+          }
+        ]
+      }
+    },
+    {
+      "id": "msg_example0000000000000000a4",
+      "session_id": "ses_example000000000000000000root",
+      "type": "assistant",
+      "seq": 32,
+      "time_created": 1736935221000,
+      "time_updated": 1736935222000,
+      "data": {
+        "time": {
+          "created": 1736935221000,
+          "firstToken": 1736935221200,
+          "streamed": 1736935221400,
+          "completed": 1736935222000
+        },
+        "agent": "build",
+        "model": {
+          "id": "example-model",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "stop",
+        "rawFinish": "end_turn",
+        "cost": 0,
+        "tokens": {
+          "input": 900,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "msg_example0000000000000000i2",
+      "session_id": "ses_example000000000000000000root",
+      "type": "idle",
+      "seq": 38,
+      "time_created": 1736935222100,
+      "time_updated": 1736935222100,
+      "data": {
+        "time": {
+          "created": 1736935222100
+        },
+        "outcome": "succeeded"
+      }
+    },
+    {
+      "id": "msg_example0000000000000000u3",
+      "session_id": "ses_example000000000000000000root",
+      "type": "user",
+      "seq": 41,
+      "time_created": 1736935228000,
+      "time_updated": 1736935228000,
+      "data": {
+        "time": {
+          "created": 1736935228000
+        },
+        "text": "Thanks, one more thing.",
+        "files": []
+      }
+    },
+    {
+      "id": "msg_example0000000000000000c0",
+      "session_id": "ses_example000000000000000000root",
+      "type": "compaction",
+      "seq": 42,
+      "time_created": 1736935228050,
+      "time_updated": 1736935228080,
+      "data": {
+        "time": {
+          "created": 1736935228050
+        },
+        "status": "failed",
+        "reason": "auto",
+        "error": {
+          "type": "compaction.failed",
+          "message": "Compaction summary did not match the required template"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 480,
+          "output": 15,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "msg_example0000000000000000c1",
+      "session_id": "ses_example000000000000000000root",
+      "type": "compaction",
+      "seq": 43,
+      "time_created": 1736935228100,
+      "time_updated": 1736935229000,
+      "data": {
+        "metadata": {
+          "keepID": "msg_example0000000000000000u3"
+        },
+        "time": {
+          "created": 1736935228100
+        },
+        "status": "completed",
+        "reason": "auto",
+        "model": {
+          "id": "example-model",
+          "providerID": "anthropic"
+        },
+        "summary": "## Objective\n- Fix the typo in notes.txt.\n\n## Work State\n### Completed\n- The typo is fixed.",
+        "cost": 0,
+        "tokens": {
+          "input": 500,
+          "output": 20,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "msg_example0000000000000000a5",
+      "session_id": "ses_example000000000000000000root",
+      "type": "assistant",
+      "seq": 46,
+      "time_created": 1736935229000,
+      "time_updated": 1736935230000,
+      "data": {
+        "time": {
+          "created": 1736935229000,
+          "firstToken": 1736935229200,
+          "streamed": 1736935229400,
+          "completed": 1736935230000
+        },
+        "agent": "build",
+        "model": {
+          "id": "example-model",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "stop",
+        "rawFinish": "end_turn",
+        "cost": 0,
+        "tokens": {
+          "input": 200,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "msg_example0000000000000000i3",
+      "session_id": "ses_example000000000000000000root",
+      "type": "idle",
+      "seq": 51,
+      "time_created": 1736935230000,
+      "time_updated": 1736935230000,
+      "data": {
+        "time": {
+          "created": 1736935230000
+        },
+        "outcome": "succeeded"
+      }
+    },
+    {
+      "id": "msg_example00000000000000child1",
+      "session_id": "ses_example00000000000000000child",
+      "type": "user",
+      "seq": 3,
+      "time_created": 1736935212000,
+      "time_updated": 1736935212000,
+      "data": {
+        "time": {
+          "created": 1736935212000
+        },
+        "text": "List what the notes mention.",
+        "files": []
+      }
+    },
+    {
+      "id": "msg_example00000000000000child2",
+      "session_id": "ses_example00000000000000000child",
+      "type": "assistant",
+      "seq": 4,
+      "time_created": 1736935212500,
+      "time_updated": 1736935213000,
+      "data": {
+        "time": {
+          "created": 1736935212500,
+          "firstToken": 1736935212600,
+          "streamed": 1736935212700,
+          "completed": 1736935213000
+        },
+        "agent": "explore",
+        "model": {
+          "id": "example-model",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "stop",
+        "rawFinish": "end_turn",
+        "cost": 0,
+        "tokens": {
+          "input": 500,
+          "output": 12,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    }
+  ],
+  "session_part": [
+    {
+      "message_id": "msg_example0000000000000000a1",
+      "session_id": "ses_example000000000000000000root",
+      "ordinal": 0,
+      "type": "text",
+      "call_id": null,
+      "time_created": 1736935202200,
+      "time_updated": 1736935202300,
+      "data": {
+        "type": "text",
+        "text": "Reading it."
+      }
+    },
+    {
+      "message_id": "msg_example0000000000000000a1",
+      "session_id": "ses_example000000000000000000root",
+      "ordinal": 1,
+      "type": "tool",
+      "call_id": "call_read_1",
+      "time_created": 1736935202400,
+      "time_updated": 1736935203000,
+      "data": {
+        "type": "tool",
+        "id": "call_read_1",
+        "name": "read",
+        "executed": false,
+        "state": {
+          "status": "completed",
+          "input": {
+            "path": "/home/example/project/notes.txt"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Read file /home/example/project/notes.txt, lines 1-1\n1: teh note"
+            }
+          ],
+          "metadata": {
+            "truncated": false
+          }
+        },
+        "time": {
+          "created": 1736935202400,
+          "ran": 1736935202500,
+          "completed": 1736935203000
+        }
+      }
+    },
+    {
+      "message_id": "msg_example0000000000000000a2",
+      "session_id": "ses_example000000000000000000root",
+      "ordinal": 0,
+      "type": "tool",
+      "call_id": "call_edit_1",
+      "time_created": 1736935204200,
+      "time_updated": 1736935204800,
+      "data": {
+        "type": "tool",
+        "id": "call_edit_1",
+        "name": "edit",
+        "executed": false,
+        "state": {
+          "status": "completed",
+          "input": {
+            "path": "/home/example/project/notes.txt",
+            "oldString": "teh note",
+            "newString": "the note"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Edited notes.txt (1 replacement)"
+            }
+          ],
+          "metadata": {
+            "files": [
+              {
+                "file": "notes.txt",
+                "patch": "Index: notes.txt\n===================================================================\n--- notes.txt\n+++ notes.txt\n@@ -1,1 +1,1 @@\n-teh note\n+the note\n",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1
+              }
+            ],
+            "truncated": false
+          }
+        },
+        "time": {
+          "created": 1736935204200,
+          "ran": 1736935204300,
+          "completed": 1736935204800
+        }
+      }
+    },
+    {
+      "message_id": "msg_example0000000000000000a2",
+      "session_id": "ses_example000000000000000000root",
+      "ordinal": 1,
+      "type": "tool",
+      "call_id": "call_read_2",
+      "time_created": 1736935204850,
+      "time_updated": 1736935205000,
+      "data": {
+        "type": "tool",
+        "id": "call_read_2",
+        "name": "read",
+        "executed": false,
+        "state": {
+          "status": "error",
+          "input": {
+            "path": "/home/example/project/missing.txt"
+          },
+          "error": {
+            "type": "tool.execution",
+            "message": "File not found: /home/example/project/missing.txt"
+          }
+        },
+        "time": {
+          "created": 1736935204850,
+          "ran": 1736935204900,
+          "completed": 1736935205000
+        }
+      }
+    },
+    {
+      "message_id": "msg_example0000000000000000a3",
+      "session_id": "ses_example000000000000000000root",
+      "ordinal": 0,
+      "type": "text",
+      "call_id": null,
+      "time_created": 1736935206200,
+      "time_updated": 1736935206900,
+      "data": {
+        "type": "text",
+        "text": "The typo is fixed."
+      }
+    },
+    {
+      "message_id": "msg_example0000000000000000a4",
+      "session_id": "ses_example000000000000000000root",
+      "ordinal": 0,
+      "type": "text",
+      "call_id": null,
+      "time_created": 1736935221200,
+      "time_updated": 1736935221900,
+      "data": {
+        "type": "text",
+        "text": "A single dark pixel."
+      }
+    },
+    {
+      "message_id": "msg_example0000000000000000a5",
+      "session_id": "ses_example000000000000000000root",
+      "ordinal": 0,
+      "type": "text",
+      "call_id": null,
+      "time_created": 1736935229200,
+      "time_updated": 1736935229900,
+      "data": {
+        "type": "text",
+        "text": "Sure."
+      }
+    },
+    {
+      "message_id": "msg_example00000000000000child2",
+      "session_id": "ses_example00000000000000000child",
+      "ordinal": 0,
+      "type": "text",
+      "call_id": null,
+      "time_created": 1736935212600,
+      "time_updated": 1736935212900,
+      "data": {
+        "type": "text",
+        "text": "The notes mention a typo."
+      }
+    }
+  ],
+  "event_sequence": [
+    {
+      "aggregate_id": "ses_example000000000000000000root",
+      "seq": 51,
+      "owner_id": null
+    },
+    {
+      "aggregate_id": "ses_example00000000000000000child",
+      "seq": 6,
+      "owner_id": null
+    }
+  ]
+}
