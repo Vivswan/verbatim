@@ -34,6 +34,7 @@ import {
   type RowRecord,
   referencesOf,
   SESSION_FILE_SUFFIX,
+  SESSION_ID_GRAMMAR,
   SESSION_SUFFIX,
   type StoreRow,
   SUBAGENT_META_SUFFIX,
@@ -52,7 +53,6 @@ import {
   responseBlocks,
 } from "./parts.ts";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SUBAGENT_REASON = "subagent";
 const SUBAGENT_FILE_PREFIX = "agent-";
 const COMPACT_SUMMARY_KIND = "compact_summary";
@@ -1163,7 +1163,7 @@ export function writeSession(
   target: Placement,
 ): SessionFiles {
   const main = mainTrajectoryOf(document.trajectory);
-  const sessionId = UUID.test(main.trajectory_id) ? main.trajectory_id : randomUUID();
+  const sessionId = SESSION_ID_GRAMMAR.test(main.trajectory_id) ? main.trajectory_id : randomUUID();
   const context: Context = {
     sessionId,
     cwd: target.workspace,

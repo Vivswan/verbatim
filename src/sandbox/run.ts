@@ -180,7 +180,6 @@ async function runOnce(
     exitCode: collected.code,
     stdout: collected.stdout,
     stderr: collected.stderr,
-    sessionPath: options.harness.session.locate(paths.home, input.sessionId),
     requestsLog: result.recorder.log,
   };
 }

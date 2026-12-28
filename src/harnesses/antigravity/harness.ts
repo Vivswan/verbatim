@@ -4,19 +4,20 @@ import type { Harness } from "../records.ts";
 import { launch } from "./launch.ts";
 import { PROBE } from "./probe.ts";
 import { HARNESS_NAME } from "./records.ts";
-import { deriveRequest, slotText } from "./request.ts";
+import { deriveRequest, slotSite, unstableSpan } from "./request.ts";
 import { exemplars } from "./session/exemplars.ts";
-import { locate } from "./session/locate.ts";
-import { readTrajectory } from "./session/read.ts";
-import { writeTrajectory } from "./session/write.ts";
+import { files, pick } from "./session/locate.ts";
+import { readSession } from "./session/read.ts";
+import { mint, writeTrajectory } from "./session/write.ts";
 
 /** The antigravity plug-in. */
 export const harness: Harness = {
   name: HARNESS_NAME,
   dialect: "openai-chat",
   launch,
-  session: { locate, read: readTrajectory, write: writeTrajectory, exemplars },
+  session: { mint, pick, read: readSession, files, write: writeTrajectory, exemplars },
   probe: PROBE,
-  slotText,
+  slotSite,
+  unstableSpan,
   deriveRequest,
 };

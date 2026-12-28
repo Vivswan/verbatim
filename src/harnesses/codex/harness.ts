@@ -3,18 +3,19 @@
 import type { Harness } from "../records.ts";
 import { launch } from "./launch.ts";
 import { PROBE } from "./probe.ts";
-import { deriveRequest } from "./request.ts";
+import { deriveRequest, unstableSpan } from "./request.ts";
 import { exemplars } from "./session/exemplars.ts";
-import { locate } from "./session/locate.ts";
-import { read } from "./session/read.ts";
-import { write } from "./session/write.ts";
+import { files, pick } from "./session/locate.ts";
+import { readSession } from "./session/read.ts";
+import { mint, write } from "./session/write.ts";
 
 /** codex-cli, speaking the Responses dialect. */
 export const harness: Harness = {
   name: "codex",
   dialect: "openai-responses",
   launch,
-  session: { locate, read, write, exemplars },
+  session: { mint, pick, read: readSession, files, write, exemplars },
   probe: PROBE,
+  unstableSpan,
   deriveRequest,
 };

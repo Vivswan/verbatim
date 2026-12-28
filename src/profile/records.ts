@@ -28,10 +28,40 @@ export type SlotName =
  */
 export type SlotValues = Partial<Record<SlotName, string>>;
 
+/**
+ * Where a harness prints a slot: `text` is the value as the harness spells it, and `before` the text the harness
+ * prints just before it, so the finder marks the value there and nowhere a word happens to spell the same; empty
+ * for a value the harness prints wherever it refers to it, a path.
+ */
+export interface SlotSite {
+  readonly before: string;
+  readonly text: string;
+}
+
 /** A half-open character range in `Prompt.text`: start inclusive, end exclusive. */
 export interface Span {
   readonly start: number;
   readonly end: number;
+}
+
+/** A span of text that varies run to run, with the GAPS.md kind of what varies in it. */
+export interface NamedSpan extends Span {
+  readonly kind: string;
+}
+
+/** One run's text and a span of it. */
+export interface VariedText {
+  readonly text: string;
+  readonly span: Span;
+}
+
+/**
+ * One place two runs' texts disagree: the first run's text with the span the second did not reproduce, and the
+ * second run's text with the span standing there; either span is empty where that run inserted or dropped text.
+ */
+export interface Variation {
+  readonly first: VariedText;
+  readonly second: VariedText;
 }
 
 /** The system prompt as the probe saw it, each slot value replaced by its `{name}` marker. */

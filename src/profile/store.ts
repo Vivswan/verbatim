@@ -8,6 +8,7 @@ import { mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import writeFileAtomic from "write-file-atomic";
+import { isMissing } from "../fs.ts";
 import { type HarnessRef, parseHarnessRef, printHarnessRef } from "../harnesses/records.ts";
 import type { HarnessId } from "../request/records.ts";
 import profileSchema from "./profile.schema.json" with { type: "json" };
@@ -39,10 +40,6 @@ export class MissingProfileError extends Error {
 
 function refusal(path: string, harness: HarnessId, why: string): Error {
   return new Error(`${path} ${why}; run \`${prefetchCommand(harness, true)}\``);
-}
-
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
 // Spans lie inside the text, in order, without overlap: what a JSON Schema cannot say of them.

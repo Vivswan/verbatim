@@ -1,9 +1,11 @@
 // Where a conversation lives under a home: `conversations/<id>.db` under the store directory, by id, or the one
 // database there when no id is given. An id is one path segment of plain characters, so it cannot climb out of
-// the store or nest under it.
+// the store or nest under it. The conversation a home means when none is named, and the files that hold one, are
+// here too.
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { isMissing, isPresent } from "../../../fs.ts";
 import { CONVERSATION_ID_GRAMMAR, STORE_DIR } from "../records.ts";
 
 const CONVERSATIONS_DIR = "conversations";
@@ -14,25 +16,25 @@ export function conversationsDir(home: string): string {
   return join(home, STORE_DIR, CONVERSATIONS_DIR);
 }
 
-/**
- * The database path of a conversation.
- *
- * @throws {Error} the id is not one plain path segment, or no id was given and the home holds no conversation or
- *   more than one
- */
-export function locate(home: string, id?: string): string {
-  const dir = conversationsDir(home);
-  if (id !== undefined) {
-    if (!CONVERSATION_ID_GRAMMAR.test(id)) {
-      throw new Error(
-        `conversation id ${JSON.stringify(id)} is not one path segment of plain characters`,
-      );
-    }
+// The names in the conversation directory; none where the harness has made no directory yet.
+function entriesOf(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch (error) {
+    if (isMissing(error)) return [];
 
-    return join(dir, `${id}${DB_SUFFIX}`);
+    throw error;
   }
+}
 
-  const ids = readdirSync(dir)
+/**
+ * The id of the one conversation a home holds.
+ *
+ * @throws {Error} the home holds no conversation or more than one
+ */
+export function pick(home: string): string {
+  const dir = conversationsDir(home);
+  const ids = entriesOf(dir)
     .filter((name) => name.endsWith(DB_SUFFIX))
     .map((name) => name.slice(0, -DB_SUFFIX.length))
     .sort();
@@ -42,5 +44,35 @@ export function locate(home: string, id?: string): string {
     throw new Error(`${dir}: ${ids.length} conversations (${ids.join(", ")}); give an id`);
   }
 
-  return join(dir, `${only}${DB_SUFFIX}`);
+  return only;
+}
+
+/**
+ * The database path of a conversation.
+ *
+ * @throws {Error} the id is not one plain path segment, or no id was given and the home holds no conversation or
+ *   more than one
+ */
+export function locate(home: string, id?: string): string {
+  const dir = conversationsDir(home);
+  if (id === undefined) return join(dir, `${pick(home)}${DB_SUFFIX}`);
+
+  if (!CONVERSATION_ID_GRAMMAR.test(id)) {
+    throw new Error(
+      `conversation id ${JSON.stringify(id)} is not one path segment of plain characters`,
+    );
+  }
+
+  return join(dir, `${id}${DB_SUFFIX}`);
+}
+
+/**
+ * The conversation's database, when it is written; none otherwise.
+ *
+ * @throws {Error} the id is not one plain path segment
+ */
+export function files(home: string, id: string): readonly string[] {
+  const path = locate(home, id);
+
+  return isPresent(path) ? [path] : [];
 }

@@ -21,13 +21,15 @@ import { dirname, join, resolve } from "node:path";
 import { validate, version } from "uuid";
 import { readAtifFile } from "../../../src/atif/read.ts";
 import { ATIF_SCHEMA_VERSION, type Step } from "../../../src/atif/records.ts";
-import { deriveRequest } from "../../../src/harnesses/codex/request.ts";
+import { deriveRequest, unstableSpan } from "../../../src/harnesses/codex/request.ts";
 import { read } from "../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../src/harnesses/codex/session/write.ts";
 import type { Placement, SessionDocument } from "../../../src/harnesses/records.ts";
 import type { JsonObject } from "../../../src/json.ts";
 import type { Profile } from "../../../src/profile/records.ts";
 import { openaiResponses } from "../../../src/request/dialects/openai-responses.ts";
+import { gapRows } from "../../shared/gaps_rows.ts";
+import { vary } from "../../shared/variation.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../fixtures/sessions/codex");
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../fixtures/atif");
@@ -785,4 +787,22 @@ test("a second compaction carries forward what the first retained, and the block
     "Third question.",
   ]);
   expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:2");
+});
+
+// Nothing measured varies in codex's text (it sends no system prompt, and its per-turn ids ride outside the message
+// texts), so every variation is refused naming both runs' slices until one is measured and named; the ids and
+// clocks another store would name are refused too, since no row under codex's unstable list names them.
+test.each([
+  { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
+  {
+    first: "thread 019b5c2e-7c1a-4a2b-9f3e-0a1b2c3d4e5f started",
+    second: "thread 019b5c2e-7c1a-4a2b-9f3e-ffffffffffff started",
+  },
+  { first: "at 2026-03-04T09:00:07.000Z the run", second: "at 2026-03-04T09:00:12.000Z the run" },
+])("$first against $second is refused with both slices", ({ first, second }) => {
+  expect(() => unstableSpan(vary(first, second))).toThrow("which no rule names");
+});
+
+test("GAPS.md lists no unstable kind for codex, as the empty rule list says", () => {
+  expect(gapRows("codex", "unstable").size).toBe(0);
 });

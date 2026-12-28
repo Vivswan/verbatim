@@ -22,6 +22,7 @@ import type {
 } from "../../../atif/records.ts";
 import { ATIF_SCHEMA_VERSION, VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
 import type { Mutable } from "../../../atif/util.ts";
+import { isPresent } from "../../../fs.ts";
 import { isJsonObject, type JsonObject } from "../../../json.ts";
 import type { SessionDocument } from "../../records.ts";
 import type {
@@ -39,6 +40,7 @@ import {
   STEP_TYPE,
   STORE_VERSION,
 } from "../records.ts";
+import { locate } from "./locate.ts";
 import { readConversation } from "./store.ts";
 import { timestampToIso } from "./util.ts";
 
@@ -401,4 +403,16 @@ export async function readTrajectory(path: string): Promise<SessionDocument> {
   };
 
   return { trajectory: document, blobs: new Map() };
+}
+
+/**
+ * The conversation under `home` with `id` as one document, or nothing when its database is not written yet.
+ *
+ * @throws {Error} the id is not one plain path segment, or the database is not a store of the version this
+ *   plug-in reads
+ */
+export async function readSession(home: string, id: string): Promise<SessionDocument | undefined> {
+  const path = locate(home, id);
+
+  return isPresent(path) ? readTrajectory(path) : undefined;
 }

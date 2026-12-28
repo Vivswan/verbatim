@@ -6,9 +6,11 @@ import { readFile } from "node:fs/promises";
 import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
 import { parseAtifV2 } from "../../../atif/read.ts";
 import type { Sha256Urn } from "../../../atif/records.ts";
+import { isPresent } from "../../../fs.ts";
 import { isJsonObject } from "../../../json.ts";
 import type { SessionDocument } from "../../records.ts";
 import type { SessionFile } from "../records.ts";
+import { locate } from "./locate.ts";
 
 const DIGEST_PREFIX = "urn:sha256:";
 
@@ -89,4 +91,17 @@ export function parseSessionFile(text: string, path: string): SessionFile {
  */
 export async function read(path: string): Promise<SessionDocument> {
   return parseSessionFile(await readFile(path, "utf8"), path).document;
+}
+
+/**
+ * The session under `home` with `id`, or nothing when the harness has not written its file yet.
+ *
+ * @throws {Error} the id is not one path segment, the file is not a session file, or a blob does not hash to
+ *   its digest
+ * @throws {AtifError} the ATIF text is not a valid document
+ */
+export async function readSession(home: string, id: string): Promise<SessionDocument | undefined> {
+  const path = locate(home, id);
+
+  return isPresent(path) ? read(path) : undefined;
 }

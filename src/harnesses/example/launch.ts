@@ -7,11 +7,12 @@ import { basename, dirname, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { findShippedScript, runCollected, shippedScript } from "../../sandbox/util.ts";
 import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
-import { parseHarnessRef } from "../records.ts";
+import { parseHarnessRef, unlimited } from "../records.ts";
 import { ENDPOINT_VAR, EXAMPLE_NAME, EXAMPLE_SCRIPT, MODEL_VAR } from "./records.ts";
 import { locate } from "./session/locate.ts";
 
 const VERSION_FLAG = "--version";
+const TOKENS_BEFORE_COMPACT = unlimited(1200);
 const MODULE_EXTENSIONS: ReadonlyMap<string, string> = new Map([
   [".ts", ".mts"],
   [".js", ".mjs"],
@@ -87,4 +88,12 @@ async function compact(input: CompactInput): Promise<void> {
 }
 
 /** The example's launch group. */
-export const launch: Launch = { binary, fetch, seed, env, resume, compact };
+export const launch: Launch = {
+  binary,
+  fetch,
+  seed,
+  env,
+  resume,
+  compact,
+  tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
+};

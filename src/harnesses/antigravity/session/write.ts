@@ -5,6 +5,7 @@
 // value a field cannot hold, and the first field of the whole conversation that the reader, given every emitted
 // record back from the wire, does not hand back as the document gave it; so nothing a conversion loses passes.
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -796,4 +797,9 @@ export async function writeTrajectory(
   writeConversation(path, conversation);
 
   return { sessionId: identity.conversationId, paths: [path] };
+}
+
+/** A new conversation id: a UUID, the grammar the store's cascade and trajectory ids carry. */
+export function mint(): string {
+  return randomUUID();
 }

@@ -29,6 +29,9 @@ export const SESSION_SUFFIX = ".json";
 /** What a session id may be: one path segment of plain characters, so it names a file and nothing beyond it. */
 export const SESSION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+/** What a user text the script answers itself opens with, as a harness answers its slash commands: no model call, the session untouched. */
+export const LOCAL_COMMAND_PREFIX = "/";
+
 /** The workspace file whose text the script appends to its prompt when present. */
 export const AGENTS_FILE = "AGENTS.md";
 

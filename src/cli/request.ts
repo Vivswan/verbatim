@@ -188,12 +188,15 @@ async function captureLive(
     "request --live",
   );
   const first = outcome.calls[0];
-  if (first === undefined) throw new Error("the harness made no model call at the turn");
+  if (first === undefined) {
+    throw new Error(`the harness made no model call for this ${settings.turn.type} turn`);
+  }
 
   return { live: { request: first.request, body: first.body }, placement };
 }
 
-// --check: both paths in the placement the live turn ran in, and what remains between them.
+// --check: both paths in the placement the live turn ran in, and what remains between them. One live run is all
+// there is here, so no message text is known to vary; the build's two runs are what decide that.
 async function checkMode(
   resolved: ResolvedHarness,
   profile: Profile,
@@ -208,6 +211,7 @@ async function checkMode(
     live,
     fillPrompt(profile.prompt, valuesIn(placement, settings), rendererOf(resolved.plugin)),
     DIALECTS[resolved.plugin.dialect],
+    [],
   );
   process.stdout.write(remainder.report);
 

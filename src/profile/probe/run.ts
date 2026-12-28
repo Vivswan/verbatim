@@ -1,11 +1,11 @@
 // Drives one probe suite through the sandbox: each user step is a resume with the recorder scripted from the model
 // steps that follow it, a compact step is the harness's own compaction, and what comes back is every call, the
 // session as the plug-in reads it before each turn, and the side calls, which the build reads the profile off.
-import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+// The session is the plug-in's throughout: it mints the id, reads the session back, and names its files.
 import { copyFile, mkdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ATIF_SCHEMA_VERSION, type AtifTrajectory } from "../../atif/records.ts";
+import { isMissing, isPresent } from "../../fs.ts";
 import type {
   Binary,
   Placement,
@@ -23,6 +23,7 @@ import { openSandbox, type Sandbox } from "../../sandbox/run.ts";
 import type { Fence } from "../records.ts";
 import type { ModelStep, ProbeSuite } from "./records.ts";
 
+// What every reply reports, except the last one before a compact step, which reports the plug-in's own number.
 const BASE_USAGE: Metrics = {
   input_tokens: 1200,
   output_tokens: 40,
@@ -30,13 +31,14 @@ const BASE_USAGE: Metrics = {
   cache_write_tokens: 0,
   reasoning_tokens: 0,
 };
-// The reply before a compact step reports this, just under the limit a plug-in's env sets, so a harness that
-// compacts on its own does so at the compact step.
-const NEAR_LIMIT_USAGE: Metrics = { ...BASE_USAGE, input_tokens: 95_000 };
+
+// The marks a suite's text carries for the sandbox's two directories.
 const WORKSPACE_MARK = "{workspace}";
 const HOME_MARK = "{home}";
+
+// Where a turn's evidence keeps the recorder's log and the session's files.
 const EVIDENCE_LOG = "requests.jsonl";
-const EVIDENCE_SESSION = "session";
+const EVIDENCE_SESSION_DIR = "session";
 
 /** The text the recorder answers a turn the suite scripts nothing for: a compaction, or a written session's next turn. */
 export const SUMMARY_TURN: ScriptedTurn = {
@@ -57,7 +59,7 @@ export interface ProbeOptions {
   /** The sandbox is left open on this stack, so the caller can derive against its placement before disposing. */
   readonly sandboxes: AsyncDisposableStack;
 
-  /** Where each run's requests.jsonl and session file are copied before the sandbox goes; absent keeps nothing. */
+  /** Where each run's requests.jsonl and session files are copied before the sandbox goes; absent keeps nothing. */
   readonly evidence?: string;
 }
 
@@ -176,17 +178,18 @@ function scriptedTurn(
   };
 }
 
+// `beforeCompact` is the usage of the segment's last reply when a compact step follows, else absent.
 function scriptedTurns(
   segment: Segment,
   index: number,
-  nextIsCompact: boolean,
+  beforeCompact: Metrics | undefined,
   placement: Placement,
 ): ScriptedTurn[] {
   if (segment.replies.length === 0) return [SUMMARY_TURN];
 
   return segment.replies.map((reply, at) => {
     const last = at === segment.replies.length - 1;
-    const usage = last && nextIsCompact ? NEAR_LIMIT_USAGE : BASE_USAGE;
+    const usage = last ? (beforeCompact ?? BASE_USAGE) : BASE_USAGE;
 
     return scriptedTurn(reply, `call_${index + 1}_${at + 1}`, usage, placement);
   });
@@ -246,8 +249,17 @@ function checkReplies(
   }
 }
 
+// The recorder writes its log at the first call, so a turn the harness answered with none left no file; a log
+// that is there and cannot be read is raised.
 async function readLog(path: string): Promise<Recorded[]> {
-  const text = await readFile(path, "utf8");
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return [];
+
+    throw error;
+  }
 
   return text
     .split("\n")
@@ -255,17 +267,22 @@ async function readLog(path: string): Promise<Recorded[]> {
     .map((line) => JSON.parse(line) as Recorded);
 }
 
-async function keepEvidence(
-  dir: string | undefined,
+/**
+ * Keep one turn's evidence under `dir/label`: the recorder's log when the turn drew a call (the recorder writes it
+ * at the first call, so a compact turn with none has no log), and the session's files under one folder by their
+ * base names, so a store of several files (a database and its sidecars) is kept whole.
+ */
+export async function keepEvidence(
+  dir: string,
   label: string,
-  outcome: TurnOutcome,
+  requestsLog: string,
+  sessionFiles: readonly string[],
 ): Promise<void> {
-  if (dir === undefined) return;
   const target = join(dir, label);
-  await mkdir(target, { recursive: true });
-  await copyFile(outcome.run.requestsLog, join(target, EVIDENCE_LOG));
-  if (existsSync(outcome.run.sessionPath)) {
-    await copyFile(outcome.run.sessionPath, join(target, EVIDENCE_SESSION));
+  await mkdir(join(target, EVIDENCE_SESSION_DIR), { recursive: true });
+  if (isPresent(requestsLog)) await copyFile(requestsLog, join(target, EVIDENCE_LOG));
+  for (const path of sessionFiles) {
+    await copyFile(path, join(target, EVIDENCE_SESSION_DIR, basename(path)));
   }
 }
 
@@ -289,8 +306,8 @@ export function freshDocument(sessionId: string, agent: string, model: string): 
 }
 
 /**
- * The session under a home as the plug-in reads it, or `fallback` when no file is at the path the plug-in locates:
- * the harness has not written one yet. Anything else the locate or the read raises is raised.
+ * The session under a home as the plug-in reads it, or `fallback` when the plug-in says the harness has not
+ * written it yet. Anything else the read raises is raised.
  */
 export async function sessionSnapshot(
   plugin: Plugin,
@@ -298,13 +315,12 @@ export async function sessionSnapshot(
   sessionId: string,
   fallback: SessionDocument,
 ): Promise<SessionDocument> {
-  const path = plugin.session.locate(home, sessionId);
-
-  return existsSync(path) ? plugin.session.read(path) : fallback;
+  return (await plugin.session.read(home, sessionId)) ?? fallback;
 }
 
 /**
- * Take one turn in an open sandbox and read its log.
+ * Take one turn in an open sandbox and read its log. The recorder writes the log at the first call, so a turn
+ * the harness answered with no model call has none, and comes back with no calls.
  *
  * @throws {Error} the run exited non-zero; the first line of its stderr is in the message
  */
@@ -351,8 +367,12 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
     }),
   );
   const placement = { home: sandbox.home, workspace: sandbox.workspace };
-  const sessionId = randomUUID();
+  const sessionId = options.plugin.session.mint();
   const fresh = freshDocument(sessionId, options.plugin.name, options.model);
+  const beforeCompact: Metrics = {
+    ...BASE_USAGE,
+    input_tokens: options.plugin.launch.tokensBeforeCompact,
+  };
   const turns: CapturedTurn[] = [];
   const sideCalls: Recorded[] = [];
   let last: TurnOutcome | undefined;
@@ -363,10 +383,22 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
     const nextIsCompact = segments[index + 1]?.turn.type === "compact";
     const label = `${suite.name} segment ${index + 1}`;
 
-    const scripted = scriptedTurns(segment, index, nextIsCompact, placement);
+    const scripted = scriptedTurns(
+      segment,
+      index,
+      nextIsCompact ? beforeCompact : undefined,
+      placement,
+    );
     const outcome = await runTurn(sandbox, turn, sessionId, scripted, label);
     checkReplies(suite.name, index, segment, scripted, outcome.calls);
-    await keepEvidence(options.evidence, `${suite.name}/${index + 1}-${turn.type}`, outcome);
+    if (options.evidence !== undefined) {
+      await keepEvidence(
+        options.evidence,
+        `${suite.name}/${index + 1}-${turn.type}`,
+        outcome.run.requestsLog,
+        options.plugin.session.files(sandbox.home, sessionId),
+      );
+    }
 
     turns.push({ turn, before, first: outcome.calls[0], calls: outcome.calls });
     sideCalls.push(...outcome.sideCalls);
@@ -375,12 +407,17 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
 
   if (last === undefined) throw new Error(`${suite.name}: the suite has no steps`);
 
+  const paths = options.plugin.session.files(sandbox.home, sessionId);
+  if (paths.length === 0) {
+    throw new Error(`${suite.name}: the harness left no session file for ${sessionId}`);
+  }
+
   return {
     ...placement,
     suite: suite.name,
     turns,
     sideCalls,
-    files: { sessionId, paths: [last.run.sessionPath] },
+    files: { sessionId, paths },
     os: last.run.os,
     fence: sandbox.fence,
   };

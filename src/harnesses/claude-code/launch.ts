@@ -12,6 +12,7 @@ import { pipeline } from "node:stream/promises";
 import { extract } from "tar";
 import which from "which";
 import type { Binary, CompactInput, EnvInput, ResumeInput } from "../records.ts";
+import { unlimited } from "../records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME } from "./records.ts";
 import { sessionPath } from "./session/locate.ts";
 
@@ -53,6 +54,7 @@ const HEADLESS_ARGS = [
   "json",
 ];
 const COMPACT_COMMAND = "/compact";
+const TOKENS_BEFORE_COMPACT = unlimited(95_000);
 const SESSION_ID_FLAG = "--session-id";
 const RESUME_FLAG = "--resume";
 
@@ -268,3 +270,6 @@ export async function resume(input: ResumeInput): Promise<void> {
 export async function compact(input: CompactInput): Promise<void> {
   await headless({ ...input, text: COMPACT_COMMAND });
 }
+
+/** The reply before a compaction: the harness compacts on its command alone under no limit `env` configures. */
+export const tokensBeforeCompact = TOKENS_BEFORE_COMPACT;

@@ -16,14 +16,22 @@ import {
 } from "../../../src/atif/records.ts";
 import { harness } from "../../../src/harnesses/opencode/harness.ts";
 import { HARNESS_NAME } from "../../../src/harnesses/opencode/records.ts";
-import { deriveRequest, slotText } from "../../../src/harnesses/opencode/request.ts";
+import { deriveRequest, slotSite, unstableSpan } from "../../../src/harnesses/opencode/request.ts";
 import { locate } from "../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../src/harnesses/opencode/session/read.ts";
 import type { SessionDocument } from "../../../src/harnesses/records.ts";
 import type { JsonObject } from "../../../src/json.ts";
 import type { Profile, SlotValues } from "../../../src/profile/records.ts";
-import { fillProfile, localDate, rendererOf, slotValues } from "../../../src/profile/slots.ts";
+import {
+  fillProfile,
+  findSlots,
+  localDate,
+  rendererOf,
+  slotValues,
+} from "../../../src/profile/slots.ts";
 import { anthropic } from "../../../src/request/dialects/anthropic.ts";
+import { gapRows } from "../../shared/gaps_rows.ts";
+import { vary } from "../../shared/variation.ts";
 import { ACTION_REFUSALS } from "./refusals.ts";
 import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "./session/store.ts";
 
@@ -473,24 +481,46 @@ test("a caller's fixed slot values win over the rules, and today's date is the d
 });
 
 test("the date slot keeps a year under 100 and a day the zone skipped, which the local clock would move; the git slot takes true or false alone", () => {
-  expect(slotText("date", "2026-12-27")).toBe("Sun Dec 27 2026");
-  expect(slotText("date", "0099-01-02")).toBe("Fri Jan 02 0099");
+  expect(slotSite("date", "2026-12-27")).toEqual({
+    before: "Today's date: ",
+    text: "Sun Dec 27 2026",
+  });
+  expect(slotSite("date", "0099-01-02").text).toBe("Fri Jan 02 0099");
   const zone = process.env.TZ;
   process.env.TZ = "Pacific/Apia";
   try {
     expect(new Date(2011, 11, 30).toDateString()).toBe("Sat Dec 31 2011");
-    expect(slotText("date", "2011-12-30")).toBe("Fri Dec 30 2011");
-    expect(slotText("date", "2011-12-29")).toBe("Thu Dec 29 2011");
+    expect(slotSite("date", "2011-12-30").text).toBe("Fri Dec 30 2011");
+    expect(slotSite("date", "2011-12-29").text).toBe("Thu Dec 29 2011");
   } finally {
     if (zone === undefined) delete process.env.TZ;
     else process.env.TZ = zone;
   }
 
-  expect(() => slotText("date", "yesterday")).toThrow(
+  expect(() => slotSite("date", "yesterday")).toThrow(
     'the date slot takes YYYY-MM-DD, not "yesterday"',
   );
-  expect(slotText("git", "true")).toBe("yes");
-  expect(() => slotText("git", "maybe")).toThrow('the git slot takes true or false, not "maybe"');
+  expect(slotSite("git", "true")).toEqual({ before: "Is directory a git repo: ", text: "yes" });
+  expect(slotSite("os", "linux")).toEqual({ before: "Platform: ", text: "linux" });
+  expect(slotSite("shell", "bash")).toEqual({
+    before: "Commands run on Linux using ",
+    text: "bash",
+  });
+  expect(() => slotSite("git", "maybe")).toThrow('the git slot takes true or false, not "maybe"');
+});
+
+test("the shell slot is marked where the shell tool's description names the login shell and nowhere else; the control without the site marks every bash", () => {
+  const text =
+    "Execute a shell command and return its output. Commands run on Linux using bash. Quote paths; bash -c runs a string.";
+  const values = { shell: "bash" };
+
+  expect(findSlots(text, values, slotSite)).toEqual({
+    text: "Execute a shell command and return its output. Commands run on Linux using {shell}. Quote paths; bash -c runs a string.",
+    slots: ["shell"],
+  });
+  expect(findSlots(text, values).text).toBe(
+    "Execute a shell command and return its output. Commands run on Linux using {shell}. Quote paths; {shell} -c runs a string.",
+  );
 });
 
 test("the env block says no for a workspace without a .git entry and yes with one; the harness's own line for a git workspace is unmeasured", async () => {
@@ -657,3 +687,47 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
     wire(withSteps(place.document, [userCompaction]), { type: "compact" }, place),
   ).toThrow(refused);
 });
+
+// An unstable span is named by the token the store's grammar owns around it on both sides, with the kind of its
+// GAPS.md row: the word diff hands the build a fragment (the seconds of a clock, the tail of an id), a kind with no
+// row fails the end-to-end GAPS check, and a place no grammar holds fails the build naming both runs' slices; a
+// longer digit run is no epoch, whichever part of it varied.
+test.each([
+  {
+    first: "session ses_0193f2a1b2c3Ab12Cd34Ef56Gh here",
+    second: "session ses_0193f2a1b2c3Xy98Zw76Vu54Ts here",
+    named: { start: 8, end: 38, kind: "session-id" },
+  },
+  {
+    first: "msg_0193f2a1b2c3Ab12Cd34Ef56Gh",
+    second: "msg_0193f2a1b2c3Xy98Zw76Vu54Ts",
+    named: { start: 0, end: 30, kind: "message-id" },
+  },
+  {
+    first: "part prt_0193f2a1b2c3Ab12Cd34Ef56Gh",
+    second: "part prt_0193f2a1b2c3Xy98Zw76Vu54Ts",
+    named: { start: 5, end: 35, kind: "message-id" },
+  },
+  {
+    first: "created 1736935200000 ms",
+    second: "created 1736935261000 ms",
+    named: { start: 8, end: 21, kind: "timestamp" },
+  },
+])(
+  "$first against $second is the token $named.start..$named.end, a $named.kind",
+  ({ first, second, named }) => {
+    expect(unstableSpan(vary(first, second))).toEqual(named);
+    expect(gapRows("opencode", "unstable").has(named.kind)).toBe(true);
+  },
+);
+
+test.each([
+  { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
+  { first: "id 12345678901234", second: "id 99999998901234" },
+  { first: "id 12345678901234", second: "id 12345678901299" },
+])(
+  "$first against $second is refused with both slices, the control for the naming",
+  ({ first, second }) => {
+    expect(() => unstableSpan(vary(first, second))).toThrow("which no rule names");
+  },
+);

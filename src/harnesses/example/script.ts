@@ -27,6 +27,7 @@ import {
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
   type Framing,
+  LOCAL_COMMAND_PREFIX,
   MODEL_VAR,
   READ_FILE_TOOL,
   type SessionFile,
@@ -277,11 +278,17 @@ function parseRun(
 
 /**
  * Take the turn: post, run any tool the model called and post again until it stops, then write the session; a
- * session the home holds none of starts empty under the id its path names.
+ * session the home holds none of starts empty under the id its path names. A user text opening with `/` is a
+ * command the script answers itself, as a harness answers its slash commands: no call, the session untouched.
  *
  * @throws {Error} the session is unreadable or names no model, or the endpoint refused a request
  */
 export async function runScript(run: ScriptRun): Promise<void> {
+  if (run.turn.type === "user" && run.turn.text.startsWith(LOCAL_COMMAND_PREFIX)) {
+    process.stdout.write(`${run.turn.text}: answered by the example itself, no model call\n`);
+    return;
+  }
+
   const file = loadSession(run.session);
   const framing = framingOf(run.workspace, run.version);
   let document = withModel(file.document.trajectory, run.model);

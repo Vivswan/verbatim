@@ -302,3 +302,22 @@ test("an empty EXAMPLE_MODEL counts as unset, so a session naming no model is re
     main([`--session=${written.paths[0]}`, "--text=hi"], { ...ENV, EXAMPLE_MODEL: "" }, workspace),
   ).rejects.toThrow("names no model and EXAMPLE_MODEL is unset");
 });
+
+test("a user text opening with a slash is answered by the script itself: no call reaches the endpoint, and the session is left as it was", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  const { home, workspace } = layout(scratch.path, {});
+  const written = await write(sessionWith([]), exampleProfile(), { home, workspace });
+  const session = written.paths[0] ?? "";
+  const before = readFileSync(session, "utf8");
+
+  await runScript({
+    session,
+    turn: { type: "user", text: "/help" },
+    endpoint: "http://127.0.0.1:1",
+    model: "env-model",
+    workspace,
+    version: EXAMPLE_VERSION,
+  });
+
+  expect(readFileSync(session, "utf8")).toBe(before);
+});

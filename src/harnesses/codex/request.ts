@@ -36,6 +36,7 @@ import type { Step, TrajectoryWithSteps } from "../../atif/records.ts";
 import type { JsonObject, JsonValue } from "../../json.ts";
 import { isJsonObject } from "../../json.ts";
 import type { Profile, SlotValues } from "../../profile/records.ts";
+import { spanNamer, type UnstableRule } from "../../profile/unstable.ts";
 import { openaiResponses } from "../../request/dialects/openai-responses.ts";
 import type { Request } from "../../request/records.ts";
 import type { Placement, SessionDocument, Turn } from "../records.ts";
@@ -51,6 +52,9 @@ import {
   threadIdOf,
 } from "./session/util.ts";
 
+// Codex sends no system prompt, and no message text of its varied between the two builds (its per-turn ids ride in
+// item fields and client metadata, the open rows); a span that does vary is refused until it is measured and named.
+const UNSTABLE_RULES: readonly UnstableRule[] = [];
 const BASE: InjectedKind = "base_instructions";
 const MESSAGE_ID = "msg";
 
@@ -1059,3 +1063,11 @@ export function deriveRequest(
 
   return openaiResponses.parse(body, profile.harness);
 }
+
+/**
+ * What varies where the two probe runs disagreed: nothing measured yet, so every variation is refused naming both
+ * runs' slices.
+ *
+ * @throws {Error} always, naming the slices
+ */
+export const unstableSpan = spanNamer(UNSTABLE_RULES);

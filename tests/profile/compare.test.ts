@@ -1,11 +1,14 @@
 // The comparison is the derived_exact decision and the `request --check` exit code: a difference inside an unstable
 // span counted as a gap would turn derived off for noise, a difference outside one not counted would serve a wrong
-// request as exact, a provider spelling lost between the neutral form and the wire would pass as equal, and a gap
-// kind named wrongly would send the user to the wrong rule.
+// request as exact, a wall clock the harness stamps into a message counted though the two runs showed it vary
+// would keep a harness inexact for ever, a provider spelling lost between the neutral form and the wire would
+// pass as equal, and a gap kind named wrongly would send the user to the wrong rule.
 import { expect, test } from "bun:test";
 import type { JsonObject } from "../../src/json.ts";
+import { variedParts } from "../../src/profile/build.ts";
 import { compareRequests } from "../../src/profile/compare.ts";
 import type { FilledPrompt } from "../../src/profile/slots.ts";
+import { spanNamer } from "../../src/profile/unstable.ts";
 import { DIALECTS } from "../../src/request/dialects/dialects.ts";
 import type { Dialect, Request } from "../../src/request/records.ts";
 
@@ -19,8 +22,27 @@ const DERIVED: Request = {
   messages: [{ role: "user", parts: [{ type: "text", text: "Say hello." }] }],
   params: { max_tokens: 1024 },
 };
+// The two probe runs differed in the seconds alone; the spans are what the build makes of them with a plug-in whose
+// grammar owns the whole clock, built from the production classifier.
+const CLOCK = /\d{2}:\d{2}:\d{2}/g;
+const clockNaming = { unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]) };
+const RUN_ONE = stamped("The current local time is 10:00:07. Say hello.");
+const RUN_TWO = stamped("The current local time is 10:00:12. Say hello.");
+const STAMP = variedParts(
+  clockNaming,
+  { request: RUN_ONE, values: {} },
+  { request: RUN_TWO, values: {} },
+);
 
 // The live side as the recorder gives it: the body the harness sent, and the request the dialect parses from it.
+// A harness that stamps the wall clock into the turn: the derived stamp is this run's, the live one the harness's.
+function stamped(text: string): Request {
+  return {
+    ...DERIVED,
+    messages: [{ role: "user", parts: [{ type: "text", text }] }],
+  };
+}
+
 function body(request: Request, dialect: Dialect = ANTHROPIC): { request: Request; body: string } {
   const wire = dialect.render(request);
 
@@ -30,24 +52,24 @@ function body(request: Request, dialect: Dialect = ANTHROPIC): { request: Reques
 test("equal requests leave nothing, and so does a live prompt that differs only inside the unstable span", () => {
   const varied = { ...DERIVED, system: [{ text: "Session 9f3e71. Be brief." }] };
 
-  expect(compareRequests(DERIVED, body(DERIVED), PROMPT, ANTHROPIC)).toEqual({
+  expect(compareRequests(DERIVED, body(DERIVED), PROMPT, ANTHROPIC, [])).toEqual({
     entries: [],
     gaps: [],
     report: "",
   });
-  expect(compareRequests(DERIVED, body(varied), PROMPT, ANTHROPIC).gaps).toEqual([]);
+  expect(compareRequests(DERIVED, body(varied), PROMPT, ANTHROPIC, []).gaps).toEqual([]);
 });
 
 test("the recorder's harness attribution is not on the wire and never a gap", () => {
   const attributed = { ...DERIVED, harness: { name: "example", version: "recorded" } };
 
-  expect(compareRequests(DERIVED, body(attributed), PROMPT, ANTHROPIC).entries).toEqual([]);
+  expect(compareRequests(DERIVED, body(attributed), PROMPT, ANTHROPIC, []).entries).toEqual([]);
 });
 
 test("a prompt that differs outside the span is one system gap, reported as its changed line", () => {
   const changed = { ...DERIVED, system: [{ text: "Session abc. Be terse." }] };
 
-  const remainder = compareRequests(DERIVED, body(changed), PROMPT, ANTHROPIC);
+  const remainder = compareRequests(DERIVED, body(changed), PROMPT, ANTHROPIC, []);
 
   expect(remainder.gaps).toEqual([{ kind: "system", note: "derived differs from live at system" }]);
   expect(remainder.report).toContain("--- system\tderived\n+++ system\tlive\n");
@@ -73,7 +95,7 @@ test("a provider spelling kept in an extra is on the wire and counts", () => {
     ],
   };
 
-  const remainder = compareRequests(DERIVED, body(spelled), PROMPT, ANTHROPIC);
+  const remainder = compareRequests(DERIVED, body(spelled), PROMPT, ANTHROPIC, []);
 
   expect(remainder.gaps).toEqual([
     { kind: "messages", note: "derived differs from live at messages[0].content" },
@@ -94,7 +116,7 @@ test("a user message that repeats a piece of the prompt is compared as it is", (
   };
 
   expect(
-    compareRequests(derived, body(live), prompt, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(live), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
   ).toEqual(["messages"]);
 });
 
@@ -105,11 +127,11 @@ test("an insertion the second run made at either edge of the prompt is honored",
   const after = body({ ...derived, system: [{ text: "fixed extra" }] });
   const before = body({ ...derived, system: [{ text: "extra fixed" }] });
 
-  expect(compareRequests(derived, after, trailing, ANTHROPIC).gaps).toEqual([]);
-  expect(compareRequests(derived, before, leading, ANTHROPIC).gaps).toEqual([]);
-  expect(compareRequests(derived, before, trailing, ANTHROPIC).gaps.map((gap) => gap.kind)).toEqual(
-    ["system"],
-  );
+  expect(compareRequests(derived, after, trailing, ANTHROPIC, []).gaps).toEqual([]);
+  expect(compareRequests(derived, before, leading, ANTHROPIC, []).gaps).toEqual([]);
+  expect(
+    compareRequests(derived, before, trailing, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+  ).toEqual(["system"]);
 });
 
 test("block boundaries count where the wire has them: the same text split differently is a system gap", () => {
@@ -117,7 +139,7 @@ test("block boundaries count where the wire has them: the same text split differ
   const split = { ...DERIVED, system: [{ text: "a\n\nb" }, { text: "c" }] };
   const prompt = { text: "a\n\nb\n\nc", unstable: [] };
 
-  const remainder = compareRequests(derived, body(split), prompt, ANTHROPIC);
+  const remainder = compareRequests(derived, body(split), prompt, ANTHROPIC, []);
 
   expect(remainder.gaps.map((gap) => gap.kind)).toEqual(["system"]);
 });
@@ -128,7 +150,9 @@ test("where the wire joins the blocks into one string, an unstable span inside o
   const derived = { ...DERIVED, system: [{ text: "head" }, { text: "id abc" }] };
   const live = { ...DERIVED, system: [{ text: "head" }, { text: "id xyz" }] };
 
-  expect(compareRequests(derived, body(live, responses), prompt, responses).entries).toEqual([]);
+  expect(compareRequests(derived, body(live, responses), prompt, responses, []).entries).toEqual(
+    [],
+  );
 });
 
 test("a block equal to the prompt before the prompt itself does not take the alignment from it", () => {
@@ -137,9 +161,9 @@ test("a block equal to the prompt before the prompt itself does not take the ali
   const promptVaries = { ...DERIVED, system: [{ text: "id abc" }, { text: "id xyz" }] };
   const bothDrift = { ...DERIVED, system: [{ text: "id xyz" }, { text: "id xyz" }] };
 
-  expect(compareRequests(derived, body(promptVaries), prompt, ANTHROPIC).gaps).toEqual([]);
+  expect(compareRequests(derived, body(promptVaries), prompt, ANTHROPIC, []).gaps).toEqual([]);
   expect(
-    compareRequests(derived, body(bothDrift), prompt, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(bothDrift), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
   ).toEqual(["system"]);
 });
 
@@ -149,7 +173,9 @@ test("where the wire joins the blocks into one string, the split does not count"
   const split = { ...DERIVED, system: [{ text: "a\n\nb" }, { text: "c" }] };
   const prompt = { text: "a\n\nb\n\nc", unstable: [] };
 
-  expect(compareRequests(derived, body(split, responses), prompt, responses).entries).toEqual([]);
+  expect(compareRequests(derived, body(split, responses), prompt, responses, []).entries).toEqual(
+    [],
+  );
 });
 
 test("an unstable span inside one block of several aligns that block alone", () => {
@@ -167,9 +193,9 @@ test("an unstable span inside one block of several aligns that block alone", () 
     system: [{ text: "Fixed.\n\nSession 9f3e71." }, { text: "Tail." }, { text: "" }],
   };
 
-  expect(compareRequests(derived, body(varied), prompt, ANTHROPIC).gaps).toEqual([]);
+  expect(compareRequests(derived, body(varied), prompt, ANTHROPIC, []).gaps).toEqual([]);
   expect(
-    compareRequests(derived, body(moved), prompt, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(moved), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
   ).toEqual(["system"]);
 });
 
@@ -193,9 +219,9 @@ test("a chat system message that keeps a content list with cache_control aligns 
   };
   const bare = { ...DERIVED, system: [{ text: "Session 9f3e71. Be brief." }] };
 
-  expect(compareRequests(derived, body(varied, chat), PROMPT, chat).entries).toEqual([]);
+  expect(compareRequests(derived, body(varied, chat), PROMPT, chat, []).entries).toEqual([]);
   expect(
-    compareRequests(derived, body(bare, chat), PROMPT, chat).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(bare, chat), PROMPT, chat, []).gaps.map((gap) => gap.kind),
   ).toEqual(["messages"]);
 });
 
@@ -205,7 +231,7 @@ test("a span touching a block's edge does not open that edge: drift in the next 
   const live = { ...DERIVED, system: [{ text: "optional" }, { text: "CORRUPTED_PREFIX_FIXED" }] };
 
   expect(
-    compareRequests(derived, body(live), prompt, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(live), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
   ).toEqual(["system"]);
 });
 
@@ -241,13 +267,15 @@ test("only the system blocks are aligned: an empty prompt, an echoing user messa
   };
 
   expect(
-    compareRequests(noSystem, body(noSystemLive), empty, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(noSystem, body(noSystemLive), empty, ANTHROPIC, []).gaps.map((gap) => gap.kind),
   ).toEqual(["messages"]);
   expect(
-    compareRequests(echo, body(echoLive), PROMPT, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(echo, body(echoLive), PROMPT, ANTHROPIC, []).gaps.map((gap) => gap.kind),
   ).toEqual(["messages"]);
   expect(
-    compareRequests(spelled, body(spelledLive), textPrompt, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(spelled, body(spelledLive), textPrompt, ANTHROPIC, []).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["system"]);
 });
 
@@ -257,7 +285,7 @@ test("a prompt with no text aligns nothing, so drift in a preface is reported", 
   const live = { ...DERIVED, system: [{ text: "CORRUPTED Fixed preface." }] };
 
   expect(
-    compareRequests(derived, body(live), empty, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(live), empty, ANTHROPIC, []).gaps.map((gap) => gap.kind),
   ).toEqual(["system"]);
 });
 
@@ -267,9 +295,9 @@ test("two blocks with one text are told apart by their offsets", () => {
   const secondVaries = { ...DERIVED, system: [{ text: "fixed" }, { text: "different" }] };
   const firstVaries = { ...DERIVED, system: [{ text: "different" }, { text: "fixed" }] };
 
-  expect(compareRequests(derived, body(secondVaries), prompt, ANTHROPIC).gaps).toEqual([]);
+  expect(compareRequests(derived, body(secondVaries), prompt, ANTHROPIC, []).gaps).toEqual([]);
   expect(
-    compareRequests(derived, body(firstVaries), prompt, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(firstVaries), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
   ).toEqual(["system"]);
 });
 
@@ -292,10 +320,12 @@ test("a prompt the derive put text before or after, in its own block or the same
     system: [{ text: "PREFACE. Session 9f3e71. Be brief. Coda." }],
   };
 
-  expect(compareRequests(ownBlock, body(ownBlockLive), PROMPT, ANTHROPIC).gaps).toEqual([]);
-  expect(compareRequests(sameBlock, body(sameBlockLive), PROMPT, ANTHROPIC).gaps).toEqual([]);
+  expect(compareRequests(ownBlock, body(ownBlockLive), PROMPT, ANTHROPIC, []).gaps).toEqual([]);
+  expect(compareRequests(sameBlock, body(sameBlockLive), PROMPT, ANTHROPIC, []).gaps).toEqual([]);
   expect(
-    compareRequests(sameBlock, body(prefaceDrift), PROMPT, ANTHROPIC).gaps.map((gap) => gap.kind),
+    compareRequests(sameBlock, body(prefaceDrift), PROMPT, ANTHROPIC, []).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["system"]);
 });
 
@@ -315,7 +345,7 @@ test("a chat content list of several items is recognized by the dialect's join a
     system: [{ text: "Fixed.\n\nSession 9f3e71.", extras: { content: list("Session 9f3e71.") } }],
   };
 
-  expect(compareRequests(derived, body(live, chat), prompt, chat).entries).toEqual([]);
+  expect(compareRequests(derived, body(live, chat), prompt, chat, []).entries).toEqual([]);
 });
 
 test.each([
@@ -332,7 +362,7 @@ test.each([
   (_name, name, derived, key) => {
     const dialect = DIALECTS[name];
 
-    const remainder = compareRequests(derived, body(DERIVED, dialect), PROMPT, dialect);
+    const remainder = compareRequests(derived, body(DERIVED, dialect), PROMPT, dialect, []);
 
     expect(remainder.entries.map((entry) => entry.path)).toEqual([key]);
     expect(remainder.gaps).toEqual([
@@ -389,7 +419,7 @@ test.each([
     const dialect = DIALECTS[name];
     const live = body(DERIVED, dialect);
 
-    const remainder = compareRequests(derived, live, PROMPT, dialect);
+    const remainder = compareRequests(derived, live, PROMPT, dialect, []);
 
     expect(remainder.entries).toEqual([
       { keys: [], path: "body", before: undefined, after: JSON.parse(live.body) },
@@ -408,7 +438,7 @@ test("a refusal that names no key of the live body is the body's, with both wire
   };
   const live = body(DERIVED);
 
-  const remainder = compareRequests(DERIVED, live, PROMPT, refusing);
+  const remainder = compareRequests(DERIVED, live, PROMPT, refusing, []);
 
   expect(remainder.entries).toEqual([
     { keys: [], path: "body", before: ANTHROPIC.render(DERIVED), after: JSON.parse(live.body) },
@@ -432,7 +462,7 @@ test("differences elsewhere are one gap per top-level wire key, with the leaf pa
     params: { max_tokens: 2048, stream: true },
   };
 
-  const remainder = compareRequests(DERIVED, body(other), PROMPT, ANTHROPIC);
+  const remainder = compareRequests(DERIVED, body(other), PROMPT, ANTHROPIC, []);
 
   expect(remainder.gaps).toEqual([
     { kind: "max_tokens", note: "derived differs from live at max_tokens" },
@@ -440,5 +470,72 @@ test("differences elsewhere are one gap per top-level wire key, with the leaf pa
     { kind: "model", note: "derived differs from live at model" },
     { kind: "stream", note: "derived differs from live at stream" },
     { kind: "tools", note: "derived differs from live at tools[0].description" },
+  ]);
+});
+
+test("the two runs' seconds alone varied, and the span the build keeps is the whole clock", () => {
+  expect(STAMP).toEqual([
+    {
+      message: 0,
+      part: 0,
+      unstable: [{ start: 26, end: 34 }],
+      named: [{ start: 26, end: 34, kind: "stamp" }],
+    },
+  ]);
+});
+
+test.each([
+  {
+    case: "a derive stamping another second aligns inside the span and leaves nothing",
+    derived: stamped("The current local time is 10:00:00. Say hello."),
+    parts: STAMP,
+    gaps: [],
+  },
+  {
+    case: "a derive stamping another minute aligns too, since the span is the whole clock the plug-in owns",
+    derived: stamped("The current local time is 11:30:00. Say hello."),
+    parts: STAMP,
+    gaps: [],
+  },
+  {
+    case: "the same stamp with no span known is a messages gap: the control",
+    derived: stamped("The current local time is 10:00:00. Say hello."),
+    parts: [],
+    gaps: [{ kind: "messages", note: "derived differs from live at messages[0].content" }],
+  },
+  {
+    case: "drift outside the span is a messages gap, the span notwithstanding",
+    derived: stamped("The current local time is 10:00:00. Say hi."),
+    parts: STAMP,
+    gaps: [{ kind: "messages", note: "derived differs from live at messages[0].content" }],
+  },
+])("$case", ({ derived, parts, gaps }) => {
+  expect(compareRequests(derived, body(RUN_ONE), PROMPT, ANTHROPIC, parts).gaps).toEqual(gaps);
+});
+
+test("a span on a tool result part aligns nothing: only a text part takes the live text", () => {
+  const result = {
+    type: "tool_result" as const,
+    call_id: "call_1",
+    parts: [{ type: "text" as const, text: "ok at 10:00:07" }],
+  };
+  const withResult = (text: string): Request => ({
+    ...DERIVED,
+    messages: [
+      {
+        role: "user",
+        parts: [{ type: "text", text: "The current local time is 10:00:07. Say hello." }, result],
+      },
+      { role: "user", parts: [{ type: "text", text }, result] },
+    ],
+  });
+  const derived = withResult("Again at 10:00:07.");
+  const live = withResult("Again at 10:00:12.");
+  const onText = [{ message: 1, part: 0, unstable: [{ start: 15, end: 17 }] }];
+  const onResult = [{ message: 1, part: 1, unstable: [{ start: 15, end: 17 }] }];
+
+  expect(compareRequests(derived, body(live), PROMPT, ANTHROPIC, onText).gaps).toEqual([]);
+  expect(compareRequests(derived, body(live), PROMPT, ANTHROPIC, onResult).gaps).toEqual([
+    { kind: "messages", note: "derived differs from live at messages[1].content[0].text" },
   ]);
 });

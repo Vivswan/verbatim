@@ -1,8 +1,9 @@
 // How OpenCode is started: found on PATH or fetched from the npm registry the vendor's installer pulls from, its
 // config written into the temp home, then run headless for one more turn, or asked over its own HTTP API for a
 // compaction. Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced
-// request equalled the unfenced one byte for byte. The context limit sits above the 95000 input tokens the probe
-// runner reports on the reply before a compaction, plus the output limit, so only the probe's own compaction runs.
+// request equalled the unfenced one byte for byte. The context limit sits above the input tokens the plug-in has
+// the recorder report on the reply before a compaction, plus the output limit, so only the probe's own compaction
+// runs.
 // A new session is started with `--title`, which keeps the harness from naming it through a model call; the
 // writer titles every session it writes for the same reason.
 
@@ -25,8 +26,14 @@ import { promisify } from "node:util";
 import { extract } from "tar";
 import which from "which";
 import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
-import { CONTEXT_LIMIT, OUTPUT_LIMIT, PROVIDER_ID, SESSION_TITLE } from "./records.ts";
-import { databasePath, openStoreCopy } from "./session/util.ts";
+import {
+  CONTEXT_LIMIT,
+  OUTPUT_LIMIT,
+  PROVIDER_ID,
+  SESSION_TITLE,
+  TOKENS_BEFORE_COMPACT,
+} from "./records.ts";
+import { holds } from "./session/locate.ts";
 
 const BINARY_NAME = "opencode";
 const VERSION_LINE = /^opencode v?(\S+)/;
@@ -128,20 +135,6 @@ function run(binary: Binary, args: readonly string[], cwd: string, home: string)
       resolve({ status, stdout, stderr });
     });
   });
-}
-
-/**
- * Whether the home's store already holds the session; a home with no store holds none.
- *
- * @throws {Error} the store cannot be read, or is another version's
- */
-function sessionExists(home: string, sessionId: string): boolean {
-  const database = databasePath(home);
-  if (!existsSync(database)) return false;
-
-  using store = openStoreCopy(database);
-
-  return store.db.prepare("SELECT id FROM session_v2 WHERE id = ?").get(sessionId) !== undefined;
 }
 
 /** Reads the server's address and password from its output, one whole line at a time. */
@@ -325,7 +318,7 @@ export const launch: Launch = {
       "--session",
       input.sessionId,
     ];
-    if (!sessionExists(input.home, input.sessionId)) args.push("--title", SESSION_TITLE);
+    if (!holds(input.home, input.sessionId)) args.push("--title", SESSION_TITLE);
 
     const result = await run(input.binary, [...args, input.text], input.workspace, input.home);
     if (result.status !== 0) {
@@ -345,4 +338,6 @@ export const launch: Launch = {
       await server.stop();
     }
   },
+
+  tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
 };

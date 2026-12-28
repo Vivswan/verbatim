@@ -17,6 +17,7 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/records.ts";
 import { ATIF_SCHEMA_VERSION, VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
+import { isPresent } from "../../../fs.ts";
 import type { JsonObject } from "../../../json.ts";
 import type { SessionDocument } from "../../records.ts";
 import {
@@ -35,7 +36,7 @@ import {
   type UserFile,
   type UserMessageData,
 } from "../records.ts";
-import { openStoreCopy, parseLocation } from "./util.ts";
+import { databasePath, openStoreCopy, parseLocation } from "./util.ts";
 
 const MEDIA_TYPES = ["image", "audio", "video"] as const;
 
@@ -385,23 +386,8 @@ function descendants(store: StoreReader, root: SessionRow): SessionRow[] {
   return rows;
 }
 
-/**
- * Read one OpenCode session and every session under it into an ATIF document.
- *
- * @param path - the location `locate` printed: `<database>#<session id>`
- * @returns the root session as a trajectory, each subagent session as a sibling trajectory, and the attachments'
- *   bytes as blobs by digest
- * @throws {Error} the store is missing, another version's, or has no such session
- */
-export async function read(path: string): Promise<SessionDocument> {
-  const location = parseLocation(path);
-  using store = openStoreCopy(location.database);
-  const rows = reader(store.db);
-  const root = rows.session(location.sessionId);
-  if (root === undefined) {
-    throw new Error(`no session ${location.sessionId} in ${location.database}`);
-  }
-
+// The root session and every session under it, as one document, off one open store.
+function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
   const blobs = new Map<Sha256Urn, Uint8Array>();
   const trajectories = descendants(rows, root).map((row) =>
     trajectoryOf(rows, row, root.id, rows.project(row.project_id), blobs),
@@ -423,4 +409,40 @@ export async function read(path: string): Promise<SessionDocument> {
   } as const;
 
   return { trajectory, blobs: blobs as Blobs };
+}
+
+/**
+ * Read one OpenCode session and every session under it into an ATIF document.
+ *
+ * @param path - the location `locate` printed: `<database>#<session id>`
+ * @returns the root session as a trajectory, each subagent session as a sibling trajectory, and the attachments'
+ *   bytes as blobs by digest
+ * @throws {Error} the store is missing, another version's, or has no such session
+ */
+export async function read(path: string): Promise<SessionDocument> {
+  const location = parseLocation(path);
+  using store = openStoreCopy(location.database);
+  const rows = reader(store.db);
+  const root = rows.session(location.sessionId);
+  if (root === undefined) {
+    throw new Error(`no session ${location.sessionId} in ${location.database}`);
+  }
+
+  return documentOf(rows, root);
+}
+
+/**
+ * The session under `home` with `id` as one document, or nothing when the store does not hold it yet.
+ *
+ * @throws {Error} the store is another version's, or the session's rows cannot be read
+ */
+export async function readSession(home: string, id: string): Promise<SessionDocument | undefined> {
+  const database = databasePath(home);
+  if (!isPresent(database)) return undefined;
+
+  using store = openStoreCopy(database);
+  const rows = reader(store.db);
+  const root = rows.session(id);
+
+  return root === undefined ? undefined : documentOf(rows, root);
 }

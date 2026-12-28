@@ -212,3 +212,19 @@ test("the caller's model slot stands over the trajectory's", () => {
 
   expect(derived.model).toBe("fixed-model");
 });
+
+test("a user text opening with a slash is a command the script answers itself: the derive refuses it by name, as the live turn draws no call", () => {
+  const placement: Placement = { home: "/home/user/.example", workspace: "/home/user/project" };
+
+  expect(() =>
+    deriveRequest(
+      sessionWith([]),
+      exampleProfile(),
+      { type: "user", text: "/help" },
+      placement,
+      {},
+    ),
+  ).toThrow(
+    'the example answers "/help" itself and makes no model call, so there is no request to derive',
+  );
+});

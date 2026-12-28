@@ -1,6 +1,7 @@
 // `request` is the product: a derived request that differs from what the harness sends, a --check that passes on
-// a difference or prints on none, an inexact profile served as derived, or a wrong --as shape would each hand a
-// caller a request the harness never sends.
+// a difference or prints on none, an inexact profile served as derived or refused under --check, where a plug-in
+// author watches the remainder shrink, or a wrong --as shape would each hand a caller a request the harness never
+// sends or hide the one it does.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -279,6 +280,63 @@ test("an inexact profile refuses the derived request, names the open gap kinds, 
     await writeProfile(root, exact);
   }
 }, 30_000);
+
+test("--check on a profile forced inexact still runs both paths and prints the remainder, exit 1, where plain request refuses", async () => {
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  await writeProfile(
+    root,
+    exampleProfile(
+      { ...exact, prompt: { ...exact.prompt, text: `${exact.prompt.text} Be brief.` } },
+      ["system"],
+    ),
+  );
+  try {
+    const check = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+      "--check",
+    );
+    const derived = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+    );
+
+    expect(check.code).toBe(1);
+    expect(check.stdout).toContain("--- system\tderived\n+++ system\tlive\n");
+    expect(check.stdout).toContain("Be brief.");
+    expect(derived.code).toBe(2);
+    expect(derived.stderr).toContain("open gaps system; run with --live");
+  } finally {
+    await writeProfile(root, exact);
+  }
+}, 30_000);
+
+test("a turn the harness answers with no model call: --live and --check refuse by name, and the derive refuses by name too, so the two agree", async () => {
+  const turn = ["--atif", fx.atif("fresh"), "--turn", "/help"];
+  const live = await verbatim("request", "example", ...turn, "--live");
+  const check = await verbatim("request", "example", ...turn, "--check");
+  const derived = await verbatim("request", "example", ...turn);
+
+  expect(live).toMatchObject({ code: 2, stdout: "" });
+  expect(live.stderr).toEndWith(
+    "verbatim request: the harness made no model call for this user turn\n",
+  );
+  expect(check).toMatchObject({ code: 2, stdout: "" });
+  expect(check.stderr).toEndWith(
+    "verbatim request: the harness made no model call for this user turn\n",
+  );
+  expect(derived.code).toBe(2);
+  expect(derived.stderr).toContain('the example answers "/help" itself and makes no model call');
+}, 60_000);
 
 test("--check with a derive that disagrees prints the wire diff and exits 1", async () => {
   const root = cacheRoot(process.env);

@@ -1,23 +1,34 @@
 // Where a session is under a home: the one database file, and the session id in it, printed as one location
 // string the reader takes back apart. With an id the location is computed alone, whether or not the harness has
-// written the session yet; without one the store is searched for the home's only top-level session.
+// written the session yet; without one the store is searched for the home's only top-level session. The session a
+// home means when none is named, and the files that hold one, the database and whichever WAL sidecars are beside
+// it, are here too.
 
+import type { DatabaseSync } from "node:sqlite";
+import { isPresent } from "../../../fs.ts";
+import { DATABASE_SIDECARS } from "../records.ts";
 import { databasePath, openStoreCopy, printLocation } from "./util.ts";
 
-/**
- * The location of a session under a home.
- *
- * @param id - the session id; absent means the home's only top-level session
- * @returns `<database>#<session id>`; `read` refuses a session the store lacks
- * @throws {Error} no id was given and the store is missing, another version's, or holds no or several top-level
- *   sessions
- */
-export function locate(home: string, id?: string): string {
+const SESSION_BY_ID = "SELECT id FROM session_v2 WHERE id = ?";
+
+// Whether an open store holds the session.
+function hasSession(db: DatabaseSync, id: string): boolean {
+  return db.prepare(SESSION_BY_ID).get(id) !== undefined;
+}
+
+/** Whether the store under a home holds the session; a home with no store holds none. */
+export function holds(home: string, id: string): boolean {
   const database = databasePath(home);
-  if (id !== undefined) return printLocation({ database, sessionId: id });
+  if (!isPresent(database)) return false;
 
   using store = openStoreCopy(database);
-  const roots = store.db
+
+  return hasSession(store.db, id);
+}
+
+// The id of the home's only top-level session.
+function onlyRoot(database: string, db: DatabaseSync): string {
+  const roots = db
     .prepare("SELECT id FROM session_v2 WHERE parent_id IS NULL ORDER BY time_created, id")
     .all() as { id: string }[];
   const [only, ...more] = roots;
@@ -31,5 +42,45 @@ export function locate(home: string, id?: string): string {
     );
   }
 
-  return printLocation({ database, sessionId: only.id });
+  return only.id;
+}
+
+/**
+ * The location of a session under a home.
+ *
+ * @param id - the session id; absent means the home's only top-level session
+ * @returns `<database>#<session id>`
+ * @throws {Error} no id was given and the store is missing, another version's, or holds no or several top-level
+ *   sessions
+ */
+export function locate(home: string, id?: string): string {
+  const database = databasePath(home);
+  if (id !== undefined) return printLocation({ database, sessionId: id });
+
+  using store = openStoreCopy(database);
+
+  return printLocation({ database, sessionId: onlyRoot(database, store.db) });
+}
+
+/**
+ * The id of the home's only top-level session.
+ *
+ * @throws {Error} the store is missing, or the home has no top-level session or several
+ */
+export function pick(home: string): string {
+  const database = databasePath(home);
+  using store = openStoreCopy(database);
+
+  return onlyRoot(database, store.db);
+}
+
+/** The database and the sidecars beside it, when the store holds the session; none otherwise. */
+export function files(home: string, id: string): readonly string[] {
+  if (!holds(home, id)) return [];
+
+  const database = databasePath(home);
+
+  return [database, ...DATABASE_SIDECARS.map((suffix) => database + suffix)].filter((path) =>
+    isPresent(path),
+  );
 }

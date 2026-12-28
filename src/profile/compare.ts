@@ -1,13 +1,14 @@
 // Derived against live, on the wire: both requests go through the plug-in's dialect, the live one from the bytes it
 // sent, and the two bodies are diffed as JSON values, so a provider's spelling kept in an extra counts as much as a
-// word of the prompt. The harness's own run-to-run variation is honored first, on the system blocks alone and by
-// where each sits in the prompt: a block, or a part of its content list, that differs from the live one only
-// inside the prompt's unstable spans takes the live text before the render. What remains is the open gaps that
-// turn derived off, and the diff a check prints.
+// word of the prompt. The harness's own run-to-run variation is honored first, by where each piece sits: a system
+// block, or a part of its content list, that differs from the live one only inside the prompt's unstable spans
+// takes the live text before the render, and so does a message text part that differs only inside the spans the
+// two probe runs showed vary in it (a wall clock stamped into the turn). What remains is the open gaps that turn
+// derived off, and the diff a check prints.
 import { isJsonObject, type JsonObject, type JsonValue } from "../json.ts";
-import type { Dialect, Request, SystemBlock } from "../request/records.ts";
+import type { Dialect, Message, Request, SystemBlock } from "../request/records.ts";
 import { type DiffEntry, renderDiff, structuralDiff } from "./diff.ts";
-import type { Gap } from "./records.ts";
+import type { Gap, Span } from "./records.ts";
 import type { FilledPrompt } from "./slots.ts";
 import { matchesShape, type StableShape, stableShape } from "./unstable.ts";
 
@@ -26,6 +27,16 @@ export interface Remainder {
   readonly entries: readonly DiffEntry[];
   readonly gaps: readonly Gap[];
   readonly report: string;
+}
+
+/**
+ * The spans of one live message text part that vary run to run, by the message's and the part's index in the
+ * live request; the spans are offsets in the live text.
+ */
+export interface UnstablePart {
+  readonly message: number;
+  readonly part: number;
+  readonly unstable: readonly Span[];
 }
 
 /** A text part of a block's content list, as a dialect keeps it in the block's extras. */
@@ -147,6 +158,41 @@ function alignedSystem(derived: Request, live: Request, prompt: FilledPrompt): R
   return { ...derived, system: exact ?? first };
 }
 
+// The live text stands in for the derived part when the derived text is the live one with anything inside the
+// spans the runs showed vary; a part that is not text on both sides, or a message the derived request lacks, is
+// left as derived and the wire shows the difference.
+function alignedPart(message: Message, live: Message, entry: UnstablePart): Message {
+  const part = message.parts[entry.part];
+  const livePart = live.parts[entry.part];
+  if (part?.type !== "text" || livePart?.type !== "text" || part.text === livePart.text) {
+    return message;
+  }
+
+  const shape = stableShape({ text: livePart.text, unstable: entry.unstable });
+  if (!matchesShape(part.text, shape)) return message;
+
+  const parts = message.parts.map((each, index) =>
+    index === entry.part ? { ...each, text: livePart.text } : each,
+  );
+
+  return { ...message, parts };
+}
+
+function alignedMessages(derived: Request, live: Request, parts: readonly UnstablePart[]): Request {
+  if (parts.length === 0) return derived;
+
+  const messages = [...(derived.messages ?? [])];
+  for (const entry of parts) {
+    const message = messages[entry.message];
+    const liveMessage = live.messages?.[entry.message];
+    if (message === undefined || liveMessage === undefined) continue;
+
+    messages[entry.message] = alignedPart(message, liveMessage, entry);
+  }
+
+  return { ...derived, messages };
+}
+
 // The dialect's two directions, each a refusal instead of a throw: this comparison decides derived_exact and prints
 // `--check`, so a derive's output the dialect cannot place (a part with no place in a message) or cannot read back
 // is a remainder, never an exception.
@@ -224,6 +270,8 @@ function gapsOf(entries: readonly DiffEntry[]): Gap[] {
  * Compare a filled derived request with the bytes the harness sent, on the wire.
  *
  * @param live - the live request as the recorder parsed it, and the body it parsed
+ * @param parts - the message text parts the two probe runs showed vary, with their spans; none where one run is
+ *   all there is
  * @returns empty everywhere when they agree; a derived request the dialect refuses to render or to read back is one
  *   entry and one gap on the key the refusal names, else on the body
  * @throws {SyntaxError} the live body is not JSON
@@ -233,6 +281,7 @@ export function compareRequests(
   live: { readonly request: Request; readonly body: string },
   prompt: FilledPrompt,
   dialect: Dialect,
+  parts: readonly UnstablePart[],
 ): Remainder {
   const liveWire = JSON.parse(live.body) as JsonValue;
   const wire = rendered(derived, dialect);
@@ -241,7 +290,10 @@ export function compareRequests(
   const seen = parsed(wire, dialect, derived.harness);
   if (typeof seen === "string") return refused(seen, wire, liveWire);
 
-  const aligned = rendered(alignedSystem(seen, live.request, prompt), dialect);
+  const aligned = rendered(
+    alignedMessages(alignedSystem(seen, live.request, prompt), live.request, parts),
+    dialect,
+  );
   if (typeof aligned === "string") return refused(aligned, wire, liveWire);
 
   const entries = structuralDiff(aligned, liveWire);

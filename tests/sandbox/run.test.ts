@@ -16,7 +16,8 @@ import {
   EXAMPLE_VERSION,
 } from "../../src/harnesses/example/records.ts";
 import { deriveRequest, promptFor, requestOf } from "../../src/harnesses/example/request.ts";
-import type { Harness, Placement, Turn } from "../../src/harnesses/records.ts";
+import { locate } from "../../src/harnesses/example/session/locate.ts";
+import type { Harness, Placement, SessionDocument, Turn } from "../../src/harnesses/records.ts";
 import type { Fence } from "../../src/profile/records.ts";
 import type { FenceChoice } from "../../src/sandbox/fence/records.ts";
 import type { SandboxOptions } from "../../src/sandbox/records.ts";
@@ -61,6 +62,14 @@ async function seeded(sandbox: Sandbox): Promise<string> {
   return written.sessionId;
 }
 
+// The session as the plug-in reads it back after a run, which a run that exited 0 must have written.
+async function sessionAfter(sandbox: Sandbox, sessionId: string): Promise<SessionDocument> {
+  const document = await example.session.read(sandbox.home, sessionId);
+  if (document === undefined) throw new Error(`no session ${sessionId} under ${sandbox.home}`);
+
+  return document;
+}
+
 test("a user turn, its text opening with a dash: one scripted request in requests.jsonl, equal to the derived one with the placed AGENTS.md folded in, and a session one turn longer", async () => {
   const notices: string[] = [];
   await using sandbox = await openSandbox(options("none", notices));
@@ -76,7 +85,7 @@ test("a user turn, its text opening with a dash: one scripted request in request
   const [request] = scriptedRequests(run.requestsLog);
   expect(request).toEqual(deriveRequest(sessionWith([]), PROFILE, HELLO, placementOf(sandbox), {}));
   expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
-  expect((await example.session.read(run.sessionPath)).trajectory.trajectories[0]?.steps).toEqual([
+  expect((await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps).toEqual([
     { source: "user", content: [{ type: "text", text: "--hello: say hello." }] },
     { source: "agent", content: [{ type: "text", text: "Hello." }], stop_reason: "end_turn" },
   ]);
@@ -95,7 +104,7 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
 
   expect(run.stderr).toBe("");
   expect(run.exitCode).toBe(0);
-  const after = await example.session.read(run.sessionPath);
+  const after = await sessionAfter(sandbox, sessionId);
   const steps = after.trajectory.trajectories[0]?.steps ?? [];
   expect(steps).toHaveLength(3);
   expect(steps[1]).toEqual({
@@ -144,7 +153,7 @@ test("a compaction turn: the request ends in the compaction prompt and the reply
     role: "user",
     parts: [{ type: "text", text: EXAMPLE_COMPACTION_PROMPT }],
   });
-  expect((await example.session.read(run.sessionPath)).trajectory.trajectories[0]?.steps).toEqual([
+  expect((await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps).toEqual([
     {
       source: "system",
       compaction: { trigger: "manual", boundary: "replace", summary: "Nothing yet." },
@@ -183,14 +192,14 @@ test("a resume of a session the home holds none of starts one under that id, fro
   expect(request?.messages).toEqual([
     { role: "user", parts: [{ type: "text", text: HELLO.text }] },
   ]);
-  const after = (await example.session.read(run.sessionPath)).trajectory;
+  const after = (await sessionAfter(sandbox, "fresh-1")).trajectory;
   expect(after.sessions[0]?.session_id).toBe("fresh-1");
   expect(after.trajectories[0]?.steps).toHaveLength(2);
 });
 
 test("a plug-in that fails inside ends the run with exit 1 and the reason on stderr, the recorder having started", async () => {
   await using sandbox = await openSandbox(options("none", []));
-  const broken = example.session.locate(sandbox.home, "broken");
+  const broken = locate(sandbox.home, "broken");
   mkdirSync(dirname(broken), { recursive: true });
   writeFileSync(broken, "not a session");
 
@@ -227,7 +236,7 @@ const LEFTOVER_CASES: readonly [name: string, act: (tmp: TmpdirScope) => Promise
     "a run whose plug-in failed inside",
     async () => {
       await using sandbox = await openSandbox(options("none", []));
-      const broken = example.session.locate(sandbox.home, "broken");
+      const broken = locate(sandbox.home, "broken");
       mkdirSync(dirname(broken), { recursive: true });
       writeFileSync(broken, "not a session");
       await sandbox.run({ turn: HELLO, sessionId: "broken", turns: [] });

@@ -1,14 +1,39 @@
 // The runner is what every probe fact rests on: a tool result that did not contain what its step expected but
 // passed, a harness that called the model a different number of times than scripted but passed, a step list out
-// of order accepted, or a {workspace} placeholder handed to the harness unfilled would each make the profile a
-// record of the wrong run.
+// of order accepted, a {workspace} placeholder handed to the harness unfilled, or a turn the harness answered with
+// no model call dying on the log it never wrote instead of coming back with none, would each make the profile a
+// record of the wrong run or no record at all.
 import { beforeAll, expect, test } from "bun:test";
+import { mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { harness as example } from "../../../src/harnesses/example/harness.ts";
 import type { Binary } from "../../../src/harnesses/records.ts";
 import type { ProbeSuite } from "../../../src/profile/probe/records.ts";
-import { type ProbeCapture, type ProbeOptions, runProbe } from "../../../src/profile/probe/run.ts";
+import {
+  keepEvidence,
+  type ProbeCapture,
+  type ProbeOptions,
+  runProbe,
+  runTurn,
+} from "../../../src/profile/probe/run.ts";
+import type { Answered } from "../../../src/recorder/records.ts";
+import type { Sandbox } from "../../../src/sandbox/run.ts";
 
 const NOTES = { root: "workspace", path: "notes.txt", text: "Milk, eggs, bread.\n" } as const;
+// One scripted call as requests.jsonl keeps it, hand-written.
+const CALL: Answered = {
+  time: "2026-01-02T00:00:00.000Z",
+  method: "POST",
+  path: "/v1/messages",
+  headers: {},
+  authorization: false,
+  body: "{}",
+  answer: "scripted",
+  dialect: "anthropic",
+  request: { harness: { name: "example", version: "1.0.0" }, model: "probe-model", params: {} },
+  streamed: false,
+};
 
 let binary: Binary;
 
@@ -140,6 +165,67 @@ test("a user turn scripted with more replies than the harness draws fails the pr
   await expect(run(suite)).rejects.toThrow("drew 1 model call(s) for 2 scripted replies");
 }, 30_000);
 
+// A sandbox whose one run exited 0 and left `requestsLog` where it says, taken or not.
+function sandboxLeaving(root: string, requestsLog: string): Sandbox {
+  const paths = {
+    root,
+    home: join(root, "home"),
+    configDir: join(root, "config"),
+    workspace: join(root, "workspace"),
+  };
+
+  return {
+    ...paths,
+    fence: "none",
+    probes: [],
+    run: async () => ({
+      paths,
+      fence: "none",
+      os: "linux 6.0",
+      recorderUrl: "http://127.0.0.1:1",
+      check: undefined,
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+      requestsLog,
+    }),
+    [Symbol.asyncDispose]: async () => {},
+  };
+}
+
+test("a turn the harness answered with no model call left no requests.jsonl and comes back with no calls; the control reads the one call a log holds, and a log that cannot be read is raised, not read as none", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-turn-test-"));
+  const log = join(scratch.path, "requests.jsonl");
+  writeFileSync(log, `${JSON.stringify(CALL)}\n`);
+
+  const silent = await runTurn(
+    sandboxLeaving(scratch.path, join(scratch.path, "never-written.jsonl")),
+    { type: "compact" },
+    "ses",
+    [],
+    "silent",
+  );
+  const answered = await runTurn(
+    sandboxLeaving(scratch.path, log),
+    { type: "compact" },
+    "ses",
+    [],
+    "answered",
+  );
+
+  expect(silent).toMatchObject({ calls: [], sideCalls: [] });
+  expect(answered).toMatchObject({ calls: [CALL], sideCalls: [] });
+  await expect(
+    runTurn(
+      sandboxLeaving(scratch.path, join(log, "under-a-file.jsonl")),
+      { type: "compact" },
+      "ses",
+      [],
+      "broken",
+    ),
+  ).rejects.toThrow();
+});
+
 test("a suite that starts with a model reply, or a user turn with no reply, is refused before anything runs", async () => {
   await expect(
     run({
@@ -151,4 +237,25 @@ test("a suite that starts with a model reply, or a user turn with no reply, is r
   await expect(
     run({ name: "no-reply", files: () => [], steps: [{ type: "user", text: "Hi." }] }),
   ).rejects.toThrow("the user turn at segment 1 scripts no reply");
+});
+
+test("evidence of a turn with no model call keeps the session files and no log; a turn with a log keeps both, under one folder per turn", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-evidence-test-"));
+  const store = join(scratch.path, "store.db");
+  const log = join(scratch.path, "requests.jsonl");
+  writeFileSync(store, "rows");
+  writeFileSync(log, `${JSON.stringify(CALL)}\n`);
+  const evidence = join(scratch.path, "evidence");
+
+  await keepEvidence(evidence, "suite/2-compact", join(scratch.path, "never-written.jsonl"), [
+    store,
+  ]);
+  await keepEvidence(evidence, "suite/1-user", log, [store]);
+
+  expect(readdirSync(join(evidence, "suite", "2-compact")).sort()).toEqual(["session"]);
+  expect(readdirSync(join(evidence, "suite", "2-compact", "session"))).toEqual(["store.db"]);
+  expect(readdirSync(join(evidence, "suite", "1-user")).sort()).toEqual([
+    "requests.jsonl",
+    "session",
+  ]);
 });

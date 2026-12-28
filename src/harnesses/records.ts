@@ -6,11 +6,27 @@
 import type { Blobs } from "../atif/blobs.ts";
 import type { AtifTrajectory } from "../atif/records.ts";
 import type { ProbeSuite } from "../profile/probe/records.ts";
-import type { Exemplars, Profile, SlotName, SlotValues } from "../profile/records.ts";
+import type {
+  Exemplars,
+  NamedSpan,
+  Profile,
+  SlotName,
+  SlotSite,
+  SlotValues,
+  Variation,
+} from "../profile/records.ts";
 import type { DialectName, Request } from "../request/records.ts";
 
 const REF_GRAMMAR =
   /^(?<name>[a-z][a-z0-9-]*)(?:@(?<version>[A-Za-z0-9]+(?:[.+-][A-Za-z0-9]+)*))?$/;
+declare const BEFORE_COMPACT: unique symbol;
+
+/**
+ * The input tokens the recorder reports in the last reply before a compact step, held against the context limit
+ * the plug-in's env configures by the one of `underLimit`, `pastLimit`, and `unlimited` that fits how the harness
+ * compacts; no other source makes one, so a usage the harness would compact on inside the turn is unrepresentable.
+ */
+export type TokensBeforeCompact = number & { readonly [BEFORE_COMPACT]: true };
 
 /** A harness as the CLI names it, `<name>[@<version>]`; no version means the installed binary's version. */
 export interface HarnessRef {
@@ -75,15 +91,31 @@ export interface SessionFiles {
  * the fetched binary to `resume` and `compact`.
  */
 export interface Launch {
+  /** The installed binary and the version it reports, or nothing when none is installed. */
   binary(): Promise<Binary | undefined>;
+
+  /** The binary of `version` fetched under `into`. */
   fetch(version: string, into: string): Promise<Binary>;
+
+  /** Whatever the harness needs in a home before its first run, fetched before the fence closes. */
   seed(home: string): Promise<void>;
+
+  /** The environment that points the harness at the recorder and the model, and confines it to the home. */
   env(input: EnvInput): Promise<Record<string, string>>;
 
   /** Continues the session under `sessionId`, or starts one under that id when the home holds none. */
   resume(input: ResumeInput): Promise<void>;
 
+  /** Compacts the session under `sessionId` the way the harness itself does. */
   compact(input: CompactInput): Promise<void>;
+
+  /**
+   * The input tokens the recorder reports in the last reply before a compact step, so that `compact` draws exactly
+   * the harness's one compaction: `pastLimit` for a harness whose compaction fires on overflow at the next turn,
+   * `underLimit` for one compacted through its own command or route under a limit `env` configures, `unlimited`
+   * for one compacted through its own command with no limit configured.
+   */
+  readonly tokensBeforeCompact: TokensBeforeCompact;
 }
 
 /** A session as ATIF: the document, and the bytes its media parts name by digest. */
@@ -92,10 +124,32 @@ export interface SessionDocument {
   readonly blobs: Blobs;
 }
 
-/** The harness's session store: where a session lives under a home, and the conversion each way. */
+/**
+ * The harness's session store. The core names a session by its id alone and never opens, parses, or tests a path
+ * of the store: the plug-in mints the id in its own grammar, reads the session or says there is none yet, and
+ * names the files that make one up.
+ */
 export interface SessionStore {
-  locate(home: string, id?: string): string;
-  read(path: string): Promise<SessionDocument>;
+  /** A new session id in this store's grammar, which `resume` starts a session under. */
+  mint(): string;
+
+  /**
+   * The id of the session a home means when none is named: what the harness resumes when told nothing.
+   *
+   * @throws {Error} the home holds no session, or the store's rule cannot pick one among several
+   */
+  pick(home: string): string;
+
+  /**
+   * The session under `home` with `id`, or `undefined` when the harness has not written it yet: no store, or no
+   * session of that id in it. A store or a session that is there and cannot be read is a thrown error.
+   */
+  read(home: string, id: string): Promise<SessionDocument | undefined>;
+
+  /** The files under `home` that hold the session with `id`, as they are now; none when it is not written yet. */
+  files(home: string, id: string): readonly string[];
+
+  /** Writes the document as a session under `target.home` claiming `target.workspace`, cloning the profile's exemplars. */
   write(document: SessionDocument, profile: Profile, target: Placement): Promise<SessionFiles>;
 
   /**
@@ -114,10 +168,26 @@ export interface Harness {
   readonly probe: readonly ProbeSuite[];
 
   /**
-   * A slot's canonical value as this harness writes it into its prompt (a date as `Sun Dec 27 2026`, a git state
-   * as `yes`); the value itself when absent. The slot finder searches for this rendering and the derive fills with it.
+   * Where and how this harness prints a slot's canonical value: the text as it spells it (a date as
+   * `Sun Dec 27 2026`, a git state as `yes`) and what it prints just before it (`Is directory a git repo: `),
+   * empty for a path it prints in many places; `undefined` for a slot this harness never prints, which the finder
+   * then never searches for, so a word of its prose that spells the value (`bash` in a tool's description) stays a
+   * word. The finder marks the spelling at its site alone and the derive fills with it; with no `slotSite`, the
+   * value itself is searched for and filled wherever it stands as a whole word.
    */
-  slotText?(name: SlotName, value: string): string;
+  slotSite?(name: SlotName, value: string): SlotSite | undefined;
+
+  /**
+   * What varies in a prompt or message text where the two probe runs disagreed: the span of the first run's text
+   * the harness's own grammar owns around the variation (the whole timestamp or id, where the word diff cut out a
+   * fragment such as the seconds of a clock) and its kind in the words of this harness's GAPS.md unstable rows
+   * (`session-id`, `message-id`, `timestamp`). Both runs' texts come with their spans, so text that grew inside a
+   * token is told from text inserted beside one. `spanNamer` builds this from a rule list. The plug-in throws by
+   * name for a variation no grammar holds on both sides, which fails the build, since a variation no one can name
+   * is a finding and not a profile row.
+   */
+  unstableSpan(variation: Variation): NamedSpan;
+
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
    * are read from `placement` by the plug-in's own rules; the sandbox and the CLI pass those directories. `slots`
@@ -155,4 +225,55 @@ export function parseHarnessRef(text: string): HarnessRef {
 /** Print a reference in the CLI grammar, the inverse of `parseHarnessRef`. */
 export function printHarnessRef(ref: HarnessRef): string {
   return ref.version === undefined ? ref.name : `${ref.name}@${ref.version}`;
+}
+
+function wholeTokens(tokens: number): TokensBeforeCompact {
+  if (!Number.isInteger(tokens) || tokens <= 0) {
+    throw new Error(`a reply reports a positive whole number of input tokens, not ${tokens}`);
+  }
+
+  return tokens as TokensBeforeCompact;
+}
+
+/**
+ * The reply before a compaction for a harness compacted through its own command or route under the context limit
+ * its env configures: under the limit, so the harness does not compact inside the turn and `compact` draws the one
+ * compaction.
+ *
+ * @throws {Error} `tokens` is at or past `limit`, or not a positive whole number
+ */
+export function underLimit(tokens: number, limit: number): TokensBeforeCompact {
+  if (tokens >= limit) {
+    throw new Error(
+      `the reply before a compaction reports ${tokens} input tokens against a context limit of ${limit}; a harness compacted through its own command needs it under the limit, or it compacts inside the turn`,
+    );
+  }
+
+  return wholeTokens(tokens);
+}
+
+/**
+ * The reply before a compaction for a harness whose compaction fires on overflow at the next turn: past the limit
+ * its env configures, so the compact turn's first call is the compaction.
+ *
+ * @throws {Error} `tokens` is at or under `limit`, or not a positive whole number
+ */
+export function pastLimit(tokens: number, limit: number): TokensBeforeCompact {
+  if (tokens <= limit) {
+    throw new Error(
+      `the reply before a compaction reports ${tokens} input tokens against a context limit of ${limit}; a harness compacted on overflow needs it past the limit, or the compact turn draws no compaction`,
+    );
+  }
+
+  return wholeTokens(tokens);
+}
+
+/**
+ * The reply before a compaction for a harness compacted through its own command whose env configures no context
+ * limit: any reply does.
+ *
+ * @throws {Error} `tokens` is not a positive whole number
+ */
+export function unlimited(tokens: number): TokensBeforeCompact {
+  return wholeTokens(tokens);
 }

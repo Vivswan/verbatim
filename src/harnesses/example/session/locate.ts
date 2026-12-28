@@ -1,9 +1,13 @@
 // Where a session file is under a home: by id when the caller has one, else the newest in the sessions folder,
 // which is what the harness resumes when told nothing. An id is one path segment of plain characters; the ATIF
-// schema allows any string, this store does not, so an id cannot climb out of the home or nest under it.
+// schema allows any string, this store does not, so an id cannot climb out of the home or nest under it. The
+// store's identity lives here too: the id it mints, the session a home means with none named, and the files that
+// hold one.
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { isPresent } from "../../../fs.ts";
 import { SESSION_ID_GRAMMAR, SESSION_SUFFIX, SESSIONS_DIR } from "../records.ts";
 
 const UP_TO_HOME = SESSIONS_DIR.split(sep).map(() => "..");
@@ -31,7 +35,7 @@ export function placedAs(sessionPath: string): { readonly home: string; readonly
 }
 
 function newest(dir: string): string | undefined {
-  if (!existsSync(dir)) return undefined;
+  if (!isPresent(dir)) return undefined;
 
   const files = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(SESSION_SUFFIX))
@@ -67,4 +71,29 @@ export function locate(home: string, id?: string): string {
   if (found === undefined) throw new Error(`no example session under ${dir}`);
 
   return found;
+}
+
+/** A new session id: a UUID, which is one path segment of plain characters. */
+export function mint(): string {
+  return randomUUID();
+}
+
+/**
+ * The id of the newest session under a home, the one the harness resumes when told nothing.
+ *
+ * @throws {Error} the home holds no session
+ */
+export function pick(home: string): string {
+  return placedAs(locate(home)).id;
+}
+
+/**
+ * The one file that holds the session, when it is written.
+ *
+ * @throws {Error} the id is not one path segment of plain characters
+ */
+export function files(home: string, id: string): readonly string[] {
+  const path = locate(home, id);
+
+  return isPresent(path) ? [path] : [];
 }

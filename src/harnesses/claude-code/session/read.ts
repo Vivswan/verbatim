@@ -23,6 +23,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../atif/records.ts";
+import { isPresent } from "../../../fs.ts";
 import { isJsonObject, type JsonObject } from "../../../json.ts";
 import { anthropic } from "../../../request/dialects/anthropic.ts";
 import type { SessionDocument } from "../../records.ts";
@@ -49,6 +50,7 @@ import {
 } from "../records.ts";
 
 import { resultDigest } from "./hash.ts";
+import { locateSession } from "./locate.ts";
 import { partsOfContent, type ReadPart } from "./parts.ts";
 import { type Line, readRows, StoreError } from "./rows.ts";
 
@@ -682,4 +684,15 @@ export function readSession(path: string): SessionDocument {
     },
     blobs,
   };
+}
+
+/**
+ * The session under `home` with `id` as one document, or nothing when the harness has not written its file yet.
+ *
+ * @throws {Error} the id is not a UUID, or the file is there and is not a session this version writes
+ */
+export async function readById(home: string, id: string): Promise<SessionDocument | undefined> {
+  const path = locateSession(home, id);
+
+  return isPresent(path) ? readSession(path) : undefined;
 }

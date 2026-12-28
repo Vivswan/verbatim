@@ -1,12 +1,13 @@
-// Each slot rule on hand-written prompts: a rule that marked a word inside a longer one, missed a value, filled the
-// wrong slot, or named a value the machine does not have would make the derived prompt differ from the live one
-// with nothing in the two-run diff to show it.
+// Each slot rule on hand-written prompts: a rule that marked a word inside a longer one, marked a word of prose that
+// spells a short value where the harness never printed the slot, missed a value, filled the wrong slot, or named a
+// value the machine does not have would make the derived prompt differ from the live one with nothing in the
+// two-run diff to show it.
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdirSync, mkdtempDisposableSync, readFileSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { JsonObject } from "../../src/json.ts";
-import type { SlotName } from "../../src/profile/records.ts";
+import type { Profile, SlotName, SlotSite } from "../../src/profile/records.ts";
 import {
   fillProfile,
   fillPrompt,
@@ -17,6 +18,7 @@ import {
   markMeasured,
   profileSlots,
   type SlotInputs,
+  type SlotRenderer,
   type SlotValues,
   slotValues,
 } from "../../src/profile/slots.ts";
@@ -46,6 +48,22 @@ const REQUEST = {
   system: [{ text: "cwd {cwd}", extras: { cache: { note: "{date}" } } }],
   messages: [{ role: "user" as const, parts: [{ type: "text" as const, text: "{home}/x" }] }],
   params: { max_tokens: 1 },
+};
+// The specimen: the opencode profile fixture's prompt, whose git line the harness prints as `no`, and a sentence of
+// its edit tool's description, where `no` is a word.
+const OPENCODE_PROMPT = (
+  JSON.parse(
+    readFileSync(resolve(import.meta.dir, "../fixtures/sessions/opencode/profile.json"), "utf8"),
+  ) as Profile
+).prompt;
+const OPENCODE_PROSE = "If there is no exact match, the edit fails.";
+const OPENCODE_VALUES: SlotValues = {
+  cwd: "/tmp/probe/work",
+  home: "/tmp/probe/home",
+  model: "probe-model-7",
+  date: "2026-12-27",
+  os: "linux",
+  git: "false",
 };
 const MEASURED = {
   prompt: {
@@ -108,28 +126,26 @@ test.each(FOUND)("finds %s", (_name, text, marked, slots) => {
   expect(fillSlots(found, VALUES)).toBe(text);
 });
 
-test("the rules name the values from the inputs, and a slot with no value is absent", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "verbatim-slots-"));
-  try {
-    await mkdir(join(scratch, ".git"));
+test("the rules name the values from the inputs, and a slot with no value is absent", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
+  mkdirSync(join(scratch.path, ".git"));
 
-    expect(slotValues(INPUTS)).toEqual({
-      ...VALUES,
-      os: platform(),
-      timezone: expect.any(String),
-    });
-    expect(slotValues({ ...INPUTS, workspace: scratch, env: {}, tokenBudget: undefined })).toEqual({
-      cwd: scratch,
-      home: "/tmp/probe/home",
-      model: "probe-model-7",
-      date: "2026-01-02",
-      os: platform(),
-      git: "true",
-      timezone: expect.any(String),
-    });
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+  expect(slotValues(INPUTS)).toEqual({
+    ...VALUES,
+    os: platform(),
+    timezone: expect.any(String),
+  });
+  expect(
+    slotValues({ ...INPUTS, workspace: scratch.path, env: {}, tokenBudget: undefined }),
+  ).toEqual({
+    cwd: scratch.path,
+    home: "/tmp/probe/home",
+    model: "probe-model-7",
+    date: "2026-01-02",
+    os: platform(),
+    git: "true",
+    timezone: expect.any(String),
+  });
 });
 
 test("filling a slot the request has no value for refuses, naming the rule", () => {
@@ -149,13 +165,20 @@ test("a value equal to another slot's marker name is not read inside that marker
   expect(found).toEqual({ text: "{model} {cwd} and the word {model}", slots: ["cwd", "model"] });
 });
 
-test("a plug-in's rendering of a value is what the finder searches for and the filler writes", () => {
-  const render = (name: SlotName, value: string): string => {
-    if (name === "date") return "Sun Dec 27 2026";
-    if (name !== "git") return value;
+// A stand-in for a harness's sites: the date as a calendar day, the git state as yes or no after the label
+// `before`, the shell never printed, everything else as the value wherever it stands.
+function sitesWith(before: string): SlotRenderer {
+  return (name: SlotName, value: string): SlotSite | undefined => {
+    if (name === "date") return { before: "", text: "Sun Dec 27 2026" };
+    if (name === "shell") return undefined;
+    if (name !== "git") return { before: "", text: value };
 
-    return value === "true" ? "yes" : "no";
+    return { before, text: value === "true" ? "yes" : "no" };
   };
+}
+
+test("a plug-in's spelling of a value is what the finder searches for and the filler writes", () => {
+  const render = sitesWith("");
   const text = "Today's date: Sun Dec 27 2026\nIs directory a git repo: no";
   const values = { date: "2026-12-27", git: "false" };
 
@@ -167,6 +190,43 @@ test("a plug-in's rendering of a value is what the finder searches for and the f
   });
   expect(fillSlots(found, values, render)).toBe(text);
   expect(fillSlots(found, values)).toBe("Today's date: 2026-12-27\nIs directory a git repo: false");
+});
+
+test("a slot the harness never prints is not searched for, so a tool's name that spells it stays; the control marks it", () => {
+  const text = "Executes a given bash command in a shell.";
+  const values = { shell: "bash" };
+
+  expect(findSlots(text, values, sitesWith(""))).toEqual({ text, slots: [] });
+  expect(findSlots(text, values)).toEqual({
+    text: "Executes a given {shell} command in a shell.",
+    slots: ["shell"],
+  });
+  expect(() => fillSlots({ text: "{shell}", slots: ["shell"] }, values, sitesWith(""))).toThrow(
+    "the prompt marks the shell slot, which this harness never prints",
+  );
+});
+
+test.each([
+  {
+    case: "with the git line's label as its site, the one `no` the harness printed is marked and the word in the prose stays",
+    before: "Is directory a git repo: ",
+    marked: `${OPENCODE_PROMPT.text}\n\n${OPENCODE_PROSE}`,
+  },
+  {
+    case: "with no site, the control: every bounded `no` is marked, the word in the prose included",
+    before: "",
+    marked: `${OPENCODE_PROMPT.text}\n\n${OPENCODE_PROSE.replace("no", "{git}")}`,
+  },
+])("$case", ({ before, marked }) => {
+  const render = sitesWith(before);
+  const prompt = { text: OPENCODE_PROMPT.text, slots: OPENCODE_PROMPT.slots };
+  const live = `${fillSlots(prompt, OPENCODE_VALUES, render)}\n\n${OPENCODE_PROSE}`;
+
+  const found = findSlots(live, OPENCODE_VALUES, render);
+
+  expect(live).toContain("Is directory a git repo: no\n");
+  expect(found).toEqual({ text: marked, slots: ["cwd", "home", "model", "date", "os", "git"] });
+  expect(fillSlots(found, OPENCODE_VALUES, render)).toBe(live);
 });
 
 test("a slot key with no value is no slot: nothing is matched and nothing throws", () => {
@@ -218,7 +278,10 @@ test("an empty slot value, raw or rendered, is refused at fill as well as at fin
     "the cwd slot has an empty value",
   );
   expect(() =>
-    fillSlots({ text: "{date}", slots: ["date"] }, { date: "2026-12-27" }, () => ""),
+    fillSlots({ text: "{date}", slots: ["date"] }, { date: "2026-12-27" }, () => ({
+      before: "",
+      text: "",
+    })),
   ).toThrow("the date slot has an empty value");
 });
 

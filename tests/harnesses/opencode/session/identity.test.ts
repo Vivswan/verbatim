@@ -1,0 +1,75 @@
+// The store members the core calls by id alone: an id minted without the `ses_` prefix the harness demands, a read
+// that threw for a home with no store or a store without the session instead of saying none yet, a file list that
+// left a WAL sidecar behind, or a pick of a child session would each break the probe before its first turn. The
+// locate tests in read.test.ts cover the location string; here the by-id members alone.
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { files, holds, pick } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
+import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
+import { mint } from "../../../../src/harnesses/opencode/session/write.ts";
+import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "./store.ts";
+
+const ROOT = "ses_example000000000000000000root";
+const CHILD = "ses_example00000000000000000child";
+const ABSENT = "ses_nowhere0000000000000000000000";
+const SESSION_ID = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
+
+/** The fixture store built under `home`. */
+function buildFixtureStore(home: string): void {
+  buildStore(home, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+}
+
+test("mint gives an id with the harness's prefix, the time in hex, and a random tail, a different one each time", () => {
+  const first = mint();
+
+  expect(first).toMatch(SESSION_ID);
+  expect(mint()).not.toBe(first);
+});
+
+test("a home with no store, and a store without the session, read as none yet with no files; the fixture root reads back with its database", async () => {
+  using empty = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-identity-"));
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-identity-"));
+  buildFixtureStore(home.path);
+
+  expect(holds(empty.path, ROOT)).toBe(false);
+  expect(await readSession(empty.path, ROOT)).toBeUndefined();
+  expect(files(empty.path, ROOT)).toEqual([]);
+  expect(holds(home.path, ABSENT)).toBe(false);
+  expect(await readSession(home.path, ABSENT)).toBeUndefined();
+  expect(files(home.path, ABSENT)).toEqual([]);
+
+  const document = await readSession(home.path, ROOT);
+  const database = databasePath(home.path);
+
+  expect(document?.trajectory.trajectories.map((entry) => entry.trajectory_id)).toEqual([
+    ROOT,
+    CHILD,
+  ]);
+  expect(files(home.path, ROOT)).toEqual([database]);
+
+  writeFileSync(`${database}-wal`, "");
+
+  expect(files(home.path, ROOT)).toEqual([database, `${database}-wal`]);
+});
+
+test("a store that is there and is another version's is raised from read, never answered as none yet: the control for absence", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-identity-"));
+  const database = databasePath(home.path);
+  mkdirSync(dirname(database), { recursive: true });
+  new DatabaseSync(database).close();
+
+  await expect(readSession(home.path, ROOT)).rejects.toThrow("OpenCode store has no table");
+});
+
+test("pick names the only top-level session, never the child, and refuses a home with no store", () => {
+  using empty = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-identity-"));
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-identity-"));
+  buildFixtureStore(home.path);
+
+  expect(pick(home.path)).toBe(ROOT);
+  expect(() => pick(empty.path)).toThrow("no OpenCode store at");
+});

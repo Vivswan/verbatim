@@ -6,6 +6,7 @@
 // totals, the window chain, and the usage a compaction names. The file alone is the session: codex-cli 0.179.0
 // resumes it by the id in its name with no index beside it, and the cwd it records is the target workspace.
 
+import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -1186,4 +1187,9 @@ export async function write(
   );
 
   return { sessionId: id, paths: [path] };
+}
+
+/** A new thread id: a UUID, the grammar the rollout file name and the session_meta line carry. */
+export function mint(): string {
+  return randomUUID();
 }

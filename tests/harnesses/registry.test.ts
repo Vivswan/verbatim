@@ -4,11 +4,23 @@
 // registered and for aliases. Prose counts too: a comment under src/ avoids every registered name, the example
 // plug-in's included. A name is matched at its own word boundaries only, so `codeX` is not codex while
 // `launchAntiGravity` is antigravity. The guard takes a root, so the planted case runs against a scratch tree.
+// The second concern is the contract line every plug-in must keep: an unwritten session in an empty home reads
+// as none yet, with no files, without a throw, since the probe reads the session before its first turn; and only
+// absence is none yet, so a home that cannot be a store refuses rather than passing as unwritten.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { harness as example } from "../../src/harnesses/example/harness.ts";
 import { HARNESSES } from "../../src/harnesses/registry.ts";
+import { exampleProfile, sessionWith } from "../harnesses/example/fixtures.ts";
 import { pathsUnder } from "../shared/paths_under.ts";
 
 const SRC = resolve(import.meta.dir, "../../src");
@@ -101,4 +113,42 @@ test("no two registered plug-ins share a name, or the CLI would pick one silentl
   const names = HARNESSES.map((harness) => harness.name);
 
   expect(new Set(names).size).toBe(names.length);
+});
+
+test.each(HARNESSES.map((plugin) => [plugin.name, plugin] as const))(
+  "%s mints a fresh id, and says none yet, with no files, for it in an empty home",
+  async (_name, plugin) => {
+    using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-none-yet-"));
+    const id = plugin.session.mint();
+
+    expect(id).not.toBe("");
+    expect(plugin.session.mint()).not.toBe(id);
+    expect(await plugin.session.read(home.path, id)).toBeUndefined();
+    expect(plugin.session.files(home.path, id)).toEqual([]);
+  },
+);
+
+test.each(HARNESSES.map((plugin) => [plugin.name, plugin] as const))(
+  "%s: a home that is a file is not none yet; read, files, and pick raise ENOTDIR instead of answering absence",
+  async (_name, plugin) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-file-home-"));
+    const home = join(scratch.path, "home");
+    writeFileSync(home, "not a directory");
+    const id = plugin.session.mint();
+
+    await expect(plugin.session.read(home, id)).rejects.toMatchObject({ code: "ENOTDIR" });
+    expect(() => plugin.session.files(home, id)).toThrow(
+      expect.objectContaining({ code: "ENOTDIR" }),
+    );
+    expect(() => plugin.session.pick(home)).toThrow(expect.objectContaining({ code: "ENOTDIR" }));
+  },
+);
+
+test("the control for none yet: a session the example wrote reads back and names its file", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-written-"));
+  const target = { home: join(root.path, "home"), workspace: join(root.path, "workspace") };
+  const written = await example.session.write(sessionWith([]), exampleProfile(), target);
+
+  expect(await example.session.read(target.home, written.sessionId)).toBeDefined();
+  expect(example.session.files(target.home, written.sessionId)).toEqual(written.paths);
 });

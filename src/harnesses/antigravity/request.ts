@@ -13,8 +13,14 @@ import type { Action, Step } from "../../atif/records.ts";
 import { verbatimExtension } from "../../atif/records.ts";
 import type { JsonObject } from "../../json.ts";
 import { isJsonObject } from "../../json.ts";
-import type { Profile, SlotName, SlotValues } from "../../profile/records.ts";
+import type { Profile, SlotName, SlotSite, SlotValues } from "../../profile/records.ts";
 import { localDate } from "../../profile/slots.ts";
+import {
+  ISO_TIMESTAMP,
+  spanNamer,
+  type UnstableRule,
+  UUID_PATTERN,
+} from "../../profile/unstable.ts";
 import { openaiChat } from "../../request/dialects/openai-chat.ts";
 import type { Message, Request, SystemBlock } from "../../request/records.ts";
 import type { Placement, SessionDocument, Turn } from "../records.ts";
@@ -22,6 +28,12 @@ import { INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "./records.ts";
 import { answered, instantOf, textOf } from "./session/util.ts";
 import { conversationIdOf } from "./session/write.ts";
 
+// The conversation id agy spells twice in its system prompt, and the wall clock it stamps into the new turn's local
+// time line and a resumed turn's restart notice, in ISO 8601 form with the machine's offset.
+const UNSTABLE_RULES: readonly UnstableRule[] = [
+  { pattern: UUID_PATTERN, kind: "conversation-id" },
+  ISO_TIMESTAMP,
+];
 const SKILLS_DIR = join(".agents", "skills");
 const SKILL_FILE = "SKILL.md";
 const SKILLS_HEADER = "Available skills:\n";
@@ -68,11 +80,12 @@ interface ConversationName {
 }
 
 /**
- * A slot's text as agy prints it: a path slot resolved, since agy prints its cwd and home with no trailing
- * separator and one would leave a double slash in every path built on it; any other value as it is.
+ * A slot's text as agy prints it, wherever it refers to it: a path slot resolved, since agy prints its cwd and
+ * home with no trailing separator and one would leave a double slash in every path built on it; any other value
+ * as it is.
  */
-export function slotText(name: SlotName, value: string): string {
-  return name === "cwd" || name === "home" ? resolve(value) : value;
+export function slotSite(name: SlotName, value: string): SlotSite {
+  return { before: "", text: name === "cwd" || name === "home" ? resolve(value) : value };
 }
 
 function pad(value: number): string {
@@ -497,3 +510,11 @@ export function deriveRequest(
 
   return { ...base, system: systemBlocks(base.system ?? [], workspace, conversation), messages };
 }
+
+/**
+ * What varies where the two probe runs disagreed, by the token around the span: a UUID is the conversation id, an
+ * ISO 8601 time is `timestamp`.
+ *
+ * @throws {Error} no rule's match holds the span on both sides, naming the slices
+ */
+export const unstableSpan = spanNamer(UNSTABLE_RULES);

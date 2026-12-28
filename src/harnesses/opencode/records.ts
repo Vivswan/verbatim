@@ -12,6 +12,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../atif/records.ts";
 import { isJsonObject, type JsonObject } from "../../json.ts";
+import { underLimit } from "../records.ts";
 
 /** The name this harness goes by in the registry and in the extension payloads. */
 export const HARNESS_NAME = "opencode";
@@ -30,6 +31,9 @@ export const CONTEXT_LIMIT = 100000;
 
 /** The output limit the launch's config gives the model, and the `max_tokens` the harness asks for. */
 export const OUTPUT_LIMIT = 4000;
+
+/** The reply before a compaction, under the window as the live build ran it, so the harness compacts through its route alone. */
+export const TOKENS_BEFORE_COMPACT = underLimit(95_000, CONTEXT_LIMIT);
 
 /** The title of a session whose trajectory names none; an untitled one draws a title call that would take the turn's answer. */
 export const SESSION_TITLE = "verbatim session";

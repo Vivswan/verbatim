@@ -3,7 +3,8 @@
 // The session store is the harness's, not a version's, so the plug-in alone reads it: no binary is needed, and a
 // version in the reference is not consulted.
 import { parseArgs } from "node:util";
-import { writeArchive } from "../atif/blobs.ts";
+import { type Blobs, writeArchive } from "../atif/blobs.ts";
+import type { AtifTrajectory } from "../atif/records.ts";
 import { writeAtifFile, writeAtifV2 } from "../atif/write.ts";
 import { parseHarnessRef } from "../harnesses/records.ts";
 import { EXIT_OK } from "./records.ts";
@@ -19,6 +20,32 @@ const OPTIONS = {
   tar: { type: "boolean" },
 } as const;
 
+// To stdout when no file is named; a named file takes the format the flag says, and a suffix that disagrees with
+// it is refused rather than guessed.
+function emit(
+  out: string | undefined,
+  archive: boolean,
+  trajectory: AtifTrajectory,
+  blobs: Blobs,
+): void {
+  const text = writeAtifV2(trajectory);
+  if (out === undefined) {
+    process.stdout.write(archive ? writeArchive(text, blobs) : text);
+    return;
+  }
+
+  if (out.endsWith(ARCHIVE_SUFFIX) !== archive) {
+    throw new Error(
+      archive
+        ? `--tar writes an archive; name the file with the ${ARCHIVE_SUFFIX} suffix`
+        : `${out} names an archive; add --tar to write one`,
+    );
+  }
+
+  writeAtifFile(out, trajectory, blobs);
+  process.stdout.write(`${out}\n`);
+}
+
 /** Read a session and print or write it as ATIF. */
 export async function runFrom(args: readonly string[]): Promise<number> {
   return runCommand("from", async () => {
@@ -32,25 +59,13 @@ export async function runFrom(args: readonly string[]): Promise<number> {
     if (name === undefined || extra.length > 0 || values.home === undefined) throw new Error(USAGE);
 
     const plugin = pluginNamed(parseHarnessRef(name).name);
-    const path = plugin.session.locate(values.home, values.id);
-    const { trajectory, blobs } = await plugin.session.read(path);
-    const text = writeAtifV2(trajectory);
-    const archive = values.tar === true;
-    if (values.out === undefined) {
-      process.stdout.write(archive ? writeArchive(text, blobs) : text);
-      return EXIT_OK;
+    const id = values.id ?? plugin.session.pick(values.home);
+    const document = await plugin.session.read(values.home, id);
+    if (document === undefined) {
+      throw new Error(`no ${plugin.name} session ${id} under ${values.home}`);
     }
 
-    if (values.out.endsWith(ARCHIVE_SUFFIX) !== archive) {
-      throw new Error(
-        archive
-          ? `--tar writes an archive; name the file with the ${ARCHIVE_SUFFIX} suffix`
-          : `${values.out} names an archive; add --tar to write one`,
-      );
-    }
-
-    writeAtifFile(values.out, trajectory, blobs);
-    process.stdout.write(`${values.out}\n`);
+    emit(values.out, values.tar === true, document.trajectory, document.blobs);
 
     return EXIT_OK;
   });

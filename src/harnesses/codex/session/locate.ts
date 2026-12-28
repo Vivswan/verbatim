@@ -1,20 +1,17 @@
 // Where a thread's rollout is under a CODEX_HOME: the one file named by its id, or the only rollout in the home.
 // A thread the home holds no rollout of locates to the path a thread started now under that id would be written
-// at, which does not exist until it is; the launcher's seed and the build's snapshot before a first turn tell a
-// session not yet written from one that is by that path's existence, as they do for every store.
+// at, which does not exist until it is, which is how the launcher's seed tells a session not yet written from one
+// that is. The thread a home means when none is named, and the files that hold one, are here too.
 
 import { type Dirent, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { isMissing } from "../../../fs.ts";
 import { ROLLOUT_FILE_NAME, SESSIONS_DIR } from "../records.ts";
 import { rolloutPath } from "./util.ts";
 
 interface Found {
   readonly id: string;
   readonly path: string;
-}
-
-function isMissing(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
 function entriesUnder(root: string): Dirent[] {
@@ -38,6 +35,21 @@ function rollouts(home: string): Found[] {
   return found.toSorted((a, b) => a.path.localeCompare(b.path));
 }
 
+// The one rollout a home holds, when no id names one.
+function only(home: string): Found {
+  const found = rollouts(home);
+  const [first, ...rest] = found;
+  if (first === undefined) throw new Error(`no rollout under ${join(home, SESSIONS_DIR)}`);
+
+  if (rest.length > 0) {
+    throw new Error(
+      `${found.length} rollouts under ${join(home, SESSIONS_DIR)}; name the thread id`,
+    );
+  }
+
+  return first;
+}
+
 /**
  * The rollout file of a thread under `home`.
  *
@@ -48,21 +60,26 @@ function rollouts(home: string): Found[] {
  *   more than one
  */
 export function locate(home: string, id?: string): string {
-  const found = rollouts(home);
-  if (id !== undefined) {
-    const match = found.find((candidate) => candidate.id === id);
+  if (id === undefined) return only(home).path;
 
-    return match?.path ?? rolloutPath(home, id, new Date().toISOString());
-  }
+  const match = rollouts(home).find((candidate) => candidate.id === id);
 
-  const [only, ...rest] = found;
-  if (only === undefined) throw new Error(`no rollout under ${join(home, SESSIONS_DIR)}`);
+  return match?.path ?? rolloutPath(home, id, new Date().toISOString());
+}
 
-  if (rest.length > 0) {
-    throw new Error(
-      `${found.length} rollouts under ${join(home, SESSIONS_DIR)}; name the thread id`,
-    );
-  }
+/**
+ * The id of the one thread a home holds.
+ *
+ * @throws {Error} the home holds no rollout
+ * @throws {Error} the sessions directory cannot be read, or holds more than one rollout
+ */
+export function pick(home: string): string {
+  return only(home).id;
+}
 
-  return only.path;
+/** The thread's rollout file, when the home holds it; none otherwise. */
+export function files(home: string, id: string): readonly string[] {
+  return rollouts(home)
+    .filter((candidate) => candidate.id === id)
+    .map((candidate) => candidate.path);
 }

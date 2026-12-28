@@ -73,9 +73,6 @@ export interface SandboxRun {
   /** What they wrote to stderr; a failed plug-in's reason is here. */
   readonly stderr: string;
 
-  /** The session file the harness resumed by, as the plug-in locates it after the run. */
-  readonly sessionPath: string;
-
   /** requests.jsonl, every call raw and parsed. */
   readonly requestsLog: string;
 }

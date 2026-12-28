@@ -84,7 +84,9 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
     expect(config).toContain('wire_api = "responses"');
     expect(config).toContain("[analytics]\nenabled = false");
     expect(config).toContain('web_search = "disabled"');
-    expect(config).toMatch(/model_auto_compact_token_limit = \d+/);
+    const autoCompact = Number(/model_auto_compact_token_limit = (\d+)/.exec(config)?.[1]);
+    expect(autoCompact).toBeGreaterThan(0);
+    expect(launch.tokensBeforeCompact).toBeGreaterThan(autoCompact);
     expect(config).not.toContain("preferred_auth_method");
   });
 });

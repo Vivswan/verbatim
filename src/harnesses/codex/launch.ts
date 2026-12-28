@@ -16,6 +16,7 @@ import { join, relative } from "node:path";
 import { extract } from "tar";
 import which from "which";
 import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
+import { pastLimit } from "../records.ts";
 import { MODEL_PROVIDER } from "./records.ts";
 import { locate } from "./session/locate.ts";
 import { writeSeed } from "./session/write.ts";
@@ -32,6 +33,7 @@ const API_KEY_VARIABLE = "OPENAI_API_KEY";
 const API_KEY = "verbatim";
 const CONFIG_FILE = "config.toml";
 const AUTO_COMPACT_TOKEN_LIMIT = 20000;
+const TOKENS_BEFORE_COMPACT = pastLimit(95_000, AUTO_COMPACT_TOKEN_LIMIT);
 const COMPACTION_TURN_TEXT = "Continue.";
 const RESUME_FLAGS = [
   "--skip-git-repo-check",
@@ -208,4 +210,6 @@ export const launch: Launch = {
   compact(input: CompactInput): Promise<void> {
     return turn({ ...input, text: COMPACTION_TURN_TEXT });
   },
+
+  tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
 };

@@ -1,0 +1,23 @@
+// Absence is ENOENT alone: a home that is a file, read as an unwritten session, would let a broken store pass as
+// none yet and the probe start a session over it.
+import { expect, test } from "bun:test";
+import { mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isMissing, isPresent } from "../src/fs.ts";
+
+test("a missing path is absent, a present one present, and a path under a file is neither: its lookup is raised", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
+  const file = join(scratch.path, "file");
+  writeFileSync(file, "");
+
+  expect(isPresent(join(scratch.path, "missing"))).toBe(false);
+  expect(isPresent(file)).toBe(true);
+  expect(() => isPresent(join(file, "below"))).toThrow(
+    expect.objectContaining({ code: "ENOTDIR" }),
+  );
+  expect(isMissing(Object.assign(new Error("gone"), { code: "ENOENT" }))).toBe(true);
+  expect(isMissing(Object.assign(new Error("not a dir"), { code: "ENOTDIR" }))).toBe(false);
+  expect(isMissing(Object.assign(new Error("denied"), { code: "EACCES" }))).toBe(false);
+  expect(isMissing("ENOENT")).toBe(false);
+});

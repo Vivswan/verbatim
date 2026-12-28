@@ -1,10 +1,11 @@
 // What read and locate share: a session location, the store opened on a copy of the database file and its WAL
 // sidecars, and the schema check that refuses another version's tables by name.
 
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isPresent } from "../../../fs.ts";
 import {
   DATA_DIR,
   DATABASE_FILE,
@@ -90,7 +91,7 @@ export function checkSchema(db: DatabaseSync): void {
  * @throws {Error} the file is missing, or the schema is another version's
  */
 export function openStoreCopy(database: string): StoreCopy {
-  if (!existsSync(database)) {
+  if (!isPresent(database)) {
     throw new Error(`no OpenCode store at ${database}`);
   }
 
@@ -100,7 +101,7 @@ export function openStoreCopy(database: string): StoreCopy {
   const copy = join(dir, basename(database));
   copyFileSync(database, copy);
   for (const suffix of DATABASE_SIDECARS) {
-    if (existsSync(database + suffix)) copyFileSync(database + suffix, copy + suffix);
+    if (isPresent(database + suffix)) copyFileSync(database + suffix, copy + suffix);
   }
 
   const db = stack.use(new DatabaseSync(copy, { readOnly: true }));

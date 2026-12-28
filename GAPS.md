@@ -181,7 +181,9 @@ The store is `~/.local/share/opencode/opencode.db` in WAL mode: `session_v2`, `s
 
 The request is Anthropic Messages at `/v1/messages?beta=true`: four system blocks, the first and last cache-marked, the last tool cache-marked, and the last content block of the last message cache-marked.
 
-The probe suite ran through the profile build on 2026-12-27 with the runner adjusted locally for a database store; on main the build stops before the first turn (the `probe` row). Every row below is that build's measurement of the 2.6.7 binary unless it says otherwise; the vendor's pages document none of it, so another version is unmeasured until its own build.
+The probe suite ran through the profile build on 2026-12-27, first with the runner adjusted locally for a database store and then through the unmodified runner once the plug-in minted the session id and named the store's files itself. The second build repeated the first's rows: the six prompt slots, no unstable span, and the writer refusals under `open`.
+
+Every row below is that build's measurement of the 2.6.7 binary unless it says otherwise; the vendor's pages document none of it, so another version is unmeasured until its own build.
 
 ### slots
 
@@ -191,7 +193,7 @@ The probe suite ran through the profile build on 2026-12-27 with the runner adju
 - `os` the `Platform:` line
 - `home` the memory file's path under the config directory
 - `git` the `Is directory a git repo:` line, measured as `no`; `yes` is the plug-in's rendering for a git workspace, unverified (`git-workspace`)
-- `shell` the login shell the shell tool's description names
+- `shell` the login shell's name after `Commands run on Linux using` in the shell tool's description, the one place it is printed (measured as `bash`, and as `sh` with `SHELL=/bin/sh`); `Linux` there is the platform's own spelling, which the `os` slot does not mark
 
 ### unstable
 
@@ -208,7 +210,6 @@ The two runs' prompts agreed to the byte: none of these reaches the request.
 
 ### unverified
 
-- `probe` the profile build on main stops before the first turn: the runner mints a session id the harness refuses (`Expected a string starting with "ses"`) and reads the `<database>#<id>` location as a file; the rows here came through a runner adjusted locally for both, and the build on main has yet to repeat them
 - `reasoning` no probe produced a reasoning part; its row shape and its rendering are unverified, and the writer refuses one by its path
 - `subagent` no probe ran the subagent tool; a child session reads as a sibling trajectory with its parent, and the link to the calling action is unverified; the build's with-subagent member, written from elsewhere, resumed with its history
 - `skills` the workspace `.opencode/skill` directory was probed and the harness watched three more: `skills` in the workspace, `skill` and `skills` under the config directory; the vendor's skills page documents only the plural ones plus `.claude/skills` and `.agents/skills`, which are unprobed
@@ -223,7 +224,7 @@ The two runs' prompts agreed to the byte: none of these reaches the request.
 - `result-kinds` a call's result is stored as text items only; a result part of any other kind, on an answered or a failed call, is refused by name (the `writer` row above), and a stored result item of another kind is refused on read
 - `unnamed-action` an action the step's content never names, and a content part naming an action the step lacks, are both refused by name before a row is written; the harness's own store places every call by its part, so no live run holds either
 - `listing-escaping` skill names and descriptions enter the listing as the probe showed them, unescaped; a name with XML characters is unmeasured
-- `git-workspace` no probe member runs in a git workspace; the build marked the `no` rendering at eleven places beyond the env line (`If there is {git} exact match` in the edit tool's description among them), so a derive for a git workspace is unmeasured and would misprint them
+- `git-workspace` no probe member runs in a git workspace, so a derive for one is unmeasured: the plug-in renders `yes` on the env line, the one site the git slot marks; the earlier adjusted build, before the site narrowed the mark, had marked the `no` rendering at eleven places beyond that line (`If there is {git} exact match` in the edit tool's description among them)
 - `overflow-bound` the compaction leaves the last user turn out of its request once the last reply overflowed; the bound is measured, not derived: one 95000-token reply was over it with a 20000 context and under it with 100000 (output 4000), so the derivation uses context less output; the docs state window less a buffer (15 percent, at least 16000); cached tokens and inclusivity are unmeasured
 - `kept-tools` a compaction whose recent context would hold a tool call, an attachment, or an earlier compaction is refused by the derivation; the probe kept a user text and an assistant text only
 - `compaction-again` an overflowed compaction with no user turn after the last completed one is refused by the derivation as unmeasured
@@ -276,16 +277,17 @@ Measured by hand-driven runs of agy 1.6.4 inside the `unshare` fence against the
 - `model` the gateway model id in the request body's `model` field; the first turn's `<USER_SETTINGS_CHANGE>` block was in no measured body, so the derive writes it by the hand-driven rule
 - `os` the platform name in the `OS version` line of the prompt's user information and in the `run_command` tool's description
 - `shell` the login shell's name in the `run_command` tool's description, beside the platform
-- `git` no git state: the build marked the word `false` in two tool descriptions (`Leave false (the default)`), so a workspace holding `.git` would fill `true` there and open a `tools` gap, and a plug-in has no way to decline a slot
+- `git` no git state: the build marked the word `false` in two tool descriptions (`Leave false (the default)`), so a workspace holding `.git` would fill `true` there and open a `tools` gap
 - `date` found in no measured field: the day stands only inside the wall-clock stamps, which the finder does not split; the derive fills the day at midnight (`messages` under open)
 
 ### unstable
 
-- `unstable` the conversation id, spelled twice in the system prompt (the `Conversation ID` line and the artifact directory path), is the one span the two builds disagreed on; the derive writes the id the session is written under in its place (`conversation-id`); the time stamps in the messages are no span the build marks (`messages` under open)
+- `conversation-id` the conversation id, spelled twice in the system prompt (the `Conversation ID` line and the artifact directory path), is the one span the two builds disagreed on in the prompt; the derive writes the id the session is written under in its place (`conversation-id`)
+- `timestamp` the wall clock agy stamps into the new turn's `The current local time is:` line and a resumed turn's restart notice, in ISO 8601 form with the machine's offset; the 2026-12-27 build saw the two runs differ there (the `messages` gap under open). The plug-in now names that span by its ISO grammar, so a build aligns inside it; not yet remeasured
 
 ### open
 
-- `messages` after the rules, every captured turn differs from the derived one in its time stamps alone: the new turn's `The current local time is:` line and, on a resumed turn, the restart notice's `timestamp=`, both the wall clock, where the derive fills the date slot at midnight; the comparison honors unstable spans in the system blocks alone, so the derived request stays off
+- `messages` in the 2026-12-27 build each turn differed from the derived one in its time stamps alone, the new turn's `The current local time is:` line and a resumed turn's `timestamp=`, where the derive fills the date slot at midnight; the comparison honored system-block spans alone. The build now names those stamps (`timestamp` under unstable), not yet remeasured; `request --check` passes no message spans, so they still differ there
 - `writer` the build's write of each fidelity-suite member refuses, as the profile notes per member: fresh, long, after-compaction, and with-image at `trajectory.status`, with-subagent as a second trajectory; every path behind those first refusals is under `suite`
 - `suite` the refusals behind `writer`, peeled in turn per member: fresh, long, after-compaction, with-image, and with-subagent (once its second trajectory is gone) refuse `trajectory.status`, `trajectory.agent.model`, and a `stop_reason` outside agy's enum (`completed`, `tool_use`); long and after-compaction an error code that is no decimal (`ENOENT`); after-compaction a compaction's `trigger`, `boundary`, `tokens_before`, and text; with-image an image output part; with-subagent an action's `canonical`; pending `atif-fields`
 

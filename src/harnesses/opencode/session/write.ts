@@ -1296,3 +1296,8 @@ export async function write(
     if (!written && fresh) removeStore(database, created);
   }
 }
+
+/** A new session id in the store's grammar: `ses_`, the time in hex, then random letters and digits. */
+export function mint(): string {
+  return mintId(SESSION_ID_PREFIX, Date.now());
+}

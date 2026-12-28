@@ -11,7 +11,8 @@ import { modelOf, rootTrajectory } from "../../atif/model.ts";
 import type { Action, MediaPart, Step } from "../../atif/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../atif/records.ts";
 import type { JsonObject, JsonValue } from "../../json.ts";
-import type { Profile, SlotName, SlotValues } from "../../profile/records.ts";
+import type { Profile, SlotName, SlotSite, SlotValues } from "../../profile/records.ts";
+import { spanNamer, type UnstableRule } from "../../profile/unstable.ts";
 import { anthropic } from "../../request/dialects/anthropic.ts";
 import type { Request } from "../../request/records.ts";
 import type { Placement, SessionDocument, Turn } from "../records.ts";
@@ -28,6 +29,11 @@ import {
   toolOutcome,
 } from "./records.ts";
 
+const UNSTABLE_RULES: readonly UnstableRule[] = [
+  { pattern: /(?<![0-9A-Za-z_])ses_[0-9A-Za-z]+/g, kind: "session-id" },
+  { pattern: /(?<![0-9A-Za-z_])(?:msg|prt)_[0-9A-Za-z]+/g, kind: "message-id" },
+  { pattern: /(?<!\d)\d{13}(?!\d)/g, kind: "timestamp" },
+];
 const SKILLS_OPEN = "<available_skills>";
 const SKILLS_CLOSE = "</available_skills>";
 const SKILL_ENTRY =
@@ -49,6 +55,9 @@ const SKILL_DIRS: readonly { readonly root: keyof Placement; readonly path: stri
 const CACHE_MARK: JsonObject = { type: "ephemeral" };
 const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const UTC_DATE = /^(\w{3}), (\d{2}) (\w{3}) (\d{4,}) /;
+const GIT_PREFIX = "Is directory a git repo: ";
+const OS_PREFIX = "Platform: ";
+const SHELL_PREFIX = "Commands run on Linux using ";
 const GIT_TEXT: ReadonlyMap<string, string> = new Map([
   ["true", "yes"],
   ["false", "no"],
@@ -112,21 +121,25 @@ function dateText(value: string): string {
 }
 
 /**
- * A slot's value as this harness prints it: a `YYYY-MM-DD` date in `Date.toDateString()` form, `Sun Dec 27 2026`,
- * and the git state as `yes` or `no`; any other slot's value as it is.
+ * Where and how the harness prints a slot, as the probe measured it: the date in `Date.toDateString()` form on the
+ * `Today's date:` line, the git state as `yes` or `no` on the `Is directory a git repo:` line, the platform on the
+ * `Platform:` line, the login shell's name after `Commands run on Linux using` in the shell tool's description, and any
+ * other slot's value as it is wherever the harness refers to it (the paths, the model block).
  *
  * @throws {Error} the date value is not `YYYY-MM-DD`, or the git value is not `true` or `false`
  */
-export function slotText(name: SlotName, value: string): string {
-  if (name === "date") return dateText(value);
-  if (name !== "git") return value;
+export function slotSite(name: SlotName, value: string): SlotSite {
+  if (name === "date") return { before: DATE_PREFIX, text: dateText(value) };
+  if (name === "os") return { before: OS_PREFIX, text: value };
+  if (name === "shell") return { before: SHELL_PREFIX, text: value };
+  if (name !== "git") return { before: "", text: value };
 
   const git = GIT_TEXT.get(value);
   if (git === undefined) {
     throw new Error(`the git slot takes true or false, not ${JSON.stringify(value)}`);
   }
 
-  return git;
+  return { before: GIT_PREFIX, text: git };
 }
 
 function liveRequest(profile: Profile, turn: Turn): JsonObject {
@@ -568,3 +581,11 @@ export function deriveRequest(
 
   return { ...cloned, model, system, messages: carried.messages };
 }
+
+/**
+ * What varies where the two probe runs disagreed, by the token around the span and the store's own grammars: a
+ * `ses_` id is `session-id`, a `msg_` or `prt_` id is `message-id`, a millisecond epoch is `timestamp`.
+ *
+ * @throws {Error} no rule's match holds the span on both sides, naming the slices
+ */
+export const unstableSpan = spanNamer(UNSTABLE_RULES);

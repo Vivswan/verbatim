@@ -21,6 +21,7 @@ import { extract } from "tar";
 import which from "which";
 import { isJsonObject } from "../../json.ts";
 import type { Binary, CompactInput, EnvInput, Launch, Placement, ResumeInput } from "../records.ts";
+import { unlimited } from "../records.ts";
 import { locate } from "./session/locate.ts";
 import { startConversation } from "./session/write.ts";
 
@@ -34,6 +35,7 @@ const GATEWAY_WIRE_PROTOCOL = "openai";
 const GATEWAY_API_KEY = "verbatim";
 const PRINT_ARGS = ["--output-format", "json", "--dangerously-skip-permissions"];
 const COMPACT_COMMAND = "/compact";
+const TOKENS_BEFORE_COMPACT = unlimited(95_000);
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
 
 const run = promisify(execFile);
@@ -200,4 +202,12 @@ async function compact(input: CompactInput): Promise<void> {
 }
 
 /** The launch half of the plug-in. */
-export const launch: Launch = { binary, fetch: fetchBinary, seed, env, resume, compact };
+export const launch: Launch = {
+  binary,
+  fetch: fetchBinary,
+  seed,
+  env,
+  resume,
+  compact,
+  tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
+};

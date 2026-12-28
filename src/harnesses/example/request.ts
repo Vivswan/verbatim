@@ -4,15 +4,17 @@
 // what comes back carries the spelling the wire will have (a lone text as a bare string, a listed one with its
 // type marker) and equals what the recorder keeps of the live call.
 
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Action, AtifTrajectory, ContentPart, Step } from "../../atif/records.ts";
+import { isPresent } from "../../fs.ts";
 import type { JsonObject } from "../../json.ts";
 import type { Profile, SlotValues } from "../../profile/records.ts";
+import { spanNamer } from "../../profile/unstable.ts";
 import { anthropic } from "../../request/dialects/anthropic.ts";
 import type { Message, Part, Request, ToolResultPart } from "../../request/records.ts";
 import type { Placement, SessionDocument, Turn } from "../records.ts";
-import { AGENTS_FILE, EXAMPLE_MAX_TOKENS, type Framing } from "./records.ts";
+import { AGENTS_FILE, EXAMPLE_MAX_TOKENS, type Framing, LOCAL_COMMAND_PREFIX } from "./records.ts";
 
 /** The model a document's first trajectory names, or none. */
 export function modelOf(document: AtifTrajectory): string | undefined {
@@ -23,7 +25,7 @@ export function modelOf(document: AtifTrajectory): string | undefined {
 export function promptFor(base: string, workspace: string): string {
   const agents = resolve(workspace, AGENTS_FILE);
 
-  return existsSync(agents) ? `${base}\n\n${readFileSync(agents, "utf8")}` : base;
+  return isPresent(agents) ? `${base}\n\n${readFileSync(agents, "utf8")}` : base;
 }
 
 // An empty user text is refused here, where it is named, rather than posted as a message with no content.
@@ -157,6 +159,12 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
 ): Request {
+  if (turn.type === "user" && turn.text.startsWith(LOCAL_COMMAND_PREFIX)) {
+    throw new Error(
+      `the example answers ${JSON.stringify(turn.text)} itself and makes no model call, so there is no request to derive`,
+    );
+  }
+
   const live = turn.type === "compact" ? profile.request.compact : profile.request.turn;
   if (live === null) throw new Error("the profile holds no compaction request to clone");
 
@@ -169,3 +177,9 @@ export function deriveRequest(
 
   return anthropic.parse(anthropic.render(cloned), profile.harness);
 }
+
+/**
+ * The example's prompt and messages never vary between two runs, so a place that did is a defect of the script:
+ * with no rule, the namer refuses every variation, quoting both runs' slices.
+ */
+export const unstableSpan = spanNamer([]);

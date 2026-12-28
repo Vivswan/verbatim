@@ -50,6 +50,7 @@ import type {
   TrajectoryExtension,
   TurnContextLine,
 } from "../records.ts";
+import { files } from "./locate.ts";
 import { readRollout, refusal } from "./rollout.ts";
 import { blockKind, bytesOfDataUrl, imageSourceOf, parsedObject } from "./util.ts";
 
@@ -464,4 +465,15 @@ export async function read(path: string): Promise<SessionDocument> {
   };
 
   return { trajectory: document, blobs: walk.blobs as Blobs };
+}
+
+/**
+ * The thread under `home` with `id` as one document, or nothing when the home holds no rollout for it yet.
+ *
+ * @throws {Error} the sessions directory cannot be read, or the rollout is not one this version writes
+ */
+export async function readSession(home: string, id: string): Promise<SessionDocument | undefined> {
+  const [path] = files(home, id);
+
+  return path === undefined ? undefined : read(path);
 }

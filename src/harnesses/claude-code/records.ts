@@ -22,6 +22,9 @@ export const SUBAGENTS_DIR = "subagents";
 /** The suffix of a session file and of a sidechain's transcript. */
 export const SESSION_SUFFIX = ".jsonl";
 
+/** What a session id may be: a UUID, the one name the harness gives a session file, so an id names a file and nothing beyond it. */
+export const SESSION_ID_GRAMMAR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** The suffix of the file beside a sidechain transcript that describes the agent. */
 export const SUBAGENT_META_SUFFIX = ".meta.json";
 

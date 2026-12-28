@@ -1,8 +1,9 @@
 // The launch's environment and binary lookup: the config file env() writes points every provider call at the
 // recorder, pins the one model for the turn and the three side agents, keeps the context limit above the output
-// limit so a reported usage can cross it, and the variables confine the harness to the temp home; binary() reports
-// the version from PATH or nothing. A pin that stopped reaching the harness would pass the unit tier and only
-// show in a real run.
+// limit so a reported usage can cross it, and the variables confine the harness to the temp home; the tokens the
+// probe reports before a compaction stay between the answer measured not to compact and the window, so the harness
+// compacts at the compact turn and not inside the one before; binary() reports the version from PATH or nothing. A
+// pin that stopped reaching the harness would pass the unit tier and only show in a real run.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,8 @@ import { join } from "node:path";
 import { launch } from "../../../src/harnesses/opencode/launch.ts";
 
 const BINARY = "opencode";
+// The input tokens an answer reported that the harness did not compact at the next turn (GAPS.md's compaction row).
+const MEASURED_NOT_COMPACTED = 2000;
 
 test("env writes the config that points the harness at the recorder and confines it to the home", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-env-"));
@@ -56,6 +59,8 @@ test("env writes the config that points the harness at the recorder and confines
 
     const limit = settings?.models["probe-model"]?.limit;
     expect((limit?.context ?? 0) > (limit?.output ?? 0)).toBe(true);
+    expect(launch.tokensBeforeCompact).toBeGreaterThan(MEASURED_NOT_COMPACTED);
+    expect(launch.tokensBeforeCompact).toBeLessThan(limit?.context ?? 0);
     expect([config.update, config.share]).toEqual(["disable", "disabled"]);
   } finally {
     rmSync(home, { recursive: true, force: true });

@@ -5,7 +5,8 @@
 import { expect, test } from "bun:test";
 import { profileOf } from "../../../src/profile/records.ts";
 import { EXAMPLE_FIELDS } from "../../profile/profiles.ts";
-import { gapKindVerdicts, rowKindsUnder } from "./gaps.ts";
+import { rowKindsUnder } from "../../shared/gaps_rows.ts";
+import { gapKindVerdicts } from "./gaps.ts";
 
 const PAGE = [
   "# Gaps",

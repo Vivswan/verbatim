@@ -10,7 +10,6 @@
 //   VERBATIM_E2E_BINARIES   where a fetched binary lives, one folder per <name>@<pin>
 //   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
 import { expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readAtifFile } from "../../src/atif/read.ts";
@@ -231,7 +230,11 @@ async function sessionRoundTrip(
     fence: profile.fence,
     notice: () => {},
   });
-  const run = await sandbox.run({ turn: SESSION_TURN, sessionId: randomUUID(), turns: [HELLO] });
+  const run = await sandbox.run({
+    turn: SESSION_TURN,
+    sessionId: subject.plugin.session.mint(),
+    turns: [HELLO],
+  });
   if (run.exitCode !== 0) {
     return verdict(label, `the harness's turn exited ${run.exitCode}: ${firstLine(run.stderr)}`);
   }
