@@ -1,6 +1,7 @@
 // The ATIF v1.0 to v1.8 document: its shapes, the parser that holds a JSON value to them and refuses what breaks
 // a v1 rule (naming the suite's v1 slug), and the archival timestamp normalizer, since v1 timestamps are looser
 // than RFC 3339. The upgrade to v2 records lives in v1.ts.
+import { messageOf } from "../error.ts";
 import { isJsonObject, type JsonObject } from "../json.ts";
 import { AtifError, type Finding, type RuleSlug, type StepSource } from "./records.ts";
 import {
@@ -858,7 +859,7 @@ export function parseV1Document(text: string, label: string, warnings: Finding[]
     value = parseJson(body.text);
   } catch (error) {
     if (error instanceof AtifError) throw error;
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = messageOf(error);
     throw new AtifError("invalid-json", `${label}: ${reason}`);
   }
 

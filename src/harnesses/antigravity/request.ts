@@ -11,6 +11,7 @@ import { parse as parseYaml } from "yaml";
 import { modelOf } from "../../atif/model.ts";
 import type { Action, Step } from "../../atif/records.ts";
 import { verbatimExtension } from "../../atif/records.ts";
+import { messageOf } from "../../error.ts";
 import type { JsonObject } from "../../json.ts";
 import { isJsonObject } from "../../json.ts";
 import type { Profile, SlotName, SlotSite, SlotValues } from "../../profile/records.ts";
@@ -155,9 +156,7 @@ function skillOf(dir: string, path: string): Skill {
   try {
     data = head === undefined ? undefined : parseYaml(head);
   } catch (error) {
-    throw new Error(
-      `${path}: frontmatter is not YAML: ${error instanceof Error ? error.message : error}`,
-    );
+    throw new Error(`${path}: frontmatter is not YAML: ${messageOf(error)}`);
   }
   const fields = isJsonObject(data) ? data : {};
 

@@ -4,6 +4,7 @@
 
 import { readFile } from "node:fs/promises";
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
+import { messageOf } from "../../../error.ts";
 import { isJsonObject } from "../../../json.ts";
 import { type BodyLine, CODEX_VERSION, type Rollout, type RolloutLine } from "../records.ts";
 import schema from "./rollout.schema.json" with { type: "json" };
@@ -39,7 +40,7 @@ function parseJson(where: string, text: string): unknown {
   try {
     return JSON.parse(text);
   } catch (error) {
-    throw refusal(where, `not JSON (${error instanceof Error ? error.message : String(error)})`);
+    throw refusal(where, `not JSON (${messageOf(error)})`);
   }
 }
 

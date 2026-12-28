@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { modelOf } from "../atif/model.ts";
+import { messageOf } from "../error.ts";
 import type {
   Binary,
   Placement,
@@ -404,10 +405,6 @@ function unique(gaps: readonly Gap[]): Gap[] {
   for (const gap of gaps) seen.set(`${gap.kind}\n${gap.note}`, gap);
 
   return [...seen.values()];
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 // One derived request per captured turn, against the capture, in the placement the turn ran in, with the message

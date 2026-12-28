@@ -18,6 +18,7 @@ import type {
 } from "../../../atif/records.ts";
 import { verbatimExtension } from "../../../atif/records.ts";
 import type { Mutable } from "../../../atif/util.ts";
+import { messageOf } from "../../../error.ts";
 import { isJsonObject } from "../../../json.ts";
 import type { Profile } from "../../../profile/records.ts";
 import type { Placement, SessionDocument, SessionFiles } from "../../records.ts";
@@ -230,7 +231,7 @@ function timestampOf(path: string, text: string): ProtoTimestamp {
   try {
     return isoToTimestamp(text);
   } catch (error) {
-    return refuse(path, error instanceof Error ? error.message : String(error));
+    return refuse(path, messageOf(error));
   }
 }
 
@@ -259,12 +260,11 @@ function toolCallOf(action: Action): StoredToolCall {
 
 // agy keeps a tool's arguments as strings: text as is, anything else as its JSON.
 function argumentStrings(action: Action): Record<string, string> {
-  const strings: Record<string, string> = {};
-  for (const [key, value] of Object.entries(action.arguments ?? {})) {
-    strings[key] = typeof value === "string" ? value : JSON.stringify(value);
-  }
-
-  return strings;
+  return Object.fromEntries(
+    Object.entries(action.arguments ?? {}).map(
+      ([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)] as const,
+    ),
+  );
 }
 
 // agy names its models by an enum; a name outside it is kept as the model info's free-text name.
@@ -289,11 +289,12 @@ function count(path: string, value: number | undefined): string | undefined {
 }
 
 function usageOf(step: Step, path: string): ModelUsage | undefined {
-  const usage: Fields = {};
-  for (const [field, stored] of USAGE_FIELDS) {
+  const counts = USAGE_FIELDS.flatMap(([field, stored]) => {
     const value = count(`${path}.metrics.${field}`, step.metrics?.[field]);
-    if (value !== undefined) usage[stored] = value;
-  }
+
+    return value === undefined ? [] : [[stored, value] as const];
+  });
+  const usage: Fields = Object.fromEntries(counts);
   if (step.metrics?.response_id !== undefined) usage.response_id = step.metrics.response_id;
 
   return Object.keys(usage).length === 0 ? undefined : (usage as ModelUsage);

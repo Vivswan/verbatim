@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
 import { parseAtifV2 } from "../../../atif/read.ts";
 import type { Sha256Urn } from "../../../atif/records.ts";
+import { messageOf } from "../../../error.ts";
 import { isPresent } from "../../../fs.ts";
 import { isJsonObject } from "../../../json.ts";
 import type { SessionDocument } from "../../records.ts";
@@ -40,7 +41,7 @@ export function splitSessionFile(text: string, path: string): SessionText {
   try {
     value = JSON.parse(text);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = messageOf(error);
     throw new Error(`${path} is not an example session file: ${detail}`);
   }
 

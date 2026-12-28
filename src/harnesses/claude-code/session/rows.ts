@@ -3,6 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { getInUnsafe } from "@thi.ng/paths";
+import { messageOf } from "../../../error.ts";
 import { isJsonObject } from "../../../json.ts";
 import {
   type ApiRequestBlobRow,
@@ -234,10 +235,7 @@ export function readRows(file: string): Line[] {
     try {
       value = JSON.parse(raw);
     } catch (error) {
-      throw new StoreError(
-        where,
-        `not JSON: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      throw new StoreError(where, `not JSON: ${messageOf(error)}`);
     }
 
     lines.push({ row: rowOf(value, where), line: where.line });

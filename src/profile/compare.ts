@@ -5,6 +5,7 @@
 // takes the live text before the render, and so does a message text part that differs only inside the spans the
 // two probe runs showed vary in it (a wall clock stamped into the turn). What remains is the open gaps that turn
 // derived off, and the diff a check prints.
+import { messageOf } from "../error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../json.ts";
 import type { Dialect, Message, Request, SystemBlock } from "../request/records.ts";
 import { type DiffEntry, renderDiff, structuralDiff } from "./diff.ts";
@@ -200,7 +201,7 @@ function rendered(request: Request, dialect: Dialect): JsonObject | string {
   try {
     return dialect.render(request);
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return messageOf(error);
   }
 }
 
@@ -210,7 +211,7 @@ function parsed(wire: JsonObject, dialect: Dialect, harness: Request["harness"])
   try {
     return dialect.parse(wire, harness);
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return messageOf(error);
   }
 }
 

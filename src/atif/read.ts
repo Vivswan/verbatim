@@ -3,6 +3,7 @@
 // makes the body records authoritative, and the writer rebuilds it. readAtifFile detects the format first.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
+import { messageOf } from "../error.ts";
 import { isJsonObject, type JsonObject } from "../json.ts";
 import { type BlobStore, isArchive, openBlobDirectory, readArchive } from "./blobs.ts";
 import { type AtifFormat, detectAtifFormat } from "./detect.ts";
@@ -95,7 +96,7 @@ function parseLine(raw: string, line: number): JsonObject {
     value = parseJson(raw, line);
   } catch (error) {
     if (error instanceof AtifError) throw error;
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = messageOf(error);
     throw new AtifError("invalid-json", reason, line);
   }
 

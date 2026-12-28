@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createSync, entriesSync, WriteEntry } from "tar";
+import { messageOf } from "../error.ts";
 import { AtifError, type Sha256Urn } from "./records.ts";
 
 const DIGEST = /^urn:sha256:([0-9a-f]{64})$/;
@@ -174,7 +175,7 @@ export function readArchive(bytes: Uint8Array): AtifArchive {
     }
   } catch (error) {
     if (error instanceof AtifError) throw error;
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = messageOf(error);
     throw new AtifError("invalid-document-framing", `the archive could not be read: ${reason}`);
   }
 

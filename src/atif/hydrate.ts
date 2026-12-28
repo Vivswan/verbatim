@@ -131,15 +131,14 @@ function tokenTotals(
   entries: readonly (StepMetrics | GranularTokenUsage)[],
   prefix: "" | "total_",
 ): Record<string, number> {
-  const totals: Record<string, number> = {};
-
-  for (const field of TOKEN_FIELDS) {
+  const totals = TOKEN_FIELDS.flatMap((field) => {
     const values = entries.map((entry) => entry[field]).filter((value) => value !== undefined);
-    if (values.length === 0) continue;
-    totals[`${prefix}${field}`] = values.reduce((sum, value) => sum + value, 0);
-  }
+    if (values.length === 0) return [];
 
-  return totals;
+    return [[`${prefix}${field}`, values.reduce((sum, value) => sum + value, 0)] as const];
+  });
+
+  return Object.fromEntries(totals);
 }
 
 function granularRollup(metricsList: readonly StepMetrics[]): GranularTokenUsage[] {

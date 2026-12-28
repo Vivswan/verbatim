@@ -137,15 +137,17 @@ function decodeStep(row: RawStepRow, path: string): StoredStep {
   const problem = disagreement(row, payload);
   if (problem !== undefined) refuse(path, `step ${row.idx}: payload ${problem}`);
 
-  const columns: Mutable<StepColumns> = {
+  const blobs = BLOB_COLUMNS.flatMap((name) => {
+    const blob = row[name];
+
+    return blob === null ? [] : [[name, blobToBase64(blob)] as const];
+  });
+  const columns: StepColumns = {
     idx: row.idx,
     step_format: row.step_format,
     has_subtrajectory: row.has_subtrajectory,
+    ...Object.fromEntries(blobs),
   };
-  for (const name of BLOB_COLUMNS) {
-    const blob = row[name];
-    if (blob !== null) columns[name] = blobToBase64(blob);
-  }
 
   return { columns, payload };
 }

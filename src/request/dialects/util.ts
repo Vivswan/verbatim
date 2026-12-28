@@ -232,12 +232,11 @@ export function wire(
   fields: Readonly<Record<string, JsonValue | undefined>>,
   extras: Extras = {},
 ): JsonObject {
-  const object: Record<string, JsonValue> = { ...extras };
-  for (const [key, value] of Object.entries(fields)) {
-    if (value !== undefined) object[key] = value;
-  }
+  const defined = Object.entries(fields).filter(
+    (entry): entry is [string, JsonValue] => entry[1] !== undefined,
+  );
 
-  return object;
+  return { ...extras, ...Object.fromEntries(defined) };
 }
 
 /** The record with its undefined fields dropped, so an absent optional never shows as a key. */

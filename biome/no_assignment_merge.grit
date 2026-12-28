@@ -160,10 +160,8 @@ pattern declared_as_plain_literal() {
   }
 }
 
-// Element assignment reports at warn, not error, only because src/ still holds sites of that shape (keys from
-// constant lists, never data).
-predicate report($span, $severity) {
-  register_diagnostic(span=$span, message="a merge by assignment goes through the __proto__ setter and drops that key: build the object with Object.fromEntries, or merge into Object.create(null)", severity=$severity)
+predicate report($span) {
+  register_diagnostic(span=$span, message="a merge by assignment goes through the __proto__ setter and drops that key: build the object with Object.fromEntries, or merge into Object.create(null)", severity="error")
 }
 
 or {
@@ -175,10 +173,10 @@ or {
       plain_literal_value(),
       declared_as_plain_literal()
     },
-    report($call, "error")
+    report($call)
   },
   `$target[$key] = $value` as $assignment where {
     $target <: declared_as_plain_literal(),
-    report($assignment, "warn")
+    report($assignment)
   }
 }

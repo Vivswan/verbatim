@@ -249,12 +249,14 @@ function environmentOf(extra: JsonObject): EnvironmentDefinition | undefined {
   if (typeof extra.cwd === "string") environment.cwd = extra.cwd;
 
   if (isJsonObject(extra.git)) {
-    const vcs: Mutable<VcsMetadata> = { system: "git" };
-    for (const key of ["repo_uri", "root_dir", "branch", "commit"] as const) {
-      const value = extra.git[key];
-      if (typeof value === "string") vcs[key] = value;
-    }
-    if (typeof extra.git.dirty === "boolean") vcs.dirty = extra.git.dirty;
+    const git = extra.git;
+    const strings = (["repo_uri", "root_dir", "branch", "commit"] as const).flatMap((key) => {
+      const value = git[key];
+
+      return typeof value === "string" ? [[key, value] as const] : [];
+    });
+    const vcs: Mutable<VcsMetadata> = { system: "git", ...Object.fromEntries(strings) };
+    if (typeof git.dirty === "boolean") vcs.dirty = git.dirty;
     environment.vcs = vcs;
   }
 
@@ -373,9 +375,9 @@ function promoteTokens<P extends TokenPrefix>(
     }
   }
 
-  const promoted: Record<string, number> = {};
+  const promoted = new Map<string, number>();
   const promote = (field: TokenField, value: number | undefined): void => {
-    if (value !== undefined) promoted[`${prefix}${field}`] = value;
+    if (value !== undefined) promoted.set(`${prefix}${field}`, value);
   };
   const inputName = `${where} ${label}.${prefix}input_tokens`;
   const outputName = `${where} ${label}.${prefix}output_tokens`;
@@ -385,7 +387,7 @@ function promoteTokens<P extends TokenPrefix>(
     const what = `${where} ${label}.${prefix}cached_tokens=${cached} to ${prefix}cache_read_tokens`;
     promote("cache_read_tokens", withinRoom(ctx, what, cached, input, inputName));
   }
-  if (extra === undefined) return promoted as PromotedTokens<P>;
+  if (extra === undefined) return Object.fromEntries(promoted) as PromotedTokens<P>;
 
   const source = `${where} ${label}.extra`;
   const cacheWrite = findAlias(
@@ -397,7 +399,7 @@ function promoteTokens<P extends TokenPrefix>(
   );
   if (cacheWrite !== undefined) {
     const [alias, value] = cacheWrite;
-    const read = promoted[`${prefix}cache_read_tokens`] ?? 0;
+    const read = promoted.get(`${prefix}cache_read_tokens`) ?? 0;
     const room = input === undefined ? undefined : input - read;
     const what = `${where} ${label}.extra.${alias}=${value} to ${prefix}cache_write_tokens`;
     promote("cache_write_tokens", withinRoom(ctx, what, value, room, inputName));
@@ -416,7 +418,7 @@ function promoteTokens<P extends TokenPrefix>(
     promote("reasoning_tokens", withinRoom(ctx, what, value, output, outputName));
   }
 
-  return promoted as PromotedTokens<P>;
+  return Object.fromEntries(promoted) as PromotedTokens<P>;
 }
 
 function costSource(extra: JsonObject | undefined): string | undefined {

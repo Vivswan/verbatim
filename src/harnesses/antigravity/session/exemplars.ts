@@ -52,12 +52,9 @@ const BLANKED_BODY: Readonly<Record<string, readonly string[]>> = {
 const BLANKED_TRAJECTORY = ["created_at", "root_conversation_id", "initialization_state_id"];
 
 function without(record: object, keys: readonly string[]): JsonObject {
-  const kept: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record)) {
-    if (!keys.includes(key)) kept[key] = value;
-  }
-
-  return kept as JsonObject;
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => !keys.includes(key)),
+  ) as JsonObject;
 }
 
 function blankedPayload(payload: StepPayload): StepPayload {
@@ -67,11 +64,12 @@ function blankedPayload(payload: StepPayload): StepPayload {
   const body = payload.step;
   const held =
     body === undefined ? undefined : (payload as unknown as Record<string, unknown>)[body];
-  if (body !== undefined && typeof held === "object" && held !== null) {
-    blanked[body] = without(held, BLANKED_BODY[body] ?? []);
-  }
+  const blankedBody =
+    body !== undefined && typeof held === "object" && held !== null
+      ? { [body]: without(held, BLANKED_BODY[body] ?? []) }
+      : {};
 
-  return blanked as unknown as StepPayload;
+  return { ...blanked, ...blankedBody } as unknown as StepPayload;
 }
 
 function blankedStep(step: StoredStep): JsonObject {
@@ -102,13 +100,13 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   if (path === undefined) throw new Error(`conversation ${files.sessionId} has no database path`);
 
   const conversation = readConversation(path);
-  const found: Record<string, JsonObject> = {
-    [EXEMPLAR.trajectoryMetadata]: blankedTrajectory(conversation.metadata),
-  };
+  const found = new Map<string, JsonObject>([
+    [EXEMPLAR.trajectoryMetadata, blankedTrajectory(conversation.metadata)],
+  ]);
   for (const step of conversation.steps) {
     const kind = KIND_OF_TYPE[step.payload.type as StepKind];
-    if (kind !== undefined && !(kind in found)) found[kind] = blankedStep(step);
+    if (kind !== undefined && !found.has(kind)) found.set(kind, blankedStep(step));
   }
 
-  return found;
+  return Object.fromEntries(found);
 }

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { Blobs } from "../../../atif/blobs.ts";
 import type { TrajectoryWithSteps } from "../../../atif/records.ts";
 import { verbatimExtension } from "../../../atif/records.ts";
+import { messageOf } from "../../../error.ts";
 import type { Placement, SessionDocument, Turn } from "../../../harnesses/records.ts";
 import type { JsonObject } from "../../../json.ts";
 import { isJsonObject } from "../../../json.ts";
@@ -205,9 +206,7 @@ function deviceId(home: string): string {
   try {
     parsed = JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
-    throw new Error(
-      `${file} is not JSON: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw new Error(`${file} is not JSON: ${messageOf(error)}`);
   }
 
   return isJsonObject(parsed) && typeof parsed.userID === "string" ? parsed.userID : "";

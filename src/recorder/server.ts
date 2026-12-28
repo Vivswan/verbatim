@@ -15,6 +15,7 @@ import {
 } from "node:http";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
+import { messageOf } from "../error.ts";
 import type { JsonObject } from "../json.ts";
 import { parseCount } from "../request/dialects/anthropic.ts";
 import type { DialectName, HarnessId, Request } from "../request/records.ts";
@@ -115,18 +116,18 @@ async function readArrival(request: IncomingMessage): Promise<Arrival> {
   try {
     return { ...head, body: await text(request) };
   } catch (error) {
-    return { ...head, body: null, failure: asError(error).message };
+    return { ...head, body: null, failure: messageOf(error) };
   }
 }
 
 function keptHeaders(headers: IncomingHttpHeaders): Record<string, string> {
-  const kept: Record<string, string> = {};
-  for (const name of KEPT_HEADERS) {
+  const kept = KEPT_HEADERS.flatMap((name) => {
     const value = headers[name];
-    if (typeof value === "string") kept[name] = value;
-  }
 
-  return kept;
+    return typeof value === "string" ? [[name, value] as const] : [];
+  });
+
+  return Object.fromEntries(kept);
 }
 
 function json(status: number, body: JsonObject, contentType = JSON_TYPE): Reply {

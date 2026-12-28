@@ -37,11 +37,11 @@ const PLANTED: Record<string, { source: string[]; diagnostics: string[] }> = {
       "  return target;",
       "}",
     ],
-    diagnostics: ["warning@3"],
+    diagnostics: ["error@3"],
   },
   "src/exported_literal.ts": {
     source: [OUTER, "Object.assign(target, { a: 1 });", 'target["b"] = 2;'],
-    diagnostics: ["error@2", "warning@3"],
+    diagnostics: ["error@2", "error@3"],
   },
   "src/asserted_literal.ts": {
     source: [
@@ -53,7 +53,7 @@ const PLANTED: Record<string, { source: string[]; diagnostics: string[] }> = {
       "  return Object.assign({} satisfies Record<string, number>, target, chained);",
       "}",
     ],
-    diagnostics: ["warning@3", "warning@5", "error@6"],
+    diagnostics: ["error@3", "error@5", "error@6"],
   },
   "src/proto_not_null.ts": {
     source: [
@@ -146,7 +146,7 @@ const PLANTED: Record<string, { source: string[]; diagnostics: string[] }> = {
       "  bag[key] = 1;",
       "}",
     ],
-    diagnostics: ["warning@10"],
+    diagnostics: ["error@10"],
   },
   "src/callback_type_parameter.ts": {
     source: [
@@ -176,7 +176,7 @@ const PLANTED: Record<string, { source: string[]; diagnostics: string[] }> = {
       "  }",
       "}",
     ],
-    diagnostics: ["warning@4"],
+    diagnostics: ["error@4"],
   },
   "src/rest_and_catch.ts": {
     source: [

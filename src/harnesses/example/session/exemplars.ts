@@ -60,18 +60,18 @@ function recordsOf(atif: string): unknown[] {
  * @throws {Error} a file is unreadable or not a session file
  */
 export async function exemplars(files: SessionFiles): Promise<Exemplars> {
-  const found: Record<string, JsonObject> = {};
+  const found = new Map<string, JsonObject>();
   for (const path of files.paths) {
     const { atif } = splitSessionFile(await readFile(path, "utf8"), path);
     for (const record of recordsOf(atif)) {
       if (!isJsonObject(record)) continue;
 
       const kind = kindOf(record);
-      if (kind === undefined || kind in found) continue;
+      if (kind === undefined || found.has(kind)) continue;
 
-      found[kind] = blanked(record) as JsonObject;
+      found.set(kind, blanked(record) as JsonObject);
     }
   }
 
-  return found;
+  return Object.fromEntries(found);
 }

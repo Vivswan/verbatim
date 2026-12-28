@@ -131,10 +131,9 @@ function echoedValue(field: Echoed, value: JsonValue | undefined): JsonValue {
 
 function echoed(request: Request): JsonObject {
   const wire = openaiResponses.render(request);
-  const fields: Record<string, JsonValue> = { ...FIXED };
-  for (const field of ECHOED) fields[field.name] = echoedValue(field, wire[field.name]);
+  const echoes = ECHOED.map((field) => [field.name, echoedValue(field, wire[field.name])] as const);
 
-  return fields;
+  return { ...FIXED, ...Object.fromEntries(echoes) };
 }
 
 function envelope(

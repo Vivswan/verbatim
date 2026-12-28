@@ -23,6 +23,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../atif/records.ts";
+import { messageOf } from "../../../error.ts";
 import { isPresent } from "../../../fs.ts";
 import { isJsonObject, type JsonObject } from "../../../json.ts";
 import { anthropic } from "../../../request/dialects/anthropic.ts";
@@ -589,10 +590,7 @@ function metaOf(file: string): SubagentMeta | undefined {
   try {
     parsed = JSON.parse(readFileSync(metaPath, "utf8"));
   } catch (error) {
-    throw new StoreError(
-      where,
-      `not JSON: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw new StoreError(where, `not JSON: ${messageOf(error)}`);
   }
 
   if (!isJsonObject(parsed) || typeof parsed.toolUseId !== "string") {

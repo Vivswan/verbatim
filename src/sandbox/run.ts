@@ -5,6 +5,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { messageOf } from "../error.ts";
 import { isJsonObject } from "../json.ts";
 import { cacheRoot, type Fence } from "../profile/records.ts";
 import { fenceHolds, parseNetworkCheck } from "./fence/network.ts";
@@ -128,7 +129,7 @@ async function readResult(path: string, collected: Collected, fence: Fence): Pro
   try {
     return insideResultOf(JSON.parse(text), fence);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = messageOf(error);
     throw new Error(`${path} (exit ${collected.code}): ${reason}: ${text}`);
   }
 }

@@ -44,12 +44,9 @@ const BLANK_DATA_KEYS = [
 ] as const;
 
 function blanked(row: JsonObject, keys: readonly string[]): JsonObject {
-  const copy: Record<string, unknown> = { ...row };
-  for (const key of keys) {
-    if (key in copy) copy[key] = null;
-  }
-
-  return copy as JsonObject;
+  return Object.fromEntries(
+    Object.entries(row).map(([key, value]) => [key, keys.includes(key) ? null : value] as const),
+  );
 }
 
 function dataExemplar(
@@ -110,15 +107,16 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   };
   if (project !== undefined) found.project = blanked(project, BLANK_PROJECT_COLUMNS);
 
-  for (const kind of MESSAGE_KINDS) {
+  const messages = MESSAGE_KINDS.flatMap((kind) => {
     const data = dataExemplar(db, "session_message", "type", kind);
-    if (data !== undefined) found[`message.${kind}`] = data;
-  }
 
-  for (const kind of PART_KINDS) {
+    return data === undefined ? [] : [[`message.${kind}`, data] as const];
+  });
+  const parts = PART_KINDS.flatMap((kind) => {
     const data = dataExemplar(db, "session_part", "type", kind);
-    if (data !== undefined) found[`part.${kind}`] = data;
-  }
 
-  return found;
+    return data === undefined ? [] : [[`part.${kind}`, data] as const];
+  });
+
+  return { ...found, ...Object.fromEntries(messages), ...Object.fromEntries(parts) };
 }

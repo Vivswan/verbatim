@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { platform, release } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { messageOf } from "../error.ts";
 import type { Harness } from "../harnesses/records.ts";
 import { HARNESSES } from "../harnesses/registry.ts";
 import { startRecorder } from "../recorder/server.ts";
@@ -20,10 +21,6 @@ function harnessNamed(name: string): Harness {
   if (harness === undefined) throw new Error(`no harness named ${name}`);
 
   return harness;
-}
-
-function failureOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 // The recorder is on record from the moment it starts, so a plug-in that throws after it leaves its log readable.
@@ -60,7 +57,7 @@ async function drive(
 
     return { outcome: "ran", os, recorder: started };
   } catch (error) {
-    return { outcome: "stopped", os, recorder: started, failure: failureOf(error) };
+    return { outcome: "stopped", os, recorder: started, failure: messageOf(error) };
   }
 }
 
@@ -80,7 +77,7 @@ export async function runInside(input: InsideInput): Promise<InsideResult> {
   try {
     return await drive(input, os, check);
   } catch (error) {
-    return { outcome: "refused", os, failure: failureOf(error) };
+    return { outcome: "refused", os, failure: messageOf(error) };
   }
 }
 

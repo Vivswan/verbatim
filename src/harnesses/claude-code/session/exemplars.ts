@@ -4,6 +4,7 @@
 // shape ride along because they carry the version's own system prompt; nothing else of the probe's is kept.
 
 import { readFileSync } from "node:fs";
+import { messageOf } from "../../../error.ts";
 import type { SessionFiles } from "../../../harnesses/records.ts";
 import type { JsonObject } from "../../../json.ts";
 import { isJsonObject } from "../../../json.ts";
@@ -146,10 +147,7 @@ function metaExemplar(files: SessionFiles): JsonObject | undefined {
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
-    throw new StoreError(
-      { file: path, line: 1 },
-      `not JSON: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw new StoreError({ file: path, line: 1 }, `not JSON: ${messageOf(error)}`);
   }
 
   return isJsonObject(parsed) ? (blanked(parsed) as JsonObject) : undefined;
