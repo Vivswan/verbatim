@@ -1,6 +1,7 @@
 // How codex-cli is found, fetched, pointed at the recorder, and driven. `binary` reads the version the codex on
 // PATH prints. `fetch` unpacks the platform package from the npm registry (the @openai/codex package itself is a
-// launcher; the binary lives in the -<os>-<arch> package beside it; CODEX_NPM_REGISTRY names another registry
+// launcher; the binary lives in the -<os>-<arch> package beside it, and a link at the folder's top names it for
+// `binary`; CODEX_NPM_REGISTRY names another registry
 // root, for a mirror or a test), never on win32, where the sandbox has no fence. `env` writes the config.toml a private CODEX_HOME reads: the endpoint, the model, analytics and web
 // search off, a low auto-compact limit. `resume` runs one more turn headless, seeding a session_meta line first
 // when the home holds no thread under the id, which is how a session starts under an id the caller chose.
@@ -9,13 +10,14 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, constants, mkdir, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { access, constants, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { extract } from "tar";
 import which from "which";
 import type { Binary, CompactInput, EnvInput, Launch, ResumeInput } from "../records.ts";
 import { MODEL_PROVIDER } from "./records.ts";
-import { locate, RolloutNotFound } from "./session/locate.ts";
+import { locate } from "./session/locate.ts";
 import { writeSeed } from "./session/write.ts";
 
 const BINARY_NAME = "codex";
@@ -141,19 +143,8 @@ async function unpackedBinary(into: string, triple: string): Promise<string> {
   return path;
 }
 
-function hasSession(home: string, id: string): boolean {
-  try {
-    locate(home, id);
-    return true;
-  } catch (error) {
-    if (error instanceof RolloutNotFound) return false;
-
-    throw error;
-  }
-}
-
 async function turn(input: ResumeInput): Promise<void> {
-  if (!hasSession(input.home, input.sessionId)) {
+  if (!existsSync(locate(input.home, input.sessionId))) {
     await writeSeed(input.home, input.sessionId, input.workspace, input.binary.version);
   }
 
@@ -191,6 +182,12 @@ export const launch: Launch = {
     if (reported !== version) {
       throw new Error(`${path} reports codex-cli ${reported}, not the ${version} that was fetched`);
     }
+
+    // The executable stays in the package, beside the files it finds by its own path; a link at the folder's top
+    // is what `binary` finds with the folder on PATH.
+    const link = join(into, BINARY_NAME);
+    await rm(link, { force: true });
+    await symlink(relative(into, path), link);
 
     return { path, version: reported };
   },

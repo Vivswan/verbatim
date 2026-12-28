@@ -44,38 +44,80 @@ Nothing measured yet.
 
 ## codex
 
-Settled by running codex-cli 0.179.0 in a private `CODEX_HOME` against the recorder inside the network fence (`unshare --user --map-root-user --net`, loopback raised). No vendor page documents these; the CLI reference and the configuration reference establish the commands and keys, and the probe, then the profile build against the installed binary, is the evidence for how this version behaves:
+Measured by the profile build of codex-cli 0.179.0: the binary from the npm platform package, run inside the `unshare` fence against the recorder, the two probe suites twice and the writer suite once, then `request --check` over `from` of the probe's own rollouts. No vendor page documents these; where a row names the Codex source it is the `rust-v0.179.0` tag:
 
 - `index` `exec resume <id>` reads the rollout file alone: a home holding only the file resumed, and a file stripped to its `session_meta`, `turn_context`, and `response_item` lines resumed too; an id with no file fails with "no rollout found for thread id"
-- `compaction` auto-compaction fires at the start of the next resumed turn once the last reported `total_tokens` passed `model_auto_compact_token_limit` in config.toml: a run with the key set and a total over it compacted, the same thread resumed without the key did not, and it never fires inside the turn that crossed the limit
-- `compaction-record` the record is one `compacted` line holding `message`, `replacement_history`, `replacement_history_metadata`, the window ids, and `latest_token_usage_record`; the compaction request carries the prompt as a user item with `tools: []` and `parallel_tool_calls: false`
-- `resume` `exec resume` ran in the process's working directory: `-C <dir>` was accepted before `resume` and rejected after it, and the launcher passes no `-C`, running the binary in the workspace instead; the base developer item is sent with a name-based id Codex derives per thread, not the stored one; the headless flags are accepted both before `resume` (the documented place) and after it, and the launcher puts them before
+- `compaction` auto-compaction fires at the start of the next resumed turn once the last reported `total_tokens` passed `model_auto_compact_token_limit` in config.toml: the probe's compact step, after a reply whose synthetic usage reports 95000 input and 40 output tokens, drew the compaction request first; it never fires inside the turn that crossed the limit
+- `compaction-record` the record is one `compacted` line holding `message`, `replacement_history`, `replacement_history_metadata`, `retained_context`, the window ids, and `latest_token_usage_record`; the compaction request carries the prompt as a user item without an id, with `tools: []` and `parallel_tool_calls: false`
+- `compaction-replay` Codex applies its own `compacted` line on resume: the next turn carried the replacement history (the first user message, fresh block items with new ids, the other user messages, the summary) and window 1. A `compacted` line `to` built was not applied: Codex sent the full history before it and kept window 0
+- `resume` `exec resume` ran in the process's working directory: `-C <dir>` was accepted before `resume` and rejected after it, and the launcher passes no `-C`, running the binary in the workspace instead; the headless flags are accepted both before `resume` (the documented place) and after it, and the launcher puts them before
+- `base-instructions` the base developer step is the one source of the base instructions on write and in the derived request; `session_meta.base_instructions` and `agent.system_instructions` mirror it on read, and a disagreement is refused by name. Codex rebuilds the item on every request under `msg_` plus the v5 UUID of the text under the v5 UUID of the thread id in the OID namespace (thread-context-ids in the source; three threads checked)
+- `world-state` Codex records a `world_state` per key and, at a turn, injects the blocks whose state moved: the skills listing and the permissions in one developer item, the AGENTS.md text and the environment in one user item; every block where the rollout keeps no state. Both follow the history: the developer item first in a thread's first context, the user item first after a stored state
+- `skills` the roots in Codex's order: the home's `skills`, the OS home's `.agents/skills` (the sandbox's OS home is the harness home), the home's `skills/.system`, then `.agents/skills` from the project root (`.git`) down to the workspace; a root with a listable skill has an alias; entries `- name: (file: rN/path/SKILL.md)` go system root first, project roots, user roots, by name in byte order (`render.rs`; one project root measured)
+- `skill-interface` `policy.allow_implicit_invocation: false` in `agents/openai.yaml` hides a skill (three of the seven installed); an interface file YAML refuses hides nothing, and a `SKILL.md` that is a directory is no skill, both measured against the binary
+- `skill-parser` a SKILL.md counts as Codex's parser accepts it (`skills/src/parser.rs` in the source, held by test): frontmatter between `---` lines, a non-empty description, a name of at most 64 characters falling back to the directory, a plain scalar read as its own text (`007`, `0x10`); a text the deserializer refuses is repaired (a `: ` scalar quoted) and read again
+- `skill-roots` a host root is walked as the source walks it (`loader/discovery.rs`): six directories deep, hidden directories not entered, directory symlinks followed once, file symlinks passed over, every `SKILL.md` found and named by its real directory when unnamed, one reached twice listed under its first root; the system root one level, direct children alone; held by test, since the suite places skills one level down
+- `agents-md` the block holds the home's AGENTS.md trimmed, then the project documents (`AGENTS.override.md` before `AGENTS.md`, root down to the workspace) after `--- project-doc ---`; a text the model had seen another of is announced as a replacement, a text gone as a removal under a heading without the directory (`agents_md.rs` in the source)
+- `agents-md-budget` the project documents share Codex's default `project_doc_max_bytes` of 32768: the one that crosses it is cut at the byte and later ones are skipped (`agents_md.rs` in the source, held by test at the boundary); the home's instructions are outside it
+- `environment` the environment context is re-sent when the date, the timezone, or the shell moved; `from` of the probe's rollout, rewritten by `to` to another sandbox and resumed by `exec resume` without `-C`, drew the skills block and the AGENTS.md removal and no environment block, so the derivation treats a moved cwd as no trigger (see `resume-cwd`)
+- `ids` the writer mints an item's id as the v5 UUID, under the thread, of its step's place, kind, and count, passing over every id the document names, so two writes carry the same item and thread ids (the file name follows the start time); a trajectory id that is no valid UUID becomes a v5 thread id, an upper-case one its lower-case self; turn ids are v7
 - `config` `preferred_auth_method` is ignored at this version with a warning; `--ignore-user-config` would skip the config.toml in the temp home, so it is not passed; a `CODEX_HOME` under the system temp directory draws a warning about PATH aliases and nothing else
 - `seed` a rollout holding one `session_meta` line without `base_instructions` starts a thread under the id in it on `exec resume`, Codex supplying its own prompt; the same line with a hand-written `base_instructions` is refused ("failed to read session metadata"), and a three-field line (`id`, `timestamp`, `cwd`) is refused too; a thread started this way records no base developer item in its rollout
-- `base-instructions` the base developer step is the one source of the base instructions on write and in the derived request; `session_meta.base_instructions` and `agent.system_instructions` mirror it on read, and a document where the step and the mirror differ is refused by name
-- `records` the line kinds at this version are `session_meta`, `turn_context`, `world_state`, `response_item` (with a `metadata` key), `event_msg`, `token_usage_record`, and `compacted`; the Responses request carries no `instructions`, the base instructions being the first developer item in `input`
+- `records` the line kinds at this version are `session_meta`, `turn_context`, `world_state`, `response_item` (with a `metadata` key), `event_msg`, `token_usage_record`, and `compacted`; the Responses request carries no `instructions`, the base instructions being the first developer item in `input`, so the profile's prompt is empty
+- `image` `view_image` on the probe's SVG answers "unable to process image: invalid or unsupported image data"; the probe's files are text, so no image part was produced
+- `fetch` the npm platform package `@openai/codex/-/codex-<version>-<os>-<arch>.tgz` unpacked for linux-x64 to `package/vendor/x86_64-unknown-linux-musl/bin/codex`, which reported the version; the other platforms follow the package's convention
+- `tools` the request offers `exec_command`, `write_stdin`, `view_image`, `list_agent_models` as functions and `message_user`, `multi_agent_v1`, `goals` as namespaces; the recorder's fallback model metadata offered no `apply_patch`
 
 ### slots
 
-- `cwd` the working directory in the session's metadata, each turn context, the AGENTS.md heading, and the environment context
+- `cwd` the workspace path in the AGENTS.md heading, the environment context and its workspace root, and the probe's own call arguments and outputs in the live request
+- `home` the skill roots under the harness's home
+- `model` the model id in the request and in the turn metadata
 - `date` today's date in the environment context
-- `model` the model id in each turn context, each usage record, and the request
 - `shell` the shell the environment context names
-- `home` the skill roots under the harness's home and the workspace
 - `timezone` the IANA zone the environment context names
+- `git` the word `false` where two tool descriptions and the turn metadata spell it; Codex writes no git state at this version, so a workspace holding `.git` would fill `true` into that prose, which the sandbox never exercises
 
 ### unstable
 
-- `uuid` thread, turn, window, and item ids
-- `timestamp` line timestamps and the `create_time` of each item's passthrough
-- `session-id` the thread id, also the cache key and the ids in `client_metadata`
-- `installation-id` the id Codex writes into its home on first run and sends in `client_metadata`
+Nothing measured: codex sends no system prompt, so the build's two-run comparison has no text to compare; the ids Codex mints per turn are the `open` rows below.
 
 ### open
 
-- `resume-delta` what Codex re-injects at the next turn when the world differs from the rollout's last `world_state`: with the lines present and only the home moved, one developer item with the skills block; with no such lines, a developer item (skills, permissions, a skills update) and a user item (AGENTS.md, environment context)
+- `input` the ids Codex mints at the turn: the turn item's and the two injected items' (UUIDv7, random on its side); on the writer suite's compact turn the turn item itself (see `tools`); after a `compacted` line `to` built, the whole list: Codex sends the full history before that line where the derivation sends its replacement history (see `compaction-replay`)
+- `client_metadata` `turn_id`, `root_turn_id`, and the `x-codex-turn-metadata` string, which carries them with a fresh context window id and the turn's start time; after a `compacted` line `to` built, `x-codex-window-id` too: Codex keeps window 0 where the derivation counts that compaction as window 1
+- `tools` the writer suite's compact turn, and `request --compact` on a session whose last reported total is under the 20000 limit, ran as plain turns with the tools: the writer suite's synthetic usage reports 1200 input tokens on the turn before, where the probe runner reports 95000 before a compact step; Codex compacts only past the limit
+- `parallel_tool_calls` the same turn: `true` where the compaction request sends `false`
+
+### unverified
+
+- `compaction` the second probe suite has no compact step, so the build measures one compaction, the first suite's
+- `reasoning` the stored reasoning item is read in the Responses API's shape (`summary`, `content`, `encrypted_content`); the recorder emits none, so no rollout with one has come from the binary
+- `custom-tool` `custom_tool_call` items appear only with a model the binary knows; the fallback metadata offered none
+- `additional-tools` the `additional_tools` item is read whole; its shape has not been seen
+- `numbering` the sampling rules the writer applies to fresh items, the usage record a `compacted` line names, and `root_turn_id` equal to `turn_id` on every record the writer makes follow the hand-authored fixtures; Codex resumed every rollout the writer built
+- `compaction-retention` Codex's own replacement history puts the first user message first, then the fresh block items, the other user messages, and the summary; the writer orders the blocks first and rewrites a kept history that way, which `compaction-replay` shows Codex does not read back
+- `other-roots` the admin root (`/etc/codex/skills`), a project `.codex/skills`, plugin manifests that prefix a skill's name, and the walk's caps (2000 directories, 20000 entries) are in the source and not in the derivation; the sandbox has none of them
+- `os-home` Codex scans the OS home's `.agents/skills` by `HOME`, apart from `CODEX_HOME`; the placement carries the harness home alone and the sandbox makes `HOME` that home, so the derivation scans `<home>/.agents/skills`; a real placement's OS home is no input of the contract, a core gap
+- `resume-cwd` why a rollout resumed in another workspace drew no environment block: Codex's `environment.rs` compares the cwd, and the launcher's `exec resume` passes no `-C`, so the mechanism (the resume keeping the rollout's cwd, or another) is unverified
+- `first-context-order` the developer item before the user item in a thread's first context, the user item first after a stored state, are the two measured combinations; a stored state with every block moved is unmeasured
+- `agents-md-trim` the home's AGENTS.md reaches the block trimmed: the measured bytes say so, the code that trims it in Codex's config loading was not read
+- `skill-descriptions` the listing carries no descriptions under the fallback model metadata; a model Codex knows has a budget from its context window (`render.rs` in the source) and may list them
+- `agents-md-docs` one of the two files alone and documents above the workspace under `.git` follow the source; the build laid both files in the workspace and the home
+- `environment-triggers` the date, the timezone, and the shell as triggers come from the source, which also compares the shell version, whether the date is UTC, the network, the filesystem, and the layout, none of which the derivation compares; the build measured the first context and a moved cwd
+- `compaction-delta` whether the blocks a turn injects precede a compaction that fires at its start; the derivation puts them before the compaction prompt
+- `model-provider` whether a resume accepts a `session_meta` without `model_provider`, which `to` writes for a trajectory whose agent names no provider
+- `metadata` whether a resume accepts the `history_sequence` and `sampled_through_sequence` the writer synthesizes for a fresh item, and items without a passthrough
+- `subagent` `multi_agent_v1` threads as sibling trajectories
+- `git` the environment context inside a git repository, and the `git` slot's word above
+- `token-budget` no budget line appears in any block at this version; `model_context_window` rides only in events
+- `web-search` `web_search = "disabled"` in config.toml stands in for `-c web_search=disabled`
+
+### settled
+
+What `to` and the derivation refuse or leave out by design, each held by the differential in write.test.ts:
+
 - `base-parts` a base instructions step that carries any part past the base text has no derived request: Codex rebuilds the base item on every turn, and what it sends for the other parts is unverified, so the derivation refuses by name while `to` writes the item as the trajectory has it
-- `resume-placement` until that delta is derived, the derivation refuses a placement or a day other than the recorded one, and a trajectory without a stored environment context (one `to` wrote from elsewhere); `to` rewrites the cwd in `session_meta` and each `turn_context` only, the stored blocks and `world_state` keeping their text
 - `arguments-text` a call whose arguments the model wrote as something other than a JSON object has no neutral form; `to` carries the text verbatim and the derivation refuses by the call id
 - `responses-apart` the store tells two responses apart only by the usage record or tool output between them, so `to` refuses an agent step without metrics or output that another agent step follows, rather than write a file that reads back as one step
 - `compaction-usage` a compaction response's own tokens have no record line of their own; Codex's thread totals count them, and `to` writes every record's totals as the sum of the records before it, so a thread total Codex counted past that sum is not reproduced
@@ -85,34 +127,15 @@ Settled by running codex-cli 0.179.0 in a private `CODEX_HOME` against the recor
   - on an action: `event_ids`, `type`, `parent_action_id`, `executor`, `environment_name`, `task_id`, `task_detached`, `errored` (read back only as a non-zero exit code in the output text), `error`, `uri`, `approval`, `canonical`, `model`, `metrics`, `modified_fields`, `extensions`
   - on metrics: `cost_usd`, `cost_source`, `retry_count`, `time_to_first_token_ms`, `duration_ms`, `prompt_token_ids`, `completion_token_ids`, `logprobs`, `granular`, `extensions`; and metrics on a step that is no agent step, since the usage record is the only line that holds them
   - on a compaction: `trigger`, `boundary`, `event_id_start`, `event_id_end`, `step_id_start`, `step_id_end`, `tokens_before`, `tokens_after`, `compaction_trajectory_id`, `extensions`, and the step's own content, actions, and metrics; a compaction without a summary writes an empty one
-  - on a trajectory: `parent_reason`, `parent_event_id`, `parent_action_id`, `parent_step_id`, `parent_steps_excluded`, `ancestor_trajectory_ids`, `child_trajectory_ids`, `trajectory_depth`, `version`, `title`, `principal`, `status`, `error`, `end_time` (read back as the last line's time), `environments`, `first_step_id`, `final_metrics`, `tags`, `notes`, `modified_fields`, `extensions`
+  - on a trajectory: `parent_trajectory_id` (the document's first trajectory without one is the thread, else its first), `parent_reason`, `parent_event_id`, `parent_action_id`, `parent_step_id`, `parent_steps_excluded`, `ancestor_trajectory_ids`, `child_trajectory_ids`, `trajectory_depth`, `version`, `title`, `principal`, `status`, `error`, `end_time` (read back as the last line's time), `environments`, `first_step_id`, `final_metrics`, `tags`, `notes`, `modified_fields`, `extensions`
   - on the agent: `version` (read back as the binary's), `role`, `identifier`, `skills`, `mcp_servers`, `subagents`, `tools`, `modified_fields`, `extensions`; a model on a step without metrics, since the usage record is the only line that names it
   - a custom tool call's arguments past `input` (one without an `input` writes an empty one); the identities past the first of the items a person's or the harness's step was read from, since such a step is one message item
-  - refused by name, on a trajectory: `parent_trajectory_id` (it is then no root to write)
   - refused by name, on a step's model: `provider`, `version`, `reasoning_effort`, `reasoning_budget`, `context_window_tokens`, `supported_modalities`, `parameters`, `identifier`, `extensions` (a usage record names a model, nothing more)
   - refused by name, on the agent's model: `version`, `reasoning_effort`, `reasoning_budget`, `context_window_tokens`, `supported_modalities`, `parameters`, `identifier`, `extensions` (the name reaches the turn contexts and the provider `session_meta.model_provider`, nothing more)
   - refused by name, edits: an action part that names no action of its step; actions on a step that is neither the model's nor a compaction (only a response holds a call item); a kept usage record whose step deleted its model name or response id, which the rollout requires
 - `compaction-turn` `compact` is one more resumed turn with a fixed text, since compaction fires only at the start of a turn; the app server's `thread/compact/start` exists at this version and is unused
 - `line-times` a line carries one timestamp, so `to` gives a call its action's start, an output its action's end, and the step's start and end to its first and last lines otherwise; a step's envelope time on a line an action's own time names, and the end of a one-line step, are not stored
-- `block-by-text` the store marks no harness block; one rule tells a block from a person's text (never the model's output, never a line with a retained source, else by the block's opening text), the reader on a line and the writer and the derivation on a step's parts, so a block edited past its opening reads back as the person's on both sides
-
-### unverified
-
-- `probe` the probe suite has not run under the sandbox; the slots above are what the injected blocks carried, not a measurement over two runs
-- `reasoning` the stored reasoning item is read in the Responses API's shape (`summary`, `content`, `encrypted_content`); the recorder emits none, so no rollout with one has come from the binary
-- `custom-tool` `custom_tool_call` items appear only with a model the binary knows; the fenced probe's fallback metadata offered `exec_command`, `write_stdin`, `view_image`, `list_agent_models`, and three namespace tools, no `apply_patch`
-- `additional-tools` the `additional_tools` item is read whole; its shape has not been seen
-- `numbering` the sampling rules the writer applies to fresh items (a response samples through the item before it, a person's item through the end of the last response), the usage record a `compacted` line's `latest_token_usage_record` names (the record before it, or the compaction response's own), and `root_turn_id` equal to `turn_id` on every record the writer makes follow the hand-authored fixtures until the live build's rollouts settle them
-- `compaction-retention` which items Codex keeps across a compaction (read here as every user-role item and every all-block developer item past the base, of the context before it, so a second compaction carries forward what the first did and the first's summary) follows the hand-authored fixture, which has one compaction
-- `model-provider` whether a resume accepts a `session_meta` without `model_provider`, which `to` writes for a trajectory whose agent names no provider
-- `metadata` whether a resume accepts the `history_sequence` and `sampled_through_sequence` the writer synthesizes for a fresh item, and items without a passthrough
-- `image` `view_image` on the probe's SVG; the binary returned an `input_image` data URL for a PNG
-- `subagent` `multi_agent_v1` threads as sibling trajectories
-- `git` the environment context inside a git repository
-- `token-budget` no budget line appears in any block at this version; `model_context_window` rides only in events
-- `tarball` the platform package's registry URL (`@openai/codex/-/codex-<version>-<os>-<arch>.tgz`) and its gzip framing are what one download of 0.179.0 showed; tar's extract detects the compression itself
-- `fetch` the npm platform package is verified for linux-x64 (`package/vendor/x86_64-unknown-linux-musl/bin/codex`); the other platforms follow the package's convention
-- `web-search` `web_search = "disabled"` in config.toml stands in for `-c web_search=disabled`
+- `block-by-text` the store marks no harness block; one rule tells a block from a person's text (never the model's output, never a line with a retained source, else by the block's opening text, the AGENTS.md block by its whole heading form), the reader on a line, the writer and the derivation on a step's parts, so a block edited past its opening reads back as the person's
 
 ## opencode
 

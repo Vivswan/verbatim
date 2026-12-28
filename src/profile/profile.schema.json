@@ -54,10 +54,7 @@
       "additionalProperties": false,
       "required": ["text", "slots", "unstable"],
       "properties": {
-        "text": {
-          "type": "string",
-          "minLength": 1
-        },
+        "text": { "type": "string" },
         "slots": {
           "type": "array",
           "items": {

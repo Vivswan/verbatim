@@ -5,7 +5,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type CacheRoot, cacheRoot, keptDir, profilePath } from "../../src/profile/records.ts";
+import {
+  type CacheRoot,
+  cacheRoot,
+  keptDir,
+  type Profile,
+  profilePath,
+} from "../../src/profile/records.ts";
 import {
   hasProfile,
   keptVersions,
@@ -88,11 +94,6 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     /unstable spans outside the prompt or out of order/,
   ],
   [
-    "a profile whose prompt text is empty",
-    JSON.stringify({ ...exampleProfile(), prompt: { ...exampleProfile().prompt, text: "" } }),
-    /is not a profile at \/prompt\/text/,
-  ],
-  [
     "a profile that lists a slot twice",
     JSON.stringify({
       ...exampleProfile(),
@@ -169,12 +170,22 @@ test.each(CORRUPT)("%s is refused, naming the rebuild command", async (_name, te
 
 test("a profile that breaks a rule is refused at write and never reaches the disk", async () => {
   const profile = exampleProfile();
-  const broken = { ...profile, prompt: { ...profile.prompt, text: "" } };
+  const broken = { ...profile, prompt: { ...profile.prompt, slots: ["cwd", "cwd"] as const } };
 
   await expect(writeProfile(root, broken)).rejects.toThrow(
-    /^refusing to write .*example@1\.0\.0\.json: it is not a profile at \/prompt\/text/,
+    /^refusing to write .*example@1\.0\.0\.json: it is not a profile at \/prompt\/slots/,
   );
   expect(await hasProfile(root, HARNESS)).toBe(false);
+});
+
+// A harness may send no system prompt at all (Codex carries its base instructions as the first developer item),
+// and the profile records what the harness sends: an empty prompt text is a profile, beside the refusals above.
+test("a profile whose prompt text is empty writes and reads back, since a harness may send no system prompt", async () => {
+  const profile = exampleProfile();
+  const silent: Profile = { ...profile, prompt: { text: "", slots: [], unstable: [] } };
+
+  await writeProfile(root, silent);
+  expect(await readProfile(root, HARNESS)).toEqual(silent);
 });
 
 test("a write whose rename fails leaves no temp file beside what was there", async () => {

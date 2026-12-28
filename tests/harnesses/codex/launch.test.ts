@@ -12,11 +12,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { create } from "tar";
 import { launch } from "../../../src/harnesses/codex/launch.ts";
 import { locate } from "../../../src/harnesses/codex/session/locate.ts";
@@ -152,7 +154,8 @@ test("resume runs the given binary in the workspace: the headless flags, then re
       "--",
       "-C is text here",
     ]);
-    expect(readFileSync(join(home, "cwd.txt"), "utf8").trimEnd()).toBe(dir);
+    // The stand-in prints its physical working directory, so a scratch root behind a symlink is resolved too.
+    expect(readFileSync(join(home, "cwd.txt"), "utf8").trimEnd()).toBe(realpathSync(dir));
   });
 });
 
@@ -254,7 +257,7 @@ async function withRegistry<T>(
   }
 }
 
-test("fetch unpacks the platform package the registry serves and picks this platform's vendor directory among the others", async () => {
+test("fetch unpacks the platform package the registry serves, picks this platform's vendor directory among the others, and links the executable at the folder's top for binary", async () => {
   const triple = TRIPLES[PLATFORM];
   if (triple === undefined) throw new Error(`no triple is known for ${PLATFORM}`);
 
@@ -270,6 +273,13 @@ test("fetch unpacks the platform package the registry serves and picks this plat
         version: FETCHED,
       });
       expect(requested).toEqual([`/@openai/codex/-/codex-${FETCHED}-${PLATFORM}.tgz`]);
+      // The link at the folder's top is relative, so the folder can be copied or moved whole; with the folder
+      // first on PATH, `binary` finds the fetched executable through it.
+      expect(readlinkSync(join(into, "codex"))).toBe(relative(into, binary.path));
+      expect(await withPath(into, () => launch.binary())).toEqual({
+        path: join(into, "codex"),
+        version: FETCHED,
+      });
     });
   });
 });

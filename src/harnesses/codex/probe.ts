@@ -3,7 +3,8 @@
 // file), and a session that reads, fails, edits, views, takes one more turn, then compacts. The second suite
 // changes only what the harness reads from the placement (another skill, other instructions), so a derivation
 // that cloned those blocks from the first would be caught. The tool names are the ones the binary offered the
-// recorder: exec_command and view_image.
+// recorder: exec_command and view_image; the probe's files are text, so view_image sees an SVG, which this
+// version refuses, and the call exercises the tool's refusal, never an image part.
 
 import type { ProbeFile, ProbeStep, ProbeSuite } from "../../profile/probe/records.ts";
 
@@ -92,7 +93,7 @@ export const PROBE: readonly ProbeSuite[] = [
           {
             name: "view_image",
             arguments: { path: "{workspace}/pixel.svg" },
-            expect: { result_contains: "input_image" },
+            expect: { result_contains: "unable to process image" },
           },
         ],
       },

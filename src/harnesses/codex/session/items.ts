@@ -1,14 +1,15 @@
 // ATIF steps back into Responses API items as Codex stores and sends them. A step read from a rollout keeps each
 // item whole; the builder renders the step's parts and actions and holds each against what the reader made of
-// the kept item: unchanged since read, the kept bytes go back as they were; changed, the kept item keeps every
-// key it had and only what the ATIF names is replaced (a message's role and content, a reasoning's lists, a
-// call's name, id, and arguments, an output's id and output), the kept element of an unchanged part going back
-// as it was; a fresh part or action comes from the profile's exemplar of its kind. The writer puts these items on
-// rollout lines and the request derivation puts them in `input`; one builder per run hands both the same items,
-// ids included.
+// the kept item: unchanged since read, the kept bytes go back as they were; changed, a message is rendered anew
+// under its id (the status and passthrough that described its old content do not carry over; the kept element of
+// an unchanged part goes back as it was), while a reasoning, a call, or an output keeps its keys and only what the
+// ATIF names is replaced (a reasoning's lists, a call's name, id, and arguments, an output's id and output); a
+// fresh part or action comes from the profile's exemplar of its kind, under an id minted from the thread and the
+// item's place, so the writer and the request derivation, and two writes of one document, hand back the same
+// items, ids included.
 
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { v5 } from "uuid";
 import type { Blobs } from "../../../atif/blobs.ts";
 import type {
   Action,
@@ -23,16 +24,18 @@ import type {
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../json.ts";
 import type { Profile } from "../../../profile/records.ts";
 import { compact } from "../../../request/dialects/util.ts";
-import type {
-  ActionExtension,
-  CompactionExtension,
-  InjectedKind,
-  KeptItem,
-  LineEnvelope,
-  MessageRole,
-  PartExtension,
-  ResponseItem,
-  StepExtension,
+import {
+  type ActionExtension,
+  type CompactionExtension,
+  type ContextLine,
+  type InjectedKind,
+  type KeptItem,
+  type LineEnvelope,
+  type MessageRole,
+  PASSTHROUGH_KEY,
+  type PartExtension,
+  type ResponseItem,
+  type StepExtension,
 } from "../records.ts";
 import { extensionOf, imageSourceOf, injectedKinds, parsedObject } from "./util.ts";
 
@@ -109,6 +112,19 @@ function exemplarItem(profile: Profile, key: string): JsonObject {
     throw new Error(`exemplar "${ITEM_EXEMPLAR}.${key}" has no payload object`);
 
   return payload;
+}
+
+// A message whose content the ATIF decides: the exemplar's shape for the role without the passthrough (an
+// exemplar from a live rollout carries the one that described the exemplar's own content), under the given id.
+function renderedMessage(
+  profile: Profile,
+  role: MessageRole,
+  id: string,
+  content: readonly JsonValue[],
+): JsonObject {
+  const { [PASSTHROUGH_KEY]: _passthrough, ...shape } = exemplarItem(profile, `message.${role}`);
+
+  return { ...shape, id, content: [...content] };
 }
 
 function isMessagePart(part: ContentPart): part is MessagePart {
@@ -342,35 +358,6 @@ function hasContentKind(item: JsonObject): boolean {
   return item.type === "message" || item.type === "reasoning" || isCallKind(item.type);
 }
 
-// A kept item no part expresses keeps its place among the step's kept items: a bare item (additional_tools)
-// verbatim, and a message that was empty as read verbatim in the model's response (no part could express either;
-// an empty message takes the step's role); elsewhere a message without parts stays only when the step has no
-// other item, as that message with no content, since a step with items of its own has dropped it.
-function withUnexpressedItems(
-  items: BuiltItem[],
-  kept: readonly KeptItem[],
-  expressed: ReadonlySet<number>,
-  role: MessageRole,
-): BuiltItem[] {
-  const alone = items.length === 0;
-  for (const [index, own] of kept.entries()) {
-    if (expressed.has(index) || hasContentKind(own.item) !== (own.item.type === "message"))
-      continue;
-
-    const message = own.item.type === "message";
-    const empty = message && Array.isArray(own.item.content) && own.item.content.length === 0;
-    // The model's response holds any number of items; a person's or the harness's step holds one.
-    if (message && !alone && (!empty || role !== "assistant")) continue;
-
-    const item =
-      !message || (empty && own.item.role === role) ? own.item : { ...own.item, role, content: [] };
-    const at = items.findIndex((built) => built.kept !== undefined && built.kept > index);
-    items.splice(at === -1 ? items.length : at, 0, { item, line: own.line, kept: index });
-  }
-
-  return items;
-}
-
 // Kept outputs in their file order, since tools finish in any order; fresh ones after them, in the calls' order.
 function outputOrder(outputs: readonly BuiltItem[]): BuiltItem[] {
   const kept = outputs
@@ -423,21 +410,97 @@ function messageGroups(
   return groups;
 }
 
+/**
+ * The thread items are built for: its id, the namespace of every minted id, its steps, which place them, and the
+ * context lines its rollout kept beside the steps (a usage record no response claimed among them).
+ */
+export interface ThreadOfItems {
+  readonly id: string;
+  readonly steps: readonly Step[];
+  readonly context: readonly ContextLine[];
+}
+
+// Every id a kept context line carries of a kind the builder mints: a usage record's response id, an event's item id.
+function contextIds(context: readonly ContextLine[]): string[] {
+  return context.flatMap((line) => {
+    if (line.type === "token_usage_record") return [line.payload.response_id];
+
+    const payload: unknown = line.type === "event_msg" ? line.payload : undefined;
+    const item = isJsonObject(payload) ? payload.item : undefined;
+    const id = isJsonObject(item) ? item.id : undefined;
+
+    return typeof id === "string" ? [id] : [];
+  });
+}
+
+// Every id the steps retain of a kind the builder mints: kept items and outputs, the entries of kept compaction
+// histories, the response ids the steps and kept usage records name, and kept compactions' response ids.
+function stepIds(steps: readonly Step[]): string[] {
+  return steps.flatMap((step) => {
+    const own = extensionOf<StepExtension>(step);
+    const compacted = extensionOf<CompactionExtension>(step)?.compacted;
+    const outputs = (step.actions ?? []).flatMap((action) => {
+      const output = extensionOf<ActionExtension>(action)?.output;
+
+      return output === undefined ? [] : [output.item];
+    });
+    const items = [
+      ...(own?.items ?? []).map((kept) => kept.item),
+      ...outputs,
+      ...(compacted?.payload.replacement_history ?? []),
+    ];
+    const responses = [
+      own?.usage?.payload.response_id,
+      step.metrics?.response_id,
+      compacted?.payload.compaction_response_id,
+    ];
+
+    return [...items.map((item) => (item as JsonObject).id), ...responses].flatMap((id) =>
+      typeof id === "string" ? [id] : [],
+    );
+  });
+}
+
+// Every id the document retains of a kind the builder mints: what its kept context lines carry, and its steps'.
+function retainedIds(thread: ThreadOfItems): string[] {
+  return [...contextIds(thread.context), ...stepIds(thread.steps)];
+}
+
 /** Builds items for one run of the writer or the derivation, so both get the same items for the same steps. */
 export class ItemBuilder {
   readonly #profile: Profile;
   readonly #blobs: Blobs;
+  readonly #thread: ThreadOfItems;
   readonly #built = new Map<Step, StepItems>();
   readonly #summaries = new Map<Step, JsonObject>();
+  readonly #minted = new Map<string, number>();
+  readonly #taken: Set<string>;
 
-  constructor(profile: Profile, blobs: Blobs) {
+  constructor(profile: Profile, blobs: Blobs, thread: ThreadOfItems) {
     this.#profile = profile;
     this.#blobs = blobs;
+    this.#thread = thread;
+    this.#taken = new Set(retainedIds(thread));
   }
 
-  /** A fresh id for an item built from an exemplar. */
-  id(prefix: string): string {
-    return `${prefix}_${randomUUID()}`;
+  /**
+   * An id for an item built from an exemplar: the v5 UUID, under the thread id, of the step's place, the kind,
+   * and the count of that kind minted for the step so far, so the same item of the same document gets the same
+   * id in every run; an id a retained item of the document already carries is passed over, so a step inserted
+   * before a retained one never takes its id.
+   */
+  id(prefix: string, step: Step): string {
+    const key = `${this.#thread.steps.indexOf(step)}:${prefix}`;
+    for (;;) {
+      const count = (this.#minted.get(key) ?? 0) + 1;
+      this.#minted.set(key, count);
+      const id = `${prefix}_${v5(`${key}:${count}`, this.#thread.id)}`;
+      if (this.#taken.has(id)) continue;
+
+      this.#taken.add(id);
+
+      return id;
+    }
   }
 
   /**
@@ -467,7 +530,7 @@ export class ItemBuilder {
         const action = (step.actions ?? []).find((own) => own.action_id === call.item.call_id);
         if (action?.output === undefined) return [];
 
-        return [this.#outputItem(action, call.item)];
+        return [this.#outputItem(step, action, call.item)];
       }),
     );
     const usage = extensionOf<StepExtension>(step)?.usage?.line.ordinal;
@@ -513,7 +576,7 @@ export class ItemBuilder {
     const keptText = Array.isArray(last?.content)
       ? (last.content[0] as JsonObject)?.text
       : undefined;
-    const item = { ...exemplarItem(this.#profile, "message.user"), id: this.id("msg") };
+    const item = { ...exemplarItem(this.#profile, "message.user"), id: this.id("msg", compaction) };
     const built =
       last !== undefined && keptText === summary
         ? last
@@ -524,10 +587,11 @@ export class ItemBuilder {
   }
 
   // A kept message stands while its role is the step's and every part reads back to the element at its place.
-  // Changed, it keeps its identity and its keys; a part an element still reads back to takes that element (each
+  // Changed, it is rendered anew under its id: a part an element still reads back to takes that element (each
   // element once, at any place), the rest render; a role that changed renders every part, since a text's item
   // type follows the role.
   #message(
+    step: Step,
     kept: readonly KeptItem[],
     index: number | undefined,
     parts: readonly MessagePart[],
@@ -536,9 +600,9 @@ export class ItemBuilder {
     const own = index === undefined ? undefined : kept[index];
     const render = (part: MessagePart) => renderPart(part, role, this.#blobs);
     if (own === undefined) {
-      const base = { ...exemplarItem(this.#profile, `message.${role}`), id: this.id("msg") };
+      const id = this.id("msg", step);
 
-      return { item: { ...base, content: parts.map(render) } };
+      return { item: renderedMessage(this.#profile, role, id, parts.map(render)) };
     }
 
     const elements = Array.isArray(own.item.content) ? [...own.item.content] : [];
@@ -557,17 +621,23 @@ export class ItemBuilder {
 
       return element as JsonObject;
     });
+    const id = this.#keptId(step, own.item);
 
-    return { item: { ...own.item, role, content }, line: own.line, kept: index };
+    return { item: renderedMessage(this.#profile, role, id, content), line: own.line, kept: index };
   }
 
-  #reasoning(kept: readonly KeptItem[], part: ReasoningPart): BuiltItem {
+  // A kept item's id, or one minted for the step where the item carries none.
+  #keptId(step: Step, item: KeptItem["item"]): string {
+    return typeof item.id === "string" ? item.id : this.id("msg", step);
+  }
+
+  #reasoning(step: Step, kept: readonly KeptItem[], part: ReasoningPart): BuiltItem {
     const index = indexOf(part);
     const own = index === undefined ? undefined : kept[index];
     if (own?.item.type !== "reasoning") {
       return {
         item: reasoningItem(
-          { ...exemplarItem(this.#profile, "reasoning"), id: this.id("rs") },
+          { ...exemplarItem(this.#profile, "reasoning"), id: this.id("rs", step) },
           part,
         ),
       };
@@ -587,7 +657,7 @@ export class ItemBuilder {
     const own = index === undefined ? undefined : kept[index];
     const time = action.start_time;
     if (own === undefined || !isCallKind(own.item.type)) {
-      const base = { ...exemplarItem(this.#profile, "function_call"), id: this.id("fc") };
+      const base = { ...exemplarItem(this.#profile, "function_call"), id: this.id("fc", step) };
 
       return { item: callItem(base, action, true), time };
     }
@@ -599,12 +669,15 @@ export class ItemBuilder {
 
   // An output keeps its bytes while it reads back to the action's output parts, and its item while the call it
   // answers is still the action's; its line carries the action's end, when the action has one.
-  #outputItem(action: Action, call: JsonObject): BuiltItem {
+  #outputItem(step: Step, action: Action, call: JsonObject): BuiltItem {
     const own = extensionOf<ActionExtension>(action)?.output;
     const output = OUTPUT_KIND_BY_CALL[isCallKind(call.type) ? call.type : "function_call"];
     const time = action.end_time;
     if (own === undefined) {
-      const base = { ...exemplarItem(this.#profile, output.kind), id: this.id(output.prefix) };
+      const base = {
+        ...exemplarItem(this.#profile, output.kind),
+        id: this.id(output.prefix, step),
+      };
 
       return {
         item: { ...base, call_id: action.action_id, output: renderOutput(action, this.#blobs) },
@@ -639,29 +712,74 @@ export class ItemBuilder {
         continue;
       }
 
-      items.push(...this.#messages(kept, run, role, expressed));
+      items.push(...this.#messages(step, kept, run, role, expressed));
       run = [];
       items.push(this.#partItem(step, kept, part, named));
     }
 
-    items.push(...this.#messages(kept, run, role, expressed));
+    items.push(...this.#messages(step, kept, run, role, expressed));
     for (const action of step.actions ?? []) {
       if (!named.has(action.action_id)) items.push(this.#call(step, kept, action.action_id));
     }
 
     for (const built of items) if (built.kept !== undefined) expressed.add(built.kept);
 
-    const all = withUnexpressedItems(items, kept, expressed, role);
+    const all = this.#withUnexpressedItems(step, items, kept, expressed, role);
     if (all.length === 0 && step.compaction === undefined)
-      all.push(this.#message(kept, undefined, [], role));
+      all.push(this.#message(step, kept, undefined, [], role));
 
     return all;
+  }
+
+  // A kept item no part expresses keeps its place among the step's kept items, as #unexpressed has it.
+  #withUnexpressedItems(
+    step: Step,
+    items: BuiltItem[],
+    kept: readonly KeptItem[],
+    expressed: ReadonlySet<number>,
+    role: MessageRole,
+  ): BuiltItem[] {
+    const alone = items.length === 0;
+    for (const [index, own] of kept.entries()) {
+      const item = expressed.has(index)
+        ? undefined
+        : this.#unexpressed(step, own.item, role, alone);
+      if (item === undefined) continue;
+
+      const at = items.findIndex((built) => built.kept !== undefined && built.kept > index);
+      items.splice(at === -1 ? items.length : at, 0, { item, line: own.line, kept: index });
+    }
+
+    return items;
+  }
+
+  // What a kept item no part expresses goes back as: a bare item (additional_tools) verbatim; a message that was
+  // empty as read verbatim in the model's response (no part could express either; an empty message takes the
+  // step's role); elsewhere a message without parts only when the step has no other item, rendered with no
+  // content, since a step with items of its own has dropped it; nothing for a kind a part would have expressed.
+  #unexpressed(
+    step: Step,
+    item: KeptItem["item"],
+    role: MessageRole,
+    alone: boolean,
+  ): JsonObject | undefined {
+    const message = item.type === "message";
+    if (hasContentKind(item) !== message) return undefined;
+    if (!message) return item;
+
+    const empty = Array.isArray(item.content) && item.content.length === 0;
+    // The model's response holds any number of items; a person's or the harness's step holds one.
+    if (!alone && (!empty || role !== "assistant")) return undefined;
+    if (empty && item.role === role) return item;
+
+    return renderedMessage(this.#profile, role, this.#keptId(step, item), []);
   }
 
   // The messages of one run of message parts, each kept identity taken by the first group that names it; a group
   // naming none takes the first kept message no group has taken, so replaced content keeps the message's identity;
   // every kept message a group's parts came from is expressed by that group.
   #messages(
+    step: Step,
     kept: readonly KeptItem[],
     run: readonly MessagePart[],
     role: MessageRole,
@@ -676,7 +794,7 @@ export class ItemBuilder {
       for (const name of group.names) expressed.add(name);
       if (index !== -1) expressed.add(index);
 
-      return this.#message(kept, index === -1 ? undefined : index, group.parts, role);
+      return this.#message(step, kept, index === -1 ? undefined : index, group.parts, role);
     });
   }
 
@@ -686,7 +804,7 @@ export class ItemBuilder {
     part: ReasoningPart | ActionPart | DataPart,
     named: Set<string>,
   ): BuiltItem {
-    if (part.type === "reasoning") return this.#reasoning(kept, part);
+    if (part.type === "reasoning") return this.#reasoning(step, kept, part);
     if (part.type === "action") {
       named.add(part.action_id);
 

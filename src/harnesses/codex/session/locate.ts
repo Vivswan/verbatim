@@ -1,16 +1,17 @@
 // Where a thread's rollout is under a CODEX_HOME: the one file named by its id, or the only rollout in the home.
+// A thread the home holds no rollout of locates to the path a thread started now under that id would be written
+// at, which does not exist until it is; the launcher's seed and the build's snapshot before a first turn tell a
+// session not yet written from one that is by that path's existence, as they do for every store.
 
 import { type Dirent, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ROLLOUT_FILE_NAME, SESSIONS_DIR } from "../records.ts";
+import { rolloutPath } from "./util.ts";
 
 interface Found {
   readonly id: string;
   readonly path: string;
 }
-
-/** The home holds no rollout for the request: no sessions directory, no file for the id, or none at all. */
-export class RolloutNotFound extends Error {}
 
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -41,22 +42,21 @@ function rollouts(home: string): Found[] {
  * The rollout file of a thread under `home`.
  *
  * @param id - the thread id; absent means the home must hold exactly one rollout
- * @throws {RolloutNotFound} the home has no rollout for the id, or none at all
- * @throws {Error} the sessions directory cannot be read, or holds more than one rollout when no id names one
+ * @returns the file named by the id, or for a thread the home holds none of, the path a thread started now under
+ *   that id would be written at, which does not exist
+ * @throws {Error} the sessions directory cannot be read, or no id was given and the home holds no rollout or
+ *   more than one
  */
 export function locate(home: string, id?: string): string {
   const found = rollouts(home);
   if (id !== undefined) {
     const match = found.find((candidate) => candidate.id === id);
-    if (match === undefined) {
-      throw new RolloutNotFound(`no rollout for thread ${id} under ${join(home, SESSIONS_DIR)}`);
-    }
 
-    return match.path;
+    return match?.path ?? rolloutPath(home, id, new Date().toISOString());
   }
 
   const [only, ...rest] = found;
-  if (only === undefined) throw new RolloutNotFound(`no rollout under ${join(home, SESSIONS_DIR)}`);
+  if (only === undefined) throw new Error(`no rollout under ${join(home, SESSIONS_DIR)}`);
 
   if (rest.length > 0) {
     throw new Error(

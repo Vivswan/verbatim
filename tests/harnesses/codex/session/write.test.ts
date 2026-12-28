@@ -6,7 +6,7 @@
 // identities or per-response totals as cumulative, a fresh compaction restarting the window chain, or a profile
 // exemplar missing without a name in the refusal.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 import atifRecord from "../../../../src/atif/atif-record.schema.json" with { type: "json" };
@@ -206,14 +206,37 @@ function lineTimes(step: Step, roles: readonly LineRole[]): string[] {
 }
 
 // The store's contract for a step's source, stated here without the writer's functions (GAPS `block-by-text`).
-// A block is told by its opening; two of the four are written with the user role.
+// A block is told by its opening; the AGENTS.md block has two heading forms, bare (the removal notice's) and naming
+// the directory, each followed at once by the INSTRUCTIONS tag, and a heading that goes on any other way is a
+// person's text; two of the four blocks are written with the user role.
+const AGENTS_HEADING = "# AGENTS.md instructions";
+const AGENTS_REMOVAL =
+  "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nThe previously provided AGENTS.md instructions no longer apply.\n</INSTRUCTIONS>";
+const AGENTS_DIRECTORY_HEADING = "# AGENTS.md instructions for ";
+const INSTRUCTIONS_TAG = "\n\n<INSTRUCTIONS>\n";
+const AGENTS_CHECKLIST = "# AGENTS.md instructions checklist\n\n- keep it short";
 const BLOCK_OPENINGS = [
   "<skills_instructions>",
   "<permissions instructions>",
-  "# AGENTS.md instructions for ",
+  AGENTS_HEADING,
   "<environment_context>",
 ];
-const USER_ROLE_OPENINGS = ["# AGENTS.md instructions for ", "<environment_context>"];
+const USER_ROLE_OPENINGS = [AGENTS_HEADING, "<environment_context>"];
+
+// The heading line is bare (the removal notice's) or names the directory, and the INSTRUCTIONS tag follows it at
+// once, as Codex renders them.
+function isAgentsBlock(text: string): boolean {
+  const [heading = ""] = text.split("\n", 1);
+  const known = heading === AGENTS_HEADING || heading.startsWith(AGENTS_DIRECTORY_HEADING);
+
+  return known && text.startsWith(`${heading}${INSTRUCTIONS_TAG}`);
+}
+
+function opensBlock(text: string, openings: readonly string[]): boolean {
+  return openings.some((opening) =>
+    opening === AGENTS_HEADING ? isAgentsBlock(text) : text.startsWith(opening),
+  );
+}
 
 function keptMessageOf(step: Step): KeptItem | undefined {
   return extensionOf<StepExtension>(step)?.items.find((own) => own.item.type === "message");
@@ -242,7 +265,7 @@ function writtenRole(step: Step): "assistant" | "user" | "developer" {
   }
 
   const opensUserBlock = (step.content ?? []).some(
-    (part) => part.type === "text" && USER_ROLE_OPENINGS.some((o) => part.text.startsWith(o)),
+    (part) => part.type === "text" && opensBlock(part.text, USER_ROLE_OPENINGS),
   );
 
   return opensUserBlock ? "user" : "developer";
@@ -264,8 +287,7 @@ function sourceReadBack(step: Step, baseText: string | undefined): string {
     parts.length > 0 &&
     parts.every(
       (part) =>
-        part.type === "text" &&
-        (part.text === baseText || BLOCK_OPENINGS.some((o) => part.text.startsWith(o))),
+        part.type === "text" && (part.text === baseText || opensBlock(part.text, BLOCK_OPENINGS)),
     );
 
   return injected ? "system" : "user";
@@ -485,10 +507,15 @@ function expectReadsBackAs(
 const KNOWN_REFUSALS = [
   /^base instructions differ/,
   /^the base instructions step carries parts past the base text/,
-  /^the trajectory holds no environment context/,
-  /^the trajectory's skills block names no system skill root/,
-  /^the derived request is exact only where the rollout was recorded/,
   /carries arguments that are not a JSON object/,
+];
+// The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
+// string, and the installation id of a home Codex has not written one into (the fixture placement has none).
+const MINTED_METADATA = [
+  "turn_id",
+  "root_turn_id",
+  "x-codex-installation-id",
+  "x-codex-turn-metadata",
 ];
 
 /** Every item id the document keeps: its steps' items, their outputs, and its compactions' histories. */
@@ -510,9 +537,9 @@ function keptIdsOf(document: SessionDocument): Set<string> {
 
 /**
  * The next-turn request a document derives, or the documented refusal. The `id` of an input item the edited
- * document does not keep is a minted one (a fresh item's, the live base item's, the turn item's); only those,
- * at those positions, are reduced to a marker. A kept id must come through as it is, and nothing else in the
- * body is touched, so a retained id the writer changed shows.
+ * document does not keep is a minted one (a fresh item's, an injected block's, the turn item's); only those, at
+ * those positions, and the minted metadata keys are reduced to a marker. A kept id must come through as it is,
+ * and nothing else in the body is touched, so a retained id the writer changed shows.
  */
 function derivation(
   document: SessionDocument,
@@ -527,8 +554,16 @@ function derivation(
         ? { ...item, id: "(minted)" }
         : item,
     );
+    const metadata = isJsonObject(body.client_metadata)
+      ? Object.fromEntries(
+          Object.entries(body.client_metadata).map(([key, value]) => [
+            key,
+            MINTED_METADATA.includes(key) ? "(minted)" : value,
+          ]),
+        )
+      : body.client_metadata;
 
-    return { request: { ...body, input: items } };
+    return { request: { ...body, input: items, client_metadata: metadata } };
   } catch (error) {
     const message = (error as Error).message;
     if (!KNOWN_REFUSALS.some((known) => known.test(message))) throw error;
@@ -1435,6 +1470,48 @@ function listCases(document: SessionDocument, count: number): Case[] {
         end_time: "2026-03-04T23:00:02.000Z",
       },
     ],
+    [
+      "a system step carrying the AGENTS.md removal notice, a block whose heading names no directory",
+      {
+        source: "system",
+        content: [{ type: "text", text: AGENTS_REMOVAL }],
+        start_time: "2026-03-04T23:00:03.000Z",
+        end_time: "2026-03-04T23:00:03.000Z",
+      },
+    ],
+    [
+      "a system step carrying an AGENTS.md block whose heading names the directory",
+      {
+        source: "system",
+        content: [
+          {
+            type: "text",
+            text: `${AGENTS_DIRECTORY_HEADING}/home/example/project${INSTRUCTIONS_TAG}# Project\n\nBe brief.\n</INSTRUCTIONS>`,
+          },
+        ],
+        start_time: "2026-03-04T23:00:04.000Z",
+        end_time: "2026-03-04T23:00:04.000Z",
+      },
+    ],
+    // A heading that goes on past Codex's two forms is a person's text, whichever side it comes from.
+    [
+      "a user step whose text opens with the AGENTS.md heading and goes on",
+      {
+        source: "user",
+        content: [{ type: "text", text: AGENTS_CHECKLIST }],
+        start_time: "2026-03-04T23:00:05.000Z",
+        end_time: "2026-03-04T23:00:05.000Z",
+      },
+    ],
+    [
+      "a system step whose text opens with the AGENTS.md heading and goes on",
+      {
+        source: "system",
+        content: [{ type: "text", text: AGENTS_CHECKLIST }],
+        start_time: "2026-03-04T23:00:06.000Z",
+        end_time: "2026-03-04T23:00:06.000Z",
+      },
+    ],
   ];
 
   return [
@@ -1797,7 +1874,7 @@ const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "action.end_time": "stored",
   "action.modified_fields": "omitted",
   "action.extensions": "omitted",
-  "trajectory.parent_trajectory_id": "refused",
+  "trajectory.parent_trajectory_id": "omitted",
   "trajectory.parent_reason": "omitted",
   "trajectory.parent_event_id": "omitted",
   "trajectory.parent_action_id": "omitted",
@@ -2130,7 +2207,6 @@ test("GAPS atif-fields names exactly the omitted and refused paths", () => {
   }
 
   const refusedShapes: Record<string, string> = {
-    "refused by name, on a trajectory:": "trajectory.",
     "refused by name, on a step's model:": "step.model.",
     "refused by name, on the agent's model:": "agent.model.",
   };
@@ -2188,13 +2264,11 @@ function mirrorContradicts(document: SessionDocument): boolean {
   return part?.type === "text" && mirror !== undefined && part.text !== mirror;
 }
 
-// What the writer refuses by name: a trajectory given a parent (it is then no root), a model field past the name
-// (past the provider on the trajectory's), actions on a step that is neither the model's nor a compaction, an
-// action part naming no action, and a kept usage record whose step dropped its model or response id.
+// What the writer refuses by name: a model field past the name (past the provider on the trajectory's), actions
+// on a step that is neither the model's nor a compaction, an action part naming no action, and a kept usage
+// record whose step dropped its model or response id.
 function unrepresentable(document: SessionDocument): string | undefined {
   const [root] = document.trajectory.trajectories;
-  if (root?.trajectory.parent_trajectory_id !== undefined) return "no root trajectory";
-
   const agentExtra = Object.keys(root?.trajectory.agent.model ?? {}).filter(
     (key) => key !== "name" && key !== "provider",
   );
@@ -2305,7 +2379,212 @@ for (const [name, families] of VOCABULARY) {
   }
 }
 
-test("one document written twice gives the same file, and is the same document after", async () => {
+/** The ids of a file's items, in file order. */
+function itemIds(lines: readonly Line[]): string[] {
+  return items(lines).flatMap((item) => (typeof item.id === "string" ? [item.id] : []));
+}
+
+/** The string under `key` of each line of `type`, in file order; a line without one is a defect of the file. */
+function idsOf(lines: readonly Line[], type: string, key: string): string[] {
+  return lines
+    .filter((line) => line.type === type)
+    .map((line) => {
+      const id = line.payload[key];
+      if (typeof id !== "string") throw new Error(`a ${type} line without a string ${key}`);
+
+      return id;
+    });
+}
+
+// The writer's ids are a function of a step's place, so a step inserted before a retained one would mint the id
+// that retained one took at the earlier write; the retained ids are reserved first, and the minted one moves on.
+test("a fresh step inserted before a retained one takes an id of its own, and the retained ids stand in their order", async () => {
+  const given = foreign("text-turn.atif.jsonl");
+  await withHome(async (home) => {
+    const first = await writeInto(join(home, "1"), given);
+    const readBack = await read(first.path);
+    const edited = inserting(readBack, 0, {
+      source: "user",
+      content: [{ type: "text", text: "Before all." }],
+    });
+    const second = await writeInto(join(home, "2"), edited);
+    const before = itemIds(first.lines);
+    const after = itemIds(second.lines);
+
+    expect(after.slice(1)).toEqual(before);
+    expect(before).not.toContain(after[0]);
+  });
+});
+
+// The writer mints a usage record's response id and a compaction's response id by the step's place too, so a
+// step inserted before a retained one would mint the id that retained one took; those ids are reserved as well.
+test("a usage record or a compaction inserted before a retained one takes a response id of its own, and the retained one keeps its id at its new place", async () => {
+  const given = foreign("text-turn.atif.jsonl");
+  const counted = (text: string): Step => ({
+    source: "agent",
+    content: [{ type: "text", text }],
+    metrics: { input_tokens: 7, output_tokens: 2 },
+  });
+  const compaction = (summary: string): Step => ({ source: "system", compaction: { summary } });
+  const base = withSteps(given, (steps) => [
+    ...steps.filter((step) => step.source === "user").slice(0, 1),
+    counted("First count."),
+    compaction("First summary."),
+  ]);
+  await withHome(async (home) => {
+    const first = await writeInto(join(home, "1"), base);
+    const readBack = await read(first.path);
+    // The inserted count takes the retained count's place (1) and the inserted compaction the retained
+    // compaction's (2): each would mint the id the retained one took at the first write.
+    const edited = inserting(
+      inserting(readBack, 1, counted("Inserted count.")),
+      2,
+      compaction("Inserted summary."),
+    );
+    const second = await writeInto(join(home, "2"), edited);
+    const [retainedResponse] = idsOf(first.lines, "token_usage_record", "response_id");
+    const [retainedCompaction] = idsOf(first.lines, "compacted", "compaction_response_id");
+    const responses = idsOf(second.lines, "token_usage_record", "response_id");
+    const compactions = idsOf(second.lines, "compacted", "compaction_response_id");
+
+    expect(responses).toHaveLength(2);
+    expect(responses[1]).toBe(retainedResponse ?? "");
+    expect(responses[0]).not.toBe(retainedResponse);
+    expect(compactions).toHaveLength(2);
+    expect(compactions[1]).toBe(retainedCompaction ?? "");
+    expect(compactions[0]).not.toBe(retainedCompaction);
+  });
+});
+
+// A step's own `metrics.response_id` is written as given, so a fresh counted step before it would mint that very
+// id; the given ids are reserved like the ones read from a rollout.
+test("a fresh counted step before a step that names the response id the fresh one would mint takes another id, and the named one stands", async () => {
+  const given = foreign("text-turn.atif.jsonl");
+  const user = withSteps(given, (steps) =>
+    steps.filter((step) => step.source === "user").slice(0, 1),
+  );
+  const counted = (text: string, responseId?: string): Step => ({
+    source: "agent",
+    content: [{ type: "text", text }],
+    metrics: {
+      input_tokens: 7,
+      output_tokens: 2,
+      ...(responseId === undefined ? {} : { response_id: responseId }),
+    },
+  });
+  await withHome(async (home) => {
+    const alone = await writeInto(
+      join(home, "1"),
+      withSteps(user, (steps) => [...steps, counted("Fresh.")]),
+    );
+    const [minted] = idsOf(alone.lines, "token_usage_record", "response_id");
+    if (minted === undefined) throw new Error("no usage record");
+    const both = await writeInto(
+      join(home, "2"),
+      withSteps(user, (steps) => [...steps, counted("Fresh."), counted("Given.", minted)]),
+    );
+    const ids = idsOf(both.lines, "token_usage_record", "response_id");
+
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(minted);
+    expect(ids[0]).not.toBe(minted);
+  });
+});
+
+// A usage record no response claimed stays a context line the writer writes back as read; it may carry the very
+// id a fresh counted step at its place would mint, so the context lines' ids are reserved like the steps'.
+test("a kept usage record no response claimed keeps its response id, and a fresh counted step at its place takes another", async () => {
+  const given = foreign("text-turn.atif.jsonl");
+  const user = withSteps(given, (steps) =>
+    steps.filter((step) => step.source === "user").slice(0, 1),
+  );
+  const counted: Step = {
+    source: "agent",
+    content: [{ type: "text", text: "Fresh." }],
+    metrics: { input_tokens: 7, output_tokens: 2 },
+  };
+  await withHome(async (home) => {
+    const learned = await writeInto(
+      join(home, "1"),
+      withSteps(user, (steps) => [...steps, counted]),
+    );
+    const record = learned.lines.find((line) => line.type === "token_usage_record");
+    const minted = record?.payload.response_id;
+    if (record === undefined || typeof minted !== "string") throw new Error("no usage record");
+    const alone = await writeInto(join(home, "2"), user);
+    const last = alone.lines.at(-1);
+    if (last === undefined) throw new Error("an empty file");
+    // Appended after the user message, the record finds no open response and reads back as a context line.
+    appendFileSync(alone.path, `${JSON.stringify({ ...record, ordinal: last.ordinal + 1 })}\n`);
+    const readBack = await read(alone.path);
+    const both = await writeInto(join(home, "3"), inserting(readBack, 1, counted));
+    const ids = idsOf(both.lines, "token_usage_record", "response_id");
+
+    expect(ids).toHaveLength(2);
+    expect(ids.filter((id) => id === minted)).toHaveLength(1);
+    expect(new Set(ids).size).toBe(2);
+  });
+});
+
+// A changed message is the ATIF's rendering under its retained id: the original's status and passthrough described
+// the content as it was, and a profile's exemplar from a live rollout carries the one that described its own.
+test("an edited or emptied message is written from the ATIF under its retained id alone, the passthrough of the original and of the exemplar left behind, while an untouched message keeps its own", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const generated = {
+    ...PROFILE,
+    exemplars: await exemplars({
+      sessionId: "",
+      paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
+    }),
+  };
+  const agentEdited = (edit: (step: Step) => Step) =>
+    withSteps(document, (steps) =>
+      steps.map((step) => (step.source === "agent" ? edit(step) : step)),
+    );
+  const retexted = agentEdited((step) => ({
+    ...step,
+    content: (step.content ?? []).map((part) =>
+      part.type === "text" ? { ...part, text: "Hello from the edit." } : part,
+    ),
+  }));
+  const emptied = agentEdited((step) => ({ ...step, content: [] }));
+  const assistant = (lines: readonly Line[]) =>
+    items(lines).find((item) => item.role === "assistant");
+  const rendered = (content: unknown[]) => ({
+    type: "message",
+    status: "completed",
+    id: "msg_asst_1",
+    role: "assistant",
+    content,
+  });
+  await withHome(async (home) => {
+    for (const [name, profile] of [
+      ["fixture", PROFILE],
+      ["generated", generated],
+    ] as const) {
+      const same = await writeInto(join(home, name, "1"), document, WORKSPACE, profile);
+      const changed = await writeInto(join(home, name, "2"), retexted, WORKSPACE, profile);
+      const cleared = await writeInto(join(home, name, "3"), emptied, WORKSPACE, profile);
+
+      expect([name, assistant(same.lines)]).toEqual([
+        name,
+        expect.objectContaining({
+          id: "msg_asst_1",
+          internal_chat_message_metadata_passthrough: expect.objectContaining({
+            content_item_kinds: ["unknown"],
+          }),
+        }),
+      ]);
+      expect([name, assistant(changed.lines)]).toEqual([
+        name,
+        rendered([{ type: "output_text", text: "Hello from the edit." }]),
+      ]);
+      expect([name, assistant(cleared.lines)]).toEqual([name, rendered([])]);
+    }
+  });
+});
+
+test("one document with a start time written twice gives the same file, and is the same document after", async () => {
   const document = await read(join(FIXTURES, "compaction.jsonl"));
   const edited = inserting(document, 4, {
     source: "agent",
@@ -2453,7 +2732,7 @@ test("a part the store has no form for, and a profile without the exemplar a ste
         home,
         workspace: WORKSPACE,
       }),
-    ).rejects.toThrow("no root trajectory");
+    ).rejects.toThrow("the document holds no trajectory");
   });
 });
 

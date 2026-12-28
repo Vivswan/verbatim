@@ -6,10 +6,11 @@
 // totals, the window chain, and the usage a compaction names. The file alone is the session: codex-cli 0.179.0
 // resumes it by the id in its name with no index beside it, and the cwd it records is the target workspace.
 
-import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { v7 } from "uuid";
+import { rootTrajectory } from "../../../atif/model.ts";
 import type { ModelMetadata, Step, TrajectoryWithSteps } from "../../../atif/records.ts";
 import type { Placement, SessionDocument, SessionFiles } from "../../../harnesses/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../json.ts";
@@ -19,8 +20,6 @@ import {
   type CompactionExtension,
   MODEL_PROVIDER,
   type ResponseItemMetadata,
-  ROLLOUT_FILE_NAME,
-  SESSIONS_DIR,
   type StepExtension,
   type TokenUsage,
   type TrajectoryExtension,
@@ -32,9 +31,8 @@ import {
   retainedAcross,
   type StepItems,
 } from "./items.ts";
-import { baseInstructionsOf, extensionOf, keptExtension, rootTrajectory } from "./util.ts";
+import { baseInstructionsOf, extensionOf, keptExtension, rolloutPath, threadIdOf } from "./util.ts";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TURN_CONTEXT = "turn_context";
 const TOKEN_USAGE = "token_usage_record";
 const COMPACTED = "compacted";
@@ -555,7 +553,7 @@ function freshMeta(profile: Profile): Record<string, JsonValue> {
   return {
     ...exemplarPayload(profile, SESSION_META),
     cli_version: profile.harness.version,
-    context_window: { window_id: randomUUID() },
+    context_window: { window_id: v7() },
   };
 }
 
@@ -727,30 +725,6 @@ function line(
   if (metadata !== undefined) built.metadata = { ...metadata };
 
   return built;
-}
-
-function rolloutPath(
-  home: string,
-  id: string,
-  startTime: string,
-  keptName: string | undefined,
-): string {
-  const stamp = ROLLOUT_FILE_NAME.exec(keptName ?? "")?.groups?.stamp;
-  if (stamp !== undefined && keptName?.includes(id)) {
-    const [year, month, day] = stamp.slice(0, 10).split("-");
-
-    return join(home, SESSIONS_DIR, String(year), String(month), String(day), keptName);
-  }
-
-  const at = new Date(startTime);
-  if (Number.isNaN(at.getTime()))
-    throw new Error(`"${startTime}" is not a timestamp the file can be named by`);
-
-  const [date, clock] = at.toISOString().slice(0, 19).split("T");
-  const [year, month, day] = String(date).split("-");
-  const name = `rollout-${date}T${String(clock).replaceAll(":", "-")}-${id}.jsonl`;
-
-  return join(home, SESSIONS_DIR, String(year), String(month), String(day), name);
 }
 
 /** A step's token counts as a usage object; a count the step lacks is zero, as the store has no absent count. */
@@ -982,7 +956,7 @@ class Body {
 
   #placeTurnContext(step: Step): void {
     const payload = exemplarPayload(this.#profile, TURN_CONTEXT);
-    const turnId = randomUUID();
+    const turnId = v7();
     Object.assign(payload, {
       turn_id: turnId,
       root_turn_id: turnId,
@@ -1028,7 +1002,7 @@ class Body {
       turn_id: "",
       session_id: this.#threadId,
       root_turn_id: "",
-      response_id: step.metrics?.response_id ?? this.#builder.id("resp"),
+      response_id: step.metrics?.response_id ?? this.#builder.id("resp", step),
       model: step.model?.name ?? this.#model ?? payload.model,
       usage,
       turn_token_usage: usage,
@@ -1060,8 +1034,8 @@ class Body {
     Object.assign(payload, {
       message: summary,
       replacement_history: history.items,
-      window_id: randomUUID(),
-      compaction_response_id: this.#builder.id("resp"),
+      window_id: v7(),
+      compaction_response_id: this.#builder.id("resp", step),
     });
     const timestamp = step.start_time ?? step.end_time ?? new Date().toISOString();
     this.#lines.put(line(COMPACTED, timestamp, payload), undefined, {
@@ -1098,9 +1072,9 @@ export async function writeSeed(
     thread_source: "user",
     model_provider: MODEL_PROVIDER,
     history_mode: "paginated",
-    context_window: { window_id: randomUUID() },
+    context_window: { window_id: v7() },
   };
-  const path = rolloutPath(home, id, timestamp, undefined);
+  const path = rolloutPath(home, id, timestamp);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(line(SESSION_META, timestamp, payload))}\n`);
 
@@ -1140,7 +1114,7 @@ function checkActions(trajectory: TrajectoryWithSteps): void {
  * Write the document's root trajectory as one rollout under `target.home`.
  *
  * @returns the thread id the harness resumes by, and the one file written
- * @throws {Error} the document has no root trajectory, a step has no Codex form, an image has no bytes, or the
+ * @throws {Error} the document holds no trajectory, a step has no Codex form, an image has no bytes, or the
  * profile lacks an exemplar a fresh step needs
  */
 export async function write(
@@ -1152,7 +1126,7 @@ export async function write(
   checkModels(trajectory);
   checkActions(trajectory);
   const kept = keptExtension(document, trajectory.trajectory_id);
-  const id = UUID.test(trajectory.trajectory_id) ? trajectory.trajectory_id : randomUUID();
+  const id = threadIdOf(trajectory.trajectory_id);
   const startTime =
     trajectory.trajectory.start_time ?? trajectory.steps[0]?.start_time ?? new Date().toISOString();
   const lines = new Lines();
@@ -1188,7 +1162,7 @@ export async function write(
     profile,
     target,
     lines,
-    builder: new ItemBuilder(profile, document.blobs),
+    builder: new ItemBuilder(profile, document.blobs, { id, steps: trajectory.steps, context }),
     trajectory,
     threadId: id,
     firstKeptTurn: turnContexts.length === 0 ? undefined : Math.min(...turnContexts),

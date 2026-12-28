@@ -58,7 +58,13 @@ export interface TurnContext {
   readonly summary: string;
 }
 
-/** The harness's view of the injected context, full or as a delta; kept whole, read by nothing. */
+/** The key of the metadata Codex attaches to a message item it stored, describing the content as it was. */
+export const PASSTHROUGH_KEY = "internal_chat_message_metadata_passthrough";
+
+/**
+ * The harness's view of the injected context, full or as a delta; kept whole, and folded by the derivation, a full
+ * snapshot replacing and a partial one overlaying, into the world the next turn's blocks are compared against.
+ */
 export interface WorldState {
   readonly full: boolean;
   readonly state: JsonObject;

@@ -1,36 +1,43 @@
-// What the session modules share: the verbatim extension of any holder, which trajectory of a document the store
-// takes, the one rule that tells a harness block from a person's text (the reader applies it to a line, the
-// writer and the derivation to a step's parts), the one source of a trajectory's base instructions, the one
-// reading of a call's arguments text, and the one reading of an image URL.
+// What the session modules share: the verbatim extension of any holder, the thread id a trajectory id becomes,
+// the one rule that tells a harness block from a person's text (the reader applies it to a line, the writer and
+// the derivation to a step's parts), the one source of a trajectory's base instructions, the one reading of a
+// call's arguments text, the one reading of an image URL, and where a thread's rollout goes.
 
+import { join } from "node:path";
+import { v5, validate } from "uuid";
 import { sha256Urn } from "../../../atif/blobs.ts";
-import type {
-  AtifTrajectory,
-  Sha256Urn,
-  Step,
-  TrajectoryWithSteps,
-} from "../../../atif/records.ts";
+import type { Sha256Urn, Step, TrajectoryWithSteps } from "../../../atif/records.ts";
 import { type ExtensionRecord, VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
 import type { SessionDocument } from "../../../harnesses/records.ts";
 import type { JsonObject } from "../../../json.ts";
 import { isJsonObject } from "../../../json.ts";
-import type {
-  InjectedKind,
-  PartExtension,
-  StepExtension,
-  TrajectoryExtension,
+import {
+  type InjectedKind,
+  type PartExtension,
+  ROLLOUT_FILE_NAME,
+  SESSIONS_DIR,
+  type StepExtension,
+  type TrajectoryExtension,
 } from "../records.ts";
 
 const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
+const AGENTS_HEADING = "# AGENTS.md instructions";
 const INJECTED_PREFIXES: readonly (readonly [string, InjectedKind])[] = [
   ["<skills_instructions>", "skills_instructions"],
   ["<permissions instructions>", "permissions_instructions"],
-  ["# AGENTS.md instructions for ", "agents_md"],
+  [AGENTS_HEADING, "agents_md"],
   ["<environment_context>", "environment_context"],
 ];
+
+// Codex's AGENTS.md heading, bare or `for <directory>`, then the INSTRUCTIONS tag (`user_instructions.rs`).
+const AGENTS_BLOCK = /^# AGENTS\.md instructions( for [^\n]*)?\n\n<INSTRUCTIONS>\n/;
+
 const DATA_URL = /^data:(?<head>[^,]*),(?<data>.*)$/s;
 const BASE64_FLAG = ";base64";
 const UNKNOWN_IMAGE_TYPE = "image/*";
+
+// The namespace of the thread a non-UUID trajectory id becomes, shared by the writer and the derivation.
+const THREAD_NAMESPACE = "9b1e4a2c-7d3f-5e8a-9c6b-2f1d0e3a4b5c";
 
 /** A data URL taken apart as RFC 2397 has it: the media type, the base64 flag, the data. */
 export interface DataUrl {
@@ -47,17 +54,19 @@ export function extensionOf<T>(holder: {
 }
 
 /**
- * The trajectory a rollout holds: the document's first without a parent.
- *
- * @throws {Error} every trajectory has a parent, or there is none
+ * The thread id a trajectory is written under and derived for: its own id, lower-cased, when that is a UUID the
+ * library accepts as a namespace (RFC 9562 version and variant, either case), else the v5 UUID minted from it.
  */
-export function rootTrajectory(document: AtifTrajectory): TrajectoryWithSteps {
-  const root = document.trajectories.find(
-    (entry) => entry.trajectory.parent_trajectory_id === undefined,
-  );
-  if (root === undefined) throw new Error("the document has no root trajectory");
+export function threadIdOf(trajectoryId: string): string {
+  return validate(trajectoryId) ? trajectoryId.toLowerCase() : v5(trajectoryId, THREAD_NAMESPACE);
+}
 
-  return root;
+/** The text a harness block of `kind` opens with, by which the reader, the writer, and the derivation know it. */
+export function injectedOpening(kind: Exclude<InjectedKind, "base_instructions">): string {
+  const found = INJECTED_PREFIXES.find(([, own]) => own === kind);
+  if (found === undefined) throw new Error(`no opening is known for the ${kind} block`);
+
+  return found[0];
 }
 
 /** The JSON object a text encodes, or nothing when it encodes anything else; each caller picks its own fallback. */
@@ -82,14 +91,17 @@ export interface BlockInput {
 /**
  * The harness block a part is, by the one rule: never the model's output, never a line with a retained source (a
  * person's text always carries one), else the base instructions when the text is them, else the block whose
- * opening the text has; undefined for a person's text. A written block reads back as one only while its text
- * keeps that opening.
+ * opening the text has (the AGENTS.md block by its whole heading form); undefined for a person's text. A written
+ * block reads back as one only while its text keeps that opening.
  */
 export function blockKind(input: BlockInput): InjectedKind | undefined {
-  if (input.assistant || input.retained || input.text === undefined) return undefined;
-  if (input.text === input.baseText) return BASE_INSTRUCTIONS;
+  const { text } = input;
+  if (input.assistant || input.retained || text === undefined) return undefined;
+  if (text === input.baseText) return BASE_INSTRUCTIONS;
 
-  return INJECTED_PREFIXES.find(([prefix]) => input.text?.startsWith(prefix))?.[1];
+  const kind = INJECTED_PREFIXES.find(([prefix]) => text.startsWith(prefix))?.[1];
+
+  return kind === "agents_md" && !AGENTS_BLOCK.test(text) ? undefined : kind;
 }
 
 /**
@@ -176,6 +188,36 @@ export function imageSourceOf(url: string): ImageSourceKey {
   }
 
   return { digest: sha256Urn(bytes), media_type: parsed.media };
+}
+
+/**
+ * The rollout file of thread `id` under `home`: the kept file name under the day its stamp names when it still
+ * names the thread, else a fresh name under the UTC day of `startTime`.
+ *
+ * @throws {Error} `startTime` is not a timestamp and no kept name serves
+ */
+export function rolloutPath(
+  home: string,
+  id: string,
+  startTime: string,
+  keptName?: string,
+): string {
+  const stamp = ROLLOUT_FILE_NAME.exec(keptName ?? "")?.groups?.stamp;
+  if (stamp !== undefined && keptName?.includes(id)) {
+    const [year, month, day] = stamp.slice(0, 10).split("-");
+
+    return join(home, SESSIONS_DIR, String(year), String(month), String(day), keptName);
+  }
+
+  const at = new Date(startTime);
+  if (Number.isNaN(at.getTime()))
+    throw new Error(`"${startTime}" is not a timestamp the file can be named by`);
+
+  const [date, clock] = at.toISOString().slice(0, 19).split("T");
+  const [year, month, day] = String(date).split("-");
+  const name = `rollout-${date}T${String(clock).replaceAll(":", "-")}-${id}.jsonl`;
+
+  return join(home, SESSIONS_DIR, String(year), String(month), String(day), name);
 }
 
 /** The rollout a document kept for the trajectory `id`, when it was read from one. */

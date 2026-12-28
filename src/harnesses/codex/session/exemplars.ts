@@ -38,20 +38,18 @@ function blank(value: JsonValue): JsonValue {
 }
 
 function blankIdentity(record: JsonObject): JsonObject {
-  const out: Record<string, JsonValue> = {};
-  for (const [key, value] of Object.entries(record)) {
-    if (IDENTITY_KEY.test(key)) {
-      out[key] = blank(value);
-    } else if (isJsonObject(value)) {
-      out[key] = blankIdentity(value);
-    } else if (Array.isArray(value)) {
-      out[key] = value.map((entry) => (isJsonObject(entry) ? blankIdentity(entry) : entry));
-    } else {
-      out[key] = value;
-    }
-  }
+  return Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [key, blankedValue(key, value)]),
+  );
+}
 
-  return out;
+function blankedValue(key: string, value: JsonValue): JsonValue {
+  if (IDENTITY_KEY.test(key)) return blank(value);
+  if (isJsonObject(value)) return blankIdentity(value);
+
+  return Array.isArray(value)
+    ? value.map((entry) => (isJsonObject(entry) ? blankIdentity(entry) : entry))
+    : value;
 }
 
 // The keys the writer fills from the trajectory, emptied by the kind of value they held.
@@ -60,11 +58,13 @@ function withoutContent(line: JsonObject): JsonObject {
   if (!isJsonObject(payload)) return line;
 
   const kind = line.type === "compacted" ? "compacted" : String(payload.type);
-  const emptiedPayload: Record<string, JsonValue> = { ...payload };
-  for (const key of CONTENT_KEYS[kind] ?? []) {
-    if (emptiedPayload[key] !== undefined)
-      emptiedPayload[key] = emptied(emptiedPayload[key] as JsonValue);
-  }
+  const keys = CONTENT_KEYS[kind] ?? [];
+  const emptiedPayload = Object.fromEntries(
+    Object.entries(payload).map(([key, value]) => [
+      key,
+      keys.includes(key) ? emptied(value) : value,
+    ]),
+  );
 
   return { ...line, payload: emptiedPayload };
 }
