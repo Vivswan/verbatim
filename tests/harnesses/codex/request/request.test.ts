@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { validate, version } from "uuid";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { ATIF_SCHEMA_VERSION, type Step } from "../../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import { deriveRequest, unstableSpan } from "../../../../src/harnesses/codex/request/request.ts";
@@ -29,11 +30,13 @@ import {
   type SessionDocument,
   withoutFields,
 } from "../../../../src/harnesses/contract/records.ts";
+import { alignRequest } from "../../../../src/profile/measure/compare.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { gapRows } from "../../../helpers/gaps_rows.ts";
 import { vary } from "../../../helpers/variation.ts";
+import { withoutOrigins } from "../../../request/fixtures.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
@@ -198,7 +201,170 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
     },
   });
   expect(validate(String(metadataOf(request)["x-codex-installation-id"]))).toBe(true);
+  // The base item is the block Codex rebuilds, each stored item its step in file order, the turn item the turn;
+  // the blocks a stored harness item holds name their kinds, as a fresh item's do, and a person's text none.
+  expect(request.messages?.map((message) => message.origin)).toEqual([
+    { from: "injected", kind: "base_instructions" },
+    { from: "step", step: 2 },
+    { from: "step", step: 3 },
+    { from: "step", step: 4 },
+    { from: "step", step: 5 },
+    { from: "turn" },
+  ]);
+  expect(request.messages?.map((message) => message.parts.map((part) => part.origin))).toEqual([
+    [undefined],
+    [
+      { from: "injected", kind: "skills_instructions" },
+      { from: "injected", kind: "permissions_instructions" },
+    ],
+    [
+      { from: "injected", kind: "agents_md" },
+      { from: "injected", kind: "environment_context" },
+    ],
+    [undefined],
+    [undefined],
+    [undefined],
+  ]);
 });
+
+test("a request read off the wire with a custom tool call is placed by the call id its opaque items carry: the call and its output name the action, the reasoning and the reply their steps", async () => {
+  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const root = rootTrajectory(document.trajectory);
+  const derived = deriveRequest(
+    document,
+    PROFILE,
+    { type: "user", text: "Next." },
+    PLACEMENT,
+    RECORDED,
+  );
+  const kinds = (derived.messages ?? []).map((message) =>
+    message.parts
+      .map((part) => (part.type === "opaque" ? String(part.body.type) : part.type))
+      .join("+"),
+  );
+
+  const placed = alignRequest(withoutOrigins(derived), root).messages;
+
+  expect(kinds.slice(4, 8)).toEqual([
+    "reasoning",
+    "custom_tool_call",
+    "custom_tool_call_output",
+    "text",
+  ]);
+  expect(placed.slice(4, 8)).toEqual([
+    { from: "step", step: 5 },
+    { from: "action", step: 5, action: "call_1" },
+    { from: "action", step: 5, action: "call_1" },
+    { from: "step", step: 6 },
+  ]);
+});
+
+test("a request read off the wire after a compaction: the retained items before the summary take their own steps once the compaction names what it replaced, the summary the compaction's, and the rest the steps after it", async () => {
+  const read_ = await read(join(FIXTURES, "compaction.jsonl"));
+  // The reader keeps no range on the compaction step; this is the range the rollout's replacement history
+  // implies (the first reply alone replaced), as ATIF spells it.
+  const document = withSteps(read_, (steps) =>
+    steps.map((step) =>
+      step.compaction === undefined
+        ? step
+        : { ...step, compaction: { ...step.compaction, step_id_start: 5, step_id_end: 5 } },
+    ),
+  );
+  const root = rootTrajectory(document.trajectory);
+  const derived = deriveRequest(
+    document,
+    PROFILE,
+    { type: "user", text: "Third question." },
+    PLACEMENT,
+    RECORDED,
+  );
+
+  const placed = alignRequest(withoutOrigins(derived), root).messages;
+
+  expect(placed.slice(0, 7)).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "step", step: 3 },
+    { from: "step", step: 4 },
+    { from: "step", step: 6 },
+    { from: "step", step: 7 },
+    { from: "step", step: 8 },
+  ]);
+  expect(placed.slice(7)).toEqual([undefined, undefined, undefined]);
+});
+
+test("a request read off the wire that sends one agent step as several items is placed as one run: the step's text, empty, and text items name it, and the next step's lone empty item joins the run, no boundary telling the two steps apart", async () => {
+  const document = await read(join(FIXTURES, "two-messages.jsonl"));
+  const root = rootTrajectory(document.trajectory);
+  const derived = deriveRequest(
+    document,
+    PROFILE,
+    { type: "user", text: "Next." },
+    PLACEMENT,
+    RECORDED,
+  );
+
+  const placed = alignRequest(withoutOrigins(derived), root).messages;
+
+  expect(derived.messages?.slice(2, 6).map((message) => message.origin)).toEqual([
+    { from: "step", step: 3 },
+    { from: "step", step: 3 },
+    { from: "step", step: 3 },
+    { from: "step", step: 4 },
+  ]);
+  expect(placed.slice(2, 6)).toEqual([
+    { from: "step", step: 3 },
+    { from: "step", step: 3 },
+    { from: "step", step: 3 },
+    { from: "step", step: 3 },
+  ]);
+});
+
+// A stored message holding a block the harness put in beside an ordinary text: the block keeps its kind on its own
+// part, the text takes the step, whatever the step's source and whether a compaction has retained the message.
+const MIXED_CONTENT = [
+  { type: "text", text: "<environment_context>\n</environment_context>" },
+  { type: "text", text: "Hello" },
+] as const;
+const MIXED_REPLY: Step = { source: "agent", content: [{ type: "text", text: "Hi." }] };
+const MIXED_COMPACTION: Step = { source: "system", compaction: { summary: "They said hello." } };
+
+test.each([
+  ["a user step", [{ source: "user", content: [...MIXED_CONTENT] } as Step, MIXED_REPLY]],
+  ["a system step", [{ source: "system", content: [...MIXED_CONTENT] } as Step, MIXED_REPLY]],
+  [
+    "a user step retained across a compaction",
+    [{ source: "user", content: [...MIXED_CONTENT] } as Step, MIXED_REPLY, MIXED_COMPACTION],
+  ],
+])(
+  "a stored message of %s holding an injected block beside an ordinary text keeps the block's kind on its own part, the text taking the step",
+  (_name, steps) => {
+    const document = withSteps(fresh(), () => steps);
+    const derived = deriveRequest(
+      document,
+      PROFILE,
+      { type: "user", text: "Next." },
+      PLACEMENT,
+      RECORDED,
+    );
+    const messages = derived.messages ?? [];
+    const index = messages.findIndex(
+      (message) => message.origin?.from === "step" && message.origin.step === 1,
+    );
+    const alignment = alignRequest(derived, rootTrajectory(document.trajectory));
+
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(messages[index]?.parts.map((part) => part.origin)).toEqual([
+      { from: "injected", kind: "environment_context" },
+      undefined,
+    ]);
+    expect(alignment.messages[index]).toEqual({ from: "step", step: 1 });
+    expect(alignment.parts[index]).toEqual([
+      { from: "injected", kind: "environment_context" },
+      undefined,
+    ]);
+  },
+);
 
 test("a compaction turn: the live compaction body with the prompt item as it is, no tools, no parallel calls", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
@@ -383,6 +549,22 @@ test("the placement's files decide the listing (roots in Codex's order, entries 
         "x-codex-installation-id": "00000000-0000-4000-8000-0000000000aa",
         "x-codex-window-id": `${FRESH_THREAD}:0`,
       });
+      // Every item names what it renders: the base and the two injected items their kinds, each block its own,
+      // the turn item the turn.
+      expect(request.messages?.map((message) => message.origin)).toEqual([
+        { from: "injected", kind: "base_instructions" },
+        { from: "injected", kind: "skills_instructions, permissions_instructions" },
+        { from: "injected", kind: "agents_md, environment_context" },
+        { from: "turn" },
+      ]);
+      expect(
+        request.messages?.[2]?.parts.map((part) =>
+          part.type === "text" ? part.origin : part.type,
+        ),
+      ).toEqual([
+        { from: "injected", kind: "agents_md" },
+        { from: "injected", kind: "environment_context" },
+      ]);
     },
   );
 });
@@ -636,6 +818,16 @@ test("after a kept compaction, input is the base item, the kept history, what ca
     "The previously provided AGENTS.md instructions no longer apply.",
   );
   expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:1");
+  // The retained harness items keep their blocks' kinds across the compaction, as they had them before it.
+  expect(request.messages?.[1]?.parts.map((part) => part.origin)).toEqual([
+    { from: "injected", kind: "skills_instructions" },
+    { from: "injected", kind: "permissions_instructions" },
+  ]);
+  expect(request.messages?.[2]?.parts.map((part) => part.origin)).toEqual([
+    { from: "injected", kind: "agents_md" },
+    { from: "injected", kind: "environment_context" },
+  ]);
+  expect(request.messages?.[3]?.parts.map((part) => part.origin)).toEqual([undefined]);
 });
 
 test("a compaction step the trajectory added, and an edited summary, are honoured the way the writer honours them", async () => {

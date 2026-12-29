@@ -1,9 +1,10 @@
-// Phase 3 hydration: the derived fields a trajectories document carries on the wire, computed from the steps and
+// Hydration: the derived fields a trajectories document carries on the wire, computed from the steps and
 // the in-file lineage as the spec's reference implementation computes them. Structure (lineage indices, step
 // ranges) is always derived; status, times, and rollups fill in where absent, or replace what is declared when
 // `recompute` is set. Idempotent, so a document read from a hydrated file writes back unchanged.
 
 import { isJsonObject } from "../../shared/json.ts";
+import { stepIdAt } from "../document/model.ts";
 import type {
   AtifTrajectory,
   FinalMetrics,
@@ -67,10 +68,6 @@ type LineageFields = Pick<
 >;
 
 type CostFields = Pick<Mutable<FinalMetrics>, "total_cost_usd" | "cost_source">;
-
-function stepIdAt(entry: TrajectoryWithSteps, index: number): number {
-  return (entry.trajectory.first_step_id ?? 1) + index;
-}
 
 /** The earliest (or latest) of the timestamps, returned as written; one that is not RFC 3339 is passed over. */
 function extreme(

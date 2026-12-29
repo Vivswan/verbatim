@@ -40,6 +40,7 @@ import {
   sessionWith,
   textTurn,
 } from "../../harnesses/example/harness/fixtures.ts";
+import { withoutOrigins } from "../../request/fixtures.ts";
 import { type TmpdirScope, tmpdirScope } from "./fixtures.ts";
 
 const HELLO: Turn = { type: "user", text: "--hello: say hello." };
@@ -93,7 +94,9 @@ test("a user turn, its text opening with a dash: one scripted request in request
   expect(run.check).toBeUndefined();
   expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   const [request] = scriptedRequests(run.requestsLog);
-  expect(request).toEqual(deriveRequest(sessionWith([]), PROFILE, HELLO, placementOf(sandbox), {}));
+  expect(request).toEqual(
+    withoutOrigins(deriveRequest(sessionWith([]), PROFILE, HELLO, placementOf(sandbox), {})),
+  );
   expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
   expect((await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps).toEqual([
     { source: "user", content: [{ type: "text", text: "--hello: say hello." }] },
@@ -142,7 +145,9 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
     compactionPrompt: EXAMPLE_COMPACTION_PROMPT,
   };
   expect(scriptedRequests(run.requestsLog)).toEqual([
-    deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, placementOf(sandbox), {}),
+    withoutOrigins(
+      deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, placementOf(sandbox), {}),
+    ),
     requestOf(midway, framing, undefined),
   ]);
 });
@@ -157,7 +162,7 @@ test("a compaction turn: the request ends in the compaction prompt and the reply
   expect(run.exitCode).toBe(0);
   const [request] = scriptedRequests(run.requestsLog);
   expect(request).toEqual(
-    deriveRequest(sessionWith([]), PROFILE, COMPACT, placementOf(sandbox), {}),
+    withoutOrigins(deriveRequest(sessionWith([]), PROFILE, COMPACT, placementOf(sandbox), {})),
   );
   expect(request?.messages?.at(-1)).toEqual({
     role: "user",

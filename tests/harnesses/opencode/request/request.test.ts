@@ -16,7 +16,10 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
-import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
+import {
+  compactionOutcome,
+  HARNESS_NAME,
+} from "../../../../src/harnesses/opencode/harness/records.ts";
 import {
   deriveRequest,
   slotSite,
@@ -259,6 +262,44 @@ test("the messages render as the store sends them, with the compaction checkpoin
   expect(messages[1]?.content).toEqual([{ type: "text", text: "Sure." }]);
   expect(messages[2]?.content).toEqual([
     { type: "text", text: "And now?", cache_control: { type: "ephemeral" } },
+  ]);
+});
+
+test("every message names what it renders: the checkpoint its compaction step, one result its call, two results their step, and every system block the prompt", async () => {
+  using place = await scratch();
+  const [root] = place.document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+
+  const completed = root.steps.findLastIndex(
+    (step, index) =>
+      step.compaction !== undefined && compactionOutcome(step, `steps[${index}]`) === "completed",
+  );
+  const reply = root.steps.findIndex((step, index) => index > completed && step.source === "agent");
+  const turned = derive(place.document, { type: "user", text: "And now?" }, place);
+  const before = derive(
+    withSteps(place.document, root.steps.slice(0, 6)),
+    { type: "user", text: "More." },
+    place,
+  );
+
+  expect(turned.system?.map((block) => block.origin)).toEqual(
+    (turned.system ?? []).map(() => ({ from: "prompt" })),
+  );
+  expect(turned.messages?.map((message) => message.origin)).toEqual([
+    { from: "step", step: completed + 1 },
+    { from: "step", step: reply + 1 },
+    { from: "turn" },
+  ]);
+  expect(before.messages?.map((message) => message.origin)).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "action", step: 2, action: "call_read_1" },
+    { from: "step", step: 3 },
+    { from: "step", step: 3 },
+    { from: "step", step: 4 },
+    { from: "step", step: 5 },
+    { from: "step", step: 6 },
+    { from: "turn" },
   ]);
 });
 

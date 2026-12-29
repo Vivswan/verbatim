@@ -1,7 +1,9 @@
 // The neutral request: the one shape a model call takes between a provider's wire body and the rest of the tool.
 // A dialect parses a body into it and renders it back without loss: a key the neutral form has no field for stays
 // in the nearest record's `extras`, and render writes the extras first and the neutral fields over them, so a field
-// a caller set wins over what the provider sent.
+// a caller set wins over what the provider sent. A message, a system block, and a part may carry an `origin`, which
+// names what a derive rendered it from; it is never on the wire, so a request parsed from provider bytes carries
+// none and render drops it.
 
 import type { JsonObject } from "../shared/json.ts";
 
@@ -14,6 +16,30 @@ export interface HarnessId {
   readonly version: string;
 }
 
+/** A block the harness puts in beside the trajectory's own, by the kind its GAPS.md names it by. */
+export interface Injected {
+  readonly from: "injected";
+  readonly kind: string;
+}
+
+/**
+ * What a derive rendered a message, or a part, from: a whole step by its ATIF step id; one content part of a step
+ * by its index; one call, or one call's result, by its action id; the turn the request asks for (the user's text, or the
+ * compaction prompt); or a block the harness puts in. One rule names a message's step or action, for every derive
+ * and for a request read off the wire alike: a message that renders exactly one call, or exactly one result, names
+ * that action; any other message names its step (`callsOrigin`). A part carries one only where its message's does
+ * not cover it: a block put in among the step's own parts, the turn's prompt riding in the last message.
+ */
+export type Origin =
+  | { readonly from: "step"; readonly step: number }
+  | { readonly from: "part"; readonly step: number; readonly part: number }
+  | { readonly from: "action"; readonly step: number; readonly action: string }
+  | { readonly from: "turn" }
+  | Injected;
+
+/** What a derive rendered a system block from: the profile's prompt, or a block the harness puts in. */
+export type SystemOrigin = { readonly from: "prompt" } | Injected;
+
 /**
  * A text block. The provider's `type` key stays in extras because every provider also spells a lone text as a bare
  * string; a text part without extras renders in that bare form when it is the whole content.
@@ -21,6 +47,7 @@ export interface HarnessId {
 export interface TextPart {
   readonly type: "text";
   readonly text: string;
+  readonly origin?: Origin;
   readonly extras?: Extras;
 }
 
@@ -30,6 +57,7 @@ export interface ToolCallPart {
   readonly id: string;
   readonly name: string;
   readonly arguments: JsonObject;
+  readonly origin?: Origin;
   readonly extras?: Extras;
 }
 
@@ -39,6 +67,7 @@ export interface ToolResultPart {
   readonly call_id: string;
   readonly parts?: readonly ResultPart[];
   readonly is_error?: boolean;
+  readonly origin?: Origin;
   readonly extras?: Extras;
 }
 
@@ -51,6 +80,7 @@ export type ImageSource =
 export interface ImagePart {
   readonly type: "image";
   readonly source: ImageSource;
+  readonly origin?: Origin;
   readonly extras?: Extras;
 }
 
@@ -59,6 +89,7 @@ export interface ReasoningPart {
   readonly type: "reasoning";
   readonly text: string;
   readonly signature?: string;
+  readonly origin?: Origin;
   readonly extras?: Extras;
 }
 
@@ -70,10 +101,11 @@ export interface OpaquePart {
   readonly type: "opaque";
   readonly body: JsonObject;
   readonly slot?: string;
+  readonly origin?: Origin;
 }
 
-/** The parts a tool result may hold. */
-export type ResultPart = TextPart | ImagePart | OpaquePart;
+/** A text, image, or opaque part that carries no origin: all a tool result holds, and what a dialect parses off the wire, origins being a derive's to lay on a message's parts afterwards. */
+export type ResultPart = (TextPart | ImagePart | OpaquePart) & { readonly origin?: never };
 
 /** The parts a message may hold. */
 export type Part =
@@ -86,12 +118,14 @@ export type Role = "user" | "assistant";
 export interface Message {
   readonly role: Role;
   readonly parts: readonly Part[];
+  readonly origin?: Origin;
   readonly extras?: Extras;
 }
 
 /** One block of the system prompt; `systemText` joins them. */
 export interface SystemBlock {
   readonly text: string;
+  readonly origin?: SystemOrigin;
   readonly extras?: Extras;
 }
 
@@ -160,6 +194,18 @@ export interface Metrics {
 /** A provider wire format by name: the stems of the dialect files beside this one, tied to their files by the map keyed on it. */
 export type DialectName = "anthropic" | "openai-responses" | "openai-chat";
 
+/**
+ * Where a path into a rendered body lands in the request it was rendered from: a system block, or a message and
+ * the part the path reaches; the block or the part is absent where the path stops above one (a whole list, a
+ * joined prompt).
+ */
+export type WireSite =
+  | { readonly kind: "system"; readonly block?: number }
+  | { readonly kind: "message"; readonly message: number; readonly part?: number };
+
+/** Where a path into a rendered body lands, for one request. */
+export type SiteFinder = (keys: readonly (string | number)[]) => WireSite | undefined;
+
 /** One provider wire format: its name, where its requests go, and both directions of the body and of usage. */
 export interface Dialect<N extends DialectName = DialectName> {
   readonly name: N;
@@ -167,8 +213,32 @@ export interface Dialect<N extends DialectName = DialectName> {
   readonly contentType: string;
   parse(wire: unknown, harness: HarnessId): Request;
   render(request: Request): JsonObject;
+
+  /**
+   * The finder of where a path into the body `render` writes for `request` lands in it, the body's layout read
+   * once; none for a path outside the system and the messages.
+   */
+  sites(request: Request): SiteFinder;
+
   parseUsage(usage: unknown): Metrics;
   renderUsage(metrics: Metrics): JsonObject;
+}
+
+/** One part's own origin, by its message's index and its index in that message. */
+export interface PartOrigin {
+  readonly message: number;
+  readonly part: number;
+  readonly origin: Origin;
+}
+
+/**
+ * The origins a derive lays on a request after the round trip through its dialect, which carries none: one per
+ * system block and one per message, in order, and the parts with an origin of their own.
+ */
+export interface Origins {
+  readonly system: readonly SystemOrigin[];
+  readonly messages: readonly Origin[];
+  readonly parts: readonly PartOrigin[];
 }
 
 /** The record with `extras` attached only when there is something to carry, so equality ignores empty extras. */
@@ -181,4 +251,124 @@ export function withExtras<T extends object>(record: T, extras: Extras): T & { e
 /** The system prompt as one text, blocks joined by a blank line; empty with no blocks. */
 export function systemText(request: Request): string {
   return (request.system ?? []).map((block) => block.text).join("\n\n");
+}
+
+/**
+ * What a message of step `step` renders, by the one rule: the action, where the message is exactly one call or
+ * exactly one result (`calls` names the calls its parts make or answer, `others` counts its other parts); else
+ * the step.
+ */
+export function callsOrigin(step: number, calls: readonly string[], others: number): Origin {
+  const [only] = calls;
+  if (calls.length === 1 && only !== undefined && others === 0) {
+    return { from: "action", step, action: only };
+  }
+
+  return { from: "step", step };
+}
+
+// The counts were checked by the caller; the lookup is typed all the same.
+
+function originAt<O>(origins: readonly O[], index: number): O {
+  const origin = origins[index];
+  if (origin === undefined) throw new Error(`no origin at index ${index}`);
+
+  return origin;
+}
+
+function withPartOrigins(message: Message, index: number, origins: readonly PartOrigin[]): Message {
+  const own = origins.filter((entry) => entry.message === index);
+  if (own.length === 0) return message;
+
+  const parts = message.parts.map((part, at) => {
+    const origin = own.find((entry) => entry.part === at)?.origin;
+
+    return origin === undefined ? part : { ...part, origin };
+  });
+
+  return { ...message, parts };
+}
+
+/**
+ * `request` with `origins` laid on it by index, one per system block and one per message, and each named part's
+ * own: what a derive does last, its dialect's round trip having dropped them.
+ *
+ * @throws {Error} the counts disagree with the request, a part origin names no part of it, or two name one part: a
+ *   derive's defect
+ */
+export function withOrigins(request: Request, origins: Origins): Request {
+  const system = request.system ?? [];
+  const messages = request.messages ?? [];
+  if (system.length !== origins.system.length || messages.length !== origins.messages.length) {
+    throw new Error(
+      `a derive named origins for ${origins.system.length} system blocks and ${origins.messages.length} messages, and rendered ${system.length} and ${messages.length}`,
+    );
+  }
+
+  const stray = origins.parts.find(
+    (entry) => messages[entry.message]?.parts[entry.part] === undefined,
+  );
+  if (stray !== undefined) {
+    throw new Error(
+      `a derive named an origin for part ${stray.part} of message ${stray.message}, which the request does not hold`,
+    );
+  }
+
+  const seen = new Set<string>();
+  const twice = origins.parts.find((entry) => {
+    const key = `${entry.message}:${entry.part}`;
+    if (seen.has(key)) return true;
+    seen.add(key);
+
+    return false;
+  });
+  if (twice !== undefined) {
+    throw new Error(
+      `a derive named two origins for part ${twice.part} of message ${twice.message}`,
+    );
+  }
+
+  const blocks = system.map((block, index) => ({
+    ...block,
+    origin: originAt(origins.system, index),
+  }));
+  const placed = messages.map((message, index) =>
+    withPartOrigins(
+      { ...message, origin: originAt(origins.messages, index) },
+      index,
+      origins.parts,
+    ),
+  );
+
+  return {
+    ...request,
+    ...(request.system === undefined ? {} : { system: blocks }),
+    ...(request.messages === undefined ? {} : { messages: placed }),
+  };
+}
+
+/**
+ * The origins `request` carries, in the shape `withOrigins` lays back: what a derive takes off the request it built
+ * before the round trip through its dialect.
+ *
+ * @throws {Error} a system block or a message carries none: a derive's defect, named by index
+ */
+export function originsOf(request: Request): Origins {
+  const system = (request.system ?? []).map((block, index) => {
+    if (block.origin === undefined) throw new Error(`system block ${index} names no origin`);
+
+    return block.origin;
+  });
+  const messages = (request.messages ?? []).map((message, index) => {
+    if (message.origin === undefined) throw new Error(`message ${index} names no origin`);
+
+    return message.origin;
+  });
+  const parts = (request.messages ?? []).flatMap((message, index) =>
+    message.parts.flatMap((part, at): PartOrigin[] =>
+      part.origin === undefined ? [] : [{ message: index, part: at, origin: part.origin }],
+    ),
+  );
+
+  return { system, messages, parts };
 }

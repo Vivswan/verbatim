@@ -7,7 +7,7 @@
 // grammar owns.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { modelOf } from "../../atif/document/model.ts";
+import { modelOf, rootTrajectory } from "../../atif/document/model.ts";
 import type {
   Binary,
   Placement,
@@ -24,7 +24,7 @@ import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import type { JsonObject } from "../../shared/json.ts";
-import { compareRequests, type UnstablePart } from "../measure/compare.ts";
+import { alignRequest, compareRequests, type UnstablePart } from "../measure/compare.ts";
 import {
   fillProfile,
   fillPrompt,
@@ -436,6 +436,7 @@ function turnGaps(
     fillPrompt(draft.prompt, values, render),
     DIALECTS[input.plugin.dialect],
     parts,
+    alignRequest(derived, rootTrajectory(turn.before.trajectory)),
   );
 
   return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}` }));

@@ -12,6 +12,7 @@ import {
   renderRequest,
   request,
   requestCheck,
+  requestMap,
   resolveHarness,
   TurnExitError,
 } from "../../src/api/index.ts";
@@ -68,6 +69,16 @@ test(
   },
   BUILD_CAP,
 );
+
+test("requestMap names the version beside the typed alignment and the printed rows: the derived request's last message is the turn", async () => {
+  const mapped = await requestMap({ harness: example, atif: fx.atif("fresh"), turn: TURN });
+  const derived = await request({ harness: example, atif: fx.atif("fresh"), turn: TURN });
+
+  expect(mapped.harness).toEqual({ name: "example", version: "1.0.0" });
+  expect(mapped.alignment.messages).toHaveLength(derived.request.messages?.length ?? 0);
+  expect(mapped.alignment.messages.at(-1)).toEqual({ from: "turn" });
+  expect(mapped.report.trimEnd().split("\n").at(-1)).toMatch(/^messages\[\d+\] +the turn$/);
+});
 
 test("calendarDay, the one source of a request's date, takes a leap day and refuses a day the calendar lacks", () => {
   expect<string>(calendarDay("2024-02-29")).toBe("2024-02-29");

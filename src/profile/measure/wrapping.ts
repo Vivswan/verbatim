@@ -25,9 +25,9 @@ function textParts(message: Message | undefined): TextPart[] {
 
 // A result with no text part (an image alone) has no framing to read and is left out of the evidence.
 function resultText(part: ToolResultPart): string | undefined {
-  const inner = (part.parts ?? []).filter((item): item is TextPart => item.type === "text");
+  const texts = (part.parts ?? []).flatMap((item) => (item.type === "text" ? [item.text] : []));
 
-  return inner.length === 0 ? undefined : inner.map((item) => item.text).join("");
+  return texts.length === 0 ? undefined : texts.join("");
 }
 
 // One request's tool results, each under its call id.

@@ -1,6 +1,6 @@
 // The hash Claude Code names a sent message by: SHA-256 over the role and content with keys sorted deep, a bare
-// string content lifted to one text block. The request index names every message this way, so the writer and the
-// request derivation both hash the same.
+// string content lifted to one text block. The request index names every message this way, so the writer hashes
+// the same.
 
 import { createHash } from "node:crypto";
 import sortKeys from "sort-keys";

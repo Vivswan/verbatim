@@ -14,12 +14,15 @@ import {
   type Part,
   type ReasoningParams,
   type Request,
+  type ResultPart,
   type Role,
+  type SiteFinder,
   type SystemBlock,
   type TextPart,
   type Tool,
   type ToolCallPart,
   type ToolResultPart,
+  type WireSite,
   withExtras,
 } from "./records.ts";
 import {
@@ -31,6 +34,7 @@ import {
   neutralRole,
   parseArguments,
   parseOpenaiUsage,
+  partGroups,
   partRuns,
   renderOpenaiUsage,
   requiredContent,
@@ -57,7 +61,24 @@ const USAGE_KEYS: UsageKeys = {
 
 type ContentPart = TextPart | ImagePart | OpaquePart;
 
-function parseContentPart(value: JsonValue): ContentPart {
+/**
+ * One wire message's place: a system block, or a message with the part indices its content and its tool calls
+ * hold, or a tool message, whose every block is the one result part it renders.
+ */
+type WireEntry =
+  | { readonly kind: "system"; readonly block: number }
+  | {
+      readonly kind: "message";
+      readonly message: number;
+      readonly content: readonly number[];
+      readonly calls: readonly number[];
+    }
+  | { readonly kind: "result"; readonly message: number; readonly part: number };
+
+/** A message entry's place with the part indices its content and its tool calls hold. */
+type MessageEntry = Extract<WireEntry, { readonly kind: "message" }>;
+
+function parseContentPart(value: JsonValue): ResultPart {
   if (!isJsonObject(value)) throw new Error("content: each part must be an object");
 
   const read = new WireReader(value, `${String(value.type)} part`);
@@ -75,7 +96,7 @@ function parseContentPart(value: JsonValue): ContentPart {
 
 // Assistant content is optional and nullable, text or parts: a null is no text and stays in the extras, and so does
 // an empty list, since the message's parts cannot mark one present. An image part has no place in it.
-function parseAssistantContent(read: WireReader): readonly ContentPart[] {
+function parseAssistantContent(read: WireReader): readonly ResultPart[] {
   const content = read.peek("content");
   const parts =
     typeof content === "string"
@@ -89,7 +110,7 @@ function parseAssistantContent(read: WireReader): readonly ContentPart[] {
 }
 
 // Function content is required and is text or null; a null is no text and stays in the extras.
-function parseFunctionContent(read: WireReader): readonly ContentPart[] {
+function parseFunctionContent(read: WireReader): readonly ResultPart[] {
   const content = read.peek("content");
   if (content === undefined) throw new Error("function message: content is required");
 
@@ -102,7 +123,7 @@ function parseContentFor(
   read: WireReader,
   wireRole: JsonValue | undefined,
   role: Role,
-): readonly ContentPart[] {
+): readonly ResultPart[] {
   if (wireRole === "function") return parseFunctionContent(read);
 
   if (role === "assistant") return parseAssistantContent(read);
@@ -368,6 +389,90 @@ function renderMessages(request: Request): JsonObject[] | undefined {
   return messages;
 }
 
+// The wire messages as render lays them out: one per system block, one per assistant message with its content
+// parts and its calls, and for a user message one per run of content parts and one per tool result; a message
+// with no parts is one entry.
+function entriesOf(request: Request): WireEntry[] {
+  const entries: WireEntry[] = (request.system ?? []).map((_block, block) => ({
+    kind: "system",
+    block,
+  }));
+  for (const [message, { role, parts }] of (request.messages ?? []).entries()) {
+    if (role === "assistant") {
+      const indexed = parts.map((part, index) => ({ part, index }));
+      entries.push({
+        kind: "message",
+        message,
+        content: indexed.filter(({ part }) => isContentPart(part)).map(({ index }) => index),
+        calls: indexed.filter(({ part }) => isCallPart(part)).map(({ index }) => index),
+      });
+      continue;
+    }
+
+    const groups = partGroups(parts, isContentPart);
+    if (groups.length === 0) entries.push({ kind: "message", message, content: [], calls: [] });
+    for (const group of groups) {
+      const [only] = group;
+      if (group.length === 1 && only !== undefined && !isContentPart(only.part)) {
+        entries.push({ kind: "result", message, part: only.index });
+        continue;
+      }
+
+      entries.push({ kind: "message", message, content: group.map((e) => e.index), calls: [] });
+    }
+  }
+
+  return entries;
+}
+
+// A path under `content` reaches the part at that index, and `content` whole the one text part the wire spells
+// as a bare string (beside any calls); one under `tool_calls` the call at that index; a content list whole, or
+// any other key (the role, a name), is the message's.
+function messageSite(
+  request: Request,
+  entry: MessageEntry,
+  field: string | number | undefined,
+  inner: string | number | undefined,
+): WireSite | undefined {
+  const { message, content, calls } = entry;
+  if (field === "tool_calls" && typeof inner === "number") {
+    return calls[inner] === undefined
+      ? undefined
+      : { kind: "message", message, part: calls[inner] };
+  }
+  if (field === "tool_calls") return { kind: "message", message };
+  if (field !== "content") return { kind: "message", message };
+  if (typeof inner === "number") {
+    return content[inner] === undefined
+      ? undefined
+      : { kind: "message", message, part: content[inner] };
+  }
+
+  const parts = request.messages?.[message]?.parts ?? [];
+  const bare = bareText(content.flatMap((at) => parts[at] ?? [])) !== undefined;
+
+  return { kind: "message", message, part: bare ? content[0] : undefined };
+}
+
+// Every key of a tool message, its content blocks and its call id among them, is the one result it renders; a
+// system entry its block. The layout is read once per request.
+function sites(request: Request): SiteFinder {
+  const entries = entriesOf(request);
+
+  return (keys) => {
+    const [top, index, field, inner] = keys;
+    if (top !== "messages" || typeof index !== "number") return undefined;
+
+    const entry = entries[index];
+    if (entry === undefined) return undefined;
+    if (entry.kind === "system") return { kind: "system", block: entry.block };
+    if (entry.kind === "result")
+      return { kind: "message", message: entry.message, part: entry.part };
+
+    return messageSite(request, entry, field, inner);
+  };
+}
+
 function render(request: Request): JsonObject {
   const { params } = request;
 
@@ -400,6 +505,7 @@ export const openaiChat: Dialect<typeof NAME> = {
   contentType: CONTENT_TYPE,
   parse,
   render,
+  sites,
   parseUsage,
   renderUsage,
 };

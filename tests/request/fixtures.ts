@@ -1,9 +1,17 @@
-// The fixture side every dialect test shares: the hand-authored wire bodies under tests/fixtures/requests, and the
+// The fixture side every dialect test shares: the hand-authored wire bodies under tests/fixtures/requests, the
 // reduction of a parsed request to the form the three dialects must agree on, with extras and the harness off and
-// consecutive same-role messages merged into turns.
+// consecutive same-role messages merged into turns, and a derived request with its origins off, for comparing it
+// with a request read off the wire, which names none.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import type { HarnessId, Message, Part, Request, Tool } from "../../src/request/records.ts";
+import type {
+  HarnessId,
+  Message,
+  Part,
+  Request,
+  SystemBlock,
+  Tool,
+} from "../../src/request/records.ts";
 import { compact } from "../../src/request/util.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
 
@@ -117,4 +125,34 @@ export function neutralForm(request: Request): unknown {
       reasoning,
     }),
   });
+}
+
+function withoutPartOrigin(part: Part): Part {
+  const { origin: _origin, ...rest } = part;
+
+  return rest;
+}
+
+function withoutMessageOrigin(message: Message): Message {
+  const { origin: _origin, ...rest } = message;
+
+  return { ...rest, parts: message.parts.map(withoutPartOrigin) };
+}
+
+function withoutBlockOrigin(block: SystemBlock): SystemBlock {
+  const { origin: _origin, ...rest } = block;
+
+  return rest;
+}
+
+/** `request` with every origin off its system blocks, messages, and parts; a result's nested parts carry none. */
+export function withoutOrigins(request: Request): Request {
+  const system = request.system?.map(withoutBlockOrigin);
+  const messages = request.messages?.map(withoutMessageOrigin);
+
+  return {
+    ...request,
+    ...(system === undefined ? {} : { system }),
+    ...(messages === undefined ? {} : { messages }),
+  };
 }

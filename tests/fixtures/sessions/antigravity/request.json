@@ -6,7 +6,10 @@
   "model": "MODEL_PLACEHOLDER_M341",
   "system": [
     {
-      "text": "<identity>\nYou are an example assistant working with a USER in {workspace}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({workspace}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n- zeta-skill ({workspace}/.agents/skills/zeta-skill/SKILL.md): The last skill by name.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{workspace}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{workspace}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n"
+      "text": "<identity>\nYou are an example assistant working with a USER in {workspace}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({workspace}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n- zeta-skill ({workspace}/.agents/skills/zeta-skill/SKILL.md): The last skill by name.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{workspace}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{workspace}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n",
+      "origin": {
+        "from": "prompt"
+      }
     }
   ],
   "messages": [
@@ -17,7 +20,11 @@
           "type": "text",
           "text": "<USER_REQUEST>\nRead notes.txt, then the missing one.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to MODEL_PLACEHOLDER_M341. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
         }
-      ]
+      ],
+      "origin": {
+        "from": "step",
+        "step": 1
+      }
     },
     {
       "role": "assistant",
@@ -34,7 +41,11 @@
             "Path": "/home/user/project/notes.txt"
           }
         }
-      ]
+      ],
+      "origin": {
+        "from": "step",
+        "step": 2
+      }
     },
     {
       "role": "user",
@@ -49,7 +60,12 @@
             }
           ]
         }
-      ]
+      ],
+      "origin": {
+        "from": "action",
+        "step": 2,
+        "action": "call_1"
+      }
     },
     {
       "role": "assistant",
@@ -66,7 +82,11 @@
             "Path": "/home/user/project/missing.txt"
           }
         }
-      ]
+      ],
+      "origin": {
+        "from": "step",
+        "step": 3
+      }
     },
     {
       "role": "user",
@@ -81,7 +101,12 @@
             }
           ]
         }
-      ]
+      ],
+      "origin": {
+        "from": "action",
+        "step": 3,
+        "action": "call_2"
+      }
     },
     {
       "role": "assistant",
@@ -90,7 +115,11 @@
           "type": "text",
           "text": "All done."
         }
-      ]
+      ],
+      "origin": {
+        "from": "step",
+        "step": 4
+      }
     },
     {
       "role": "user",
@@ -99,7 +128,11 @@
           "type": "text",
           "text": "<USER_REQUEST>\nOne more turn.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>"
         }
-      ]
+      ],
+      "origin": {
+        "from": "step",
+        "step": 5
+      }
     },
     {
       "role": "user",
@@ -108,7 +141,11 @@
           "type": "text",
           "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={utc} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>"
         }
-      ]
+      ],
+      "origin": {
+        "from": "step",
+        "step": 6
+      }
     },
     {
       "role": "assistant",
@@ -117,7 +154,11 @@
           "type": "text",
           "text": "Resumed reply."
         }
-      ]
+      ],
+      "origin": {
+        "from": "step",
+        "step": 8
+      }
     },
     {
       "role": "assistant",
@@ -142,7 +183,11 @@
             "Path": "/home/user/project/AGENTS.md"
           }
         }
-      ]
+      ],
+      "origin": {
+        "from": "step",
+        "step": 9
+      }
     },
     {
       "role": "user",
@@ -157,7 +202,12 @@
             }
           ]
         }
-      ]
+      ],
+      "origin": {
+        "from": "action",
+        "step": 9,
+        "action": "call_5"
+      }
     },
     {
       "role": "user",
@@ -172,7 +222,12 @@
             }
           ]
         }
-      ]
+      ],
+      "origin": {
+        "from": "action",
+        "step": 9,
+        "action": "call_6"
+      }
     },
     {
       "role": "user",
@@ -181,7 +236,10 @@
           "type": "text",
           "text": "<USER_REQUEST>\nSay hello.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>"
         }
-      ]
+      ],
+      "origin": {
+        "from": "turn"
+      }
     },
     {
       "role": "user",
@@ -190,7 +248,11 @@
           "type": "text",
           "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={utc} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>"
         }
-      ]
+      ],
+      "origin": {
+        "from": "injected",
+        "kind": "resume-notice"
+      }
     }
   ],
   "params": {

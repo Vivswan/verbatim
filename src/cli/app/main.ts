@@ -51,7 +51,11 @@ const TREE: readonly TreeNode[] = [
       { label: "--model <id>", note: "the model slot; default: the trajectory's" },
       { label: "--date <YYYY-MM-DD>", note: "the date slot; default: today" },
       { label: "--as neutral|wire|anthropic|openai-responses|openai-chat" },
-      { label: "--check", note: "derived vs live; exit 1 on any remainder" },
+      { label: "--map", note: "where each message came from, instead of the request" },
+      {
+        label: "--check",
+        note: "derived vs live, each difference headed by its step; exit 1 on any",
+      },
       { label: "--live", note: "the real binary inside the fence" },
       { label: ISOLATE, note: "for --live, --check, and the profile built on first use" },
     ],

@@ -4,7 +4,7 @@
 // providers use for an inline image.
 import { isDeepStrictEqual } from "node:util";
 import { isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts";
-import type { Extras, ImageSource, Metrics, Part, Role, TextPart } from "./records.ts";
+import type { Extras, ImageSource, Metrics, Part, ResultPart, Role } from "./records.ts";
 
 const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
 
@@ -15,6 +15,12 @@ const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
 export type PartRun<C extends Part> =
   | { readonly kind: "run"; readonly parts: readonly C[] }
   | { readonly kind: "part"; readonly part: Part };
+
+/** A part with its index in its message. */
+export interface IndexedPart {
+  readonly index: number;
+  readonly part: Part;
+}
 
 /** The wire key names of one OpenAI usage object: the two counts and the two detail objects under them. */
 export interface UsageKeys {
@@ -249,7 +255,7 @@ export function requiredContent<T>(
   read: WireReader,
   key: string,
   parseBlock: (block: JsonValue) => T,
-): readonly (T | TextPart)[] {
+): readonly (T | ResultPart)[] {
   if (typeof read.peek(key) === "string") return [{ type: "text", text: read.string(key) }];
 
   return read.requiredList(key).map(parseBlock);
@@ -260,7 +266,7 @@ export function optionalContent<T>(
   read: WireReader,
   key: string,
   parseBlock: (block: JsonValue) => T,
-): readonly (T | TextPart)[] | undefined {
+): readonly (T | ResultPart)[] | undefined {
   if (typeof read.peek(key) === "string") return [{ type: "text", text: read.string(key) }];
 
   return read.optionalList(key)?.map(parseBlock);
@@ -333,30 +339,46 @@ export function bareText(parts: readonly Part[]): string | undefined {
   return only.text;
 }
 
+/**
+ * The parts grouped as the two OpenAI dialects lay a message out, each with its index: a run of consecutive content
+ * parts is one group, any other part a group of its own, in order; no groups for no parts.
+ */
+export function partGroups(
+  parts: readonly Part[],
+  isContent: (part: Part) => boolean,
+): IndexedPart[][] {
+  const groups: IndexedPart[][] = [];
+  let pending: IndexedPart[] = [];
+  for (const [index, part] of parts.entries()) {
+    if (isContent(part)) {
+      pending.push({ index, part });
+      continue;
+    }
+
+    if (pending.length > 0) {
+      groups.push(pending);
+      pending = [];
+    }
+
+    groups.push([{ index, part }]);
+  }
+
+  if (pending.length > 0) groups.push(pending);
+
+  return groups;
+}
+
 /** The parts grouped into runs of content parts, every other part standing alone, in order. */
 export function partRuns<C extends Part>(
   parts: readonly Part[],
   isContent: (part: Part) => part is C,
 ): PartRun<C>[] {
-  const runs: PartRun<C>[] = [];
-  let pending: C[] = [];
-  for (const part of parts) {
-    if (isContent(part)) {
-      pending.push(part);
-      continue;
-    }
+  return partGroups(parts, isContent).flatMap((group): PartRun<C>[] => {
+    const run = group.map((entry) => entry.part).filter(isContent);
+    if (run.length === group.length) return [{ kind: "run", parts: run }];
 
-    if (pending.length > 0) {
-      runs.push({ kind: "run", parts: pending });
-      pending = [];
-    }
-
-    runs.push({ kind: "part", part });
-  }
-
-  if (pending.length > 0) runs.push({ kind: "run", parts: pending });
-
-  return runs;
+    return group.map(({ part }) => ({ kind: "part", part }));
+  });
 }
 
 /** The metrics of an OpenAI usage object read under the given keys; a missing detail count reads as zero. */

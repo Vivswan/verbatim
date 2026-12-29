@@ -4,15 +4,12 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
+import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import {
-  byHash,
-  composeMessages,
-  reassemble,
-  requestIndexOf,
-} from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
@@ -25,6 +22,7 @@ import { localDate } from "../../../../src/profile/measure/slots.ts";
 import type { SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
 import {
   FOREIGN_ATIF,
   FULL_SESSION,
@@ -72,7 +70,7 @@ function beforeCompaction(home: string): string {
   return path;
 }
 
-test("a session the store wrote: its last request's messages verbatim, then what followed, then the new turn", async () => {
+test("a session the store wrote: its messages composed from the store's rows in order, then the new turn", async () => {
   await withScratch((home) => {
     const document = readSession(beforeCompaction(home));
     const request = derive(
@@ -109,7 +107,57 @@ test("a session the store wrote: its last request's messages verbatim, then what
           extras: { type: "text", cache_control: { type: "ephemeral" } },
         },
       ],
+      origin: { from: "turn" },
     });
+  });
+});
+
+test("every message and system block names what it renders: a written session's reminders name the system steps that hold them, a foreign document's the kinds the derive puts in", async () => {
+  await withScratch((home) => {
+    const document = readSession(beforeCompaction(home));
+    const request = derive(
+      document,
+      { type: "user", text: "And now?" },
+      { home, osHome: home, workspace: WORKSPACE },
+      {},
+    );
+    const messages = request.messages ?? [];
+    expect(request.system?.map((block) => block.origin)).toEqual([
+      { from: "prompt" },
+      { from: "prompt" },
+      { from: "prompt" },
+    ]);
+    expect(messages.every((message) => message.origin !== undefined)).toBe(true);
+    expect(messages[0]?.origin).toMatchObject({ from: "step" });
+    const [reminder] = messages[0]?.parts ?? [];
+    expect(reminder?.type === "text" ? reminder.origin : undefined).toMatchObject({
+      from: "part",
+      part: 0,
+    });
+    expect(messages[1]?.origin).toMatchObject({ from: "step" });
+    expect(messages[3]?.origin).toMatchObject({ from: "action" });
+    expect(messages.at(-1)?.origin).toEqual({ from: "turn" });
+  });
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const workspace = join(scratch, "work");
+    const home = join(scratch, "home");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
+    const request = derive(foreign, { type: "compact" }, { home, osHome: home, workspace }, {});
+    const [first, systemTurn] = request.messages ?? [];
+    // The foreign document compacts at its fifth step, so the history opens with that summary.
+    expect(first?.origin).toEqual({ from: "step", step: 5 });
+    expect(first?.parts.map((part) => (part.type === "text" ? part.origin : undefined))).toEqual([
+      { from: "injected", kind: "instructions" },
+      { from: "injected", kind: "reminder" },
+      undefined,
+    ]);
+    expect(systemTurn?.origin).toEqual({ from: "injected", kind: "system-turn" });
+    // The document ends on a user step, so the compaction prompt joins that step's message as the turn's block.
+    const last = request.messages?.at(-1);
+    expect(last?.origin).toEqual({ from: "step", step: 6 });
+    expect(last?.parts.at(-1)).toMatchObject({ origin: { from: "turn" } });
   });
 });
 
@@ -139,23 +187,6 @@ test("the system blocks and tools of a written session come from its own last sh
   });
 });
 
-test("the request index resolves every hash against the composed conversation, so the two agree", () => {
-  const { trajectory, blobs } = readSession(FULL_SESSION);
-  const [main] = trajectory.trajectories;
-  if (main === undefined) throw new Error("no main trajectory");
-
-  const index = requestIndexOf(main);
-  const composed = composeMessages(main, blobs);
-  const last = index.requests.at(-1);
-  if (last === undefined) throw new Error("no request");
-
-  const exact = reassemble(last, index, byHash(composed.seen));
-  if (exact === undefined) throw new Error("the index did not resolve");
-
-  expect(exact).toHaveLength(12);
-  expect(exact.map(messageHash)).toEqual(composed.seen.slice(0, 12).map(messageHash));
-});
-
 test("a compaction turn opens a user message with the profile's compaction prompt after a response, or appends it to a waiting user message", async () => {
   await withScratch((home) => {
     const document = readSession(beforeCompaction(home));
@@ -170,6 +201,7 @@ test("a compaction turn opens a user message with the profile's compaction promp
     expect(last).toEqual({
       role: "user",
       parts: [{ type: "text", text: COMPACTION_PROMPT, extras: { type: "text" } }],
+      origin: { from: "turn" },
     });
   });
   const foreign = foreignDocument();
@@ -659,5 +691,154 @@ test("the memory reminder stops at 25 KB before the 200th line, the newlines bet
     );
     const quoted = (memory ?? "").split("\n").filter((line) => line.startsWith("> "));
     expect(quoted).toHaveLength(84);
+  });
+});
+
+// A step as the reader keeps it: its one chain row, and the side rows before it; the rows are JSON, as read.
+function kept(row: StoreRow, before: readonly StoreRow[] = []): Step["extensions"] {
+  const record = { entries: [{ line: 0, before, row }] } as unknown as JsonObject;
+
+  return { [VERBATIM_EXTENSION_NAMESPACE]: { record } };
+}
+
+function textStep(source: "user" | "agent", text: string, extensions: Step["extensions"]): Step {
+  return { source, content: [{ type: "text", text }], extensions };
+}
+
+test("two user turns of one text share a hash in the harness's request index, and each still names its own step", async () => {
+  // The index as the harness writes it: a request before each response, naming the messages sent by hash.
+  const user = messageHash({ role: "user", content: [{ type: "text", text: "continue" }] });
+  const assistant = messageHash({ role: "assistant", content: [{ type: "text", text: "ok" }] });
+  const first: StoreRow = { type: "api-request", id: "r1", keep: 0, tail: [user], shapeHash: "s" };
+  const second: StoreRow = {
+    type: "api-request",
+    id: "r2",
+    base: "r1",
+    keep: 1,
+    tail: [assistant, user],
+    shapeHash: "s",
+  };
+  const document: SessionDocument = {
+    ...foreignDocument(),
+    trajectory: {
+      ...foreignDocument().trajectory,
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: "33333333-3333-4333-8333-333333333333",
+          trajectory: { agent: { name: "claude-code", model: { name: "example-model" } } },
+          steps: [
+            textStep("user", "continue", kept({ type: "user", uuid: "u1" })),
+            textStep("agent", "ok", kept({ type: "assistant", uuid: "a1" }, [first])),
+            textStep("user", "continue", kept({ type: "user", uuid: "u2" })),
+            textStep("agent", "ok", kept({ type: "assistant", uuid: "a2" }, [second])),
+          ],
+        },
+      ],
+    },
+  };
+  await withScratch((scratch) => {
+    const request = derive(
+      document,
+      { type: "user", text: "Next." },
+      { home: scratch, osHome: scratch, workspace: scratch },
+    );
+
+    expect(request.messages?.map((message) => message.origin)).toEqual([
+      { from: "step", step: 1 },
+      { from: "injected", kind: "system-turn" },
+      { from: "step", step: 2 },
+      { from: "step", step: 3 },
+      { from: "step", step: 4 },
+      { from: "turn" },
+    ]);
+  });
+});
+
+test("the merged system turn names the first step that gives it a text: a system attachment holding an image alone claims nothing", async () => {
+  const bytes = new Uint8Array([137, 80, 78, 71]);
+  const digest = sha256Urn(bytes);
+  const picture: Step = {
+    source: "system",
+    content: [{ type: "image", source: { media_type: "image/png", digest } }],
+    extensions: kept({ type: "attachment", uuid: "t1", renderedRole: "system" }),
+  };
+  const environment: Step = {
+    source: "system",
+    content: [{ type: "text", text: "# Environment\nShell: bash" }],
+    extensions: kept({ type: "attachment", uuid: "t2", renderedRole: "system" }),
+  };
+  const document: SessionDocument = {
+    trajectory: {
+      ...foreignDocument().trajectory,
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: "55555555-5555-4555-8555-555555555555",
+          trajectory: { agent: { name: "claude-code", model: { name: "example-model" } } },
+          steps: [
+            picture,
+            environment,
+            textStep("user", "Hi.", kept({ type: "user", uuid: "u1" })),
+          ],
+        },
+      ],
+    },
+    blobs: new Map([[digest, bytes]]),
+  };
+
+  await withScratch((scratch) => {
+    const request = derive(
+      document,
+      { type: "user", text: "Next." },
+      { home: scratch, osHome: scratch, workspace: scratch },
+    );
+
+    expect(
+      request.messages?.map((message) => [message.extras?.role ?? message.role, message.origin]),
+    ).toEqual([
+      ["system", { from: "step", step: 2 }],
+      ["user", { from: "step", step: 3 }],
+      ["user", { from: "turn" }],
+    ]);
+  });
+});
+
+test("an image block in a reminder the user's message carries names the step and part it came from, like a text block", async () => {
+  const bytes = new Uint8Array([137, 80, 78, 71]);
+  const digest = sha256Urn(bytes);
+  const reminder: Step = {
+    source: "system",
+    content: [{ type: "image", source: { media_type: "image/png", digest } }],
+    extensions: kept({ type: "attachment", uuid: "t1", renderedRole: "user" }),
+  };
+  const document: SessionDocument = {
+    trajectory: {
+      ...foreignDocument().trajectory,
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: "44444444-4444-4444-8444-444444444444",
+          trajectory: { agent: { name: "claude-code", model: { name: "example-model" } } },
+          steps: [reminder, textStep("user", "What is this?", kept({ type: "user", uuid: "u1" }))],
+        },
+      ],
+    },
+    blobs: new Map([[digest, bytes]]),
+  };
+
+  await withScratch((scratch) => {
+    const request = derive(
+      document,
+      { type: "user", text: "Next." },
+      { home: scratch, osHome: scratch, workspace: scratch },
+    );
+    const [first] = request.messages ?? [];
+
+    expect(first?.origin).toEqual({ from: "step", step: 2 });
+    expect(first?.parts.map((part) => [part.type, part.origin])).toEqual([
+      ["image", { from: "part", step: 1, part: 0 }],
+      ["text", undefined],
+    ]);
   });
 });

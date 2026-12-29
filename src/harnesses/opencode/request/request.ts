@@ -7,13 +7,18 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { Blobs } from "../../../atif/document/blobs.ts";
-import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
-import type { Action, MediaPart, Step } from "../../../atif/document/records.ts";
+import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
+import type {
+  Action,
+  MediaPart,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
 import type { Profile, SlotName, SlotSite, SlotValues } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
-import type { Request } from "../../../request/records.ts";
+import { callsOrigin, type Origin, type Request, withOrigins } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type {
   HomePath,
@@ -114,9 +119,11 @@ interface Skill {
   readonly advertised: boolean;
 }
 
+/** One message as the store sends it, and what it renders: a step, one call's result, or the turn. */
 interface WireMessage {
   role: "user" | "assistant";
   content: JsonObject[];
+  origin: Origin;
 }
 
 // Date.toUTCString() spells the weekday, the month, and the padded day and year as toDateString() does, from the
@@ -350,7 +357,7 @@ function toolResult(action: Action, where: string): JsonObject | undefined {
 }
 
 /** The assistant's blocks in content order, each call's result following in a user message. */
-function agentMessages(step: Step, where: string): WireMessage[] {
+function agentMessages(step: Step, stepId: number, where: string): WireMessage[] {
   const actions = new Map(namedActions(step, where).map((action) => [action.action_id, action]));
   const positions = new Map((step.actions ?? []).map((action, index) => [action.action_id, index]));
   const content: JsonObject[] = [];
@@ -373,8 +380,19 @@ function agentMessages(step: Step, where: string): WireMessage[] {
   }
 
   const messages: WireMessage[] = [];
-  if (content.length > 0) messages.push({ role: "assistant", content });
-  if (results.length > 0) messages.push({ role: "user", content: results });
+  if (content.length > 0) {
+    const calls = content.flatMap((block) => (block.type === "tool_use" ? [String(block.id)] : []));
+    const origin = callsOrigin(stepId, calls, content.length - calls.length);
+    messages.push({ role: "assistant", content, origin });
+  }
+  if (results.length > 0) {
+    const origin = callsOrigin(
+      stepId,
+      results.map((result) => String(result.tool_use_id)),
+      0,
+    );
+    messages.push({ role: "user", content: results, origin });
+  }
 
   return messages;
 }
@@ -383,7 +401,7 @@ function agentMessages(step: Step, where: string): WireMessage[] {
  * The checkpoint block: the summary, then each kept step as `[User]: text` or `[Assistant]: text` in a recent
  * context block the harness leaves out when it kept nothing.
  */
-function checkpoint(summary: string, kept: readonly Step[]): WireMessage {
+function checkpoint(summary: string, kept: readonly Step[], stepId: number): WireMessage {
   const recent = kept
     .map((step) => `[${CHECKPOINT_ROLES[step.source] ?? step.source}]: ${textOf(step)}`)
     .join(CHECKPOINT_ENTRY_SEPARATOR);
@@ -398,6 +416,7 @@ function checkpoint(summary: string, kept: readonly Step[]): WireMessage {
         text: `${CHECKPOINT_HEAD}${summary}${CHECKPOINT_SUMMARY_END}${context}${CHECKPOINT_END}`,
       },
     ],
+    origin: { from: "step", step: stepId },
   };
 }
 
@@ -453,21 +472,31 @@ function keptSpan(steps: readonly Step[], index: number, at: string): Step[] {
   return kept.map(({ step }) => step);
 }
 
-/** The messages as the store renders them: a completed compaction folds everything before its kept user turn into one checkpoint block. */
-function renderMessages(steps: readonly Step[], blobs: Blobs, at: string): WireMessage[] {
+/**
+ * The messages as the store renders them, each naming its step: a completed compaction folds everything before its
+ * kept user turn into one checkpoint block, the compaction step's.
+ */
+function renderMessages(
+  trajectory: TrajectoryWithSteps,
+  steps: readonly Step[],
+  blobs: Blobs,
+  at: string,
+): WireMessage[] {
   let messages: WireMessage[] = [];
   steps.forEach((step, index) => {
     const where = stepPath(at, index);
     const kind = stepKind(step, where);
+    const stepId = stepIdAt(trajectory, index);
     if (kind === "user") {
-      messages.push({ role: "user", content: userBlocks(step, blobs, where) });
+      const origin: Origin = { from: "step", step: stepId };
+      messages.push({ role: "user", content: userBlocks(step, blobs, where), origin });
     } else if (kind === "compaction") {
       const summary = step.compaction?.summary;
       if (compactionOutcome(step, where) === "completed" && summary !== undefined) {
-        messages = [checkpoint(summary, keptSpan(steps, index, at))];
+        messages = [checkpoint(summary, keptSpan(steps, index, at), stepId)];
       }
     } else {
-      messages.push(...agentMessages(step, where));
+      messages.push(...agentMessages(step, stepId, where));
     }
   });
 
@@ -541,7 +570,7 @@ function turnMessage(
 ): WireMessage {
   const text = turn.type === "user" ? turn.text : compactionPrompt(profile, history, at);
 
-  return { role: "user", content: [{ type: "text", text }] };
+  return { role: "user", content: [{ type: "text", text }], origin: { from: "turn" } };
 }
 
 function markLast(messages: WireMessage[]): JsonObject[] {
@@ -585,18 +614,27 @@ export function deriveRequest(
   const harness = { name: HARNESS_NAME, version: profile.harness.version };
   const body = liveRequest(profile, turn);
   const cloned = anthropic.parse(body, harness);
+  // Every block is the profile's prompt, its skill listing and instruction sections regenerated in place.
   const system = (cloned.system ?? []).map((block) => ({
     ...block,
     text: fillInjected(block.text, placement),
+    origin: { from: "prompt" } as const,
   }));
   const history = turn.type === "compact" ? summarizedSteps(root.steps, at) : root.steps;
-  const messages = markLast([
-    ...renderMessages(history, blobs, at),
+  const rendered = [
+    ...renderMessages(root, history, blobs, at),
     turnMessage(turn, profile, history, at),
-  ]);
-  const carried = anthropic.parse({ ...body, messages }, harness);
+  ];
+  const carried = anthropic.parse({ ...body, messages: markLast(rendered) }, harness);
 
-  return { ...cloned, model, system, messages: carried.messages };
+  return withOrigins(
+    { ...cloned, model, system, messages: carried.messages },
+    {
+      system: system.map((block) => block.origin),
+      messages: rendered.map((message) => message.origin),
+      parts: [],
+    },
+  );
 }
 
 /** What OpenCode reads under the homes for a request: the instruction file and the skill directories of the OS home's config directory. */

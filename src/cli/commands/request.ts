@@ -1,5 +1,6 @@
 // `request`: the request a harness sends at the next turn, printed in the shape asked for: derived, the real
-// binary's with --live, or with --check the remainder between the two.
+// binary's with --live, with --check the remainder between the two, each difference headed by the step it came
+// from, or with --map where every message of the derived or the live request came from instead of the request.
 import { parseArgs } from "node:util";
 import {
   type CalendarDay,
@@ -12,6 +13,7 @@ import {
   renderRequest,
   request,
   requestCheck,
+  requestMap,
   resolveHarness,
   type Turn,
   TurnExitError,
@@ -20,7 +22,7 @@ import { EXIT_DRIFT, EXIT_OK } from "../app/records.ts";
 import { fenceChoice, ISOLATE_OPTION, notice, runCommand } from "../app/util.ts";
 
 const USAGE =
-  "usage: verbatim request <harness>[@<version>] --atif <file> (--turn <text> | --compact) [--home <dir>] [--os-home <dir>] [--workspace <dir>] [--model <id>] [--date <YYYY-MM-DD>] [--as <shape>] [--check | --live] [--isolate <fence>]";
+  "usage: verbatim request <harness>[@<version>] --atif <file> (--turn <text> | --compact) [--home <dir>] [--os-home <dir>] [--workspace <dir>] [--model <id>] [--date <YYYY-MM-DD>] [--as <shape> | --map] [--check | --live] [--isolate <fence>]";
 const SHAPES = ["neutral", "wire", "anthropic", "openai-responses", "openai-chat"] as const;
 const OPTIONS = {
   atif: { type: "string" },
@@ -32,6 +34,7 @@ const OPTIONS = {
   model: { type: "string" },
   date: { type: "string" },
   as: { type: "string" },
+  map: { type: "boolean" },
   check: { type: "boolean" },
   live: { type: "boolean" },
   ...ISOLATE_OPTION,
@@ -39,11 +42,23 @@ const OPTIONS = {
 
 type Shape = (typeof SHAPES)[number];
 
+/** What a request prints as: the request in a shape, or the map of where its messages came from. */
+type Output = { readonly kind: "request"; readonly shape: Shape } | { readonly kind: "map" };
+
 function shapeOf(value: string): Shape {
   const found = SHAPES.find((shape) => shape === value);
   if (found === undefined) throw new Error(`--as takes one of ${SHAPES.join(", ")}, not ${value}`);
 
   return found;
+}
+
+function outputOf(as: string | undefined, map: boolean | undefined): Output {
+  if (map === true && as !== undefined) {
+    throw new Error("--map prints the mapping, not a request; drop --as");
+  }
+  if (map === true) return { kind: "map" };
+
+  return { kind: "request", shape: shapeOf(as ?? "neutral") };
 }
 
 function turnOf(text: string | undefined, compact: boolean | undefined): Turn {
@@ -64,7 +79,12 @@ function render(result: RequestResult, shape: Shape): string {
 // The usage line and the conflicts between --check and the flags of a printed request, before anything runs.
 function referenceOf(
   positionals: readonly string[],
-  values: { readonly check?: boolean; readonly live?: boolean; readonly as?: string },
+  values: {
+    readonly check?: boolean;
+    readonly live?: boolean;
+    readonly as?: string;
+    readonly map?: boolean;
+  },
 ): string {
   const [name, ...extra] = positionals;
   if (name === undefined || extra.length > 0) throw new Error(USAGE);
@@ -72,6 +92,9 @@ function referenceOf(
     throw new Error("--check runs both; drop --live");
   if (values.check === true && values.as !== undefined) {
     throw new Error("--check prints the remainder, not a request; drop --as");
+  }
+  if (values.check === true && values.map === true) {
+    throw new Error("--check names the step beside each difference itself; drop --map");
   }
 
   return name;
@@ -96,7 +119,7 @@ function withFlag(error: unknown): unknown {
   return error;
 }
 
-/** Print the next request, derived or live, or the diff between the two. */
+/** Print the next request, derived or live, the map of where its messages came from, or the diff between the two. */
 export async function runRequest(args: readonly string[]): Promise<number> {
   return runCommand("request", async () => {
     const { values, positionals } = parseArgs({
@@ -115,7 +138,7 @@ export async function runRequest(args: readonly string[]): Promise<number> {
     if (values.atif === undefined) throw new Error(USAGE);
     const date = values.date === undefined ? undefined : dateOf(values.date);
     const turn = turnOf(values.turn, values.compact);
-    const shape = shapeOf(values.as ?? "neutral");
+    const output = outputOf(values.as, values.map);
     const options = {
       harness,
       atif: values.atif,
@@ -136,9 +159,14 @@ export async function runRequest(args: readonly string[]): Promise<number> {
         return remainder.entries.length === 0 ? EXIT_OK : EXIT_DRIFT;
       }
 
-      process.stdout.write(
-        render(await request({ ...options, live: values.live === true }), shape),
-      );
+      const live = values.live === true;
+      if (output.kind === "map") {
+        process.stdout.write((await requestMap({ ...options, live })).report);
+
+        return EXIT_OK;
+      }
+
+      process.stdout.write(render(await request({ ...options, live }), output.shape));
 
       return EXIT_OK;
     } catch (error) {

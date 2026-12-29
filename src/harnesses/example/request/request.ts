@@ -6,12 +6,27 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { rootTrajectory } from "../../../atif/document/model.ts";
-import type { Action, AtifTrajectory, ContentPart, Step } from "../../../atif/document/records.ts";
+import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
+import type {
+  Action,
+  AtifTrajectory,
+  ContentPart,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../atif/document/records.ts";
 import { spanNamer } from "../../../profile/measure/unstable.ts";
 import type { Profile, SlotValues } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
-import type { Message, Part, Request, ToolResultPart } from "../../../request/records.ts";
+import {
+  callsOrigin,
+  type Message,
+  type Origin,
+  originsOf,
+  type Part,
+  type Request,
+  type ToolResultPart,
+  withOrigins,
+} from "../../../request/records.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
@@ -42,10 +57,10 @@ export function promptFor(base: string, workspace: string): string {
 }
 
 // An empty user text is refused here, where it is named, rather than posted as a message with no content.
-function userMessage(text: string, what: string): Message {
+function userMessage(text: string, what: string, origin: Origin): Message {
   if (text === "") throw new Error(`${what} has no text`);
 
-  return { role: "user", parts: [{ type: "text", text }] };
+  return { role: "user", parts: [{ type: "text", text }], origin };
 }
 
 function textOf(parts: readonly ContentPart[] | undefined): string {
@@ -68,7 +83,7 @@ function resultOf(action: Action): ToolResultPart {
 // The calls come from the step's actions, whether or not its content marks them; the results follow in one user
 // message, as the provider wants them. A step with neither text nor calls sends nothing: the provider advises
 // against replaying an empty response.
-function agentMessages(step: Step): Message[] {
+function agentMessages(step: Step, stepId: number): Message[] {
   const text = textOf(step.content);
   const parts: Part[] = text === "" ? [] : [{ type: "text", text }];
   const results: ToolResultPart[] = [];
@@ -83,22 +98,34 @@ function agentMessages(step: Step): Message[] {
     if (action.output !== undefined) results.push(resultOf(action));
   }
 
-  const messages: Message[] = parts.length === 0 ? [] : [{ role: "assistant", parts }];
-  if (results.length > 0) messages.push({ role: "user", parts: results });
+  const calls = (step.actions ?? []).map((action) => action.action_id);
+  const messages: Message[] =
+    parts.length === 0
+      ? []
+      : [{ role: "assistant", parts, origin: callsOrigin(stepId, calls, text === "" ? 0 : 1) }];
+  if (results.length > 0) {
+    const origin = callsOrigin(
+      stepId,
+      results.map((result) => result.call_id),
+      0,
+    );
+    messages.push({ role: "user", parts: results, origin });
+  }
 
   return messages;
 }
 
 // A compaction step restarts the history: its summary is the first user message of what follows.
-function historyOf(steps: readonly Step[]): Message[] {
+function historyOf(trajectory: TrajectoryWithSteps): Message[] {
   let messages: Message[] = [];
-  for (const step of steps) {
+  for (const [index, step] of trajectory.steps.entries()) {
+    const origin: Origin = { from: "step", step: stepIdAt(trajectory, index) };
     if (step.source === "user") {
-      messages.push(userMessage(textOf(step.content), "a user step"));
+      messages.push(userMessage(textOf(step.content), "a user step", origin));
     } else if (step.source === "agent") {
-      messages.push(...agentMessages(step));
+      messages.push(...agentMessages(step, origin.step));
     } else if (step.compaction?.summary !== undefined) {
-      messages = [userMessage(step.compaction.summary, "a compaction summary")];
+      messages = [userMessage(step.compaction.summary, "a compaction summary", origin)];
     }
   }
 
@@ -106,8 +133,9 @@ function historyOf(steps: readonly Step[]): Message[] {
 }
 
 /**
- * The messages of a request: the document's history, then the turn when there is one, a user turn as its text,
- * a compaction as the compaction prompt; no turn means the history ends on a tool result.
+ * The messages of a request, each naming the step it renders: the document's history, then the turn when there
+ * is one, a user turn as its text, a compaction as the compaction prompt; no turn means the history ends on a tool
+ * result.
  *
  * @throws {Error} the document has no trajectory, or a user text, summary, or turn is empty
  */
@@ -116,10 +144,12 @@ export function messagesFor(
   turn: Turn | undefined,
   compactionPrompt: string,
 ): Message[] {
-  const messages = historyOf(rootTrajectory(document).steps);
-  if (turn?.type === "user") messages.push(userMessage(turn.text, "the user turn"));
-  if (turn?.type === "compact")
-    messages.push(userMessage(compactionPrompt, "the compaction prompt"));
+  const messages = historyOf(rootTrajectory(document));
+  const origin: Origin = { from: "turn" };
+  if (turn?.type === "user") messages.push(userMessage(turn.text, "the user turn", origin));
+  if (turn?.type === "compact") {
+    messages.push(userMessage(compactionPrompt, "the compaction prompt", origin));
+  }
 
   return messages;
 }
@@ -155,9 +185,9 @@ export function requestOf(
 
 /**
  * The request the example would send next: the profile's live body for that kind of turn, with the model (the
- * caller's when fixed, else the trajectory's), the prompt for the placement, and the messages recomputed. The
- * example's prompt carries no other slot, and its document carries no media, so nothing else of `slots` or the
- * blobs is read.
+ * caller's when fixed, else the trajectory's), the prompt for the placement, and the messages recomputed, each
+ * naming the step it renders. The example's prompt carries no other slot, and its document carries no media, so
+ * nothing else of `slots` or the blobs is read.
  *
  * @throws {Error} the trajectory has no trajectory record, no model is named by the slots or the trajectory, or the
  *   profile holds no compaction request to clone for a compaction turn
@@ -181,11 +211,13 @@ export function deriveRequest(
   const cloned: Request = {
     ...anthropic.parse(live, profile.harness),
     model: slots.model ?? namedModel(document.trajectory),
-    system: [{ text: promptFor(profile.prompt.text, placement.workspace) }],
+    system: [
+      { text: promptFor(profile.prompt.text, placement.workspace), origin: { from: "prompt" } },
+    ],
     messages: messagesFor(document.trajectory, turn, profile.wrapping.compaction_prompt),
   };
 
-  return anthropic.parse(anthropic.render(cloned), profile.harness);
+  return withOrigins(anthropic.parse(anthropic.render(cloned), profile.harness), originsOf(cloned));
 }
 
 /**

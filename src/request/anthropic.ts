@@ -8,17 +8,18 @@ import {
   type ImageSource,
   type Message,
   type Metrics,
-  type OpaquePart,
   type Params,
   type Part,
   type ReasoningParams,
   type Request,
   type ResultPart,
+  type SiteFinder,
   type SystemBlock,
   type TextPart,
   type Tool,
   type ToolCallPart,
   type ToolResultPart,
+  type WireSite,
   withExtras,
 } from "./records.ts";
 import {
@@ -49,14 +50,14 @@ const CREATE_ONLY_KEYS = [
   "inference_geo",
 ];
 
-function parseText(block: JsonObject): TextPart {
+function parseText(block: JsonObject): ResultPart {
   const read = new WireReader(block, "text block");
 
   return withExtras({ type: "text", text: read.string("text") }, read.rest());
 }
 
 // A source with keys beyond its own shape is carried whole rather than reshaped with some of them lost.
-function parseImage(block: JsonObject): ImagePart | OpaquePart {
+function parseImage(block: JsonObject): ResultPart {
   const read = new WireReader(block, "image block");
   const source = read.object("source");
   const keys = Object.keys(source).sort().join(",");
@@ -387,6 +388,52 @@ function renderUsage(metrics: Metrics): JsonObject {
   };
 }
 
+// The system list is the blocks one to one, a bare string the one block; a path past the list is nowhere.
+function systemSite(request: Request, index: string | number | undefined): WireSite | undefined {
+  if (typeof index !== "number") {
+    const [only] = request.system ?? [];
+    const bare = request.system?.length === 1 && only !== undefined && !hasExtras(only);
+
+    return { kind: "system", block: bare ? 0 : undefined };
+  }
+
+  return request.system?.[index] === undefined ? undefined : { kind: "system", block: index };
+}
+
+// A message's content list is its parts one to one, a bare string the one text part; any other key is the
+// message's; a path past the list is nowhere.
+function messageSite(
+  request: Request,
+  index: number,
+  field: string | number | undefined,
+  inner: string | number | undefined,
+): WireSite | undefined {
+  const message = request.messages?.[index];
+  if (message === undefined) return undefined;
+  if (field !== "content") return { kind: "message", message: index };
+  if (typeof inner === "number") {
+    return message.parts[inner] === undefined
+      ? undefined
+      : { kind: "message", message: index, part: inner };
+  }
+
+  return {
+    kind: "message",
+    message: index,
+    part: bareText(message.parts) === undefined ? undefined : 0,
+  };
+}
+
+function sites(request: Request): SiteFinder {
+  return (keys) => {
+    const [top, index, field, inner] = keys;
+    if (top === "system") return systemSite(request, index);
+    if (top !== "messages" || typeof index !== "number") return undefined;
+
+    return messageSite(request, index, field, inner);
+  };
+}
+
 /** The Anthropic Messages dialect. */
 export const anthropic: Dialect<typeof NAME> = {
   name: NAME,
@@ -394,6 +441,7 @@ export const anthropic: Dialect<typeof NAME> = {
   contentType: CONTENT_TYPE,
   parse,
   render,
+  sites,
   parseUsage,
   renderUsage,
 };

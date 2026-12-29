@@ -351,6 +351,14 @@ test("a compaction turn sends the history behind the compaction body's opening, 
       text: expect.stringContaining("ON-DEMAND COMPACTION:"),
     });
     expect(texts.at(-1)).not.toMatchObject({ text: expect.stringContaining("{date}") });
+    // The compaction body's opening stands in for the history's first user message; the notice and the
+    // instruction close the turn, each naming its kind.
+    const origins = (request.messages ?? []).map((message) => message.origin);
+    expect(origins[0]).toEqual({ from: "injected", kind: "compaction-opening" });
+    expect(origins.slice(-2)).toEqual([
+      { from: "injected", kind: "resume-notice" },
+      { from: "injected", kind: "compaction-instruction" },
+    ]);
   });
 });
 

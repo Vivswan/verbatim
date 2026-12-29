@@ -4,15 +4,24 @@
 // would keep a harness inexact for ever, a provider spelling lost between the neutral form and the wire would
 // pass as equal, and a gap kind named wrongly would send the user to the wrong rule.
 import { expect, test } from "bun:test";
+import type { TrajectoryWithSteps } from "../../../src/atif/document/records.ts";
 import { variedParts } from "../../../src/profile/build/build.ts";
-import { compareRequests } from "../../../src/profile/measure/compare.ts";
+import {
+  type Alignment,
+  alignRequest,
+  compareRequests,
+  printMap,
+} from "../../../src/profile/measure/compare.ts";
 import type { FilledPrompt } from "../../../src/profile/measure/slots.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
+import { agentStep, toolAction, userStep } from "../../../src/profile/probe/suite/util.ts";
 import { DIALECTS } from "../../../src/request/dialects.ts";
-import type { Dialect, Request } from "../../../src/request/records.ts";
+import type { Dialect, Message, Origin, Request } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 
 const ANTHROPIC = DIALECTS.anthropic;
+// A derived request no derive named: the report's headers stay bare, which is what these cases pin.
+const UNPLACED: Alignment = { system: [], messages: [], parts: [] };
 const PROMPT: FilledPrompt = { text: "Session abc. Be brief.", unstable: [{ start: 8, end: 11 }] };
 const DERIVED: Request = {
   harness: { name: "example", version: "1.0.0" },
@@ -52,24 +61,26 @@ function body(request: Request, dialect: Dialect = ANTHROPIC): { request: Reques
 test("equal requests leave nothing, and so does a live prompt that differs only inside the unstable span", () => {
   const varied = { ...DERIVED, system: [{ text: "Session 9f3e71. Be brief." }] };
 
-  expect(compareRequests(DERIVED, body(DERIVED), PROMPT, ANTHROPIC, [])).toEqual({
+  expect(compareRequests(DERIVED, body(DERIVED), PROMPT, ANTHROPIC, [], UNPLACED)).toEqual({
     entries: [],
     gaps: [],
     report: "",
   });
-  expect(compareRequests(DERIVED, body(varied), PROMPT, ANTHROPIC, []).gaps).toEqual([]);
+  expect(compareRequests(DERIVED, body(varied), PROMPT, ANTHROPIC, [], UNPLACED).gaps).toEqual([]);
 });
 
 test("the recorder's harness attribution is not on the wire and never a gap", () => {
   const attributed = { ...DERIVED, harness: { name: "example", version: "recorded" } };
 
-  expect(compareRequests(DERIVED, body(attributed), PROMPT, ANTHROPIC, []).entries).toEqual([]);
+  expect(
+    compareRequests(DERIVED, body(attributed), PROMPT, ANTHROPIC, [], UNPLACED).entries,
+  ).toEqual([]);
 });
 
 test("a prompt that differs outside the span is one system gap, reported as its changed line", () => {
   const changed = { ...DERIVED, system: [{ text: "Session abc. Be terse." }] };
 
-  const remainder = compareRequests(DERIVED, body(changed), PROMPT, ANTHROPIC, []);
+  const remainder = compareRequests(DERIVED, body(changed), PROMPT, ANTHROPIC, [], UNPLACED);
 
   expect(remainder.gaps).toEqual([{ kind: "system", note: "derived differs from live at system" }]);
   expect(remainder.report).toContain("--- system\tderived\n+++ system\tlive\n");
@@ -95,7 +106,7 @@ test("a provider spelling kept in an extra is on the wire and counts", () => {
     ],
   };
 
-  const remainder = compareRequests(DERIVED, body(spelled), PROMPT, ANTHROPIC, []);
+  const remainder = compareRequests(DERIVED, body(spelled), PROMPT, ANTHROPIC, [], UNPLACED);
 
   expect(remainder.gaps).toEqual([
     { kind: "messages", note: "derived differs from live at messages[0].content" },
@@ -116,7 +127,9 @@ test("a user message that repeats a piece of the prompt is compared as it is", (
   };
 
   expect(
-    compareRequests(derived, body(live), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(live), prompt, ANTHROPIC, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["messages"]);
 });
 
@@ -127,10 +140,10 @@ test("an insertion the second run made at either edge of the prompt is honored",
   const after = body({ ...derived, system: [{ text: "fixed extra" }] });
   const before = body({ ...derived, system: [{ text: "extra fixed" }] });
 
-  expect(compareRequests(derived, after, trailing, ANTHROPIC, []).gaps).toEqual([]);
-  expect(compareRequests(derived, before, leading, ANTHROPIC, []).gaps).toEqual([]);
+  expect(compareRequests(derived, after, trailing, ANTHROPIC, [], UNPLACED).gaps).toEqual([]);
+  expect(compareRequests(derived, before, leading, ANTHROPIC, [], UNPLACED).gaps).toEqual([]);
   expect(
-    compareRequests(derived, before, trailing, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(derived, before, trailing, ANTHROPIC, [], UNPLACED).gaps.map((gap) => gap.kind),
   ).toEqual(["system"]);
 });
 
@@ -139,7 +152,7 @@ test("block boundaries count where the wire has them: the same text split differ
   const split = { ...DERIVED, system: [{ text: "a\n\nb" }, { text: "c" }] };
   const prompt = { text: "a\n\nb\n\nc", unstable: [] };
 
-  const remainder = compareRequests(derived, body(split), prompt, ANTHROPIC, []);
+  const remainder = compareRequests(derived, body(split), prompt, ANTHROPIC, [], UNPLACED);
 
   expect(remainder.gaps.map((gap) => gap.kind)).toEqual(["system"]);
 });
@@ -150,9 +163,9 @@ test("where the wire joins the blocks into one string, an unstable span inside o
   const derived = { ...DERIVED, system: [{ text: "head" }, { text: "id abc" }] };
   const live = { ...DERIVED, system: [{ text: "head" }, { text: "id xyz" }] };
 
-  expect(compareRequests(derived, body(live, responses), prompt, responses, []).entries).toEqual(
-    [],
-  );
+  expect(
+    compareRequests(derived, body(live, responses), prompt, responses, [], UNPLACED).entries,
+  ).toEqual([]);
 });
 
 test("a block equal to the prompt before the prompt itself does not take the alignment from it", () => {
@@ -161,9 +174,13 @@ test("a block equal to the prompt before the prompt itself does not take the ali
   const promptVaries = { ...DERIVED, system: [{ text: "id abc" }, { text: "id xyz" }] };
   const bothDrift = { ...DERIVED, system: [{ text: "id xyz" }, { text: "id xyz" }] };
 
-  expect(compareRequests(derived, body(promptVaries), prompt, ANTHROPIC, []).gaps).toEqual([]);
   expect(
-    compareRequests(derived, body(bothDrift), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(promptVaries), prompt, ANTHROPIC, [], UNPLACED).gaps,
+  ).toEqual([]);
+  expect(
+    compareRequests(derived, body(bothDrift), prompt, ANTHROPIC, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["system"]);
 });
 
@@ -173,9 +190,9 @@ test("where the wire joins the blocks into one string, the split does not count"
   const split = { ...DERIVED, system: [{ text: "a\n\nb" }, { text: "c" }] };
   const prompt = { text: "a\n\nb\n\nc", unstable: [] };
 
-  expect(compareRequests(derived, body(split, responses), prompt, responses, []).entries).toEqual(
-    [],
-  );
+  expect(
+    compareRequests(derived, body(split, responses), prompt, responses, [], UNPLACED).entries,
+  ).toEqual([]);
 });
 
 test("an unstable span inside one block of several aligns that block alone", () => {
@@ -193,9 +210,11 @@ test("an unstable span inside one block of several aligns that block alone", () 
     system: [{ text: "Fixed.\n\nSession 9f3e71." }, { text: "Tail." }, { text: "" }],
   };
 
-  expect(compareRequests(derived, body(varied), prompt, ANTHROPIC, []).gaps).toEqual([]);
+  expect(compareRequests(derived, body(varied), prompt, ANTHROPIC, [], UNPLACED).gaps).toEqual([]);
   expect(
-    compareRequests(derived, body(moved), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(moved), prompt, ANTHROPIC, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["system"]);
 });
 
@@ -219,9 +238,13 @@ test("a chat system message that keeps a content list with cache_control aligns 
   };
   const bare = { ...DERIVED, system: [{ text: "Session 9f3e71. Be brief." }] };
 
-  expect(compareRequests(derived, body(varied, chat), PROMPT, chat, []).entries).toEqual([]);
+  expect(compareRequests(derived, body(varied, chat), PROMPT, chat, [], UNPLACED).entries).toEqual(
+    [],
+  );
   expect(
-    compareRequests(derived, body(bare, chat), PROMPT, chat, []).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(bare, chat), PROMPT, chat, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["messages"]);
 });
 
@@ -231,7 +254,9 @@ test("a span touching a block's edge does not open that edge: drift in the next 
   const live = { ...DERIVED, system: [{ text: "optional" }, { text: "CORRUPTED_PREFIX_FIXED" }] };
 
   expect(
-    compareRequests(derived, body(live), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(live), prompt, ANTHROPIC, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["system"]);
 });
 
@@ -267,13 +292,17 @@ test("only the system blocks are aligned: an empty prompt, an echoing user messa
   };
 
   expect(
-    compareRequests(noSystem, body(noSystemLive), empty, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(noSystem, body(noSystemLive), empty, ANTHROPIC, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["messages"]);
   expect(
-    compareRequests(echo, body(echoLive), PROMPT, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(echo, body(echoLive), PROMPT, ANTHROPIC, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["messages"]);
   expect(
-    compareRequests(spelled, body(spelledLive), textPrompt, ANTHROPIC, []).gaps.map(
+    compareRequests(spelled, body(spelledLive), textPrompt, ANTHROPIC, [], UNPLACED).gaps.map(
       (gap) => gap.kind,
     ),
   ).toEqual(["system"]);
@@ -285,7 +314,9 @@ test("a prompt with no text aligns nothing, so drift in a preface is reported", 
   const live = { ...DERIVED, system: [{ text: "CORRUPTED Fixed preface." }] };
 
   expect(
-    compareRequests(derived, body(live), empty, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(live), empty, ANTHROPIC, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["system"]);
 });
 
@@ -295,9 +326,13 @@ test("two blocks with one text are told apart by their offsets", () => {
   const secondVaries = { ...DERIVED, system: [{ text: "fixed" }, { text: "different" }] };
   const firstVaries = { ...DERIVED, system: [{ text: "different" }, { text: "fixed" }] };
 
-  expect(compareRequests(derived, body(secondVaries), prompt, ANTHROPIC, []).gaps).toEqual([]);
   expect(
-    compareRequests(derived, body(firstVaries), prompt, ANTHROPIC, []).gaps.map((gap) => gap.kind),
+    compareRequests(derived, body(secondVaries), prompt, ANTHROPIC, [], UNPLACED).gaps,
+  ).toEqual([]);
+  expect(
+    compareRequests(derived, body(firstVaries), prompt, ANTHROPIC, [], UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    ),
   ).toEqual(["system"]);
 });
 
@@ -320,10 +355,14 @@ test("a prompt the derive put text before or after, in its own block or the same
     system: [{ text: "PREFACE. Session 9f3e71. Be brief. Coda." }],
   };
 
-  expect(compareRequests(ownBlock, body(ownBlockLive), PROMPT, ANTHROPIC, []).gaps).toEqual([]);
-  expect(compareRequests(sameBlock, body(sameBlockLive), PROMPT, ANTHROPIC, []).gaps).toEqual([]);
   expect(
-    compareRequests(sameBlock, body(prefaceDrift), PROMPT, ANTHROPIC, []).gaps.map(
+    compareRequests(ownBlock, body(ownBlockLive), PROMPT, ANTHROPIC, [], UNPLACED).gaps,
+  ).toEqual([]);
+  expect(
+    compareRequests(sameBlock, body(sameBlockLive), PROMPT, ANTHROPIC, [], UNPLACED).gaps,
+  ).toEqual([]);
+  expect(
+    compareRequests(sameBlock, body(prefaceDrift), PROMPT, ANTHROPIC, [], UNPLACED).gaps.map(
       (gap) => gap.kind,
     ),
   ).toEqual(["system"]);
@@ -345,7 +384,9 @@ test("a chat content list of several items is recognized by the dialect's join a
     system: [{ text: "Fixed.\n\nSession 9f3e71.", extras: { content: list("Session 9f3e71.") } }],
   };
 
-  expect(compareRequests(derived, body(live, chat), prompt, chat, []).entries).toEqual([]);
+  expect(compareRequests(derived, body(live, chat), prompt, chat, [], UNPLACED).entries).toEqual(
+    [],
+  );
 });
 
 test.each([
@@ -362,7 +403,14 @@ test.each([
   (_name, name, derived, key) => {
     const dialect = DIALECTS[name];
 
-    const remainder = compareRequests(derived, body(DERIVED, dialect), PROMPT, dialect, []);
+    const remainder = compareRequests(
+      derived,
+      body(DERIVED, dialect),
+      PROMPT,
+      dialect,
+      [],
+      UNPLACED,
+    );
 
     expect(remainder.entries.map((entry) => entry.path)).toEqual([key]);
     expect(remainder.gaps).toEqual([
@@ -419,7 +467,7 @@ test.each([
     const dialect = DIALECTS[name];
     const live = body(DERIVED, dialect);
 
-    const remainder = compareRequests(derived, live, PROMPT, dialect, []);
+    const remainder = compareRequests(derived, live, PROMPT, dialect, [], UNPLACED);
 
     expect(remainder.entries).toEqual([
       { keys: [], path: "body", before: undefined, after: JSON.parse(live.body) },
@@ -438,7 +486,7 @@ test("a refusal that names no key of the live body is the body's, with both wire
   };
   const live = body(DERIVED);
 
-  const remainder = compareRequests(DERIVED, live, PROMPT, refusing, []);
+  const remainder = compareRequests(DERIVED, live, PROMPT, refusing, [], UNPLACED);
 
   expect(remainder.entries).toEqual([
     { keys: [], path: "body", before: ANTHROPIC.render(DERIVED), after: JSON.parse(live.body) },
@@ -462,7 +510,7 @@ test("differences elsewhere are one gap per top-level wire key, with the leaf pa
     params: { max_tokens: 2048, stream: true },
   };
 
-  const remainder = compareRequests(DERIVED, body(other), PROMPT, ANTHROPIC, []);
+  const remainder = compareRequests(DERIVED, body(other), PROMPT, ANTHROPIC, [], UNPLACED);
 
   expect(remainder.gaps).toEqual([
     { kind: "max_tokens", note: "derived differs from live at max_tokens" },
@@ -510,7 +558,9 @@ test.each([
     gaps: [{ kind: "messages", note: "derived differs from live at messages[0].content" }],
   },
 ])("$case", ({ derived, parts, gaps }) => {
-  expect(compareRequests(derived, body(RUN_ONE), PROMPT, ANTHROPIC, parts).gaps).toEqual(gaps);
+  expect(compareRequests(derived, body(RUN_ONE), PROMPT, ANTHROPIC, parts, UNPLACED).gaps).toEqual(
+    gaps,
+  );
 });
 
 test("a span on a tool result part aligns nothing: only a text part takes the live text", () => {
@@ -534,8 +584,565 @@ test("a span on a tool result part aligns nothing: only a text part takes the li
   const onText = [{ message: 1, part: 0, unstable: [{ start: 15, end: 17 }] }];
   const onResult = [{ message: 1, part: 1, unstable: [{ start: 15, end: 17 }] }];
 
-  expect(compareRequests(derived, body(live), PROMPT, ANTHROPIC, onText).gaps).toEqual([]);
-  expect(compareRequests(derived, body(live), PROMPT, ANTHROPIC, onResult).gaps).toEqual([
+  expect(compareRequests(derived, body(live), PROMPT, ANTHROPIC, onText, UNPLACED).gaps).toEqual(
+    [],
+  );
+  expect(compareRequests(derived, body(live), PROMPT, ANTHROPIC, onResult, UNPLACED).gaps).toEqual([
     { kind: "messages", note: "derived differs from live at messages[1].content[0].text" },
   ]);
+});
+
+// A trajectory of three steps, the middle one calling a tool, as the suite builds them; the fourth is a compaction
+// whose summary restarts the history.
+const TRAJECTORY: TrajectoryWithSteps = {
+  type: "trajectory",
+  trajectory_id: "t",
+  trajectory: { agent: { name: "a" } },
+  steps: [
+    userStep("Open notes.txt"),
+    agentStep("Reading.", [toolAction("call_1", "read_file", { path: "notes.txt" }, "Milk")]),
+    agentStep("It says Milk."),
+  ],
+};
+const COMPACTED: TrajectoryWithSteps = {
+  ...TRAJECTORY,
+  steps: [
+    ...TRAJECTORY.steps,
+    { source: "system", compaction: { summary: "They read notes.txt." } },
+    userStep("And now?"),
+  ],
+};
+const CALL: Message = {
+  role: "assistant",
+  parts: [
+    { type: "text", text: "Reading." },
+    { type: "tool_call", id: "call_1", name: "read_file", arguments: { path: "notes.txt" } },
+  ],
+};
+const RESULT: Message = {
+  role: "user",
+  parts: [{ type: "tool_result", call_id: "call_1", parts: [{ type: "text", text: "Milk" }] }],
+};
+// What the harness sent, read off the wire: no message names an origin.
+const LIVE: Request = {
+  ...DERIVED,
+  messages: [
+    { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] },
+    CALL,
+    RESULT,
+    { role: "assistant", parts: [{ type: "text", text: "It says Milk." }] },
+    { role: "user", parts: [{ type: "text", text: "Next." }] },
+  ],
+};
+
+test("a request read off the wire is placed by the action ids and the order: every step named, the turn's text nowhere, no part with a place of its own", () => {
+  expect(alignRequest(LIVE, TRAJECTORY)).toEqual({
+    system: [undefined],
+    messages: [
+      { from: "step", step: 1 },
+      { from: "step", step: 2 },
+      { from: "action", step: 2, action: "call_1" },
+      { from: "step", step: 3 },
+      undefined,
+    ],
+    parts: [[undefined], [undefined, undefined], [undefined], [undefined], [undefined]],
+  });
+});
+
+test("a derived request is placed by the origins it names, which also move the order on for what names none", () => {
+  const derived: Request = {
+    ...LIVE,
+    system: [{ text: "Session abc. Be brief.", origin: { from: "prompt" } }],
+    messages: [
+      {
+        role: "user",
+        parts: [{ type: "text", text: "Open notes.txt" }],
+        origin: { from: "step", step: 1 },
+      },
+      { ...CALL, origin: { from: "step", step: 2 } },
+      { ...RESULT, origin: { from: "action", step: 2, action: "call_1" } },
+      { role: "assistant", parts: [{ type: "text", text: "It says Milk." }] },
+      { role: "user", parts: [{ type: "text", text: "Next." }], origin: { from: "turn" } },
+    ],
+  };
+
+  expect(alignRequest(derived, TRAJECTORY)).toMatchObject({
+    system: [{ from: "prompt" }],
+    messages: [
+      { from: "step", step: 1 },
+      { from: "step", step: 2 },
+      { from: "action", step: 2, action: "call_1" },
+      { from: "step", step: 3 },
+      { from: "turn" },
+    ],
+  });
+});
+
+test("a compaction that names the steps it replaced keeps the others before it: a message with the user's role takes a harness step that comes next, the retained user step its own, the summary the compaction's", () => {
+  const ranged: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      { source: "system", content: [{ type: "text", text: "<environment_context/>" }] },
+      userStep("First question."),
+      agentStep("First answer."),
+      {
+        source: "system",
+        compaction: { summary: "They asked once.", step_id_start: 3, step_id_end: 3 },
+      },
+      userStep("Second question."),
+      agentStep("Second answer."),
+    ],
+  };
+  const live: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "<environment_context/>" }] },
+      { role: "user", parts: [{ type: "text", text: "First question." }] },
+      { role: "user", parts: [{ type: "text", text: "They asked once." }] },
+      { role: "user", parts: [{ type: "text", text: "Second question." }] },
+      { role: "assistant", parts: [{ type: "text", text: "Second answer." }] },
+    ],
+  };
+
+  expect(alignRequest(live, ranged).messages).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "step", step: 4 },
+    { from: "step", step: 5 },
+    { from: "step", step: 6 },
+  ]);
+});
+
+test("every compaction's range is passed over, so two retained summaries take their own compaction steps", () => {
+  const twice: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      userStep("First."),
+      agentStep("One."),
+      {
+        source: "system",
+        compaction: { summary: "They said first.", step_id_start: 1, step_id_end: 2 },
+      },
+      userStep("Second."),
+      agentStep("Two."),
+      {
+        source: "system",
+        compaction: { summary: "They said second.", step_id_start: 4, step_id_end: 5 },
+      },
+    ],
+  };
+  const live: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "They said first." }] },
+      { role: "user", parts: [{ type: "text", text: "They said second." }] },
+      { role: "user", parts: [{ type: "text", text: "Next." }] },
+    ],
+  };
+
+  expect(alignRequest(live, twice).messages).toEqual([
+    { from: "step", step: 3 },
+    { from: "step", step: 6 },
+    undefined,
+  ]);
+});
+
+test("a compaction's boundary decides what it replaced: an append keeps the steps before it, a truncate drops its range summary or not, and a range not before the compaction is refused", () => {
+  const steps = [userStep("First."), agentStep("One."), userStep("Second."), agentStep("Two.")];
+  const live = (texts: readonly string[]): Request => ({
+    ...DERIVED,
+    messages: texts.map((text) => ({ role: "user", parts: [{ type: "text", text }] })),
+  });
+  const appended: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      ...steps,
+      { source: "system", compaction: { summary: "All so far.", boundary: "append" } },
+    ],
+  };
+  const truncated: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      ...steps.slice(0, 2),
+      { source: "system", compaction: { boundary: "truncate", step_id_start: 1, step_id_end: 2 } },
+      ...steps.slice(2),
+    ],
+  };
+  const inverted: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      ...steps,
+      { source: "system", compaction: { summary: "x", step_id_start: 4, step_id_end: 2 } },
+    ],
+  };
+  const beyond: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      ...steps,
+      { source: "system", compaction: { summary: "x", step_id_start: 1, step_id_end: 5 } },
+    ],
+  };
+
+  const appendedHalf: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      ...steps,
+      { source: "system", compaction: { summary: "x", boundary: "append", step_id_start: 1 } },
+    ],
+  };
+
+  expect(alignRequest(live(["First.", "Second.", "All so far."]), appended).messages).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 3 },
+    { from: "step", step: 5 },
+  ]);
+  expect(() => alignRequest(live(["x"]), appendedHalf)).toThrow("names steps 1 to none");
+  expect(alignRequest(live(["Second."]), truncated).messages).toEqual([{ from: "step", step: 4 }]);
+  expect(() => alignRequest(live(["x"]), inverted)).toThrow("names steps 4 to 2");
+  expect(() => alignRequest(live(["x"]), beyond)).toThrow("names steps 1 to 5");
+});
+
+test("a compaction's range is judged whatever its summary: a range-less one at the first step replaces nothing, a summary-less replace drops its range, a range named by one end alone is refused", () => {
+  const live = (texts: readonly string[]): Request => ({
+    ...DERIVED,
+    messages: texts.map((text) => ({ role: "user", parts: [{ type: "text", text }] })),
+  });
+  const opening: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      { source: "system", compaction: { summary: "Earlier." } },
+      userStep("Now?"),
+      agentStep("Yes."),
+    ],
+  };
+  const summaryless: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      userStep("First."),
+      { source: "system", compaction: { boundary: "replace", step_id_start: 1, step_id_end: 1 } },
+      userStep("Second."),
+    ],
+  };
+  const halved: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      userStep("First."),
+      { source: "system", compaction: { summary: "x", step_id_start: 1 } },
+    ],
+  };
+
+  expect(alignRequest(live(["Earlier.", "Now?"]), opening).messages).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+  ]);
+  expect(alignRequest(live(["Second."]), summaryless).messages).toEqual([
+    { from: "step", step: 3 },
+  ]);
+  expect(() => alignRequest(live(["x"]), halved)).toThrow("names steps 1 to none");
+});
+
+test("after a compaction that names no range the history restarts at its summary, so the first user text is the compaction's and the steps before it stay unnamed", () => {
+  const live: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "They read notes.txt." }] },
+      { role: "user", parts: [{ type: "text", text: "And now?" }] },
+      { role: "user", parts: [{ type: "text", text: "Next." }] },
+    ],
+  };
+
+  expect(alignRequest(live, COMPACTED).messages).toEqual([
+    { from: "step", step: 4 },
+    { from: "step", step: 5 },
+    undefined,
+  ]);
+});
+
+test("the report heads each leaf with its place: a message's step, a part's own origin, the prompt behind a system block", () => {
+  const derived: Request = {
+    ...DERIVED,
+    system: [{ text: "Session abc. Be brief.", origin: { from: "prompt" } }],
+    messages: [
+      {
+        role: "user",
+        origin: { from: "step", step: 1 },
+        parts: [
+          { type: "text", text: "<reminder/>", origin: { from: "injected", kind: "reminder" } },
+          { type: "text", text: "Open notes.txt" },
+        ],
+      },
+      { ...RESULT, origin: { from: "action", step: 2, action: "call_1" } },
+    ],
+  };
+  const live: Request = {
+    ...derived,
+    system: [{ text: "Session abc. Be terse." }],
+    messages: [
+      {
+        role: "user",
+        parts: [
+          { type: "text", text: "<other/>" },
+          { type: "text", text: "Open notes.md" },
+        ],
+      },
+      {
+        role: "user",
+        parts: [
+          { type: "tool_result", call_id: "call_1", parts: [{ type: "text", text: "Eggs" }] },
+        ],
+      },
+    ],
+  };
+
+  const { report } = compareRequests(
+    derived,
+    body(live),
+    PROMPT,
+    ANTHROPIC,
+    [],
+    alignRequest(derived, TRAJECTORY),
+  );
+
+  expect(report).toContain(
+    "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+  );
+  expect(report).toContain("--- messages[0].content[0].text (injected reminder)\tderived\n");
+  expect(report).toContain("--- messages[0].content[1].text (step 1)\tderived\n");
+  expect(report).toContain("--- messages[1].content[0].content (step 2, action call_1)\tderived\n");
+});
+
+test("a message the provider gave a harness role (chat's system, responses' developer) takes a system step, never the user's", () => {
+  const withHarnessStep: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      { source: "system", content: [{ type: "text", text: "You are an example coding agent." }] },
+      ...TRAJECTORY.steps,
+    ],
+  };
+  const live: Request = {
+    ...DERIVED,
+    messages: [
+      {
+        role: "user",
+        parts: [{ type: "text", text: "You are an example coding agent." }],
+        extras: { role: "developer" },
+      },
+      { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] },
+    ],
+  };
+
+  expect(alignRequest(live, withHarnessStep).messages).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+  ]);
+});
+
+test("a call preserved from before a compaction never lets a later message take a step before it: the cursor only moves on", () => {
+  const live: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "They read notes.txt." }] },
+      RESULT,
+      { role: "user", parts: [{ type: "text", text: "And now?" }] },
+    ],
+  };
+
+  expect(alignRequest(live, COMPACTED).messages).toEqual([
+    { from: "step", step: 4 },
+    { from: "action", step: 2, action: "call_1" },
+    { from: "step", step: 5 },
+  ]);
+});
+
+test("a live request takes a derived reference's origins by index, its parts' own places included, while the two agree in length, and falls back to the order when they do not", () => {
+  const reference: Request = {
+    ...LIVE,
+    system: [{ text: "Session abc. Be brief.", origin: { from: "prompt" } }],
+    messages: (LIVE.messages ?? []).map((message, index) => ({
+      ...message,
+      origin: index === 4 ? { from: "turn" } : { from: "step", step: 9 },
+      parts:
+        index === 4
+          ? message.parts.map((part) => ({ ...part, origin: { from: "injected", kind: "prompt" } }))
+          : message.parts,
+    })),
+  };
+
+  expect(alignRequest(LIVE, TRAJECTORY, reference)).toEqual({
+    system: [{ from: "prompt" }],
+    messages: [
+      { from: "step", step: 9 },
+      { from: "step", step: 9 },
+      { from: "step", step: 9 },
+      { from: "step", step: 9 },
+      { from: "turn" },
+    ],
+    parts: [
+      [undefined],
+      [undefined, undefined],
+      [undefined],
+      [undefined],
+      [{ from: "injected", kind: "prompt" }],
+    ],
+  });
+  expect(alignRequest(LIVE, TRAJECTORY, { ...reference, messages: [] }).messages.at(-1)).toBe(
+    undefined,
+  );
+});
+
+test("a live message takes the reference's origin only where the two are the same message: swapped custom calls keep the live order, and swapped roles keep their own placement, so the map shows the disagreement", () => {
+  const custom = (id: string, origin?: Origin): Message => ({
+    role: "assistant",
+    parts: [
+      { type: "opaque", body: { type: "custom_tool_call", call_id: id, name: "x", input: "" } },
+    ],
+    ...(origin === undefined ? {} : { origin }),
+  });
+  const twoCalls: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      userStep("Both."),
+      agentStep("Doing both.", [
+        toolAction("a", "x", { input: "" }, "done"),
+        toolAction("b", "x", { input: "" }, "done"),
+      ]),
+    ],
+  };
+  const callsReference: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "Both." }], origin: { from: "step", step: 1 } },
+      custom("a", { from: "action", step: 2, action: "a" }),
+      custom("b", { from: "action", step: 2, action: "b" }),
+    ],
+  };
+  const callsLive: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "Both." }] },
+      custom("b"),
+      custom("a"),
+    ],
+  };
+
+  expect(alignRequest(callsLive, twoCalls, callsReference).messages).toEqual([
+    { from: "step", step: 1 },
+    { from: "action", step: 2, action: "b" },
+    { from: "action", step: 2, action: "a" },
+  ]);
+
+  const rolesReference: Request = {
+    ...DERIVED,
+    messages: [
+      {
+        role: "user",
+        parts: [{ type: "text", text: "Open notes.txt" }],
+        origin: { from: "step", step: 1 },
+      },
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "Reading." }],
+        origin: { from: "step", step: 2 },
+      },
+      { role: "user", parts: [{ type: "text", text: "Next." }], origin: { from: "turn" } },
+    ],
+  };
+  const rolesLive: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "Be brief." }], extras: { role: "developer" } },
+      { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] },
+      { role: "user", parts: [{ type: "text", text: "Next." }] },
+    ],
+  };
+
+  expect(alignRequest(rolesLive, TRAJECTORY, rolesReference).messages).toEqual([
+    undefined,
+    { from: "step", step: 1 },
+    { from: "turn" },
+  ]);
+});
+
+test("an output item whose call no step has ends the model's run and takes nothing, whatever its role: the model's next message opens a new run", () => {
+  const live: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] },
+      { role: "assistant", parts: [{ type: "text", text: "Reading." }] },
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "opaque",
+            body: { type: "custom_tool_call_output", call_id: "unknown", output: "" },
+          },
+        ],
+      },
+      { role: "assistant", parts: [{ type: "text", text: "It says Milk." }] },
+    ],
+  };
+
+  expect(alignRequest(live, TRAJECTORY).messages).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    undefined,
+    { from: "step", step: 3 },
+  ]);
+});
+
+test("printMap prints a row per system block, per message, and per part with a place of its own, the places two spaces past the longest path", () => {
+  const alignment: Alignment = {
+    system: [{ from: "prompt" }],
+    messages: [...Array(11).keys()].map((index) => ({ from: "step", step: index + 1 })),
+    parts: [...Array(10).fill([]), [undefined, { from: "injected", kind: "reminder" }]],
+  };
+
+  const lines = printMap(alignment).split("\n");
+
+  expect(lines[0]).toBe("system[0]              the profile's prompt");
+  expect(lines[10]).toBe("messages[9]            step 10");
+  expect(lines[11]).toBe("messages[10]           step 11");
+  expect(lines[12]).toBe("messages[10].parts[1]  injected reminder");
+  expect(lines.at(-1)).toBe("");
+});
+
+test("a reference origin taken moves the walk as placing the message live would: the model's run opens on it, so a later message that disagrees keeps its live placement", () => {
+  const twoAgentSteps: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      agentStep("Reading.", [toolAction("a", "read_file", { path: "notes.txt" }, "Milk")]),
+      agentStep("Done."),
+    ],
+  };
+  const live: Request = {
+    ...DERIVED,
+    messages: [
+      { role: "assistant", parts: [{ type: "text", text: "Reading." }] },
+      { role: "assistant", parts: [{ type: "text", text: "Done." }] },
+    ],
+  };
+  const reference: Request = {
+    ...DERIVED,
+    messages: [
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "Reading." }],
+        origin: { from: "step", step: 1 },
+      },
+      {
+        role: "assistant",
+        parts: [
+          { type: "tool_call", id: "a", name: "read_file", arguments: { path: "notes.txt" } },
+        ],
+        origin: { from: "action", step: 1, action: "a" },
+      },
+    ],
+  };
+  const placed: Origin[] = [
+    { from: "step", step: 1 },
+    { from: "step", step: 1 },
+  ];
+
+  expect(alignRequest(live, twoAgentSteps).messages).toEqual(placed);
+  expect(alignRequest(live, twoAgentSteps, reference).messages).toEqual(placed);
 });

@@ -1,6 +1,7 @@
 // `request`: the request a harness sends at the next turn. Derived clones the profile and fills the slots, allowed
 // only when the profile is exact; `live` runs the real binary in the sandbox on the written session; `requestCheck`
-// runs both and returns what remains between them.
+// runs both and returns what remains between them; `requestMap` returns where every block and message of the
+// derived or the live request came from.
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { modelOf, rootTrajectory } from "../atif/document/model.ts";
@@ -13,7 +14,13 @@ import type {
 } from "../harnesses/contract/records.ts";
 import { printHarnessRef } from "../harnesses/contract/records.ts";
 import { fetchForFence } from "../profile/build/build.ts";
-import { compareRequests, type Remainder } from "../profile/measure/compare.ts";
+import {
+  type Alignment,
+  alignRequest,
+  compareRequests,
+  printMap,
+  type Remainder,
+} from "../profile/measure/compare.ts";
 import {
   fillProfile,
   fillPrompt,
@@ -28,6 +35,7 @@ import { DIALECTS } from "../request/dialects.ts";
 import type { DialectName, HarnessId, Request } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { openSandbox } from "../sandbox/process/run.ts";
+import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
 import { sessionOf } from "./atif.ts";
 import {
@@ -83,6 +91,16 @@ export interface RequestCheckResult extends Remainder {
   readonly harness: HarnessId;
 }
 
+/** What a map runs with: a request's inputs; `live` maps the real binary's request, else the derived one. */
+export type RequestMapOptions = RequestOptions;
+
+/** Where every system block and message of the request came from: the alignment, and the rows a reader scans. */
+export interface RequestMapResult {
+  readonly harness: HarnessId;
+  readonly alignment: Alignment;
+  readonly report: string;
+}
+
 /** A neutral request and the provider shape to render it in. */
 export interface RenderRequestOptions {
   readonly request: Request;
@@ -117,6 +135,12 @@ interface Live {
 interface Captured {
   readonly live: Live;
   readonly placement: Placement;
+}
+
+/** What a map aligns: the request, and for a live one the derived request it is read through, where there is one. */
+interface Mapped {
+  readonly request: Request;
+  readonly reference: Request | undefined;
 }
 
 /** The text is not a day of the calendar as YYYY-MM-DD; `text` is what was given. */
@@ -311,6 +335,58 @@ export async function request(options: RequestOptions): Promise<RequestResult> {
   return options.live === true ? liveRequest(run) : derivedRequest(run);
 }
 
+// The derived request for the placement a live turn ran in, as the reference a live map reads; a derive the
+// plug-in refuses leaves the live request to its calls and its order, and says so. (An inexact profile is no
+// refusal here: a derive that is off still pairs with the live request while the two hold as many messages and
+// system blocks, message for message where they agree in side and calls.)
+function referenceFor(run: Prepared, placement: Placement): Request | undefined {
+  try {
+    return derive(run, placement);
+  } catch (error) {
+    run.notice(
+      `the derived request could not be built, so the live one is mapped by its calls and its order: ${messageOf(error)}`,
+    );
+
+    return undefined;
+  }
+}
+
+// The real binary's request, and the derived one for the same placement where the plug-in builds it.
+async function liveMapped(run: Prepared): Promise<Mapped> {
+  await using stack = new AsyncDisposableStack();
+  const { live, placement } = await captureLive(run, stack);
+
+  return { request: live.request, reference: referenceFor(run, placement) };
+}
+
+/**
+ * Where each system block and message of the request came from: the derived request's by the origins its derive
+ * wrote on it; with `live` the real binary's, through the derived request for the same placement while the two hold
+ * as many messages and system blocks, message for message where the two agree in side and calls, else by the
+ * action ids it carries and its order. With `live`, a derived request the plug-in cannot build is no error:
+ * `notice` says so and the live request is mapped by its calls and its order.
+ *
+ * @throws as `request`
+ */
+export async function requestMap(options: RequestMapOptions): Promise<RequestMapResult> {
+  const run = await prepare(options);
+  const mapped: Mapped =
+    options.live === true
+      ? await liveMapped(run)
+      : { request: (await derivedRequest(run)).request, reference: undefined };
+  const alignment = alignRequest(
+    mapped.request,
+    rootTrajectory(run.settings.session.trajectory),
+    mapped.reference,
+  );
+
+  return {
+    harness: harnessId(run.resolved),
+    alignment,
+    report: printMap(alignment),
+  };
+}
+
 /**
  * Both paths in the placement the live turn ran in, and what remains between them. One live run is all there is
  * here, so no message text is known to vary; the build's two runs are what decide that.
@@ -333,6 +409,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
     fillPrompt(run.profile.prompt, valuesIn(placement, run.settings), rendererOf(run.plugin)),
     DIALECTS[run.plugin.dialect],
     [],
+    alignRequest(derived, rootTrajectory(run.settings.session.trajectory)),
   );
 
   return { harness: harnessId(run.resolved), ...remainder };

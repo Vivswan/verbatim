@@ -83,7 +83,7 @@ export {
 } from "../harnesses/contract/records.ts";
 export type { Drift } from "../profile/build/check.ts";
 export type { PrefetchOutcome } from "../profile/build/prefetch.ts";
-export type { Remainder } from "../profile/measure/compare.ts";
+export type { Alignment, Remainder } from "../profile/measure/compare.ts";
 export type { DiffEntry } from "../profile/measure/diff.ts";
 export { TurnExitError } from "../profile/probe/runner/run.ts";
 export type {
@@ -111,17 +111,22 @@ export type {
   HarnessId,
   ImagePart,
   ImageSource,
+  Injected,
   Message,
   OpaquePart,
   OpaqueTool,
+  Origin,
+  Origins,
   Params,
   Part,
+  PartOrigin,
   ReasoningParams,
   ReasoningPart,
   Request,
   ResultPart,
   Role,
   SystemBlock,
+  SystemOrigin,
   TextPart,
   Tool,
   ToolCallPart,
@@ -166,11 +171,14 @@ export {
   type RenderRequestOptions,
   type RequestCheckOptions,
   type RequestCheckResult,
+  type RequestMapOptions,
+  type RequestMapResult,
   type RequestOptions,
   type RequestResult,
   renderRequest,
   request,
   requestCheck,
+  requestMap,
 } from "./request.ts";
 export {
   type ToOptions,

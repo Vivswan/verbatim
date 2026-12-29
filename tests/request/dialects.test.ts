@@ -2,6 +2,7 @@
 // forgets, a spelling render normalizes away, a usage detail read from the wrong level, or a malformed value passed
 // through instead of refused shows here before the recorder's live-vs-derived diff does.
 import { describe, expect, test } from "bun:test";
+import { getInUnsafe } from "@thi.ng/paths";
 import { anthropic, parseCount } from "../../src/request/anthropic.ts";
 import { DIALECTS } from "../../src/request/dialects.ts";
 import { openaiChat } from "../../src/request/openai-chat.ts";
@@ -13,9 +14,10 @@ import type {
   Part,
   Request,
   Role,
+  WireSite,
 } from "../../src/request/records.ts";
 import { isJsonObject, type JsonObject } from "../../src/shared/json.ts";
-import { fixtures, HARNESS, neutralFixture, neutralForm } from "./fixtures.ts";
+import { fixtures, HARNESS, neutralFixture, neutralForm, withoutOrigins } from "./fixtures.ts";
 
 const READ_FILE_SCHEMA = { type: "object" };
 const COUNT_BODY: JsonObject = {
@@ -663,4 +665,321 @@ test("chat: a system message of several text parts is one block that renders bac
     { role: "system", content: "c" },
     { role: "user", content: "hi" },
   ]);
+});
+
+// A derive's mapping back to the trajectory, which `request --as wire` must never show: the provider's bytes are
+// the contract, and a key of verbatim's own in them would make every live comparison differ at it.
+const ORIGINATED: Request = {
+  harness: HARNESS,
+  model: "m",
+  system: [{ text: "Be brief.", origin: { from: "prompt" } }],
+  messages: [
+    {
+      role: "user",
+      origin: { from: "step", step: 1 },
+      parts: [
+        { type: "text", text: "<reminder/>", origin: { from: "injected", kind: "reminder" } },
+        { type: "text", text: "Open notes.txt" },
+      ],
+    },
+    {
+      role: "assistant",
+      origin: { from: "step", step: 2 },
+      parts: [{ type: "tool_call", id: "call_1", name: "read_file", arguments: { path: "n" } }],
+    },
+    {
+      role: "user",
+      origin: { from: "action", step: 2, action: "call_1" },
+      parts: [{ type: "tool_result", call_id: "call_1", parts: [{ type: "text", text: "Milk" }] }],
+    },
+    { role: "user", origin: { from: "turn" }, parts: [{ type: "text", text: "Next." }] },
+  ],
+  params: { max_tokens: 1 },
+};
+
+test.each(Object.values(DIALECTS))(
+  "$name: an origin on a message, a system block, or a part is not on the wire, and parse gives none back",
+  (dialect) => {
+    const wire = dialect.render(ORIGINATED);
+
+    expect(wire).toStrictEqual(dialect.render(withoutOrigins(ORIGINATED)));
+    expect(JSON.stringify(wire)).not.toContain("origin");
+    expect(JSON.stringify(dialect.parse(wire, HARNESS))).not.toContain("origin");
+  },
+);
+
+// An assistant whose text sits beside a call: chat renders the text as a bare content string and the call under
+// tool_calls, responses as two items.
+const MIXED: Request = {
+  ...ORIGINATED,
+  messages: [
+    {
+      role: "assistant",
+      origin: { from: "step", step: 2 },
+      parts: [
+        { type: "text", text: "Reading.", origin: { from: "part", step: 2, part: 0 } },
+        { type: "tool_call", id: "call_1", name: "read_file", arguments: { path: "n" } },
+      ],
+    },
+    {
+      role: "user",
+      origin: { from: "step", step: 2 },
+      parts: [
+        { type: "tool_result", call_id: "call_1", parts: [{ type: "text", text: "Milk" }] },
+        { type: "tool_result", call_id: "call_2", parts: [{ type: "text", text: "Eggs" }] },
+      ],
+    },
+  ],
+};
+// A message of one text part the wire spells as a list, since the part keeps a provider key, and one of an image:
+// a content list whole is the message's, never part 0's.
+const LISTED: Request = {
+  ...ORIGINATED,
+  messages: [
+    {
+      role: "user",
+      origin: { from: "step", step: 1 },
+      parts: [{ type: "text", text: "Open notes.txt", extras: { type: "text" } }],
+    },
+    {
+      role: "user",
+      origin: { from: "step", step: 2 },
+      parts: [{ type: "image", source: { kind: "url", url: "https://example.com/a.png" } }],
+    },
+  ],
+};
+// The one user text a Responses body spells as a bare `input` string, which the extras keep.
+const BARE_INPUT: Request = {
+  ...ORIGINATED,
+  system: undefined,
+  messages: [{ role: "user", origin: { from: "turn" }, parts: [{ type: "text", text: "hello" }] }],
+  params: { extras: { input: "hello" } },
+};
+
+// Every path kind a wire diff can name, per dialect, and the neutral site it leads to: the system (one block, or
+// chat's leading system message), a message key such as the role (the message alone), an indexed content part, a
+// bare content string (the one content part, beside calls or not), a call under chat's tool_calls, a tool
+// message's result by its content or its call id, the second of two results, and a bare string input.
+const SITES: readonly [
+  name: string,
+  dialect: DialectName,
+  request: Request,
+  keys: (string | number)[],
+  site: WireSite | undefined,
+][] = [
+  [
+    "anthropic: the one system block",
+    "anthropic",
+    ORIGINATED,
+    ["system"],
+    { kind: "system", block: 0 },
+  ],
+  [
+    "anthropic: the one system block with extras renders as a list, so the bare key is the whole",
+    "anthropic",
+    {
+      ...ORIGINATED,
+      system: [{ text: "Be brief.", extras: { cache_control: { type: "ephemeral" } } }],
+    },
+    ["system"],
+    { kind: "system", block: undefined },
+  ],
+  [
+    "anthropic: a message key",
+    "anthropic",
+    ORIGINATED,
+    ["messages", 1, "role"],
+    { kind: "message", message: 1 },
+  ],
+  [
+    "anthropic: an indexed content part",
+    "anthropic",
+    ORIGINATED,
+    ["messages", 0, "content", 1, "text"],
+    { kind: "message", message: 0, part: 1 },
+  ],
+  [
+    "anthropic: a bare content string",
+    "anthropic",
+    ORIGINATED,
+    ["messages", 3, "content"],
+    { kind: "message", message: 3, part: 0 },
+  ],
+  [
+    "chat: the leading system message",
+    "openai-chat",
+    ORIGINATED,
+    ["messages", 0, "content"],
+    { kind: "system", block: 0 },
+  ],
+  [
+    "chat: an indexed content part",
+    "openai-chat",
+    ORIGINATED,
+    ["messages", 1, "content", 1, "text"],
+    { kind: "message", message: 0, part: 1 },
+  ],
+  [
+    "chat: a message key",
+    "openai-chat",
+    ORIGINATED,
+    ["messages", 2, "role"],
+    { kind: "message", message: 1 },
+  ],
+  [
+    "chat: a call under tool_calls",
+    "openai-chat",
+    ORIGINATED,
+    ["messages", 2, "tool_calls", 0, "function", "arguments"],
+    { kind: "message", message: 1, part: 0 },
+  ],
+  [
+    "chat: a tool message's content",
+    "openai-chat",
+    ORIGINATED,
+    ["messages", 3, "content"],
+    { kind: "message", message: 2, part: 0 },
+  ],
+  [
+    "chat: a tool message's call id",
+    "openai-chat",
+    ORIGINATED,
+    ["messages", 3, "tool_call_id"],
+    { kind: "message", message: 2, part: 0 },
+  ],
+  [
+    "chat: a bare content string beside calls is the text part",
+    "openai-chat",
+    MIXED,
+    ["messages", 1, "content"],
+    { kind: "message", message: 0, part: 0 },
+  ],
+  [
+    "chat: the second of two results is its own tool message",
+    "openai-chat",
+    MIXED,
+    ["messages", 3, "content"],
+    { kind: "message", message: 1, part: 1 },
+  ],
+  [
+    "chat: a content list of one listed text part, whole, is the message's",
+    "openai-chat",
+    LISTED,
+    ["messages", 1, "content"],
+    { kind: "message", message: 0 },
+  ],
+  [
+    "chat: a content list of one image, whole, is the message's",
+    "openai-chat",
+    LISTED,
+    ["messages", 2, "content"],
+    { kind: "message", message: 1 },
+  ],
+  [
+    "anthropic: a content list of one listed text part, whole, is the message's",
+    "anthropic",
+    LISTED,
+    ["messages", 0, "content"],
+    { kind: "message", message: 0 },
+  ],
+  [
+    "responses: the instructions",
+    "openai-responses",
+    ORIGINATED,
+    ["instructions"],
+    { kind: "system", block: 0 },
+  ],
+  [
+    "responses: an indexed content part",
+    "openai-responses",
+    ORIGINATED,
+    ["input", 0, "content", 1, "text"],
+    { kind: "message", message: 0, part: 1 },
+  ],
+  [
+    "responses: a message item's key",
+    "openai-responses",
+    ORIGINATED,
+    ["input", 0, "role"],
+    { kind: "message", message: 0 },
+  ],
+  [
+    "responses: a call item's key",
+    "openai-responses",
+    ORIGINATED,
+    ["input", 1, "arguments"],
+    { kind: "message", message: 1, part: 0 },
+  ],
+  [
+    "responses: an output item's key",
+    "openai-responses",
+    ORIGINATED,
+    ["input", 2, "output"],
+    { kind: "message", message: 2, part: 0 },
+  ],
+  [
+    "responses: a bare content string",
+    "openai-responses",
+    ORIGINATED,
+    ["input", 3, "content"],
+    { kind: "message", message: 3, part: 0 },
+  ],
+  [
+    "responses: a bare string input",
+    "openai-responses",
+    BARE_INPUT,
+    ["input"],
+    { kind: "message", message: 0, part: 0 },
+  ],
+  [
+    "responses: a content list of one listed text part, whole, is the message's",
+    "openai-responses",
+    LISTED,
+    ["input", 0, "content"],
+    { kind: "message", message: 0 },
+  ],
+  [
+    "responses: a content list of one image, whole, is the message's",
+    "openai-responses",
+    LISTED,
+    ["input", 1, "content"],
+    { kind: "message", message: 1 },
+  ],
+];
+
+// Paths no diff of the derived body can produce, so the existence check does not apply: a key outside the system
+// and the messages, and an index past a list.
+const ABSENT: readonly [name: string, dialect: DialectName, keys: (string | number)[]][] = [
+  ["responses: a key outside the input", "openai-responses", ["model"]],
+  ["anthropic: a system block past the list", "anthropic", ["system", 4]],
+  ["anthropic: a part past the message's parts", "anthropic", ["messages", 0, "content", 5]],
+  ["chat: a part past the message's parts", "openai-chat", ["messages", 1, "content", 5]],
+  [
+    "chat: a call past the message's calls",
+    "openai-chat",
+    ["messages", 2, "tool_calls", 5, "function", "arguments"],
+  ],
+  ["responses: a part past the item's parts", "openai-responses", ["input", 0, "content", 5]],
+  ["chat: a message past the list", "openai-chat", ["messages", 9, "content"]],
+  ["responses: an item past the list", "openai-responses", ["input", 9, "content"]],
+];
+
+// The value a path reaches in a body: a list by index, an object by key, never a character of a string.
+function reached(body: unknown, keys: readonly (string | number)[]): unknown {
+  const parent = keys.length === 0 ? undefined : getInUnsafe(body, keys.slice(0, -1));
+  if (typeof parent === "string") return undefined;
+
+  return getInUnsafe(body, keys);
+}
+
+test.each(SITES)("%s", (_name, name, request, keys, site) => {
+  const dialect = DIALECTS[name];
+
+  // The path is one the rendered body holds, so the table names paths a diff of that body can produce.
+  expect(reached(dialect.render(request), keys)).toBeDefined();
+  expect(dialect.sites(request)(keys)).toEqual(site);
+});
+
+test.each(ABSENT)("%s is nowhere", (_name, name, keys) => {
+  expect(DIALECTS[name].sites(ORIGINATED)(keys)).toBeUndefined();
 });

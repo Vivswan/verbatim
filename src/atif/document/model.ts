@@ -1,6 +1,6 @@
-// Which trajectory a document is about and which model it names, by one rule for every reader: the root is the
-// trajectory with no parent, and the model is the one its agent names, else the one its last step that names a
-// model does.
+// Which trajectory a document is about, which model it names, and what a step is numbered, by one rule for every
+// reader: the root is the trajectory with no parent, the model is the one its agent names, else the one its last
+// step that names a model does, and a step's id is the trajectory's first step id plus the step's index.
 import type { AtifTrajectory, TrajectoryWithSteps } from "./records.ts";
 
 /**
@@ -55,4 +55,9 @@ export function modelOf(document: AtifTrajectory): string | undefined {
   if (fromAgent !== undefined) return fromAgent;
 
   return root.steps.findLast((step) => step.model?.name !== undefined)?.model?.name;
+}
+
+/** The wire step id of the step at `index`: `first_step_id`, 1 where none is declared, plus the index. */
+export function stepIdAt(entry: TrajectoryWithSteps, index: number): number {
+  return (entry.trajectory.first_step_id ?? 1) + index;
 }

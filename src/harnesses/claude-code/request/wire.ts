@@ -1,11 +1,12 @@
 // The wire messages Claude Code sends for a conversation, composed from ATIF steps by the rules the probe showed:
 // the user's text and the harness's user-side reminders in one message, the system-side blocks as a system turn
 // after it, one assistant message per model response, the results of one response's calls as one user message,
-// and after a compaction the summary with what the harness preserved. A trajectory that came from this store also
-// carries the harness's own request index, which names each sent message by hash; the composition is hashed the
-// same way so the index resolves against it and the two are checked to agree.
+// and after a compaction the summary with what the harness preserved. Each message names the step it renders, and
+// a reminder another step holds names that step and part. A trajectory that came from this store also carries the
+// harness's own request index, read here for the system blocks and tools its last request named.
 
 import type { Blobs } from "../../../atif/document/blobs.ts";
+import { stepIdAt } from "../../../atif/document/model.ts";
 import type {
   Action,
   ContentPart,
@@ -13,9 +14,9 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
+import { callsOrigin, type Origin } from "../../../request/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type {
-  ApiRequestBlobRow,
   ApiRequestRow,
   ApiRequestShapeRow,
   Block,
@@ -24,12 +25,12 @@ import type {
   StoreRow,
   TrajectoryRecord,
 } from "../harness/records.ts";
-import { messageHash } from "../store/hash.ts";
 import { contentOfParts, responseBlocks } from "../store/parts.ts";
 import { unwrapped } from "./blocks.ts";
 
 const TEXT = "text";
 const TOOL_RESULT = "tool_result";
+const TOOL_USE = "tool_use";
 const SYSTEM_TURN_JOINER = "\n\n";
 
 /** One message as the Messages API takes it; `role` may be `system` under the beta the harness sends with. */
@@ -38,19 +39,52 @@ export interface WireMessage {
   readonly content: readonly Block[];
 }
 
-/** The harness's request index as a trajectory carries it: every request, shape, and blob row, in file order. */
+/**
+ * A wire message with what it renders: its origin, and beside each block the origin that block has of its own,
+ * where it is not the message's (a reminder another step holds, a block the derive puts in).
+ */
+export interface ComposedMessage extends WireMessage {
+  readonly origin: Origin;
+  readonly blockOrigins: readonly (Origin | undefined)[];
+}
+
+/** The harness's request index as a trajectory carries it: every request and shape row, in file order. */
 export interface RequestIndex {
   readonly requests: readonly ApiRequestRow[];
   readonly shapes: ReadonlyMap<string, ApiRequestShapeRow>;
-  readonly blobs: ReadonlyMap<string, ApiRequestBlobRow>;
-  /** The step each request row preceded: the response it produced. */
-  readonly stepOf: ReadonlyMap<string, number>;
+}
+
+/** The system turn being gathered: the step that opened it, and its texts so far, never none. */
+interface PendingSystemTurn {
+  readonly step: number;
+  readonly texts: [string, ...string[]];
+}
+
+/** A block with the origin it carries of its own. */
+interface OriginatedBlock {
+  readonly block: Block;
+  readonly origin: Origin;
+}
+
+/** The harness's user-side blocks gathered since the last user message, never none, and the store rows behind them. */
+interface PendingUser {
+  readonly blocks: readonly [OriginatedBlock, ...OriginatedBlock[]];
+  readonly rows: readonly string[];
 }
 
 /** A message with the uuids of the store rows behind it, which a compaction's preserved list names. */
 interface Composed {
-  readonly message: WireMessage;
+  readonly message: ComposedMessage;
   readonly origins: ReadonlySet<string>;
+}
+
+/** A message of the step with `origin`, no block with an origin of its own. */
+function composed(
+  role: WireMessage["role"],
+  content: readonly Block[],
+  origin: Origin,
+): ComposedMessage {
+  return { role, content, origin, blockOrigins: content.map(() => undefined) };
 }
 
 /**
@@ -59,74 +93,85 @@ interface Composed {
  * what the harness preserved or had not answered yet comes back after the turn that follows the summary row.
  */
 class Composer {
-  readonly countBefore = new Map<number, number>();
   readonly #blobs: Blobs;
+  readonly #trajectory: TrajectoryWithSteps;
   #dropped: Composed[] = [];
   #composed: Composed[] = [];
-  #userParts: Block[] = [];
-  #userOrigins: string[] = [];
-  #systemTexts: string[] = [];
+  #pendingUser: PendingUser | undefined;
+  #systemTurn: PendingSystemTurn | undefined;
   #lastUserIndex: number | undefined;
   #carried: Composed[] = [];
   #summaryLine: number | undefined;
 
-  constructor(blobs: Blobs) {
+  constructor(blobs: Blobs, trajectory: TrajectoryWithSteps) {
     this.#blobs = blobs;
+    this.#trajectory = trajectory;
   }
 
-  get messages(): WireMessage[] {
+  get messages(): ComposedMessage[] {
     return this.#composed.map((item) => item.message);
   }
 
-  /** Every message composed, the ones a compaction dropped first: what the request index names by hash. */
-  get seen(): WireMessage[] {
+  /** Every message composed, the ones a compaction dropped first: what the writer's request index names by hash. */
+  get seen(): ComposedMessage[] {
     return [...this.#dropped, ...this.#composed].map((item) => item.message);
   }
 
   add(step: Step, index: number): void {
+    const stepId = stepIdAt(this.#trajectory, index);
     switch (step.source) {
       case "user":
-        this.#addUser(step, index);
+        this.#addUser(step, stepId);
         return;
       case "agent":
-        this.#addAgent(step, index);
+        this.#addAgent(step, stepId);
         return;
       case "system":
-        if (step.compaction === undefined) this.#addSystem(step, index);
-        else this.#addCompaction(step, index);
+        if (step.compaction === undefined) this.#addSystem(step, stepId);
+        else this.#addCompaction(step, stepId);
         return;
     }
   }
 
-  finish(): WireMessage[] {
+  finish(): ComposedMessage[] {
     this.#flush();
     this.#release();
 
     return this.messages;
   }
 
-  // Closes the pending reminders and system turn; the count a step records comes after this.
+  // Closes the pending reminders and system turn.
   #flush(): void {
     const last =
       this.#lastUserIndex === undefined ? undefined : this.#composed[this.#lastUserIndex];
-    if (this.#userParts.length > 0 && last !== undefined && this.#lastUserIndex !== undefined) {
+    const pending = this.#pendingUser;
+    if (pending !== undefined && last !== undefined && this.#lastUserIndex !== undefined) {
       this.#composed[this.#lastUserIndex] = {
-        message: { ...last.message, content: [...this.#userParts, ...last.message.content] },
-        origins: new Set([...last.origins, ...this.#userOrigins]),
+        message: {
+          ...last.message,
+          content: [...pending.blocks.map(({ block }) => block), ...last.message.content],
+          blockOrigins: [
+            ...pending.blocks.map(({ origin }) => origin),
+            ...last.message.blockOrigins,
+          ],
+        },
+        origins: new Set([...last.origins, ...pending.rows]),
       };
-      this.#userParts = [];
-      this.#userOrigins = [];
+      this.#pendingUser = undefined;
     }
 
-    if (this.#systemTexts.length > 0) {
+    // One system turn joins the texts of every system-side step since the last user message; one origin names
+    // one step, so the turn names the first of them.
+    const turn = this.#systemTurn;
+    if (turn !== undefined) {
       this.#push(
-        {
-          role: "system",
-          content: [{ type: TEXT, text: this.#systemTexts.join(SYSTEM_TURN_JOINER) }],
-        },
+        composed("system", [{ type: TEXT, text: turn.texts.join(SYSTEM_TURN_JOINER) }], {
+          from: "step",
+          step: turn.step,
+        }),
         [],
       );
-      this.#systemTexts = [];
+      this.#systemTurn = undefined;
     }
   }
 
@@ -137,44 +182,57 @@ class Composer {
     this.#summaryLine = undefined;
   }
 
-  #open(index: number): void {
+  #open(): void {
     this.#flush();
     this.#release();
-    this.countBefore.set(index, this.#composed.length);
   }
 
-  #push(message: WireMessage, origins: readonly string[]): void {
+  #push(message: ComposedMessage, origins: readonly string[]): void {
     this.#composed.push({ message, origins: new Set(origins) });
   }
 
-  #pushUser(message: WireMessage, origins: readonly string[]): void {
+  #pushUser(message: ComposedMessage, origins: readonly string[]): void {
     this.#lastUserIndex = this.#composed.length;
     this.#push(message, origins);
   }
 
-  #addUser(step: Step, index: number): void {
-    this.#open(index);
+  #addUser(step: Step, stepId: number): void {
+    this.#open();
+    const origin: Origin = { from: "step", step: stepId };
     this.#pushUser(
-      { role: "user", content: blocksOf(step.content ?? [], this.#blobs) },
+      composed("user", blocksOf(step.content ?? [], this.#blobs), origin),
       rowUuids(step),
     );
   }
 
-  #addAgent(step: Step, index: number): void {
-    this.#open(index);
+  #addAgent(step: Step, stepId: number): void {
+    this.#open();
     const actions = step.actions ?? [];
-    this.#push({ role: "assistant", content: responseBlocks(step, this.#blobs) }, rowUuids(step));
+    const blocks = responseBlocks(step, this.#blobs);
+    const calls = blocks.flatMap((block) =>
+      block.type === TOOL_USE && typeof block.id === "string" ? [block.id] : [],
+    );
+    const origin = callsOrigin(stepId, calls, blocks.length - calls.length);
+    this.#push(composed("assistant", blocks, origin), rowUuids(step));
 
     const answered = actions.filter((action) => action.output !== undefined);
     if (answered.length === 0) return;
 
     this.#pushUser(
-      { role: "user", content: answered.map((action) => resultBlockOf(action, this.#blobs)) },
+      composed(
+        "user",
+        answered.map((action) => resultBlockOf(action, this.#blobs)),
+        callsOrigin(
+          stepId,
+          answered.map((action) => action.action_id),
+          0,
+        ),
+      ),
       answered.flatMap((action) => rowUuids(action)),
     );
   }
 
-  #addSystem(step: Step, index: number): void {
+  #addSystem(step: Step, stepId: number): void {
     const content = step.content ?? [];
     const placement = placementOf(step);
     if (content.length === 0 || placement === null) return;
@@ -187,26 +245,43 @@ class Composer {
 
     const blocks = blocksOf(content, this.#blobs);
     if (placement === "message") {
-      this.#open(index);
-      this.#pushUser({ role: "user", content: blocks }, rowUuids(step));
+      this.#open();
+      this.#pushUser(composed("user", blocks, { from: "step", step: stepId }), rowUuids(step));
       return;
     }
 
     if (placement === "user") {
-      this.#userParts.push(...blocks);
-      this.#userOrigins.push(...rowUuids(step));
+      const [first, ...rest] = blocks.map(
+        (block, part): OriginatedBlock => ({ block, origin: { from: "part", step: stepId, part } }),
+      );
+      if (first === undefined) return;
+
+      const gathered = this.#pendingUser;
+      this.#pendingUser = {
+        blocks: gathered === undefined ? [first, ...rest] : [...gathered.blocks, first, ...rest],
+        rows: [...(gathered?.rows ?? []), ...rowUuids(step)],
+      };
       return;
     }
 
-    for (const block of blocks) {
-      if (typeof block.text === "string") this.#systemTexts.push(unwrapped(block.text));
+    // The turn opens on the first step that gives it a text; a step with none (an image) claims nothing.
+    const texts = blocks.flatMap((block) =>
+      typeof block.text === "string" ? [unwrapped(block.text)] : [],
+    );
+    const [first, ...rest] = texts;
+    if (first === undefined) return;
+    if (this.#systemTurn === undefined) {
+      this.#systemTurn = { step: stepId, texts: [first, ...rest] };
+      return;
     }
+
+    this.#systemTurn.texts.push(first, ...rest);
   }
 
   // The list restarts with the summary; the rows the harness preserved verbatim and the turn it had not answered
   // yet come back after the summary's own turn, as its next request showed.
-  #addCompaction(step: Step, index: number): void {
-    this.#open(index);
+  #addCompaction(step: Step, stepId: number): void {
+    this.#open();
     const preserved = preservedUuids(step);
     const lastAssistant = this.#composed.findLastIndex((item) => item.message.role === "assistant");
     const tail = this.#composed.slice(lastAssistant + 1);
@@ -223,7 +298,10 @@ class Composer {
     const summary = step.compaction?.summary;
     if (summary === undefined) return;
 
-    this.#pushUser({ role: "user", content: [{ type: TEXT, text: summary }] }, rowUuids(step));
+    this.#pushUser(
+      composed("user", [{ type: TEXT, text: summary }], { from: "step", step: stepId }),
+      rowUuids(step),
+    );
   }
 }
 
@@ -283,21 +361,20 @@ function placementOf(step: Step): "message" | RenderedRole {
   return role === "user" || role === "system" ? role : null;
 }
 
-/** What a trajectory's steps compose: the messages, every message seen on the way, and the count before each step. */
+/** What a trajectory's steps compose: the messages, and every message seen on the way, the dropped ones first. */
 export interface Composition {
-  readonly messages: readonly WireMessage[];
-  readonly seen: readonly WireMessage[];
-  readonly countBefore: ReadonlyMap<number, number>;
+  readonly messages: readonly ComposedMessage[];
+  readonly seen: readonly ComposedMessage[];
 }
 
 /** The messages a trajectory's steps compose. */
 export function composeMessages(trajectory: TrajectoryWithSteps, blobs: Blobs): Composition {
-  const composer = new Composer(blobs);
+  const composer = new Composer(blobs, trajectory);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   const messages = composer.finish();
 
-  return { messages, seen: composer.seen, countBefore: composer.countBefore };
+  return { messages, seen: composer.seen };
 }
 
 function rowsBehind(step: Step): {
@@ -319,68 +396,22 @@ function rowsBehind(step: Step): {
 export function requestIndexOf(trajectory: TrajectoryWithSteps): RequestIndex {
   const requests: ApiRequestRow[] = [];
   const shapes = new Map<string, ApiRequestShapeRow>();
-  const blobs = new Map<string, ApiRequestBlobRow>();
-  const stepOf = new Map<string, number>();
-  const take = (row: StoreRow, step: number): void => {
+  const take = (row: StoreRow): void => {
     if (row.type === "api-request") {
       requests.push(row as ApiRequestRow);
-      stepOf.set((row as ApiRequestRow).id, step);
     } else if (row.type === "api-request-shape") {
       shapes.set((row as ApiRequestShapeRow).shapeHash, row as ApiRequestShapeRow);
-    } else if (row.type === "api-request-blob") {
-      blobs.set((row as ApiRequestBlobRow).hash, row as ApiRequestBlobRow);
     }
   };
-  trajectory.steps.forEach((step, index) => {
+  for (const step of trajectory.steps) {
     const behind = rowsBehind(step);
-    for (const row of behind.rows) take(row, index);
-    for (const row of behind.actions) take(row, index + 1);
-  });
+    for (const row of behind.rows) take(row);
+    for (const row of behind.actions) take(row);
+  }
   const record = verbatimExtension("trajectory", trajectory.trajectory)?.record as
     | TrajectoryRecord
     | undefined;
-  for (const row of record?.after ?? []) take(row, trajectory.steps.length);
+  for (const row of record?.after ?? []) take(row);
 
-  return { requests, shapes, blobs, stepOf };
-}
-
-function baseOf(request: ApiRequestRow, index: RequestIndex): ApiRequestRow {
-  const base = index.requests.find((candidate) => candidate.id === request.base);
-  if (base === undefined)
-    throw new Error(`request ${request.id} names base ${request.base} that is not indexed`);
-
-  return base;
-}
-
-/**
- * The messages one indexed request sent, resolved through its base chain against the composed messages; undefined
- * when a hash names a message the composition does not reproduce, which is an edited conversation.
- *
- * @throws {Error} a base request is missing from the index
- */
-export function reassemble(
-  request: ApiRequestRow,
-  index: RequestIndex,
-  composed: ReadonlyMap<string, WireMessage>,
-): WireMessage[] | undefined {
-  const base =
-    request.base === undefined
-      ? []
-      : reassemble(baseOf(request, index), index, composed)?.slice(0, request.keep);
-  if (base === undefined) return undefined;
-
-  const tail: WireMessage[] = [];
-  for (const hash of request.tail) {
-    const message = composed.get(hash);
-    if (message === undefined) return undefined;
-
-    tail.push(message);
-  }
-
-  return [...base, ...tail];
-}
-
-/** The composed messages keyed by the hash the harness would give them. */
-export function byHash(messages: readonly WireMessage[]): Map<string, WireMessage> {
-  return new Map(messages.map((message) => [messageHash(message), message]));
+  return { requests, shapes };
 }

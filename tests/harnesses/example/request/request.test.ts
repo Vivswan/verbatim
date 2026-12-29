@@ -3,7 +3,8 @@
 // restart the history, a compaction turn without the profile's prompt, a listed text spelled without the marker the
 // wire carries, a field of the live body dropped from the clone, or an empty user text sent on to the provider's
 // refusal would each make derived and live disagree while both still parsed; the placement's AGENTS.md fold is
-// pinned live, in the sandbox tests.
+// pinned live, in the sandbox tests. Every message names the step it renders, the turn, or the call its result
+// answers, and the one system block the profile's prompt, which `request --map` and `--check` read.
 import { expect, test } from "bun:test";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import type { Placement, Turn } from "../../../../src/harnesses/contract/records.ts";
@@ -13,12 +14,13 @@ import {
   messagesFor,
   modelOf,
 } from "../../../../src/harnesses/example/request/request.ts";
-import type { Message, Part } from "../../../../src/request/records.ts";
+import type { Message, Origin, Part } from "../../../../src/request/records.ts";
 import { exampleProfile, LIVE_REQUESTS, sessionWith } from "../harness/fixtures.ts";
 
 const PROFILE = exampleProfile();
 const THANKS: Turn = { type: "user", text: "Thanks." };
 const LISTED = { type: "text" } as const;
+const TURN: Origin = { from: "turn" };
 // A placement whose workspace holds nothing: the prompt stays the base.
 const BARE: Placement = {
   home: "/nonexistent/home",
@@ -30,8 +32,12 @@ function user(text: string): Step {
   return { source: "user", content: [{ type: "text", text }] };
 }
 
-function userMessage(text: string): Message {
-  return { role: "user", parts: [{ type: "text", text }] };
+function step(step: number): Origin {
+  return { from: "step", step };
+}
+
+function userMessage(text: string, origin: Origin): Message {
+  return { role: "user", parts: [{ type: "text", text }], origin };
 }
 
 function listedText(text: string): Part {
@@ -48,6 +54,7 @@ const READ_CALL: Part = {
 const READ_RESULT: Message = {
   role: "user",
   parts: [{ type: "tool_result", call_id: "call_1", parts: [{ type: "text", text: "Milk" }] }],
+  origin: { from: "action", step: 2, action: "call_1" },
 };
 
 const READ_ACTION = {
@@ -103,11 +110,11 @@ const CASES: readonly [
     ],
     THANKS,
     [
-      userMessage("Open notes.txt"),
-      { role: "assistant", parts: [listedText("Reading it."), READ_CALL] },
+      userMessage("Open notes.txt", step(1)),
+      { role: "assistant", parts: [listedText("Reading it."), READ_CALL], origin: step(2) },
       READ_RESULT,
-      { role: "assistant", parts: [{ type: "text", text: "It says Milk." }] },
-      userMessage("Thanks."),
+      { role: "assistant", parts: [{ type: "text", text: "It says Milk." }], origin: step(3) },
+      userMessage("Thanks.", TURN),
     ],
   ],
   [
@@ -115,29 +122,30 @@ const CASES: readonly [
     [user("Open notes.txt"), UNMARKED_STEP],
     THANKS,
     [
-      userMessage("Open notes.txt"),
-      { role: "assistant", parts: [READ_CALL] },
+      userMessage("Open notes.txt", step(1)),
+      { role: "assistant", parts: [READ_CALL], origin: READ_RESULT.origin },
       READ_RESULT,
-      userMessage("Thanks."),
+      userMessage("Thanks.", TURN),
     ],
   ],
   [
     "an agent step with neither text nor calls sends no assistant message",
     [user("Open notes.txt"), { source: "agent", content: [] }],
     THANKS,
-    [userMessage("Open notes.txt"), userMessage("Thanks.")],
+    [userMessage("Open notes.txt", step(1)), userMessage("Thanks.", TURN)],
   ],
   [
     "an errored action's result carries is_error",
     [user("Run false"), FAILED_STEP],
     THANKS,
     [
-      userMessage("Run false"),
+      userMessage("Run false", step(1)),
       {
         role: "assistant",
         parts: [
           { type: "tool_call", id: "call_2", name: "run_shell", arguments: { command: "false" } },
         ],
+        origin: { from: "action", step: 2, action: "call_2" },
       },
       {
         role: "user",
@@ -149,31 +157,58 @@ const CASES: readonly [
             is_error: true,
           },
         ],
+        origin: { from: "action", step: 2, action: "call_2" },
       },
-      userMessage("Thanks."),
+      userMessage("Thanks.", TURN),
     ],
   ],
   [
-    "a compaction step restarts the history from its summary",
+    "a compaction step restarts the history from its summary, which names the compaction step",
     [user("Open notes.txt"), READ_STEP, COMPACTED, user("And now?")],
     THANKS,
-    [userMessage("They read notes.txt."), userMessage("And now?"), userMessage("Thanks.")],
+    [
+      userMessage("They read notes.txt.", step(3)),
+      userMessage("And now?", step(4)),
+      userMessage("Thanks.", TURN),
+    ],
   ],
   [
-    "a compaction turn ends on the profile's compaction prompt",
+    "a compaction turn ends on the profile's compaction prompt, which is the turn",
     [user("Open notes.txt"), READ_STEP],
     { type: "compact" },
     [
-      userMessage("Open notes.txt"),
-      { role: "assistant", parts: [listedText("Reading it."), READ_CALL] },
+      userMessage("Open notes.txt", step(1)),
+      { role: "assistant", parts: [listedText("Reading it."), READ_CALL], origin: step(2) },
       READ_RESULT,
-      userMessage(EXAMPLE_COMPACTION_PROMPT),
+      userMessage(EXAMPLE_COMPACTION_PROMPT, TURN),
     ],
   ],
 ];
 
 test.each(CASES)("%s", (_name, steps, turn, messages) => {
-  expect(deriveRequest(sessionWith(steps), PROFILE, turn, BARE, {}).messages).toEqual(messages);
+  const derived = deriveRequest(sessionWith(steps), PROFILE, turn, BARE, {});
+
+  expect(derived.messages).toEqual(messages);
+  expect(derived.system?.map((block) => block.origin)).toEqual([{ from: "prompt" }]);
+});
+
+test("a step's results of two calls are one user message, which names the step and not one call", () => {
+  const two: Step = {
+    source: "agent",
+    actions: [
+      READ_ACTION,
+      { ...READ_ACTION, action_id: "call_9", arguments: { path: "todo.txt" } },
+    ],
+  };
+
+  const derived = deriveRequest(sessionWith([user("Both."), two]), PROFILE, THANKS, BARE, {});
+
+  expect(derived.messages?.[2]?.origin).toEqual(step(2));
+  expect(derived.messages?.[2]?.parts.map((part) => part.type)).toEqual([
+    "tool_result",
+    "tool_result",
+  ]);
+  expect(derived.messages?.[1]?.origin).toEqual(step(2));
 });
 
 test("the clone keeps what the live body carries beyond the recomputed fields, and takes the trajectory's model", () => {

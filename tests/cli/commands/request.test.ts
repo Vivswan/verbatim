@@ -1,7 +1,8 @@
 // `request` is the product: a derived request that differs from what the harness sends, a --check that passes on
 // a difference or prints on none, an inexact profile served as derived or refused under --check, where a plug-in
 // author watches the remainder shrink, or a wrong --as shape would each hand a caller a request the harness never
-// sends or hide the one it does.
+// sends or hide the one it does. A --check difference that named no step, or a --map that placed a message at the
+// wrong step, would send that author to the wrong part of the trajectory.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -10,6 +11,7 @@ import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { withoutFields } from "../../../src/harnesses/contract/records.ts";
+import { LONG_STEPS } from "../../../src/profile/probe/suite/long.ts";
 import {
   agentStep,
   document,
@@ -22,6 +24,26 @@ import { BUILD_CAP } from "../../helpers/constants.ts";
 import { exampleProfile } from "../../helpers/profiles.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 import { type Fixture, fixture } from "./commands.ts";
+
+// The long suite member as the example renders it: a user message per user step, one assistant message and one
+// results message per agent step with calls (the one result's call, or the step where there are two), the turn.
+const LONG_MAP = [
+  "system[0]     the profile's prompt",
+  "messages[0]   step 1",
+  "messages[1]   step 2",
+  "messages[2]   step 2, action call-1",
+  "messages[3]   step 3",
+  "messages[4]   step 3, action call-2",
+  "messages[5]   step 4",
+  "messages[6]   step 4, action call-3",
+  "messages[7]   step 5",
+  "messages[8]   step 5, action call-4",
+  "messages[9]   step 6",
+  "messages[10]  step 6",
+  "messages[11]  step 7",
+  "messages[12]  the turn",
+  "",
+].join("\n");
 
 // A trajectory whose own words spell slot markers: a user turn and a tool result, which no filler may touch.
 const SPELLED = document("probe-spelled", [
@@ -73,6 +95,16 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
     "--check with --as neutral, the shape the printed request defaults to",
     ["--atif", "ATIF", "--turn", "x", "--check", "--as", "neutral"],
     /--check prints the remainder, not a request; drop --as/,
+  ],
+  [
+    "--check with --map",
+    ["--atif", "ATIF", "--turn", "x", "--check", "--map"],
+    /--check names the step beside each difference itself; drop --map/,
+  ],
+  [
+    "--map with --as",
+    ["--atif", "ATIF", "--turn", "x", "--map", "--as", "wire"],
+    /--map prints the mapping, not a request; drop --as/,
   ],
 ];
 
@@ -347,8 +379,81 @@ test("--as neutral and --as anthropic print the same request in the two shapes; 
   expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
     role: "user",
     parts: [{ type: "text", text: "Next." }],
+    origin: { from: "turn" },
   });
 });
+
+test("--map on the derived request names each message's step, call, or the turn, as the fixture lays them out; the live one, mapped through the derived request for the same placement, names every step the same", async () => {
+  const turn = ["--atif", fx.atif("long"), "--turn", "Now summarize them."];
+  const derived = await verbatim("request", "example", ...turn, "--map");
+  const live = await verbatim("request", "example", ...turn, "--map", "--live");
+
+  expect(derived).toEqual({ code: 0, stdout: LONG_MAP, stderr: "" });
+  expect(live.code).toBe(0);
+  expect(live.stdout).toBe(LONG_MAP);
+  const named = new Set([...live.stdout.matchAll(/step (\d+)/g)].map((match) => match[1]));
+  expect([...named].sort()).toEqual(LONG_STEPS.map((_step, index) => String(index + 1)).sort());
+}, 60_000);
+
+test("--map --live with a derive the plug-in refuses says so and maps the live request by its calls and its order: the turn placed nowhere", async () => {
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  await writeProfile(root, { ...exact, request: { ...exact.request, compact: null } });
+  try {
+    const live = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--compact",
+      "--map",
+      "--live",
+    );
+
+    expect(live.code).toBe(0);
+    expect(live.stderr).toContain(
+      "the derived request could not be built, so the live one is mapped by its calls and its order: the profile holds no compaction request to clone",
+    );
+    expect(live.stdout).toBe(
+      [
+        "system[0]    no step",
+        "messages[0]  step 1",
+        "messages[1]  step 2",
+        "messages[2]  no step",
+        "",
+      ].join("\n"),
+    );
+  } finally {
+    await writeProfile(root, exact);
+  }
+}, 60_000);
+
+test("--check with a planted difference in a message names the step beside it: the compaction prompt is the turn", async () => {
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  await writeProfile(root, {
+    ...exact,
+    wrapping: { ...exact.wrapping, compaction_prompt: "Summarize everything." },
+  });
+  try {
+    const check = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--compact",
+      "--check",
+    );
+
+    expect(check.code).toBe(1);
+    expect(check.stdout).toContain(
+      "--- messages[2].content (the turn)\tderived\n+++ messages[2].content (the turn)\tlive\n",
+    );
+    expect(check.stdout).toContain("-Summarize everything.");
+  } finally {
+    await writeProfile(root, exact);
+  }
+}, 30_000);
 
 test("an inexact profile refuses the derived request, names the open gap kinds, and points at --live", async () => {
   const root = cacheRoot(process.env);
@@ -413,7 +518,9 @@ test("--check on a profile forced inexact still runs both paths and prints the r
     );
 
     expect(check.code).toBe(1);
-    expect(check.stdout).toContain("--- system\tderived\n+++ system\tlive\n");
+    expect(check.stdout).toContain(
+      "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+    );
     expect(check.stdout).toContain("Be brief.");
     expect(derived.code).toBe(2);
     expect(derived.stderr).toContain("open gaps system; run with --live");
@@ -440,7 +547,7 @@ test("a turn the harness answers with no model call: --live and --check refuse b
   expect(derived.stderr).toContain('the example answers "/help" itself and makes no model call');
 }, 60_000);
 
-test("--check with a derive that disagrees prints the wire diff and exits 1", async () => {
+test("--check with a derive that disagrees prints the wire diff, the prompt named beside it, and exits 1", async () => {
   const root = cacheRoot(process.env);
   const exact = await readProfile(root, { name: "example", version: "1.0.0" });
   await writeProfile(root, {
@@ -459,7 +566,9 @@ test("--check with a derive that disagrees prints the wire diff and exits 1", as
     );
 
     expect(check.code).toBe(1);
-    expect(check.stdout).toContain("--- system\tderived\n+++ system\tlive\n");
+    expect(check.stdout).toContain(
+      "--- system (the profile's prompt)\tderived\n+++ system (the profile's prompt)\tlive\n",
+    );
     expect(check.stdout).toContain("Be brief.");
   } finally {
     await writeProfile(root, exact);

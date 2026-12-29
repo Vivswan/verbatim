@@ -8,8 +8,13 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
-import type { Action, Step } from "../../../atif/document/records.ts";
+import {
+  modelOf,
+  rootTrajectory,
+  stepIdAt,
+  UnwritableDocumentError,
+} from "../../../atif/document/model.ts";
+import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { localDate } from "../../../profile/measure/slots.ts";
 import {
@@ -20,7 +25,15 @@ import {
 } from "../../../profile/measure/unstable.ts";
 import type { Profile, SlotName, SlotSite, SlotValues } from "../../../profile/store/records.ts";
 import { openaiChat } from "../../../request/openai-chat.ts";
-import type { Message, Request, SystemBlock } from "../../../request/records.ts";
+import {
+  callsOrigin,
+  type Message,
+  type Origin,
+  originsOf,
+  type Request,
+  type SystemBlock,
+  withOrigins,
+} from "../../../request/records.ts";
 import { messageOf } from "../../../shared/error.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
@@ -60,6 +73,11 @@ const CONTEXT_SUMMARY_TAIL =
   "</CONTEXT_SUMMARY>";
 const COMPACT_TURN = "/compact";
 const TOOL_ERROR_PREFIX = "Encountered error in tool execution: ";
+
+// The blocks agy puts in that no step holds, by the names GAPS.md gives them.
+const RESUME_NOTICE_KIND = "resume-notice";
+const COMPACTION_OPENING = "compaction-opening";
+const COMPACTION_INSTRUCTION = "compaction-instruction";
 const FRONTMATTER = /^---\r?\n(?<head>[\s\S]*?)\r?\n---/;
 const LOCAL_DATE = /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})$/;
 const UUID_IN_TEXT = new RegExp(UUID_SOURCE, "gi");
@@ -145,8 +163,8 @@ function contextSummary(step: Step, requests: readonly string[], time: Date): st
   );
 }
 
-function text(content: string): Message {
-  return { role: "user", parts: [{ type: "text", text: content }] };
+function text(content: string, origin: Origin): Message {
+  return { role: "user", parts: [{ type: "text", text: content }], origin };
 }
 
 // A skill's name and description are its SKILL.md frontmatter; a missing field falls back to the folder name.
@@ -293,6 +311,7 @@ function withConversation(text: string, conversation: ConversationName | undefin
   );
 }
 
+// Every block is the profile's prompt, its skills list and its rule files rewritten in place.
 function systemBlocks(
   blocks: readonly SystemBlock[],
   workspace: string,
@@ -300,15 +319,16 @@ function systemBlocks(
 ): SystemBlock[] {
   const skills = workspaceSkills(workspace);
 
-  return blocks.map((block) =>
-    withText(
+  return blocks.map((block) => ({
+    ...withText(
       block,
       withConversation(
         withUserRules(withSkills(block.text, workspace, skills), workspace),
         conversation,
       ),
     ),
-  );
+    origin: { from: "prompt" },
+  }));
 }
 
 function timeOf(field: string, iso: string): Date {
@@ -319,7 +339,8 @@ function timeOf(field: string, iso: string): Date {
   return new Date(ms);
 }
 
-function toolResult(action: Action): Message {
+// Each result is a user message of its own, the call's.
+function toolResult(action: Action, stepId: number): Message {
   const body: JsonObject =
     action.errored === true
       ? { error: `${TOOL_ERROR_PREFIX}${action.error?.message ?? ""}` }
@@ -334,10 +355,11 @@ function toolResult(action: Action): Message {
         parts: [{ type: "text", text: JSON.stringify(body) }],
       },
     ],
+    origin: { from: "action", step: stepId, action: action.action_id },
   };
 }
 
-function assistantMessages(step: Step): Message[] {
+function assistantMessages(step: Step, stepId: number): Message[] {
   const parts: Message["parts"][number][] = [];
   const reply = textOf(step.content);
   if (reply !== "") parts.push({ type: "text", text: reply });
@@ -350,7 +372,12 @@ function assistantMessages(step: Step): Message[] {
     });
   }
 
-  return [{ role: "assistant", parts }, ...(step.actions ?? []).filter(answered).map(toolResult)];
+  const calls = (step.actions ?? []).map((action) => action.action_id);
+
+  return [
+    { role: "assistant", parts, origin: callsOrigin(stepId, calls, reply === "" ? 0 : 1) },
+    ...(step.actions ?? []).filter(answered).map((action) => toolResult(action, stepId)),
+  ];
 }
 
 function isInjectedSystemMessage(step: Step): boolean {
@@ -377,13 +404,16 @@ function stepTime(step: Step, now: Date): Date {
   return step.start_time === undefined ? now : timeOf("start_time", step.start_time);
 }
 
-// One step's messages: a compaction replaces everything before it with its summary, a user step is wrapped with
-// its time and, the first time, the settings change, a model step is itself and its results, and an injected
-// system message is wrapped as one.
-function addStep(history: History, step: Step, model: string, now: Date): void {
+// One step's messages, each naming the step: a compaction replaces everything before it with its summary, a user
+// step is wrapped with its time and, the first time, the settings change, a model step is itself and its results,
+// and an injected system message is wrapped as one.
+function addStep(history: History, step: Step, stepId: number, model: string, now: Date): void {
+  const origin: Origin = { from: "step", step: stepId };
   if (step.compaction !== undefined) {
     history.messages.length = 0;
-    history.messages.push(text(contextSummary(step, history.requests, stepTime(step, now))));
+    history.messages.push(
+      text(contextSummary(step, history.requests, stepTime(step, now)), origin),
+    );
     history.opening = "summary";
     return;
   }
@@ -392,13 +422,13 @@ function addStep(history: History, step: Step, model: string, now: Date): void {
   if (step.source === "user") {
     const userText = textOf(step.content);
     const change = history.settingsShown ? "" : settingsChange(model);
-    added.push(text(`${userRequest(userText, stepTime(step, now))}${change}`));
+    added.push(text(`${userRequest(userText, stepTime(step, now))}${change}`, origin));
     history.requests.push(userText);
     history.settingsShown = true;
   } else if (step.source === "agent") {
-    added.push(...assistantMessages(step));
+    added.push(...assistantMessages(step, stepId));
   } else if (isInjectedSystemMessage(step)) {
-    added.push(text(systemMessage(textOf(step.content))));
+    added.push(text(systemMessage(textOf(step.content)), origin));
   }
   if (history.messages.length === 0 && added.length > 0) {
     history.opening = step.source === "user" ? "user" : "other";
@@ -406,9 +436,11 @@ function addStep(history: History, step: Step, model: string, now: Date): void {
   history.messages.push(...added);
 }
 
-function historyMessages(steps: readonly Step[], model: string, now: Date): HistoryWalk {
+function historyMessages(trajectory: TrajectoryWithSteps, model: string, now: Date): HistoryWalk {
   const history: History = { messages: [], requests: [], settingsShown: false };
-  for (const step of steps) addStep(history, step, model, now);
+  for (const [index, step] of trajectory.steps.entries()) {
+    addStep(history, step, stepIdAt(trajectory, index), model, now);
+  }
 
   return { messages: history.messages, opening: history.opening };
 }
@@ -438,7 +470,7 @@ interface CompactionFrame {
 }
 
 // The compaction body's first message stands in for the first history message (`Continue` on 1.6.4), and its last
-// is agy's summary instruction.
+// is agy's summary instruction; both are blocks agy puts in.
 function compactionFrame(compaction: Request): CompactionFrame {
   const opening = compaction.messages?.[0];
   const instruction = compaction.messages?.at(-1);
@@ -446,7 +478,10 @@ function compactionFrame(compaction: Request): CompactionFrame {
     throw new Error("the profile's compaction request has no messages");
   }
 
-  return { opening, instruction };
+  return {
+    opening: { ...opening, origin: { from: "injected", kind: COMPACTION_OPENING } },
+    instruction: { ...instruction, origin: { from: "injected", kind: COMPACTION_INSTRUCTION } },
+  };
 }
 
 // The live body the turn clones from: the compaction body for a compaction, else the turn body.
@@ -497,21 +532,30 @@ export function deriveRequest(
   const change = firstUser ? settingsChange(model) : "";
   const turnText = turn.type === "compact" ? COMPACT_TURN : turn.text;
   // The notice says the server restarted; a conversation agy starts on this turn gets none.
-  const notice = steps.length === 0 ? [] : [text(systemMessage(resumeNotice(now)))];
+  const notice =
+    steps.length === 0
+      ? []
+      : [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
   const base = baseOf(profile, turn);
-  const history = historyMessages(steps, model, now);
+  const history = historyMessages(trajectory, model, now);
   const frame = turn.type === "compact" ? compactionFrame(base) : undefined;
   // Measured on a history that opens with a user turn; one that opens with a context summary keeps it.
   if (frame !== undefined && history.opening === "user") history.messages[0] = frame.opening;
   const messages = [
     ...history.messages,
-    text(`${userRequest(turnText, now)}${change}`),
+    text(`${userRequest(turnText, now)}${change}`, { from: "turn" }),
     ...notice,
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
   const conversation = conversationNameOf(profile, conversationIdOf(trajectory));
+  const request = {
+    ...base,
+    system: systemBlocks(base.system ?? [], workspace, conversation),
+    messages,
+  };
 
-  return { ...base, system: systemBlocks(base.system ?? [], workspace, conversation), messages };
+  // The same gate every derivation passes: every block and message names what it renders, or the derive is wrong.
+  return withOrigins(request, originsOf(request));
 }
 
 /** agy reads nothing under its home for a request: the rule files and the skills it prints are the workspace's. */

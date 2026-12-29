@@ -31,12 +31,17 @@ import {
   visit,
   type YAMLMap,
 } from "yaml";
-import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
+import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
 import type { Profile, SlotValues } from "../../../profile/store/records.ts";
 import { openaiResponses } from "../../../request/openai-responses.ts";
-import type { Request } from "../../../request/records.ts";
+import {
+  type Origin,
+  type PartOrigin,
+  type Request,
+  withOrigins,
+} from "../../../request/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
@@ -49,7 +54,7 @@ import {
   parsedObject,
   threadIdOf,
 } from "../session/util.ts";
-import { exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
+import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { injectedKinds } from "../store/plan.ts";
 
 // Codex sends no system prompt, and no message text of its varied between the two builds (its per-turn ids ride in
@@ -57,6 +62,14 @@ import { injectedKinds } from "../store/plan.ts";
 const UNSTABLE_RULES: readonly UnstableRule[] = [];
 const BASE: InjectedKind = "base_instructions";
 const MESSAGE_ID = "msg";
+
+// The item kinds that name a call by `call_id`: the call itself and its output, in both of Codex's tool shapes.
+const CALL_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "function_call",
+  "custom_tool_call",
+  "function_call_output",
+  "custom_tool_call_output",
+]);
 
 // The OID namespace under which Codex derives the ids of the items it rebuilds on every request (`thread-context-ids`).
 const NAMESPACE_OID = "6ba7b812-9dad-11d1-80b4-00c04fd430c8";
@@ -137,11 +150,24 @@ interface Walk {
   readonly directChildren: boolean;
 }
 
+/** One block Codex injects at a turn: its text and its kind. */
+interface Block {
+  readonly kind: InjectedKind;
+  readonly text: string;
+}
+
 /** The blocks Codex injects at a turn, by the item each rides in, and whether the rollout kept no world at all. */
 interface Delta {
-  readonly developer: readonly string[];
-  readonly user: readonly string[];
+  readonly developer: readonly Block[];
+  readonly user: readonly Block[];
   readonly initial: boolean;
+}
+
+/** An item of the request with what it was rendered from and, at each part's index, the origin a part of its message has of its own. */
+interface OriginatedItem {
+  readonly item: JsonObject;
+  readonly origin: Origin;
+  readonly parts: readonly (Origin | undefined)[];
 }
 
 /**
@@ -822,14 +848,27 @@ function deltaBlocks(
     stored !== undefined &&
     permissions !== undefined &&
     isDeepStrictEqual(stored.permissions, permissions);
-  const developer = [
-    ...(storedBody === skills.slice(SKILLS_OPEN.length, -SKILLS_CLOSE.length) ? [] : [skills]),
-    ...(samePermissions ? [] : [exemplarBlock(profile, "permissions_instructions")]),
+  const developer: Block[] = [
+    ...(storedBody === skills.slice(SKILLS_OPEN.length, -SKILLS_CLOSE.length)
+      ? []
+      : [{ kind: "skills_instructions" as const, text: skills }]),
+    ...(samePermissions
+      ? []
+      : [
+          {
+            kind: "permissions_instructions" as const,
+            text: exemplarBlock(profile, "permissions_instructions"),
+          },
+        ]),
   ];
-  const user = [
-    agentsDelta(previousAgents(trajectory, stored), placement),
-    environmentDelta(stored, exemplarBlock(profile, "environment_context")),
-  ].filter((block) => block !== undefined);
+  const agents = agentsDelta(previousAgents(trajectory, stored), placement);
+  const environment = environmentDelta(stored, exemplarBlock(profile, "environment_context"));
+  const user: Block[] = [
+    ...(agents === undefined ? [] : [{ kind: "agents_md" as const, text: agents }]),
+    ...(environment === undefined
+      ? []
+      : [{ kind: "environment_context" as const, text: environment }]),
+  ];
 
   return { developer, user, initial: stored === undefined };
 }
@@ -841,23 +880,29 @@ function withoutPassthrough(item: object): JsonObject {
 }
 
 // An injected item takes the exemplar's keys without the passthrough, as the live ones have them, under an id
-// minted as Codex mints it at the turn.
+// minted as Codex mints it at the turn; it is the blocks it carries, each part naming its own kind.
 function injectedItem(
   profile: Profile,
   role: "developer" | "user",
-  texts: readonly string[],
-): JsonObject[] {
-  if (texts.length === 0) return [];
+  blocks: readonly Block[],
+): OriginatedItem[] {
+  if (blocks.length === 0) return [];
 
   const payload = exemplarOf(profile, `response_item.message.${role}`).payload;
   if (!isJsonObject(payload))
     throw new Error(`exemplar "response_item.message.${role}" has no payload`);
 
+  const parts = blocks.map((block): Origin => ({ from: "injected", kind: block.kind }));
+
   return [
     {
-      ...withoutPassthrough(payload),
-      id: `${MESSAGE_ID}_${v7()}`,
-      content: texts.map((text) => ({ type: "input_text", text })),
+      item: {
+        ...withoutPassthrough(payload),
+        id: `${MESSAGE_ID}_${v7()}`,
+        content: blocks.map((block) => ({ type: "input_text", text: block.text })),
+      },
+      origin: { from: "injected", kind: blocks.map((block) => block.kind).join(", ") },
+      parts,
     },
   ];
 }
@@ -938,21 +983,106 @@ function liveBody(profile: Profile, turn: Turn): JsonObject {
   return body;
 }
 
+// What an item of a step renders: a call or an output the action it names, anything else the step whole.
+function itemOrigin(item: JsonObject, stepId: number): Origin {
+  if (CALL_ITEM_TYPES.has(String(item.type)) && typeof item.call_id === "string") {
+    return { from: "action", step: stepId, action: item.call_id };
+  }
+
+  return { from: "step", step: stepId };
+}
+
+/** The step id of each step of the trajectory, read once for the whole walk. */
+type StepIds = ReadonlyMap<Step, number>;
+
+function stepIdsOf(trajectory: TrajectoryWithSteps): StepIds {
+  return new Map(trajectory.steps.map((step, index) => [step, stepIdAt(trajectory, index)]));
+}
+
+function stepIdOf(ids: StepIds, step: Step): number {
+  const id = ids.get(step);
+  if (id === undefined) throw new Error("a step outside the trajectory was asked for its id");
+
+  return id;
+}
+
+// The origin of each block of a stored step's message item at its own index, by the one rule the writer reads
+// the blocks by, whatever the step's source: a block the harness put in names its kind, as a fresh block does;
+// an ordinary block names nothing and takes its message's place.
+function storedPartOrigins(step: Step): (Origin | undefined)[] {
+  const rendered = (step.content ?? []).map(
+    (part) => part.type === "text" || part.type === "image",
+  );
+
+  return injectedKinds(step)
+    .filter((_kind, index) => rendered[index])
+    .map((kind): Origin | undefined =>
+      kind === undefined ? undefined : { from: "injected", kind },
+    );
+}
+
+// A step's built items, each with the step it renders; the message item of a step the harness wrote carries the
+// kind of each block, as a fresh item does.
+function originatedItems(ids: StepIds, step: Step, items: readonly BuiltItem[]): OriginatedItem[] {
+  const stepId = stepIdOf(ids, step);
+  const blocks = storedPartOrigins(step);
+  const message = items.findIndex(({ item }) => item.type === "message");
+
+  return items.map(({ item }, index) => ({
+    item: withoutPassthrough(item),
+    origin: itemOrigin(item, stepId),
+    parts: index === message ? blocks : [],
+  }));
+}
+
+// A step's items, then the outputs of its calls.
+function stepItems(ids: StepIds, step: Step, builder: ItemBuilder): OriginatedItem[] {
+  const built = builder.items(step);
+
+  return originatedItems(ids, step, [...built.items, ...built.outputs]);
+}
+
+// The replacement history's items with the steps and blocks they render: the retained steps' items in order, then
+// the summary, the compaction's own; a kept history stands item for item with the rebuilt one, so the places hold.
+function historyOf(
+  ids: StepIds,
+  compaction: Step,
+  since: readonly Step[],
+  builder: ItemBuilder,
+): OriginatedItem[] {
+  const summary: Origin = { from: "step", step: stepIdOf(ids, compaction) };
+  const retained = retainedAcross(since).flatMap((step) =>
+    originatedItems(ids, step, builder.items(step).items),
+  );
+  const items = builder.history(compaction, since).items;
+  if (items.length !== retained.length + 1) {
+    throw new Error(
+      `the replacement history holds ${items.length} items for ${retained.length} retained and one summary`,
+    );
+  }
+
+  return items.map((item, index) => ({
+    item: withoutPassthrough(item),
+    origin: retained[index]?.origin ?? summary,
+    parts: retained[index]?.parts ?? [],
+  }));
+}
+
 // The rollout's items after the base: at each compaction its replacement history in place of all before it.
-function historyItems(trajectory: TrajectoryWithSteps, builder: ItemBuilder): JsonObject[] {
-  let items: JsonObject[] = [];
+function historyItems(trajectory: TrajectoryWithSteps, builder: ItemBuilder): OriginatedItem[] {
+  const ids = stepIdsOf(trajectory);
+  let items: OriginatedItem[] = [];
   let since: Step[] = [];
   for (const step of trajectory.steps) {
     if (step.compaction !== undefined) {
-      items = builder.history(step, since).items.map((item) => withoutPassthrough(item));
+      items = historyOf(ids, step, since, builder);
       since = [...retainedAcross(since), step];
       continue;
     }
 
     if (isBaseStep(step)) continue;
 
-    const built = builder.items(step);
-    items.push(...[...built.items, ...built.outputs].map(({ item }) => withoutPassthrough(item)));
+    items.push(...stepItems(ids, step, builder));
     since.push(step);
   }
 
@@ -1030,7 +1160,7 @@ export function deriveRequest(
     context: keptExtension(document, trajectory.trajectory_id)?.rollout.lines ?? [],
   });
   const history = historyItems(trajectory, builder);
-  checkArguments(history);
+  checkArguments(history.map((entry) => entry.item));
   const delta = deltaBlocks(document, trajectory, profile, placement);
   const developer = injectedItem(profile, "developer", delta.developer);
   const user = injectedItem(profile, "user", delta.user);
@@ -1040,15 +1170,20 @@ export function deriveRequest(
   )?.payload.model;
   const model =
     slots.model ?? modelOf(document.trajectory) ?? readModel ?? String(wire.model ?? "");
+  const input: OriginatedItem[] = [
+    {
+      item: baseItem(liveInput, threadId, baseInstructionsOf(trajectory)),
+      origin: { from: "injected", kind: BASE },
+      parts: [],
+    },
+    ...history,
+    ...(delta.initial ? [...developer, ...user] : [...user, ...developer]),
+    { item: turnItem(turn, liveInput), origin: { from: "turn" }, parts: [] },
+  ];
   const body: Record<string, JsonValue> = {
     ...wire,
     model,
-    input: [
-      baseItem(liveInput, threadId, baseInstructionsOf(trajectory)),
-      ...history,
-      ...(delta.initial ? [...developer, ...user] : [...user, ...developer]),
-      turnItem(turn, liveInput),
-    ],
+    input: input.map((entry) => entry.item),
   };
   if (wire.prompt_cache_key !== undefined) body.prompt_cache_key = threadId;
   if (isJsonObject(wire.client_metadata)) {
@@ -1061,7 +1196,15 @@ export function deriveRequest(
     );
   }
 
-  return openaiResponses.parse(body, profile.harness);
+  return withOrigins(openaiResponses.parse(body, profile.harness), {
+    system: [],
+    messages: input.map((entry) => entry.origin),
+    parts: input.flatMap((entry, message) =>
+      entry.parts.flatMap((origin, part): PartOrigin[] =>
+        origin === undefined ? [] : [{ message, part, origin }],
+      ),
+    ),
+  });
 }
 
 /**

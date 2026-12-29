@@ -18,11 +18,13 @@ import {
   type Request,
   type ResultPart,
   type Role,
+  type SiteFinder,
   systemText,
   type TextPart,
   type Tool,
   type ToolCallPart,
   type ToolResultPart,
+  type WireSite,
   withExtras,
 } from "./records.ts";
 import {
@@ -34,6 +36,7 @@ import {
   neutralRole,
   parseArguments,
   parseOpenaiUsage,
+  partGroups,
   partRuns,
   renderOpenaiUsage,
   requiredContent,
@@ -65,8 +68,15 @@ type ContentPart = TextPart | ImagePart | OpaquePart;
 
 type ItemPart = ToolCallPart | ToolResultPart | ReasoningPart | OpaquePart;
 
+/** One input item's place: its message, the part indices it holds, and whether it is a message item of content parts. */
+interface InputItem {
+  readonly message: number;
+  readonly parts: readonly number[];
+  readonly content: boolean;
+}
+
 // A part of a kind with no neutral form (a file, an image by file id, a refusal) is carried whole in its place.
-function parseContentPart(value: JsonValue): ContentPart {
+function parseContentPart(value: JsonValue): ResultPart {
   if (!isJsonObject(value)) throw new Error("content: each part must be an object");
 
   const read = new WireReader(value, `${String(value.type)} part`);
@@ -372,6 +382,71 @@ function renderReasoningParams(reasoning: ReasoningParams | undefined): JsonObje
   return wire({ effort: reasoning.effort }, reasoning.extras);
 }
 
+// The items as renderMessage lays a message out: one per run of content parts, one per other part, one for a
+// message with no parts.
+function itemsOf(request: Request): InputItem[] {
+  return (request.messages ?? []).flatMap((message, index) => {
+    const groups = partGroups(message.parts, isContentPart);
+    if (groups.length === 0) return [{ message: index, parts: [], content: true }];
+
+    return groups.map((group) => ({
+      message: index,
+      parts: group.map((entry) => entry.index),
+      content: group.every((entry) => isContentPart(entry.part)),
+    }));
+  });
+}
+
+// `input` as a bare string (the one user text the extras keep it as) is message 0's one part.
+function bareInputSite(request: Request): WireSite | undefined {
+  const kept = request.params.extras?.input;
+  const bare = typeof kept === "string" && isBareUserText(request.messages, kept);
+
+  return bare ? { kind: "message", message: 0, part: 0 } : undefined;
+}
+
+// An item that is one part (a call, an output, a reasoning) is that part whatever its key; a message item's
+// `content` reaches the part at that index, `content` whole the one text part the wire spells as a bare string,
+// and a content list whole or any other key (the role, the id) the message.
+function itemSite(
+  request: Request,
+  item: InputItem,
+  field: string | number | undefined,
+  inner: string | number | undefined,
+): WireSite | undefined {
+  if (!item.content) return { kind: "message", message: item.message, part: item.parts[0] };
+  if (field !== "content") return { kind: "message", message: item.message };
+  if (typeof inner === "number") {
+    const part = item.parts[inner];
+
+    return part === undefined ? undefined : { kind: "message", message: item.message, part };
+  }
+
+  const parts = request.messages?.[item.message]?.parts ?? [];
+  const bare = bareText(item.parts.flatMap((at) => parts[at] ?? [])) !== undefined;
+
+  return { kind: "message", message: item.message, part: bare ? item.parts[0] : undefined };
+}
+
+// `instructions` is the blocks joined, so it names a block only where there is one. The layout is read once per
+// request.
+function sites(request: Request): SiteFinder {
+  const items = itemsOf(request);
+
+  return (keys) => {
+    const [top, index, field, inner] = keys;
+    if (top === "instructions") {
+      return { kind: "system", block: request.system?.length === 1 ? 0 : undefined };
+    }
+    if (top !== "input") return undefined;
+    if (typeof index !== "number") return bareInputSite(request);
+
+    const item = items[index];
+
+    return item === undefined ? undefined : itemSite(request, item, field, inner);
+  };
+}
+
 function render(request: Request): JsonObject {
   const { params } = request;
   const [input, extras] = renderInput(request);
@@ -406,6 +481,7 @@ export const openaiResponses: Dialect<typeof NAME> = {
   contentType: CONTENT_TYPE,
   parse,
   render,
+  sites,
   parseUsage,
   renderUsage,
 };

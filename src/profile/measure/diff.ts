@@ -15,9 +15,10 @@ export interface DiffEntry {
   readonly after: unknown;
 }
 
-/** What the two sides are called in the report. */
+/** What the two sides are called in the report, and what stands behind a leaf's path, shown after it in the headers. */
 export interface DiffOptions {
   readonly labels: { readonly before: string; readonly after: string };
+  readonly placeOf?: (entry: DiffEntry) => string | undefined;
 }
 
 function pathOf(keys: readonly (string | number)[]): string {
@@ -82,14 +83,25 @@ export function structuralDiff(
   return entries;
 }
 
-/** The entries as one report: a unified patch per leaf, headed by its path and the two labels; empty for none. */
+function headingOf(entry: DiffEntry, options: DiffOptions): string {
+  const place = options.placeOf?.(entry);
+
+  return place === undefined ? entry.path : `${entry.path} (${place})`;
+}
+
+/**
+ * The entries as one report: a unified patch per leaf, headed by its path, what stands behind it when the options
+ * say, and the two labels; empty for none.
+ */
 export function renderDiff(entries: readonly DiffEntry[], options: DiffOptions): string {
   return entries
-    .map((entry) =>
-      formatPatch(
+    .map((entry) => {
+      const heading = headingOf(entry, options);
+
+      return formatPatch(
         structuredPatch(
-          entry.path,
-          entry.path,
+          heading,
+          heading,
           asText(entry.before, entry.after),
           asText(entry.after, entry.before),
           options.labels.before,
@@ -97,7 +109,7 @@ export function renderDiff(entries: readonly DiffEntry[], options: DiffOptions):
           { context: CONTEXT_LINES },
         ),
         FILE_HEADERS_ONLY,
-      ),
-    )
+      );
+    })
     .join("");
 }

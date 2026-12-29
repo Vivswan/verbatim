@@ -49,12 +49,16 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue"
 {
   "harness": { "name": "claude-code", "version": "2.1.0" },
   "model": "claude-sonnet-4-5",
-  "system": "You are Claude Code, ...",
+  "system": [{ "text": "You are Claude Code, ...", "origin": { "from": "prompt" } }],
   "tools": [
     { "name": "Read", "description": "Reads a file ...", "parameters": { "type": "object" } }
   ],
   "messages": [
-    { "role": "user", "parts": [{ "type": "text", "text": "Rename the config loader." }] },
+    {
+      "role": "user",
+      "parts": [{ "type": "text", "text": "Rename the config loader." }],
+      "origin": { "from": "step", "step": 1 }
+    },
     {
       "role": "assistant",
       "parts": [
@@ -64,7 +68,8 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue"
           "name": "Read",
           "arguments": { "file_path": "src/config.ts" }
         }
-      ]
+      ],
+      "origin": { "from": "action", "step": 2, "action": "call_1" }
     },
     {
       "role": "user",
@@ -74,15 +79,41 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue"
           "call_id": "call_1",
           "parts": [{ "type": "text", "text": "export function loadConfig() ..." }]
         }
-      ]
+      ],
+      "origin": { "from": "action", "step": 2, "action": "call_1" }
     },
-    { "role": "user", "parts": [{ "type": "text", "text": "continue" }] }
+    {
+      "role": "user",
+      "parts": [{ "type": "text", "text": "continue" }],
+      "origin": { "from": "turn" }
+    }
   ],
   "params": { "max_tokens": 32000 }
 }
 ```
 
-A real one carries the whole system prompt and every tool as the harness sends them. `request --as` renders a provider's shape instead (`wire`, `anthropic`, `openai-responses`, or `openai-chat`).
+A real one carries the whole system prompt and every tool as the harness sends them. `request --as` renders a provider's shape instead (`wire`, `anthropic`, `openai-responses`, or `openai-chat`); the wire is the provider's bytes alone.
+
+Every message and system block of a derived request names what it was rendered from in `origin`: the ATIF step, one call of it (a message that is exactly one call or one result), the turn, or a block the harness puts in (a reminder, the system turn), which an injected part names by its kind too.
+
+`request --map` (`requestMap` in the library) prints that mapping instead of the request: a line per system block, per message, and per part with a place of its own.
+
+With `--live` it maps the real binary's request back through the derived request for the same placement, while the two hold as many messages and system blocks, message for message where the two agree in side and calls. A message that disagrees, and every message when the counts differ, is placed by its call ids and the order:
+
+```text
+system[0]    the profile's prompt
+messages[0]  step 1
+messages[1]  step 2, action call_1
+messages[2]  step 2, action call_1
+messages[3]  the turn
+```
+
+`request --check` runs the derived and the live request and prints what differs between them on the wire, a difference inside an aligned message headed by the step it came from, one outside any (a message only the live request holds) by its path alone:
+
+```text
+--- messages[2].content[0].content (step 2, action call_1)	derived
++++ messages[2].content[0].content (step 2, action call_1)	live
+```
 
 `params` holds what the dialects share: `max_tokens`, `stream`, `reasoning`, and `temperature`, which the two OpenAI dialects take; any other provider key rides in the nearest record's `extras`, so a rendered body differs from the parsed one only in key order.
 
