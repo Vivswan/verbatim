@@ -8,6 +8,7 @@ import {
   type CalendarDay,
   CalendarDayError,
   calendarDay,
+  droppedBefore,
   InexactProfileError,
   MissingModelError,
   parseHarnessRef,
@@ -19,6 +20,7 @@ import {
   resolveHarness,
   type Turn,
   TurnExitError,
+  withDropped,
 } from "../../api/index.ts";
 import { EXIT_DRIFT, EXIT_OK } from "../app/records.ts";
 import { fenceChoice, ISOLATE_OPTION, notice, reportDropped, runCommand } from "../app/util.ts";
@@ -116,7 +118,9 @@ function dateOf(text: string): CalendarDay {
 function withFlag(error: unknown): unknown {
   if (error instanceof MissingModelError) return new Error(`${error.message}; pass --model <id>`);
   if (error instanceof InexactProfileError) return new Error(`${error.message}; run with --live`);
-  if (error instanceof TurnExitError) return new Error(`request --live: ${error.detail}`);
+  if (error instanceof TurnExitError) {
+    return withDropped(new Error(`request --live: ${error.detail}`), droppedBefore(error));
+  }
 
   return error;
 }

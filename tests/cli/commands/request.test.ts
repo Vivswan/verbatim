@@ -645,25 +645,39 @@ test("a wrong --as is refused before a profile is built: the cache stays empty",
   expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
 });
 
-// A live turn that exits non-zero is reported as the command always spelled it, under --check as under --live. The
-// example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn.
-test.each([["--live"], ["--check"]])(
-  "a live turn that exits 1 is reported under the command's own label with %s",
-  async (flag) => {
+// A live turn that exits non-zero is reported as the command always spelled it, under --check as under --live, and
+// what the write dropped before it is listed first, as after a write that failed; with nothing dropped (fresh, the
+// control) no such line. The example script refuses an empty turn text and exits 1, so an empty text is the
+// planted failing turn.
+test.each([
+  ["--live", "fresh", []],
+  ["--check", "fresh", []],
+  ["--live", "after-compaction", ["steps[7].compaction.tokens_before"]],
+  ["--check", "after-compaction", ["steps[7].compaction.tokens_before"]],
+])(
+  "a live turn that exits 1 is reported under the command's own label with %s on %s, after what the write dropped",
+  async (flag, name, dropped) => {
     const outcome = await verbatim(
       "request",
       "example",
       "--atif",
-      fx.atif("fresh"),
+      fx.atif(name),
       "--turn",
       "",
       flag,
     );
+    const lines = outcome.stderr.split("\n");
+    const failedAt = lines.findIndex((line) =>
+      /^verbatim request: request --live: the user turn exited 1: .+$/.test(line),
+    );
+    const droppedAt = lines.findIndex((line) => line.startsWith("verbatim request: dropped "));
 
     expect(outcome.code).toBe(2);
     expect(outcome.stdout).toBe("");
-    expect(outcome.stderr).toMatch(
-      /^verbatim request: request --live: the user turn exited 1: .+$/m,
+    expect(failedAt).toBeGreaterThanOrEqual(0);
+    expect(droppedPaths(outcome.stderr)).toEqual(dropped);
+    expect(dropped.length === 0 ? droppedAt : droppedAt < failedAt).toBe(
+      dropped.length === 0 ? -1 : true,
     );
   },
   60_000,

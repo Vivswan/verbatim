@@ -13,6 +13,7 @@ import type { SchemaKind } from "../../../src/atif/schema/position.ts";
 import {
   allRefused,
   documentKeys,
+  droppedBefore,
   EMPTY_EXTENSIONS,
   EMPTY_NAMESPACE,
   type FieldKey,
@@ -39,6 +40,7 @@ import {
   underLimit,
   unlimited,
   WriteAfterDropError,
+  withDropped,
   withoutFields,
   writeLessRefused,
 } from "../../../src/harnesses/contract/records.ts";
@@ -1544,3 +1546,21 @@ test.each([
     await expect(failing).rejects.toMatchObject({ dropped: refused, cause: failure, message });
   },
 );
+
+// The drop before a later failure rides on the error itself, as WriteAfterDropError carries its own: an Error takes it
+// once and keeps the first list, a WriteAfterDropError keeps the list it has, and a value that is no Error, or an
+// empty drop, passes as given; `droppedBefore` reads the list back, none where there is none.
+test("withDropped puts the dropped fields on an error once and leaves one carrying its own, a non-error, or an empty drop as given", () => {
+  const dropped = [{ path: "agent.model", why: "planted" }];
+  const again = [{ path: "agent.version", why: "again" }];
+  const plain = new Error("the turn failed");
+
+  expect(withDropped(plain, dropped)).toBe(plain);
+  expect(droppedBefore(withDropped(plain, again))).toEqual(dropped);
+  expect(
+    droppedBefore(withDropped(new WriteAfterDropError(dropped, plain, "failed"), again)),
+  ).toEqual(dropped);
+  expect(withDropped("text", dropped)).toBe("text");
+  expect(droppedBefore(withDropped(new Error("none"), []))).toEqual([]);
+  expect(droppedBefore("text")).toEqual([]);
+});

@@ -72,6 +72,7 @@ export {
 export {
   type Binary,
   type Compaction,
+  droppedBefore,
   type HarnessRef,
   parseHarnessRef,
   printHarnessRef,
@@ -81,6 +82,7 @@ export {
   UnsupportedFieldsError,
   type UserTurn,
   WriteAfterDropError,
+  withDropped,
 } from "../harnesses/contract/records.ts";
 export type { Drift } from "../profile/build/check.ts";
 export type { PrefetchOutcome } from "../profile/build/prefetch.ts";

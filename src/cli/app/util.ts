@@ -2,11 +2,11 @@
 // line an operation reports while it runs, the lines a command lists what its write dropped by, the parse of the
 // `--isolate` flag, and the spelling of a failed probe.
 import {
+  droppedBefore,
   type FenceChoice,
   type HarnessStatus,
   type UnsupportedField,
   UnwritableDocumentError,
-  WriteAfterDropError,
 } from "../../api/index.ts";
 import { EXIT_DRIFT, EXIT_USAGE } from "./records.ts";
 
@@ -25,7 +25,7 @@ export function reportDropped(command: string, fields: readonly UnsupportedField
 
 /**
  * Run a command's body; any error it throws is printed as `verbatim <name>: <message>`, after the fields a write
- * dropped before it failed: a document no drop makes writable exits as a refusal does, since the input is at fault,
+ * dropped before the error, when it carries them: a document no drop makes writable exits as a refusal does, since the input is at fault,
  * and any other error as a usage refusal.
  *
  * @returns the body's exit code, 1 after an unwritable document, or 2 after a refusal
@@ -35,7 +35,7 @@ export async function runCommand(name: string, body: () => Promise<number>): Pro
     return await body();
   } catch (error) {
     if (!(error instanceof Error)) throw error;
-    if (error instanceof WriteAfterDropError) reportDropped(name, error.dropped);
+    reportDropped(name, droppedBefore(error));
     process.stderr.write(`verbatim ${name}: ${error.message}\n`);
     return error instanceof UnwritableDocumentError ? EXIT_DRIFT : EXIT_USAGE;
   }

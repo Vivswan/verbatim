@@ -13,7 +13,7 @@ import type {
   Turn,
   UnsupportedField,
 } from "../harnesses/contract/records.ts";
-import { printHarnessRef, writeLessRefused } from "../harnesses/contract/records.ts";
+import { printHarnessRef, withDropped, writeLessRefused } from "../harnesses/contract/records.ts";
 import { fetchForFence } from "../profile/build/build.ts";
 import {
   type Alignment,
@@ -250,6 +250,19 @@ function refuseInexact(run: Prepared): void {
   throw new InexactProfileError(printHarnessRef(run.resolved), kinds);
 }
 
+// Work after a write that dropped fields: a failure in it carries the drop, as the write's own failure would, so a
+// command lists what was dropped before the error.
+async function afterDrop<T>(
+  dropped: readonly UnsupportedField[],
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw withDropped(error, dropped);
+  }
+}
+
 // The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
 // plug-in reads), the session written into the sandbox's home less what the store's writer refuses, one turn taken,
 // the first scripted call kept. The binary and the sandbox go on the caller's stack, so a comparison that follows
@@ -290,16 +303,15 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     profile,
     placement,
   );
-  const outcome = await runTurn(
-    sandbox,
-    settings.turn,
-    written.sessionId,
-    [SUMMARY_TURN],
-    "the live request",
+  const outcome = await afterDrop(dropped, () =>
+    runTurn(sandbox, settings.turn, written.sessionId, [SUMMARY_TURN], "the live request"),
   );
   const first = outcome.calls[0];
   if (first === undefined) {
-    throw new Error(`the harness made no model call for this ${settings.turn.type} turn`);
+    throw withDropped(
+      new Error(`the harness made no model call for this ${settings.turn.type} turn`),
+      dropped,
+    );
   }
 
   return {
@@ -395,10 +407,8 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
     options.live === true
       ? await liveMapped(run)
       : { request: (await derivedRequest(run)).request, reference: undefined, dropped: [] };
-  const alignment = alignRequest(
-    mapped.request,
-    rootTrajectory(run.settings.session.trajectory),
-    mapped.reference,
+  const alignment = await afterDrop(mapped.dropped, async () =>
+    alignRequest(mapped.request, rootTrajectory(run.settings.session.trajectory), mapped.reference),
   );
 
   return {
@@ -424,15 +434,18 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
 
   await using stack = new AsyncDisposableStack();
   const { live, placement, session, dropped } = await captureLive(run, stack);
-  const derived = derive(run, session, placement);
-  const remainder = compareRequests(
-    derived,
-    live,
-    fillPrompt(run.profile.prompt, valuesIn(placement, run.settings), rendererOf(run.plugin)),
-    DIALECTS[run.plugin.dialect],
-    [],
-    alignRequest(derived, rootTrajectory(run.settings.session.trajectory)),
-  );
+  const remainder = await afterDrop(dropped, async () => {
+    const derived = derive(run, session, placement);
+
+    return compareRequests(
+      derived,
+      live,
+      fillPrompt(run.profile.prompt, valuesIn(placement, run.settings), rendererOf(run.plugin)),
+      DIALECTS[run.plugin.dialect],
+      [],
+      alignRequest(derived, rootTrajectory(run.settings.session.trajectory)),
+    );
+  });
 
   return { harness: harnessId(run.resolved), ...remainder, dropped };
 }

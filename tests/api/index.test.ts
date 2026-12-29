@@ -39,6 +39,7 @@ const SURFACE = [
   "UnwritableDocumentError",
   "WriteAfterDropError",
   "calendarDay",
+  "droppedBefore",
   "from",
   "harnesses",
   "inventory",
@@ -54,6 +55,7 @@ const SURFACE = [
   "resolveHarness",
   "serializeAtif",
   "to",
+  "withDropped",
   "writeAtif",
 ];
 const TURN = { type: "user", text: "continue" } as const;

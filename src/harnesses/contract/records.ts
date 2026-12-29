@@ -849,6 +849,27 @@ export class WriteAfterDropError extends Error {
   }
 }
 
+/**
+ * The fields a write dropped before an error, read off the error: WriteAfterDropError carries its own, `withDropped`
+ * puts them on any other error raised after the drop, and an error carrying none gives none.
+ */
+export function droppedBefore(error: unknown): readonly UnsupportedField[] {
+  return error instanceof Error && "dropped" in error && Array.isArray(error.dropped)
+    ? (error.dropped as readonly UnsupportedField[])
+    : [];
+}
+
+/**
+ * The error with the fields a write dropped before it on it, as WriteAfterDropError carries its own, so a caller
+ * lists the drop before the failure: an Error carrying none yet takes them; one that already does, a value that is
+ * no Error, and an empty drop leave it as given.
+ */
+export function withDropped(error: unknown, dropped: readonly UnsupportedField[]): unknown {
+  if (dropped.length === 0 || !(error instanceof Error) || "dropped" in error) return error;
+
+  return Object.assign(error, { dropped });
+}
+
 /** What a write less the writer's refusal came to: the files, the document as written, and the fields dropped. */
 export interface DroppedWrite {
   readonly written: SessionFiles;

@@ -146,14 +146,22 @@ test(
   BUILD_CAP,
 );
 
-// The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn.
-test("a live turn that exits non-zero rejects with TurnExitError", async () => {
-  await expect(
+// The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
+// drop the failure carries the dropped fields, as the write's own failure would, its type kept; with nothing dropped
+// (fresh, the control) it carries none.
+test("a live turn that exits non-zero rejects with TurnExitError, carrying what the write dropped before it", async () => {
+  const failing = (name: string) =>
     request({
       harness: example,
-      atif: fx.atif("fresh"),
+      atif: fx.atif(name),
       turn: { type: "user", text: "" },
       live: true,
-    }),
-  ).rejects.toBeInstanceOf(TurnExitError);
-}, 60_000);
+    });
+
+  await expect(failing("fresh")).rejects.toBeInstanceOf(TurnExitError);
+  await expect(failing("fresh")).rejects.not.toHaveProperty("dropped");
+  await expect(failing("after-compaction")).rejects.toBeInstanceOf(TurnExitError);
+  await expect(failing("after-compaction")).rejects.toMatchObject({
+    dropped: [{ path: "steps[7].compaction.tokens_before" }],
+  });
+}, 120_000);
