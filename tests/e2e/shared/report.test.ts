@@ -1,0 +1,28 @@
+// The timing table a reader of the job summary gets: each row aggregates the runs of its step alone, every step has
+// a row even with no run, and a step that did not run shows no slowest, since a 0.0 there would read as measured.
+import { expect, test } from "bun:test";
+import { renderSummary } from "./report.ts";
+
+test("the summary's timing table aggregates each step's own runs and shows no slowest for a step that did not run", () => {
+  const summary = renderSummary(
+    "example@1.0.0",
+    undefined,
+    [{ label: "prefetch example@1.0.0 builds the profile inside a fence", ok: true }],
+    [
+      { step: "prefetch", seconds: 30.94 },
+      { step: "to", seconds: 1.04 },
+      { step: "to", seconds: 2.5 },
+    ],
+  );
+
+  expect(summary.split("\n").filter((line) => line.startsWith("| "))).toEqual([
+    "| step | runs | total (s) | slowest (s) |",
+    "| --- | ---: | ---: | ---: |",
+    "| prefetch | 1 | 30.9 | 30.9 |",
+    "| to | 2 | 3.5 | 2.5 |",
+    "| from | 0 | 0.0 | - |",
+    "| request | 0 | 0.0 | - |",
+    "| request --live | 0 | 0.0 | - |",
+    "| request --check | 0 | 0.0 | - |",
+  ]);
+});

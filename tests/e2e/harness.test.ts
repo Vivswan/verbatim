@@ -2,13 +2,14 @@
 // prefetch builds the profile inside a fence; `to --drop-unsupported` then `from` round-trips each probe suite
 // trajectory less the fields the store named (the suite is one set for every harness, so a store meets fields it
 // has no home for; tests/harnesses/suite-fields.test.ts pins which, per harness, each named in GAPS.md), and `to`
-// then `from` a session the harness itself wrote; `request --check` compares the derived request with the live one
-// over the suite as the store carries it; and every gap kind the profile reports must have a row under that harness
-// in GAPS.md. What ran and what differed goes to the job summary. A harness whose binary cannot be fetched is
-// skipped, the reason in the test's name.
+// then `from` a session the harness itself wrote; `request` runs derived, `--live`, and `--check` over the suite as
+// the store carries it, the last comparing the first two; and every gap kind the profile reports must have a row
+// under that harness in GAPS.md. What ran, what differed, and the seconds each step took go to the job summary. A
+// harness whose binary cannot be fetched is skipped locally and fails in CI, the reason in the test's name either way.
 //
-// Three variables shape a run, each read once below; what a run makes otherwise lives under the launcher's scratch
+// Four variables shape a run, each read once below; what a run makes otherwise lives under the launcher's scratch
 // HOME, which scripts/run_tests.ts removes however the run ends (tests/shared/preload.ts refuses any other HOME):
+//   CI                      "true" on a hosted runner, as GitHub sets it; an unfetched binary then fails, never skips
 //   VERBATIM_E2E_ISOLATE    the fence the build runs under; auto when absent, container on a hosted runner
 //   VERBATIM_E2E_BINARIES   where a fetched binary lives, one folder per <name>@<pin>
 //   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
@@ -26,6 +27,7 @@ import {
   printHarnessRef,
   withoutFields,
 } from "../../src/harnesses/records.ts";
+import { isJsonObject } from "../../src/json.ts";
 import { fetchForFence } from "../../src/profile/build.ts";
 import { renderDiff } from "../../src/profile/diff.ts";
 import type { SuiteTrajectory } from "../../src/profile/probe/suite/records.ts";
@@ -47,6 +49,8 @@ import {
   publishOutput,
   publishSummary,
   renderSummary,
+  type Step,
+  type Timing,
   type Verdict,
   verdict,
 } from "./shared/report.ts";
@@ -54,6 +58,7 @@ import {
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const PINS_FILE = join(import.meta.dir, "pins.json");
 const GAPS = readFileSync(join(REPO_ROOT, "GAPS.md"), "utf8");
+const CI = process.env.CI === "true";
 const ISOLATE = fenceChoice(process.env.VERBATIM_E2E_ISOLATE);
 const HOME = process.env.HOME ?? "";
 const SCRATCH = join(HOME, "e2e");
@@ -85,16 +90,22 @@ interface Ready {
 }
 
 /** A pinned harness whose binary could not be fetched, and why. */
-interface Skipped {
+interface Unfetched {
   readonly plugin: Harness;
   readonly pin: string;
   readonly reason: string;
 }
 
-type Subject = Ready | Skipped;
+type Subject = Ready | Unfetched;
 
-/** `verbatim <args>` in the harness's environment: its binary folder first on PATH, the private cache. */
-type Cli = (...args: string[]) => Promise<Outcome>;
+/** The commands the tier runs; `request` is one step per mode flag in the timing table. */
+type Command = "prefetch" | "to" | "from" | "request";
+
+/**
+ * `verbatim <command> <flags>` in the harness's environment: its binary folder first on PATH, the private cache;
+ * each call is timed under its step.
+ */
+type Cli = (command: Command, ...flags: string[]) => Promise<Outcome>;
 
 /** One suite trajectory written as an ATIF file. */
 interface SuiteFile {
@@ -136,18 +147,39 @@ async function subjectsOf(
   return subjects;
 }
 
-function refused(command: readonly string[], outcome: Outcome): string {
-  return `verbatim ${command[0]} exited ${outcome.code}:\n${outcome.stderr}`;
+function stepOf(command: Command, flags: readonly string[]): Step {
+  if (command !== "request") return command;
+  if (flags.includes("--check")) return "request --check";
+  if (flags.includes("--live")) return "request --live";
+
+  return "request";
+}
+
+function timedCli(env: Readonly<Record<string, string>>, timings: Timing[]): Cli {
+  return async (command, ...flags) => {
+    const started = performance.now();
+    const outcome = await verbatimWith(env, command, ...flags);
+    timings.push({ step: stepOf(command, flags), seconds: (performance.now() - started) / 1000 });
+
+    return outcome;
+  };
+}
+
+/** The refusal a call's exit is, or nothing when it exited 0. */
+function refusal(command: Command, outcome: Outcome): string | undefined {
+  if (outcome.code === 0) return undefined;
+
+  return `verbatim ${command} exited ${outcome.code}:\n${outcome.stderr}`;
 }
 
 /** Runs the commands in order; the first refusal, or nothing when every one exited 0. */
 async function firstRefusal(
   cli: Cli,
-  commands: readonly (readonly string[])[],
+  commands: readonly (readonly [Command, ...string[]])[],
 ): Promise<string | undefined> {
   for (const command of commands) {
-    const outcome = await cli(...command);
-    if (outcome.code !== 0) return refused(command, outcome);
+    const failure = refusal(command[0], await cli(...command));
+    if (failure !== undefined) return failure;
   }
 
   return undefined;
@@ -177,7 +209,8 @@ async function built(subject: Ready, cli: Cli, cache: string): Promise<Built> {
     "--isolate",
     ISOLATE,
   );
-  if (outcome.code !== 0) return { failure: refused(["prefetch"], outcome) };
+  const failure = refusal("prefetch", outcome);
+  if (failure !== undefined) return { failure };
 
   const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: cache }), harness);
   if (profile.fence === "none") {
@@ -243,8 +276,9 @@ async function probeRoundTrips(
     mkdirSync(join(work, entry.name), { recursive: true });
 
     const to = await cli("to", ref, "--atif", path, "--home", home, "--drop-unsupported");
-    if (to.code !== 0) {
-      verdicts.push(verdict(`from(to(${entry.name})) reads back equal`, refused(["to"], to)));
+    const refusedTo = refusal("to", to);
+    if (refusedTo !== undefined) {
+      verdicts.push(verdict(`from(to(${entry.name})) reads back equal`, refusedTo));
       carried.push({ entry, path });
       continue;
     }
@@ -255,9 +289,8 @@ async function probeRoundTrips(
     const label = `from(to(${entry.name})) reads back equal${less}`;
     const from = await cli("from", ref, "--home", home, "--out", back);
     const differs =
-      from.code === 0
-        ? readBackDiffers(given, readAtifFile(back).document, GIVEN_AND_BACK, own)
-        : refused(["from"], from);
+      refusal("from", from) ??
+      readBackDiffers(given, readAtifFile(back).document, GIVEN_AND_BACK, own);
     const outcome = verdict(label, differs);
     verdicts.push(
       outcome.ok && dropped.length > 0 ? { ...outcome, detail: dropped.join("\n") } : outcome,
@@ -327,7 +360,7 @@ async function sessionRoundTrip(
 // profile allows none; an inexact one shows its remainder in the summary, and GAPS.md must have rows for its kinds.
 function checkVerdict(label: string, check: Outcome, exact: boolean): Verdict {
   if (check.code === 0) return verdict(label);
-  if (check.code !== 1 || check.stdout === "") return verdict(label, refused(["request"], check));
+  if (check.code !== 1 || check.stdout === "") return verdict(label, refusal("request", check));
   if (exact)
     return verdict(label, `the profile is exact, yet derived and live differ:\n${check.stdout}`);
 
@@ -338,35 +371,87 @@ function checkVerdict(label: string, check: Outcome, exact: boolean): Verdict {
   };
 }
 
-async function requestChecks(
+// A printed request is one JSON object on stdout, the neutral shape the CLI prints with no `--as`; an exit 0 with
+// anything else on stdout printed nothing a reader could use.
+function printedRequest(outcome: Outcome): string | undefined {
+  const failure = refusal("request", outcome);
+  if (failure !== undefined) return failure;
+  if (isRequestText(outcome.stdout)) return undefined;
+
+  return `verbatim request exited 0 without printing a request:\n${outcome.stdout}`;
+}
+
+function isRequestText(text: string): boolean {
+  try {
+    return isJsonObject(JSON.parse(text));
+  } catch {
+    return false;
+  }
+}
+
+// The derived request is made only from an exact profile, since the CLI refuses it otherwise, and needs no fence;
+// the live one and the check run the binary either way, inside the profile's fence.
+async function requestModes(
+  cli: Cli,
+  ref: string,
+  profile: Profile,
+  file: SuiteFile,
+  turn: readonly string[],
+  model: readonly string[],
+): Promise<Verdict[]> {
+  const flags = [ref, "--atif", file.path, ...turn, ...model];
+  const fenced = [...flags, "--isolate", profile.fence];
+  const name = `${file.entry.name} ${turn[0]}`;
+  const verdicts: Verdict[] = [];
+  if (profile.derived_exact) {
+    const derived = await cli("request", ...flags);
+    verdicts.push(verdict(`request ${name} prints the derived request`, printedRequest(derived)));
+  }
+
+  const live = await cli("request", ...fenced, "--live");
+  verdicts.push(verdict(`request --live ${name} prints the live request`, printedRequest(live)));
+
+  const check = await cli("request", ...fenced, "--check");
+  verdicts.push(checkVerdict(`request --check ${name}`, check, profile.derived_exact));
+
+  return verdicts;
+}
+
+async function requestRuns(
   cli: Cli,
   ref: string,
   profile: Profile,
   files: readonly SuiteFile[],
 ): Promise<Verdict[]> {
   const verdicts: Verdict[] = [];
-  for (const { entry, path } of files) {
+  for (const file of files) {
     // A member whose model went with its drops (a store with no home for the agent's model) runs on the suite's.
-    const model = modelOf(readAtifFile(path).document) === undefined ? ["--model", MODEL] : [];
-    for (const turn of [["--turn", entry.turn.text], ["--compact"]]) {
-      const check = await cli(
-        "request",
-        ref,
-        "--atif",
-        path,
-        ...turn,
-        ...model,
-        "--check",
-        "--isolate",
-        profile.fence,
-      );
-      verdicts.push(
-        checkVerdict(`request --check ${entry.name} ${turn[0]}`, check, profile.derived_exact),
-      );
+    const model = modelOf(readAtifFile(file.path).document) === undefined ? ["--model", MODEL] : [];
+    for (const turn of [["--turn", file.entry.turn.text], ["--compact"]]) {
+      verdicts.push(...(await requestModes(cli, ref, profile, file, turn, model)));
     }
   }
 
   return verdicts;
+}
+
+// A binary the tier cannot fetch fails the harness in CI, where a skip would let the gate go green on nothing; locally
+// it is skipped, the reason in the test's name either way. The failing test publishes its own summary line when it
+// runs, so a name filter that leaves it out leaves the summary alone; a skip never runs, so its line is published here.
+function unfetchedTest(title: string, reason: string): void {
+  const failure = `the binary could not be fetched: ${reason}`;
+  if (CI) {
+    test(`${title}: ${failure}`, () => {
+      publishSummary(`## ${title}\n\n- FAILED: ${failure}\n`);
+      throw new Error(failure);
+    });
+
+    return;
+  }
+
+  process.stderr.write(`${title}: skipped, ${failure}\n`);
+  publishSummary(`## ${title}\n\n- skipped: ${failure}\n`);
+  test.skip(`${title}: skipped, ${failure}`, () => {});
 }
 
 const PINS = pinsOf(readFileSync(PINS_FILE, "utf8"));
@@ -377,20 +462,18 @@ const SUBJECTS = await subjectsOf(PINS, BINARIES);
 for (const subject of SUBJECTS) {
   const title = `${subject.plugin.name}@${subject.pin}`;
   if ("reason" in subject) {
-    const skipped = `${title}: skipped, the binary could not be fetched: ${subject.reason}`;
-    process.stderr.write(`${skipped}\n`);
-    publishSummary(
-      `## ${title}\n\n- skipped: the binary could not be fetched: ${subject.reason}\n`,
-    );
-    test.skip(skipped, () => {});
+    unfetchedTest(title, subject.reason);
     continue;
   }
 
   test(
-    `${title}: prefetch under a fence, the round trips, request --check, and its rows in GAPS.md`,
+    `${title}: prefetch under a fence, the round trips, request in its three modes, and its rows in GAPS.md`,
     async () => {
-      const cli: Cli = (...args) =>
-        verbatimWith({ PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE }, ...args);
+      const timings: Timing[] = [];
+      const cli = timedCli(
+        { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE },
+        timings,
+      );
       const work = join(SCRATCH, "work", title);
       const verdicts: Verdict[] = [];
       let profile: Profile | undefined;
@@ -407,11 +490,11 @@ for (const subject of SUBJECTS) {
           verdicts.push(
             await sessionRoundTrip(subject, profile, cli, ref, own, join(work, "session")),
           );
-          verdicts.push(...(await requestChecks(cli, ref, profile, probe.carried)));
+          verdicts.push(...(await requestRuns(cli, ref, profile, probe.carried)));
           verdicts.push(...gapKindVerdicts(profile, GAPS));
         }
       } finally {
-        publishSummary(renderSummary(title, profile, verdicts));
+        publishSummary(renderSummary(title, profile, verdicts, timings));
       }
 
       expect(failed(verdicts).map((entry) => entry.label)).toEqual([]);

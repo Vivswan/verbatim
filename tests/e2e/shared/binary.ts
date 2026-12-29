@@ -2,8 +2,8 @@
 // example script, or a folder a cache filled), else the one `launch.fetch` puts in that folder, which `launch.binary`
 // must then find there, since the version is what that executable itself reports. The folder sits first on PATH while
 // the plug-in looks, and the test keeps it there for every command it runs. A fetch the plug-in refuses or the network
-// fails is the one outcome of its own, the one a harness is skipped on; what the plug-in's discovery or the file
-// system throws is thrown.
+// fails is the one outcome of its own, which the caller turns into a skip or a failure; what the plug-in's discovery
+// or the file system throws is thrown.
 import { mkdirSync, rmSync } from "node:fs";
 import { delimiter } from "node:path";
 import type { Binary, Harness } from "../../../src/harnesses/records.ts";
@@ -15,7 +15,7 @@ export const LATEST = "latest";
 // The codes a download fails with when the network is the reason, as bun 1.5's fetch spells them on the error it
 // throws: the registry unresolvable or unreachable, the connection refused, reset, or timed out. A fetch that fails
 // with any other string code failed on the runner itself, a TLS or certificate code included, since the trust store
-// is the runner's; bun's own timeout throws a DOMException whose code is a number, a plain failure that skips.
+// is the runner's; bun's own timeout throws a DOMException whose code is a number, a plain failure, hence unavailable.
 const NETWORK_CODES: ReadonlySet<string> = new Set([
   "ENOTFOUND",
   "EAI_AGAIN",
