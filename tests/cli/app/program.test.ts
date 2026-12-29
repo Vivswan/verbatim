@@ -121,7 +121,7 @@ function missingFromTree(readme: string, root: CommandUnknownOpts): string[] {
 }
 
 // Every pair of words in a list one edit apart, each pair once.
-function lookAlikes(words: readonly string[]): string[] {
+function nearNames(words: readonly string[]): string[] {
   return words.flatMap((a) =>
     words.filter((b) => a < b && leven(a, b) === 1).map((b) => `${a} ${b}`),
   );
@@ -210,12 +210,10 @@ test("no two siblings read alike: no two flags of a command, and no two commands
     const flags = longFlags(command);
     const names = command.commands.map((child) => child.name());
 
-    return [...lookAlikes(flags), ...lookAlikes(names)].map(
-      (pair) => `${labelOf(command)}: ${pair}`,
-    );
+    return [...nearNames(flags), ...nearNames(names)].map((pair) => `${labelOf(command)}: ${pair}`);
   });
 
-  expect(lookAlikes(["--login", "--log-in", "--home", "--os-home"])).toEqual(["--log-in --login"]);
+  expect(nearNames(["--login", "--log-in", "--home", "--os-home"])).toEqual(["--log-in --login"]);
   expect(alike).toEqual([]);
 });
 
