@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { packageDirectorySync } from "package-directory";
 import { within } from "../../shared/fs.ts";
+import { rootWriter, stopGroup } from "../../shared/temp.ts";
 
 // The kernel's limit on symlink hops in one path walk, 40 on Linux, which the walk below mirrors.
 const MAX_LINK_HOPS = 40;
@@ -38,6 +39,9 @@ export interface CollectOptions {
 
   /** Milliseconds the command may run before it is killed; unbounded when absent. */
   readonly timeout?: number;
+
+  /** Whether the command leads a process group of its own, so a stop or the timeout ends what it spawned too. */
+  readonly ownGroup?: boolean;
 }
 
 /**
@@ -206,8 +210,10 @@ export async function runCollected(
   if (command === undefined) throw new Error("runCollected: empty argv");
 
   // The caller's env is the whole environment, and the streams come back as written and whole. An exit code or a
-  // signal is an outcome, never a throw.
-  const result = await execa(command, args, {
+  // signal is an outcome, never a throw. The command writes under the sandbox's roots, so a signal stops it before
+  // they go; one group per run, made by the outermost spawn, so a harness the driver spawns inside a fence stays in
+  // the group a signal reaches, where the fence ends the driver before it can stop the harness itself.
+  const child = execa(command, args, {
     cwd: options.cwd,
     env: options.env,
     extendEnv: false,
@@ -216,13 +222,21 @@ export async function runCollected(
     maxBuffer: Number.POSITIVE_INFINITY,
     reject: false,
     timeout: options.timeout,
+    killDescendants: options.ownGroup === true,
   });
+  const writer = rootWriter(child);
+  try {
+    const result = await child;
 
-  // Neither an exit code nor a signal: the command never ran, and the result is execa's error saying why.
-  if (result.exitCode === undefined && result.signal === undefined) throw result;
+    // Neither an exit code nor a signal: the command never ran, and the result is execa's error saying why.
+    if (result.exitCode === undefined && result.signal === undefined) throw result;
 
-  // A command the timeout ended is no success, whatever it exits with on the signal.
-  const code = result.timedOut ? -1 : (result.exitCode ?? -1);
+    // A command the timeout ended is no success, whatever it exits with on the signal.
+    const code = result.timedOut ? -1 : (result.exitCode ?? -1);
 
-  return { code, stdout: result.stdout, stderr: result.stderr };
+    return { code, stdout: result.stdout, stderr: result.stderr };
+  } finally {
+    if (options.ownGroup === true) stopGroup(child);
+    writer[Symbol.dispose]();
+  }
 }

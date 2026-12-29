@@ -14,6 +14,10 @@ Where registry.npmjs.org is unreachable, `BUN_CONFIG_REGISTRY` points `bun insta
 
 Bun develops the code and Node 24 runs it: code under `src/` uses `node:` APIs only (biome refuses a `bun` import there, and `tsconfig.node-floor.json` typechecks it against Node's types alone), while scripts and tests may use bun.
 
+A temp directory the library makes comes from `src/shared/temp.ts` alone (`tests/shared/temp.test.ts` refuses another reader of `tmpdir()` under `src/`): it goes when disposed, and, on the main thread, when the process ends by SIGINT, SIGTERM, SIGHUP, or `process.exit` while it is live, the children registered as writing under it stopped first; one that cannot be removed is named on stderr and left, and SIGKILL, which no handler sees, leaves it behind.
+
+The unit tier measures that under bun and under the job's Node 24, through the sandbox's own spawn; what a fence does with its group's signal (bwrap's parent-death kill, the container client's stop) it does not.
+
 The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/index.ts`, the shared modules its list names under `src/shared/` (error, fs, json, version), and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/cli_imports.test.ts`); `src/api/index.ts` is the surface the package exports.
 
 | Tier       | Runs                                                                                                                                                                                       | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |

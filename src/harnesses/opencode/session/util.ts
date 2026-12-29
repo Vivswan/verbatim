@@ -1,11 +1,11 @@
 // What read and locate share: a session location, the store opened on a copy of the database file and its WAL
 // sidecars, and the schema check that refuses another version's tables by name.
 
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isPresent } from "../../../shared/fs.ts";
+import { tempRoot } from "../../../shared/temp.ts";
 import {
   DATA_DIR,
   DATABASE_FILE,
@@ -96,8 +96,7 @@ export function openStoreCopy(database: string): StoreCopy {
   }
 
   using stack = new DisposableStack();
-  const dir = mkdtempSync(join(tmpdir(), "verbatim-opencode-"));
-  stack.defer(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = stack.use(tempRoot("verbatim-opencode-")).path;
   const copy = join(dir, basename(database));
   copyFileSync(database, copy);
   for (const suffix of DATABASE_SIDECARS) {

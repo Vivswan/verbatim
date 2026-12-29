@@ -4,8 +4,7 @@
 // are read, and what a link under the workspace or a listed path points at, so nothing else under a caller's real
 // home is ever opened.
 import { constants, type Dirent, type Stats } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, posix, relative, resolve, sep } from "node:path";
 import {
   type HomeRoot,
@@ -15,6 +14,7 @@ import {
 } from "../harnesses/contract/records.ts";
 import type { HomeLayout, Laid, LaidFile } from "../sandbox/process/records.ts";
 import { isMissing, within } from "../shared/fs.ts";
+import { tempRoot } from "../shared/temp.ts";
 
 const ROOT_NAMES: Readonly<Record<keyof Placement, string>> = {
   home: "harness home",
@@ -268,9 +268,7 @@ export async function placementOf(
   await using stack = new AsyncDisposableStack();
   let scratch: string | undefined;
   if (given.osHome === undefined || given.workspace === undefined) {
-    const made = await mkdtemp(join(tmpdir(), "verbatim-request-"));
-    stack.defer(() => rm(made, { recursive: true, force: true }));
-    scratch = made;
+    scratch = stack.use(tempRoot("verbatim-request-")).path;
   }
 
   const osHome = resolve(given.osHome ?? join(scratch ?? "", "os-home"));

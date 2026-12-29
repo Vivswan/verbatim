@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
+import { rootWriter } from "../../../shared/temp.ts";
 import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
 import type {
   Binary,
@@ -126,12 +127,16 @@ function startServer(binary: Binary, placement: Placement): Promise<Server> {
       env: { ...process.env, ...homeEnv(placement) },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    const writer = rootWriter(child);
     const lines: string[] = [];
     let settled = false;
     let url: string | undefined;
     let password: string | undefined;
     const closed = new Promise<void>((done) => {
-      child.once("close", () => done());
+      child.once("close", () => {
+        writer[Symbol.dispose]();
+        done();
+      });
     });
     const stop = (): Promise<void> => {
       child.kill("SIGTERM");

@@ -195,7 +195,11 @@ async function runOnce(
     cwd: paths.workspace,
     mounts: () => mountsFor(paths.root, options.binary.path),
   });
-  const collected = await runCollected(argv, { cwd: paths.workspace, env: process.env });
+  const collected = await runCollected(argv, {
+    cwd: paths.workspace,
+    env: process.env,
+    ownGroup: true,
+  });
   const result = await readResult(resultPath, collected, backend.name);
   if (result.outcome === "refused") throw new Error(result.failure);
 

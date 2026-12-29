@@ -1,0 +1,288 @@
+// A temp root goes on every path: the normal and thrown ones through dispose, and a SIGINT, SIGTERM, or SIGHUP
+// through the handler the first live root installs, under bun and under node alike, the process still ending by
+// the signal; the roots a killed run left on a machine were the reason. Node runs the .ts child by type stripping,
+// on by default at Node 24, the package's floor and the unit job's node.
+import { expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+import type { Subprocess } from "bun";
+import { isPresent } from "../../src/shared/fs.ts";
+import { isRunning, tempRoot } from "../../src/shared/temp.ts";
+import { pathsUnder } from "../helpers/paths_under.ts";
+
+const CHILD = resolve(import.meta.dir, "temp_child.ts");
+const SRC = resolve(import.meta.dir, "..", "..", "src");
+const TEMP_MODULE = "shared/temp.ts";
+const PREFIX = "verbatim-temp-test-";
+const RUNTIMES = ["bun", "node"] as const;
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+// The states a signal finds a run in: a root alone; a second root and a registered child writing under the first,
+// outside execa's own cleanup, so only the module's stop ends it; no root but a registered inner process of this
+// module's own, with execa's cleanup on, holding a root of its own, as the sandbox's driver holds its harness.
+const STATES = ["idle", "subprocess", "driver"] as const;
+const POLL = { interval: 20, timeout: 2000 };
+const PIDFILE = "grandchild.pid";
+
+/** The child started with TMPDIR at `scratch`; its first stdout line is the root it made. */
+function start(
+  runtime: string,
+  scratch: string,
+  mode: string,
+): Subprocess<"ignore", "pipe", "pipe"> {
+  return Bun.spawn([runtime, CHILD, mode], {
+    env: { ...process.env, TMPDIR: scratch },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+async function readLines(stdout: ReadableStream<Uint8Array>, count: number): Promise<string[]> {
+  const lines: string[] = [];
+  for await (const line of createInterface({ input: Readable.from(stdout) })) {
+    lines.push(line);
+    if (lines.length === count) return lines;
+  }
+
+  throw new Error(`the child ended after ${lines.length} of ${count} lines`);
+}
+
+async function firstLine(stdout: ReadableStream<Uint8Array>): Promise<string> {
+  const [line] = await readLines(stdout, 1);
+
+  return line ?? "";
+}
+
+/** The grandchild's pid once the spawner has left it beside the roots. */
+async function grandchildPid(scratch: string): Promise<number> {
+  const file = join(scratch, PIDFILE);
+  await expect.poll(() => existsSync(file), POLL).toBe(true);
+
+  return pidOf(readFileSync(file, "utf8"));
+}
+
+// A process that may remove a file from a read-only directory (root) cannot be shown an unremovable root.
+function canRemoveInReadOnlyDir(scratch: string): boolean {
+  const held = join(scratch, "probe");
+  mkdirSync(held);
+  writeFileSync(join(held, "file"), "x");
+  chmodSync(held, 0o555);
+  try {
+    rmSync(held, { recursive: true, force: true });
+
+    return true;
+  } catch {
+    chmodSync(held, 0o755);
+    rmSync(held, { recursive: true, force: true });
+
+    return false;
+  }
+}
+
+function pidOf(line: string | undefined): number {
+  const pid = Number(line);
+  expect(Number.isInteger(pid) && pid > 0).toBe(true);
+
+  return pid;
+}
+
+for (const runtime of RUNTIMES) {
+  for (const state of STATES) {
+    for (const signal of SIGNALS) {
+      test(`under ${runtime}, ${signal} to the ${state} child removes every live root, ends what it registered, and the process ends by the signal`, async () => {
+        using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+        await using child = start(runtime, scratch.path, state);
+        const [root, registered] = await readLines(child.stdout, state === "idle" ? 1 : 2);
+        expect(existsSync(root ?? "")).toBe(true);
+        expect(readdirSync(scratch.path).length).toBe(state === "subprocess" ? 2 : 1);
+        if (registered !== undefined) expect(isRunning(pidOf(registered))).toBe(true);
+
+        child.kill(signal);
+        await child.exited;
+
+        expect(child.signalCode).toBe(signal);
+        expect(child.exitCode).toBe(null);
+        expect(readdirSync(scratch.path)).toEqual([]);
+        if (registered !== undefined)
+          await expect.poll(() => !isRunning(pidOf(registered)), POLL).toBe(true);
+      });
+    }
+  }
+
+  // The opencode store copy's state: a signal queued behind a synchronous section is dropped with the last listener,
+  // and seen only at a poll; from inside a poll callback, an immediate runs before the next one.
+  test(`under ${runtime}, a signal during a synchronous section inside an I/O callback, the root disposed before the loop turns and the section the process's last work, still ends the process by the signal`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    await using child = start(runtime, scratch.path, "sync-section");
+    await firstLine(child.stdout);
+
+    child.kill("SIGTERM");
+    await child.exited;
+
+    expect(child.signalCode).toBe("SIGTERM");
+    expect(readdirSync(scratch.path)).toEqual([]);
+  });
+
+  // The sandbox's own spawn with ownGroup: the command is a process group of its own, so the stop reaches a
+  // grandchild of the command, not the command alone.
+  test(`under ${runtime}, SIGTERM during a command run through runCollected as its own group stops the command's grandchild, removes the root, and the process ends by the signal`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    await using child = start(runtime, scratch.path, "collected");
+    const root = await firstLine(child.stdout);
+    const grandchild = await grandchildPid(scratch.path);
+    expect(existsSync(root) && isRunning(grandchild)).toBe(true);
+
+    child.kill("SIGTERM");
+    await child.exited;
+
+    expect(child.signalCode).toBe("SIGTERM");
+    expect(readdirSync(scratch.path)).toEqual([PIDFILE]);
+    await expect.poll(() => !isRunning(grandchild), POLL).toBe(true);
+  });
+
+  // A descendant that outlived its command would write on after the command's writer is forgotten.
+  test(`under ${runtime}, a grandchild that outlived its command is stopped when the command settles, so a signal before the root's disposal still removes the root`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    await using child = start(runtime, scratch.path, "outlived");
+    const root = await firstLine(child.stdout);
+    const grandchild = await grandchildPid(scratch.path);
+    expect(existsSync(root)).toBe(true);
+    expect(isRunning(grandchild)).toBe(false);
+
+    child.kill("SIGTERM");
+    await child.exited;
+
+    expect(child.signalCode).toBe("SIGTERM");
+    expect(readdirSync(scratch.path)).toEqual([PIDFILE]);
+  });
+
+  // A root nobody may remove is named on stderr and left; the next root still goes and the exit is the signal's.
+  test(`under ${runtime}, an unremovable root is named on stderr and left, the root beside it goes, and the process ends by the signal`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    const privileged = canRemoveInReadOnlyDir(scratch.path);
+    await using child = start(runtime, scratch.path, "unremovable");
+    const [held = "", second = ""] = await readLines(child.stdout, 2);
+    try {
+      child.kill("SIGTERM");
+      await child.exited;
+      const stderr = await new Response(child.stderr).text();
+
+      expect(child.signalCode).toBe("SIGTERM");
+      expect(existsSync(second)).toBe(false);
+      if (privileged) {
+        expect(readdirSync(scratch.path)).toEqual([]);
+
+        return;
+      }
+
+      expect(readdirSync(scratch.path)).toEqual([basename(held)]);
+      expect(stderr).toContain(`temp root ${held} left behind`);
+    } finally {
+      // The held directory is made writable again whatever the assertions found, so the scratch goes.
+      if (existsSync(join(held, "held"))) chmodSync(join(held, "held"), 0o755);
+    }
+  });
+
+  // A teardown pending from an earlier lifetime must not take the handlers off a later one.
+  test(`under ${runtime}, a signal queued inside a second lifetime begun while the first one's teardown is pending still ends the process by the signal`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    await using child = start(runtime, scratch.path, "successive");
+    await firstLine(child.stdout);
+    await child.exited;
+
+    expect(child.signalCode).toBe("SIGTERM");
+    expect(readdirSync(scratch.path)).toEqual([]);
+  });
+
+  // The control: no handler sees SIGKILL, so the root stays.
+  test(`under ${runtime}, SIGKILL reaches no handler and leaves the root: the control`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    await using child = start(runtime, scratch.path, "idle");
+    const root = await firstLine(child.stdout);
+
+    child.kill("SIGKILL");
+    await child.exited;
+
+    expect(child.signalCode).toBe("SIGKILL");
+    expect(readdirSync(scratch.path)).toEqual([basename(root)]);
+  });
+
+  test(`under ${runtime}, a caller's own SIGINT listener, registered first, ends the process by process.exit with its code, and the exit handler removes the root`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    await using child = start(runtime, scratch.path, "own-listener");
+    await firstLine(child.stdout);
+
+    child.kill("SIGINT");
+    await child.exited;
+
+    expect(child.exitCode).toBe(7);
+    expect(child.signalCode).toBe(null);
+    expect(readdirSync(scratch.path)).toEqual([]);
+  });
+
+  // The process's JavaScript listeners are its own again once nothing is live: four counts, one per signal and exit.
+  test(`under ${runtime}, the handlers go on with the first root or writer and off after the last, the listeners then as they were`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    await using child = start(runtime, scratch.path, "lifetime");
+    const lines = await readLines(child.stdout, 6);
+    const [, before = "", during = "", afterRoot = "", withWriter = "", after = ""] = lines;
+    await child.exited;
+
+    const plusOne = before
+      .split(",")
+      .map((count) => Number(count) + 1)
+      .join(",");
+    expect(during).toBe(plusOne);
+    expect(afterRoot).toBe(before);
+    expect(withWriter).toBe(plusOne);
+    expect(after).toBe(before);
+    expect(child.exitCode).toBe(0);
+    expect(readdirSync(scratch.path)).toEqual([]);
+  });
+}
+
+test("dispose, sync or async, removes the root, a throw inside its scope too; a second root adds no listener", async () => {
+  let firstPath = "";
+  let secondPath = "";
+  {
+    using first = tempRoot(PREFIX);
+    const watching = process.listenerCount("SIGTERM");
+    await using second = tempRoot(PREFIX);
+    firstPath = first.path;
+    secondPath = second.path;
+    expect(process.listenerCount("SIGTERM")).toBe(watching);
+    expect(isPresent(firstPath) && isPresent(secondPath)).toBe(true);
+  }
+  expect(isPresent(firstPath)).toBe(false);
+  expect(isPresent(secondPath)).toBe(false);
+
+  let thrownPath = "";
+  const thrown = async (): Promise<void> => {
+    await using root = tempRoot(PREFIX);
+    thrownPath = root.path;
+    expect(isPresent(thrownPath)).toBe(true);
+    throw new Error("the run failed");
+  };
+  await expect(thrown()).rejects.toThrow("the run failed");
+  expect(isPresent(thrownPath)).toBe(false);
+});
+
+// A root made anywhere else would be removed by dispose alone, the leak this module closes.
+test("src reads the OS temp directory in src/shared/temp.ts alone", () => {
+  const readers = pathsUnder(SRC, (entry) => entry.isFile() && entry.name.endsWith(".ts")).filter(
+    (file) => /\btmpdir\b/.test(readFileSync(join(SRC, file), "utf8")),
+  );
+
+  expect(readers).toEqual([TEMP_MODULE]);
+});

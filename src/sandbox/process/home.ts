@@ -1,12 +1,12 @@
-// The temp tree a run lives in: a canonical mkdtemp root holding the OS home, the harness home the plug-in lays
-// under it, the OS home's config dir, and the workspace, with the placement files laid in. Disposed whole, and
-// removed too when laying fails.
+// The temp tree a run lives in: a temp root holding the OS home, the harness home the plug-in lays under it, the
+// OS home's config dir, and the workspace, with the placement files laid in. Disposed whole, and removed too when
+// laying fails.
 
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Placement } from "../../harnesses/contract/records.ts";
 import { within } from "../../shared/fs.ts";
+import { tempRoot } from "../../shared/temp.ts";
 import type { HomeLayout, Laid, SandboxPaths } from "./records.ts";
 import { resolveInside } from "./util.ts";
 
@@ -86,11 +86,10 @@ export async function makeHome(
   homeUnder: (osHome: string) => string,
   files: (placement: Placement) => readonly Laid[],
 ): Promise<SandboxHome> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), ROOT_PREFIX)));
   await using stack = new AsyncDisposableStack();
-  stack.defer(() => rm(root, { recursive: true, force: true }));
+  const root = stack.use(tempRoot(ROOT_PREFIX));
 
-  const paths = pathsUnder(root, layout, homeUnder);
+  const paths = pathsUnder(root.path, layout, homeUnder);
   await mkdir(paths.configDir, { recursive: true });
   await mkdir(paths.home, { recursive: true });
   await mkdir(paths.workspace, { recursive: true });

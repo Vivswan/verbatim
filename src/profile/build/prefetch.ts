@@ -1,14 +1,14 @@
 // `prefetch`: the profile of one harness version made to exist. The binary is the installed one or fetched into a
 // directory this module owns, the profile is built and written, and a fetched binary is removed once the profile
 // exists, unless `--keep` moves it and the probe's evidence under the cache's kept folder.
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { cp, mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Binary, HarnessRef, Harness as Plugin } from "../../harnesses/contract/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { realInside } from "../../sandbox/process/util.ts";
 import { isPresent } from "../../shared/fs.ts";
+import { tempRoot } from "../../shared/temp.ts";
 import { type CacheRoot, keptDir, profilePath } from "../store/records.ts";
 import { hasProfile, writeProfile } from "../store/store.ts";
 import { buildProfile } from "./build.ts";
@@ -53,19 +53,12 @@ interface Source {
  * @throws {Error} the plug-in's fetch failed; the directory is removed first
  */
 export async function temporaryBinary(plugin: Plugin, version: string): Promise<TemporaryBinary> {
-  const directory = await mkdtemp(join(tmpdir(), `verbatim-${plugin.name}-`));
-  try {
-    const binary = await plugin.launch.fetch(version, directory);
+  await using stack = new AsyncDisposableStack();
+  const root = stack.use(tempRoot(`verbatim-${plugin.name}-`));
+  const binary = await plugin.launch.fetch(version, root.path);
+  const kept = stack.move();
 
-    return {
-      ...binary,
-      directory,
-      [Symbol.asyncDispose]: () => rm(directory, { recursive: true, force: true }),
-    };
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
-  }
+  return { ...binary, directory: root.path, [Symbol.asyncDispose]: () => kept.disposeAsync() };
 }
 
 // The kept folder is replaced whole, so nothing of an earlier build stays mixed in, except a binary folder the build
@@ -117,26 +110,22 @@ async function buildAndKeep(
   harness: HarnessId,
   options: PrefetchOptions,
 ): Promise<string | undefined> {
-  const evidence = options.keep ? await mkdtemp(join(tmpdir(), "verbatim-evidence-")) : undefined;
-  try {
-    const profile = await buildProfile({
-      plugin,
-      binary: source.binary,
-      fence: options.fence,
-      notice: options.notice,
-      env: options.env,
-      ...(evidence === undefined ? {} : { evidence }),
-    });
-    await writeProfile(options.root, profile);
-    if (evidence === undefined) return undefined;
+  await using evidence = options.keep ? tempRoot("verbatim-evidence-") : undefined;
+  const profile = await buildProfile({
+    plugin,
+    binary: source.binary,
+    fence: options.fence,
+    notice: options.notice,
+    env: options.env,
+    ...(evidence === undefined ? {} : { evidence: evidence.path }),
+  });
+  await writeProfile(options.root, profile);
+  if (evidence === undefined) return undefined;
 
-    const kept = keptDir(options.root, harness);
-    await keepUnder(kept, source, evidence);
+  const kept = keptDir(options.root, harness);
+  await keepUnder(kept, source, evidence.path);
 
-    return kept;
-  } finally {
-    if (evidence !== undefined) await rm(evidence, { recursive: true, force: true });
-  }
+  return kept;
 }
 
 /**
