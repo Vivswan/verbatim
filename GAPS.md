@@ -1,23 +1,23 @@
 # Gaps
 
-Per harness, what verbatim fills by rule, what the harness itself varies, what still differs between the derived request and the live one, and what no probe has measured. A harness serves a derived `request` only while its `open` list is empty; until then `request` points at `--live`.
+Per harness, what verbatim fills by rule, what the harness itself varies, what still differs between the derived request and the live one, and what no probe has measured. A harness serves a derived `request` only while the `open` list of its built profile is empty; until then `request` refuses, names the kinds, and points at `--live`. The rows here record what the builds measured.
 
 Until the first `verbatim prefetch` of a harness, its rows are rules written from documented behavior or from a plug-in's own fenced probe, as each section says; the build's own measurement replaces them.
 
 Every row starts with its kind in backticks. The end-to-end job matches these kinds against the `gaps` field of the profile it builds, and a kind the profile reports with no row here fails that job.
 
-| List       | Holds                                                                                                                                                                      |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| slots      | values the harness's prompt carries that verbatim fills by a declared rule; a slot the prompt does not carry is found empty by the probe and listed as such in the profile |
-| unstable   | the harness's own run-to-run variation, what differs between the two runs of one build (the README says how a build runs), listed and never counted as a difference        |
-| open       | a remainder between the derived and the live request after the slots and the unstable spans; derived is off while this list is non-empty                                   |
-| unverified | what no probe has measured for this harness; nothing here is assumed to hold                                                                                               |
+| List       | Holds                                                                                                                                                                                                                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| slots      | values the harness's prompt carries that verbatim fills by a declared rule; a slot the prompt and the other measured fields do not carry is marked nowhere and left out of the profile's list                                                                                      |
+| unstable   | the harness's own run-to-run variation, what differs between the two runs of one build (the README says how a build runs), listed and never counted as a difference                                                                                                                |
+| open       | a remainder between the derived and the live request after the slots and the unstable spans, or a member the build could not take through both paths (its `writer`, `derive`, and `session` kinds); derived is off while the profile's list is non-empty, and this list records it |
+| unverified | what no probe has measured for this harness; nothing here is assumed to hold                                                                                                                                                                                                       |
 
 Two rules hold in every section's `atif-fields` row, measured by the shared tests (records.test.ts): a container every field of which one pass refuses goes whole, its reasons folded under it; and an empty `extensions` map at the document's own records (never inside a retained payload, the store's own data) is refused by its path, since no store carries one and no reader gives one back, folding like any field.
 
 ## claude-code
 
-Measured on 2.1.353 with the plug-in's own fenced probe (`unshare --user --map-current-user --keep-caps --net`, loopback raised, the recorder in the model's place); the profile build has not run yet, so the slots and unstable kinds below are what that probe showed and the build's own two-run measurement replaces them.
+Measured on 2.1.353 with the plug-in's own fenced probe (`unshare --user --map-current-user --keep-caps --net`, loopback raised, the recorder in the model's place); no profile build of this harness has run, so the slots and unstable kinds below are what that probe showed; a build's own two-run measurement replaces them.
 
 ### slots
 
@@ -104,7 +104,8 @@ Settled by the probe, each with its control:
   - a compact summary step a summaryless boundary takes goes whole, since the reader folds its row into that boundary: the latest one, the harness's own rows alone between, judged over the steps the drops leave and on the row the writer gives it (a bare string: one plain text part); one no boundary takes stands as a step
   - a retained result record on a call that writes no result row (no output, or none of its parts stands) goes by its path, since the row would never be written and the record lost in silence; a result given later writes fresh
 - `json-numbers` a number JSON changes (a negative zero, an integer past 2^53 - 1) is refused by its path with the shared leaf check's reason; on a count a row always writes, the owner goes whole; a retained record holding such a number goes whole; a lone surrogate round-trips through the JSONL as its escape and stands
-  What `to` refuses by design, each held by edit-anything.test.ts:
+
+What `to` refuses by design, each held by edit-anything.test.ts:
 
 - `atif-fields` the store's rows have no field for these, so `to` refuses each by its path, every one at once, and `--drop-unsupported` drops them (edit-anything.test.ts holds the lists to the ATIF schema both ways):
   - on a step: `event_ids`, `original_trajectory_id`, `original_trajectory_reason`, `agent_name`, `citations`, `error`, `modified_fields`, `extensions` (another namespace's); a model, stop reason, metrics, actions with their markers, or end time on a step that is no response (its one row carries the start); a compaction on a person's or the model's step; content or actions on a compaction step
@@ -335,7 +336,7 @@ The two runs' prompts agreed to the byte: none of these reaches the request.
 - `fetch` the npm tarball route is the installer's own: every prefetch of this measurement fetched `@opencode/cli-linux-x64` 2.6.7 from it and the binary printed `opencode v2.6.7`; `latest` is read at the registry's `@opencode%2Fcli-<target>/latest` route, which answered on 2026-12-27 with the version it names; no test fetches either live
 - `docs` the `run` flags other than `--standalone`, the `OPENCODE_CONFIG` variable, and the title, summary, and compaction agent pins are measured against the binary; the vendor's CLI, config, and providers pages (read 2026-12-27) document the background service, `--standalone`, `providers` with `settings.baseURL`, `agents`, `model`, `update`, `compaction`, and `instructions` but not those
 - `routes` the server page documents the compact route, the experimental wait route, and `location[directory]` as a query most routes take; its effect on those two, the password `serve` prints, and the basic-auth user `opencode` are measured, not documented
-- `attachments` only image attachments were probed; the walk and the writer carry audio, video, and document attachments by their mime, as the store holds any, and the derivation (request.ts) still refuses any attachment but an image by its path, its rendering unmeasured
+- `attachments` only image attachments were probed; the walk and the writer carry audio, video, and document attachments by their mime, as the store holds any, and the derivation (request.ts) refuses any attachment but an image by its path, its rendering unmeasured
 - `pending` the probe answers every call, so an unanswered one is unmeasured: 2.6.7 holds a call as streaming (its input as the text so far), running, completed, or error; `to` writes an unanswered call back only in the unfinished state it was read in and refuses one from elsewhere with its marker; the derivation sends no result for it
 - `errored-flag` an action marked `errored` without error details, or carrying details with `errored: false`, is refused by name: the store holds a failed call by its error and gives the flag back as true
 - `result-kinds` a call's result is stored as text items only; a result part of any other kind, on an answered or a failed call, is refused by name (the `writer` row above), and a stored result item of another kind is refused on read; a failed call's textless result goes whole by its path (its content is optional), a completed call with none goes with its marker
@@ -441,13 +442,13 @@ Measured by hand-driven runs of agy 1.6.4 inside the `unshare` fence against the
 ### unstable
 
 - `conversation-id` the conversation id, spelled twice in the system prompt (the `Conversation ID` line and the artifact directory path), is the one span the two builds disagreed on in the prompt; the derive writes the id the session is written under in its place (`conversation-id`)
-- `timestamp` the wall clock agy stamps into the new turn's `The current local time is:` line and a resumed turn's restart notice, in ISO 8601 form with the machine's offset; the 2026-12-27 build saw the two runs differ there (the `messages` gap under open). The plug-in now names that span by its ISO grammar, so a build aligns inside it; not yet remeasured
+- `timestamp` the wall clock agy stamps into the new turn's `The current local time is:` line and a resumed turn's restart notice, in ISO 8601 form, the line with the machine's offset and the notice in UTC; the 2026-12-27 build saw the two runs differ there (the `messages` gap under open). The plug-in names that span by its ISO grammar, so a build aligns inside it; unmeasured since
 
 ### open
 
 - `duplicate-call-ids` two calls under one id in a planner step are read by position (`parallel-results`), but such a conversation reads to a document ATIF rejects (an action id repeats within the trajectory), so `from` refuses it; `to` of one built in memory refuses the second marker and its call; whether 1.6.4 writes one is unmeasured
-- `messages` in the 2026-12-27 build each turn differed from the derived one in its time stamps alone, the new turn's `The current local time is:` line and a resumed turn's `timestamp=`, where the derive fills the date slot at midnight; the comparison honored system-block spans alone. The build now names those stamps (`timestamp` under unstable), not yet remeasured; `request --check` passes no message spans, so they still differ there
-- `writer` the build's write of each fidelity-suite member refuses, as the profile notes per member; the 2026-12-27 build saw the first path of each (`status`, which the suite no longer declares, and with-subagent's second trajectory), and the writer now names every path at once, listed under `suite`; the end-to-end tier drops them and round-trips the rest
+- `messages` in the 2026-12-27 build each turn differed from the derived one in its time stamps alone, the new turn's `The current local time is:` line and a resumed turn's `timestamp=`, where the derive fills the date slot at midnight; the comparison honored system-block spans alone. The build names those stamps (`timestamp` under unstable), unmeasured since; `request --check` passes no message spans, so they differ there
+- `writer` the build's write of each fidelity-suite member refuses, as the profile notes per member; the 2026-12-27 build saw the first path of each (`status`, which the suite no longer declares, and with-subagent's second trajectory), and the writer names every path at once, listed under `suite`; the end-to-end tier drops them and round-trips the rest
 - `suite` the refusals behind `writer`, every one at once per member, pinned by suite-fields.test.ts: `agent.model` whole, every `stop_reason` (`completed` and `tool_use` are outside agy's enum) and the `status` derived from the last; long and after-compaction the failing call's error `code` (`ENOENT` is no decimal); after-compaction the compaction step's `content`, `trigger`, `boundary`, and `tokens_before`; with-image the image output, whole; with-subagent the action's `canonical` and the child as `trajectories[1]`
 - `workspace-stamp` a header unchanged since read writes its record back with the first `metadata.workspaces` entry's folder URI set to the placement's, so a planted empty entry comes back filled and the walk names nothing; the fixture's metadata has no workspaces entry, so record-census.test.ts does not reach it; the reader's contract for the header record, what of it the writer restamps, is the design pass's to settle
 
