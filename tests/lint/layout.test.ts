@@ -94,7 +94,7 @@ test("every folder under src/ has a mirror folder under tests/", () => {
   expect(unmirrored(SRC, TESTS, [])).toEqual([]);
 });
 
-test("every folder under tests/ outside its own five mirrors a folder under src/", () => {
+test(`every folder under tests/ outside its own ${OWN_TEST_FOLDERS.length} mirrors a folder under src/`, () => {
   expect(unmirrored(TESTS, SRC, OWN_TEST_FOLDERS)).toEqual([]);
 });
 

@@ -16,7 +16,10 @@ export interface HarnessId {
   readonly version: string;
 }
 
-/** A block the harness puts in beside the trajectory's own, by the kind its GAPS.md names it by. */
+/**
+ * A block the harness puts in beside the trajectory's own (a reminder, the system turn). Each plug-in names its own
+ * kinds, and the map prints a block as `injected <kind>`.
+ */
 export interface Injected {
   readonly from: "injected";
   readonly kind: string;
