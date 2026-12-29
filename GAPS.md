@@ -70,6 +70,8 @@ A profile is built under the exact model string a request names (`request --mode
 
 ### settled
 
+- `gated-models` `claude-sonnet-4-5` and `claude-opus-5`, the strings the end-to-end tier builds and judges beyond the probe name; the claim as the paragraph under [README's harness table](README.md#harnesses) states it
+  - `claude-opus-5-5` built inexact in one fenced probe on 2.1.353 (derived differs from live at `messages[1].output_config` on every member and turn, the binary carrying its row), so it stays unlisted; the nightly's provider check posts under `claude-opus-5`, the listed string the provider serves (`claude-sonnet-4-5` is retired on the API)
 - `billing-suffix` the billing header's `cc_version=2.1.353.<hex>` suffix is the first three hex digits of sha256 over the salt `59cf53e54c78` (in the binary), the 5th, 8th, and 21st characters of the conversation's first message (a missing one as `0`), and the version; the first message is the first user row not marked meta: the summary after a compaction, the turn's text on an empty history; measured on 18 texts and two summaries
 - `model-string` the request follows the model string the harness is asked for, so a profile is built under the exact string and serves it alone, and the derive copies no table of models: ten names probed in one fenced run each gave five request vectors (the layout of the context pieces, the budget, the betas, thinking, effort, max_tokens, the system prompt's text, eight tool descriptions)
   - an unknown id (`probe-model`, `claude-sonnet-9-9`) falls on the newest side with no budget; a dated or provider-prefixed spelling prints the raw id only where the model slot sits
@@ -232,6 +234,7 @@ Codex sends no system prompt, so the two runs' comparison has no prompt text; wh
 
 ### settled
 
+- `gated-models` none beyond the probe name; the claim as the paragraph under [README's harness table](README.md#harnesses) states it
 - `index` `exec resume <id>` reads the rollout file alone: a home holding only the file resumed, and a file stripped to its `session_meta`, `turn_context`, and `response_item` lines resumed too; an id with no file fails with "no rollout found for thread id"
 - `thread-created-at` Codex reads a thread's start back from its state DB in milliseconds and takes a count before 2020-01-01 as seconds (`epoch_millis_to_datetime` in `state/src/model/thread_metadata.rs`): a start before 2020 lists under a misread date but resumes; one before 1969-09-26T12:49:58.772Z falls outside its calendar and the resume fails with `invalid unix timestamp millis`. `to` refuses such a start by its path
   - measured to the millisecond: 58.772Z resumes, 58.771Z fails, 2019-06-01 resumes
@@ -427,6 +430,7 @@ The two runs' prompts agreed to the byte: none of these reaches the request.
 
 ### settled
 
+- `gated-models` none beyond the probe name; the claim as the paragraph under [README's harness table](README.md#harnesses) states it
 - `cut-replay` a response with an error or no finish word is replayed as a stream that ended early (runner/to-llm-message.ts assistant): a call that never ran goes with its result, unless its error names the call's input; after a non-abort error everything past the last local call that ran goes too; the suite's long member carries such a call, its stop reasons dropped, and derived equal to live
 - `errored-flag` the store holds a failed call by its `error` state alone (session/message-updater.ts) and replays it as an error result (runner/to-llm-message.ts), so an action marked `errored` without details, or carrying details with `errored: false`, is refused by name; the reader gives the flag back as true
 - `unnamed-action` every native call occupies a tool part and later events find it by call id (session/message-updater.ts), so an action the step's content never names, and a part naming an action the step lacks, are refused by name before a row is written
@@ -563,6 +567,7 @@ The 1.6.4 build of 2026-12-27 fetched the binary (the manifest named 1.6.4 and i
 
 Rows the fenced probes of 1.6.4 and 1.6.5 or the plug-in's own tests settled, each with the control that would have shown it false:
 
+- `gated-models` none beyond the probe name; the claim as the paragraph under [README's harness table](README.md#harnesses) states it
 - `home` `HOME` alone moves the store to `<home>/.gemini/antigravity-cli` (measured on 1.6.4 and 1.6.5; no page names a variable that moves it), so the placement's harness home and OS home are one directory, and the plug-in refuses a run or a derivation where they differ (held by test). Control: the fenced temp home held the conversation, and the real home was never read.
 - `resume` `agy --conversation <id> -p` continues a conversation inside the fence with nothing but the gateway reachable. Control: with loopback down the gateway call failed with "network is unreachable" and the run ended in ERROR_MESSAGE steps, so an attempt to leave the fence is loud.
   - a conversation verbatim wrote resumes the same way, and the captured request's messages are byte-equal to agy's own resume of the conversation it wrote itself, the local-time slot aside. Control: the same comparison against a run whose first user step lacked agy's configuration snapshot differed in one block, the settings change, so the comparison does see a missing field.

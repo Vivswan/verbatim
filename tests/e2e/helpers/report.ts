@@ -1,12 +1,11 @@
 // What one harness's run publishes: a verdict per check and the seconds each step took, as markdown for the job
-// summary (GITHUB_STEP_SUMMARY where GitHub names it, stdout otherwise), the measurement line on stdout for the
-// job's log, and the version the harness was green at as a step output (GITHUB_OUTPUT where named), which the
-// nightly's pin bump reads. The profile check's verdict logs its line as it is made.
+// summary (GITHUB_STEP_SUMMARY where GitHub names it, stdout otherwise), the measurement line of each profile built
+// on stdout for the job's log, and the version the harness was green at as a step output (GITHUB_OUTPUT where
+// named), which the nightly's pin bump reads. The profile check's verdict logs its line as it is made.
 import { appendFileSync } from "node:fs";
 import { fenced } from "../../../scripts/markdown.ts";
-import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import type { Drift } from "../../../src/profile/build/check.ts";
-import type { Profile } from "../../../src/profile/store/records.ts";
+import { type Profile, printProfileKey } from "../../../src/profile/store/records.ts";
 import { kinds, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 
 // The timing table's rows, in its order, every one shown even at 0 runs.
@@ -20,11 +19,6 @@ const STEPS = [
   "request --check",
   "cross",
 ] as const;
-
-// The lead of a summary's measurement line, and where the line sits in a rendered summary: under the title and its
-// blank line, so a line inside a fenced detail never passes for it.
-const MEASUREMENT = "- profile: ";
-const MEASUREMENT_LINE = 2;
 
 // The lead of the profile check's label.
 const CHECK = "profile check ";
@@ -52,6 +46,12 @@ interface CheckOutcome {
   readonly detail?: string;
 }
 
+/** One harness's summary: the markdown for the job summary, and the measurement line of each profile built, for the log. */
+export interface Summary {
+  readonly markdown: string;
+  readonly measurements: readonly string[];
+}
+
 function checkOutcome(checked: Checked): CheckOutcome {
   if (checked.failure !== undefined) return { text: "the rebuild failed", detail: checked.failure };
 
@@ -74,9 +74,17 @@ export function profileCheckVerdict(ref: string, checked: Checked): Verdict {
   return verdict(label, outcome.detail);
 }
 
-// What the build measured, one line: the profile's reference, its fence and os, and whether derived is exact.
+// What one build measured, one line: the profile's key, its fence and os, and whether derived is exact.
 function measurementLine(profile: Profile): string {
-  return `${MEASUREMENT}${printHarnessRef(profile.harness)}; fence: ${profile.fence}; os: ${profile.os}; derived_exact: ${profile.derived_exact}`;
+  return `- profile: ${printProfileKey(profile)}; fence: ${profile.fence}; os: ${profile.os}; derived_exact: ${profile.derived_exact}`;
+}
+
+// A profile's headline: its measurement line, then its gap lists by kind.
+function headlineOf(profile: Profile): string[] {
+  return [
+    measurementLine(profile),
+    `- slots: ${kinds(profile.gaps.slots)}; unstable spans: ${profile.gaps.unstable.length}; open: ${kinds(profile.gaps.open)}; unverified: ${kinds(profile.gaps.unverified)}; settled: ${kinds(profile.gaps.settled)}`,
+  ];
 }
 
 function detailBlock(entry: Verdict): string[] {
@@ -105,23 +113,16 @@ function timingTable(timings: readonly Timing[]): string[] {
 }
 
 /**
- * One harness's summary under its title: the profile's headline when a build produced one, one line per verdict,
- * the seconds each step took, then each detail under a fold.
+ * One harness's summary under its title: a headline per profile a build produced, in the builds' order, one line
+ * per verdict, the seconds each step took, then each detail under a fold; and the measurement lines on their own.
  */
 export function renderSummary(
   title: string,
-  profile: Profile | undefined,
+  profiles: readonly Profile[],
   verdicts: readonly Verdict[],
   timings: readonly Timing[],
-): string {
-  const headline =
-    profile === undefined
-      ? []
-      : [
-          measurementLine(profile),
-          `- slots: ${kinds(profile.gaps.slots)}; unstable spans: ${profile.gaps.unstable.length}; open: ${kinds(profile.gaps.open)}; unverified: ${kinds(profile.gaps.unverified)}; settled: ${kinds(profile.gaps.settled)}`,
-          "",
-        ];
+): Summary {
+  const headline = profiles.length === 0 ? [] : [...profiles.flatMap(headlineOf), ""];
   const lines = [
     `## ${title}`,
     "",
@@ -132,23 +133,22 @@ export function renderSummary(
     ...verdicts.flatMap(detailBlock),
   ];
 
-  return `${lines.join("\n")}\n`;
+  return { markdown: `${lines.join("\n")}\n`, measurements: profiles.map(measurementLine) };
 }
 
 /**
- * Append the markdown to the job summary where GitHub names one, its measurement line going to stdout as well, so
- * the job's log carries what the build measured; print it whole otherwise.
+ * Append the markdown to the job summary where GitHub names one, the measurement lines going to stdout as well, so
+ * the job's log carries what each build measured; print the markdown whole otherwise.
  */
-export function publishSummary(markdown: string): void {
+export function publishSummary(summary: Summary): void {
   const file = process.env.GITHUB_STEP_SUMMARY;
   if (file === undefined || file === "") {
-    process.stdout.write(markdown);
+    process.stdout.write(summary.markdown);
     return;
   }
 
-  appendFileSync(file, markdown);
-  const measurement = markdown.split("\n")[MEASUREMENT_LINE];
-  if (measurement?.startsWith(MEASUREMENT)) process.stdout.write(`${measurement}\n`);
+  appendFileSync(file, summary.markdown);
+  for (const line of summary.measurements) process.stdout.write(`${line}\n`);
 }
 
 /** Record a step output, `name=value`, where GitHub names the output file; nothing otherwise. */

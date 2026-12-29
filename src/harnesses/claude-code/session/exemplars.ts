@@ -28,7 +28,9 @@ const TOOL_RESULT_KIND = "tool_result";
 // The attachment row the harness writes for the model it runs under, whose identity names the catalog row it found:
 // a marketing name for a row it carries, none for a model it does not know.
 const MODEL_ATTACHMENT = "model";
-const CATALOG_KIND = "published-catalog";
+
+/** The gap kind a build reports when the probe's session shows no catalog row for the model it ran under, or none at all. */
+export const CATALOG_KIND = "published-catalog";
 // What the writer clones, plus the two records that carry the version's own system prompt.
 const CLONED_KINDS = new Set([
   USER_KIND,

@@ -160,9 +160,10 @@ test("a row's nested bullets come back with their marked text, their opening up 
       [
         "open",
         [
-          { kind: "system", bullets: [] },
+          { kind: "system", spans: [], bullets: [] },
           {
             kind: "atif-fields",
+            spans: [],
             bullets: [
               {
                 text: spanned(

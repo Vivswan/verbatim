@@ -104,7 +104,10 @@ export function disposition(unfetched: Unfetched, ci: boolean, under?: string): 
 export function unfetchedTest(name: string, heading: string, judged: Disposition): void {
   if ("failed" in judged) {
     test(`${name}: ${judged.failed}`, () => {
-      publishSummary(`## ${heading}\n\n- FAILED: ${judged.failed}\n`);
+      publishSummary({
+        markdown: `## ${heading}\n\n- FAILED: ${judged.failed}\n`,
+        measurements: [],
+      });
       throw new Error(judged.failed);
     });
 
@@ -112,7 +115,7 @@ export function unfetchedTest(name: string, heading: string, judged: Disposition
   }
 
   process.stderr.write(`${name}: skipped, ${judged.skipped}\n`);
-  publishSummary(`## ${heading}\n\n- skipped: ${judged.skipped}\n`);
+  publishSummary({ markdown: `## ${heading}\n\n- skipped: ${judged.skipped}\n`, measurements: [] });
   test.skip(`${name}: skipped, ${judged.skipped}`, () => {});
 }
 

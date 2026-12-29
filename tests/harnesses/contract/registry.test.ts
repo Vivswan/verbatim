@@ -11,6 +11,8 @@
 // ties to it: a plug-in registered without its README row or its GAPS.md section ships undocumented, and one
 // without its pin runs outside the release gate. The example is the template and sits in none of them. The check
 // takes the three texts, so the control plants each omission beside a mention that must not count.
+// The fourth is the model strings the same three places name per pinned harness: README's models cell and
+// GAPS.md's gated-models row must list exactly the pins', else a page claims a string no run proves or hides one.
 import { expect, test } from "bun:test";
 import {
   mkdirSync,
@@ -22,12 +24,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { pathsUnder } from "../../helpers/host/fs.ts";
-import { rowKindsUnder } from "../../helpers/repo/gaps_rows.ts";
-import { pinsOf } from "../../helpers/repo/pins.ts";
-import { harnessTable } from "../../helpers/repo/readme.ts";
+import { gatedModels, rowKindsUnder } from "../../helpers/repo/gaps_rows.ts";
+import { type ModelsReading, type Pin, pinsOf } from "../../helpers/repo/pins.ts";
+import { harnessTable, listedModels } from "../../helpers/repo/readme.ts";
 import { exampleProfile, sessionWith } from "../example/harness/fixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -89,7 +92,7 @@ function mentionsOutsideOwnFolder(root: string): string[] {
 /** What each of `names` lacks in the three places, one line per omission, in the names' order. */
 function unlisted(names: readonly string[], documents: Documents): string[] {
   const rows = harnessTable(documents.readme)?.rows;
-  const pinned = new Set(pinsOf(documents.pins).map(([plugin]) => plugin.name));
+  const pinned = new Set(pinsOf(documents.pins).map((pin) => pin.plugin.name));
   const places: readonly [place: string, has: (name: string) => boolean][] = [
     ["its row in README.md's harness table", (name) => rows?.has(name) === true],
     ["its ## section in GAPS.md", (name) => rowKindsUnder(documents.gaps, name) !== undefined],
@@ -104,6 +107,37 @@ function unlisted(names: readonly string[], documents: Documents): string[] {
   }
 
   return findings;
+}
+
+function listed(models: readonly string[]): string {
+  return models.length === 0 ? "none" : models.join(", ");
+}
+
+// What a page's reading of one harness's strings holds against its pin: the reading's own failure, or the two lists
+// where they differ; nothing where they agree.
+function disagreement(
+  pin: Pin,
+  page: string,
+  place: string,
+  read: ModelsReading,
+): string | undefined {
+  const name = pin.plugin.name;
+  if (read.failure !== undefined) return `${name}: ${read.failure}`;
+  if (isDeepStrictEqual(read.models, pin.models)) return undefined;
+
+  return `${name}: ${page}'s ${place} lists ${listed(read.models)}; the pins list ${listed(pin.models)}`;
+}
+
+/** Where README's models cell or GAPS.md's gated-models row of a pinned harness differs from its pin, one line each, in the pins' order. */
+function modelsDisagreements(documents: Documents): string[] {
+  return pinsOf(documents.pins).flatMap((pin) => {
+    const name = pin.plugin.name;
+
+    return [
+      disagreement(pin, "README.md", "models cell", listedModels(documents.readme, name)),
+      disagreement(pin, "GAPS.md", "gated-models row", gatedModels(documents.gaps, name)),
+    ].filter((line) => line !== undefined);
+  });
 }
 
 function documentsUnder(root: string): Documents {
@@ -242,12 +276,74 @@ test("the controls: each omission is named, and a mention outside the three plac
       "- `model` the model id",
       "",
     ].join("\n"),
-    pins: '{ "opencode": "1.0.0", "claude-code": "2.0.0" }',
+    pins: '{ "opencode": { "version": "1.0.0", "models": [] }, "claude-code": { "version": "2.0.0", "models": [] } }',
   };
 
   expect(unlisted(["opencode", "claude-code", "codex"], documents)).toEqual([
     "claude-code lacks its row in README.md's harness table",
     "codex lacks its ## section in GAPS.md",
     `codex lacks its pin in ${PINS_FILE}`,
+  ]);
+});
+
+test("README's models cell and GAPS.md's gated-models row of every pinned harness list the pins' strings, which the gate builds and judges beyond the probe name", () => {
+  expect(modelsDisagreements(documentsUnder(REPO_ROOT))).toEqual([]);
+});
+
+// Hand-written pages over registered names: a string missing from a cell, one extra in a cell and a row, one
+// misspelled in a row, and a section without the row, each named with both lists where there are two.
+test("the controls: a missing, an extra, a misspelled, and an absent list are each named against the pins", () => {
+  const documents: Documents = {
+    readme: [
+      "## Harnesses",
+      "",
+      "| Harness       | `request` (next turn)                           | `models` (gated)       |",
+      "| ------------- | ----------------------------------------------- | ---------------------- |",
+      "| `claude-code` | [`--live`; derived served](GAPS.md#claude-code) | `claude-sonnet-4-5`    |",
+      "| `codex`       | [`--live`; derived served](GAPS.md#codex)       | probe name only        |",
+      "| `opencode`    | [`--live`; derived served](GAPS.md#opencode)    | `gpt-5`, `gpt-5-mini`  |",
+      "| `antigravity` | [`--live`; derived served](GAPS.md#antigravity) | probe name only        |",
+      "",
+    ].join("\n"),
+    gaps: [
+      "## claude-code",
+      "",
+      "### settled",
+      "",
+      "- `gated-models` `claude-sonnet-4-5` and `claude-opus-5`",
+      "",
+      "## codex",
+      "",
+      "### settled",
+      "",
+      "- `gated-models` `gpt-5`",
+      "",
+      "## opencode",
+      "",
+      "### settled",
+      "",
+      "- `gated-models` `gpt-5-mimi`",
+      "",
+      "## antigravity",
+      "",
+      "### settled",
+      "",
+      "- `billing` no gated-models row",
+      "",
+    ].join("\n"),
+    pins: JSON.stringify({
+      "claude-code": { version: "2.0.0", models: ["claude-sonnet-4-5", "claude-opus-5"] },
+      codex: { version: "1.0.0", models: [] },
+      opencode: { version: "1.0.0", models: ["gpt-5-mini"] },
+      antigravity: { version: "1.0.0", models: [] },
+    }),
+  };
+
+  expect(modelsDisagreements(documents)).toEqual([
+    "claude-code: README.md's models cell lists claude-sonnet-4-5; the pins list claude-sonnet-4-5, claude-opus-5",
+    "codex: GAPS.md's gated-models row lists gpt-5; the pins list none",
+    "opencode: README.md's models cell lists gpt-5, gpt-5-mini; the pins list gpt-5-mini",
+    "opencode: GAPS.md's gated-models row lists gpt-5-mimi; the pins list gpt-5-mini",
+    "antigravity: GAPS.md antigravity has 0 - `gated-models` rows under ### settled, not one",
   ]);
 });

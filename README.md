@@ -162,19 +162,23 @@ verbatim request --live        the real binary, exact by construction
 
 ## Harnesses
 
-| Harness       | `to` (ATIF to session)     | `from` (session to ATIF)   | `request` (next turn)                           |
-| ------------- | -------------------------- | -------------------------- | ----------------------------------------------- |
-| `claude-code` | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code) | [`--live`; derived served](GAPS.md#claude-code) |
-| `codex`       | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)       | [`--live`; derived served](GAPS.md#codex)       |
-| `opencode`    | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived served](GAPS.md#opencode)    |
-| `antigravity` | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived served](GAPS.md#antigravity) |
+| Harness       | `to` (ATIF to session)     | `from` (session to ATIF)   | `request` (next turn)                           | `models` (gated)                     |
+| ------------- | -------------------------- | -------------------------- | ----------------------------------------------- | ------------------------------------ |
+| `claude-code` | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code) | [`--live`; derived served](GAPS.md#claude-code) | `claude-sonnet-4-5`, `claude-opus-5` |
+| `codex`       | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)       | [`--live`; derived served](GAPS.md#codex)       | probe name only                      |
+| `opencode`    | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived served](GAPS.md#opencode)    | probe name only                      |
+| `antigravity` | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived served](GAPS.md#antigravity) | probe name only                      |
 
 The gate is the profile a build writes: derived `request` is served while that profile's `open` list is empty and refuses naming its kinds otherwise.
 
-Claude Code's request follows the model string it is asked for (GAPS `model-string`), so its profile is built under the exact string a request names and serves that string alone; another string builds its own on first use, or ahead with `prefetch --model`.
+Claude Code's request follows the model string it is asked for (GAPS `model-string`), so its profile is built under the exact string a request names and serves that string alone.
 
 GAPS.md records what the builds measured, and each harness's `open` list there holds what stayed open at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
 
-The `request` cell above follows that measurement: the end-to-end tier builds each harness's profile at its pinned version and fails when the cell says derived is served and the profile is not exact, or the reverse.
+The `request` cell above follows that measurement: the end-to-end tier builds each harness's profiles at its pinned version, under the probe name and under each string its `models` cell lists, and fails when the cell says derived is served and any of them is not exact, or the reverse.
+
+The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/gate/pins.json): for each, the gate requires the derived request body to equal the live one on the probe suite, inside the fence, at the pinned version.
+
+Any other string builds its own profile on first use where its version is installed (`prefetch --model` builds it ahead, a named version fetched for the build). Derived `request` is refused under it until that profile is exact; `--live` and `--check` run either way.
 
 ATIF v2.0 is read and written; v1.8 is read. [GAPS.md](GAPS.md) says, per harness, what is filled by rule, what varies run to run, what is open, and what no run has verified. [CONTRIBUTING.md](https://github.com/Vivswan/verbatim/blob/main/CONTRIBUTING.md) says how to work in the repository and how a harness is added.

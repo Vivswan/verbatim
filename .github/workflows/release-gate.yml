@@ -62,9 +62,9 @@ jobs:
           echo "VERBATIM_E2E_CACHE=$RUNNER_TEMP/verbatim-cache" >> "$GITHUB_ENV"
 
       # The pins file stays whole, since the cross member converts each other pinned harness's session into this one;
-      # the job's harness is named by VERBATIM_E2E_HARNESS above. At latest its pin alone reads `latest`, which the
-      # test resolves to the newest release; the sources stay at their pins, so what this job proves of them is what
-      # the pins file says.
+      # the job's harness is named by VERBATIM_E2E_HARNESS above. At latest its pin's version alone reads `latest`,
+      # which the test resolves to the newest release, its models staying listed; the sources stay at their pins, so
+      # what this job proves of them is what the pins file says.
       #
       # A source whose vendor no longer serves its pin (antigravity's installer offers only its manifest's version) is
       # the one cross pair a latest job skips, named in the summary and the log, so the pin bump can move the pin; the
@@ -77,10 +77,10 @@ jobs:
         run: |
           echo "pins=$PINS" >> "$GITHUB_OUTPUT"
           jq --arg harness "$HARNESS" --arg latest "$LATEST" \
-            'if $latest == "true" then .[$harness] = "latest" else . end' \
+            'if $latest == "true" then .[$harness].version = "latest" else . end' \
             tests/e2e/gate/pins.json > "$RUNNER_TEMP/pins.json"
           mv "$RUNNER_TEMP/pins.json" tests/e2e/gate/pins.json
-          echo "version=$(jq -r --arg harness "$HARNESS" '.[$harness]' tests/e2e/gate/pins.json)" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r --arg harness "$HARNESS" '.[$harness].version' tests/e2e/gate/pins.json)" >> "$GITHUB_OUTPUT"
 
       # Every job fetches the same set, the subject's binary and the sources', so one cache entry keyed by the pins
       # file as committed (hashed above, before the rewrite) serves them all; a changed pin restores the newest entry
@@ -110,8 +110,10 @@ jobs:
       # The live request of the harness, rendered by verbatim's Anthropic dialect, at one output token, through the
       # shipped bundle under the node the package requires, as a user runs it. The fixture carries no extension
       # namespace and no field a store refuses, so every harness writes it as it is. The model is the request's own
-      # slot, since the provider serves none the fixture names, and the three sampling fields go, since the API
-      # version the step names rejects them while a harness on an older version still sends them.
+      # slot, since the provider serves none the fixture names: a string the provider serves, and one claude-code's
+      # pin lists, so that job reuses the profile the gate built while the others build theirs on first use
+      # (claude-code's GAPS.md gated-models row says why not the other two strings). The three sampling fields go,
+      # since the API version the step names rejects them while a harness on an older version still sends them.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: inputs.provider && steps.e2e.outputs[matrix.harness] != ''
         with:
@@ -127,7 +129,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           VERSION: ${{ steps.e2e.outputs[matrix.harness] }}
           PIN: ${{ steps.pin.outputs.version }}
-          MODEL: claude-opus-5-5
+          MODEL: claude-opus-5
         run: |
           if [ -z "$ANTHROPIC_API_KEY" ]; then
             echo "::notice::ANTHROPIC_API_KEY is not set; the provider check stands down"

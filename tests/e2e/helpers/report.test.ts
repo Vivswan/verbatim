@@ -1,9 +1,9 @@
 // The timing table a reader of the job summary gets: each row aggregates the runs of its step alone, every step has
 // a row even with no run, and a step that did not run shows no slowest, since a 0.0 there would read as measured.
 //
-// What the job's log gets, which nothing else enforces: the measurement line, the one place outside GitHub's UI the
-// measurement can be read from, and nothing else of a summary while GitHub names a file; and the profile check's
-// line, written as its verdict is made.
+// What the job's log gets, which nothing else enforces: the measurement line of each profile built, the one place
+// outside GitHub's UI the measurement can be read from, and nothing else of a summary while GitHub names a file; and
+// the profile check's line, written as its verdict is made.
 //
 // The profile check's two readings, on the example, since no real harness builds here: a rebuild of a profile the
 // example built is no drift, and a prompt planted into the stored profile is drift named at its path. The example
@@ -29,7 +29,7 @@ import { profileCheckVerdict, publishSummary, renderSummary } from "./report.ts"
 test("the summary's timing table aggregates each step's own runs and shows no slowest for a step that did not run", () => {
   const summary = renderSummary(
     "example@1.0.0",
-    undefined,
+    [],
     [{ label: "prefetch example@1.0.0 builds the profile inside a fence", ok: true }],
     [
       { step: "prefetch", seconds: 30.94 },
@@ -39,7 +39,7 @@ test("the summary's timing table aggregates each step's own runs and shows no sl
     ],
   );
 
-  expect(summary.split("\n").filter((line) => line.startsWith("| "))).toEqual([
+  expect(summary.markdown.split("\n").filter((line) => line.startsWith("| "))).toEqual([
     "| step | runs | total (s) | slowest (s) |",
     "| --- | ---: | ---: | ---: |",
     "| prefetch | 1 | 30.9 | 30.9 |",
@@ -53,13 +53,13 @@ test("the summary's timing table aggregates each step's own runs and shows no sl
   ]);
 });
 
-test("the summary goes whole to the file GitHub names and its measurement line alone to stdout, a diff line in a detail never passing for it, a summary with no profile sending nothing; with no file the whole summary is printed", async () => {
+test("the summary goes whole to the file GitHub names and its measurement lines alone to stdout, one per profile, no profile sending nothing; with no file the whole summary is printed", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-report-"));
   using write = spyOn(process.stdout, "write").mockReturnValue(true);
   const file = join(scratch.path, "summary.md");
   const summary = renderSummary(
     "example@1.0.0",
-    exampleProfile(),
+    [exampleProfile(), exampleProfile({ model: "claude-opus-5" }, ["messages"])],
     [
       {
         label: "request --check fresh --turn",
@@ -72,7 +72,7 @@ test("the summary goes whole to the file GitHub names and its measurement line a
 
   const unbuilt = renderSummary(
     "example@1.0.0",
-    undefined,
+    [],
     [
       {
         label: "prefetch example@1.0.0 builds the profile",
@@ -89,10 +89,17 @@ test("the summary goes whole to the file GitHub names and its measurement line a
   });
   await withVariable("GITHUB_STEP_SUMMARY", undefined, async () => publishSummary(summary));
 
-  expect(readFileSync(file, "utf8")).toBe(`${summary}${unbuilt}`);
+  expect(readFileSync(file, "utf8")).toBe(`${summary.markdown}${unbuilt.markdown}`);
+  // The headline block is the paragraph under the title; a diff line in a detail further down spells the lead too.
+  const headline = summary.markdown.split("\n\n")[1] ?? "";
+  expect(headline.split("\n").filter((line) => line.startsWith("- profile: "))).toEqual([
+    ...summary.measurements,
+  ]);
+  expect(unbuilt.markdown.split("\n\n")[1]).not.toContain("- profile: ");
   expect(write.mock.calls.map(([chunk]) => String(chunk))).toEqual([
-    "- profile: example@1.0.0; fence: none; os: linux; derived_exact: true\n",
-    summary,
+    "- profile: example@1.0.0 --model probe-model; fence: none; os: linux; derived_exact: true\n",
+    "- profile: example@1.0.0 --model claude-opus-5; fence: none; os: linux; derived_exact: false\n",
+    summary.markdown,
   ]);
 });
 

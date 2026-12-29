@@ -1,6 +1,6 @@
 {
-  "antigravity": "1.6.5",
-  "claude-code": "2.1.353",
-  "codex": "0.179.0",
-  "opencode": "2.6.7"
+  "antigravity": { "version": "1.6.5", "models": [] },
+  "claude-code": { "version": "2.1.353", "models": ["claude-sonnet-4-5", "claude-opus-5"] },
+  "codex": { "version": "0.179.0", "models": [] },
+  "opencode": { "version": "2.6.7", "models": [] }
 }

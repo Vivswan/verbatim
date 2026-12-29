@@ -9,12 +9,12 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isJsonObject } from "../src/shared/json.ts";
+import { biomeFormatted } from "./biome.ts";
 import { BUNDLE_TARGET, BUNDLES, type Bundle, REPO_ROOT } from "./bundle_entries.ts";
 import { fenced } from "./markdown.ts";
 
 const NOTICES_NAME = "THIRD_PARTY_NOTICES.md";
 const NOTICES = join(REPO_ROOT, NOTICES_NAME);
-const BIOME = join(REPO_ROOT, "node_modules", ".bin", "biome");
 const MODULES = "/node_modules/";
 const REGISTRY = "https://www.npmjs.com/package";
 // A license, copying, or notice file at a package's root, in any case and with any suffix: LICENSE, license.md,
@@ -141,20 +141,6 @@ function region(packages: readonly BundledPackage[]): string {
   return [BEGIN, table, ...packages.map(section), END].join("\n\n");
 }
 
-// The repository's own biome over the whole document, the way `biome ci` reads it.
-function formatted(document: string): string {
-  const argv = [process.execPath, BIOME, "format", "--stdin-file-path", NOTICES_NAME];
-  const biome = Bun.spawnSync(argv, {
-    cwd: REPO_ROOT,
-    stdin: Buffer.from(document),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (biome.exitCode !== 0) throw new Error(`biome format failed:\n${biome.stderr.toString()}`);
-
-  return biome.stdout.toString();
-}
-
 /** `document` with the region between the markers replaced by the notices of `packages` and formatted by biome; a document without both markers is refused. */
 export function withNotices(document: string, packages: readonly BundledPackage[]): string {
   const begin = document.indexOf(BEGIN);
@@ -163,7 +149,10 @@ export function withNotices(document: string, packages: readonly BundledPackage[
     throw new Error(`the document has no region opened by ${BEGIN} and closed by ${END}`);
   }
 
-  return formatted(document.slice(0, begin) + region(packages) + document.slice(end + END.length));
+  return biomeFormatted(
+    NOTICES_NAME,
+    document.slice(0, begin) + region(packages) + document.slice(end + END.length),
+  );
 }
 
 if (import.meta.main) {

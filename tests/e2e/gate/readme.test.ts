@@ -1,7 +1,8 @@
 // README.md's harness table, held to the measurement: the `request` cell of each pinned harness says derived is
-// served exactly when the profile built at that pin is exact (tests/helpers/repo/readme.ts). The profile is the one
-// harness.test.ts builds into the cache, read back through `prefetch` without `--rebuild`, which builds it where this
-// file runs first; a build that ran with no fence is refused, as there.
+// served exactly when every profile built at that pin is exact (tests/helpers/repo/readme.ts), one per model string
+// the pin lists after the probe name. Each profile is the one harness.test.ts builds into the cache, read back
+// through `prefetch` without `--rebuild`, which builds it where this file runs first; a build that ran with no fence
+// is refused, as there.
 //
 // A binary the tier cannot have is judged by the helper's one rule, as harness.test.ts judges its subject, the line
 // in the test's name either way. Five variables shape a run, read as harness.test.ts reads them: CI,
@@ -13,17 +14,21 @@ import { join, resolve } from "node:path";
 import { createCommand } from "commander";
 import { fenced } from "../../../scripts/markdown.ts";
 import { isolateOption } from "../../../src/cli/app/util.ts";
-import { type Harness, printHarnessRef } from "../../../src/harnesses/contract/records.ts";
-import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
-import { readProfile } from "../../../src/profile/store/store.ts";
-import type { HarnessId } from "../../../src/request/records.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import {
+  PROBE_MODEL,
+  type Profile,
+  type ProfileKey,
+  printProfileKey,
+} from "../../../src/profile/store/records.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
 import { pathWith } from "../../helpers/host/env.ts";
-import { pinsOf } from "../../helpers/repo/pins.ts";
+import { type Pin, pinsOf } from "../../helpers/repo/pins.ts";
 import { requestCellVerdict } from "../../helpers/repo/readme.ts";
-import { type Verdict, verdict } from "../../helpers/repo/verdict.ts";
+import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 import { disposition, resolveBinary, unfetchedTest } from "../helpers/binary.ts";
 import { publishSummary } from "../helpers/report.ts";
+import { prefetchedProfile } from "../helpers/request.ts";
 
 function givenDir(variable: string): string | undefined {
   const value = process.env[variable];
@@ -47,10 +52,10 @@ const CACHE = givenDir("VERBATIM_E2E_CACHE") ?? join(HOME, ".cache");
 const BUILD_TIMEOUT_MS = 30 * 60 * 1000;
 
 // The pins this run is about: the one VERBATIM_E2E_HARNESS names, refused when the pins file does not pin it, else every pin.
-function subjects(): [Harness, string][] {
+function subjects(): Pin[] {
   if (SUBJECT === undefined || SUBJECT === "") return PINS;
 
-  const named = PINS.filter(([plugin]) => plugin.name === SUBJECT);
+  const named = PINS.filter((pin) => pin.plugin.name === SUBJECT);
   if (named.length === 0) {
     throw new Error(
       `VERBATIM_E2E_HARNESS names ${SUBJECT}, which tests/e2e/gate/pins.json does not pin`,
@@ -60,41 +65,57 @@ function subjects(): [Harness, string][] {
   return named;
 }
 
-function summaryOf(title: string, result: Verdict): string {
-  const lines = [`## ${title}: README.md`, "", `- ${result.ok ? "ok" : "FAILED"}: ${result.label}`];
-  if (result.detail !== undefined) lines.push("", fenced(result.detail));
+function summaryOf(title: string, results: readonly Verdict[]): string {
+  const lines = [
+    `## ${title}: README.md`,
+    "",
+    ...results.map((result) => `- ${result.ok ? "ok" : "FAILED"}: ${result.label}`),
+    ...results.flatMap((result) =>
+      result.detail === undefined ? [] : ["", fenced(result.detail)],
+    ),
+  ];
 
   return `${lines.join("\n")}\n`;
 }
 
-// The cell's verdict against the profile prefetch made exist in the cache; prefetch's own refusal, or a profile
-// built with no fence, whichever file built it, is the verdict instead.
-async function measured(title: string, harness: HarnessId): Promise<Verdict> {
-  const ref = printHarnessRef(harness);
+// Every model string's profile made to exist in the cache (whichever file built it) and read, then the cell judged
+// once against all of them; a string whose profile could not be had is a verdict of its own, and the cell goes
+// unjudged, since the evidence is short.
+async function cellVerdicts(
+  title: string,
+  harness: ProfileKey["harness"],
+  models: readonly string[],
+): Promise<Verdict[]> {
   const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
-  const outcome = await verbatimWith(env, "prefetch", ref, "--isolate", ISOLATE);
-  if (outcome.code !== 0) {
-    return verdict(
-      `prefetch ${ref} makes the profile exist`,
-      `verbatim prefetch exited ${outcome.code}:\n${outcome.stderr}`,
+  const verdicts: Verdict[] = [];
+  const profiles: Profile[] = [];
+  for (const model of [PROBE_MODEL, ...models]) {
+    const key = { harness, model };
+    const built = await prefetchedProfile(
+      (command, ...flags) => verbatimWith(env, command, ...flags),
+      key,
+      CACHE,
+      ISOLATE,
+      false,
     );
+    if (built.profile === undefined) {
+      verdicts.push(
+        verdict(`prefetch ${printProfileKey(key)} makes the profile exist`, built.failure),
+      );
+    } else {
+      profiles.push(built.profile);
+    }
   }
 
-  const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: CACHE }), {
-    harness,
-    model: PROBE_MODEL,
-  });
-  if (profile.fence === "none") {
-    return verdict(
-      `prefetch ${ref} built the profile inside a fence`,
-      `the build ran with no fence, so the harness could reach the network:\n${outcome.stderr}`,
-    );
+  const [first, ...rest] = profiles;
+  if (verdicts.length === 0 && first !== undefined) {
+    verdicts.push(requestCellVerdict([first, ...rest], README));
   }
 
-  return requestCellVerdict(profile, README);
+  return verdicts;
 }
 
-for (const [plugin, pin] of subjects()) {
+for (const { plugin, version: pin, models } of subjects()) {
   const title = printHarnessRef({ name: plugin.name, version: pin });
   const resolution = await resolveBinary(plugin, pin, join(BINARIES, title));
   if ("cause" in resolution) {
@@ -108,12 +129,16 @@ for (const [plugin, pin] of subjects()) {
 
   const harness = { name: plugin.name, version: resolution.binary.version };
   test(
-    `${title}: README.md's request cell follows the profile built at the pin`,
+    `${title}: README.md's request cell follows every profile built at the pin`,
     async () => {
-      const result = await measured(title, harness);
-      publishSummary(summaryOf(title, result));
+      const results = await cellVerdicts(title, harness, models);
+      publishSummary({ markdown: summaryOf(title, results), measurements: [] });
 
-      expect(result.ok, result.detail).toBe(true);
+      expect(
+        failed(results).map((result) =>
+          result.detail === undefined ? result.label : `${result.label}: ${result.detail}`,
+        ),
+      ).toEqual([]);
     },
     BUILD_TIMEOUT_MS,
   );

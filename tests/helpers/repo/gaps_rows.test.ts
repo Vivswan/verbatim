@@ -4,11 +4,14 @@
 //   which the kind check never visits (32 rows once sat in two section intros)
 // - a kind a list holds twice, which rowKindsUnder folds into one, the reader the kind check and the harness tests use
 // - a `##` heading the registry does not name, read by no test, or one heading two sections, which rowsUnder merges
+// The `gated-models` row's reading, which the registry census holds to the pins: the row's own code spans past its
+// kind are the strings, a bullet's spans and a span spelled as text count for nothing, and a section without the
+// row, or with two, or a page without the section, fails by name.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
-import { ownNameOf, repeatedKinds, sectionsOf, strayRows } from "./gaps_rows.ts";
+import { gatedModels, ownNameOf, repeatedKinds, sectionsOf, strayRows } from "./gaps_rows.ts";
 
 const GAPS = readFileSync(resolve(import.meta.dir, "../../../GAPS.md"), "utf8");
 
@@ -94,4 +97,48 @@ test.each([
   ["step.content", "step.content", "a list named whole keeps its key"],
 ])("ownNameOf(%s) is %s: %s", (key, name) => {
   expect(ownNameOf(key)).toBe(name);
+});
+
+const GATED = [
+  "# Gaps",
+  "",
+  "## alpha",
+  "",
+  "### settled",
+  "",
+  "- `gated-models` `a-1` and `a-2`, as the models column of README's harness table lists them",
+  "  - a bullet naming `a-3` counts for nothing",
+  "- `billing` a row after it",
+  "",
+  "## beta",
+  "",
+  "### settled",
+  "",
+  "- `gated-models` none beyond the probe name; a \\`span\\` spelled as text counts for nothing",
+  "",
+  "## gamma",
+  "",
+  "### settled",
+  "",
+  "- `gated-models` `g-1`",
+  "- `gated-models` `g-2`",
+  "",
+  "## delta",
+  "",
+  "### settled",
+  "",
+  "- `billing` no gated-models row here",
+  "",
+].join("\n");
+
+test("the gated-models row reads as its own code spans past the kind, none where it names none; a bullet's spans and a span spelled as text count for nothing; a section without the row, with two, or absent fails by name", () => {
+  expect(gatedModels(GATED, "alpha")).toEqual({ models: ["a-1", "a-2"] });
+  expect(gatedModels(GATED, "beta")).toEqual({ models: [] });
+  expect(gatedModels(GATED, "gamma")).toEqual({
+    failure: "GAPS.md gamma has 2 - `gated-models` rows under ### settled, not one",
+  });
+  expect(gatedModels(GATED, "delta")).toEqual({
+    failure: "GAPS.md delta has 0 - `gated-models` rows under ### settled, not one",
+  });
+  expect(gatedModels(GATED, "epsilon")).toEqual({ failure: "GAPS.md has no ## epsilon section" });
 });

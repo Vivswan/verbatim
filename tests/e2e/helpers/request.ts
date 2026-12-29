@@ -1,9 +1,13 @@
-// What the CLI prints, read back for the gate: a call's refusal, the neutral request `verbatim request` prints with
-// no `--as` (src/request/records.ts `Request`), and the verdict on `--check --drop-unsupported` over a suite member
-// as given. `to` and `request` write the session by one rule, so the check must list the paths `to` listed for the
-// same member; what else each reading asks for is its function's own.
+// What the CLI prints, read back for the gate: a call's refusal, the profile a `prefetch` made exist, the neutral
+// request `verbatim request` prints with no `--as` (src/request/records.ts `Request`), and the verdict on
+// `--check --drop-unsupported` over a suite member as given. `to` and `request` write the session by one rule, so the
+// check must list the paths `to` listed for the same member; what else each reading asks for is its function's own.
 import { isDeepStrictEqual } from "node:util";
 import { EXIT_DRIFT, EXIT_OK } from "../../../src/cli/app/records.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import { cacheRoot, type Profile, type ProfileKey } from "../../../src/profile/store/records.ts";
+import { readProfile } from "../../../src/profile/store/store.ts";
+import type { FenceChoice } from "../../../src/sandbox/fence/select/records.ts";
 import type { Collected } from "../../../src/sandbox/process/util.ts";
 import { isJsonObject, type JsonObject, parsedObject } from "../../../src/shared/json.ts";
 import { droppedPaths } from "../../helpers/atif/dropped.ts";
@@ -14,6 +18,14 @@ const UNDROPPED =
 
 /** The commands the tier runs; `request` is one step per mode flag in the timing table. */
 export type Command = "prefetch" | "to" | "from" | "request";
+
+/** `verbatim <command> <flags>` in a harness's environment. */
+export type Run = (command: Command, ...flags: string[]) => Promise<Collected>;
+
+/** What a prefetch came to: the profile it made exist, or why there is none. */
+export type Built =
+  | { readonly profile: Profile; readonly failure?: never }
+  | { readonly profile?: never; readonly failure: string };
 
 /** The refusal a `verbatim <command>` call's exit is, with its stderr, or nothing when it exited 0. */
 export function refusal(command: Command, outcome: Collected): string | undefined {
@@ -37,6 +49,40 @@ export function neutralRequest(text: string): JsonObject | undefined {
     isJsonObject(value.params);
 
   return neutral ? value : undefined;
+}
+
+/**
+ * The profile `verbatim prefetch` makes exist under `key` through `run`, inside the fence `isolate` names, built
+ * again when `rebuild` even where `cache` holds one, and read back from `cache`: prefetch's own refusal is the
+ * failure, and so is a build that ran with no fence, since the harness could then reach the network.
+ */
+export async function prefetchedProfile(
+  run: Run,
+  key: ProfileKey,
+  cache: string,
+  isolate: FenceChoice,
+  rebuild: boolean,
+): Promise<Built> {
+  const outcome = await run(
+    "prefetch",
+    printHarnessRef(key.harness),
+    "--model",
+    key.model,
+    ...(rebuild ? ["--rebuild"] : []),
+    "--isolate",
+    isolate,
+  );
+  const failure = refusal("prefetch", outcome);
+  if (failure !== undefined) return { failure };
+
+  const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: cache }), key);
+  if (profile.fence === "none") {
+    return {
+      failure: `the build ran with no fence, so the harness could reach the network:\n${outcome.stderr}`,
+    };
+  }
+
+  return { profile };
 }
 
 function listed(paths: readonly string[]): string {

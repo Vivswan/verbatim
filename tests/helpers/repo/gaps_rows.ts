@@ -3,7 +3,7 @@
 // a plug-in's unstable rules are held to them); the harness tests and the end-to-end tier read the `atif-fields`
 // row's bullets, by their openings and code-span names and by their text; the cross-harness test reads the
 // `cross-harness` row's bullets as lines and spells them here from its measurement, so the page and the test share
-// one grammar.
+// one grammar; the registry census reads the `gated-models` row's own code spans as the strings the pins list.
 //
 // The page's grammar: a heading's whole text names a harness or a list, any heading ends the list before it, and
 // one above the harness level ends the section. A row is a top-level item opening with a code span, which names
@@ -16,6 +16,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
+import type { ModelsReading } from "./pins.ts";
 
 /**
  * The character a bullet's text wraps each code span in, a private-use character no page spells, so a reader of
@@ -34,9 +35,10 @@ export interface Bullet {
   readonly names: readonly string[];
 }
 
-/** A row: the kind its opening code span names, and the bullets nested under it, in order. */
+/** A row: the kind its opening code span names, the code spans of its own text past the kind, and the bullets nested under it, each in order. */
 export interface Row {
   readonly kind: string;
+  readonly spans: readonly string[];
   readonly bullets: readonly Bullet[];
 }
 
@@ -57,6 +59,7 @@ export interface Placed extends Located {
 }
 
 interface WalkedRow extends Located {
+  readonly spans: readonly string[];
   readonly bullets: readonly Bullet[];
 }
 
@@ -87,10 +90,11 @@ export const LISTS = ["slots", "unstable", "open", "unverified", "settled"] as c
 // The list names as a set, for the walk's membership test.
 const LIST_NAMES: ReadonlySet<string> = new Set(LISTS);
 
-// The rows whose bullets the tests read, and the list both sit in: settled kinds, as every harness's section and
-// the intro have them.
+// The rows whose bullets or spans the tests read, and the list all three sit in: settled kinds, as every harness's
+// section and the intro have them.
 const ATIF_FIELDS_KIND = "atif-fields";
 const CROSS_HARNESS_KIND = "cross-harness";
+const GATED_MODELS_KIND = "gated-models";
 const SETTLED_LIST = "settled";
 
 /** The bullet naming what the store rewrites on read back. */
@@ -99,9 +103,11 @@ export const OWN_BULLET = "the store's own on read back:";
 /** The bullet naming what the store fills when the document names none. */
 export const FILLED_BULLET = "the store's own where the document names none:";
 
-// A heading, row, or bullet token, as the renderer's callbacks emit them between two more private-use characters.
+// A heading, row, or bullet token, as the renderer's callbacks emit them between two more private-use characters;
+// a row's token carries the row's own text, its bullets' tokens following it.
 const TOKEN =
   /\uE001H(\d):([^\uE002]*)\uE002|\uE001R:([^\uE002]*)\uE002|\uE001B:([^\uE002]*)\uE002/g;
+const BULLET_TOKEN = /\uE001B:[^\uE002]*\uE002/g;
 
 /** A code span as a bullet's text marks it, the span's text its one group; built from the mark, for every reader. */
 export const SPAN = new RegExp(`${SPAN_MARK}([^${SPAN_MARK}]*)${SPAN_MARK}`, "g");
@@ -126,12 +132,6 @@ const RECORD_KINDS: Readonly<Record<string, string>> = {
   output: "part",
 };
 
-function kindOpening(item: string): string | undefined {
-  if (!item.startsWith(SPAN_MARK)) return undefined;
-
-  return item.slice(SPAN_MARK.length, item.indexOf(SPAN_MARK, SPAN_MARK.length));
-}
-
 function tokensOf(markdown: string): string {
   return Bun.markdown.render(markdown, {
     heading: (children, { level }) => `\uE001H${level}:${children}\uE002`,
@@ -144,19 +144,23 @@ function tokensOf(markdown: string): string {
       if (depth === 1) return `\uE001B:${children}\uE002`;
       if (depth !== 0) return "";
 
-      const kind = kindOpening(children);
+      const own = children.replace(BULLET_TOKEN, "");
+      if (!own.startsWith(SPAN_MARK)) return "";
 
-      return kind === undefined ? "" : `\uE001R:${kind}\uE002${children}`;
+      return `\uE001R:${own}\uE002${children.match(BULLET_TOKEN)?.join("") ?? ""}`;
     },
   });
+}
+
+// The code spans of a token's text, in order, as the renderer marked them.
+function spansOf(text: string): string[] {
+  return [...text.matchAll(SPAN)].map((match) => match[1] ?? "");
 }
 
 // A bullet from its token, the spans the renderer marked still marked: they are the names, and the opening
 // spells them in backticks.
 function bulletOf(text: string): Bullet {
-  const names = [...text.matchAll(SPAN)]
-    .map((match) => match[1] ?? "")
-    .filter((name) => NAME.test(name));
+  const names = spansOf(text).filter((name) => NAME.test(name));
   const spelled = text.replaceAll(SPAN_MARK, "`");
   const colon = spelled.indexOf(":");
 
@@ -178,16 +182,17 @@ function pageOf(markdown: string): Page {
   const rows: WalkedRow[] = [];
   const cursor: Cursor = { harness: undefined, list: undefined, bullets: undefined };
 
-  for (const [, level, heading, kind, bullet] of tokensOf(markdown).matchAll(TOKEN)) {
+  for (const [, level, heading, row, bullet] of tokensOf(markdown).matchAll(TOKEN)) {
     if (level !== undefined) {
       const at = Number(level);
       atHeading(cursor, at, heading ?? "");
       if (at === HARNESS_LEVEL) sections.push(heading ?? "");
       continue;
     }
-    if (kind !== undefined) {
+    if (row !== undefined) {
+      const [kind = "", ...spans] = spansOf(row);
       const bullets: Bullet[] = [];
-      rows.push({ harness: cursor.harness, list: cursor.list, kind, bullets });
+      rows.push({ harness: cursor.harness, list: cursor.list, kind, spans, bullets });
       cursor.bullets = bullets;
     }
     if (bullet !== undefined) cursor.bullets?.push(bulletOf(bullet));
@@ -202,10 +207,10 @@ export function rowsUnder(markdown: string, harness: string): Map<string, Row[]>
   if (!page.sections.includes(harness)) return undefined;
 
   const lists = new Map<string, Row[]>();
-  for (const { harness: section, list, kind, bullets } of page.rows) {
+  for (const { harness: section, list, kind, spans, bullets } of page.rows) {
     if (section !== harness || list === undefined) continue;
 
-    lists.getOrInsertComputed(list, () => []).push({ kind, bullets });
+    lists.getOrInsertComputed(list, () => []).push({ kind, spans, bullets });
   }
 
   return lists;
@@ -264,24 +269,45 @@ export function gapRows(harness: string, list: string): Set<string> {
   return rowKindsUnder(readFileSync(GAPS, "utf8"), harness)?.get(list) ?? new Set<string>();
 }
 
+/** The one row of a kind in a harness's settled list, or why there is none to read. */
+type SettledRow =
+  | { readonly row: Row; readonly failure?: never }
+  | { readonly row?: never; readonly failure: string };
+
+// The one row of `kind` in the harness's settled list of a page: a page without the section, a list without the
+// row, or one with two, is the failure, named.
+function settledRowIn(markdown: string, harness: string, kind: string): SettledRow {
+  const lists = rowsUnder(markdown, harness);
+  if (lists === undefined) return { failure: `GAPS.md has no ## ${harness} section` };
+
+  const rows = (lists.get(SETTLED_LIST) ?? []).filter((row) => row.kind === kind);
+  const [row, ...more] = rows;
+  if (row === undefined || more.length > 0) {
+    return {
+      failure: `GAPS.md ${harness} has ${rows.length} - \`${kind}\` rows under ### ${SETTLED_LIST}, not one`,
+    };
+  }
+
+  return { row };
+}
+
 /**
  * The one row of `kind` in the harness's settled list of a page.
  *
  * @throws {Error} the page has no section for the harness, or its settled list has no such row, or two
  */
 function settledRowOf(markdown: string, harness: string, kind: string): Row {
-  const lists = rowsUnder(markdown, harness);
-  if (lists === undefined) throw new Error(`GAPS.md has no ## ${harness} section`);
+  const found = settledRowIn(markdown, harness, kind);
+  if (found.failure !== undefined) throw new Error(found.failure);
 
-  const rows = (lists.get(SETTLED_LIST) ?? []).filter((row) => row.kind === kind);
-  const [row, ...more] = rows;
-  if (row === undefined || more.length > 0) {
-    throw new Error(
-      `GAPS.md ${harness} has ${rows.length} - \`${kind}\` rows under ### ${SETTLED_LIST}, not one`,
-    );
-  }
+  return found.row;
+}
 
-  return row;
+/** The strings the harness's `gated-models` row names in its own code spans past the kind, none where it names none; or why the row could not be read. */
+export function gatedModels(markdown: string, harness: string): ModelsReading {
+  const found = settledRowIn(markdown, harness, GATED_MODELS_KIND);
+
+  return found.failure === undefined ? { models: found.row.spans } : { failure: found.failure };
 }
 
 // The one row of `kind` in the harness's settled list in this repository's GAPS.md.
