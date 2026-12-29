@@ -1,0 +1,51 @@
+// What the package ships, named once: the programs (the bin and the sandbox's scripts) and the library, each one file
+// for node with every import inlined. scripts/build.ts writes them under dist/, and scripts/third_party_notices.ts
+// bundles the same entries in memory to list the packages they inline. The two roots, src/cli.ts and src/index.ts,
+// exist in memory alone: Bun names every output [dir]/[name].js under root, so the bin lands at dist/cli.js and the
+// library at dist/index.js beside it, while the sandbox's scripts keep the paths src/sandbox/process/util.ts resolves.
+import { realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { BuildConfig } from "bun";
+import { EXAMPLE_SCRIPT } from "../src/harnesses/example/harness/records.ts";
+import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
+
+export const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
+export const SRC = join(REPO_ROOT, "src");
+const CLI = "cli";
+const SCRIPTS = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
+
+/** The programs' names under dist/, the cli first, without the extension. */
+export const PROGRAMS = [CLI, ...SCRIPTS];
+
+/** The library's name under dist/, without the extension. */
+export const LIBRARY = "index";
+
+const CLI_ENTRY = join(SRC, `${CLI}.ts`);
+const LIBRARY_ENTRY = join(SRC, `${LIBRARY}.ts`);
+
+/** What resolves into a bundle, node's target and the esm format: the build and the notices' inventory share it. */
+export const BUNDLE_TARGET: Pick<BuildConfig, "target" | "format"> = {
+  target: "node",
+  format: "esm",
+};
+
+/** One bundle: its entries, the sources of those that exist in memory alone, and the banner each output opens with. */
+export interface Bundle {
+  readonly entrypoints: readonly string[];
+  readonly files: Readonly<Record<string, string>>;
+  readonly banner: string | undefined;
+}
+
+/** The programs, then the library; a program opens with the shebang that makes it one. */
+export const BUNDLES: readonly Bundle[] = [
+  {
+    entrypoints: PROGRAMS.map((name) => join(SRC, `${name}.ts`)),
+    files: { [CLI_ENTRY]: 'import "./cli/app/main.ts";\n' },
+    banner: "#!/usr/bin/env node",
+  },
+  {
+    entrypoints: [LIBRARY_ENTRY],
+    files: { [LIBRARY_ENTRY]: 'export * from "./api/index.ts";\n' },
+    banner: undefined,
+  },
+];

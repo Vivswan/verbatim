@@ -22,6 +22,8 @@ The CLI is a caller of the library: biome refuses an import under `src/cli/` of 
 
 `checks.yml` has a third job, `build`: the bundle, then each built program once under Node 24.
 
+The bundle inlines every runtime dependency, and `THIRD_PARTY_NOTICES.md` lists each package it inlines with its license: `bun run notices` rewrites that list from the installed packages, and `tests/scripts/third_party_notices.test.ts` fails until a dependency bump has run it.
+
 The managed `ci.yml` also runs the fleet's checks (typography, file size, typos, shell complexity, among others), which `bun run check` does not, so a landing green here can still fail one there.
 
 `bun run test` goes through `scripts/run_tests.ts`, which points `HOME`, the temp directory (`TMPDIR`, `TMP`, `TEMP`), and the XDG directories at a scratch directory named `verbatim-test-home-<pid>-*` under the system temp directory and removes it after the run; a bare `bun test` refuses to start. A run killed outright leaves its directory behind, and the next launcher start removes every one whose pid is gone, never a live run's.

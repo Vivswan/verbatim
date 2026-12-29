@@ -2,6 +2,7 @@
 // the job summary (GITHUB_STEP_SUMMARY where GitHub names it, stdout otherwise), and the version the harness was
 // green at as a step output (GITHUB_OUTPUT where named), which the nightly's pin bump reads.
 import { appendFileSync } from "node:fs";
+import { fenced } from "../../../scripts/markdown.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import type { Gap, Profile } from "../../../src/profile/store/records.ts";
 
@@ -38,14 +39,6 @@ function kinds(gaps: readonly Gap[]): string {
   const names = [...new Set(gaps.map((gap) => gap.kind))];
 
   return names.length === 0 ? "none" : names.join(", ");
-}
-
-// A fence one backtick longer than any run inside the detail, so a prompt or a diff that quotes a fence stays inside.
-function fenced(text: string): string {
-  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
-  const fence = "`".repeat(longest + 1);
-
-  return `${fence}text\n${text.trimEnd()}\n${fence}`;
 }
 
 function detailBlock(entry: Verdict): string[] {

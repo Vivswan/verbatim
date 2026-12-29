@@ -96,6 +96,7 @@ test("the build emits the cli and every script the sandbox resolves, each runnin
 function scratchCheckout(root: string): string {
   for (const file of [
     join("scripts", "build.ts"),
+    join("scripts", "bundle_entries.ts"),
     join("src", "harnesses", "example", "harness", "records.ts"),
     join("src", "sandbox", "process", "util.ts"),
     join("tests", "helpers", "paths_under.ts"),
