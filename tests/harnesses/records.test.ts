@@ -2,13 +2,40 @@
 // through, or a print that spelled a ref differently from the input, would scatter the cache under names no later
 // lookup finds. The grammar's accepted and refused forms, as one case table each.
 import { expect, test } from "bun:test";
+import type {
+  AtifTrajectory,
+  ExtensionRecord,
+  Step,
+  TrajectoryWithSteps,
+} from "../../src/atif/records.ts";
 import {
+  allRefused,
+  EMPTY_EXTENSIONS,
+  EMPTY_NAMESPACE,
+  type FieldKey,
+  fieldKeys,
+  fieldPath,
+  foldEmptied,
+  keysBefore,
+  NON_RECORD_NAMESPACE,
   parseHarnessRef,
   pastLimit,
   printHarnessRef,
+  refusalOf,
+  refuseDerived,
+  refuseDocumentRecords,
+  refuseEncoding,
+  refuseLeaves,
+  refuseUnwrittenNamespace,
+  trajectoryKeys,
+  UNWRITTEN_NAMESPACE,
+  type UnsupportedField,
+  UnsupportedFieldsError,
   underLimit,
   unlimited,
+  withoutFields,
 } from "../../src/harnesses/records.ts";
+import type { JsonObject } from "../../src/json.ts";
 
 const ROUND_TRIPS = [
   ["claude-code", { name: "claude-code" }],
@@ -63,4 +90,1130 @@ test.each(TOKEN_CASES)("tokens before a compaction: %s", (_call, make, outcome) 
   } else {
     expect(make).toThrow(outcome);
   }
+});
+
+// The CLI's --drop-unsupported drops what a writer's refusal named: the spelling the writers produce and the
+// reading the CLI does are two functions that must agree on every key kind, or the wrong field is dropped.
+const PATH_ROUND_TRIPS: readonly (readonly [string, readonly FieldKey[]])[] = [
+  ["agent.version", ["agent", "version"]],
+  ["steps[4].metrics.cache_read_tokens", ["steps", 4, "metrics", "cache_read_tokens"]],
+  ['steps[2].extensions["com.example.other"]', ["steps", 2, "extensions", "com.example.other"]],
+  [
+    'steps[0].content[1].extensions["a \\"quoted\\" key"]',
+    ["steps", 0, "content", 1, "extensions", 'a "quoted" key'],
+  ],
+  ["trajectories[1]", ["trajectories", 1]],
+  ['steps[0].actions[0].arguments[""]', ["steps", 0, "actions", 0, "arguments", ""]],
+  ["trajectories[1].steps[0].citations", ["trajectories", 1, "steps", 0, "citations"]],
+  ['["not an identifier"].x', ["not an identifier", "x"]],
+];
+const MALFORMED_PATHS = [
+  "",
+  ".agent",
+  "steps[0]metrics",
+  'agent["x"]y',
+  '["\\u"]',
+  '["a\u0001b"]',
+  "steps[]",
+  "steps[01]",
+  "steps[-1]",
+  "steps[a]",
+  "agent..version",
+  'x["unterminated]',
+];
+
+test.each(PATH_ROUND_TRIPS)("%s spells its keys and reads back to them", (path, keys) => {
+  expect(fieldKeys(path)).toEqual([...keys]);
+  expect(fieldPath(...keys)).toBe(path);
+});
+
+test.each(MALFORMED_PATHS)("%j is not a field path", (path) => {
+  expect(() => fieldKeys(path)).toThrow(/field path/);
+});
+
+// Two rules meeting at one part name its path twice; a list that drops by path must see it once, or the drop
+// of the first shifts a neighbour under the second.
+test("the refusal names every field once, a path two rules named with both reasons", () => {
+  const error = new UnsupportedFieldsError("codex", [
+    { path: "status", why: "the rollout keeps no trajectory status" },
+    { path: "steps[1].content[0]", why: "a data part has no Codex item" },
+    { path: "steps[1].content[0]", why: "only a response holds a call item" },
+    { path: "steps[1].content[0]", why: "a data part has no Codex item" },
+  ]);
+
+  expect(error.harness).toBe("codex");
+  expect(error.paths).toEqual(["status", "steps[1].content[0]"]);
+  expect(error.fields[1]).toEqual({
+    path: "steps[1].content[0]",
+    why: "a data part has no Codex item; only a response holds a call item",
+  });
+  expect(error.message.split("\n")).toHaveLength(3);
+});
+
+// The derived header fields, judged by the spec's rule stated here by hand: a trajectory whose last step stopped as
+// completed and reported one usage derives status completed and a rollup of two steps and one call; once the
+// other refusals drop that stop reason, the derivation says running, and a declared completed goes with it.
+test("the refusal says one field in the singular, and a derived header field is judged on the document the other drops leave", () => {
+  const single = new UnsupportedFieldsError("codex", [{ path: "status", why: "no field" }]);
+  expect(single.message).toBe(
+    "codex has no place for one field of the trajectory:\n  status: no field",
+  );
+
+  const steps: Step[] = [
+    { source: "user", content: [{ type: "text", text: "go" }] },
+    {
+      source: "agent",
+      content: [{ type: "text", text: "done" }],
+      stop_reason: "completed",
+      metrics: { input_tokens: 1, output_tokens: 2 },
+    },
+  ];
+  const rollup = {
+    total_steps: 2,
+    total_llm_calls: 1,
+    total_input_tokens: 1,
+    total_output_tokens: 2,
+  };
+  const declaring = (header: Record<string, unknown>): AtifTrajectory => ({
+    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+    sessions: [],
+    trajectories: [
+      {
+        type: "trajectory",
+        trajectory_id: "root",
+        trajectory: { agent: { name: "a" }, ...header },
+        steps,
+      },
+    ],
+    extensions: [],
+  });
+  const paths = (document: AtifTrajectory, before: readonly string[]): string[] => {
+    const out: UnsupportedField[] = before.map((path) => ({ path, why: "elsewhere" }));
+    refuseDerived(out, document);
+
+    return out.map((field) => field.path);
+  };
+
+  expect(paths(declaring({ status: "completed", final_metrics: rollup }), [])).toEqual([]);
+  expect(paths(declaring({ status: "running" }), [])).toEqual(["status"]);
+  expect(paths(declaring({ final_metrics: { ...rollup, total_steps: 9 } }), [])).toEqual([
+    "final_metrics",
+  ]);
+  expect(paths(declaring({ status: "completed" }), ["steps[1].stop_reason"])).toEqual([
+    "steps[1].stop_reason",
+    "status",
+  ]);
+});
+
+// A hand-written document: a root with two steps and a subagent child with its own extension record.
+function twoTrajectories(): AtifTrajectory {
+  const child: TrajectoryWithSteps = {
+    type: "trajectory",
+    trajectory_id: "child",
+    trajectory: { parent_trajectory_id: "root", agent: { name: "worker" } },
+    steps: [{ source: "user", content: [{ type: "text", text: "go" }], citations: [{ uri: "u" }] }],
+  };
+  const root: TrajectoryWithSteps = {
+    type: "trajectory",
+    trajectory_id: "root",
+    trajectory: {
+      status: "running",
+      agent: { name: "a", version: "1", model: { name: "m", provider: "p" } },
+      extensions: { "com.example.one": { x: 1 }, "com.github.vivswan.verbatim": { harness: {} } },
+    },
+    steps: [
+      {
+        source: "agent",
+        content: [
+          { type: "text", text: "hi", extensions: { "com.example.two": { y: 2 } } },
+          { type: "data", data: { k: "v" } },
+          { type: "text", text: "bye" },
+        ],
+        metrics: { cost_usd: 1 },
+        stop_reason: "end_turn",
+      },
+      { source: "user", content: [{ type: "text", text: "ok" }] },
+    ],
+  };
+
+  return {
+    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+    sessions: [],
+    // The child first, so a bare path must find the root by its rule, not by position.
+    trajectories: [child, root],
+    extensions: [
+      {
+        type: "extension",
+        trajectory_id: "child",
+        extension: { namespace: "com.example", data: {} },
+      },
+      {
+        type: "extension",
+        trajectory_id: "root",
+        extension: { namespace: "com.example", data: {} },
+      },
+    ],
+  };
+}
+
+test("dropping fields takes exactly the named paths, indices as given, an emptied extensions map with them and no other container, a record whole with its extension records, and leaves the input alone", () => {
+  const given = twoTrajectories();
+  const before = JSON.stringify(given);
+
+  const stripped = withoutFields(given, [
+    "status",
+    "agent.model.provider",
+    'extensions["com.example.one"]',
+    "steps[0].content[1]",
+    'steps[0].content[0].extensions["com.example.two"]',
+    "steps[0].metrics.cost_usd",
+    "steps[0].stop_reason",
+    "steps[1].absent.field",
+    "trajectories[0]",
+  ]);
+
+  expect(JSON.stringify(given)).toBe(before);
+  expect(stripped.trajectories).toEqual([
+    {
+      type: "trajectory",
+      trajectory_id: "root",
+      trajectory: {
+        agent: { name: "a", version: "1", model: { name: "m" } },
+        extensions: { "com.github.vivswan.verbatim": { harness: {} } },
+      },
+      steps: [
+        {
+          source: "agent",
+          content: [
+            { type: "text", text: "hi" },
+            { type: "text", text: "bye" },
+          ],
+          metrics: {},
+        },
+        { source: "user", content: [{ type: "text", text: "ok" }] },
+      ],
+    },
+  ]);
+  expect(stripped.extensions).toEqual([
+    { type: "extension", trajectory_id: "root", extension: { namespace: "com.example", data: {} } },
+  ]);
+  expect(trajectoryKeys(given, 1)).toEqual([]);
+  expect(trajectoryKeys(given, 0)).toEqual(["trajectories", 0]);
+});
+
+// The root is the second record of the fixture, so the header holding the undefined key is trajectories[1].
+function withUndefinedTitle(document: AtifTrajectory): AtifTrajectory {
+  const [child, root] = document.trajectories;
+  if (child === undefined || root === undefined) throw new Error("two trajectories");
+
+  return {
+    ...document,
+    trajectories: [child, { ...root, trajectory: { ...root.trajectory, title: undefined } }],
+  };
+}
+
+// The document's own records are addressed by their own roots: `meta` for the header, `sessions[i]` and
+// `extensions[i]` for a record by index; `extensions["ns"]` stays the root trajectory's map.
+test("the header's extensions and every extension record `kept` does not name are refused by path, and dropping them takes the record by index, an emptied header map with it, and the root's map by its quoted key", () => {
+  const given = twoTrajectories();
+  const document: AtifTrajectory = {
+    ...given,
+    meta: {
+      ...given.meta,
+      extensions: { "com.example.one": { a: 1 }, "com.example.two": { b: 2 } },
+    },
+    sessions: [{ type: "session", session_id: "s", session: { title: "t" } }],
+  };
+  const out: UnsupportedField[] = [];
+  refuseDocumentRecords(out, document, (record) => record.trajectory_id === "root");
+  const none: UnsupportedField[] = [];
+  refuseDocumentRecords(none, document);
+
+  expect(out.map((field) => field.path)).toEqual([
+    'meta.extensions["com.example.one"]',
+    'meta.extensions["com.example.two"]',
+    "extensions[0]",
+  ]);
+  expect(none.map((field) => field.path).at(-1)).toBe("extensions[1]");
+
+  const stripped = withoutFields(document, [
+    ...out.map((field) => field.path),
+    'extensions["com.example.one"]',
+    "sessions[0]",
+  ]);
+  expect(stripped.meta).toEqual({ schema_version: "ATIF-v2.0", document_type: "trajectories" });
+  expect(stripped.sessions).toEqual([]);
+  expect(stripped.extensions).toEqual(given.extensions.slice(1));
+  expect(withoutFields(document, ["extensions[0]", "extensions[1]"]).extensions).toEqual([]);
+  expect(stripped.trajectories[1]?.trajectory.extensions).toEqual({
+    "com.github.vivswan.verbatim": { harness: {} },
+  });
+  expect(withoutFields(document, ['meta.extensions["com.example.one"]']).meta.extensions).toEqual({
+    "com.example.two": { b: 2 },
+  });
+});
+
+test("a child's field drops under its record, a path named twice drops once, an own key holding undefined drops, and a record whose every step is dropped keeps an empty step list", () => {
+  const given = twoTrajectories();
+
+  const stripped = withoutFields(given, [
+    "trajectories[0].steps[0].citations",
+    "steps[0]",
+    "steps[1]",
+  ]);
+  const twice = withoutFields(given, ["steps[0].content[0]", "steps[0].content[0]"]);
+  const holding = withoutFields(withUndefinedTitle(given), ["title"]);
+
+  expect(stripped.trajectories[0]?.steps).toEqual([
+    { source: "user", content: [{ type: "text", text: "go" }] },
+  ]);
+  expect(stripped.trajectories[1]?.steps).toEqual([]);
+  expect(twice.trajectories[1]?.steps[0]?.content).toEqual([
+    { type: "data", data: { k: "v" } },
+    { type: "text", text: "bye" },
+  ]);
+  expect(Object.keys(holding.trajectories[1]?.trajectory ?? {})).not.toContain("title");
+  expect(withoutFields(given, [])).toBe(given);
+});
+
+// A writer's refusal is the shared helper's: the plug-in's walk, run again on the document less what it named,
+// until it names nothing. Each case states the walk and the one refusal the helper gives for it.
+test("a walk whose second pass names a consequence gives one refusal, the part's reason folded into the step's, and a path on the reduced document is spelled on the document as given", () => {
+  const document: AtifTrajectory = {
+    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+    sessions: [],
+    trajectories: [
+      {
+        type: "trajectory",
+        trajectory_id: "root",
+        trajectory: { agent: { name: "a" } },
+        steps: [
+          { source: "agent", content: [{ type: "data", data: { k: "v" } }] },
+          { source: "user", content: [{ type: "text", text: "ok" }], citations: [{ uri: "u" }] },
+        ],
+      },
+    ],
+    extensions: [],
+  };
+  // A data part has no form; a step with no part left has no row; a citation has no field.
+  const walk = (current: AtifTrajectory): UnsupportedField[] =>
+    (current.trajectories[0]?.steps ?? []).flatMap((step, index) => [
+      ...(step.content ?? []).flatMap((part, position) =>
+        part.type === "data"
+          ? [{ path: `steps[${index}].content[${position}]`, why: "no data form" }]
+          : [],
+      ),
+      ...((step.content?.length ?? 0) === 0
+        ? [{ path: `steps[${index}]`, why: "no part left" }]
+        : []),
+      ...(step.citations === undefined
+        ? []
+        : [{ path: `steps[${index}].citations`, why: "no field" }]),
+    ]);
+
+  const refusal = refusalOf("example", document, walk);
+  // The only part named folds into its content in the first pass; the step goes in the second.
+  expect(refusal?.fields).toEqual([
+    {
+      path: "steps[0]",
+      why: "no part left; content: none of it would stand, so it goes whole; content: [0]: no data form",
+    },
+    { path: "steps[1].citations", why: "no field" },
+  ]);
+  // The same walk on the reduced document names the second step by its new index; the refusal did not.
+  expect(walk(withoutFields(document, ["steps[0]"]))).toEqual([
+    { path: "steps[0].citations", why: "no field" },
+  ]);
+  expect(refusalOf("example", withoutFields(document, refusal?.paths ?? []), walk)).toBeUndefined();
+});
+
+test("a trajectory record refused whole shifts the root and takes its extension records, and the second pass's paths are spelled on the document as given", () => {
+  const document = twoTrajectories();
+  // One thread per file; with one left, its first extension record and the agent's version have no place.
+  const walk = (current: AtifTrajectory): UnsupportedField[] => {
+    if (current.trajectories.length > 1) return [{ path: "trajectories[0]", why: "one thread" }];
+
+    return [
+      ...(current.extensions.length > 0 ? [{ path: "extensions[0]", why: "not read" }] : []),
+      ...(current.trajectories[0]?.trajectory.agent.version === undefined
+        ? []
+        : [{ path: "agent.version", why: "no field" }]),
+    ];
+  };
+
+  expect(refusalOf("example", document, walk)?.fields).toEqual([
+    { path: "trajectories[0]", why: "one thread" },
+    { path: "extensions[1]", why: "not read" },
+    { path: "agent.version", why: "no field" },
+  ]);
+});
+
+test("a walk that names a field the document does not hold is a defect of the writer, and a walk that names nothing gives no refusal", () => {
+  const document = twoTrajectories();
+  expect(() =>
+    refusalOf("example", document, () => [{ path: "steps[9].citations", why: "no field" }]),
+  ).toThrow("the example writer named steps[9].citations, which the document does not hold");
+  expect(refusalOf("example", document, () => [])).toBeUndefined();
+});
+
+// A path the grammar spells and the document holds in another shape (a list index in quotes) names nothing the
+// drop could remove; the fixed point says so instead of running on.
+test("a walk naming a list element by a quoted index is a defect of the writer, not a loop", () => {
+  const document = twoTrajectories();
+  expect(() =>
+    refusalOf("example", document, () => [{ path: 'steps["0"]', why: "no field" }]),
+  ).toThrow('the example writer named steps["0"], which the document does not hold');
+});
+
+test("two spellings of one element drop it once, a field under a record refused whole is folded in the grammar's spelling, and an id a surviving record carries keeps its extension records", () => {
+  const document = twoTrajectories();
+  // The root sits at index 1: bare and explicit spellings of its first step name one element.
+  const once = withoutFields(document, ["steps[0]", "trajectories[1].steps[0]"]);
+  expect(once.trajectories[1]?.steps).toHaveLength(1);
+
+  const walk = (current: AtifTrajectory): UnsupportedField[] =>
+    current.trajectories.length > 1
+      ? [
+          { path: "trajectories[0].status", why: "no field" },
+          { path: "trajectories[0]", why: "one thread" },
+        ]
+      : [];
+  const withStatus: AtifTrajectory = {
+    ...document,
+    trajectories: document.trajectories.map((entry, index) =>
+      index === 0 ? { ...entry, trajectory: { ...entry.trajectory, status: "running" } } : entry,
+    ),
+  };
+  expect(refusalOf("example", withStatus, walk)?.fields).toEqual([
+    { path: "trajectories[0]", why: "one thread; status: no field" },
+  ]);
+
+  const twin: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      { ...(document.trajectories[0] as TrajectoryWithSteps), trajectory_id: "root" },
+      document.trajectories[1] as TrajectoryWithSteps,
+    ],
+  };
+  const left = withoutFields(twin, ["trajectories[0]"]);
+  expect(left.extensions.map((record) => record.trajectory_id)).toEqual(["child", "root"]);
+});
+
+// A duplicate id across a record dropped whole and one that stays: the derived rule judges the one that stays, at
+// its place on the document as given (the first parentless record is the root here, so the kept one is explicit).
+test("refuseDerived judges a kept record by its place, not by an id another record shares", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const twin: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      {
+        ...(document.trajectories[0] as TrajectoryWithSteps),
+        trajectory_id: "root",
+        trajectory: { agent: { name: "worker" }, status: "completed" },
+      },
+      { ...root, trajectory: { ...root.trajectory, status: "completed" } },
+    ],
+  };
+  const out: UnsupportedField[] = [{ path: "trajectories[0]", why: "one thread" }];
+  refuseDerived(out, twin);
+  expect(out.map((field) => field.path)).toEqual(["trajectories[0]", "trajectories[1].status"]);
+});
+
+// An empty key is a key JSON allows (a tool's argument, a namespace), so the grammar spells it and the drop takes
+// it, at a leaf and as a map's key alike.
+test("an empty key is named, dropped, and refused like any other", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const step: Step = {
+    source: "agent",
+    content: [{ type: "text", text: "x" }],
+    actions: [{ action_id: "c1", name: "t", arguments: { input: "ok", "": true } }],
+    extensions: { "": { x: 1 }, "com.example": { y: 2 } },
+  };
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [document.trajectories[0] as TrajectoryWithSteps, { ...root, steps: [step] }],
+  };
+  const paths = ['steps[0].actions[0].arguments[""]', 'steps[0].extensions[""]'];
+  const left = withoutFields(given, paths).trajectories[1]?.steps[0];
+  expect(left?.actions?.[0]?.arguments).toEqual({ input: "ok" });
+  expect(left?.extensions).toEqual({ "com.example": { y: 2 } });
+  const walk = (current: AtifTrajectory): UnsupportedField[] => {
+    const own = current.trajectories[1]?.steps[0];
+
+    return [
+      ...(own?.actions?.[0]?.arguments?.[""] === undefined
+        ? []
+        : [{ path: paths[0] as string, why: "no field" }]),
+      ...(own?.extensions?.[""] === undefined
+        ? []
+        : [{ path: paths[1] as string, why: "no namespace" }]),
+    ];
+  };
+  expect(refusalOf("example", given, walk)?.paths).toEqual(paths);
+});
+
+// A record whose link went in the same pass as its trajectory stays, and a later pass names it by its place on
+// the document given: the removals are read off the stripped list, not the original's links.
+test("an extension record that lost its link in the pass that dropped its trajectory stays, and a later pass names it by its original index", () => {
+  const document = twoTrajectories();
+  const [first, second] = document.extensions;
+  const given: AtifTrajectory = {
+    ...document,
+    extensions: [
+      first as ExtensionRecord,
+      { ...(first as ExtensionRecord), extension: { namespace: "com.example.two", data: {} } },
+      second as ExtensionRecord,
+    ],
+  };
+  const walk = (current: AtifTrajectory): UnsupportedField[] =>
+    current.trajectories.length > 1
+      ? [
+          { path: "trajectories[0]", why: "one thread" },
+          { path: "extensions[0].trajectory_id", why: "no link" },
+        ]
+      : current.extensions.map((_record, index) => ({
+          path: `extensions[${index}]`,
+          why: "not read",
+        }));
+  expect(refusalOf("example", given, walk)?.fields).toEqual([
+    { path: "trajectories[0]", why: "one thread" },
+    { path: "extensions[0]", why: "not read; trajectory_id: no link" },
+    { path: "extensions[2]", why: "not read" },
+  ]);
+});
+
+// A record goes whole when nothing of it would be carried: no key at all, or an extensions map without verbatim's
+// namespace; one holding verbatim's namespace is kept, since that is the one a writer carries. The walks' own
+// whole-record rules sit in front of this predicate, so its branches are pinned here.
+test.each([
+  [{}, true],
+  [{ extensions: { "com.github.vivswan.verbatim": { x: 1 } } }, false],
+  [{ extensions: { "com.example": { x: 1 } } }, true],
+])("allRefused(%j, [input_tokens, extensions]) is %p", (record, whole) => {
+  expect(allRefused(record, ["input_tokens", "extensions"])).toBe(whole);
+});
+
+// What no store's encoding gives back as given is named by path wherever it sits, and never under a path another
+// rule already named, so a walk calling this last stays one pass.
+test("refuseEncoding names a negative zero, an unsafe integer, a non-finite number, and a lone surrogate by path, skipping what is already named", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const bad: Step = {
+    source: "agent",
+    content: [{ type: "text", text: "lone \ud800" }],
+    actions: [
+      {
+        action_id: "c1",
+        name: "t",
+        arguments: { x: -0, nested: [1e20], inf: Number.POSITIVE_INFINITY },
+      },
+    ],
+    metrics: { input_tokens: 1, output_tokens: 2 ** 53, cache_read_tokens: Number.NaN },
+    extensions: { "com.example": { "k\udc00": 1 } },
+  };
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [document.trajectories[0] as TrajectoryWithSteps, { ...root, steps: [bad, bad] }],
+  };
+  const out: UnsupportedField[] = [{ path: "steps[1]", why: "elsewhere" }];
+  refuseEncoding(out, given, { strings: "wellFormed" });
+  expect(out.map((field) => field.path)).toEqual([
+    "steps[1]",
+    "steps[0].content[0].text",
+    "steps[0].actions[0].arguments.x",
+    "steps[0].actions[0].arguments.nested[0]",
+    "steps[0].actions[0].arguments.inf",
+    "steps[0].metrics.output_tokens",
+    "steps[0].metrics.cache_read_tokens",
+    'steps[0].extensions["com.example"]["k\\udc00"]',
+  ]);
+  expect(out.filter((field) => field.path === "steps[0].content[0].text")[0]?.why).toContain(
+    "not well formed",
+  );
+  const clean: UnsupportedField[] = [];
+  refuseEncoding(clean, document, { strings: "wellFormed" });
+  expect(clean).toEqual([]);
+  // A store whose JSON keeps a lone surrogate as its escape refuses the numbers alone.
+  const kept: UnsupportedField[] = [];
+  refuseEncoding(kept, given, { strings: "any" });
+  expect(kept.map((field) => field.path)).toEqual([
+    "steps[0].actions[0].arguments.x",
+    "steps[0].actions[0].arguments.nested[0]",
+    "steps[0].actions[0].arguments.inf",
+    "steps[0].metrics.output_tokens",
+    "steps[0].metrics.cache_read_tokens",
+    "steps[1].actions[0].arguments.x",
+    "steps[1].actions[0].arguments.nested[0]",
+    "steps[1].actions[0].arguments.inf",
+    "steps[1].metrics.output_tokens",
+    "steps[1].metrics.cache_read_tokens",
+  ]);
+});
+
+// A tool's arguments may carry the keys a prototype answers for; the drop and the walk treat them as data.
+test.each(["constructor", "prototype", "__proto__"])(
+  "a field under an argument key named %s is dropped and refused like any other",
+  (name) => {
+    const document = twoTrajectories();
+    const root = document.trajectories[1] as TrajectoryWithSteps;
+    const step = JSON.parse(
+      `{"source":"agent","content":[{"type":"text","text":"x"}],"actions":[{"action_id":"c1","name":"t","arguments":{${JSON.stringify(name)}:{"n":-0,"keep":1}}}]}`,
+    ) as Step;
+    const given: AtifTrajectory = {
+      ...document,
+      trajectories: [document.trajectories[0] as TrajectoryWithSteps, { ...root, steps: [step] }],
+    };
+    const path = `steps[0].actions[0].arguments.${name}.n`;
+    const left = withoutFields(given, [path]).trajectories[1]?.steps[0]?.actions?.[0]?.arguments;
+    expect(JSON.stringify(left)).toBe(`{${JSON.stringify(name)}:{"keep":1}}`);
+    const walk = (current: AtifTrajectory): UnsupportedField[] => {
+      const out: UnsupportedField[] = [];
+      refuseEncoding(out, current, { strings: "wellFormed" });
+
+      return out;
+    };
+    expect(refusalOf("example", given, walk)?.paths).toEqual([path]);
+  },
+);
+
+// An extension record of a trajectory refused whole goes with the trajectory, not beside it.
+test("an extension record under a trajectory refused whole is folded into the trajectory's refusal", () => {
+  const document = twoTrajectories();
+  const walk = (current: AtifTrajectory): UnsupportedField[] =>
+    current.trajectories.length > 1
+      ? [
+          { path: "extensions[0]", why: "not read" },
+          { path: "trajectories[0]", why: "one thread" },
+        ]
+      : [];
+  expect(refusalOf("example", document, walk)?.fields).toEqual([
+    { path: "trajectories[0]", why: "one thread; extensions[0]: not read" },
+  ]);
+});
+
+// A container a pass would leave empty is named in its children's place, up the tree, in that pass.
+test("foldEmptied names the only part, the one argument key, and the last call as their containers, never a step", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const step: Step = {
+    source: "agent",
+    content: [{ type: "data", data: { k: "v" } }],
+    actions: [{ action_id: "c1", name: "t", arguments: { only: -0 } }],
+  };
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [document.trajectories[0] as TrajectoryWithSteps, { ...root, steps: [step] }],
+  };
+  const named: UnsupportedField[] = [
+    { path: "steps[0].content[0]", why: "no data form" },
+    { path: "steps[0].actions[0].arguments.only", why: "a negative zero" },
+  ];
+  expect(foldEmptied(given, named)).toEqual([
+    { path: "steps[0].content", why: "none of it would stand, so it goes whole" },
+    { path: "steps[0].content", why: "[0]: no data form" },
+    { path: "steps[0].actions[0].arguments", why: "none of it would stand, so it goes whole" },
+    { path: "steps[0].actions[0].arguments", why: "only: a negative zero" },
+  ]);
+  // A step named whole does not fold into its list, and a header field does not fold into the header.
+  const whole: UnsupportedField[] = [
+    { path: "steps[0]", why: "no row" },
+    { path: "agent.version", why: "no field" },
+  ];
+  expect(foldEmptied(given, whole)).toEqual(whole);
+  // The walk's refusal carries the fold: the reduced document holds no empty container.
+  const walk = (current: AtifTrajectory): UnsupportedField[] =>
+    (current.trajectories[1]?.steps[0]?.content ?? []).flatMap((part, index) =>
+      part.type === "data" ? [{ path: `steps[0].content[${index}]`, why: "no data form" }] : [],
+    );
+  const refusal = refusalOf("example", given, walk);
+  expect(refusal?.fields).toEqual([
+    {
+      path: "steps[0].content",
+      why: "none of it would stand, so it goes whole; [0]: no data form",
+    },
+  ]);
+  expect(
+    withoutFields(given, refusal?.paths ?? []).trajectories[1]?.steps[0]?.content,
+  ).toBeUndefined();
+  // A leaf ten records down as the sole argument folds to the arguments once, its one reason carried once.
+  const nested = Array.from({ length: 10 }).reduce<Record<string, unknown>>(
+    (inner, _unused, depth) => ({ [`k${depth}`]: inner }),
+    { n: -0 },
+  );
+  const deep: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        steps: [
+          {
+            source: "agent",
+            content: [{ type: "text", text: "x" }],
+            actions: [{ action_id: "c1", name: "t", arguments: nested as JsonObject }],
+          },
+        ],
+      },
+    ],
+  };
+  const under = Array.from({ length: 10 }, (_unused, index) => `k${9 - index}`).join(".");
+  expect(
+    foldEmptied(deep, [
+      { path: `steps[0].actions[0].arguments.${under}.n`, why: "a negative zero" },
+    ]),
+  ).toEqual([
+    { path: "steps[0].actions[0].arguments", why: "none of it would stand, so it goes whole" },
+    { path: "steps[0].actions[0].arguments", why: `${under}.n: a negative zero` },
+  ]);
+});
+
+// A container named on its own keeps its own reason, and its children fold into it once, however many pass
+// names both; a sole argument named with every record down to its leaf folds to the argument once, each reason
+// carried once by its keys under it.
+test("a named container keeps its reason and takes its children's once, at every depth", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const step: Step = {
+    source: "system",
+    content: [{ type: "data", data: { k: 1 } }],
+    actions: [{ action_id: "c1", name: "t", arguments: { a: { b: { c: -0 } }, keep: 1 } }],
+  };
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [document.trajectories[0] as TrajectoryWithSteps, { ...root, steps: [step] }],
+  };
+  expect(
+    foldEmptied(given, [
+      { path: "steps[0].content", why: "no content on compaction" },
+      { path: "steps[0].content[0]", why: "no data part" },
+    ]),
+  ).toEqual([
+    { path: "steps[0].content", why: "no content on compaction" },
+    { path: "steps[0].content", why: "[0]: no data part" },
+  ]);
+  // The children first: the container's own reason still comes first.
+  expect(
+    foldEmptied(given, [
+      { path: "steps[0].content[0]", why: "no data part" },
+      { path: "steps[0].content", why: "no content on compaction" },
+    ]),
+  ).toEqual([
+    { path: "steps[0].content", why: "no content on compaction" },
+    { path: "steps[0].content", why: "[0]: no data part" },
+  ]);
+  const arguments_ = "steps[0].actions[0].arguments";
+  expect(
+    foldEmptied(given, [
+      { path: `${arguments_}.a`, why: "why a" },
+      { path: `${arguments_}.a.b`, why: "why b" },
+      { path: `${arguments_}.a.b.c`, why: "a negative zero" },
+    ]),
+  ).toEqual([
+    { path: `${arguments_}.a`, why: "why a" },
+    { path: `${arguments_}.a`, why: "b: why b" },
+    { path: `${arguments_}.a`, why: "b.c: a negative zero" },
+  ]);
+  // Without the other key, the arguments empty and go whole, each reason still once.
+  const sole: AtifTrajectory = {
+    ...given,
+    trajectories: [
+      given.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        steps: [
+          {
+            ...step,
+            actions: [{ action_id: "c1", name: "t", arguments: { a: { b: { c: -0 } } } }],
+          },
+        ],
+      },
+    ],
+  };
+  expect(
+    foldEmptied(sole, [
+      { path: `${arguments_}.a`, why: "why a" },
+      { path: `${arguments_}.a.b`, why: "why b" },
+      { path: `${arguments_}.a.b.c`, why: "a negative zero" },
+    ]),
+  ).toEqual([
+    { path: arguments_, why: "none of it would stand, so it goes whole" },
+    { path: arguments_, why: "a: why a" },
+    { path: arguments_, why: "a.b: why b" },
+    { path: arguments_, why: "a.b.c: a negative zero" },
+  ]);
+});
+
+// A lone-surrogate key a writer has named on its own is not named again by the encoding walk.
+test("refuseEncoding leaves a key its caller already named alone", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        steps: [
+          {
+            source: "agent",
+            content: [{ type: "text", text: "x" }],
+            extensions: { "com.example": { "k\udc00": 1 } },
+          },
+        ],
+      },
+    ],
+  };
+  const path = 'steps[0].extensions["com.example"]["k\\udc00"]';
+  const out: UnsupportedField[] = [{ path, why: "named by the writer" }];
+  refuseEncoding(out, given, { strings: "wellFormed" });
+  expect(out).toEqual([{ path, why: "named by the writer" }]);
+});
+
+// An empty extensions map is a value no store carries and no reader gives back, so the leaf check names it at every
+// record of the document (step, part, output part, action, compaction, metrics, model, agent, environment, header)
+// and refuseDocumentRecords at the document meta, never inside an opaque payload or a namespace's own data, and
+// never under a payload root; it folds with its container.
+test("an empty extensions map is named by path at all ten places and the meta, at no opaque payload, and the fold takes its container", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const places: Step = {
+    source: "system",
+    content: [{ type: "text", text: "keep", extensions: {} }],
+    actions: [
+      {
+        action_id: "c1",
+        name: "t",
+        output: [{ type: "text", text: "o", extensions: {} }],
+        extensions: {},
+      },
+    ],
+    compaction: { summary: "", extensions: {} },
+    metrics: { input_tokens: 1, extensions: {} },
+    model: { name: "m", extensions: {} },
+    extensions: {},
+  };
+  const exclusions: Step = {
+    source: "agent",
+    content: [{ type: "data", data: { extensions: {} } }],
+    actions: [
+      {
+        action_id: "c2",
+        name: "t",
+        arguments: { extensions: {} },
+        canonical: {
+          type: "web_fetch",
+          web_fetch: { url: "https://example.com", headers: { extensions: {} } },
+        },
+      },
+      {
+        action_id: "c3",
+        name: "ask",
+        canonical: { type: "elicitation", elicitation: { requested_schema: { extensions: {} } } },
+      },
+    ],
+    model: { name: "m", parameters: { extensions: {} } },
+    extensions: { "com.example": { extensions: {} } },
+  };
+  const given: AtifTrajectory = {
+    ...document,
+    meta: { ...document.meta, extensions: {} },
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        trajectory: {
+          ...root.trajectory,
+          extensions: {},
+          environments: [{ cwd: "/w", extensions: {} }],
+          agent: {
+            name: "a",
+            extensions: {},
+            tools: [
+              {
+                name: "t",
+                input_schema: { extensions: {} },
+                output_schema: { extensions: {} },
+                annotations: { extensions: {} },
+              },
+            ],
+          },
+        },
+        steps: [places, exclusions],
+      },
+    ],
+  };
+  const out: UnsupportedField[] = [];
+  refuseDocumentRecords(out, given, () => true);
+  refuseEncoding(out, given, { strings: "any" });
+  expect(out.map((field) => field.path).toSorted()).toEqual(
+    [
+      "meta.extensions",
+      "extensions",
+      "agent.extensions",
+      "environments[0].extensions",
+      "steps[0].extensions",
+      "steps[0].content[0].extensions",
+      "steps[0].actions[0].extensions",
+      "steps[0].actions[0].output[0].extensions",
+      "steps[0].compaction.extensions",
+      "steps[0].metrics.extensions",
+      "steps[0].model.extensions",
+    ].toSorted(),
+  );
+  expect(new Set(out.map((field) => field.why))).toEqual(new Set([EMPTY_EXTENSIONS]));
+  // The same values under a payload root are the store's own replay data: nothing is named.
+  const payload: UnsupportedField[] = [];
+  refuseLeaves(
+    payload,
+    { inline: 0, type: "text", text: "ok", native: { extensions: {} }, extensions: {} },
+    [],
+    {
+      skip: () => false,
+      spell: (keys) => fieldPath(...keys),
+      limits: { strings: "any" },
+      root: "payload",
+    },
+  );
+  expect(payload).toEqual([]);
+  // A writer naming the empty summary beside it: the compaction empties and goes whole, the text stands; the
+  // empty meta map goes by its path and nothing else of the meta.
+  const walk = (current: AtifTrajectory): UnsupportedField[] => {
+    const named: UnsupportedField[] = [];
+    if (current.trajectories[1]?.steps[0]?.compaction?.summary === "") {
+      named.push({ path: "steps[0].compaction.summary", why: "an empty summary" });
+    }
+    refuseDocumentRecords(named, current, () => true);
+    refuseEncoding(named, current, { strings: "any" });
+
+    return named;
+  };
+  const plain: AtifTrajectory = {
+    ...given,
+    trajectories: [
+      given.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        steps: [
+          {
+            source: "system",
+            content: [{ type: "text", text: "keep" }],
+            compaction: { summary: "", extensions: {} },
+          },
+        ],
+      },
+    ],
+  };
+  const refusal = refusalOf("example", plain, walk);
+  expect(refusal?.paths.toSorted()).toEqual(["meta.extensions", "steps[0].compaction"]);
+  const reduced = withoutFields(plain, refusal?.paths ?? []);
+  expect(reduced.meta.extensions).toBeUndefined();
+  expect(reduced.trajectories[1]?.steps[0]).toEqual({
+    source: "system",
+    content: [{ type: "text", text: "keep" }],
+  });
+});
+
+// The keys a reduced path had on the document before the drops: an index counts the elements its list kept
+// before it, at every depth of the path.
+test("keysBefore maps a reduced path through nested removals in one step", () => {
+  const removed = new Map<string, Set<number>>([
+    [JSON.stringify(["steps", 0, "actions"]), new Set([0])],
+    [JSON.stringify(["steps", 0, "actions", 1, "output"]), new Set([0])],
+  ]);
+  expect(keysBefore(removed, ["steps", 0, "actions", 0, "output", 0, "text"])).toEqual([
+    "steps",
+    0,
+    "actions",
+    1,
+    "output",
+    1,
+    "text",
+  ]);
+  expect(keysBefore(removed, ["steps", 0, "content", 0])).toEqual(["steps", 0, "content", 0]);
+  expect(keysBefore(new Map(), ["steps", 2])).toEqual(["steps", 2]);
+});
+
+// A container's own reasons come first however the pass ordered them, then the reasons folded in from beneath.
+test("the fold puts a container's own reasons before its children's whatever the order named", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        steps: [
+          {
+            source: "agent",
+            content: [{ type: "text", text: "x" }],
+            actions: [{ action_id: "c1", name: "t", arguments: { a: { b: { c: 1 } }, keep: 1 } }],
+          },
+        ],
+      },
+    ],
+  };
+  const arguments_ = "steps[0].actions[0].arguments";
+  expect(
+    foldEmptied(given, [
+      { path: `${arguments_}.a.b.c`, why: "0" },
+      { path: `${arguments_}.a.b`, why: "1" },
+      { path: `${arguments_}.a`, why: "2" },
+      { path: `${arguments_}.a`, why: "3" },
+    ]),
+  ).toEqual([
+    { path: `${arguments_}.a`, why: "2" },
+    { path: `${arguments_}.a`, why: "3" },
+    { path: `${arguments_}.a`, why: "b: 1" },
+    { path: `${arguments_}.a`, why: "b.c: 0" },
+  ]);
+});
+
+// An empty payload under a namespace at a document record is the empty-map class: a reader gives a record there or
+// nothing, never {}, so the namespace entry is refused by its path and the map it empties goes with it; a payload
+// with a key stands for the plug-in's own rules, and under a payload root nothing is said.
+test("an empty namespace payload is refused by its path at every document record, a filled one and a payload root left alone", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const step: Step = {
+    source: "agent",
+    content: [{ type: "text", text: "hi", extensions: { "com.github.vivswan.verbatim": {} } }],
+    actions: [{ action_id: "c1", name: "t", extensions: { "com.example": {} } }],
+    metrics: {
+      input_tokens: 1,
+      extensions: { "com.github.vivswan.verbatim": "bad" as unknown as JsonObject },
+    },
+    extensions: { "com.github.vivswan.verbatim": {}, "com.example.filled": { k: 1 } },
+  };
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        trajectory: { ...root.trajectory, extensions: { "com.example": {} } },
+        steps: [step],
+      },
+    ],
+  };
+  const out: UnsupportedField[] = [];
+  refuseEncoding(out, given, { strings: "any" });
+  expect(out.map((field) => field.path).toSorted()).toEqual(
+    [
+      'extensions["com.example"]',
+      'steps[0].extensions["com.github.vivswan.verbatim"]',
+      'steps[0].content[0].extensions["com.github.vivswan.verbatim"]',
+      'steps[0].actions[0].extensions["com.example"]',
+      'steps[0].metrics.extensions["com.github.vivswan.verbatim"]',
+    ].toSorted(),
+  );
+  expect(new Set(out.map((field) => field.why))).toEqual(
+    new Set([EMPTY_NAMESPACE, NON_RECORD_NAMESPACE]),
+  );
+  // The drop takes the namespace and the map it empties, so the second pass names nothing.
+  const refusal = refusalOf("example", given, (current) => {
+    const named: UnsupportedField[] = [];
+    refuseEncoding(named, current, { strings: "any" });
+
+    return named;
+  });
+  expect(refusal?.paths.length).toBe(5);
+  const left = withoutFields(given, refusal?.paths ?? []).trajectories[1];
+  expect(left?.trajectory.extensions).toBeUndefined();
+  expect(left?.steps[0]?.extensions).toEqual({ "com.example.filled": { k: 1 } });
+  expect(left?.steps[0]?.content?.[0]).toEqual({ type: "text", text: "hi" });
+  const payload: UnsupportedField[] = [];
+  refuseLeaves(payload, { extensions: { "com.github.vivswan.verbatim": {} } }, [], {
+    skip: () => false,
+    spell: (keys) => fieldPath(...keys),
+    limits: { strings: "any" },
+    root: "payload",
+  });
+  expect(payload).toEqual([]);
+});
+
+// A plug-in declares the holders its reader writes verbatim's namespace under; on every other holder a payload
+// there would be dropped in silence, so the shared walk names it at the namespace's path, nothing beneath, and
+// passes over what the walk already named.
+test("refuseUnwrittenNamespace names verbatim's payload at every holder the reader writes nothing under", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const ns = "com.github.vivswan.verbatim";
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        trajectory: {
+          ...root.trajectory,
+          agent: { name: "a", model: { name: "m", extensions: { [ns]: { foo: 1 } } } },
+          extensions: { [ns]: { harness: {} } },
+        },
+        steps: [
+          {
+            source: "agent",
+            content: [{ type: "text", text: "hi", extensions: { [ns]: { foo: 1 } } }],
+            actions: [
+              {
+                action_id: "c1",
+                name: "t",
+                arguments: { extensions: { [ns]: { foo: 1 } } },
+                extensions: { [ns]: { record: {} } },
+              },
+            ],
+            metrics: { input_tokens: 1, extensions: { [ns]: "bad" as unknown as JsonObject } },
+            extensions: { [ns]: { record: {} } },
+          },
+        ],
+      },
+    ],
+  };
+  // The reader writes under steps, actions, and the header alone.
+  const written = (holder: readonly FieldKey[]) =>
+    holder.length === 3 ||
+    (holder.length === 4 && holder[2] === "steps") ||
+    holder.at(-2) === "actions";
+  const out: UnsupportedField[] = [
+    { path: "steps[0].metrics.extensions", why: "named by the writer" },
+  ];
+  refuseUnwrittenNamespace(out, given, written);
+  expect(out.map((field) => field.path)).toEqual([
+    "steps[0].metrics.extensions",
+    `agent.model.extensions[${JSON.stringify(ns)}]`,
+    `steps[0].content[0].extensions[${JSON.stringify(ns)}]`,
+  ]);
+  expect(out[1]?.why).toBe(UNWRITTEN_NAMESPACE);
+});
+
+// The derived-header rule runs last and names a field whole; what the leaf walk named beneath it in the same pass
+// (an empty namespace payload under the rollup's extensions) goes with it, so no path sits under another.
+test("refuseDerived takes the leaves named beneath a derived field it refuses whole", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        trajectory: {
+          ...root.trajectory,
+          final_metrics: {
+            total_steps: 99,
+            extensions: { "com.github.vivswan.verbatim": {} },
+          },
+        },
+      },
+    ],
+  };
+  const out: UnsupportedField[] = [];
+  refuseEncoding(out, given, { strings: "any" });
+  expect(out.map((field) => field.path)).toEqual([
+    'final_metrics.extensions["com.github.vivswan.verbatim"]',
+  ]);
+  refuseDerived(out, given);
+  expect(out.map((field) => field.path)).toEqual(["final_metrics"]);
 });

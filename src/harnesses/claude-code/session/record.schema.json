@@ -1,0 +1,868 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verbatim:claude-code/record.schema.json",
+  "title": "The claude-code plug-in's extension records as its reader emits them: the rows behind a step, an action, a part, and a trajectory, each row in the shape rows.ts reads.",
+  "$defs": {
+    "block": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/block"
+      }
+    },
+    "identityBlock": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "tool_use"
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "id": false
+        }
+      }
+    },
+    "fragment": {
+      "type": "object",
+      "required": ["content"],
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/blocks"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "fragmentForm": {
+      "type": "object",
+      "required": ["content"],
+      "properties": {
+        "content": {
+          "if": {
+            "type": "string"
+          },
+          "then": {
+            "const": ""
+          },
+          "else": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/identityBlock"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "chainFields": {
+      "type": "object",
+      "required": [
+        "type",
+        "uuid",
+        "parentUuid",
+        "isSidechain",
+        "timestamp",
+        "sessionId",
+        "cwd",
+        "version",
+        "gitBranch",
+        "userType",
+        "entrypoint"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "uuid": {
+          "type": "string"
+        },
+        "parentUuid": {
+          "type": ["string", "null"]
+        },
+        "isSidechain": {
+          "type": "boolean"
+        },
+        "timestamp": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "version": {
+          "const": "2.1.353"
+        },
+        "gitBranch": {
+          "type": "string"
+        },
+        "userType": {
+          "type": "string"
+        },
+        "entrypoint": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string"
+        }
+      }
+    },
+    "userMessage": {
+      "type": "object",
+      "required": ["role"],
+      "properties": {
+        "role": {
+          "const": "user"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/blocks"
+            }
+          ]
+        }
+      }
+    },
+    "userRecordRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/chainFields"
+        },
+        {
+          "type": "object",
+          "required": ["message"],
+          "properties": {
+            "type": {
+              "const": "user"
+            },
+            "message": {
+              "$ref": "#/$defs/userMessage"
+            },
+            "isMeta": {
+              "type": "boolean"
+            },
+            "isCompactSummary": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "personRecordRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/userRecordRow"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "object",
+              "properties": {
+                "content": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "userRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/userRecordRow"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "object",
+              "required": ["content"]
+            }
+          }
+        }
+      ]
+    },
+    "assistantMessage": {
+      "type": "object",
+      "required": ["id", "role", "model", "content", "usage"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "const": "assistant"
+        },
+        "model": {
+          "type": "string"
+        },
+        "content": {
+          "$ref": "#/$defs/blocks"
+        },
+        "usage": {
+          "type": "object",
+          "required": ["input_tokens", "output_tokens"],
+          "properties": {
+            "input_tokens": {
+              "type": "number"
+            },
+            "output_tokens": {
+              "type": "number"
+            },
+            "cache_read_input_tokens": {
+              "type": ["number", "null"]
+            },
+            "cache_creation_input_tokens": {
+              "type": ["number", "null"]
+            },
+            "output_tokens_details": {
+              "type": ["object", "null"],
+              "properties": {
+                "thinking_tokens": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "assistantRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/chainFields"
+        },
+        {
+          "type": "object",
+          "required": ["message"],
+          "properties": {
+            "type": {
+              "const": "assistant"
+            },
+            "message": {
+              "$ref": "#/$defs/assistantMessage"
+            },
+            "apiBlockIndex": {
+              "type": "number"
+            }
+          }
+        }
+      ]
+    },
+    "assistantRecordRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/assistantRow"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 1,
+                  "items": {
+                    "$ref": "#/$defs/identityBlock"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "compactMetadata": {
+      "type": "object",
+      "required": ["trigger", "preTokens", "postTokens"],
+      "properties": {
+        "trigger": {
+          "type": "string"
+        },
+        "preTokens": {
+          "type": "number"
+        },
+        "postTokens": {
+          "type": "number"
+        }
+      }
+    },
+    "systemRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/chainFields"
+        },
+        {
+          "type": "object",
+          "required": ["subtype", "content", "compactMetadata"],
+          "properties": {
+            "type": {
+              "const": "system"
+            },
+            "subtype": {
+              "const": "compact_boundary"
+            },
+            "content": {
+              "type": "string"
+            },
+            "compactMetadata": {
+              "$ref": "#/$defs/compactMetadata"
+            }
+          }
+        }
+      ]
+    },
+    "attachmentRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/chainFields"
+        },
+        {
+          "type": "object",
+          "required": ["attachment"],
+          "properties": {
+            "type": {
+              "const": "attachment"
+            },
+            "attachment": {
+              "type": "object",
+              "required": ["type"],
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              }
+            },
+            "rendered": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/fragment"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "attachmentRecordRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/attachmentRow"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rendered": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/fragmentForm"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "apiRequestRow": {
+      "type": "object",
+      "required": ["id", "shapeHash", "keep", "tail", "cacheControl", "params"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "shapeHash": {
+          "type": "string"
+        },
+        "keep": {
+          "type": "number"
+        },
+        "tail": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cacheControl": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "value"],
+            "properties": {
+              "path": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              },
+              "value": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "params": {
+          "type": "object"
+        }
+      }
+    },
+    "apiRequestShapeRow": {
+      "type": "object",
+      "required": ["shapeHash", "shape"],
+      "properties": {
+        "shapeHash": {
+          "type": "string"
+        },
+        "shape": {
+          "type": "object",
+          "required": ["system", "tools"],
+          "properties": {
+            "system": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "apiRequestBlobRow": {
+      "type": "object",
+      "required": ["hash", "message"],
+      "properties": {
+        "hash": {
+          "type": "string"
+        },
+        "message": {
+          "type": "object",
+          "required": ["role", "content"],
+          "properties": {
+            "role": {
+              "type": "string"
+            },
+            "content": {
+              "$ref": "#/$defs/blocks"
+            }
+          }
+        }
+      }
+    },
+    "sideRow": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "enum": [
+                "api-request",
+                "api-request-shape",
+                "api-request-blob",
+                "api-request-route",
+                "atis-latch",
+                "call-started",
+                "cost-state",
+                "last-prompt",
+                "mode",
+                "queue-operation",
+                "tools-used"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "api-request"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/apiRequestRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "api-request-shape"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/apiRequestShapeRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "api-request-blob"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/apiRequestBlobRow"
+          }
+        }
+      ]
+    },
+    "chainRecordRow": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "enum": ["user", "assistant", "system", "attachment"]
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "user"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/personRecordRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "assistant"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/assistantRecordRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "system"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/systemRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "attachment"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/attachmentRecordRow"
+          }
+        }
+      ]
+    },
+    "resultRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/userRecordRow"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "object",
+              "required": ["content"],
+              "properties": {
+                "content": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["type"],
+                    "properties": {
+                      "type": {
+                        "const": "tool_result"
+                      },
+                      "content": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "summaryRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/personRecordRow"
+        },
+        {
+          "type": "object",
+          "required": ["isCompactSummary"],
+          "properties": {
+            "isCompactSummary": {
+              "const": true
+            }
+          }
+        }
+      ]
+    },
+    "entry": {
+      "type": "object",
+      "required": ["line", "before", "row"],
+      "properties": {
+        "line": {
+          "type": "number"
+        },
+        "before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sideRow"
+          }
+        },
+        "digest": {
+          "type": "string"
+        },
+        "row": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "responseRecord": {
+      "type": "object",
+      "required": ["entries"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/entry"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "row": {
+                    "$ref": "#/$defs/assistantRecordRow"
+                  },
+                  "digest": false
+                }
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "compactionRecord": {
+      "type": "object",
+      "required": ["entries"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/entry"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "row": {
+                      "$ref": "#/$defs/systemRow"
+                    },
+                    "digest": false
+                  }
+                }
+              ]
+            }
+          ],
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/entry"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "row": {
+                    "$ref": "#/$defs/summaryRow"
+                  },
+                  "digest": false
+                }
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "personRecord": {
+      "type": "object",
+      "required": ["entries"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/entry"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "row": {
+                    "$ref": "#/$defs/chainRecordRow"
+                  },
+                  "digest": false
+                }
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "resultRecord": {
+      "type": "object",
+      "required": ["entries"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/entry"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "row": {
+                    "$ref": "#/$defs/resultRow"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "trajectoryRecord": {
+      "type": "object",
+      "required": ["file", "after"],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sideRow"
+          }
+        },
+        "meta": {
+          "type": "object",
+          "properties": {
+            "toolUseId": {
+              "type": "string"
+            }
+          },
+          "required": ["toolUseId"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "partRecord": {
+      "type": "object",
+      "properties": {
+        "extras": {
+          "type": "object"
+        },
+        "injected": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

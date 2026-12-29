@@ -24,7 +24,11 @@ import { ATIF_SCHEMA_VERSION, type Step } from "../../../src/atif/records.ts";
 import { deriveRequest, unstableSpan } from "../../../src/harnesses/codex/request.ts";
 import { read } from "../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../src/harnesses/codex/session/write.ts";
-import type { Placement, SessionDocument } from "../../../src/harnesses/records.ts";
+import {
+  type Placement,
+  type SessionDocument,
+  withoutFields,
+} from "../../../src/harnesses/records.ts";
 import type { JsonObject } from "../../../src/json.ts";
 import type { Profile } from "../../../src/profile/records.ts";
 import { openaiResponses } from "../../../src/request/dialects/openai-responses.ts";
@@ -107,7 +111,7 @@ function fresh(id = FRESH_THREAD): SessionDocument {
         {
           type: "trajectory",
           trajectory_id: id,
-          trajectory: { status: "running", agent: { name: "codex", model: { name: "m" } } },
+          trajectory: { agent: { name: "codex", model: { name: "m" } } },
           steps: [],
         },
       ],
@@ -115,6 +119,11 @@ function fresh(id = FRESH_THREAD): SessionDocument {
     },
     blobs: new Map(),
   };
+}
+
+/** The document as the writer takes it with no step: a rollout with no turn context carries no model, so the walk refuses one named. */
+function stepless(document: SessionDocument): SessionDocument {
+  return { ...document, trajectory: withoutFields(document.trajectory, ["agent.model"]) };
 }
 
 /** A placement laid under a temp root from `home/...`, `os-home/...`, and `workspace/...` paths, removed on every exit. */
@@ -519,7 +528,7 @@ test("a trajectory id shaped like a UUID that RFC 9562 does not accept (a varian
   expect(isUuid(key, 5)).toBe(true);
   expect(key).not.toBe("11111111-1111-1111-1111-111111111111");
   await withPlacement({}, async (placement) => {
-    expect((await write(document, PROFILE, placement)).sessionId).toBe(key);
+    expect((await write(stepless(document), PROFILE, placement)).sessionId).toBe(key);
   });
 });
 
@@ -588,7 +597,7 @@ test("a trajectory id that is no UUID becomes the thread the writer names the fi
 
   expect(isUuid(extras.prompt_cache_key, 5)).toBe(true);
   await withPlacement({}, async (placement) => {
-    const written = await write(document, PROFILE, placement);
+    const written = await write(stepless(document), PROFILE, placement);
 
     expect(written.sessionId).toBe(String(extras.prompt_cache_key));
     expect(written.paths[0]).toContain(written.sessionId);

@@ -1,0 +1,1157 @@
+// Every field of a document the OpenCode store has no home for, by its path and all at once, before a row is built:
+// the document's own records, each trajectory's header, and its steps with their parts and actions, held to what
+// the reader exposes and nothing more. Every retained record is held to the schema the reader emits first
+// (record-schema.ts) and set aside where it fails, every verdict is taken on the document the drops would leave,
+// and every leaf the store's JSON would give back changed is named last (the shared encoding check), so what the
+// refusal names, dropped, is a document the rows take in one pass; nothing is named under a record refused whole.
+// A requirement no path names (an agent step with no model name anywhere) is the writer's own error, thrown here
+// before anything is named or created.
+
+import { isDeepStrictEqual } from "node:util";
+import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
+import {
+  type Action,
+  type AtifTrajectory,
+  type ContentPart,
+  type ErrorInfo,
+  type MediaPart,
+  type ModelMetadata,
+  type Step,
+  type StepMetrics,
+  type Trajectory,
+  type TrajectoryWithSteps,
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
+} from "../../../atif/records.ts";
+import { isJsonObject } from "../../../json.ts";
+import {
+  allRefused,
+  DERIVED_HEADER,
+  EMPTY_EXTENSIONS,
+  type FieldKey,
+  fieldPath,
+  OTHER_NAMESPACE,
+  OWN_HEADER,
+  refuseDerived,
+  refuseDocumentRecords,
+  refuseEncoding,
+  refuseField,
+  refuseKeys,
+  refuseLeaves,
+  refuseNamespaces,
+  trajectoryKeys,
+  type UnsupportedField,
+  withoutDescendants,
+  withoutFields,
+} from "../../records.ts";
+import {
+  absentAction,
+  attachmentIdentity,
+  attachmentKindOf,
+  COMPACTION_REASONS,
+  compactionOutcomeOf,
+  ENCODING,
+  FLAG_FALSE_WITH_ERROR,
+  FLAG_WITHOUT_ERROR,
+  HARNESS_NAME,
+  isAttachment,
+  isRefused,
+  MESSAGE_FINISHES,
+  MESSAGE_ID_PREFIX,
+  METRIC_COLUMNS,
+  metricsAsRecorded,
+  modelSpelling,
+  OPENCODE_VERSION,
+  partIdentityOf,
+  recordedFileDigest,
+  recordedMessageIds,
+  refusal,
+  stepKindOf,
+  storedErrorOf,
+  storedToolState,
+  summaryOutcome,
+  UNFINISHED_STATES,
+  UNNAMED_ACTION,
+  uncarriedValue,
+  unfinishedAs,
+  ZERO_AS_ABSENT,
+} from "../records.ts";
+import { type RecordKind, recordFault } from "./record-schema.ts";
+
+type Out = UnsupportedField[];
+
+/**
+ * The ATIF keys the store has a home for, per record kind: what the reader exposes and nothing more; every
+ * record's extensions may hold verbatim's namespace, which the reader wrote, and no other.
+ */
+export const KNOWN = {
+  trajectory: [
+    "parent_trajectory_id",
+    "title",
+    "start_time",
+    ...OWN_HEADER,
+    ...DERIVED_HEADER,
+    "agent",
+    "environments",
+    "extensions",
+  ],
+  agent: ["name", "version", "model", "extensions"],
+  model: ["name", "provider", "extensions"],
+  environment: ["cwd", "extensions"],
+  userStep: ["source", "start_time", "content", "extensions"],
+  agentStep: [
+    "source",
+    "agent_name",
+    "start_time",
+    "end_time",
+    "model",
+    "content",
+    "actions",
+    "error",
+    "stop_reason",
+    "metrics",
+    "extensions",
+  ],
+  compactionStep: ["source", "start_time", "compaction", "metrics", "error", "extensions"],
+  compaction: ["trigger", "summary", "extensions"],
+  error: ["code", "message", "extensions"],
+  metrics: [...METRIC_COLUMNS, "extensions"],
+  action: [
+    "action_id",
+    "name",
+    "arguments",
+    "output",
+    "errored",
+    "error",
+    "start_time",
+    "end_time",
+    "extensions",
+  ],
+  text: ["type", "text", "extensions"],
+  outputText: ["type", "text", "extensions"],
+  marker: ["type", "action_id", "extensions"],
+  attachment: ["type", "source", "extensions"],
+  attachmentSource: ["digest", "media_type", "size_bytes", "filename"],
+  data: ["type", "data", "extensions"],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+
+const NO_FIELD = "the store has no field for it";
+const ALL_REFUSED = "none of its keys has a field, so the record goes whole";
+const UNREACHABLE =
+  "an OpenCode session is the first root trajectory and the sessions under it; this one hangs on nothing the reader walks";
+const DUPLICATE_ID =
+  "the store keys a session by its id, and a record the reader walks already carries this one";
+const MESSAGE_ID_FORM = `the store brands a message id with ${MESSAGE_ID_PREFIX} (2.6.7); this one opens otherwise`;
+const DUPLICATE_MESSAGE_ID =
+  "the store keys a message row by its id, and a row written before this one already carries it; without it the writer mints one";
+const ONE_DIRECTORY = "the store holds one directory";
+const ONE_TEXT = "the store holds a user message as one text, then its attachments";
+const NO_TEXT =
+  "the store holds a user message as one text, then its attachments; this step has no text";
+const FLAG_ALONE =
+  "the store holds a failed call by its error alone, and gives the flag back only beside one";
+const FLAG_WITH_ERROR_GONE =
+  "the action's error goes, and the store gives the flag back only beside one";
+const TEXT_RESULTS = "the store holds text results only";
+const NO_DIGEST = "the store holds an attachment by its bytes, which only a digest names";
+const KIND_BY_MIME =
+  "the store holds an attachment by its mime, and the reader gives it back as the kind the mime names; this part is another kind";
+const NATIVE_BOUND =
+  "the row's native replay data describes the text the row had; beside another text it would stand in for that text's";
+const MEDIA_REF_UNMEASURED =
+  "the store's media reference to its blob directory is unmeasured in a default run; without it the attachment is written inline, its bytes in the row";
+const NO_BLOB =
+  "the store holds an attachment by its bytes, and the document carries no blob under its digest";
+const NO_MODEL_NAME =
+  "the store spells a model by its name and provider; this one would have no name";
+const EMPTY_PROVIDER =
+  "the store spells a provider by a word; an empty one is none, so the agent's or the plug-in's stands";
+const ZERO_COUNT = "the store's zero is ATIF's absence here; name no count or a positive one";
+const STORE_FINISHES = `the store holds a finish of ${MESSAGE_FINISHES.join(", ")}; another word would read back changed`;
+const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASONS.join(", ")}; another word would read back changed`;
+const NO_RESULT_LEFT =
+  "the store holds a completed call's result as one or more texts, and this call's result holds none; the call goes with its marker";
+const UNANSWERED =
+  `the store holds a call as ${UNFINISHED_STATES.join(", ")}, completed, or error (2.6.7); ` +
+  "a call with neither a result nor an error, and no record of an unfinished state (streaming with its input text, or running), is none of these, so it goes with its marker";
+const FAILED_EMPTY_RESULT =
+  "a failed call's result is its texts or none; a list with no text in it would read back as none";
+const ALL_ZERO = "every count is zero, which the store's columns cannot tell from no usage at all";
+const BOTH_COUNTS =
+  "the row writes input and output tokens, and this record lacks one; its zero would read back as a count";
+const NEGATIVE_INPUT =
+  "the row's input column is the input count less the cache counts, which here falls below zero";
+const NO_ERROR_LEFT =
+  "a failed compaction's row holds its error, and this step's error has no row, so the step has none";
+const STREAMING_INPUT =
+  "the store read this call while its input still streamed and holds that text under the record; a streaming state takes no object, and the call has no result to complete it with";
+const RUNNING_USAGE = "a running compaction row holds the summary so far and no usage (2.6.7)";
+const EMPTY_ACTIONS =
+  "an empty list of calls has no row of its own; the reader gives a message with no tool parts no list at all";
+const ALL_CALLS_GO =
+  "every call of the step goes, and the empty list left behind has no row of its own";
+const EMPTY_CONTENT =
+  "an empty content has no row of its own; the reader gives a message with no parts no content at all";
+const EMPTY_ARGUMENTS =
+  "the store writes a call with no arguments as an empty input, and the reader gives none back for one; name none";
+const DATA_UNION =
+  "the store's parts are text, reasoning (with a text), and tool (2.6.7); a data part is the reader's word for a reasoning row, and this payload is no such row";
+const REASONING_TIME =
+  "a reasoning row's time holds a created instant in milliseconds and an optional completed one (2.6.7)";
+const CALL_ORDER =
+  "the store places calls in their markers' order, which the reader gives back; this call stands elsewhere in the list, so it goes with its marker";
+const UNCARRIED_COUNT = "a count the columns would give back changed goes with its record";
+const NO_COMPACTION_LEFT =
+  "every key of the compaction goes, and a system step without a compaction has no row";
+const NO_PAYLOAD =
+  "the reader writes nothing under verbatim's namespace here, and the writer gives none of it back";
+const UNSPELLED_ID =
+  "the store keys a session by its id, and this one is not well formed (a lone surrogate), so the record and the sessions under it have no row";
+const UNSPELLED_ROOT =
+  "the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session";
+const NATIVE_OBJECT = "a reasoning row's native replay data is an object (2.6.7)";
+// The keys the reader writes under verbatim's namespace: a record on a step, an agent step's text or data part,
+// and a call; the harness beside the record on a trajectory header; nothing anywhere else.
+const RECORD_ONLY = ["record"] as const;
+const HEADER_PAYLOAD = ["harness", "record"] as const;
+// The header payload's harness is the reader's record of the store that wrote the row, its name and this
+// plug-in's one version, which the writer sets again: a key past the two would vanish, and a record that is not
+// the reader's (a key missing, a value of another type or another word) has nothing to stand in.
+const HARNESS_KEYS = ["name", "version"] as const;
+const HARNESS_KEY_GOES =
+  "the reader writes the harness as its name and version, which the writer sets from the profile; a key past them would vanish";
+const HARNESS_SHAPE =
+  "the reader writes the harness as a record of its name and version; this value is no such record";
+const HARNESS_RECORD = `the reader writes the harness as {name: ${JSON.stringify(HARNESS_NAME)}, version: ${JSON.stringify(OPENCODE_VERSION)}}, the store that wrote the row; this record is another, and the writer gives the reader's back`;
+const NO_KEYS = [] as const;
+// The keys from an owner to the record the reader kept on it, and the record's key as a path spells it.
+const RECORD = ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record"] as const;
+// The keys a reasoning row carries (2.6.7 AssistantReasoning).
+const REASONING_KEYS = ["type", "text", "native", "time"];
+function duplicateMarker(id: string): string {
+  return `the store places a call by one marker, and an earlier part of the step already names action ${id}`;
+}
+function withErrorGone(why: string, error: string): string {
+  return `${why}; its error goes too: ${error}`;
+}
+
+function payloadKeyGoes(written: readonly string[]): string {
+  return `the reader writes only ${written.join(" and ")} under verbatim's namespace here, and the writer gives nothing else back`;
+}
+
+// Verbatim's namespace on an owner holds what the reader wrote there and nothing else: where the reader writes
+// none, the payload goes whole by its path; where it writes some keys, each other key goes by its own, since the
+// writer reads the written keys alone and the rest would vanish without a word.
+function knownPayload(out: Out, owner: object, at: FieldKey[], written: readonly string[]): void {
+  const extensions = (owner as { extensions?: unknown }).extensions;
+  if (!isJsonObject(extensions) || !Object.hasOwn(extensions, VERBATIM_EXTENSION_NAMESPACE)) return;
+
+  const payload = extensions[VERBATIM_EXTENSION_NAMESPACE];
+  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE];
+  if (written.length === 0 || !isJsonObject(payload)) {
+    refuseField(out, here, NO_PAYLOAD);
+    return;
+  }
+  for (const key of Object.keys(payload)) {
+    if (!written.includes(key)) refuseField(out, [...here, key], payloadKeyGoes(written));
+  }
+}
+
+function knownRecord(
+  out: Out,
+  record: object,
+  kept: readonly string[],
+  at: FieldKey[],
+  written: readonly string[] = NO_KEYS,
+): void {
+  refuseKeys(out, record, kept, at, NO_FIELD);
+  refuseNamespaces(out, record, at);
+  knownPayload(out, record, at, written);
+}
+
+// An attachment is stored by its bytes, which a digest names, from the document's blob, under its mime alone: no
+// digest, or no blob under it, leaves nothing to store, and a kind the mime does not name would read back as
+// another, so the part goes whole; a size that disagrees with the bytes is refused by its path. A blob that does
+// not hash to its digest is the document's defect, and the writer's own error. True when the part stands.
+function knownAttachment(out: Out, part: MediaPart, at: FieldKey[], blobs: Blobs): boolean {
+  const { digest, size_bytes: size } = part.source;
+  if (digest === undefined) {
+    refuseField(out, at, NO_DIGEST);
+    return false;
+  }
+
+  const bytes = blobs.get(digest);
+  if (bytes === undefined) {
+    refuseField(out, at, NO_BLOB);
+    return false;
+  }
+
+  if (sha256Urn(bytes) !== digest) {
+    throw refusal(fieldPath(...at, "source", "digest"), "the blob under it does not hash to it");
+  }
+
+  const staleMime = uncarriedValue(part.source.media_type);
+  if (staleMime !== undefined) {
+    refuseField(
+      out,
+      at,
+      `the store holds an attachment by its mime, and this one goes: ${staleMime}`,
+    );
+    return false;
+  }
+  if (attachmentKindOf(part.source.media_type) !== part.type) {
+    refuseField(out, at, KIND_BY_MIME);
+    return false;
+  }
+
+  knownRecord(out, part, KNOWN.attachment, at);
+  refuseKeys(out, part.source, KNOWN.attachmentSource, [...at, "source"], NO_FIELD);
+  if (size !== undefined && bytes.byteLength !== size) {
+    refuseField(
+      out,
+      [...at, "source", "size_bytes"],
+      `the blob under ${digest} holds ${bytes.byteLength} bytes`,
+    );
+  }
+
+  return true;
+}
+
+// An instant as a row's time holds it: whole milliseconds the store's JSON gives back as given (no negative zero).
+function isInstant(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && !Object.is(value, -0);
+}
+
+// Whether a reasoning row's time is one the store holds: a created instant in milliseconds, a completed one or none.
+function isReasoningTime(time: unknown): boolean {
+  if (!isJsonObject(time) || !isInstant(time.created)) return false;
+
+  return Object.keys(time).every(
+    (key) => key === "created" || (key === "completed" && isInstant(time.completed)),
+  );
+}
+
+// A data part is the reader's word for a reasoning row, the one row kind of the store's part union (text,
+// reasoning with a text, tool; 2.6.7) the reader has no part for; a payload of any other shape has no row, so the
+// part goes whole, and a key the row lacks goes by its path. The row's native replay data describes the text the
+// row had, as a text part's does: left beside another text, it is refused by its path; a text the store would
+// give back changed takes the part with it.
+function knownData(out: Out, part: ContentPart & { type: "data" }, at: FieldKey[]): void {
+  const { data } = part;
+  if (data.type !== "reasoning" || typeof data.text !== "string") {
+    refuseField(out, at, DATA_UNION);
+    return;
+  }
+  const stale = uncarriedValue(data.text);
+  if (stale !== undefined) {
+    refuseField(out, at, stale);
+    return;
+  }
+
+  knownRecord(out, part, KNOWN.data, at, RECORD_ONLY);
+  refuseKeys(out, data, REASONING_KEYS, [...at, "data"], NO_FIELD);
+  if (data.time !== undefined && !isReasoningTime(data.time)) {
+    refuseField(out, [...at, "data", "time"], REASONING_TIME);
+  }
+  if (data.native !== undefined && !isJsonObject(data.native)) {
+    refuseField(out, [...at, "data", "native"], NATIVE_OBJECT);
+  }
+  const read = partIdentityOf(part);
+  const textChanged = typeof read.text === "string" && read.text !== data.text;
+  if (textChanged && data.native !== undefined && isDeepStrictEqual(data.native, read.native)) {
+    refuseField(out, [...at, "data", "native"], NATIVE_BOUND);
+  }
+}
+
+// A user step holds text and attachment parts, an agent step text, markers, and data parts; a reasoning part is
+// unmeasured and any other kind has no row here, so the part is refused whole. True when the part stands.
+function knownPart(
+  out: Out,
+  part: ContentPart,
+  at: FieldKey[],
+  kind: "user" | "agent",
+  blobs: Blobs,
+): boolean {
+  if (part.type === "text") {
+    const stale = uncarriedValue(part.text);
+    if (stale !== undefined) {
+      refuseField(out, at, stale);
+      return false;
+    }
+
+    knownRecord(out, part, KNOWN.text, at, kind === "agent" ? RECORD_ONLY : NO_KEYS);
+    return true;
+  }
+  if (isAttachment(part) && kind === "user") return knownAttachment(out, part, at, blobs);
+  if (part.type === "action" && kind === "agent") {
+    knownRecord(out, part, KNOWN.marker, at);
+    return true;
+  }
+  if (part.type === "data" && kind === "agent") {
+    knownData(out, part, at);
+    return true;
+  }
+
+  const owner = kind === "user" ? "a user" : "an agent";
+  refuseField(
+    out,
+    at,
+    `the store holds no ${JSON.stringify(part.type)} part in ${owner} step; it carries text, attachments, and tool calls`,
+  );
+
+  return false;
+}
+
+// Why an error has no row, or nothing: the store's error carries a type, which the reader gives back as the
+// code, and a message, and the writer invents neither.
+function errorGone(error: ErrorInfo, at: FieldKey[]): string | undefined {
+  const stored = storedErrorOf(error, fieldPath(...at));
+  if (isRefused(stored)) return stored.detail;
+
+  return uncarriedValue(error.code) ?? uncarriedValue(error.message);
+}
+
+// An error with no row goes whole; true when it does.
+function knownError(out: Out, error: ErrorInfo, at: FieldKey[]): boolean {
+  const gone = errorGone(error, at);
+  if (gone !== undefined) {
+    refuseField(out, at, gone);
+    return true;
+  }
+
+  knownRecord(out, error, KNOWN.error, at);
+
+  return false;
+}
+
+// Whether a result has a text the store keeps: one it would give back changed goes by its path (knownOutput), so
+// it is no text left.
+function hasText(parts: readonly ContentPart[]): boolean {
+  return parts.some((part) => part.type === "text" && uncarriedValue(part.text) === undefined);
+}
+
+// A failed call's result is its texts or none: one with no text in it goes whole, since the store would hold
+// the call by its error alone and give no result back; a completed call's non-text result parts are refused by
+// their paths (a call left with no text goes whole with its marker, `callGoes`).
+function knownOutput(out: Out, action: Action, at: FieldKey[], failed: boolean): void {
+  const output = action.output ?? [];
+  if (failed && action.output !== undefined && !hasText(output)) {
+    refuseField(out, [...at, "output"], FAILED_EMPTY_RESULT);
+    return;
+  }
+
+  for (const [index, part] of output.entries()) {
+    const stale = part.type === "text" ? uncarriedValue(part.text) : undefined;
+    if (part.type !== "text") {
+      refuseField(
+        out,
+        [...at, "output", index],
+        `${TEXT_RESULTS}, not a result part of type ${JSON.stringify(part.type)}`,
+      );
+    } else if (stale === undefined) {
+      knownRecord(out, part, KNOWN.outputText, [...at, "output", index]);
+    } else {
+      refuseField(out, [...at, "output", index], stale);
+    }
+  }
+}
+
+// Whether the call stays unanswered as the store read it, in the one unfinished state named: no result, no
+// error the store can hold, and a record in that state (streaming only with its input text, 2.6.7).
+function unansweredAs(action: Action, state: (typeof UNFINISHED_STATES)[number]): boolean {
+  const error = action.error === undefined ? undefined : errorGone(action.error, []);
+  const errorStays = action.error !== undefined && error === undefined;
+
+  return (
+    action.output === undefined && !errorStays && unfinishedAs(storedToolState(action)) === state
+  );
+}
+
+// A call's arguments: an object beside a streamed input text, or an empty one (what the store writes for a call
+// with none, and gives none back for), goes by its path; a value the store would give back changed by its own.
+function knownArguments(out: Out, action: Action, at: FieldKey[]): void {
+  if (action.arguments === undefined) return;
+  if (unansweredAs(action, "streaming")) {
+    refuseField(out, [...at, "arguments"], STREAMING_INPUT);
+  } else if (Object.keys(action.arguments).length === 0) {
+    refuseField(out, [...at, "arguments"], EMPTY_ARGUMENTS);
+  } else {
+    const spell = (keys: readonly FieldKey[]): string => fieldPath(...keys);
+    refuseLeaves(out, action.arguments, [...at, "arguments"], {
+      skip: () => false,
+      spell,
+      limits: ENCODING,
+      root: "payload",
+    });
+  }
+}
+
+// The errored flag is held to the store's one rule: a failed call is held by its error alone, so the flag
+// stands only as true beside an error that stays. A call read while its input streamed holds that text under
+// the record, so an object beside it, with nothing to complete the call, is refused by its path.
+function knownAction(out: Out, action: Action, at: FieldKey[]): void {
+  knownRecord(out, action, KNOWN.action, at, RECORD_ONLY);
+  const errorGoes = action.error !== undefined && knownError(out, action.error, [...at, "error"]);
+  if (action.errored === true && action.error === undefined) {
+    refuseField(out, [...at, "errored"], FLAG_WITHOUT_ERROR);
+  } else if (action.errored === true && errorGoes) {
+    refuseField(out, [...at, "errored"], FLAG_WITH_ERROR_GONE);
+  } else if (action.errored === false) {
+    refuseField(
+      out,
+      [...at, "errored"],
+      action.error === undefined ? FLAG_ALONE : FLAG_FALSE_WITH_ERROR,
+    );
+  }
+  knownArguments(out, action, at);
+  knownOutput(out, action, at, action.error !== undefined && !errorGoes);
+}
+
+// An attachment's record (one object per attachment the row had, by the record schema) may hold the store's
+// media reference the reader read its bytes through, which a default run's handling of is unmeasured: it is
+// refused by its path while the step still carries the attachment it names once the step's own drops are made
+// (`carried`, the surviving attachments' identities), and the bytes go inline without it; the entry of an
+// attachment that goes is never written.
+function knownFileRecords(
+  out: Out,
+  step: Step,
+  at: FieldKey[],
+  carried: ReadonlySet<string>,
+): void {
+  const record = verbatimExtension("step", step)?.record;
+  const files = isJsonObject(record) ? record.files : undefined;
+  if (!Array.isArray(files)) return;
+
+  for (const [index, file] of files.entries()) {
+    if (
+      isJsonObject(file) &&
+      file.uri !== undefined &&
+      carried.has(attachmentIdentity(recordedFileDigest(file), file.mime, file.name))
+    ) {
+      refuseField(out, [...at, ...RECORD, "files", index, "uri"], MEDIA_REF_UNMEASURED);
+    }
+  }
+}
+
+// A user message is one text with its attachments after it: an attachment before the first text, and every text
+// after it, are refused by their paths; a step with no text at all has no row and is refused whole, with nothing
+// under it.
+function knownUserStep(out: Out, step: Step, at: FieldKey[], blobs: Blobs): void {
+  const content = step.content ?? [];
+  const first = content.findIndex((part) => part.type === "text");
+  const firstText = content[first];
+  const stale = firstText?.type === "text" ? uncarriedValue(firstText.text) : undefined;
+  if (first === -1 || stale !== undefined) {
+    refuseField(
+      out,
+      at,
+      stale === undefined ? NO_TEXT : `${NO_TEXT.split(";")[0]}; its text goes: ${stale}`,
+    );
+    return;
+  }
+
+  knownRecord(out, step, KNOWN.userStep, at, RECORD_ONLY);
+  const carried = new Set<string>();
+  for (const [index, part] of content.entries()) {
+    if (index < first || (index > first && part.type === "text")) {
+      refuseField(out, [...at, "content", index], ONE_TEXT);
+    } else if (
+      knownPart(out, part, [...at, "content", index], "user", blobs) &&
+      isAttachment(part)
+    ) {
+      const { digest, media_type: mime, filename } = part.source;
+      carried.add(attachmentIdentity(digest, mime, filename));
+    }
+  }
+  knownFileRecords(out, step, at, carried);
+}
+
+// Why a call goes whole with its marker, or nothing, judged on what the drops leave: an error the store can hold
+// keeps a failed call; else a result with text keeps a completed one, one without text goes (2.6.7 holds a
+// completed result as a non-empty list), and no result at all goes unless the store read the call in an
+// unfinished state, the one state it has for such a call.
+function callGoes(action: Action): string | undefined {
+  const error = action.error === undefined ? undefined : errorGone(action.error, []);
+  if (action.error !== undefined && error === undefined) return undefined;
+
+  const why = (reason: string): string =>
+    error === undefined ? reason : withErrorGone(reason, error);
+  if (action.output !== undefined) return hasText(action.output) ? undefined : why(NO_RESULT_LEFT);
+
+  return unfinishedAs(storedToolState(action)) === undefined ? why(UNANSWERED) : undefined;
+}
+
+// Why a call goes whole on its own account, or nothing: an id or a name the store would give back changed, or
+// the fate of its result (callGoes); such a call is no part of the markers' order, since the drops leave it out.
+function callDoomed(action: Action): string | undefined {
+  return uncarriedValue(action.action_id) ?? uncarriedValue(action.name) ?? callGoes(action);
+}
+
+// Why a call goes whole with its marker, or nothing: its own fate, or a place in the list its markers do not give it.
+function callWhole(action: Action, misordered: ReadonlySet<string>): string | undefined {
+  return callDoomed(action) ?? (misordered.has(action.action_id) ? CALL_ORDER : undefined);
+}
+
+// Why a marker goes, or nothing: it names no action of the step, an earlier marker named its action, or its
+// call goes whole and takes it.
+function markerGoes(
+  id: string,
+  actions: ReadonlyMap<string, Action>,
+  named: ReadonlySet<string>,
+  misordered: ReadonlySet<string>,
+): string | undefined {
+  const action = actions.get(id);
+  if (action === undefined) return absentAction(id);
+  if (named.has(id)) return duplicateMarker(id);
+
+  return callWhole(action, misordered);
+}
+
+// The indexes of the longest run of `positions` that rises left to right, the earliest run of its length.
+function longestRisingRun(positions: readonly number[]): Set<number> {
+  const length = positions.map(() => 1);
+  const previous = positions.map(() => -1);
+  for (const [index, position] of positions.entries()) {
+    for (let earlier = 0; earlier < index; earlier++) {
+      const candidate = (length[earlier] ?? 0) + 1;
+      if ((positions[earlier] ?? 0) < position && candidate > (length[index] ?? 0)) {
+        length[index] = candidate;
+        previous[index] = earlier;
+      }
+    }
+  }
+  const best = length.reduce((kept, run, index) => (run > (length[kept] ?? 0) ? index : kept), 0);
+  const kept = new Set<number>();
+  for (
+    let index = positions.length === 0 ? -1 : best;
+    index !== -1;
+    index = previous[index] ?? -1
+  ) {
+    kept.add(index);
+  }
+
+  return kept;
+}
+
+// The calls the list places out of their markers' order: the store writes a call where its marker stands and the
+// reader gives the calls back in that order, so the longest run of the list that agrees with the markers stands and
+// every other named call goes with its marker; a call that goes on its own account (callDoomed) is no part of the
+// order, since the drops leave it out.
+function misorderedCalls(step: Step): Set<string> {
+  const standing = (step.actions ?? []).filter((action) => callDoomed(action) === undefined);
+  const ids = new Set(standing.map((action) => action.action_id));
+  const order: string[] = [];
+  for (const part of step.content ?? []) {
+    if (part.type === "action" && ids.has(part.action_id) && !order.includes(part.action_id)) {
+      order.push(part.action_id);
+    }
+  }
+  const named = standing.filter((action) => order.includes(action.action_id));
+  const kept = longestRisingRun(named.map((action) => order.indexOf(action.action_id)));
+
+  return new Set(named.flatMap((action, index) => (kept.has(index) ? [] : [action.action_id])));
+}
+
+// The markers in place, each by its own path where it goes; the actions the markers name.
+function knownMarkers(
+  out: Out,
+  step: Step,
+  at: FieldKey[],
+  blobs: Blobs,
+  misordered: ReadonlySet<string>,
+): Set<string> {
+  const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
+  const named = new Set<string>();
+  for (const [index, part] of (step.content ?? []).entries()) {
+    const here = [...at, "content", index];
+    const goes =
+      part.type === "action" ? markerGoes(part.action_id, actions, named, misordered) : undefined;
+    if (part.type === "action" && actions.has(part.action_id)) named.add(part.action_id);
+    if (goes === undefined) knownPart(out, part, here, "agent", blobs);
+    else refuseField(out, here, goes);
+  }
+
+  return named;
+}
+
+// A model is spelled by its name and provider; one with no name, or nothing else carried, goes whole, and an
+// empty provider by its path, the agent's or the plug-in's standing for none.
+function knownModel(out: Out, model: ModelMetadata | undefined, at: FieldKey[]): void {
+  if (model === undefined) return;
+
+  const nameless = model.name === undefined || model.name === "";
+  const stale = uncarriedValue(model.name) ?? uncarriedValue(model.provider);
+  if (nameless || stale !== undefined || allRefused(model, KNOWN.model)) {
+    refuseField(out, at, nameless ? NO_MODEL_NAME : (stale ?? ALL_REFUSED));
+    return;
+  }
+
+  knownRecord(out, model, KNOWN.model, at);
+  if (model.provider === "") refuseField(out, [...at, "provider"], EMPTY_PROVIDER);
+}
+
+// Why a metrics record goes whole, or nothing: no key with a column, every count zero (which reads back as no
+// usage), a missing input or output count (whose zero would read back), or an input below the cache counts
+// (whose column would be negative).
+function metricsWhole(metrics: StepMetrics): string | undefined {
+  if (allRefused(metrics, KNOWN.metrics)) return ALL_REFUSED;
+  const stale = METRIC_COLUMNS.flatMap((count) => uncarriedValue(metrics[count]) ?? []).at(0);
+  if (stale !== undefined) return `${UNCARRIED_COUNT}: ${stale}`;
+
+  if (METRIC_COLUMNS.every((count) => metrics[count] === undefined || metrics[count] === 0)) {
+    return ALL_ZERO;
+  }
+  if (metrics.input_tokens === undefined || metrics.output_tokens === undefined) return BOTH_COUNTS;
+
+  const cached = (metrics.cache_read_tokens ?? 0) + (metrics.cache_write_tokens ?? 0);
+
+  return metrics.input_tokens < cached ? NEGATIVE_INPUT : undefined;
+}
+
+// The counts the store writes as columns: a zero cache, reasoning, or cost count reads back as absent, so an
+// explicit zero is refused by path; a record the columns cannot hold as given goes whole. The usage a row carried
+// is written back as read while the step's carried counts are what it reads as (metricsAsRecorded, the writer's
+// rule too), so only the keys with no column and the zeros are named then.
+function knownMetrics(out: Out, step: Step, at: FieldKey[]): void {
+  const metrics = step.metrics;
+  if (metrics === undefined) return;
+
+  const stale = METRIC_COLUMNS.some((count) => uncarriedValue(metrics[count]) !== undefined);
+  const whole = metricsAsRecorded(step) && !stale ? undefined : metricsWhole(metrics);
+  if (whole !== undefined) {
+    refuseField(out, [...at, "metrics"], whole);
+    return;
+  }
+
+  knownRecord(out, metrics, KNOWN.metrics, [...at, "metrics"]);
+  for (const count of ZERO_AS_ABSENT) {
+    if (metrics[count] === 0) refuseField(out, [...at, "metrics", count], ZERO_COUNT);
+  }
+}
+
+// The name the message row would spell for a step's model, or the agent's where the step's is nameless or
+// absent, since a nameless model goes whole: a step left with neither has no row, which no path names, so the
+// writer's own error says so before anything is named.
+function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey[]): void {
+  // A model the walk refuses whole (a name the store would give back changed) is as absent as none.
+  const standing = (model: ModelMetadata | undefined): ModelMetadata | undefined =>
+    (uncarriedValue(model?.name) ?? uncarriedValue(model?.provider)) ? undefined : model;
+  const spelled = (model: ModelMetadata | undefined): string | undefined =>
+    model?.name === undefined || model.name === "" ? undefined : model.name;
+  const provider = (model: ModelMetadata | undefined): string | undefined =>
+    model?.provider === "" ? undefined : model?.provider;
+  const own = standing(step.model);
+  const fallback = standing(agent);
+  const name = spelled(own) ?? spelled(fallback);
+  const given = own?.name ?? fallback?.name;
+  modelSpelling(
+    name === undefined ? given : name,
+    provider(own) ?? provider(fallback),
+    fieldPath(...at, "model"),
+  );
+}
+
+// A response's own fields: its keys, its model, a finish among the store's words, an agent name the store gives
+// back as given, and a content with parts in it (the reader gives a message with no parts no content at all).
+function knownResponseFields(out: Out, step: Step, at: FieldKey[]): void {
+  knownRecord(out, step, KNOWN.agentStep, at, RECORD_ONLY);
+  knownModel(out, step.model, [...at, "model"]);
+  const finishes: readonly string[] = MESSAGE_FINISHES;
+  if (step.stop_reason !== undefined && !finishes.includes(step.stop_reason)) {
+    refuseField(out, [...at, "stop_reason"], STORE_FINISHES);
+  }
+  if (step.content !== undefined && step.content.length === 0) {
+    refuseField(out, [...at, "content"], EMPTY_CONTENT);
+  }
+}
+
+// The store places a call by the part that names it: a marker naming no action of the step, an action no marker
+// names, a call out of its markers' order, and a call with no text result go whole by their paths, and nothing
+// under them is named; a list every call of which goes, or one given empty, goes whole, since the reader gives no
+// empty list back.
+function knownAgentStep(
+  out: Out,
+  step: Step,
+  at: FieldKey[],
+  blobs: Blobs,
+  agent: ModelMetadata | undefined,
+): void {
+  requireModel(step, agent, at);
+  knownResponseFields(out, step, at);
+  const misordered = misorderedCalls(step);
+  const named = knownMarkers(out, step, at, blobs, misordered);
+  const actions = step.actions ?? [];
+  const fates = actions.map((action) =>
+    named.has(action.action_id) ? callWhole(action, misordered) : UNNAMED_ACTION,
+  );
+  if (step.actions !== undefined && fates.every((fate) => fate !== undefined)) {
+    const folded = fates.map((fate, index) => `actions[${index}]: ${fate}`);
+    refuseField(
+      out,
+      [...at, "actions"],
+      fates.length === 0 ? EMPTY_ACTIONS : [ALL_CALLS_GO, ...folded].join("; "),
+    );
+  } else {
+    for (const [index, action] of actions.entries()) {
+      const fate = fates[index];
+      if (fate === undefined) knownAction(out, action, [...at, "actions", index]);
+      else refuseField(out, [...at, "actions", index], fate);
+    }
+  }
+  if (step.error !== undefined) knownError(out, step.error, [...at, "error"]);
+  knownMetrics(out, step, at);
+}
+
+// Whether the compaction's trigger is a reason the store lacks.
+function triggerGoes(step: Step): boolean {
+  const trigger = step.compaction?.trigger;
+  const reasons: readonly string[] = COMPACTION_REASONS;
+
+  return trigger !== undefined && !reasons.includes(trigger);
+}
+
+// The compaction record's own keys and its trigger among the store's reasons (its row's state word is the record
+// schema's).
+function knownCompaction(out: Out, step: Step, at: FieldKey[]): void {
+  knownRecord(out, step.compaction ?? {}, KNOWN.compaction, [...at, "compaction"]);
+  if (triggerGoes(step)) refuseField(out, [...at, "compaction", "trigger"], STORE_REASONS);
+}
+
+// Why a key of the compaction as given goes, or nothing: a summary the store would give back changed, a trigger
+// outside the store's reasons, an extensions map (empty, which no store carries; under verbatim's namespace,
+// which the reader writes nothing under here; under another's, which it never writes), or a field with no row.
+function compactionKeyGoes(
+  step: Step,
+  key: string,
+  staleSummary: string | undefined,
+): string | undefined {
+  const compaction = step.compaction ?? {};
+  if (key === "summary") return staleSummary;
+  if (key === "trigger") return triggerGoes(step) ? STORE_REASONS : undefined;
+  if (key === "extensions") {
+    const namespaces = isJsonObject(compaction.extensions)
+      ? Object.keys(compaction.extensions)
+      : [];
+    if (namespaces.length === 0) return EMPTY_EXTENSIONS;
+
+    return namespaces.includes(VERBATIM_EXTENSION_NAMESPACE) ? NO_PAYLOAD : OTHER_NAMESPACE;
+  }
+
+  return NO_FIELD;
+}
+
+// Why a compaction step goes whole past its outcome, or nothing: a failed one whose error has no row; a key the
+// store lacks goes by its path, but a compaction every given key of which goes would empty under the fold, and a
+// system step without one has no row, so the step goes whole on the one pass; one given empty stands, its trigger
+// the store's own.
+function compactionWhole(
+  given: Step,
+  outcome: ReturnType<typeof compactionOutcomeOf>,
+  at: FieldKey[],
+  staleSummary: string | undefined,
+): string | undefined {
+  const gone = given.error === undefined ? undefined : errorGone(given.error, [...at, "error"]);
+  if (outcome === "failed" && gone !== undefined) return `${NO_ERROR_LEFT}; error: ${gone}`;
+  const keys = Object.keys(given.compaction ?? {});
+  const fates = keys.map((key) => compactionKeyGoes(given, key, staleSummary));
+  if (keys.length > 0 && fates.every((fate) => fate !== undefined)) {
+    const folded = keys.map((key, index) => `compaction.${key}: ${fates[index]}`);
+
+    return [NO_COMPACTION_LEFT, ...folded].join("; ");
+  }
+
+  return undefined;
+}
+
+// A compaction row holds its summary (a running one the summary so far), or its error when it failed: a step
+// with neither goes whole, as does a failed one whose error has no row, and an error beside a summary goes by
+// itself; a running one holds no usage, judged on the state the summary leaves once that error goes. Nothing is
+// named under a step refused whole.
+function knownCompactionStep(out: Out, given: Step, at: FieldKey[]): void {
+  // A summary the store would give back changed is judged as absent: it goes by its path where the error stays
+  // and takes the step where nothing would be left.
+  const staleSummary = uncarriedValue(given.compaction?.summary);
+  const { summary: _stale, ...bare } = given.compaction ?? {};
+  const step = staleSummary === undefined ? given : { ...given, compaction: bare };
+  const outcome = compactionOutcomeOf(step, fieldPath(...at));
+  if (isRefused(outcome) && outcome.path === fieldPath(...at)) {
+    out.push({ path: outcome.path, why: staleSummary ?? outcome.detail });
+    return;
+  }
+
+  const whole = compactionWhole(given, outcome, at, staleSummary);
+  if (whole !== undefined) {
+    refuseField(out, at, whole);
+    return;
+  }
+  if (staleSummary !== undefined) refuseField(out, [...at, "compaction", "summary"], staleSummary);
+
+  knownRecord(out, step, KNOWN.compactionStep, at, RECORD_ONLY);
+  knownCompaction(out, step, at);
+  if (isRefused(outcome)) out.push({ path: outcome.path, why: outcome.detail });
+  else if (step.error !== undefined) knownError(out, step.error, [...at, "error"]);
+  // An error beside a summary goes, so the summary's own state is what the row takes.
+  const settled = isRefused(outcome) ? summaryOutcome(step) : outcome;
+  if (settled === "running" && step.metrics !== undefined) {
+    refuseField(out, [...at, "metrics"], RUNNING_USAGE);
+  } else {
+    knownMetrics(out, step, at);
+  }
+}
+
+// A user step is checked as one text with its attachments, an agent step as text, markers, and data parts with
+// every call named by a marker, and a compaction step as its summary or its error; a system step with no
+// compaction has no row and goes whole, and another step's compaction goes by itself, the step then held to its
+// own kind, unless that refuses the step whole, which takes the compaction with it.
+function knownStep(
+  out: Out,
+  step: Step,
+  at: FieldKey[],
+  blobs: Blobs,
+  agent: ModelMetadata | undefined,
+): void {
+  const kind = stepKindOf(step, fieldPath(...at));
+  if (isRefused(kind)) {
+    if (step.source === "system") {
+      out.push({ path: kind.path, why: kind.detail });
+      return;
+    }
+
+    const { compaction: _refused, ...rest } = step;
+    const own: Out = [];
+    knownStep(own, rest, at, blobs, agent);
+    if (!own.some((field) => field.path === fieldPath(...at))) {
+      out.push({ path: kind.path, why: kind.detail });
+    }
+    out.push(...own);
+    return;
+  }
+
+  if (kind === "user") knownUserStep(out, step, at, blobs);
+  else if (kind === "agent") knownAgentStep(out, step, at, blobs, agent);
+  else knownCompactionStep(out, step, at);
+}
+
+// The store names the harness itself and the version that wrote the row, and gives a session one directory, which
+// the placement decides.
+// The header payload's harness value: the reader's record of its name and version, both required and the
+// reader's own words, else the harness goes whole (a key dropped alone would leave a record the reader never
+// writes); a key past the two goes by its path, and a harness of another shape whole.
+function knownHarness(out: Out, header: Trajectory, at: FieldKey[]): void {
+  const payload = header.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  if (!isJsonObject(payload) || !Object.hasOwn(payload, "harness")) return;
+
+  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, "harness"];
+  const harness = payload.harness;
+  if (!isJsonObject(harness)) {
+    refuseField(out, here, HARNESS_SHAPE);
+    return;
+  }
+  if (harness.name !== HARNESS_NAME || harness.version !== OPENCODE_VERSION) {
+    refuseField(out, here, HARNESS_RECORD);
+    return;
+  }
+  const written: readonly string[] = HARNESS_KEYS;
+  for (const key of Object.keys(harness)) {
+    if (!written.includes(key)) refuseField(out, [...here, key], HARNESS_KEY_GOES);
+  }
+}
+
+function knownHeader(out: Out, header: Trajectory, at: FieldKey[]): void {
+  knownRecord(out, header, KNOWN.trajectory, at, HEADER_PAYLOAD);
+  knownHarness(out, header, at);
+  knownRecord(out, header.agent, KNOWN.agent, [...at, "agent"]);
+  knownModel(out, header.agent.model, [...at, "agent", "model"]);
+  for (const [index, environment] of (header.environments ?? []).entries()) {
+    if (index > 0) refuseField(out, [...at, "environments", index], ONE_DIRECTORY);
+    else knownRecord(out, environment, KNOWN.environment, [...at, "environments", index]);
+  }
+}
+
+// The record kind the reader hangs on a step: a user, an assistant, or a compaction row's; none for a system step
+// with no compaction, which has no row and goes whole.
+function stepRecordKind(step: Step): RecordKind | undefined {
+  if (step.source === "system") return step.compaction === undefined ? undefined : "compaction";
+
+  return step.source === "user" ? "user" : "assistant";
+}
+
+// The record kind the reader hangs on a part: a text or a reasoning row's; none on a marker or an attachment,
+// whose rows the reader keeps on the action and the step.
+function partRecordKind(part: ContentPart): RecordKind | undefined {
+  if (part.type === "text") return "text";
+
+  return part.type === "data" ? "reasoning" : undefined;
+}
+
+// A retained record held to the schema the reader emits for its kind: one that fails is refused whole at its path,
+// the schema's first error the reason, as is one on an owner the reader keeps no record on.
+function refuseRecord(
+  out: Out,
+  kind: RecordKind | undefined,
+  owner: Step | Trajectory | Action | ContentPart,
+  at: FieldKey[],
+): void {
+  const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  if (!isJsonObject(payload) || !Object.hasOwn(payload, "record")) return;
+
+  const fault =
+    kind === undefined
+      ? "the reader keeps no record on an owner of this kind"
+      : recordFault(kind, payload.record);
+  if (fault !== undefined) refuseField(out, [...at, ...RECORD], fault);
+}
+
+// A step's own record by its kind, and those of its parts and calls (the reader keeps part records on an agent
+// step alone; a payload elsewhere goes whole, knownPayload); a step with no row has nothing to hold.
+function refuseStepRecords(out: Out, step: Step, at: FieldKey[]): void {
+  const kind = stepRecordKind(step);
+  if (kind === undefined) return;
+
+  refuseRecord(out, kind, step, at);
+  for (const [index, part] of (step.content ?? []).entries()) {
+    if (kind === "assistant")
+      refuseRecord(out, partRecordKind(part), part, [...at, "content", index]);
+  }
+  for (const [index, action] of (step.actions ?? []).entries()) {
+    refuseRecord(out, "tool", action, [...at, "actions", index]);
+  }
+}
+
+// Every retained record of the trajectories the reader walks, before anything dereferences one: the header's,
+// each step's by its kind, and those of its parts and calls.
+function refuseRecords(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
+  for (const [index, entry] of document.trajectories.entries()) {
+    if (!walked.has(index)) continue;
+
+    const at = trajectoryKeys(document, index);
+    refuseRecord(out, "session", entry.trajectory, at);
+    for (const [position, step] of entry.steps.entries()) {
+      refuseStepRecords(out, step, [...at, "steps", position]);
+    }
+  }
+}
+
+/** Whether a trajectory record is a root: it names no parent. */
+export function isRoot(entry: TrajectoryWithSteps): boolean {
+  return entry.trajectory.parent_trajectory_id === undefined;
+}
+
+// Whether the store keeps a session id as given: well formed, since the id column gives a lone surrogate back
+// replaced and every child names its parent by it; a child whose id is not goes whole with its descendants, and
+// a root whose id is not leaves nothing to write, which no path names, so it is the writer's own error.
+function spelledId(entry: TrajectoryWithSteps): boolean {
+  return uncarriedValue(entry.trajectory_id) === undefined;
+}
+
+// The records the reader walks, by position: the first root and every session under it through their parent
+// ids, each id once, since the store keys a session by it, and none under an id the store would not keep.
+function reachable(document: AtifTrajectory): Set<number> {
+  const walked = new Set<number>();
+  const ids = new Set<string>();
+  const root = document.trajectories.findIndex(isRoot);
+  const first = document.trajectories[root];
+  if (first === undefined) return walked;
+  if (!spelledId(first)) {
+    throw refusal(fieldPath("trajectories", root, "trajectory_id"), UNSPELLED_ROOT);
+  }
+
+  walked.add(root);
+  ids.add(first.trajectory_id);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [index, entry] of document.trajectories.entries()) {
+      const parent = entry.trajectory.parent_trajectory_id;
+      if (walked.has(index) || parent === undefined || !ids.has(parent)) continue;
+      if (ids.has(entry.trajectory_id) || !spelledId(entry)) continue;
+
+      walked.add(index);
+      ids.add(entry.trajectory_id);
+      grew = true;
+    }
+  }
+
+  return walked;
+}
+
+// The store keys a message row by its id and brands it with msg_ (2.6.7); the ids a trajectory's records name
+// (a step's, its idle rows', the header's leading idle rows') are the ones the writer inserts, in its order
+// (recordedMessageIds), so one another row already carries, or one opening otherwise, is refused by its path (an
+// edited id is a document edit; without it the writer mints one); a step refused whole gets nothing named beneath.
+function knownMessageIds(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
+  const whole = new Set(out.map((field) => field.path));
+  const seen = new Set<string>();
+  for (const [index, entry] of document.trajectories.entries()) {
+    if (!walked.has(index)) continue;
+
+    const at = trajectoryKeys(document, index);
+    for (const { id, keys } of recordedMessageIds(entry)) {
+      if (keys[0] === "steps" && whole.has(fieldPath(...at, ...keys.slice(0, 2)))) continue;
+      if (!id.startsWith(MESSAGE_ID_PREFIX)) {
+        refuseField(out, [...at, ...keys], MESSAGE_ID_FORM);
+      } else if (seen.has(id)) {
+        refuseField(out, [...at, ...keys], DUPLICATE_MESSAGE_ID);
+      }
+      seen.add(id);
+    }
+  }
+}
+
+// Why a record the reader would not walk goes whole: its id is not well formed, repeats a walked one, or hangs on
+// nothing the reader walks (the root's own id is the writer's error before anything is named).
+function unwalkedWhy(entry: TrajectoryWithSteps, walkedIds: ReadonlySet<string>): string {
+  if (!spelledId(entry)) return UNSPELLED_ID;
+
+  return walkedIds.has(entry.trajectory_id) ? DUPLICATE_ID : UNREACHABLE;
+}
+
+/**
+ * Every field of the document the store has no home for, in document order: every retained record not of the
+ * reader's shape, whole; the document's own records; each trajectory's header and steps, judged with the refused
+ * records set aside; every record the reader would not walk from the first root, whole; and every leaf the
+ * store's JSON would give back changed, by its path.
+ *
+ * @throws {UnwritableDocumentError} an agent step names no model and the trajectory names none, an attachment's
+ *   blob does not hash to its digest, or the root's id is not well formed: the writer's own errors, which no path
+ *   names
+ */
+export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): UnsupportedField[] {
+  const out: Out = [];
+  const walked = reachable(given);
+  refuseRecords(out, given, walked);
+  // A record refused whole is no record for the rest of the walk: it is set aside as named, so its owner renders
+  // from the ATIF as one from elsewhere and what else sits under the namespace is walked on this pass; a record
+  // is a key, never a list element, so every path keeps its place.
+  const document = withoutFields(
+    given,
+    out.map((field) => field.path),
+  );
+  const walkedIds = new Set(
+    document.trajectories.flatMap((entry, index) =>
+      walked.has(index) ? [entry.trajectory_id] : [],
+    ),
+  );
+  for (const [index, entry] of document.trajectories.entries()) {
+    const at = trajectoryKeys(document, index);
+    if (!walked.has(index)) {
+      refuseField(out, ["trajectories", index], unwalkedWhy(entry, walkedIds));
+      continue;
+    }
+
+    knownHeader(out, entry.trajectory, at);
+    for (const [position, step] of entry.steps.entries()) {
+      knownStep(out, step, [...at, "steps", position], blobs, entry.trajectory.agent.model);
+    }
+  }
+  knownMessageIds(out, document, walked);
+  refuseDocumentRecords(out, document);
+  // The leaf check runs on the document as given, the records already named skipped, so a reason says what was
+  // given (a record set aside is no empty payload).
+  refuseEncoding(out, given, ENCODING);
+  refuseDerived(out, document);
+
+  // A field named under a record refused whole goes with it, its reason folded into the record's (the shared
+  // fold), so the walk's one pass names each place once.
+  return withoutDescendants(document, out);
+}

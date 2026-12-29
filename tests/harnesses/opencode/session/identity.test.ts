@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { files, holds, pick } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
-import { mint } from "../../../../src/harnesses/opencode/session/write.ts";
+import { mint, mintSlug } from "../../../../src/harnesses/opencode/session/write.ts";
 import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "./store.ts";
 
 const ROOT = "ses_example000000000000000000root";
@@ -28,6 +28,12 @@ test("mint gives an id with the harness's prefix, the time in hex, and a random 
 
   expect(first).toMatch(SESSION_ID);
   expect(mint()).not.toBe(first);
+});
+
+// The tails come from randomInt, which samples each alphabet evenly; the shape is what the store's own slugs have,
+// pinned on several draws (two valid draws may coincide, so no draw is held unequal to another).
+test("a minted slug is the writer's prefix and six lowercase letters on every draw", () => {
+  for (let draw = 0; draw < 8; draw++) expect(mintSlug()).toMatch(/^verbatim-[a-z]{6}$/);
 });
 
 test("a home with no store, and a store without the session, read as none yet with no files; the fixture root reads back with its database", async () => {

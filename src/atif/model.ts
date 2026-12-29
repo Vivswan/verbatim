@@ -18,15 +18,28 @@ export const MODEL_OWNERS = {
 } as const satisfies Record<string, "resolved" | "excluded">;
 
 /**
+ * A document no drop would make writable: one holding no trajectory, a root without steps, a root whose id a store
+ * cannot key, a rollout with no model to name. Raised before anything is built, naming the harness and the path
+ * where there is one and the reason; the CLI exits as it does for a refusal, since the input is at fault, not the
+ * invocation.
+ */
+export class UnwritableDocumentError extends Error {
+  constructor(why: string, at: { readonly harness?: string; readonly path?: string } = {}) {
+    super(`${at.harness ?? "verbatim"} cannot write ${at.path ?? "the document"}: ${why}`);
+    this.name = "UnwritableDocumentError";
+  }
+}
+
+/**
  * The document's root trajectory: the one with no parent, else the first.
  *
- * @throws {Error} the document holds no trajectory
+ * @throws {UnwritableDocumentError} the document holds no trajectory
  */
 export function rootTrajectory(document: AtifTrajectory): TrajectoryWithSteps {
   const root =
     document.trajectories.find((entry) => entry.trajectory.parent_trajectory_id === undefined) ??
     document.trajectories[0];
-  if (root === undefined) throw new Error("the document holds no trajectory");
+  if (root === undefined) throw new UnwritableDocumentError("the document holds no trajectory");
 
   return root;
 }

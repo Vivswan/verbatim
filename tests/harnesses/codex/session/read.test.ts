@@ -3,7 +3,7 @@
 // left inline instead of in the blobs, a reasoning item dropped, usage left off the step, a context line missing
 // from the extension, or a rollout of another version or shape read as this version's instead of refused by name.
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { MediaPart, Step, TextPart } from "../../../../src/atif/records.ts";
@@ -12,10 +12,14 @@ import type {
   ActionExtension,
   CompactionExtension,
   PartExtension,
+  ReasoningTextPart,
   StepExtension,
   TrajectoryExtension,
 } from "../../../../src/harnesses/codex/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import type { SessionDocument } from "../../../../src/harnesses/records.ts";
+import { PROFILE, WORKSPACE } from "./fixtures.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const META_LINE =
@@ -23,32 +27,100 @@ const META_LINE =
 const USER_LINE =
   '{"timestamp":"2026-03-04T09:00:00.100Z","ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hi."}]},"metadata":{"history_sequence":1,"sampled_through_sequence":0,"client_authored":false}}';
 
-function ext<T>(holder: { readonly extensions?: Record<string, unknown> } | undefined): T {
-  return holder?.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as T;
+// A rollout of one call whose output is a one-text list carrying a non-zero exit line: the shape a retained
+// output keeps when the writer puts it back, which the flag must read from as it reads from a string.
+const LIST_OUTPUT_META = {
+  history_sequence: 0,
+  sampled_through_sequence: 0,
+  client_authored: false,
+};
+const LIST_OUTPUT_ROLLOUT = [
+  {
+    timestamp: "2026-03-04T09:00:00.000Z",
+    ordinal: 0,
+    type: "session_meta",
+    payload: {
+      id: "00000000-0000-4000-8000-000000000009",
+      timestamp: "2026-03-04T09:00:00.000Z",
+      cwd: "/home/example/project",
+      cli_version: "0.179.0",
+      model_provider: "verbatim",
+    },
+  },
+  {
+    timestamp: "2026-03-04T09:00:00.100Z",
+    ordinal: 1,
+    type: "turn_context",
+    payload: {
+      turn_id: "t1",
+      root_turn_id: "t1",
+      cwd: "/home/example/project",
+      model: "example-model",
+    },
+  },
+  {
+    timestamp: "2026-03-04T09:00:00.200Z",
+    ordinal: 2,
+    type: "response_item",
+    payload: {
+      type: "message",
+      id: "msg_u",
+      role: "user",
+      content: [{ type: "input_text", text: "Run it." }],
+    },
+    metadata: { ...LIST_OUTPUT_META, history_sequence: 1 },
+  },
+  {
+    timestamp: "2026-03-04T09:00:01.000Z",
+    ordinal: 3,
+    type: "response_item",
+    payload: {
+      type: "function_call",
+      id: "fc_1",
+      call_id: "call_1",
+      name: "exec_command",
+      arguments: "{}",
+    },
+    metadata: { ...LIST_OUTPUT_META, history_sequence: 2, sampled_through_sequence: 1 },
+  },
+  {
+    timestamp: "2026-03-04T09:00:01.500Z",
+    ordinal: 4,
+    type: "response_item",
+    payload: {
+      type: "function_call_output",
+      id: "fco_1",
+      call_id: "call_1",
+      output: [{ type: "input_text", text: "Process exited with code 1\nno such file" }],
+    },
+    metadata: { ...LIST_OUTPUT_META, history_sequence: 3, sampled_through_sequence: 2 },
+  },
+].map((row) => JSON.stringify(row));
+
+async function readLines(lines: readonly string[]): Promise<SessionDocument> {
+  const dir = mkdtempSync(join(tmpdir(), "verbatim-codex-read-"));
+  try {
+    const path = join(
+      dir,
+      "rollout-2026-03-04T09-00-00-00000000-0000-4000-8000-000000000009.jsonl",
+    );
+    writeFileSync(path, `${lines.join("\n")}\n`);
+
+    return await read(path);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
-function texts(step: Step | undefined): string[] {
-  return (step?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : []));
-}
+test("a failed call's flag is read from a one-text list output as from a string, so a retained list output the writer keeps carries the flag back", async () => {
+  const document = await readLines(LIST_OUTPUT_ROLLOUT);
+  const action = document.trajectory.trajectories[0]?.steps.at(-1)?.actions?.[0];
 
-function kinds(step: Step | undefined): (string | undefined)[] {
-  return (step?.content ?? []).map((part) => ext<PartExtension>(part)?.injected?.kind);
-}
-
-async function readFixture(name: string) {
-  const document = await read(join(FIXTURES, name));
-  const [trajectory] = document.trajectory.trajectories;
-  if (trajectory === undefined) throw new Error("no trajectory");
-
-  const record = document.trajectory.extensions[0];
-
-  return {
-    document,
-    trajectory,
-    steps: trajectory.steps,
-    data: record?.extension.data as unknown as TrajectoryExtension,
-  };
-}
+  expect(action?.errored).toBe(true);
+  expect(action?.output).toEqual([
+    { type: "text", text: "Process exited with code 1\nno such file" },
+  ]);
+});
 
 async function refusalOf(lines: readonly string[]): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "verbatim-codex-read-"));
@@ -78,12 +150,10 @@ test("a text turn: the harness's blocks are system steps marked by kind, the per
   expect(kinds(steps[3])).toEqual([undefined]);
   expect(texts(steps[3])).toEqual(["Say hello."]);
   expect(texts(steps[4])).toEqual(["Hello from the model."]);
+  // The record's zero cache and reasoning counts are ATIF's absence, so a step from elsewhere round-trips.
   expect(steps[4]?.metrics).toEqual({
     input_tokens: 120,
     output_tokens: 8,
-    cache_read_tokens: 0,
-    cache_write_tokens: 0,
-    reasoning_tokens: 0,
     response_id: "resp_0001",
   });
   expect(trajectory.trajectory.agent).toEqual({
@@ -265,11 +335,10 @@ test("arguments the model wrote as something other than an object read as none, 
   const { steps } = await readFixture("raw-arguments.jsonl");
   const [action] = steps[4]?.actions ?? [];
 
-  expect(action?.arguments).toEqual({});
+  expect(action?.arguments).toBeUndefined();
   expect(ext<StepExtension>(steps[4])?.items[0]?.item).toMatchObject({ arguments: "[1, 2]" });
-  expect(action?.output).toEqual([
-    { type: "text", text: "done", extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} } },
-  ]);
+  // An output part keeps nothing of its own, so it carries no record: a namespace holds a record or nothing.
+  expect(action?.output).toEqual([{ type: "text", text: "done" }]);
 });
 
 test("a second turn keeps both turn contexts and names the model of the last, the thread's current one", async () => {
@@ -349,7 +418,8 @@ test("assistant messages in one response are one step whose parts name their ite
     "msg_asst_2",
   ]);
   expect(steps[2]?.metrics?.response_id).toBe("resp_0001");
-  expect(steps[3]).toMatchObject({ source: "agent", content: [] });
+  expect(steps[3]).toMatchObject({ source: "agent" });
+  expect(steps[3]?.content).toBeUndefined();
   expect(steps[3]?.metrics).toBeUndefined();
   expect(ext<StepExtension>(steps[3])?.items.map((kept) => kept.item.id)).toEqual(["msg_asst_3"]);
 });
@@ -448,11 +518,6 @@ const REFUSALS: readonly {
     why: 'payload lacks "thread_token_usage"',
   },
   {
-    name: "an item line whose metadata is empty",
-    lines: [META_LINE, USER_LINE.replace(/"metadata":\{[^}]*\}/, '"metadata":{}')],
-    why: 'metadata lacks "history_sequence"',
-  },
-  {
     name: "another version's rollout, named before anything past its header is read",
     lines: [
       META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.180.0"'),
@@ -491,9 +556,98 @@ const REFUSALS: readonly {
   },
 ];
 
+function ext<T>(holder: { readonly extensions?: Record<string, unknown> } | undefined): T {
+  return holder?.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as T;
+}
+
+function texts(step: Step | undefined): string[] {
+  return (step?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : []));
+}
+
+function kinds(step: Step | undefined): (string | undefined)[] {
+  return (step?.content ?? []).map((part) => ext<PartExtension>(part)?.injected?.kind);
+}
+
+async function readFixture(name: string) {
+  const document = await read(join(FIXTURES, name));
+  const [trajectory] = document.trajectory.trajectories;
+  if (trajectory === undefined) throw new Error("no trajectory");
+
+  const record = document.trajectory.extensions[0];
+
+  return {
+    document,
+    trajectory,
+    steps: trajectory.steps,
+    data: record?.extension.data as unknown as TrajectoryExtension,
+  };
+}
+
 test.each(REFUSALS)("refuses $name and names the version it knows", async ({ lines, why }) => {
   const message = await refusalOf(lines);
 
   expect(message).toContain(why);
   expect(message).toContain("codex-cli 0.179.0");
 });
+
+// The pinned serializer writes a response_item line without `metadata` when the harness has none (rollout_payload.rs
+// at rust-v0.179.0: `metadata: Option<Cow<CodexHarnessMetadata>>` under `skip_serializing_if = "Option::is_none"`),
+// so the reader reads such a line, its kept envelope carrying no metadata, and the writer writes it back without
+// one; a reasoning item's content holds `text` elements beside `reasoning_text` ones, and the type says so.
+test("an item line without metadata reads, keeps none, and is written back without one", async () => {
+  const lines = [META_LINE, USER_LINE.replace(/,"metadata":\{[^}]*\}/, "")];
+  const home = mkdtempSync(join(tmpdir(), "verbatim-codex-read-"));
+  try {
+    const path = join(home, "rollout.jsonl");
+    writeFileSync(path, `${lines.join("\n")}\n`);
+    const document = await read(path);
+    const [step] = document.trajectory.trajectories[0]?.steps ?? [];
+    const kept = (step?.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as StepExtension | undefined)
+      ?.items[0];
+
+    expect(step?.source).toBe("user");
+    expect(kept).toBeDefined();
+    expect(kept?.line).not.toHaveProperty("metadata");
+
+    // The two-line rollout names no model (its provider alone); the fresh turn the user step opens needs one.
+    const [root, ...rest] = document.trajectory.trajectories;
+    if (root === undefined) throw new Error("no trajectory");
+
+    const named: SessionDocument = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: [
+          {
+            ...root,
+            trajectory: {
+              ...root.trajectory,
+              agent: {
+                ...root.trajectory.agent,
+                model: { ...root.trajectory.agent.model, name: "example-model" },
+              },
+            },
+          },
+          ...rest,
+        ],
+      },
+    };
+    const written = await write(named, PROFILE, {
+      home: join(home, "out"),
+      workspace: WORKSPACE,
+    });
+    const back = readFileSync(written.paths[0] ?? "", "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const item = back.find((line) => line.type === "response_item");
+
+    expect(item).toBeDefined();
+    expect(item).not.toHaveProperty("metadata");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// The reasoning content element kind the serializer writes beside reasoning_text is in the type.
+const _textElement: ReasoningTextPart["type"] = "text";

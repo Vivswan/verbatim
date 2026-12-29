@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import type { Blobs } from "../atif/blobs.ts";
+import { UnwritableDocumentError } from "../atif/model.ts";
 import type { AtifFile } from "../atif/read.ts";
 import type {
   AtifTrajectory,
@@ -33,7 +34,7 @@ import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/records.ts";
 import type { HomeLayout } from "../sandbox/records.ts";
 import { within } from "../sandbox/util.ts";
-import { EXIT_USAGE } from "./records.ts";
+import { EXIT_DRIFT, EXIT_USAGE } from "./records.ts";
 
 const FENCES: readonly FenceChoice[] = ["auto", "bwrap", "unshare", "container", "none"];
 const ROOT_NAMES: Readonly<Record<keyof Placement, string>> = {
@@ -57,9 +58,10 @@ export interface ResolvedHarness {
 }
 
 /**
- * Run a command's body; any error it throws is the command's refusal, printed as `verbatim <name>: <message>`.
+ * Run a command's body; any error it throws is printed as `verbatim <name>: <message>`: a document no drop makes
+ * writable exits as a refusal does, since the input is at fault, and any other error as a usage refusal.
  *
- * @returns the body's exit code, or 2 after a refusal
+ * @returns the body's exit code, 1 after an unwritable document, or 2 after a refusal
  */
 export async function runCommand(name: string, body: () => Promise<number>): Promise<number> {
   try {
@@ -67,7 +69,7 @@ export async function runCommand(name: string, body: () => Promise<number>): Pro
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     process.stderr.write(`verbatim ${name}: ${error.message}\n`);
-    return EXIT_USAGE;
+    return error instanceof UnwritableDocumentError ? EXIT_DRIFT : EXIT_USAGE;
   }
 }
 

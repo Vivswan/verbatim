@@ -383,7 +383,18 @@ test("a document written here and read back still opens with the reminders and t
     const workspace = join(scratch, "work");
     mkdirSync(workspace, { recursive: true });
     writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
-    const written = writeChecked(foreign, profile(), { home, workspace });
+    // The session's cwd is the workspace written to, so the document's environment says the same.
+    const here = {
+      ...foreign,
+      trajectory: {
+        ...foreign.trajectory,
+        trajectories: foreign.trajectory.trajectories.map((trajectory) => ({
+          ...trajectory,
+          trajectory: { ...trajectory.trajectory, environments: [{ cwd: workspace }] },
+        })),
+      },
+    };
+    const written = writeChecked(here, profile(), { home, workspace });
     const back = readSession(written.paths[0] ?? "");
     const request = derive(
       back,

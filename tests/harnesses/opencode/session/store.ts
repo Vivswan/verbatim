@@ -2,11 +2,15 @@
 // writes a database the fixture describes and never one a run recorded. The store is built without durability,
 // synchronous off and every row in one transaction: a test home is thrown away, and a store that fsynced each
 // row made a test slow enough to pass bun's per-test timeout beside other suites.
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/records.ts";
+import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
+import type { SessionDocument } from "../../../../src/harnesses/records.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/opencode");
 
@@ -103,4 +107,45 @@ export function stripNamespace(value: unknown): unknown {
   }
 
   return out;
+}
+
+/**
+ * A reasoning row on the fixture's third response (2.6.7 AssistantReasoning), which the fixture's rows lack: the
+ * one row kind the reader gives back as a data part.
+ */
+export const REASONING_ROW = {
+  message_id: "msg_example0000000000000000a3",
+  session_id: "ses_example000000000000000000root",
+  ordinal: 1,
+  type: "reasoning",
+  call_id: null,
+  time_created: 1736935206100,
+  time_updated: 1736935206400,
+  data: {
+    type: "reasoning",
+    text: "Weighing the fix.",
+    native: { signature: "sig" },
+    time: { created: 1736935206100, completed: 1736935206400 },
+  },
+} as const;
+
+/** The fixture rows with the reasoning row added. */
+export function withReasoningRow(
+  rows: RowsFixture = fixture<RowsFixture>("session.json"),
+): RowsFixture {
+  return { ...rows, session_part: [...(rows.session_part ?? []), REASONING_ROW] };
+}
+
+/** The fixture store read through the plug-in: built under a scratch home that is removed before this returns. */
+export async function fixtureDocument(
+  rows: RowsFixture = fixture<RowsFixture>("session.json"),
+): Promise<SessionDocument> {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-fixture-"));
+  try {
+    buildStore(home, fixture<SchemaFixture>("schema.json"), rows);
+
+    return await read(locate(home));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }

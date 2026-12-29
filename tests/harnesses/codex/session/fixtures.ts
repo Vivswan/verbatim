@@ -1,0 +1,540 @@
+// What the codex writer tests share: the fixture rollouts and the profile they were built with, a scratch home per
+// test, the written file as its lines, the read-back expectation (each step as given, less what the walk refused,
+// plus what GAPS names as the store's own on read back: a minted response id, the document's model, a blob's size,
+// a time the given left to the store), and the step edits a test applies. Apart from the tests so that
+// write.test.ts (the differential and the rollout shape) and write-items.test.ts (ids, retained lines, rendering)
+// both read it and neither imports the other.
+import { expect } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { type Blobs, sha256Urn } from "../../../../src/atif/blobs.ts";
+import { dataUrlOf } from "../../../../src/atif/data-url.ts";
+import { modelOf } from "../../../../src/atif/model.ts";
+import { readAtifFile } from "../../../../src/atif/read.ts";
+import {
+  type ContentPart,
+  type Step,
+  type TrajectoryWithSteps,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/records.ts";
+import type { PartExtension, StepExtension } from "../../../../src/harnesses/codex/records.ts";
+import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
+import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import {
+  DERIVED_HEADER,
+  type SessionDocument,
+  withoutFields,
+} from "../../../../src/harnesses/records.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/json.ts";
+import type { Profile } from "../../../../src/profile/records.ts";
+import { outputFailed } from "./expected.ts";
+import { brokenInvariants } from "./invariants.ts";
+
+export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
+export const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
+export const PROFILE = JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile;
+export const WORKSPACE = "/home/example/project";
+export const ROLLOUTS = [
+  "text-turn.jsonl",
+  "tool-calls.jsonl",
+  "reasoning-and-custom-tool.jsonl",
+  "second-turn.jsonl",
+  "compaction.jsonl",
+  "seeded.jsonl",
+  "raw-arguments.jsonl",
+  "two-answers.jsonl",
+  "two-messages.jsonl",
+];
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const STORE = "(the store's)";
+export const NEXT_TURN = { type: "user", text: "Next." } as const;
+export const PLACEMENT = {
+  home: "/home/example/.codex",
+  osHome: "/home/example",
+  workspace: WORKSPACE,
+};
+// The derivation's slots are the caller's: the date the fixtures were recorded on, and one model, so the
+// comparison is over what the document gives the request (the trajectory's own model fallback is pinned in
+// request.test.ts).
+export const RECORDED = { date: "2026-03-04", model: "example-model" };
+// The harness blocks the differential writes as steps (GAPS `block-by-text`): the AGENTS.md block has two heading
+// forms, bare (the removal notice's) and naming the directory, each followed at once by the INSTRUCTIONS tag, and
+// a heading that goes on any other way is a person's text.
+export const AGENTS_REMOVAL =
+  "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nThe previously provided AGENTS.md instructions no longer apply.\n</INSTRUCTIONS>";
+export const AGENTS_DIRECTORY_HEADING = "# AGENTS.md instructions for ";
+export const INSTRUCTIONS_TAG = "\n\n<INSTRUCTIONS>\n";
+export const AGENTS_CHECKLIST = "# AGENTS.md instructions checklist\n\n- keep it short";
+
+export interface Line {
+  readonly timestamp: string;
+  readonly type: string;
+  readonly ordinal: number;
+  readonly payload: Record<string, unknown>;
+  readonly metadata?: Record<string, unknown>;
+}
+
+export interface Written {
+  readonly path: string;
+  readonly sessionId: string;
+  readonly lines: Line[];
+}
+
+export async function withHome<T>(run: (home: string) => Promise<T>): Promise<T> {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-codex-write-"));
+  try {
+    return await run(home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+export function linesOf(path: string): Line[] {
+  return readFileSync(path, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Line);
+}
+
+export async function writeInto(
+  home: string,
+  document: SessionDocument,
+  workspace = WORKSPACE,
+  profile = PROFILE,
+): Promise<Written> {
+  const files = await write(document, profile, { home, workspace });
+  const [path] = files.paths;
+  if (path === undefined) throw new Error("nothing written");
+
+  const lines = linesOf(path);
+  const window =
+    (lines[0]?.payload.context_window as { window_id?: string } | undefined)?.window_id ?? "";
+  expect(brokenInvariants(lines, window)).toEqual([]);
+
+  return { path, sessionId: files.sessionId, lines };
+}
+
+export function readFixtureDocument(name: string): Promise<SessionDocument> {
+  return read(join(FIXTURES, name));
+}
+
+/** A trajectory from elsewhere, less what the rollout has no place for: what the CLI's --drop-unsupported leaves. */
+// The file's derived header fields go too: a test edits the steps, which would leave the file's rollup stale. The
+// walk requires a model of what it leaves, so the paths are taken under a placeholder; the fixture stays nameless.
+export function foreign(name: string): SessionDocument {
+  const { document } = readAtifFile(join(ATIF_FIXTURES, name));
+  const named = withModel({ trajectory: document, blobs: new Map() }, RECORDED.model);
+  const paths = unsupportedFields(named.trajectory, new Map()).map((field) => field.path);
+
+  return { trajectory: withoutFields(document, [...paths, ...DERIVED_HEADER]), blobs: new Map() };
+}
+
+/** The document with its root agent naming `name` as its model, for a fixture that names none. */
+export function withModel(document: SessionDocument, name: string): SessionDocument {
+  const [root, ...rest] = document.trajectory.trajectories;
+  if (root === undefined) throw new Error("no trajectory");
+
+  const agent = { ...root.trajectory.agent, model: { name } };
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }, ...rest],
+    },
+  };
+}
+
+/** The read document with its root trajectory's steps replaced, as a caller editing a trajectory would do. */
+export function withSteps(
+  document: SessionDocument,
+  edit: (steps: readonly Step[]) => Step[],
+): SessionDocument {
+  const [root, ...rest] = document.trajectory.trajectories;
+  if (root === undefined) throw new Error("no trajectory");
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [{ ...root, steps: edit(root.steps) }, ...rest],
+    },
+  };
+}
+
+export function items(lines: readonly Line[]): Record<string, unknown>[] {
+  return lines.filter((line) => line.type === "response_item").map((line) => line.payload);
+}
+
+export function firstText(item: Record<string, unknown> | undefined): string | undefined {
+  const [part] = (item?.content as { text: string }[] | undefined) ?? [];
+
+  return part?.text;
+}
+
+// A part without its extensions; an image as the reader gives it back: by digest with its blob's size where the
+// edit names none (the store's own on read back, GAPS `atif-fields`; a size of its own is the walk's to judge,
+// and stands here), a base64 data URL as the blob its bytes are, by digest with their size (the digest spelling the
+// end-to-end law compares a data URL in).
+export function bare(part: ContentPart, blobs: Blobs): Record<string, unknown> {
+  const { extensions: _extensions, ...rest } = part;
+  if (rest.type !== "image") return rest;
+
+  const { uri, ...source } = rest.source;
+  if (source.digest !== undefined) {
+    const size = source.size_bytes ?? blobs.get(source.digest)?.byteLength;
+
+    return {
+      ...rest,
+      source: { ...rest.source, ...(size === undefined ? {} : { size_bytes: size }) },
+    };
+  }
+
+  const bytes = uri === undefined ? undefined : dataUrlOf(uri)?.bytes;
+  if (bytes === undefined) return rest;
+
+  return {
+    ...rest,
+    source: { ...source, digest: sha256Urn(bytes), size_bytes: bytes.byteLength },
+  };
+}
+
+/** The trajectory's base instructions as the edit has them: the base part's text, else the agent's mirror. */
+export function baseTextOf(trajectory: TrajectoryWithSteps): string | undefined {
+  const part = trajectory.steps
+    .flatMap((step) => step.content ?? [])
+    .find((own) => extensionOf<PartExtension>(own)?.injected?.kind === "base_instructions");
+
+  return part?.type === "text" ? part.text : trajectory.trajectory.agent.system_instructions;
+}
+
+export type Side = "expected" | "actual";
+
+/**
+ * The value one side shows: the actual side always what was read; the expected side what the edited step calls
+ * for, or, where the store chooses the value (STORE), that some string was read.
+ */
+function sideValue(side: Side, actual: string | undefined, expected: string | undefined): unknown {
+  if (side === "actual") return actual;
+
+  return expected === STORE ? expect.any(String) : expected;
+}
+
+/** A holder of an extensions map. */
+type Extended = { readonly extensions?: Record<string, unknown> } | undefined;
+
+/**
+ * What the reader writes under verbatim's namespace on a holder: some record on an action, a part's record, a
+ * step's record as stated, or none.
+ */
+type WrittenRecord = "action" | "part" | { readonly record: unknown } | false;
+
+const USAGE_COUNTS = [
+  "input_tokens",
+  "cached_input_tokens",
+  "cache_write_input_tokens",
+  "output_tokens",
+  "reasoning_output_tokens",
+  "total_tokens",
+] as const;
+
+// The six counts the usage line carries for a step's metrics: a count the step has not is zero, the total the
+// input and output counts.
+function countsOf(metrics: NonNullable<Step["metrics"]>): Record<string, number> {
+  return {
+    input_tokens: metrics.input_tokens ?? 0,
+    cached_input_tokens: metrics.cache_read_tokens ?? 0,
+    cache_write_input_tokens: metrics.cache_write_tokens ?? 0,
+    output_tokens: metrics.output_tokens ?? 0,
+    reasoning_output_tokens: metrics.reasoning_tokens ?? 0,
+    total_tokens: (metrics.input_tokens ?? 0) + (metrics.output_tokens ?? 0),
+  };
+}
+
+// A step's record as the reader writes it back: a compaction's compacted line (some record); else its items (some
+// list) and, where the step has metrics (it writes a usage line), the usage record: its counts the kept record's
+// own object while the kept counts are the metrics' (the kept line goes back as read, every key of it), else the
+// counts rendered from the metrics; the response id and the model as heldMetrics has them; the ids and totals
+// beside them the final pass settles.
+function heldStepRecord(edited: Step, model: string | undefined): unknown {
+  if (edited.compaction !== undefined) return expect.any(Object);
+
+  const metrics = edited.metrics;
+  if (metrics === undefined) return { items: expect.any(Array) };
+
+  const kept = extensionOf<StepExtension>(edited)?.usage?.payload;
+  const counts = countsOf(metrics);
+  const sameCounts =
+    kept !== undefined && USAGE_COUNTS.every((key) => kept.usage[key] === counts[key]);
+
+  return {
+    items: expect.any(Array),
+    usage: {
+      line: { timestamp: expect.any(String), ordinal: expect.any(Number) },
+      payload: expect.objectContaining({
+        response_id: sideValue("expected", undefined, metrics.response_id ?? STORE),
+        model: sideValue("expected", undefined, edited.model?.name ?? model ?? STORE),
+        usage: sameCounts ? kept.usage : counts,
+      }),
+    },
+  };
+}
+
+// The record expected under verbatim's namespace where the reader writes one: some record on an action, a step's
+// record as stated (heldStepRecord); on a content part that is no marker the item it came from and, where the
+// edit marked the part (`own` is the edited part's record), that mark and no other (the walk refuses a mark the
+// reader would not give back; a part the edit left unmarked may come back with the mark the reader derives from
+// its text).
+function recordExpected(written: Exclude<WrittenRecord, false>, own: unknown): unknown {
+  if (typeof written === "object") return written.record;
+  if (written !== "part") return expect.any(Object);
+
+  const { item: given, injected: mark } = (own ?? {}) as { item?: unknown; injected?: unknown };
+  // The index the reader gives back is the item's position, which is the given index while it stood.
+  const item = typeof given === "number" ? given : expect.any(Number);
+
+  return mark === undefined ? expect.objectContaining({ item }) : { item, injected: mark };
+}
+
+// The extensions a holder shows on read back: every namespace but verbatim's as given (the walk refuses them, so
+// none survives a write), and verbatim's where the reader writes a record there (recordExpected); where it writes
+// none, the payload as given, so one the walk let through comes back missing here.
+function heldExtensions(side: Side, holder: Extended, written: WrittenRecord): unknown {
+  const { [VERBATIM_EXTENSION_NAMESPACE]: own, ...others } = holder?.extensions ?? {};
+  const verbatim = written !== false && side === "expected" ? recordExpected(written, own) : own;
+  const all = {
+    ...others,
+    ...(verbatim === undefined ? {} : { [VERBATIM_EXTENSION_NAMESPACE]: verbatim }),
+  };
+
+  return Object.keys(all).length === 0 ? undefined : all;
+}
+
+// The actions as given: a call's start the store takes from its line where the given names none (an identity,
+// as every timestamp is); its end comes back where it has an output line to ride on, and nowhere else; its flag
+// is the output's own where the given names none (a one-text output's non-zero exit line, GAPS `atif-fields`).
+function heldActions(
+  side: Side,
+  step: Step,
+  edited: Step,
+  blobs: Blobs,
+): Record<string, unknown>[] | undefined {
+  return step.actions?.map((action, k) => {
+    const given = edited.actions?.[k];
+    const derived = outputFailed(given?.output) ? true : undefined;
+
+    return {
+      action_id: action.action_id,
+      name: action.name,
+      arguments: action.arguments,
+      output: action.output?.map((part) => ({
+        ...bare(part, blobs),
+        extensions: heldExtensions(side, part, false),
+      })),
+      extensions: heldExtensions(side, action, "action"),
+      errored: side === "actual" ? action.errored : (given?.errored ?? derived),
+      start_time: sideValue(side, action.start_time, given?.start_time ?? STORE),
+      end_time: sideValue(
+        side,
+        action.end_time,
+        given?.end_time ?? (given?.output === undefined ? undefined : STORE),
+      ),
+    };
+  });
+}
+
+// The metrics as given (the walk has refused what the usage record would not carry); a response id the step
+// does not name is minted and a step naming no model ran on the document's, the store's own on read back.
+function heldMetrics(
+  side: Side,
+  step: Step,
+  edited: Step,
+  model: string | undefined,
+): Record<string, unknown> | undefined {
+  const metrics = side === "expected" ? edited.metrics : step.metrics;
+  if (metrics === undefined) return undefined;
+
+  return {
+    input_tokens: metrics.input_tokens,
+    output_tokens: metrics.output_tokens,
+    cache_read_tokens: metrics.cache_read_tokens,
+    cache_write_tokens: metrics.cache_write_tokens,
+    reasoning_tokens: metrics.reasoning_tokens,
+    response_id: sideValue(side, metrics.response_id, edited.metrics?.response_id ?? STORE),
+    model: sideValue(side, step.model?.name, edited.model?.name ?? model),
+    extensions: heldExtensions(side, metrics, false),
+    model_extensions: heldExtensions(side, step.model, false),
+  };
+}
+
+/** What the trajectory lends every step's comparison: its model, and the document's blobs. */
+export interface Lent {
+  readonly model: string | undefined;
+  readonly blobs: Blobs;
+}
+
+/**
+ * A step as the file read back must show it for the step as edited: `expected` from the edited step, `actual`
+ * from the step read back. Compared: the source, content parts without their extensions, actions (id, name,
+ * arguments, output parts, flag, times), a compaction's summary, metrics (the five counts, the response id, the
+ * model), the step's times; every other field has no Codex field (GAPS `atif-fields`, held to the ATIF schema
+ * below). Nothing is normalized: a step the store would give back otherwise (a time no line of it carries, GAPS
+ * `line-times`) is the walk's to refuse. STORE stands where the edited step leaves a value to the store (a time,
+ * a response id), which GAPS names as the store's own.
+ */
+export function held(side: Side, step: Step, edited: Step, lent: Lent): Record<string, unknown> {
+  const { model, blobs } = lent;
+
+  return {
+    source: step.source,
+    content: step.content?.map((part) => ({
+      ...bare(part, blobs),
+      extensions: heldExtensions(side, part, part.type === "action" ? false : "part"),
+    })),
+    actions: heldActions(side, step, edited, blobs),
+    compaction: step.compaction?.summary,
+    compaction_extensions: heldExtensions(side, step.compaction, false),
+    metrics: heldMetrics(side, step, edited, model),
+    extensions: heldExtensions(side, step, { record: heldStepRecord(edited, model) }),
+    start_time: sideValue(side, step.start_time, edited.start_time ?? STORE),
+    end_time: sideValue(side, step.end_time, edited.end_time ?? STORE),
+  };
+}
+
+export function stepsOf(document: SessionDocument): readonly Step[] {
+  return document.trajectory.trajectories[0]?.steps ?? [];
+}
+
+// What the store holds of the trajectory itself: its id (a fresh UUID when the edited id is no UUID), its start
+// time (else the first step's), its provider as edited, its model (the last turn context's, which the writer sets
+// to the trajectory's; the document's where the trajectory names none, the store's own on read back), and its
+// base instructions as the base step has them (the session_meta mirror, the store's own where the trajectory
+// names none).
+export function heldTrajectory(
+  side: Side,
+  trajectory: TrajectoryWithSteps,
+  edited: TrajectoryWithSteps,
+  model: string | undefined,
+): Record<string, unknown> {
+  return {
+    trajectory_id: sideValue(
+      side,
+      trajectory.trajectory_id,
+      UUID.test(edited.trajectory_id) ? edited.trajectory_id : STORE,
+    ),
+    start_time: sideValue(
+      side,
+      trajectory.trajectory.start_time,
+      edited.trajectory.start_time ?? edited.steps[0]?.start_time ?? STORE,
+    ),
+    model: side === "expected" ? model : trajectory.trajectory.agent.model?.name,
+    provider:
+      side === "expected"
+        ? edited.trajectory.agent.model?.provider
+        : trajectory.trajectory.agent.model?.provider,
+    system_instructions:
+      side === "expected" ? baseTextOf(edited) : trajectory.trajectory.agent.system_instructions,
+    extensions: heldExtensions(side, trajectory.trajectory, false),
+    agent_extensions: heldExtensions(side, trajectory.trajectory.agent, false),
+    model_extensions: heldExtensions(side, trajectory.trajectory.agent.model, false),
+  };
+}
+
+/** The file read back shows the trajectory and every step as edited, within what the store holds. */
+export function expectReadsBackAs(back: SessionDocument, edited: SessionDocument): void {
+  const [root] = edited.trajectory.trajectories;
+  const [readRoot] = back.trajectory.trajectories;
+  if (root === undefined || readRoot === undefined) throw new Error("no trajectory");
+
+  const model = modelOf(edited.trajectory);
+  expect(heldTrajectory("actual", readRoot, root, model)).toEqual(
+    heldTrajectory("expected", root, root, model),
+  );
+
+  const lent = { model, blobs: edited.blobs };
+  const expected = root.steps;
+  const actual = readRoot.steps;
+  expect(actual).toHaveLength(expected.length);
+  for (const [index, step] of expected.entries()) {
+    const readBack = actual[index];
+    if (readBack === undefined) throw new Error(`no step ${index} read back`);
+
+    expect(held("actual", readBack, step, lent)).toEqual(held("expected", step, step, lent));
+  }
+}
+
+export type Edit = (step: Step) => Step;
+
+export function replacing(document: SessionDocument, at: number, edit: Edit): SessionDocument {
+  return withSteps(document, (steps) =>
+    steps.map((step, index) => (index === at ? edit(step) : step)),
+  );
+}
+
+export function inserting(document: SessionDocument, at: number, step: Step): SessionDocument {
+  return withSteps(document, (steps) => [...steps.slice(0, at), step, ...steps.slice(at)]);
+}
+
+export function without(step: Step, key: Exclude<keyof Step, "source">): Step {
+  const { [key]: _dropped, ...rest } = step;
+
+  return rest;
+}
+
+/** The step with the elements of its kept message retyped `type`: those at `at`, every one when none is given. */
+export function withElementType(step: Step, type: string, at?: readonly number[]): Step {
+  const record = extensionOf<StepExtension>(step);
+  if (record === undefined) throw new Error("no record");
+
+  const items = record.items.map((kept) =>
+    kept.item.type !== "message" || !Array.isArray(kept.item.content)
+      ? kept
+      : {
+          ...kept,
+          item: {
+            ...kept.item,
+            content: kept.item.content.map((element, i) =>
+              isJsonObject(element) && (at === undefined || at.includes(i))
+                ? { ...element, type }
+                : element,
+            ),
+          },
+        },
+  );
+
+  return {
+    ...step,
+    extensions: {
+      ...step.extensions,
+      [VERBATIM_EXTENSION_NAMESPACE]: { ...record, items } as unknown as JsonObject,
+    },
+  };
+}
+
+/** The step uncounted: its metrics, model, and end (the usage line's time) gone, its retained usage record with them. */
+export function uncounted(step: Step): Step {
+  const { metrics: _metrics, model: _model, end_time: _end, ...rest } = step;
+  const { usage: _usage, ...record } = extensionOf<StepExtension>(step) ?? { items: [] };
+
+  return {
+    ...rest,
+    extensions: {
+      ...step.extensions,
+      [VERBATIM_EXTENSION_NAMESPACE]: record as unknown as JsonObject,
+    },
+  };
+}
+
+/** The typed refusal a write gives, or the error it threw instead. */
+export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
+  try {
+    await write(document, PROFILE, { home, workspace: WORKSPACE });
+  } catch (error) {
+    return error;
+  }
+
+  throw new Error("written, though the rollout has no place for a field of it");
+}

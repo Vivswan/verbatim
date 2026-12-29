@@ -28,7 +28,7 @@ export type Mutable<T> = { -readonly [K in keyof T]: T[K] };
  * 60 (a leap second, which follows every fraction of second 59 and precedes the next whole second, so it
  * keeps the seconds of 59 and a flag), and the fraction digits as written.
  */
-interface ParsedTimestamp {
+export interface ParsedTimestamp {
   readonly seconds: number;
   readonly leap: boolean;
   readonly fraction: string;
@@ -133,7 +133,11 @@ export function utcMs(
   return date.getTime();
 }
 
-function parseTimestamp(value: string): ParsedTimestamp | undefined {
+/**
+ * An RFC 3339 date-time taken apart: its UTC instant in seconds (the offset taken off; a leap second counted as
+ * the 59th), whether it names a leap second, and its fraction as spelled; nothing for a text that is no date-time.
+ */
+export function parseTimestamp(value: string): ParsedTimestamp | undefined {
   const match = RFC3339.exec(value);
   if (match === null) return undefined;
 

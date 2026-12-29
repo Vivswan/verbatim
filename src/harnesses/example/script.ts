@@ -7,6 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import writeFileAtomic from "write-file-atomic";
+import { rootTrajectory } from "../../atif/model.ts";
 import {
   type Action,
   ATIF_SCHEMA_VERSION,
@@ -223,13 +224,15 @@ function loadSession(session: string): SessionFile {
   return parseSessionFile(readFileSync(session, "utf8"), session);
 }
 
+// The root trajectory is the session the example harness runs, wherever the document lists it.
 function withSteps(document: AtifTrajectory, steps: readonly Step[]): AtifTrajectory {
-  const [first, ...rest] = document.trajectories;
-  if (first === undefined) throw new Error("the session holds no trajectory");
+  const root = rootTrajectory(document);
 
   return {
     ...document,
-    trajectories: [{ ...first, steps: [...first.steps, ...steps] }, ...rest],
+    trajectories: document.trajectories.map((entry) =>
+      entry === root ? { ...entry, steps: [...entry.steps, ...steps] } : entry,
+    ),
   };
 }
 
@@ -238,17 +241,17 @@ function withModel(document: AtifTrajectory, model: string | undefined): AtifTra
   if (modelOf(document) !== undefined) return document;
   if (model === undefined) throw new Error(`the session names no model and ${MODEL_VAR} is unset`);
 
-  const [first, ...rest] = document.trajectories;
-  if (first === undefined) throw new Error("the session holds no trajectory");
-
+  const root = rootTrajectory(document);
   const agent = {
-    ...first.trajectory.agent,
-    model: { ...first.trajectory.agent.model, name: model },
+    ...root.trajectory.agent,
+    model: { ...root.trajectory.agent.model, name: model },
   };
 
   return {
     ...document,
-    trajectories: [{ ...first, trajectory: { ...first.trajectory, agent } }, ...rest],
+    trajectories: document.trajectories.map((entry) =>
+      entry === root ? { ...entry, trajectory: { ...entry.trajectory, agent } } : entry,
+    ),
   };
 }
 

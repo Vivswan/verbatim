@@ -12,26 +12,28 @@ import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { v7 } from "uuid";
 import { rootTrajectory } from "../../../atif/model.ts";
-import type { ModelMetadata, Step, TrajectoryWithSteps } from "../../../atif/records.ts";
-import type { SessionDocument, SessionFiles, SessionTarget } from "../../../harnesses/records.ts";
+import type { Step, TrajectoryWithSteps } from "../../../atif/records.ts";
+import {
+  refusalOf,
+  type SessionDocument,
+  type SessionFiles,
+  type SessionTarget,
+} from "../../../harnesses/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../json.ts";
 import type { Profile } from "../../../profile/records.ts";
 import {
-  type ActionExtension,
   type CompactionExtension,
+  HARNESS_NAME,
   MODEL_PROVIDER,
   type ResponseItemMetadata,
   type StepExtension,
   type TokenUsage,
   type TrajectoryExtension,
 } from "../records.ts";
-import {
-  type BuiltItem,
-  exemplarOf,
-  ItemBuilder,
-  retainedAcross,
-  type StepItems,
-} from "./items.ts";
+import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "./items.ts";
+import { compareKeys, type Key } from "./placement.ts";
+import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "./plan.ts";
+import { type Admission, admission } from "./unsupported.ts";
 import { baseInstructionsOf, extensionOf, keptExtension, rolloutPath, threadIdOf } from "./util.ts";
 
 const TURN_CONTEXT = "turn_context";
@@ -73,6 +75,7 @@ export const CONTENT_FIELDS: Readonly<
   "line.timestamp": "trajectory",
   "line.type": "kept",
   "line.payload": "kept",
+  "line.metadata": "kept",
   "session_meta.timestamp": "trajectory",
   "session_meta.cwd": "target",
   "session_meta.cli_version": "exemplar",
@@ -85,7 +88,6 @@ export const CONTENT_FIELDS: Readonly<
   "session_meta.model_provider": "trajectory",
   "session_meta.account_scoped": "exemplar",
   "turn_context.cwd": "target",
-  "turn_context.model": "trajectory",
   "turn_context.approval_policy": "exemplar",
   "turn_context.approvals_reviewer": "exemplar",
   "turn_context.sandbox_policy": "exemplar",
@@ -115,6 +117,11 @@ export const CONTENT_FIELDS: Readonly<
   "response_item.summary.text": "trajectory",
   "response_item.encrypted_content": "trajectory",
   "response_item.metadata.client_authored": "kept",
+  "compacted.replacement_history_metadata.client_authored": "kept",
+  "compacted.replacement_history_metadata.retained_source": "kept",
+  "compacted.replacement_history_metadata.retained_source.id.role": "kept",
+  "compacted.replacement_history_metadata.retained_source.revision": "kept",
+  "compacted.replacement_history_metadata.retained_source.complete": "kept",
   "response_item.metadata.retained_source": "kept",
   "response_item.metadata.retained_source.id.role": "kept",
   "response_item.metadata.retained_source.revision": "kept",
@@ -175,6 +182,14 @@ export const VERBATIM_FIELDS: Readonly<Record<string, string>> = {
   "response_item.metadata.user_input_order":
     "Codex's count of the person's inputs within a turn; the lines do not derive it",
   "response_item.metadata.retained_source.id": "the retained record's identity, kept whole",
+  "compacted.replacement_history_metadata.user_input_order":
+    "Codex's count of the person's inputs within a turn; the lines do not derive it",
+  "compacted.replacement_history_metadata.retained_source.id":
+    "the retained record's identity, kept whole",
+  "compacted.replacement_history_metadata.retained_source.id.turn_id":
+    "the retained record's own turn, an identity",
+  "compacted.replacement_history_metadata.retained_source.id.message_id":
+    "the retained record's own message, an identity",
   "response_item.metadata.retained_source.id.turn_id":
     "the retained record's own turn, an identity",
   "response_item.metadata.retained_source.id.message_id":
@@ -189,6 +204,7 @@ export const VERBATIM_FIELDS: Readonly<Record<string, string>> = {
   "compacted.compaction_response_id": "the compaction response's own identity",
   "compacted.window_id": "the window's own identity; the chain fields around it are derived",
   "session_meta.context_window": "the thread's first window, an identity the chain starts from",
+  "session_meta.context_window.window_id": "the first window's own identity, which the chain names",
   "session_meta.history_mode": "the name of a mode, not a place in the history",
   "turn_context.turn_id":
     "the turn's own identity; usage records are pointed at it, it is not pointed",
@@ -208,12 +224,6 @@ export const VERBATIM_FIELDS: Readonly<Record<string, string>> = {
   "compacted.resume_metadata": "opaque at this version, null in every record seen",
 };
 
-/** Where a line sits before the final pass: the kept ordinal it follows, and its rank among the lines after it. */
-interface Key {
-  readonly major: number;
-  readonly minor: number;
-}
-
 /** How a line is placed: fresh lines, and a rebuilt compaction history, get their numbers in the final pass. */
 interface Mark {
   readonly fresh: boolean;
@@ -228,6 +238,7 @@ interface Mark {
  */
 interface Placed {
   readonly key: Key;
+  readonly order: number;
   readonly line: Record<string, JsonValue>;
   readonly fresh: boolean;
   readonly sampledFrom: Placed | undefined;
@@ -237,8 +248,15 @@ interface Placed {
 /** The settled metadata an entry retaining an item carries: the item's number, sampled point, and authorship. */
 interface Settled {
   readonly history_sequence: number;
-  readonly sampled_through_sequence: number;
-  readonly client_authored: boolean;
+  readonly sampled_through_sequence?: number;
+  readonly client_authored?: boolean;
+}
+
+// A metadata object without the keys left undefined: an absent sequence stays absent, never invented.
+function settled<T extends object>(metadata: T): T {
+  return Object.fromEntries(
+    Object.entries(metadata).filter(([, value]) => value !== undefined),
+  ) as T;
 }
 
 /**
@@ -261,20 +279,19 @@ interface Numbering {
   readonly allocated: ReadonlyMap<Placed, readonly HistoryEntry[]>;
 }
 
-/** What one writing run gives its body: where lines go, who builds items, and the thread being written. */
+/**
+ * What one writing run gives its body: the plan of its lines, where lines go, who builds items, the thread being
+ * written, and the model a step that names none ran on (the document's, by the rule every reader shares; none
+ * when the walk found no turn context or usage record to write).
+ */
 interface BodyRun {
   readonly profile: Profile;
   readonly target: SessionTarget;
+  readonly plan: Plan;
   readonly lines: Lines;
   readonly builder: ItemBuilder;
-  readonly trajectory: TrajectoryWithSteps;
+  readonly model: string | undefined;
   readonly threadId: string;
-  readonly firstKeptTurn: number | undefined;
-  readonly keptTurns: boolean;
-}
-
-function compareKeys(a: Key, b: Key): number {
-  return a.major === b.major ? a.minor - b.minor : a.major - b.major;
 }
 
 /** A typed store record as the JSON it is on the line. */
@@ -286,16 +303,21 @@ function payloadOf(line: Placed): Record<string, JsonValue> {
   return line.line.payload as Record<string, JsonValue>;
 }
 
+// A line's metadata as kept: its numbers as numbers where it has them; an absent one is absent, not zero.
 function metadataOf(placed: Placed): ResponseItemMetadata {
   const metadata = placed.line.metadata;
-  if (!isJsonObject(metadata)) return UNNUMBERED;
+  if (!isJsonObject(metadata)) return {};
 
-  return {
+  const number = (value: JsonValue | undefined) =>
+    value === undefined ? undefined : Number(value);
+
+  return settled({
     ...metadata,
-    history_sequence: Number(metadata.history_sequence),
-    sampled_through_sequence: Number(metadata.sampled_through_sequence),
-    client_authored: metadata.client_authored === true,
-  };
+    history_sequence: number(metadata.history_sequence),
+    sampled_through_sequence: number(metadata.sampled_through_sequence),
+    client_authored:
+      metadata.client_authored === undefined ? undefined : metadata.client_authored === true,
+  });
 }
 
 function usageIn(payload: Record<string, JsonValue>, key: string): TokenUsage {
@@ -370,7 +392,8 @@ function numbering(sorted: readonly Placed[]): Numbering {
     if (placed.line.type === RESPONSE_ITEM) {
       n += 1;
       numbers.set(placed, n);
-      if (!placed.fresh) renumbered.set(metadataOf(placed).history_sequence, n);
+      const own = metadataOf(placed).history_sequence;
+      if (!placed.fresh && own !== undefined) renumbered.set(own, n);
 
       const id = payloadOf(placed).id;
       if (typeof id === "string" && id !== "") byId.set(id, placed);
@@ -405,6 +428,15 @@ function numberOrdinals(sorted: readonly Placed[], _pass: FinalPass): void {
   for (const [index, { line }] of sorted.entries()) line.ordinal = index;
 }
 
+// The trajectory's model is the last turn context's as read, so the last turn context the file keeps names it:
+// a fresh context already does, and a kept one whose turn became last (the turns after it removed) is set to it.
+function settleModel(sorted: readonly Placed[], pass: FinalPass): void {
+  const last = sorted.findLast((placed) => placed.line.type === TURN_CONTEXT);
+  if (last === undefined || pass.model === undefined) return;
+
+  payloadOf(last).model = pass.model;
+}
+
 // One history entry's metadata: what it retains (an item line's, or an earlier entry's), else its own, which a
 // later history may retain in turn.
 function settledEntry(
@@ -417,23 +449,56 @@ function settledEntry(
   const prior = entry?.priorId === undefined ? undefined : settledEntries.get(entry.priorId);
   const retained = entry?.retained === undefined ? prior : metadataOf(entry.retained);
   if (retained !== undefined) {
-    return {
+    return settled({
       history_sequence: entry?.number ?? 0,
       sampled_through_sequence: retained.sampled_through_sequence,
       client_authored: retained.client_authored,
-    };
+    });
   }
 
   const own = entry?.number ?? 0;
-  const oldSampled = Number(old.sampled_through_sequence ?? 0);
+  // An entry settled anew (a rebuilt history) takes the derivation's numbers and flag; a kept entry follows its
+  // own and carries an absent one as read.
+  if (placed.numberHistory) {
+    return {
+      history_sequence: own,
+      sampled_through_sequence: sampledNumber(placed, found.numbers),
+      client_authored: old.client_authored === true,
+    };
+  }
 
-  return {
+  return settled({
     history_sequence: own,
-    sampled_through_sequence: placed.numberHistory
-      ? sampledNumber(placed, found.numbers)
-      : followedSample(found, placed, own, oldSampled),
-    client_authored: old.client_authored === true,
-  };
+    sampled_through_sequence: sampledFrom(found, placed, own, old.sampled_through_sequence),
+    client_authored: old.client_authored === undefined ? undefined : old.client_authored === true,
+  });
+}
+
+// One history metadata entry as written: the old entry under the settled keys while the history stands, the
+// settled keys alone when rebuilt; an entry that retains a line, or an earlier history's entry, carries that
+// one's metadata, an absent key of it included, so the absence is not filled from the old entry.
+function historyEntry(
+  placed: Placed,
+  entry: HistoryEntry | undefined,
+  old: JsonObject,
+  settled: Settled,
+): JsonObject {
+  const merged: JsonObject = { ...(placed.numberHistory ? {} : old), ...settled };
+  if (entry?.retained === undefined && entry?.priorId === undefined) return merged;
+
+  const absent = ["sampled_through_sequence", "client_authored"].filter((key) => !(key in settled));
+
+  return Object.fromEntries(Object.entries(merged).filter(([key]) => !absent.includes(key)));
+}
+
+// A kept sampled_through_sequence followed to its new number; an absent one stays absent, never invented.
+function sampledFrom(
+  found: Numbering,
+  placed: Placed,
+  own: number,
+  kept: JsonValue | undefined,
+): number | undefined {
+  return kept === undefined ? undefined : followedSample(found, placed, own, Number(kept));
 }
 
 // A kept sampled_through_sequence follows the item it named to its new number, or, with that item gone, the item
@@ -454,23 +519,26 @@ function numberHistory(sorted: readonly Placed[], _pass: FinalPass): void {
         if (entry?.retained === undefined && id !== undefined && id !== "")
           settledEntries.set(id, settled);
 
-        return { ...(placed.numberHistory ? {} : old), ...settled };
+        return historyEntry(placed, entry, old, settled);
       });
       continue;
     }
 
     if (placed.line.type !== RESPONSE_ITEM) continue;
 
+    // A kept line without metadata is written without one, as the serializer wrote it.
+    if (!placed.fresh && !isJsonObject(placed.line.metadata)) continue;
+
     const metadata = metadataOf(placed);
     const own = found.numbers.get(placed) ?? 0;
     const sampled = placed.fresh
       ? sampledNumber(placed, found.numbers)
-      : followedSample(found, placed, own, metadata.sampled_through_sequence);
-    placed.line.metadata = {
+      : sampledFrom(found, placed, own, metadata.sampled_through_sequence);
+    placed.line.metadata = settled({
       ...metadata,
-      history_sequence: found.numbers.get(placed) ?? 0,
+      history_sequence: own,
       sampled_through_sequence: sampled,
-    };
+    }) as Record<string, JsonValue>;
   }
 }
 
@@ -604,10 +672,14 @@ function sessionMeta(
 /** A settler of the final pass: every one runs over the sorted lines with the run's identities. */
 export type FinalSettler = (sorted: readonly Placed[], pass: FinalPass) => void;
 
-/** What the final pass settles against: the thread's first window and the identity change, if any. */
+/**
+ * What the final pass settles against: the thread's first window, the identity change, if any, and the
+ * trajectory's model (none when no turn context is written).
+ */
 export interface FinalPass {
   readonly firstWindowId: string;
   readonly identity: { readonly from: string | undefined; readonly to: string };
+  readonly model: string | undefined;
 }
 
 /** The final pass, in order; Lines.text runs exactly this list. */
@@ -617,6 +689,7 @@ export const FINAL_PASS: readonly FinalSettler[] = [
   settleWindows,
   settleUsage,
   settleIdentity,
+  settleModel,
 ];
 
 /** What writes a derived field: a settler of the final pass, the session_meta builder, or the history builder. */
@@ -634,55 +707,64 @@ export const DERIVED_FIELDS: Readonly<Record<string, Deriver>> = {
   "line.ordinal": numberOrdinals,
   "response_item.metadata.history_sequence": numberHistory,
   "response_item.metadata.sampled_through_sequence": numberHistory,
+  "compacted.replacement_history_metadata.history_sequence": numberHistory,
+  "compacted.replacement_history_metadata.sampled_through_sequence": numberHistory,
   "compacted.replacement_history": ItemBuilder.prototype.history,
   "compacted.replacement_history_metadata": numberHistory,
   "compacted.window_number": settleWindows,
   "compacted.first_window_id": settleWindows,
   "compacted.previous_window_id": settleWindows,
   "compacted.latest_token_usage_record": settleUsage,
+  "compacted.latest_token_usage_record.thread_id": settleUsage,
+  "compacted.latest_token_usage_record.turn_id": settleUsage,
+  "compacted.latest_token_usage_record.session_id": settleUsage,
+  "compacted.latest_token_usage_record.root_turn_id": settleUsage,
+  "compacted.latest_token_usage_record.response_id": settleUsage,
+  "compacted.latest_token_usage_record.model": settleUsage,
+  "compacted.latest_token_usage_record.usage": settleUsage,
+  "compacted.latest_token_usage_record.turn_token_usage": settleUsage,
+  "compacted.latest_token_usage_record.thread_token_usage": settleUsage,
+  "compacted.latest_token_usage_record.usage.input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.usage.cached_input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.usage.cache_write_input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.usage.output_tokens": settleUsage,
+  "compacted.latest_token_usage_record.usage.reasoning_output_tokens": settleUsage,
+  "compacted.latest_token_usage_record.usage.total_tokens": settleUsage,
+  "compacted.latest_token_usage_record.turn_token_usage.input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.turn_token_usage.cached_input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.turn_token_usage.cache_write_input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.turn_token_usage.output_tokens": settleUsage,
+  "compacted.latest_token_usage_record.turn_token_usage.reasoning_output_tokens": settleUsage,
+  "compacted.latest_token_usage_record.turn_token_usage.total_tokens": settleUsage,
+  "compacted.latest_token_usage_record.thread_token_usage.input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.thread_token_usage.cached_input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.thread_token_usage.cache_write_input_tokens": settleUsage,
+  "compacted.latest_token_usage_record.thread_token_usage.output_tokens": settleUsage,
+  "compacted.latest_token_usage_record.thread_token_usage.reasoning_output_tokens": settleUsage,
+  "compacted.latest_token_usage_record.thread_token_usage.total_tokens": settleUsage,
   "token_usage_record.turn_id": settleUsage,
   "token_usage_record.root_turn_id": settleUsage,
   "token_usage_record.turn_token_usage": settleUsage,
   "token_usage_record.thread_token_usage": settleUsage,
   "token_usage_record.thread_id": settleIdentity,
   "token_usage_record.session_id": settleIdentity,
+  "turn_context.model": settleModel,
   "session_meta.id": sessionMeta,
   "session_meta.session_id": sessionMeta,
 };
 
-// A turn is its items: a kept turn context that no item follows before the next turn context, or the end of the
-// file, opened a turn whose steps the trajectory removed, and goes with them.
-function withoutEmptyTurns(sorted: readonly Placed[]): Placed[] {
-  return sorted.filter((placed, index) => {
-    if (placed.line.type !== TURN_CONTEXT) return true;
-
-    const rest = sorted.slice(index + 1);
-    const next = rest.findIndex((later) => later.line.type === TURN_CONTEXT);
-    const turn = next === -1 ? rest : rest.slice(0, next);
-
-    return turn.some((later) => later.line.type === RESPONSE_ITEM);
-  });
-}
-
 /**
- * The lines of the file as they are placed: a kept line by its ordinal, a new one right after the cursor, which
- * a kept line moves to itself and the body moves past the tail of each kept step's turn. `text` settles what
- * depends on the final order.
+ * The lines of the file as the plan places them (plan.ts): each at its planned key and rank, so that the file's
+ * order is the plan's. `text` settles what depends on the final order.
  */
 class Lines {
   readonly #placed: Placed[] = [];
-  #cursor: Key = { major: 0, minor: 0 };
 
-  put(line: Record<string, JsonValue>, ordinal: number | undefined, mark: Mark): Placed {
-    const key: Key =
-      ordinal === undefined
-        ? { major: this.#cursor.major, minor: this.#cursor.minor + 1 }
-        : { major: ordinal, minor: 0 };
-    if (compareKeys(key, this.#cursor) > 0) this.#cursor = key;
-
+  put(line: Record<string, JsonValue>, planned: PlannedLine, mark: Mark): Placed {
     // The final pass settles fields in place; a kept payload is the caller's document, so the line is its own copy.
     const placed: Placed = {
-      key,
+      key: planned.key,
+      order: planned.order,
       line: structuredClone(line),
       fresh: mark.fresh,
       sampledFrom: mark.sampledFrom,
@@ -693,23 +775,8 @@ class Lines {
     return placed;
   }
 
-  /** The kept ordinal the cursor stands at. */
-  major(): number {
-    return this.#cursor.major;
-  }
-
-  /** Move the cursor past the kept ordinal `key`, never back. */
-  after(key: number): void {
-    if (key > this.#cursor.major) this.#cursor = { major: key, minor: 0 };
-  }
-
-  /** Put the cursor at the start, so what comes next lands by its own position. */
-  rewind(): void {
-    this.#cursor = { major: 0, minor: 0 };
-  }
-
   text(pass: FinalPass): string {
-    const sorted = withoutEmptyTurns(this.#placed.toSorted((a, b) => compareKeys(a.key, b.key)));
+    const sorted = this.#placed.toSorted((a, b) => compareKeys(a.key, b.key) || a.order - b.order);
     for (const settle of FINAL_PASS) settle(sorted, pass);
 
     return `${sorted.map(({ line }) => JSON.stringify(line)).join("\n")}\n`;
@@ -742,30 +809,18 @@ function usageOf(step: Step): TokenUsage {
   };
 }
 
-/** One line of a step about to be placed: an item, or the step's usage record. */
-type Slot =
-  | { readonly kind: "item"; readonly built: BuiltItem }
-  | { readonly kind: "usage"; readonly kept: string | undefined };
-
-function slotsOf(step: Step, built: StepItems, usage: boolean): Slot[] {
-  const asSlot = (item: BuiltItem): Slot => ({ kind: "item", built: item });
-  const record: Slot[] = usage
-    ? [{ kind: "usage", kept: extensionOf<StepExtension>(step)?.usage?.line.timestamp }]
-    : [];
-
-  return [...built.items.map(asSlot), ...record, ...built.outputs.map(asSlot)];
-}
-
-// One timestamp per line, the time of what the line records: a call its action's start and an output its action's
-// end; otherwise the step's start on its first line and its end on its last; a kept line keeps its own timestamp
-// while no time names it, which is what reading it gave; what is left falls to the step's start, then to now.
-function slotTimes(step: Step, slots: readonly Slot[], now: string): string[] {
+// One timestamp per line of a step (its items and its usage record, as planned), the time of what the line
+// records: a call its action's start and an output its action's end; otherwise the step's start on its first line
+// and its end on its last; a kept line keeps its own timestamp while no time names it, which is what reading it
+// gave; what is left falls to the step's start, then to now.
+function slotTimes(step: Step, slots: readonly PlannedLine[], now: string): string[] {
   const { start_time: start, end_time: end } = step;
   const last = slots.length - 1;
+  const keptUsage = extensionOf<StepExtension>(step)?.usage?.line.timestamp;
 
   return slots.map((slot, index) => {
-    const named = slot.kind === "item" ? slot.built.time : undefined;
-    const kept = slot.kind === "item" ? slot.built.line?.timestamp : slot.kept;
+    const named = slot.kind === "item" ? slotTime(slot.slot) : undefined;
+    const kept = slot.kind === "item" ? slotLine(step, slot.slot)?.timestamp : keptUsage;
     if (index === 0 && index === last) return named ?? start ?? end ?? kept ?? now;
     if (index === 0) return named ?? start ?? kept ?? now;
     if (index === last) return named ?? end ?? kept ?? start ?? now;
@@ -774,226 +829,123 @@ function slotTimes(step: Step, slots: readonly Slot[], now: string): string[] {
   });
 }
 
-/** The ordinals of a step's kept lines: its items, its outputs, or its compaction; none for a fresh step. */
-function keptOrdinals(step: Step): number[] {
-  const compacted = extensionOf<CompactionExtension>(step)?.compacted;
-  if (compacted !== undefined) return [compacted.line.ordinal];
-
-  const own = extensionOf<StepExtension>(step);
-  const items = (own?.items ?? []).map((kept) => kept.line.ordinal);
-  const usage = own?.usage === undefined ? [] : [own.usage.line.ordinal];
-  const outputs = (step.actions ?? []).flatMap((action) => {
-    const output = extensionOf<ActionExtension>(action)?.output;
-
-    return output === undefined ? [] : [output.line.ordinal];
-  });
-
-  return [...items, ...usage, ...outputs];
-}
-
-/** The ordinal of the first kept line of a step, or none for a fresh step. */
-function firstKeptOrdinal(step: Step): number | undefined {
-  const ordinals = keptOrdinals(step);
-
-  return ordinals.length === 0 ? undefined : Math.min(...ordinals);
-}
-
-// Where each kept step's turn ends in the kept file: just before the next kept step or the next kept turn
-// context, whichever comes first after the step's last kept line, or past every kept line when neither does.
-// A fresh step placed after it then lands after the context lines that trail it and inside the same turn.
-function tailsOf(
-  steps: readonly Step[],
-  turnContexts: readonly number[],
-  maxKept: number,
-): number[] {
-  const starts = steps.flatMap((step) => {
-    const first = firstKeptOrdinal(step);
-
-    return first === undefined ? [] : [first];
-  });
-  const boundaries = [...starts, ...turnContexts].toSorted((a, b) => a - b);
-
-  return steps.map((step) => {
-    const last = Math.max(-1, ...keptOrdinals(step));
-    const boundary = boundaries.find((ordinal) => ordinal > last);
-
-    return boundary === undefined ? maxKept : boundary - 1;
-  });
-}
-
-// A kept step is displaced when the trajectory moved it before a kept step that preceded it in the file: its kept
-// ordinals would put it back, so it is placed by the cursor instead, like a fresh step.
-function displacedOf(steps: readonly Step[]): boolean[] {
-  let last = -1;
-
-  return steps.map((step) => {
-    const first = firstKeptOrdinal(step);
-    if (first === undefined) return false;
-    if (first < last) return true;
-
-    last = Math.max(...keptOrdinals(step));
-
-    return false;
-  });
-}
-
-/** The body of the file: the steps as lines, with the bookkeeping fresh lines need before the final pass. */
+/** The body of the file: the steps as lines, rendered at the places the plan gives them, with the bookkeeping fresh lines need before the final pass. */
 class Body {
   readonly #profile: Profile;
   readonly #target: SessionTarget;
+  readonly #plan: Plan;
   readonly #lines: Lines;
   readonly #builder: ItemBuilder;
   readonly #threadId: string;
   readonly #model: string | undefined;
   #since: Step[] = [];
-  readonly #firstKeptTurn: number | undefined;
-  readonly #keptTurns: boolean;
   #lastItem: Placed | undefined;
-  #previous: Step | undefined;
   #lastResponseEnd: Placed | undefined;
   #sampledFrom: Placed | undefined;
-  #turnPlaced = false;
 
   constructor(run: BodyRun) {
     this.#profile = run.profile;
     this.#target = run.target;
+    this.#plan = run.plan;
     this.#lines = run.lines;
     this.#builder = run.builder;
-    this.#model = run.trajectory.trajectory.agent.model?.name;
+    this.#model = run.model;
     this.#threadId = run.threadId;
-    this.#firstKeptTurn = run.firstKeptTurn;
-    this.#keptTurns = run.keptTurns;
   }
 
-  /**
-   * Place one step's lines; a kept step in its file order then moves the cursor past its turn's tail in the kept
-   * file. A displaced kept step (one the trajectory moved before a kept step that preceded it) lands by the cursor
-   * like a fresh one, its lines in trajectory order.
-   */
-  place(step: Step, tail: number, displaced: boolean): void {
+  /** Render one step's planned lines. */
+  place(step: Step, position: number): void {
+    const own = this.#plan.byStep[position] ?? [];
     if (step.compaction === undefined) {
-      this.#placeStep(step, displaced);
-    } else {
-      this.#placeCompaction(step, displaced);
-      this.#since = [...retainedAcross(this.#since), step];
-      this.#previous = step;
+      this.#placeStep(step, own);
+      return;
     }
 
-    if (firstKeptOrdinal(step) !== undefined && !displaced) this.#lines.after(tail);
+    const compacted = own.find((line) => line.kind === "compacted");
+    if (compacted !== undefined) this.#placeCompaction(step, compacted);
+    this.#since = [...retainedAcross(this.#since), step];
   }
 
   // A response samples through the item before it; a person's or the harness's item through the end of the
-  // last response, 0 before any.
-  #placeStep(step: Step, displaced: boolean): void {
+  // last response, 0 before any. The builder's items are the plan's, in the plan's order.
+  #placeStep(step: Step, own: readonly PlannedLine[]): void {
     const built = this.#builder.items(step);
-    const fresh = extensionOf<StepExtension>(step) === undefined;
     const agent = step.source === "agent";
-    if (agent) this.#checkTellsApart(built);
-
-    // A kept step in its file order anchors at its first kept line before anything is decided from the cursor,
-    // so a fresh line it gained lands inside its own turn and its kept turn context counts as its own; its kept
-    // ordinals hold only while its own lines and the steps around it keep their file order.
-    const first = firstKeptOrdinal(step);
-    if (first !== undefined && !displaced) this.#lines.after(first - 1);
-
-    // A turn starts at a fresh user step (at every user step when the file kept no turn context), and before an
-    // agent step outside every turn when it is fresh or writes a usage record, so no usage record sits outside
-    // a turn.
-    const starts = step.source === "user" && (fresh || !this.#keptTurns);
-    const outside = agent && !this.#inTurn() && (fresh || step.metrics !== undefined);
-    if (starts || outside) this.#placeTurnContext(step);
+    const turn = own.find((line) => line.kind === "turn_context");
+    if (turn !== undefined) this.#placeTurnContext(step, turn);
 
     this.#sampledFrom = agent ? this.#lastItem : this.#lastResponseEnd;
-    const slots = slotsOf(step, built, agent && step.metrics !== undefined);
-    this.#placeSlots(step, slots, built.retainedOrder && !displaced);
+    const slots = own.filter((line) => line.kind === "item" || line.kind === "usage");
+    const times = slotTimes(step, slots, new Date().toISOString());
+    const items = [...built.items, ...built.outputs];
+    let next = 0;
+    for (const [index, slot] of slots.entries()) {
+      const timestamp = times[index] ?? "";
+      if (slot.kind === "usage") {
+        this.#placeUsage(step, slot, timestamp);
+        continue;
+      }
+
+      const item = items[next++];
+      if (item === undefined) throw new Error("the plan has an item the builder did not render");
+      this.#placeItem(item, slot, timestamp);
+    }
     if (agent) this.#lastResponseEnd = this.#lastItem;
 
     this.#since.push(step);
-    this.#previous = step;
   }
 
-  #placeSlots(step: Step, slots: readonly Slot[], retained: boolean): void {
-    const times = slotTimes(step, slots, new Date().toISOString());
-    for (const [index, slot] of slots.entries()) {
-      const timestamp = times[index] ?? "";
-      if (slot.kind === "usage") this.#placeUsage(step, retained, timestamp);
-      else this.#placeItem(slot.built, timestamp, retained);
-    }
-  }
-
-  // Codex's store tells two responses apart by the output or the usage record between them; two agent steps
-  // in a row with neither would read back as one.
-  #checkTellsApart(built: StepItems): void {
-    const previous = this.#previous;
-    if (previous?.source !== "agent" || previous.metrics !== undefined) return;
-
-    const outputs = this.#builder.items(previous).outputs.length > 0;
-    if (!outputs && built.items.length > 0) {
-      throw new Error(
-        "two agent steps in a row where the first has no metrics and no tool output: the store tells responses apart by their usage record or output, so they would read back as one; keep the first step's metrics or merge the steps",
-      );
-    }
-  }
-
-  #inTurn(): boolean {
-    return (
-      this.#turnPlaced ||
-      (this.#firstKeptTurn !== undefined && this.#lines.major() >= this.#firstKeptTurn)
-    );
+  // Every turn context and usage record names a model; a step that names none ran on the document's, which the
+  // walk requires of a document that writes either line.
+  #modelFor(step: Step): string | undefined {
+    return step.model?.name ?? this.#model;
   }
 
   // A fresh item's numbers are placeholders until the final pass; a kept item keeps where it sampled from, for
-  // the case where the item it named is gone, and its ordinal only while its step's item order stands.
-  #placeItem(item: BuiltItem, timestamp: string, retainedOrder: boolean): void {
+  // the case where the item it named is gone.
+  #placeItem(item: BuiltItem, planned: PlannedLine, timestamp: string): void {
     const kept = item.line;
-    const metadata = kept?.metadata ?? UNNUMBERED;
+    // A fresh line is numbered in the final pass; a kept line keeps the metadata it had, none included.
+    const metadata = kept === undefined ? UNNUMBERED : kept.metadata;
     const mark: Mark = { fresh: kept === undefined, sampledFrom: this.#sampledFrom };
     this.#lastItem = this.#lines.put(
       line(RESPONSE_ITEM, timestamp, item.item, metadata),
-      retainedOrder ? kept?.ordinal : undefined,
+      planned,
       mark,
     );
   }
 
-  #placeTurnContext(step: Step): void {
+  // A turn context names the trajectory's model: the turn's configuration, which the reader gives back as the
+  // agent's; a response's own model rides on its usage record.
+  #placeTurnContext(step: Step, planned: PlannedLine): void {
     const payload = exemplarPayload(this.#profile, TURN_CONTEXT);
     const turnId = v7();
     Object.assign(payload, {
       turn_id: turnId,
       root_turn_id: turnId,
       cwd: this.#target.workspace,
-      model: step.model?.name ?? this.#model ?? payload.model,
+      model: this.#model,
     });
     const timestamp = step.start_time ?? new Date().toISOString();
-    this.#lines.put(line(TURN_CONTEXT, timestamp, payload), undefined, { fresh: true });
-    this.#turnPlaced = true;
+    this.#lines.put(line(TURN_CONTEXT, timestamp, payload), planned, { fresh: true });
   }
 
   // A step with metrics writes its usage record: the kept one as read while the step's counts, response id, and
-  // model still read back to it, else the kept one with those from the step; a step without one gets the
-  // exemplar's. Turn ids and totals are settled in the final pass.
-  #placeUsage(step: Step, retainedOrder: boolean, timestamp: string): void {
+  // model still read back to it; else a record rendered from the exemplar with the step's, identity only. The
+  // record requires a response id and a model, so a step naming no response id gets one minted (an identity, as a
+  // fresh item's id is) and one naming no model the document's. Turn ids and totals are settled in the final pass.
+  #placeUsage(step: Step, planned: PlannedLine, timestamp: string): void {
     const usage = usageOf(step);
     const kept = extensionOf<StepExtension>(step)?.usage;
-    if (kept !== undefined) {
-      const payload = jsonOf(kept.payload);
-      const responseId = step.metrics?.response_id;
-      const model = step.model?.name;
-      // The rollout schema requires both on a usage record, so a step that dropped one cannot be written as read.
-      if (responseId === undefined || model === undefined) {
-        throw new Error(
-          `the usage record of a response read from the rollout needs the step's metrics.response_id and model.name, which the step no longer has; the record cannot carry their absence, so set them or delete the metrics`,
-        );
-      }
-      const unchanged =
-        isDeepStrictEqual(usage, payload.usage) &&
-        responseId === kept.payload.response_id &&
-        model === kept.payload.model;
-      const settled: Record<string, JsonValue> = unchanged
-        ? payload
-        : { ...payload, response_id: responseId, model, usage: { ...usage } };
-      const ordinal = retainedOrder ? kept.line.ordinal : undefined;
-      this.#lines.put(line(TOKEN_USAGE, timestamp, settled), ordinal, { fresh: false });
+    const responseId = step.metrics?.response_id ?? this.#builder.id("resp", step);
+    const model = this.#modelFor(step);
+    const unchanged =
+      kept !== undefined &&
+      isDeepStrictEqual(usage, kept.payload.usage) &&
+      responseId === kept.payload.response_id &&
+      model === kept.payload.model;
+    if (unchanged) {
+      this.#lines.put(line(TOKEN_USAGE, timestamp, jsonOf(kept.payload)), planned, KEPT);
       return;
     }
 
@@ -1003,17 +955,17 @@ class Body {
       turn_id: "",
       session_id: this.#threadId,
       root_turn_id: "",
-      response_id: step.metrics?.response_id ?? this.#builder.id("resp", step),
-      model: step.model?.name ?? this.#model ?? payload.model,
+      response_id: responseId,
+      model,
       usage,
       turn_token_usage: usage,
       thread_token_usage: usage,
     });
-    this.#lines.put(line(TOKEN_USAGE, timestamp, payload), undefined, { fresh: true });
+    this.#lines.put(line(TOKEN_USAGE, timestamp, payload), planned, { fresh: kept === undefined });
   }
 
   // The window chain and the history numbers are placeholders until the final pass.
-  #placeCompaction(step: Step, displaced: boolean): void {
+  #placeCompaction(step: Step, planned: PlannedLine): void {
     const kept = extensionOf<CompactionExtension>(step)?.compacted;
     const history = this.#builder.history(step, this.#since);
     const summary = step.compaction?.summary ?? "";
@@ -1026,8 +978,7 @@ class Body {
         ? KEPT
         : { fresh: false, numberHistory: true, sampledFrom: this.#lastItem };
       const timestamp = step.start_time ?? step.end_time ?? kept.line.timestamp;
-      const ordinal = displaced ? undefined : kept.line.ordinal;
-      this.#lines.put(line(COMPACTED, timestamp, payload), ordinal, mark);
+      this.#lines.put(line(COMPACTED, timestamp, payload), planned, mark);
       return;
     }
 
@@ -1039,7 +990,7 @@ class Body {
       compaction_response_id: this.#builder.id("resp", step),
     });
     const timestamp = step.start_time ?? step.end_time ?? new Date().toISOString();
-    this.#lines.put(line(COMPACTED, timestamp, payload), undefined, {
+    this.#lines.put(line(COMPACTED, timestamp, payload), planned, {
       fresh: true,
       numberHistory: true,
       sampledFrom: this.#lastItem,
@@ -1082,32 +1033,51 @@ export async function writeSeed(
   return path;
 }
 
-// A model's name reaches the turn contexts and usage records, the trajectory's provider the session_meta; the
-// rollout has no field for the rest, so a model carrying any other field is refused by name.
-function checkModels(trajectory: TrajectoryWithSteps): void {
-  const check = (model: ModelMetadata | undefined, where: string, allowed: readonly string[]) => {
-    const extra = Object.keys(model ?? {}).filter((key) => !allowed.includes(key));
-    if (extra.length > 0) {
-      throw new Error(
-        `${where} carries model.${extra.join(", model.")}, which no rollout field holds; drop it or use --live`,
-      );
-    }
-  };
-  check(trajectory.trajectory.agent.model, "the trajectory's agent", ["name", "provider"]);
-  for (const [index, step] of trajectory.steps.entries())
-    check(step.model, `step ${index}`, ["name"]);
+// The admission: the shared helper runs the walk to its fixed point (one pass when nothing goes), and the last
+// pass, on the document the drops leave, resolves the model every turn context and usage record carries, none
+// when the document writes neither.
+function admitted(document: SessionDocument): string | undefined {
+  const passes: Admission[] = [];
+  const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) => {
+    const pass = admission(reduced, document.blobs);
+    passes.push(pass);
+
+    return pass.fields;
+  });
+  if (refusal !== undefined) throw refusal;
+
+  const last = passes.at(-1);
+  if (last === undefined)
+    throw new Error("the walk ran no pass, which the shared helper never does");
+
+  return last.model;
 }
 
-// A call item is the model's; a step that is neither the model's nor a compaction (whose own actions a `compacted`
-// line leaves out, GAPS `compaction-content`) cannot carry one, so its actions are refused by name.
-function checkActions(trajectory: TrajectoryWithSteps): void {
-  for (const [index, step] of trajectory.steps.entries()) {
-    const carries = (step.actions?.length ?? 0) > 0;
-    if (step.source !== "agent" && step.compaction === undefined && carries) {
-      throw new Error(
-        `step ${index} is not the model's and carries actions, which only a response holds in a rollout; drop them or make the step the model's`,
-      );
+// The lines before the body, as planned: session_meta, and the kept context lines the plan keeps, each turn
+// context under the target's workspace and, where it carried the model the trajectory was read with, the model
+// as edited (an edit of the trajectory's model reaches every turn context that carried it).
+function placeHead(
+  lines: Lines,
+  plan: Plan,
+  meta: Record<string, JsonValue>,
+  settled: { readonly model: string | undefined; readonly workspace: string },
+): void {
+  const turns = plan.lines.flatMap((planned) =>
+    planned.kind === "context" && planned.line.type === TURN_CONTEXT ? [planned.line] : [],
+  );
+  const readModel = turns.at(-1)?.payload.model;
+  for (const planned of plan.lines) {
+    if (planned.kind === "session_meta") lines.put(meta, planned, KEPT);
+    if (planned.kind !== "context") continue;
+
+    const entry = planned.line;
+    const payload = { ...jsonOf(entry.payload) };
+    if (entry.type === TURN_CONTEXT) {
+      payload.cwd = settled.workspace;
+      if (payload.model === readModel && settled.model !== undefined) payload.model = settled.model;
     }
+
+    lines.put({ ...jsonOf(entry), payload }, planned, KEPT);
   }
 }
 
@@ -1115,66 +1085,39 @@ function checkActions(trajectory: TrajectoryWithSteps): void {
  * Write the document's root trajectory as one rollout under `target.home`.
  *
  * @returns the thread id the harness resumes by, and the one file written
- * @throws {Error} the document holds no trajectory, a step has no Codex form, an image has no bytes, or the
- * profile lacks an exemplar a fresh step needs
+ * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
+ * and names no model for it
+ * @throws {Error} the profile lacks an exemplar a fresh step needs
  */
 export async function write(
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
+  const model = admitted(document);
   const trajectory = rootTrajectory(document.trajectory);
-  checkModels(trajectory);
-  checkActions(trajectory);
   const kept = keptExtension(document, trajectory.trajectory_id);
+  const context = kept?.rollout.lines ?? [];
   const id = threadIdOf(trajectory.trajectory_id);
   const startTime =
     trajectory.trajectory.start_time ?? trajectory.steps[0]?.start_time ?? new Date().toISOString();
+  const plan = planLines(trajectory.steps, context);
   const lines = new Lines();
   const meta = sessionMeta(profile, kept, trajectory, id, startTime, target);
-  lines.put(line(SESSION_META, kept?.rollout.meta.timestamp ?? startTime, meta), 0, KEPT);
-  const context = kept?.rollout.lines ?? [];
-  // The trajectory's model is the last turn context's as read; an edit of it reaches every turn context that
-  // carried that model, as the cwd reaches every turn context.
-  const readModel = context.findLast((entry) => entry.type === TURN_CONTEXT)?.payload.model;
-  const model = trajectory.trajectory.agent.model?.name;
-  for (const entry of context) {
-    const payload = { ...jsonOf(entry.payload) };
-    if (entry.type === TURN_CONTEXT) {
-      payload.cwd = target.workspace;
-      if (model !== undefined && readModel !== undefined && payload.model === readModel) {
-        payload.model = model;
-      }
-    }
-
-    lines.put({ ...jsonOf(entry), payload }, entry.ordinal, KEPT);
-  }
-
+  const metaLine = line(SESSION_META, kept?.rollout.meta.timestamp ?? startTime, meta);
+  placeHead(lines, plan, metaLine, { model, workspace: target.workspace });
   const windowId = isJsonObject(meta.context_window) ? String(meta.context_window.window_id) : "";
-  const maxKept = Math.max(
-    0,
-    ...context.map((entry) => entry.ordinal),
-    ...trajectory.steps.flatMap(keptOrdinals),
-  );
-  const turnContexts = context.flatMap((entry) =>
-    entry.type === TURN_CONTEXT ? [entry.ordinal] : [],
-  );
   const body = new Body({
     profile,
     target,
+    plan,
     lines,
     builder: new ItemBuilder(profile, document.blobs, { id, steps: trajectory.steps, context }),
-    trajectory,
+    model,
     threadId: id,
-    firstKeptTurn: turnContexts.length === 0 ? undefined : Math.min(...turnContexts),
-    keptTurns: turnContexts.length > 0,
   });
-  const tails = tailsOf(trajectory.steps, turnContexts, maxKept);
-  const displaced = displacedOf(trajectory.steps);
-  lines.rewind();
-  for (const [index, step] of trajectory.steps.entries()) {
-    body.place(step, tails[index] ?? maxKept, displaced[index] === true);
-  }
+  for (const [index, step] of trajectory.steps.entries()) body.place(step, index);
 
   const path = rolloutPath(target.home, id, startTime, kept?.rollout.file);
   await mkdir(dirname(path), { recursive: true });
@@ -1183,6 +1126,7 @@ export async function write(
     lines.text({
       firstWindowId: windowId,
       identity: { from: kept?.rollout.meta.payload.id, to: id },
+      model,
     }),
   );
 

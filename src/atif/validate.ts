@@ -110,6 +110,18 @@ function describe(error: ErrorObject): string {
   return `${where} ${error.message ?? "is invalid"}${suffix}`;
 }
 
+/**
+ * The segments of a JSON pointer (RFC 6901 section 3, the form Ajv's instancePath takes): `~1` as `/` then `~0`
+ * as `~`, in that order, so `~01` is the two characters `~1`; no percent escape is undone, since a plain pointer
+ * carries none.
+ */
+export function pointerSegments(pointer: string): string[] {
+  return pointer
+    .split("/")
+    .slice(1)
+    .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"));
+}
+
 /** The schema node a `$ref` names, its document's $id, and the def's name (the fragment's last segment). */
 function resolveRef(ref: string, base: string): Candidate & { readonly name: string } {
   const url = new URL(ref, base);
@@ -118,10 +130,8 @@ function resolveRef(ref: string, base: string): Candidate & { readonly name: str
   const document = SCHEMAS.get(url.href);
   if (document === undefined) throw new Error(`unknown schema ${url.href} referenced as ${ref}`);
 
-  const segments = fragment
-    .split("/")
-    .slice(1)
-    .map((segment) => decodeURIComponent(segment).replaceAll("~1", "/").replaceAll("~0", "~"));
+  // A pointer carried as a URI fragment (RFC 6901 section 6): the percent escapes undone, then the pointer escapes.
+  const segments = pointerSegments(decodeURIComponent(fragment));
   let node: unknown = document;
   for (const segment of segments) node = isJsonObject(node) ? node[segment] : undefined;
   if (!isJsonObject(node)) throw new Error(`unresolvable schema reference ${ref}`);

@@ -74,6 +74,30 @@ export const STEP_SOURCE = {
 /** The trajectory type and source agy writes for a CLI conversation. */
 export const TRAJECTORY_META = { trajectory_type: 4, source: 17 } as const;
 
+/** The protobuf enum the wire spells a model by; its zero name is dropped on the wire. */
+export const MODEL_ENUM = "exa.codeium_common_pb.Model";
+
+/** The enums a stored step's type and status name, the two the store writes into its row's columns as well. */
+export const STEP_TYPE_ENUM = "exa.cortex_pb.CortexStepType";
+export const STEP_STATUS_ENUM = "exa.cortex_pb.CortexStepStatus";
+
+/** The blob columns of a `steps` row beside its payload and metadata, spelled as base64 in a record. */
+export const BLOB_COLUMNS = [
+  "error_details",
+  "permissions",
+  "task_details",
+  "render_info",
+] as const;
+
+/** The four tables beside the steps, in the store's order; `gen_metadata` alone has a size column. */
+export const SIDE_TABLES = [
+  "gen_metadata",
+  "executor_metadata",
+  "parent_references",
+  "battle_mode_infos",
+] as const;
+export const SIZED_TABLE = "gen_metadata";
+
 /** A `google.protobuf.Timestamp` as the decoder renders it: seconds as a decimal string, nanos as a number. */
 export interface ProtoTimestamp {
   readonly seconds?: string;

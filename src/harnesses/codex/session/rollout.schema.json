@@ -19,6 +19,9 @@
         },
         "payload": {
           "type": "object"
+        },
+        "metadata": {
+          "type": "object"
         }
       },
       "discriminator": {
@@ -46,7 +49,8 @@
         {
           "$ref": "#/$defs/compactedLine"
         }
-      ]
+      ],
+      "additionalProperties": false
     },
     "sessionMetaLine": {
       "type": "object",
@@ -107,7 +111,13 @@
               "type": "boolean"
             },
             "context_window": {
-              "type": "object"
+              "type": "object",
+              "required": ["window_id"],
+              "properties": {
+                "window_id": {
+                  "type": "string"
+                }
+              }
             }
           }
         }
@@ -183,9 +193,53 @@
         }
       }
     },
+    "itemMetadata": {
+      "type": "object",
+      "properties": {
+        "history_sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sampled_through_sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "client_authored": {
+          "type": "boolean"
+        },
+        "retained_source": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "object",
+              "properties": {
+                "message_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                }
+              }
+            },
+            "revision": {
+              "type": "string"
+            },
+            "complete": {
+              "type": "boolean"
+            }
+          }
+        },
+        "user_input_order": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "responseItemLine": {
       "type": "object",
-      "required": ["metadata"],
       "properties": {
         "type": {
           "const": "response_item"
@@ -194,47 +248,7 @@
           "$ref": "#/$defs/item"
         },
         "metadata": {
-          "type": "object",
-          "required": ["history_sequence", "sampled_through_sequence", "client_authored"],
-          "properties": {
-            "history_sequence": {
-              "type": "integer"
-            },
-            "sampled_through_sequence": {
-              "type": "integer"
-            },
-            "client_authored": {
-              "type": "boolean"
-            },
-            "retained_source": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "object",
-                  "properties": {
-                    "message_id": {
-                      "type": "string"
-                    },
-                    "turn_id": {
-                      "type": "string"
-                    },
-                    "role": {
-                      "type": "string"
-                    }
-                  }
-                },
-                "revision": {
-                  "type": "string"
-                },
-                "complete": {
-                  "type": "boolean"
-                }
-              }
-            },
-            "user_input_order": {
-              "type": "integer"
-            }
-          }
+          "$ref": "#/$defs/itemMetadata"
         }
       }
     },
@@ -274,36 +288,8 @@
         },
         "payload": {
           "type": "object",
-          "required": ["response_id", "model", "usage", "turn_token_usage", "thread_token_usage"],
-          "properties": {
-            "response_id": {
-              "type": "string"
-            },
-            "model": {
-              "type": "string"
-            },
-            "usage": {
-              "$ref": "#/$defs/usage"
-            },
-            "turn_token_usage": {
-              "$ref": "#/$defs/usage"
-            },
-            "thread_token_usage": {
-              "$ref": "#/$defs/usage"
-            },
-            "thread_id": {
-              "type": "string"
-            },
-            "turn_id": {
-              "type": "string"
-            },
-            "session_id": {
-              "type": "string"
-            },
-            "root_turn_id": {
-              "type": "string"
-            }
-          }
+          "$ref": "#/$defs/usageRecord",
+          "required": ["response_id", "usage", "turn_token_usage", "thread_token_usage"]
         }
       }
     },
@@ -335,7 +321,7 @@
             "replacement_history_metadata": {
               "type": "array",
               "items": {
-                "type": "object"
+                "$ref": "#/$defs/itemMetadata"
               }
             },
             "first_window_id": {
@@ -348,7 +334,16 @@
               "type": "string"
             },
             "latest_token_usage_record": {
-              "type": ["object", "null"]
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "$ref": "#/$defs/usageRecord",
+                  "required": ["usage", "turn_token_usage", "thread_token_usage"]
+                }
+              ]
             },
             "retained_context": {
               "type": ["object", "null"]
@@ -359,6 +354,39 @@
           }
         }
       }
+    },
+    "usageRecord": {
+      "type": "object",
+      "properties": {
+        "response_id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/usage"
+        },
+        "turn_token_usage": {
+          "$ref": "#/$defs/usage"
+        },
+        "thread_token_usage": {
+          "$ref": "#/$defs/usage"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "root_turn_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "usage": {
       "type": "object",
@@ -372,22 +400,166 @@
       ],
       "properties": {
         "input_tokens": {
-          "type": "number"
+          "type": "integer"
         },
         "cached_input_tokens": {
-          "type": "number"
+          "type": "integer"
         },
         "cache_write_input_tokens": {
-          "type": "number"
+          "type": "integer"
         },
         "output_tokens": {
-          "type": "number"
+          "type": "integer"
         },
         "reasoning_output_tokens": {
-          "type": "number"
+          "type": "integer"
         },
         "total_tokens": {
-          "type": "number"
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "messageItem": {
+      "type": "object",
+      "required": ["role", "content"],
+      "properties": {
+        "type": {
+          "const": "message"
+        },
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "enum": ["developer", "user", "assistant"]
+        },
+        "status": {
+          "type": "string"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/messagePart"
+          }
+        }
+      }
+    },
+    "functionCallItem": {
+      "type": "object",
+      "required": ["call_id", "name", "arguments"],
+      "properties": {
+        "type": {
+          "const": "function_call"
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "functionCallOutputItem": {
+      "type": "object",
+      "required": ["call_id", "output"],
+      "properties": {
+        "type": {
+          "const": "function_call_output"
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "output": {
+          "$ref": "#/$defs/output"
+        }
+      }
+    },
+    "customToolCallItem": {
+      "type": "object",
+      "required": ["call_id", "name", "input"],
+      "properties": {
+        "type": {
+          "const": "custom_tool_call"
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "customToolCallOutputItem": {
+      "type": "object",
+      "required": ["call_id", "output"],
+      "properties": {
+        "type": {
+          "const": "custom_tool_call_output"
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "output": {
+          "$ref": "#/$defs/output"
+        }
+      }
+    },
+    "reasoningItem": {
+      "type": "object",
+      "required": ["summary"],
+      "properties": {
+        "type": {
+          "const": "reasoning"
+        },
+        "id": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/summaryPart"
+          }
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reasoningTextPart"
+          }
+        },
+        "encrypted_content": {
+          "type": "string"
+        }
+      }
+    },
+    "additionalToolsItem": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "additional_tools"
         }
       }
     },
@@ -399,147 +571,45 @@
       },
       "oneOf": [
         {
-          "type": "object",
-          "required": ["role", "content"],
-          "properties": {
-            "type": {
-              "const": "message"
-            },
-            "id": {
-              "type": "string"
-            },
-            "role": {
-              "enum": ["developer", "user", "assistant"]
-            },
-            "status": {
-              "type": "string"
-            },
-            "content": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/messagePart"
-              }
-            }
-          }
+          "$ref": "#/$defs/messageItem"
         },
         {
-          "type": "object",
-          "required": ["call_id", "name", "arguments"],
-          "properties": {
-            "type": {
-              "const": "function_call"
-            },
-            "id": {
-              "type": "string"
-            },
-            "call_id": {
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            },
-            "arguments": {
-              "type": "string"
-            },
-            "status": {
-              "type": "string"
-            }
-          }
+          "$ref": "#/$defs/functionCallItem"
         },
         {
-          "type": "object",
-          "required": ["call_id", "output"],
-          "properties": {
-            "type": {
-              "const": "function_call_output"
-            },
-            "id": {
-              "type": "string"
-            },
-            "call_id": {
-              "type": "string"
-            },
-            "output": {
-              "$ref": "#/$defs/output"
-            }
-          }
+          "$ref": "#/$defs/functionCallOutputItem"
         },
         {
-          "type": "object",
-          "required": ["call_id", "name", "input"],
-          "properties": {
-            "type": {
-              "const": "custom_tool_call"
-            },
-            "id": {
-              "type": "string"
-            },
-            "call_id": {
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            },
-            "input": {
-              "type": "string"
-            },
-            "status": {
-              "type": "string"
-            }
-          }
+          "$ref": "#/$defs/customToolCallItem"
         },
         {
-          "type": "object",
-          "required": ["call_id", "output"],
-          "properties": {
-            "type": {
-              "const": "custom_tool_call_output"
-            },
-            "id": {
-              "type": "string"
-            },
-            "call_id": {
-              "type": "string"
-            },
-            "output": {
-              "$ref": "#/$defs/output"
-            }
-          }
+          "$ref": "#/$defs/customToolCallOutputItem"
         },
         {
-          "type": "object",
-          "required": ["summary"],
-          "properties": {
-            "type": {
-              "const": "reasoning"
-            },
-            "id": {
-              "type": "string"
-            },
-            "summary": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/reasoningPart"
-              }
-            },
-            "content": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/reasoningPart"
-              }
-            },
-            "encrypted_content": {
-              "type": "string"
-            }
-          }
+          "$ref": "#/$defs/reasoningItem"
         },
         {
-          "type": "object",
-          "properties": {
-            "type": {
-              "const": "additional_tools"
-            }
-          }
+          "$ref": "#/$defs/additionalToolsItem"
+        }
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      }
+    },
+    "outputItem": {
+      "type": "object",
+      "required": ["type"],
+      "discriminator": {
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/functionCallOutputItem"
+        },
+        {
+          "$ref": "#/$defs/customToolCallOutputItem"
         }
       ],
       "properties": {
@@ -611,17 +681,31 @@
         }
       }
     },
-    "reasoningPart": {
+    "summaryPart": {
       "type": "object",
       "required": ["type", "text"],
       "properties": {
         "type": {
-          "enum": ["summary_text", "reasoning_text"]
+          "const": "summary_text"
         },
         "text": {
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "reasoningTextPart": {
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": {
+        "type": {
+          "enum": ["reasoning_text", "text"]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "tokenCountEvent": {
       "type": "object",

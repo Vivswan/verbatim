@@ -25,6 +25,7 @@ const TREE: readonly TreeNode[] = [
       { label: "--atif <file>" },
       { label: "--home <dir>", note: "laid out so the harness's resume finds it" },
       { label: "--workspace <dir>", note: "the session's cwd; default: the ATIF's" },
+      { label: "--drop-unsupported", note: "drop what the store cannot carry, each listed" },
       { label: ISOLATE, note: "for the profile built on first use" },
     ],
   },

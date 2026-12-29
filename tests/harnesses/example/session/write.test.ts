@@ -3,10 +3,11 @@
 // altered, or stored under a digest they do not hash to, a file placed where locate does not look, or a session named
 // by anything but the document's own id would each break a resume that the writer said it set up.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Urn } from "../../../../src/atif/blobs.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/model.ts";
 import { parseAtifV2 } from "../../../../src/atif/read.ts";
 import type { AtifTrajectory } from "../../../../src/atif/records.ts";
 import { writeAtifV2 } from "../../../../src/atif/write.ts";
@@ -51,6 +52,31 @@ test("a document with no session record is stored under its trajectory id, where
   expect(written.sessionId).toBe("traj-example");
   expect(written.paths).toEqual([locate(target.home)]);
   expect((await read(locate(target.home))).trajectory).toEqual(normalized(document.trajectory));
+});
+
+// A session record with no trajectory under it is nothing to write: the root is asked for first, so the document
+// is the shared unwritable error before anything is created, whatever its session records say.
+test("a session-only document is unwritable on every path, nothing created", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
+  const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
+  const document = {
+    ...sessionWith(STEPS),
+    trajectory: {
+      ...documentWith(STEPS),
+      sessions: [{ type: "session", session_id: "sess-only", session: {} }],
+      trajectories: [],
+    } as AtifTrajectory,
+  };
+
+  const thrown = await write(document, exampleProfile(), target).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(thrown).toBeInstanceOf(UnwritableDocumentError);
+  expect((thrown as Error).message).toBe(
+    "verbatim cannot write the document: the document holds no trajectory",
+  );
+  expect(existsSync(target.home)).toBe(false);
 });
 
 // The writer keeps a float literal's spelling; a reprint through JSON.parse and JSON.stringify would respell it

@@ -7,7 +7,7 @@
 import { expect, test } from "bun:test";
 import type { Step } from "../../../src/atif/records.ts";
 import { EXAMPLE_COMPACTION_PROMPT } from "../../../src/harnesses/example/records.ts";
-import { deriveRequest } from "../../../src/harnesses/example/request.ts";
+import { deriveRequest, messagesFor, modelOf } from "../../../src/harnesses/example/request.ts";
 import type { Placement, Turn } from "../../../src/harnesses/records.ts";
 import type { Message, Part } from "../../../src/request/records.ts";
 import { exampleProfile, LIVE_REQUESTS, sessionWith } from "./fixtures.ts";
@@ -235,4 +235,34 @@ test("a user text opening with a slash is a command the script answers itself: t
   ).toThrow(
     'the example answers "/help" itself and makes no model call, so there is no request to derive',
   );
+});
+
+// The example harness runs the document's root trajectory, wherever the document lists it: a child listed first
+// lends neither its model nor its history.
+test("a child trajectory listed before the root lends neither its model nor its history", () => {
+  const given = sessionWith([
+    { source: "user", content: [{ type: "text", text: "root message" }] },
+  ]);
+  const [root] = given.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+
+  const child = {
+    ...root,
+    trajectory_id: "traj-child",
+    trajectory: {
+      ...root.trajectory,
+      parent_trajectory_id: root.trajectory_id,
+      agent: { ...root.trajectory.agent, model: { name: "child-model" } },
+    },
+    steps: [
+      { source: "user" as const, content: [{ type: "text" as const, text: "child message" }] },
+    ],
+  };
+  const childFirst = { ...given.trajectory, trajectories: [child, root] };
+  expect(modelOf(childFirst)).toBe(root.trajectory.agent.model?.name);
+  const texts = messagesFor(childFirst, undefined, EXAMPLE_COMPACTION_PROMPT).map((message) =>
+    message.parts.map((part) => ("text" in part ? part.text : "")).join(""),
+  );
+  expect(texts).toContain("root message");
+  expect(texts).not.toContain("child message");
 });

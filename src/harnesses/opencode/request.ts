@@ -10,7 +10,7 @@ import type { Blobs } from "../../atif/blobs.ts";
 import { modelOf, rootTrajectory } from "../../atif/model.ts";
 import type { Action, MediaPart, Step } from "../../atif/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../atif/records.ts";
-import type { JsonObject, JsonValue } from "../../json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../json.ts";
 import type { Profile, SlotName, SlotSite, SlotValues } from "../../profile/records.ts";
 import { spanNamer, type UnstableRule } from "../../profile/unstable.ts";
 import { anthropic } from "../../request/dialects/anthropic.ts";
@@ -18,10 +18,10 @@ import type { Request } from "../../request/records.ts";
 import type { Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
 import { PROBE } from "./probe.ts";
 import {
+  attachmentBytes,
   CONTEXT_LIMIT,
   compactionOutcome,
   HARNESS_NAME,
-  imageBytes,
   namedActions,
   OUTPUT_LIMIT,
   refusal,
@@ -272,7 +272,7 @@ function imageBlock(part: MediaPart, blobs: Blobs, where: string): JsonObject {
     source: {
       type: "base64",
       media_type: part.source.media_type,
-      data: Buffer.from(imageBytes(part, blobs, where)).toString("base64"),
+      data: Buffer.from(attachmentBytes(part, blobs, where)).toString("base64"),
     },
   };
 }
@@ -288,7 +288,7 @@ function userBlocks(step: Step, blobs: Blobs, where: string): JsonObject[] {
     } else if (part.type === "audio" || part.type === "video" || part.type === "document") {
       throw refusal(
         `${where}.content[${index}].type`,
-        `the store holds no ${JSON.stringify(part.type)} attachment; it carries image attachments alone`,
+        `the derivation sends no ${JSON.stringify(part.type)} attachment; it renders image attachments alone, though the store holds any`,
       );
     }
   }
@@ -314,7 +314,7 @@ function outputContent(output: readonly { readonly text: string }[]): JsonValue 
 /** A failed call's result is the error as JSON with any text it produced inside; an answered one its text. */
 function toolResult(action: Action, where: string): JsonObject | undefined {
   const outcome = toolOutcome(action, where);
-  if (outcome.kind === "pending") return undefined;
+  if (outcome.kind === "unanswered") return undefined;
 
   if (outcome.kind === "failed") {
     const content = (outcome.output ?? []).map((part) => ({ type: "text", text: part.text }));
@@ -407,15 +407,16 @@ function isTextOnly(step: Step): boolean {
  * kept assistant text; a kept tool call or attachment is unmeasured and refused.
  */
 function keptSpan(steps: readonly Step[], index: number, at: string): Step[] {
-  const keepId = (
-    verbatimExtension("step", steps[index] ?? {})?.record.metadata as
-      | { keepID?: unknown }
-      | undefined
-  )?.keepID;
+  const recordOf = (step: Step | undefined): JsonObject => {
+    const record = step === undefined ? undefined : verbatimExtension("step", step)?.record;
+
+    return isJsonObject(record) ? record : {};
+  };
+  const keepId = (recordOf(steps[index]).metadata as { keepID?: unknown } | undefined)?.keepID;
   if (typeof keepId !== "string") return [];
 
   const before = steps.slice(0, index);
-  const start = before.findIndex((step) => verbatimExtension("step", step)?.record.id === keepId);
+  const start = before.findIndex((step) => recordOf(step).id === keepId);
   if (start === -1) {
     throw refusal(
       `${stepPath(at, index)}.extensions.${VERBATIM_EXTENSION_NAMESPACE}.record.metadata.keepID`,

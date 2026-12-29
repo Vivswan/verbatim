@@ -6,6 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Blobs } from "../../../atif/blobs.ts";
+import { rootTrajectory } from "../../../atif/model.ts";
 import type { TrajectoryWithSteps } from "../../../atif/records.ts";
 import { verbatimExtension } from "../../../atif/records.ts";
 import { messageOf } from "../../../error.ts";
@@ -22,7 +23,6 @@ import { anthropic } from "../../../request/dialects/anthropic.ts";
 import type { Request } from "../../../request/records.ts";
 import { type Block, configFileOf, type RowRecord } from "../records.ts";
 import { messageHash } from "../session/hash.ts";
-import { mainTrajectoryOf } from "../session/write.ts";
 import { instructionsText, memoryPath, memoryText, type Values } from "./blocks.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
@@ -253,7 +253,7 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
 ): Request {
-  const main = mainTrajectoryOf(document.trajectory);
+  const main = rootTrajectory(document.trajectory);
   const index = requestIndexOf(main);
   const exemplars = profile.request;
   const body =

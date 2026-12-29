@@ -81,6 +81,22 @@ test("an attachment whose rendered field is not a fragment list is refused", asy
   });
 });
 
+test("an attachment fragment with a key beside its content is refused", async () => {
+  const attachment = row({
+    type: "attachment",
+    uuid: "00000000-0000-4000-8000-000000000002",
+    parentUuid: "00000000-0000-4000-8000-000000000001",
+    attachment: { type: "date", date: "2026-03-04" },
+    rendered: [{ content: "Today's date is 2026-03-04.", extra: 1 }],
+    renderedRole: "system",
+  });
+  await withSession([row({}), attachment], (path) => {
+    expect(() => readSession(path)).toThrow(
+      /row type attachment lacks a valid rendered\[0\]\.extra: not a field of the record/,
+    );
+  });
+});
+
 test("the one session in a home is located with or without its id; an id not written yet has a path; two need the id; none is an error", async () => {
   expect(locateSession(FULL_HOME)).toBe(FULL_SESSION);
   expect(locateSession(FULL_HOME, SESSION_ID)).toBe(FULL_SESSION);

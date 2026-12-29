@@ -1,0 +1,159 @@
+// One edit of the differential, from the refusal through the reduced write and the read-back: the refusal names
+// every unsupported path at once and matches the expectation model, the one-pass contract holds, the file read
+// back shows the document as reduced, carries its blobs, and derives the same next-turn request. Apart from
+// write.test.ts and write-records.test.ts, which hold the edits, so that each file stays readable at its size.
+import { expect } from "bun:test";
+import { sha256Urn } from "../../../../src/atif/blobs.ts";
+import { dataUrlOf } from "../../../../src/atif/data-url.ts";
+import type { Sha256Urn } from "../../../../src/atif/records.ts";
+import type {
+  ActionExtension,
+  CompactionExtension,
+  StepExtension,
+} from "../../../../src/harnesses/codex/records.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request.ts";
+import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
+import { type SessionDocument, UnsupportedFieldsError } from "../../../../src/harnesses/records.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/json.ts";
+import { openaiResponses } from "../../../../src/request/dialects/openai-responses.ts";
+import { expectOnePass } from "../../one-pass.ts";
+import { expectedUnsupported } from "./expected.ts";
+import {
+  expectReadsBackAs,
+  NEXT_TURN,
+  PLACEMENT,
+  PROFILE,
+  RECORDED,
+  refusalOf,
+  stepsOf,
+  writeInto,
+} from "./fixtures.ts";
+
+// The refusals the derivation documents (request.ts); any other error is a defect and propagates.
+const KNOWN_REFUSALS = [
+  /^base instructions differ/,
+  /^the base instructions step carries parts past the base text/,
+  /carries arguments that are not a JSON object/,
+];
+// The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
+// string, and the installation id of a home Codex has not written one into (the fixture placement has none).
+const MINTED_METADATA = [
+  "turn_id",
+  "root_turn_id",
+  "x-codex-installation-id",
+  "x-codex-turn-metadata",
+];
+
+/** Every item id the document keeps: its steps' items, their outputs, and its compactions' histories. */
+function keptIdsOf(document: SessionDocument): Set<string> {
+  const ids = new Set<string>();
+  for (const step of stepsOf(document)) {
+    for (const kept of extensionOf<StepExtension>(step)?.items ?? []) ids.add(String(kept.item.id));
+    for (const action of step.actions ?? []) {
+      const output = extensionOf<ActionExtension>(action)?.output;
+      if (output !== undefined) ids.add(String(output.item.id));
+    }
+
+    const history = extensionOf<CompactionExtension>(step)?.compacted?.payload.replacement_history;
+    for (const item of history ?? []) ids.add(String(item.id));
+  }
+
+  return ids;
+}
+
+/**
+ * The next-turn request a document derives, or the documented refusal. The `id` of an input item the edited
+ * document does not keep is a minted one (a fresh item's, an injected block's, the turn item's); only those, at
+ * those positions, and the minted metadata keys are reduced to a marker. A kept id must come through as it is,
+ * and nothing else in the body is touched, so a retained id the writer changed shows.
+ */
+function derivation(
+  document: SessionDocument,
+  keptIds: ReadonlySet<string>,
+): Record<string, unknown> {
+  try {
+    const request = deriveRequest(document, PROFILE, NEXT_TURN, PLACEMENT, RECORDED);
+    const body = JSON.parse(JSON.stringify(openaiResponses.render(request))) as JsonObject;
+    const input = Array.isArray(body.input) ? body.input : [];
+    const items = input.map((item) =>
+      isJsonObject(item) && typeof item.id === "string" && !keptIds.has(item.id)
+        ? { ...item, id: "(minted)" }
+        : item,
+    );
+    const metadata = isJsonObject(body.client_metadata)
+      ? Object.fromEntries(
+          Object.entries(body.client_metadata).map(([key, value]) => [
+            key,
+            MINTED_METADATA.includes(key) ? "(minted)" : value,
+          ]),
+        )
+      : body.client_metadata;
+
+    return { request: { ...body, input: items, client_metadata: metadata } };
+  } catch (error) {
+    const message = (error as Error).message;
+    if (!KNOWN_REFUSALS.some((known) => known.test(message))) throw error;
+
+    return { refusal: message };
+  }
+}
+
+/**
+ * One edit: refused by every unsupported path at once, then, with those dropped as the CLI drops them, written
+ * and read back as the reduced document; a second typed refusal there, or any error, is a writer defect and
+ * fails here.
+ */
+export async function runCase(
+  home: string,
+  edited: SessionDocument,
+  stated?: readonly string[],
+): Promise<void> {
+  // Two rules may name one path (a marker on a person's step that names no action); the refusal names it once.
+  // A case that states its paths holds the expectation model to them too, so the model never drifts unseen.
+  const modeled = [...new Set(expectedUnsupported(edited))].toSorted();
+  const unsupported = stated === undefined ? modeled : [...new Set(stated)];
+  if (stated !== undefined) expect(modeled).toEqual([...unsupported].toSorted());
+  let document = edited;
+  if (unsupported.length > 0) {
+    const error = await refusalOf(edited, home);
+    expect(error).toBeInstanceOf(UnsupportedFieldsError);
+    const named = (error as UnsupportedFieldsError).paths;
+    expect(named.toSorted()).toEqual(unsupported.toSorted());
+    // The one-pass contract: the walk's own first pass is the refusal, names nothing under another path, and
+    // names nothing on the document those drops leave.
+    const { paths, reduced } = expectOnePass(
+      (current) => unsupportedFields(current, edited.blobs),
+      edited.trajectory,
+      "the walk",
+    );
+    expect([...new Set(paths)].toSorted()).toEqual(named.toSorted());
+    document = { ...edited, trajectory: reduced };
+  }
+
+  const written = await writeInto(home, document);
+  const back = await read(written.path);
+  expectReadsBackAs(back, document);
+  expect([...back.blobs.keys()].toSorted()).toEqual(expectedBlobs(document));
+  const keptIds = keptIdsOf(document);
+  expect(derivation(back, keptIds)).toEqual(derivation(document, keptIds));
+}
+
+/** The blobs a reading carries: one per image by digest or base64 data URL in a step's content or a tool output. */
+function expectedBlobs(document: SessionDocument): Sha256Urn[] {
+  const parts = stepsOf(document).flatMap((step) => [
+    ...(step.content ?? []),
+    ...(step.actions ?? []).flatMap((action) => action.output ?? []),
+  ]);
+  const digests = parts.flatMap((part): Sha256Urn[] => {
+    if (part.type !== "image") return [];
+    if (part.source.digest !== undefined) return [part.source.digest];
+
+    const bytes = part.source.uri === undefined ? undefined : dataUrlOf(part.source.uri)?.bytes;
+
+    return bytes === undefined ? [] : [sha256Urn(bytes)];
+  });
+
+  return [...new Set(digests)].toSorted();
+}

@@ -6,6 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { rootTrajectory } from "../../atif/model.ts";
 import type { Action, AtifTrajectory, ContentPart, Step } from "../../atif/records.ts";
 import { isPresent } from "../../fs.ts";
 import type { JsonObject } from "../../json.ts";
@@ -21,9 +22,11 @@ export function placementPaths(): readonly PlacementPath[] {
   return [];
 }
 
-/** The model a document's first trajectory names, or none. */
+/** The model a document's root trajectory names, or none; a document with no trajectory has no model. */
 export function modelOf(document: AtifTrajectory): string | undefined {
-  return document.trajectories[0]?.trajectory.agent.model?.name;
+  return document.trajectories.length === 0
+    ? undefined
+    : rootTrajectory(document).trajectory.agent.model?.name;
 }
 
 /** The prompt for a workspace: the base, then the workspace's AGENTS.md after a blank line when it has one. */
@@ -108,10 +111,7 @@ export function messagesFor(
   turn: Turn | undefined,
   compactionPrompt: string,
 ): Message[] {
-  const first = document.trajectories[0];
-  if (first === undefined) throw new Error("the document holds no trajectory");
-
-  const messages = historyOf(first.steps);
+  const messages = historyOf(rootTrajectory(document).steps);
   if (turn?.type === "user") messages.push(userMessage(turn.text, "the user turn"));
   if (turn?.type === "compact")
     messages.push(userMessage(compactionPrompt, "the compaction prompt"));

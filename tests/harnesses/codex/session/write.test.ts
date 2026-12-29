@@ -6,19 +6,14 @@
 // identities or per-response totals as cumulative, a fresh compaction restarting the window chain, or a profile
 // exemplar missing without a name in the refusal.
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join, relative, resolve } from "node:path";
-import atifRecord from "../../../../src/atif/atif-record.schema.json" with { type: "json" };
+import { readdirSync, readFileSync } from "node:fs";
+import { basename, join, relative } from "node:path";
 import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import canonicalActions from "../../../../src/atif/canonical-actions.schema.json" with {
-  type: "json",
-};
-import commonDefs from "../../../../src/atif/common-defs.schema.json" with { type: "json" };
-import { readAtifFile } from "../../../../src/atif/read.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/model.ts";
 import {
   type Action,
   type ContentPart,
+  type ExtensionRecord,
   type MediaSource,
   type Step,
   type TrajectoryWithSteps,
@@ -26,8 +21,6 @@ import {
 } from "../../../../src/atif/records.ts";
 import type {
   ActionExtension,
-  CompactionExtension,
-  KeptItem,
   PartExtension,
   StepExtension,
 } from "../../../../src/harnesses/codex/records.ts";
@@ -36,541 +29,47 @@ import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts"
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import type { SessionDocument } from "../../../../src/harnesses/records.ts";
+import {
+  type SessionDocument,
+  UnsupportedFieldsError,
+  withoutFields,
+} from "../../../../src/harnesses/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/json.ts";
-import type { Profile } from "../../../../src/profile/records.ts";
-import { openaiResponses } from "../../../../src/request/dialects/openai-responses.ts";
-import { brokenInvariants } from "./invariants.ts";
-
-const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
-const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
-const PROFILE = JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile;
-const WORKSPACE = "/home/example/project";
-const ROLLOUTS = [
-  "text-turn.jsonl",
-  "tool-calls.jsonl",
-  "reasoning-and-custom-tool.jsonl",
-  "second-turn.jsonl",
-  "compaction.jsonl",
-  "seeded.jsonl",
-  "raw-arguments.jsonl",
-  "two-answers.jsonl",
-  "two-messages.jsonl",
-];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-interface Line {
-  readonly type: string;
-  readonly ordinal: number;
-  readonly payload: Record<string, unknown>;
-  readonly metadata?: Record<string, unknown>;
-}
-
-interface Written {
-  readonly path: string;
-  readonly sessionId: string;
-  readonly lines: Line[];
-}
-
-async function withHome<T>(run: (home: string) => Promise<T>): Promise<T> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-codex-write-"));
-  try {
-    return await run(home);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-}
-
-function linesOf(path: string): Line[] {
-  return readFileSync(path, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as Line);
-}
-
-async function writeInto(
-  home: string,
-  document: SessionDocument,
-  workspace = WORKSPACE,
-  profile = PROFILE,
-): Promise<Written> {
-  const files = await write(document, profile, { home, workspace });
-  const [path] = files.paths;
-  if (path === undefined) throw new Error("nothing written");
-
-  const lines = linesOf(path);
-  const window =
-    (lines[0]?.payload.context_window as { window_id?: string } | undefined)?.window_id ?? "";
-  expect(brokenInvariants(lines, window)).toEqual([]);
-
-  return { path, sessionId: files.sessionId, lines };
-}
-
-function foreign(name: string): SessionDocument {
-  return { trajectory: readAtifFile(join(ATIF_FIXTURES, name)).document, blobs: new Map() };
-}
-
-/** The read document with its root trajectory's steps replaced, as a caller editing a trajectory would do. */
-function withSteps(
-  document: SessionDocument,
-  edit: (steps: readonly Step[]) => Step[],
-): SessionDocument {
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...root, steps: edit(root.steps) }, ...rest],
-    },
-  };
-}
-
-function items(lines: readonly Line[]): Record<string, unknown>[] {
-  return lines.filter((line) => line.type === "response_item").map((line) => line.payload);
-}
-
-function firstText(item: Record<string, unknown> | undefined): string | undefined {
-  const [part] = (item?.content as { text: string }[] | undefined) ?? [];
-
-  return part?.text;
-}
-
-const STORE = "(the store's)";
-const NEXT_TURN = { type: "user", text: "Next." } as const;
-const PLACEMENT = { home: "/home/example/.codex", osHome: "/home/example", workspace: WORKSPACE };
-// The derivation's slots are the caller's: the date the fixtures were recorded on, and one model, so the
-// comparison is over what the document gives the request (the trajectory's own model fallback is pinned in
-// request.test.ts).
-const RECORDED = { date: "2026-03-04", model: "example-model" };
-
-function bare(part: ContentPart): Record<string, unknown> {
-  const { extensions: _extensions, ...rest } = part;
-
-  return rest;
-}
-
-/** One line a read-back step came from: the action whose call or output it is, and a call's kind, when it is one. */
-interface LineRole {
-  readonly ordinal: number;
-  readonly call?: number;
-  readonly kind?: string;
-  readonly output?: number;
-}
-
-/** The lines a read-back step came from, in file order, which is what the file tells about the step's times. */
-function rolesOf(step: Step): LineRole[] {
-  const compacted = extensionOf<CompactionExtension>(step)?.compacted;
-  if (compacted !== undefined) return [{ ordinal: compacted.line.ordinal }];
-
-  const own = extensionOf<StepExtension>(step);
-  const actions = step.actions ?? [];
-  const items = (own?.items ?? []).map((kept): LineRole => {
-    const call = actions.findIndex((action) => action.action_id === kept.item.call_id);
-    const ordinal = kept.line.ordinal;
-
-    return call === -1 ? { ordinal } : { ordinal, call, kind: String(kept.item.type) };
-  });
-  const usage = own?.usage === undefined ? [] : [{ ordinal: own.usage.line.ordinal }];
-  const outputs = actions.flatMap((action, output): LineRole[] => {
-    const kept = extensionOf<ActionExtension>(action)?.output;
-
-    return kept === undefined ? [] : [{ ordinal: kept.line.ordinal, output }];
-  });
-
-  return [...items, ...usage, ...outputs].toSorted((a, b) => a.ordinal - b.ordinal);
-}
-
-// The time each line of a step carries, from the trajectory's own times: one timestamp per line, a call its
-// action's start and an output its action's end, otherwise the step's start on its first line and its end on
-// its last; where no time of the trajectory names a line, the store's own (a kept timestamp, or now) stands,
-// compared as STORE on both sides. This is the store's contract (GAPS `line-times`), stated here once more as
-// the expectation.
-function lineTimes(step: Step, roles: readonly LineRole[]): string[] {
-  const named = (role: LineRole): string | undefined => {
-    if (role.call !== undefined) return step.actions?.[role.call]?.start_time;
-
-    return role.output === undefined ? undefined : step.actions?.[role.output]?.end_time;
-  };
-  const last = roles.length - 1;
-
-  return roles.map((role, index) => {
-    const own = named(role);
-    if (index === 0 && index === last) return own ?? step.start_time ?? step.end_time ?? STORE;
-    if (index === 0) return own ?? step.start_time ?? STORE;
-    if (index === last) return own ?? step.end_time ?? STORE;
-
-    return own ?? STORE;
-  });
-}
-
-// The store's contract for a step's source, stated here without the writer's functions (GAPS `block-by-text`).
-// A block is told by its opening; the AGENTS.md block has two heading forms, bare (the removal notice's) and naming
-// the directory, each followed at once by the INSTRUCTIONS tag, and a heading that goes on any other way is a
-// person's text; two of the four blocks are written with the user role.
-const AGENTS_HEADING = "# AGENTS.md instructions";
-const AGENTS_REMOVAL =
-  "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nThe previously provided AGENTS.md instructions no longer apply.\n</INSTRUCTIONS>";
-const AGENTS_DIRECTORY_HEADING = "# AGENTS.md instructions for ";
-const INSTRUCTIONS_TAG = "\n\n<INSTRUCTIONS>\n";
-const AGENTS_CHECKLIST = "# AGENTS.md instructions checklist\n\n- keep it short";
-const BLOCK_OPENINGS = [
-  "<skills_instructions>",
-  "<permissions instructions>",
-  AGENTS_HEADING,
-  "<environment_context>",
-];
-const USER_ROLE_OPENINGS = [AGENTS_HEADING, "<environment_context>"];
-
-// The heading line is bare (the removal notice's) or names the directory, and the INSTRUCTIONS tag follows it at
-// once, as Codex renders them.
-function isAgentsBlock(text: string): boolean {
-  const [heading = ""] = text.split("\n", 1);
-  const known = heading === AGENTS_HEADING || heading.startsWith(AGENTS_DIRECTORY_HEADING);
-
-  return known && text.startsWith(`${heading}${INSTRUCTIONS_TAG}`);
-}
-
-function opensBlock(text: string, openings: readonly string[]): boolean {
-  return openings.some((opening) =>
-    opening === AGENTS_HEADING ? isAgentsBlock(text) : text.startsWith(opening),
-  );
-}
-
-function keptMessageOf(step: Step): KeptItem | undefined {
-  return extensionOf<StepExtension>(step)?.items.find((own) => own.item.type === "message");
-}
-
-/** The trajectory's base instructions as the edit has them: the base part's text, else the agent's mirror. */
-function baseTextOf(trajectory: TrajectoryWithSteps): string | undefined {
-  const part = trajectory.steps
-    .flatMap((step) => step.content ?? [])
-    .find((own) => extensionOf<PartExtension>(own)?.injected?.kind === "base_instructions");
-
-  return part?.type === "text" ? part.text : trajectory.trajectory.agent.system_instructions;
-}
-
-// The role a step's message is written with: the model's and the person's by source; the harness's is the
-// developer's, except a user item the harness wrote (no retained source) or fresh parts opening a user-role block.
-function writtenRole(step: Step): "assistant" | "user" | "developer" {
-  if (step.source === "agent") return "assistant";
-  if (step.source === "user") return "user";
-
-  const kept = keptMessageOf(step);
-  if (kept !== undefined) {
-    return kept.item.role === "user" && kept.line.metadata.retained_source === undefined
-      ? "user"
-      : "developer";
-  }
-
-  const opensUserBlock = (step.content ?? []).some(
-    (part) => part.type === "text" && opensBlock(part.text, USER_ROLE_OPENINGS),
-  );
-
-  return opensUserBlock ? "user" : "developer";
-}
-
-// The source a step reads back with, from the edit alone: a compaction is the harness's (a `compacted` line has
-// no role); a developer item is the harness's; a user item is the harness's while its line retains no source and
-// every part is a block by its opening (or the base text), else the person's.
-function sourceReadBack(step: Step, baseText: string | undefined): string {
-  if (step.compaction !== undefined) return "system";
-
-  const role = writtenRole(step);
-  if (role === "assistant") return "agent";
-  if (role === "developer") return "system";
-
-  const parts = step.content ?? [];
-  const injected =
-    keptMessageOf(step)?.line.metadata.retained_source === undefined &&
-    parts.length > 0 &&
-    parts.every(
-      (part) =>
-        part.type === "text" && (part.text === baseText || opensBlock(part.text, BLOCK_OPENINGS)),
-    );
-
-  return injected ? "system" : "user";
-}
-
-type Side = "expected" | "actual";
-
-/**
- * The value one side shows: the actual side always what was read; the expected side what the edited step calls
- * for, or, where the store chooses the value (STORE), that some string was read.
- */
-function sideValue(side: Side, actual: string | undefined, expected: string | undefined): unknown {
-  if (side === "actual") return actual;
-
-  return expected === STORE ? expect.any(String) : expected;
-}
-
-function heldActions(
-  side: Side,
-  step: Step,
-  edited: Step,
-  roles: readonly LineRole[],
-): Record<string, unknown>[] | undefined {
-  const times = lineTimes(edited, roles);
-  const timeOf = (index: number) => (index === -1 ? undefined : times[index]);
-
-  return step.actions?.map((action, k) => ({
-    action_id: action.action_id,
-    name: action.name,
-    arguments:
-      roles.find((role) => role.call === k)?.kind === "custom_tool_call"
-        ? { input: action.arguments?.input ?? "" }
-        : (action.arguments ?? {}),
-    output: action.output?.map(bare),
-    start_time: sideValue(
-      side,
-      action.start_time,
-      timeOf(roles.findIndex((role) => role.call === k)) ?? STORE,
-    ),
-    end_time: sideValue(
-      side,
-      action.end_time,
-      timeOf(roles.findIndex((role) => role.output === k)),
-    ),
-  }));
-}
-
-// The expected side holds metrics only where the store does (an agent step with metrics); the actual side shows
-// whatever the file read back has, so a record the store should not hold is seen.
-function heldMetrics(side: Side, step: Step, edited: Step): Record<string, unknown> | undefined {
-  const counted =
-    edited.source === "agent" && edited.metrics !== undefined && edited.compaction === undefined;
-  const expected = counted ? edited.metrics : undefined;
-  const metrics = side === "expected" ? expected : step.metrics;
-  if (metrics === undefined) return undefined;
-
-  return {
-    input_tokens: metrics.input_tokens ?? 0,
-    output_tokens: metrics.output_tokens ?? 0,
-    cache_read_tokens: metrics.cache_read_tokens ?? 0,
-    cache_write_tokens: metrics.cache_write_tokens ?? 0,
-    reasoning_tokens: metrics.reasoning_tokens ?? 0,
-    response_id: sideValue(side, metrics.response_id, edited.metrics?.response_id ?? STORE),
-    model: sideValue(side, step.model?.name, edited.model?.name ?? STORE),
-  };
-}
-
-/**
- * What the store holds of a step, as the file read back must show it for the step as edited: `expected` from the
- * edited step, `actual` from the step read back, both against the edited step and the lines the file gave it
- * (rolesOf). Compared: source (sourceReadBack), content parts without their extensions, actions (id, name,
- * arguments, output parts, times), a compaction's summary, metrics (the five counts, the response id, the model),
- * the step's times; every other field has no Codex field (GAPS `atif-fields`, held to the ATIF schema below). The
- * store's limits inside the compared fields are named where they apply (heldMetrics, heldActions, storeOrdered,
- * lineTimes, sourceReadBack; a step without content and a compaction without a summary read back with an empty
- * one); STORE stands where the edited step leaves a value to the store.
- */
-function held(
-  side: Side,
-  step: Step,
-  edited: Step,
-  roles: readonly LineRole[],
-  baseText: string | undefined,
-): Record<string, unknown> {
-  const compacting = step.compaction !== undefined;
-  const times = lineTimes(edited, roles);
-
-  return {
-    source: side === "expected" ? sourceReadBack(edited, baseText) : step.source,
-    content: compacting ? undefined : (step.content ?? []).map(bare),
-    actions: compacting ? undefined : heldActions(side, step, edited, roles),
-    compaction: step.compaction === undefined ? undefined : (step.compaction.summary ?? ""),
-    metrics: heldMetrics(side, step, edited),
-    start_time: sideValue(side, step.start_time, times[0] ?? STORE),
-    end_time: sideValue(side, step.end_time, times.at(-1) ?? STORE),
-  };
-}
-
-function stepsOf(document: SessionDocument): readonly Step[] {
-  return document.trajectory.trajectories[0]?.steps ?? [];
-}
-
-// The store has one order for a step's calls, its items': the actions its parts name in part order, then the
-// rest in their own, which is the order they read back in; and every call item is a part, so an action no part
-// names reads back with its marker last.
-function storeOrdered(step: Step): Step {
-  const named = (step.content ?? []).flatMap((part) =>
-    part.type === "action" ? [part.action_id] : [],
-  );
-  const place = (action: Action, own: number) => {
-    const index = named.indexOf(action.action_id);
-
-    return index === -1 ? named.length + own : index;
-  };
-  const actions = step.actions
-    ?.map((action, own) => ({ action, place: place(action, own) }))
-    .toSorted((a, b) => a.place - b.place)
-    .map(({ action }) => action);
-  if (actions === undefined || step.compaction !== undefined) return step;
-
-  const markers = actions
-    .filter((action) => !named.includes(action.action_id))
-    .map((action): ContentPart => ({ type: "action", action_id: action.action_id }));
-
-  return { ...step, actions, content: [...(step.content ?? []), ...markers] };
-}
-
-/** The model of the last turn context the document kept for its root, which is the trajectory's model as read. */
-function keptTurnModel(document: SessionDocument): string | undefined {
-  const [root] = document.trajectory.trajectories;
-  const record = document.trajectory.extensions.find(
-    (entry) =>
-      entry.trajectory_id === root?.trajectory_id &&
-      entry.extension.namespace === VERBATIM_EXTENSION_NAMESPACE,
-  );
-  const data = record?.extension.data as
-    | { rollout?: { lines?: { type: string; payload: { model?: string } }[] } }
-    | undefined;
-  const context = data?.rollout?.lines?.findLast((line) => line.type === "turn_context");
-
-  return context?.payload.model;
-}
-
-/** The model of the last turn context of a written file, which is the trajectory's model as read back. */
-function writtenTurnModel(lines: readonly Line[] | undefined): string | undefined {
-  const context = lines?.findLast((line) => line.type === "turn_context");
-
-  return context === undefined ? undefined : String(context.payload.model);
-}
-
-// What the store holds of the trajectory itself: its id (a fresh UUID when the edited id is no UUID), its start
-// time (else the first step's), its provider and base instructions as edited (absent when deleted), and its model:
-// the last turn context's, so an edited model (one that differs from the model as read) comes back as itself and
-// an unedited one as whatever turn context the written file keeps last (a removed turn goes with its context).
-function heldTrajectory(
-  side: Side,
-  trajectory: TrajectoryWithSteps,
-  edited: TrajectoryWithSteps,
-  context: { readModel: string | undefined; writtenModel: string | undefined },
-): Record<string, unknown> {
-  const name = edited.trajectory.agent.model?.name;
-  const changed = name !== undefined && name !== context.readModel;
-  const expectedModel = changed ? name : (context.writtenModel ?? STORE);
-
-  return {
-    trajectory_id: sideValue(
-      side,
-      trajectory.trajectory_id,
-      UUID.test(edited.trajectory_id) ? edited.trajectory_id : STORE,
-    ),
-    start_time: sideValue(
-      side,
-      trajectory.trajectory.start_time,
-      edited.trajectory.start_time ?? edited.steps[0]?.start_time ?? STORE,
-    ),
-    model: sideValue(side, trajectory.trajectory.agent.model?.name, expectedModel),
-    provider:
-      side === "expected"
-        ? edited.trajectory.agent.model?.provider
-        : trajectory.trajectory.agent.model?.provider,
-    system_instructions:
-      side === "expected" ? baseTextOf(edited) : trajectory.trajectory.agent.system_instructions,
-  };
-}
-
-/** The file read back shows the trajectory and every step as edited, within what the store holds. */
-function expectReadsBackAs(
-  back: SessionDocument,
-  edited: SessionDocument,
-  written?: readonly Line[],
-): void {
-  const [root] = edited.trajectory.trajectories;
-  const [readRoot] = back.trajectory.trajectories;
-  if (root === undefined || readRoot === undefined) throw new Error("no trajectory");
-
-  const context = { readModel: keptTurnModel(edited), writtenModel: writtenTurnModel(written) };
-  expect(heldTrajectory("actual", readRoot, root, context)).toEqual(
-    heldTrajectory("expected", root, root, context),
-  );
-
-  const baseText = baseTextOf(root);
-  const expected = root.steps.map(storeOrdered);
-  const actual = readRoot.steps;
-  expect(actual).toHaveLength(expected.length);
-  for (const [index, step] of expected.entries()) {
-    const readBack = actual[index];
-    if (readBack === undefined) throw new Error(`no step ${index} read back`);
-
-    const roles = rolesOf(readBack);
-    expect(held("actual", readBack, step, roles, baseText)).toEqual(
-      held("expected", step, step, roles, baseText),
-    );
-  }
-}
-
-// The refusals the derivation documents (request.ts); any other error is a defect and propagates.
-const KNOWN_REFUSALS = [
-  /^base instructions differ/,
-  /^the base instructions step carries parts past the base text/,
-  /carries arguments that are not a JSON object/,
-];
-// The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
-// string, and the installation id of a home Codex has not written one into (the fixture placement has none).
-const MINTED_METADATA = [
-  "turn_id",
-  "root_turn_id",
-  "x-codex-installation-id",
-  "x-codex-turn-metadata",
-];
-
-/** Every item id the document keeps: its steps' items, their outputs, and its compactions' histories. */
-function keptIdsOf(document: SessionDocument): Set<string> {
-  const ids = new Set<string>();
-  for (const step of stepsOf(document)) {
-    for (const kept of extensionOf<StepExtension>(step)?.items ?? []) ids.add(String(kept.item.id));
-    for (const action of step.actions ?? []) {
-      const output = extensionOf<ActionExtension>(action)?.output;
-      if (output !== undefined) ids.add(String(output.item.id));
-    }
-
-    const history = extensionOf<CompactionExtension>(step)?.compacted?.payload.replacement_history;
-    for (const item of history ?? []) ids.add(String(item.id));
-  }
-
-  return ids;
-}
-
-/**
- * The next-turn request a document derives, or the documented refusal. The `id` of an input item the edited
- * document does not keep is a minted one (a fresh item's, an injected block's, the turn item's); only those, at
- * those positions, and the minted metadata keys are reduced to a marker. A kept id must come through as it is,
- * and nothing else in the body is touched, so a retained id the writer changed shows.
- */
-function derivation(
-  document: SessionDocument,
-  keptIds: ReadonlySet<string>,
-): Record<string, unknown> {
-  try {
-    const request = deriveRequest(document, PROFILE, NEXT_TURN, PLACEMENT, RECORDED);
-    const body = JSON.parse(JSON.stringify(openaiResponses.render(request))) as JsonObject;
-    const input = Array.isArray(body.input) ? body.input : [];
-    const items = input.map((item) =>
-      isJsonObject(item) && typeof item.id === "string" && !keptIds.has(item.id)
-        ? { ...item, id: "(minted)" }
-        : item,
-    );
-    const metadata = isJsonObject(body.client_metadata)
-      ? Object.fromEntries(
-          Object.entries(body.client_metadata).map(([key, value]) => [
-            key,
-            MINTED_METADATA.includes(key) ? "(minted)" : value,
-          ]),
-        )
-      : body.client_metadata;
-
-    return { request: { ...body, input: items, client_metadata: metadata } };
-  } catch (error) {
-    const message = (error as Error).message;
-    if (!KNOWN_REFUSALS.some((known) => known.test(message))) throw error;
-
-    return { refusal: message };
-  }
-}
+import { ATIF_SHAPES, type AtifShape, atifDef, atifPaths, shaped } from "../../atif-schema.ts";
+import { runCase } from "./differential.ts";
+import { ATIF_FIELDS } from "./expected.ts";
+import {
+  AGENTS_CHECKLIST,
+  AGENTS_DIRECTORY_HEADING,
+  AGENTS_REMOVAL,
+  type Edit,
+  expectReadsBackAs,
+  FIXTURES,
+  firstText,
+  foreign,
+  held,
+  heldTrajectory,
+  INSTRUCTIONS_TAG,
+  inserting,
+  items,
+  linesOf,
+  NEXT_TURN,
+  PLACEMENT,
+  PROFILE,
+  RECORDED,
+  ROLLOUTS,
+  readFixtureDocument,
+  refusalOf,
+  replacing,
+  stepsOf,
+  UUID,
+  WORKSPACE,
+  withHome,
+  withModel,
+  without,
+  withSteps,
+  writeInto,
+} from "./fixtures.ts";
 
 test.each(ROLLOUTS)(
   "to(from(%s)) is the same bytes when the target workspace is the recorded cwd",
@@ -596,6 +95,76 @@ test("a rollout read back goes under sessions/YYYY/MM/DD by its start time, name
   });
 });
 
+// RFC 3339 allows a leap second, which ECMAScript's Date has no instant for and Codex's name parser takes no 60th
+// of: the file name takes the UTC day and clock of the instant, the offset taken off and the second as the 59th,
+// while the rollout keeps the start as written.
+test("a start time on a leap second names a fresh file by its UTC day and clock, the second as the 59th Codex parses, and keeps the leap second in the rollout", async () => {
+  const given = withRoot(foreign("text-turn.atif.jsonl"), (root) => ({
+    ...root,
+    trajectory: { ...root.trajectory, start_time: "2016-12-31T21:59:60-02:00" },
+  }));
+  await withHome(async (home) => {
+    const written = await writeInto(home, given);
+
+    expect(relative(home, written.path)).toMatch(
+      /^sessions\/2016\/12\/31\/rollout-2016-12-31T23-59-59-[0-9a-f-]{36}\.jsonl$/,
+    );
+    expect(written.lines[0]?.timestamp).toBe("2016-12-31T21:59:60-02:00");
+  });
+});
+
+// The name's parts come from the Date's own UTC reading, so an offset that crosses the day names the UTC day,
+// and a year the name's four digits cannot spell is refused by its path before anything is written.
+test("a start with an offset across midnight names the file by its UTC day and clock, and a start whose UTC year leaves four digits is refused by its path", async () => {
+  const withStart = (start: string) =>
+    withRoot(foreign("text-turn.atif.jsonl"), (root) => ({
+      ...root,
+      trajectory: { ...root.trajectory, start_time: start },
+    }));
+  await withHome(async (home) => {
+    const written = await writeInto(join(home, "across"), withStart("2016-01-01T01:30:00+03:00"));
+
+    expect(relative(join(home, "across"), written.path)).toMatch(
+      /^sessions\/2015\/12\/31\/rollout-2015-12-31T22-30-00-[0-9a-f-]{36}\.jsonl$/,
+    );
+    await runCase(join(home, "past"), withStart("9999-12-31T23:59:59-02:00"), ["start_time"]);
+    await runCase(join(home, "text"), withStart("not-a-timestamp"), ["start_time"]);
+  });
+});
+
+// With no start on the trajectory, the first step's names the file: the first step on the document the drops
+// leave, so a response refused whole (apart from the one that follows it) is passed over, and its own start is
+// never named beside it.
+test("a start the name cannot spell on the first step is judged on the first step the drops leave", async () => {
+  const far = "9999-12-31T23:59:59-02:00";
+  const response = (start: string, counted: boolean): Step => ({
+    source: "agent",
+    start_time: start,
+    content: [{ type: "text", text: `at ${start}` }],
+    ...(counted ? { metrics: { input_tokens: 1, output_tokens: 1 } } : {}),
+  });
+  const withSteps = (steps: readonly Step[]) =>
+    withRoot(foreign("text-turn.atif.jsonl"), (root) => {
+      const { start_time: _start, ...header } = root.trajectory;
+
+      return { ...root, trajectory: header, steps: [...steps] };
+    });
+  await withHome(async (home) => {
+    await runCase(join(home, "both-far"), withSteps([response(far, false), response(far, true)]), [
+      "steps[0]",
+      "steps[1].start_time",
+    ]);
+    await runCase(
+      join(home, "second-far"),
+      withSteps([response("2026-03-04T09:00:00Z", false), response(far, true)]),
+      ["steps[0]", "steps[1].start_time"],
+    );
+    await runCase(join(home, "first-far"), withSteps([response(far, true), response(far, true)]), [
+      "steps[0].start_time",
+    ]);
+  });
+});
+
 test("a rollout written for another workspace changes the cwd of session_meta, the root that was it, and every turn_context, nothing else", async () => {
   const document = await read(join(FIXTURES, "second-turn.jsonl"));
   await withHome(async (home) => {
@@ -616,7 +185,7 @@ test("a rollout written for another workspace changes the cwd of session_meta, t
 test.each(["text-turn.atif.jsonl", "tool-action.atif.jsonl", "compaction-step.atif.jsonl"])(
   "from(to(%s)) keeps every step of a trajectory from elsewhere, built from the profile's exemplars",
   async (name) => {
-    const document = foreign(name);
+    const document = withModel(foreign(name), "example-model");
     await withHome(async (home) => {
       const written = await writeInto(home, document);
       const back = await read(written.path);
@@ -631,7 +200,8 @@ test.each(["text-turn.atif.jsonl", "tool-action.atif.jsonl", "compaction-step.at
 
 test("a fresh file has the lines resume reads, in the order the harness writes them, usage identified and summed", async () => {
   await withHome(async (home) => {
-    const { lines, sessionId } = await writeInto(home, foreign("tool-action.atif.jsonl"));
+    const given = withModel(foreign("tool-action.atif.jsonl"), "example-model");
+    const { lines, sessionId } = await writeInto(home, given);
     const kinds = lines.map((line) =>
       [line.type, line.payload.type ?? "", line.payload.role ?? ""]
         .filter((part) => part !== "")
@@ -907,33 +477,42 @@ test("a fresh turn context and usage record name the trajectory's model, as the 
   });
 });
 
-test("an agent step whose actions have no marker in its content still writes every call and output", async () => {
-  const document = withSteps(foreign("text-turn.atif.jsonl"), (steps) => [
+// The reader gives every call a marker at its item's place, so a call no marker names would come back with a
+// marker the step never had: it is refused by its path, and the step less the call writes and reads back.
+test("an agent step whose call has no marker in its content is refused by the call's path, and writes without it", async () => {
+  const base = foreign("text-turn.atif.jsonl");
+  const call = (id: string): Action => ({
+    action_id: id,
+    name: "shell",
+    arguments: { command: "pwd" },
+    output: [{ type: "text", text: "/tmp\n" }],
+  });
+  const document = withSteps(base, (steps) => [
     ...steps,
     {
       source: "agent",
-      content: [{ type: "text", text: "Checking." }],
-      actions: [
-        {
-          action_id: "call-9",
-          name: "shell",
-          arguments: { command: "pwd" },
-          output: [{ type: "text", text: "/tmp\n" }],
-        },
+      content: [
+        { type: "text", text: "Checking." },
+        { type: "action", action_id: "call-8" },
       ],
+      actions: [call("call-8"), call("call-9")],
+      metrics: { input_tokens: 3, output_tokens: 1 },
     },
   ]);
+  const last = stepsOf(document).length - 1;
   await withHome(async (home) => {
-    const { lines } = await writeInto(home, document);
-    const kinds = items(lines)
-      .slice(-3)
-      .map((item) => item.type);
+    const error = await refusalOf(document, home);
+    expect(error).toBeInstanceOf(UnsupportedFieldsError);
+    expect((error as UnsupportedFieldsError).paths).toEqual([`steps[${last}].actions[1]`]);
 
-    expect(kinds).toEqual(["message", "function_call", "function_call_output"]);
-    expect(items(lines).at(-2)).toMatchObject({
-      call_id: "call-9",
-      arguments: '{"command":"pwd"}',
-    });
+    const reduced = {
+      ...document,
+      trajectory: withoutFields(document.trajectory, [`steps[${last}].actions[1]`]),
+    };
+    const written = await writeInto(home, reduced);
+    const calls = items(written.lines).filter((item) => item.type === "function_call");
+    expect(calls.map((item) => item.call_id)).toEqual(["call-8"]);
+    expectReadsBackAs(await read(written.path), reduced);
   });
 });
 
@@ -962,7 +541,7 @@ test("a profile whose exemplars came from exemplars() over hand-authored rollout
       paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
     }),
   };
-  const document = foreign("tool-action.atif.jsonl");
+  const document = withModel(foreign("tool-action.atif.jsonl"), "example-model");
   await withHome(async (home) => {
     const written = await writeInto(home, document, WORKSPACE, profile);
 
@@ -970,7 +549,51 @@ test("a profile whose exemplars came from exemplars() over hand-authored rollout
   });
 });
 
-test("an action output part the store has no form for is refused, not dropped", async () => {
+// Every turn context and usage record names a model, and neither the exemplar's nor a kept context's stands in
+// for the document's: a read rollout whose agent and steps all lost their model is refused too, before anything
+// is written, since its kept turn contexts would otherwise keep the model as read.
+test("a trajectory naming no model anywhere is refused before anything is written, kept turn contexts included, and the exemplar's model never stands in", async () => {
+  const document = foreign("tool-action.atif.jsonl");
+  const NO_MODEL =
+    "the rollout names a model on every turn context and usage record, and neither a step nor the trajectory names one";
+  const read = await readFixtureDocument("second-turn.jsonl");
+  const [root] = read.trajectory.trajectories;
+  if (root === undefined) throw new Error("no trajectory");
+  const { model: _agentModel, ...agent } = root.trajectory.agent;
+  const modelless = withSteps(
+    {
+      ...read,
+      trajectory: {
+        ...read.trajectory,
+        trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }],
+      },
+    },
+    (steps) => steps.map((step) => without(step, "model")),
+  );
+  await withHome(async (home) => {
+    // No drop makes such a document writable, so the writer raises the shared unwritable error, not a refusal.
+    for (const unwritable of [document, modelless]) {
+      const error = await write(unwritable, PROFILE, { home, workspace: WORKSPACE }).then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      );
+      expect(error).toBeInstanceOf(UnwritableDocumentError);
+      expect(
+        (error as Error).message.startsWith(`codex cannot write agent.model: ${NO_MODEL}`),
+      ).toBe(true);
+    }
+    expect(readdirSync(home)).toEqual([]);
+
+    const { lines } = await writeInto(home, withModel(document, "given-model"));
+    const models = lines
+      .filter((line) => line.type === "turn_context" || line.type === "token_usage_record")
+      .map((line) => line.payload.model);
+    expect(models.length).toBeGreaterThan(1);
+    expect(new Set(models)).toEqual(new Set(["given-model"]));
+  });
+});
+
+test("an action output part the store has no form for is refused by its path, not dropped; the only part, the output list goes whole with it folded under", async () => {
   const document = withSteps(foreign("text-turn.atif.jsonl"), (steps) => [
     ...steps,
     {
@@ -980,17 +603,43 @@ test("an action output part the store has no form for is refused, not dropped", 
         {
           action_id: "call-7",
           name: "shell",
-          arguments: {},
+          arguments: { command: "x" },
           output: [{ type: "data", data: { ok: true } }],
         },
       ],
     },
   ]);
   await withHome(async (home) => {
-    await expect(write(document, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
-      'the output of call "call-7" holds a "data" part, which has no Codex form',
-    );
+    const error = await refusalOf(document, home);
+
+    expect(error).toBeInstanceOf(UnsupportedFieldsError);
+    expect((error as UnsupportedFieldsError).fields).toEqual([
+      {
+        path: "steps[2].actions[0].output",
+        why: "none of it would stand, so it goes whole; [0]: a tool output holds text and images alone",
+      },
+    ]);
   });
+});
+
+// The derivation builds items without the walk, so the builder's own guard says what the walk would have refused
+// instead of writing an empty input in the call's place.
+test("a retained custom call whose input is no string is refused by the item builder when the derivation reaches it without the walk", async () => {
+  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const edited = withSteps(document, (steps) =>
+    steps.map((step) => ({
+      ...step,
+      actions: step.actions?.map((action) =>
+        extensionOf<ActionExtension>(action)?.item === undefined
+          ? action
+          : { ...action, arguments: { input: { x: 1 } } },
+      ),
+    })),
+  );
+
+  expect(() => deriveRequest(edited, PROFILE, NEXT_TURN, PLACEMENT, RECORDED)).toThrow(
+    "has no string input, which the walk refuses before anything is built",
+  );
 });
 
 test("a fresh user inserted before a kept response renumbers the kept compaction's history after it, with no number twice", async () => {
@@ -1103,6 +752,13 @@ test("a fresh compaction inserted before a kept one takes the chain's first plac
 // by the same documented name). The edits are the vocabulary below, by family; a family is held to yield cases
 // for every fixture that has the shape it edits.
 const EDITED_PIXEL = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+const DOT_PNG = new Uint8Array(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
+const DOT_PNG_URL = `data:image/png;base64,${Buffer.from(DOT_PNG).toString("base64")}`;
 const METRIC_COUNTS = [
   "input_tokens",
   "output_tokens",
@@ -1114,24 +770,8 @@ const METRIC_COUNTS = [
 interface Case {
   readonly name: string;
   readonly document: SessionDocument;
-}
-
-type Edit = (step: Step) => Step;
-
-function replacing(document: SessionDocument, at: number, edit: Edit): SessionDocument {
-  return withSteps(document, (steps) =>
-    steps.map((step, index) => (index === at ? edit(step) : step)),
-  );
-}
-
-function inserting(document: SessionDocument, at: number, step: Step): SessionDocument {
-  return withSteps(document, (steps) => [...steps.slice(0, at), step, ...steps.slice(at)]);
-}
-
-function without(step: Step, key: Exclude<keyof Step, "source">): Step {
-  const { [key]: _dropped, ...rest } = step;
-
-  return rest;
+  /** The paths the writer must refuse, stated outright; the compound cases say theirs, the rest ask the model. */
+  readonly refused?: readonly string[];
 }
 
 /** The document with one more blob, for a part whose source the edit points at it. */
@@ -1577,6 +1217,13 @@ function trajectoryCases(document: SessionDocument): Case[] {
     });
   const fields = Object.keys(trajectory).filter((key) => key !== "agent" && key !== "extensions");
   const agentFields = Object.keys(trajectory.agent);
+  const withRecord = (record: ExtensionRecord): SessionDocument => ({
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      extensions: [...document.trajectory.extensions, record],
+    },
+  });
 
   return [
     ...fields.map((key) => ({
@@ -1633,6 +1280,7 @@ function trajectoryCases(document: SessionDocument): Case[] {
         },
       })),
     },
+    // With a base step, the mirror goes; without one, the text is the base instructions.
     {
       name: "agent: set system_instructions",
       document: withRoot(document, (own) => ({
@@ -1642,6 +1290,7 @@ function trajectoryCases(document: SessionDocument): Case[] {
           agent: { ...own.trajectory.agent, system_instructions: "Other instructions." },
         },
       })),
+      ...(baseAt === -1 ? {} : { refused: ["agent.system_instructions"] }),
     },
     ...(baseAt === -1
       ? []
@@ -1661,304 +1310,50 @@ function trajectoryCases(document: SessionDocument): Case[] {
       name: "trajectory: drop the kept rollout extension",
       document: { ...document, trajectory: { ...document.trajectory, extensions: [] } },
     },
+    {
+      name: "document: add an extension on the header",
+      document: {
+        ...document,
+        trajectory: {
+          ...document.trajectory,
+          meta: { ...document.trajectory.meta, extensions: { "com.example.other": { x: 1 } } },
+        },
+      },
+    },
+    {
+      name: "document: add an extension record under another namespace",
+      document: withRecord({
+        type: "extension",
+        trajectory_id: root.trajectory_id,
+        extension: { namespace: "com.example.other", data: { x: 1 } },
+      }),
+    },
+    {
+      name: "document: add verbatim's record for a trajectory the document does not hold",
+      document: withRecord({
+        type: "extension",
+        trajectory_id: "elsewhere",
+        extension: { namespace: VERBATIM_EXTENSION_NAMESPACE, data: { rollout: {} } },
+      }),
+    },
+    {
+      name: "document: add a second rollout record for the root, which the writer does not read",
+      document: withRecord({
+        type: "extension",
+        trajectory_id: root.trajectory_id,
+        extension: { namespace: VERBATIM_EXTENSION_NAMESPACE, data: { rollout: {} } },
+      }),
+      refused: [`extensions[${document.trajectory.extensions.length}]`],
+    },
   ];
 }
 
-// --- The ATIF schema drives a family of its own: every optional property of a step, an action, the trajectory,
+// The ATIF schema drives a family of its own: every optional property of a step, an action, the trajectory,
 // and the agent, and every leaf of the objects the store holds in part (metrics, model, compaction), set to a
 // schema-shaped value and deleted alone, whether or not a fixture carries it. ATIF_FIELDS classifies each as
-// stored (the projection compares it), omitted (GAPS `atif-fields` names it), or refused (the writer refuses by
-// name); the tests below hold the table to the schema, the projection, and GAPS both ways.
-
-interface AtifNode {
-  readonly $ref?: string;
-  readonly type?: string | readonly string[];
-  readonly properties?: Record<string, AtifNode>;
-  readonly required?: readonly string[];
-  readonly items?: AtifNode;
-  readonly enum?: readonly JsonValue[];
-  readonly const?: JsonValue;
-  readonly oneOf?: readonly AtifNode[];
-  readonly anyOf?: readonly AtifNode[];
-  readonly allOf?: readonly AtifNode[];
-  readonly additionalProperties?: AtifNode | boolean;
-  readonly format?: string;
-}
-
-const ATIF_SCHEMAS: Readonly<Record<string, { readonly $defs: Record<string, AtifNode> }>> = {
-  "atif-record.schema.json": atifRecord as unknown as { $defs: Record<string, AtifNode> },
-  "common-defs.schema.json": commonDefs as unknown as { $defs: Record<string, AtifNode> },
-  "canonical-actions.schema.json": canonicalActions as unknown as {
-    $defs: Record<string, AtifNode>;
-  },
-};
-const ISO_TIME = "2026-03-05T02:00:00.000Z";
-// Shapes the walk does not build: a part is a text part, bytes a digest, maps one example entry.
-const SHAPED_REFS: Readonly<Record<string, JsonValue>> = {
-  Timestamp: ISO_TIME,
-  Sha256Urn: `urn:sha256:${"0".repeat(64)}`,
-  ContentPart: { type: "text", text: "example" },
-  OutputContentPart: { type: "text", text: "example" },
-  JsonObject: { example: "value" },
-  Extensions: { "com.example.vendor": { example: true } },
-};
-
-function atifDef(ref: string, from: string): [AtifNode, string] {
-  const [file = "", hash = ""] = ref.split("#");
-  const source = file === "" ? from : file;
-  const node = ATIF_SCHEMAS[source]?.$defs[hash.replace("/$defs/", "")];
-  if (node === undefined) throw new Error(`no ATIF definition ${ref}`);
-
-  return [node, source];
-}
-
-/**
- * A definition's properties through $ref and every composition (a property under any branch is one the shape
- * may carry), each with the file it came from, and the names allOf requires.
- */
-function atifProperties(
-  node: AtifNode,
-  from: string,
-): { properties: Record<string, [AtifNode, string]>; required: string[] } {
-  if (node.$ref !== undefined) {
-    const [target, source] = atifDef(node.$ref, from);
-
-    return atifProperties(target, source);
-  }
-
-  const properties: Record<string, [AtifNode, string]> = {};
-  for (const [name, child] of Object.entries(node.properties ?? {}))
-    properties[name] = [child, from];
-  const required = [...(node.required ?? [])];
-  for (const branch of [...(node.allOf ?? []), ...(node.anyOf ?? []), ...(node.oneOf ?? [])]) {
-    const inner = atifProperties(branch, from);
-    for (const [name, entry] of Object.entries(inner.properties)) properties[name] = entry;
-    if (node.allOf?.includes(branch)) required.push(...inner.required);
-  }
-
-  return { properties, required };
-}
-
-/** A value of a scalar or list node: strings by format, numbers one, lists of one element, maps of one entry. */
-function shapedScalar(node: AtifNode, from: string, depth: number): JsonValue {
-  const type = Array.isArray(node.type) ? node.type[0] : node.type;
-  if (type === "string") return node.format === "date-time" ? ISO_TIME : "example";
-  if (type === "integer" || type === "number") return 1;
-  if (type === "boolean") return true;
-  if (type === "array")
-    return node.items === undefined ? [] : [shaped(node.items, from, depth + 1)];
-  if (typeof node.additionalProperties === "object")
-    return { example: shaped(node.additionalProperties, from, depth + 1) };
-
-  return {};
-}
-
-/** A value of the node's shape: every property at the top, the required ones below, one element per list. */
-function shaped(node: AtifNode, from: string, depth = 0): JsonValue {
-  if (node.$ref !== undefined) {
-    const known = SHAPED_REFS[node.$ref.slice(node.$ref.lastIndexOf("/") + 1)];
-    if (known !== undefined) return known;
-
-    const [target, source] = atifDef(node.$ref, from);
-
-    return shaped(target, source, depth);
-  }
-
-  if (node.const !== undefined) return node.const;
-  if (node.enum !== undefined) return node.enum[0] ?? "example";
-  const first = node.oneOf?.[0] ?? node.anyOf?.[0];
-  if (first !== undefined) return shaped(first, from, depth);
-  if (node.allOf === undefined && node.properties === undefined)
-    return shapedScalar(node, from, depth);
-
-  const { properties, required } = atifProperties(node, from);
-  const out: Record<string, JsonValue> = {};
-  for (const [name, [child, source]] of Object.entries(properties)) {
-    if (depth === 0 || required.includes(name)) out[name] = shaped(child, source, depth + 1);
-  }
-
-  return out;
-}
-
-type AtifShape = "step" | "action" | "trajectory" | "agent";
-
-/** The shapes the family edits: the definition and the names left out (required, or wire-only). */
-const ATIF_SHAPES: Readonly<Record<AtifShape, { ref: string; skip: readonly string[] }>> = {
-  step: { ref: "atif-record.schema.json#/$defs/Step", skip: ["step_id", "source"] },
-  action: { ref: "atif-record.schema.json#/$defs/Action", skip: ["action_id", "name"] },
-  trajectory: {
-    ref: "atif-record.schema.json#/$defs/TrajectoryProperties",
-    skip: ["agent", "step_count"],
-  },
-  agent: { ref: "common-defs.schema.json#/$defs/AgentMetadata", skip: ["name"] },
-};
-/** The objects the store holds in part, edited and classified leaf by leaf. */
-const ATIF_LEAVES: Readonly<Record<string, string>> = {
-  "step.metrics": "common-defs.schema.json#/$defs/StepMetrics",
-  "step.model": "common-defs.schema.json#/$defs/ModelMetadata",
-  "step.compaction": "common-defs.schema.json#/$defs/CompactionInfo",
-  "agent.model": "common-defs.schema.json#/$defs/ModelMetadata",
-};
-
-type AtifClass = "stored" | "omitted" | "refused";
-
-/** Every path the family edits, classified; the tests hold it to the schema, the projection, and GAPS. */
-const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
-  "step.event_ids": "omitted",
-  "step.original_trajectory_id": "omitted",
-  "step.original_trajectory_reason": "omitted",
-  "step.agent_name": "omitted",
-  "step.start_time": "stored",
-  "step.end_time": "stored",
-  "step.content": "stored",
-  "step.actions": "stored",
-  "step.citations": "omitted",
-  "step.error": "omitted",
-  "step.stop_reason": "omitted",
-  "step.modified_fields": "omitted",
-  "step.extensions": "omitted",
-  "step.metrics.input_tokens": "stored",
-  "step.metrics.output_tokens": "stored",
-  "step.metrics.cache_read_tokens": "stored",
-  "step.metrics.cache_write_tokens": "stored",
-  "step.metrics.reasoning_tokens": "stored",
-  "step.metrics.response_id": "stored",
-  "step.metrics.cost_usd": "omitted",
-  "step.metrics.cost_source": "omitted",
-  "step.metrics.retry_count": "omitted",
-  "step.metrics.time_to_first_token_ms": "omitted",
-  "step.metrics.duration_ms": "omitted",
-  "step.metrics.prompt_token_ids": "omitted",
-  "step.metrics.completion_token_ids": "omitted",
-  "step.metrics.logprobs": "omitted",
-  "step.metrics.granular": "omitted",
-  "step.metrics.extensions": "omitted",
-  "step.model.name": "stored",
-  "step.model.provider": "refused",
-  "step.model.version": "refused",
-  "step.model.reasoning_effort": "refused",
-  "step.model.reasoning_budget": "refused",
-  "step.model.context_window_tokens": "refused",
-  "step.model.supported_modalities": "refused",
-  "step.model.parameters": "refused",
-  "step.model.identifier": "refused",
-  "step.model.extensions": "refused",
-  "step.compaction.trigger": "omitted",
-  "step.compaction.boundary": "omitted",
-  "step.compaction.event_id_start": "omitted",
-  "step.compaction.event_id_end": "omitted",
-  "step.compaction.step_id_start": "omitted",
-  "step.compaction.step_id_end": "omitted",
-  "step.compaction.summary": "stored",
-  "step.compaction.tokens_before": "omitted",
-  "step.compaction.tokens_after": "omitted",
-  "step.compaction.compaction_trajectory_id": "omitted",
-  "step.compaction.extensions": "omitted",
-  "action.event_ids": "omitted",
-  "action.type": "omitted",
-  "action.parent_action_id": "omitted",
-  "action.executor": "omitted",
-  "action.environment_name": "omitted",
-  "action.task_id": "omitted",
-  "action.task_detached": "omitted",
-  "action.errored": "omitted",
-  "action.error": "omitted",
-  "action.uri": "omitted",
-  "action.arguments": "stored",
-  "action.approval": "omitted",
-  "action.output": "stored",
-  "action.canonical": "omitted",
-  "action.model": "omitted",
-  "action.metrics": "omitted",
-  "action.start_time": "stored",
-  "action.end_time": "stored",
-  "action.modified_fields": "omitted",
-  "action.extensions": "omitted",
-  "trajectory.parent_trajectory_id": "omitted",
-  "trajectory.parent_reason": "omitted",
-  "trajectory.parent_event_id": "omitted",
-  "trajectory.parent_action_id": "omitted",
-  "trajectory.parent_step_id": "omitted",
-  "trajectory.parent_steps_excluded": "omitted",
-  "trajectory.ancestor_trajectory_ids": "omitted",
-  "trajectory.child_trajectory_ids": "omitted",
-  "trajectory.trajectory_depth": "omitted",
-  "trajectory.version": "omitted",
-  "trajectory.title": "omitted",
-  "trajectory.principal": "omitted",
-  "trajectory.status": "omitted",
-  "trajectory.error": "omitted",
-  "trajectory.start_time": "stored",
-  "trajectory.end_time": "omitted",
-  "trajectory.environments": "omitted",
-  "trajectory.first_step_id": "omitted",
-  "trajectory.final_metrics": "omitted",
-  "trajectory.tags": "omitted",
-  "trajectory.notes": "omitted",
-  "trajectory.modified_fields": "omitted",
-  "trajectory.extensions": "omitted",
-  "agent.version": "omitted",
-  "agent.role": "omitted",
-  "agent.identifier": "omitted",
-  "agent.system_instructions": "stored",
-  "agent.skills": "omitted",
-  "agent.mcp_servers": "omitted",
-  "agent.subagents": "omitted",
-  "agent.tools": "omitted",
-  "agent.modified_fields": "omitted",
-  "agent.extensions": "omitted",
-  "agent.model.name": "stored",
-  "agent.model.provider": "stored",
-  "agent.model.version": "refused",
-  "agent.model.reasoning_effort": "refused",
-  "agent.model.reasoning_budget": "refused",
-  "agent.model.context_window_tokens": "refused",
-  "agent.model.supported_modalities": "refused",
-  "agent.model.parameters": "refused",
-  "agent.model.identifier": "refused",
-  "agent.model.extensions": "refused",
-};
-
-/** One editable path of the schema: where it sits, its keys from the shape, and the node that shapes its value. */
-interface AtifPath {
-  readonly path: string;
-  readonly shape: AtifShape;
-  readonly keys: readonly string[];
-  readonly node: AtifNode;
-  readonly from: string;
-}
-
-/** Every path the schema offers the family, as ATIF_FIELDS must name them. */
-function atifPaths(): AtifPath[] {
-  const paths: AtifPath[] = [];
-  for (const [shape, { ref, skip }] of Object.entries(ATIF_SHAPES) as [
-    AtifShape,
-    { ref: string; skip: readonly string[] },
-  ][]) {
-    const [node, from] = atifDef(ref, "atif-record.schema.json");
-    for (const [leaf, [child, source]] of Object.entries(atifProperties(node, from).properties)) {
-      if (skip.includes(leaf) || `${shape}.${leaf}` in ATIF_LEAVES) continue;
-
-      paths.push({ path: `${shape}.${leaf}`, shape, keys: [leaf], node: child, from: source });
-    }
-  }
-
-  for (const [object, ref] of Object.entries(ATIF_LEAVES)) {
-    const [node, from] = atifDef(ref, "atif-record.schema.json");
-    const [shape, field = ""] = object.split(".") as [AtifShape, string];
-    for (const [leaf, [child, source]] of Object.entries(atifProperties(node, from).properties)) {
-      paths.push({
-        path: `${object}.${leaf}`,
-        shape,
-        keys: [field, leaf],
-        node: child,
-        from: source,
-      });
-    }
-  }
-
-  return paths;
-}
+// carried (the projection compares it), refused (the writer names it by path, GAPS `atif-fields` lists it), or
+// the store's own (read back as the store has it, whatever the document said: an identity, a lineage index, a
+// flag the output derives); the tests below hold the table to the schema, the projection, and GAPS both ways.
 
 function getAt(record: unknown, keys: readonly string[]): unknown {
   return keys.reduce<unknown>(
@@ -2099,14 +1494,7 @@ function atifCases(document: SessionDocument): Case[] {
   return cases;
 }
 
-test("ATIF_FIELDS names every optional property the ATIF schema gives a step, an action, the trajectory, and the agent, and nothing else", () => {
-  const offered = atifPaths().map((entry) => entry.path);
-
-  expect(offered.filter((path) => !(path in ATIF_FIELDS))).toEqual([]);
-  expect(Object.keys(ATIF_FIELDS).filter((path) => !offered.includes(path))).toEqual([]);
-});
-
-// The projection compares exactly the stored paths: its keys, mapped to the table's paths, are the stored set.
+// The projection compares exactly the carried paths: its keys, mapped to the table's paths, are the carried set.
 const HELD_TO_PATH: Readonly<Record<string, string>> = {
   content: "step.content",
   actions: "step.actions",
@@ -2122,6 +1510,7 @@ const HELD_TO_PATH: Readonly<Record<string, string>> = {
   end_time: "step.end_time",
   "actions.arguments": "action.arguments",
   "actions.output": "action.output",
+  "actions.errored": "action.errored",
   "actions.start_time": "action.start_time",
   "actions.end_time": "action.end_time",
   "trajectory.start_time": "trajectory.start_time",
@@ -2130,20 +1519,16 @@ const HELD_TO_PATH: Readonly<Record<string, string>> = {
   "trajectory.system_instructions": "agent.system_instructions",
 };
 
-test("the projection compares every stored path and no other", () => {
+// The header's derived paths (`status`, `final_metrics`) are compared by the derivation, the action's flag (derived
+// from its output) by the projection, since the read-back shows it.
+test("the projection compares every carried path, the action's derived flag, and no other", () => {
   const [stepNode, stepFrom] = atifDef(ATIF_SHAPES.step.ref, "atif-record.schema.json");
   const full = {
     ...(shaped(stepNode, stepFrom) as JsonObject),
     source: "agent",
   } as unknown as Step;
   const { compaction: _compaction, ...response } = full;
-  const projected = held(
-    "expected",
-    response,
-    response,
-    [{ ordinal: 0, call: 0, kind: "function_call" }],
-    undefined,
-  );
+  const projected = held("expected", response, response, { model: undefined, blobs: new Map() });
   const metrics = Object.keys(projected.metrics as JsonObject).map((key) => `metrics.${key}`);
   const actions = Object.keys((projected.actions as JsonObject[])[0] ?? {})
     .filter((key) => key !== "action_id" && key !== "name")
@@ -2154,74 +1539,861 @@ test("the projection compares every stored path and no other", () => {
     trajectory: { agent: { name: "x" } },
     steps: [],
   } as unknown as TrajectoryWithSteps;
-  const trajectory = Object.keys(
-    heldTrajectory("expected", bare, bare, { readModel: undefined, writtenModel: undefined }),
-  )
+  const trajectory = Object.keys(heldTrajectory("expected", bare, bare, undefined))
     .filter((key) => key !== "trajectory_id")
     .map((key) => `trajectory.${key}`);
-  const compared = [...top, ...metrics, ...actions, ...trajectory].map((key) => {
-    const path = HELD_TO_PATH[key];
-    if (path === undefined)
-      throw new Error(`the projection compares ${key}, which maps to no ATIF path`);
+  // The extensions keys compare that nothing under a namespace the walk refuses survives a write, and that the
+  // reader's own record stands where it writes one; they map to no carried field.
+  const compared = [...top, ...metrics, ...actions, ...trajectory]
+    .filter((key) => !key.endsWith("extensions"))
+    .map((key) => {
+      const path = HELD_TO_PATH[key];
+      if (path === undefined)
+        throw new Error(`the projection compares ${key}, which maps to no ATIF path`);
 
-    return path;
-  });
-  const stored = Object.entries(ATIF_FIELDS)
-    .filter(([, kind]) => kind === "stored")
+      return path;
+    });
+  // The projection compares the editable paths; a carried leaf under one (a part's text) rides in its holder.
+  const editable = new Set(atifPaths().map((entry) => entry.path));
+  const carried = Object.entries(ATIF_FIELDS)
+    .filter(
+      ([path, kind]) => editable.has(path) && (kind === "carried" || path === "action.errored"),
+    )
     .map(([path]) => path);
 
-  expect(compared.toSorted()).toEqual(stored.toSorted());
+  expect(compared.toSorted()).toEqual(carried.toSorted());
 });
 
-// GAPS `atif-fields` names every omitted path under its shape's bullet and every refused one under its own, and
-// names nothing the schema no longer has (both ways, per shape).
-test("GAPS atif-fields names exactly the omitted and refused paths", () => {
-  const gaps = readFileSync(resolve(import.meta.dir, "../../../../GAPS.md"), "utf8");
-  const start = gaps.indexOf("- `atif-fields`");
-  const end = gaps.indexOf("\n- `", start + 1);
-  const bullets = gaps.slice(start, end).split("\n  - ").slice(1);
-  const named = (bullet: string) =>
-    [...bullet.matchAll(/`([a-z_]+)`/g)].map((match) => match[1] ?? "");
-  const shapes: Record<string, string> = {
-    "on a step:": "step.",
-    "on an action:": "action.",
-    "on metrics:": "step.metrics.",
-    "on a compaction:": "step.compaction.",
-    "on a trajectory:": "trajectory.",
-    "on the agent:": "agent.",
-  };
-  const byKind = (kind: AtifClass) =>
-    Object.entries(ATIF_FIELDS)
-      .filter(([, own]) => own === kind)
-      .map(([path]) => path);
-  for (const [opening, prefix] of Object.entries(shapes)) {
-    const bullet = bullets.find((own) => own.startsWith(opening));
-    if (bullet === undefined) throw new Error(`no atif-fields bullet ${opening}`);
+// Shapes where two rules meet on one step, or a rule meets a part, each inserted after the first step, so the
+// one-pass contract is pinned on compound documents: a compaction on a person's step that also counts tokens; a
+// failed one-text output behind a part the output has no form for, the flag said both ways; a person's step with
+// actions and a marker naming none of them; a reasoning part on a person's step; a zero cache count; an image by
+// URL with a type and a size; a custom call's arguments past its input, on the fixture that retains one.
+function kindCases(document: SessionDocument): Case[] {
+  const exited = { type: "text", text: "Process exited with code 1" } as const;
+  const data = { type: "data", data: { ok: false } } as const;
+  const failing = (errored: boolean): Step => ({
+    source: "agent",
+    content: [{ type: "action", action_id: "call-k" }],
+    actions: [
+      {
+        action_id: "call-k",
+        name: "shell",
+        arguments: { command: "x" },
+        errored,
+        output: [exited, data],
+      },
+    ],
+    metrics: { input_tokens: 3, output_tokens: 1 },
+  });
+  const custom = stepsOf(document).findIndex((step) =>
+    (step.actions ?? []).some((action) => {
+      const index = extensionOf<ActionExtension>(action)?.item;
+      const kept =
+        index === undefined ? undefined : extensionOf<StepExtension>(step)?.items?.[index];
 
-    const names = named(bullet);
-    const ours = byKind("omitted")
-      .filter((path) => path.startsWith(prefix) && !path.slice(prefix.length).includes("."))
-      .map((path) => path.slice(prefix.length));
-    expect([opening, names.filter((name) => !ours.includes(name))]).toEqual([opening, []]);
-    expect([opening, ours.filter((name) => !names.includes(name))]).toEqual([opening, []]);
-  }
+      return kept?.item.type === "custom_tool_call";
+    }),
+  );
+  const at = (name: string, step: Step, refused?: string[], from = document): Case => ({
+    name,
+    document: inserting(from, 1, step),
+    ...(refused === undefined ? {} : { refused }),
+  });
+  const pixel = withPixel(document);
+  // A text beside the image keeps the step a survivor, so each case names the image's own path.
+  const image = (source: MediaSource): Step => ({
+    source: "user",
+    content: [
+      { type: "image", source },
+      { type: "text", text: "Shown." },
+    ],
+  });
+  const customMarker =
+    custom === -1
+      ? -1
+      : (stepsOf(document)[custom]?.content ?? []).findIndex(
+          (part) =>
+            part.type === "action" &&
+            part.action_id === stepsOf(document)[custom]?.actions?.[0]?.action_id,
+        );
+  const typedUrl = {
+    type: "image",
+    source: { uri: "https://example.com/dot.png", media_type: "image/png" },
+  } as const;
+  const marked = (text: string): ContentPart => ({
+    type: "text",
+    text,
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "base_instructions" } } },
+  });
+  const baseAt = stepsOf(document).findIndex((step) =>
+    (step.content ?? []).some(
+      (part) => extensionOf<PartExtension>(part)?.injected?.kind === "base_instructions",
+    ),
+  );
+  // A reasoning part rendering a kept reasoning item, for the fixture that retains one.
+  const reasoned = stepsOf(document).findIndex((step) =>
+    (step.content ?? []).some((part) => {
+      const index = extensionOf<PartExtension>(part)?.item;
 
-  const refusedShapes: Record<string, string> = {
-    "refused by name, on a step's model:": "step.model.",
-    "refused by name, on the agent's model:": "agent.model.",
-  };
-  for (const [opening, prefix] of Object.entries(refusedShapes)) {
-    const bullet = bullets.find((own) => own.startsWith(opening));
-    if (bullet === undefined) throw new Error(`no atif-fields bullet ${opening}`);
+      return (
+        part.type === "reasoning" &&
+        index !== undefined &&
+        extensionOf<StepExtension>(step)?.items?.[index]?.item.type === "reasoning"
+      );
+    }),
+  );
+  const reasonedPart = (stepsOf(document)[reasoned]?.content ?? []).find(
+    (part) => part.type === "reasoning",
+  ) as ContentPart;
+  const T = ["2026-03-04T13:00:00.000Z", "2026-03-04T13:00:01.000Z", "2026-03-04T13:00:02.000Z"];
+  const shell = (action: Partial<Action>): Action => ({
+    action_id: "call-t",
+    name: "shell",
+    arguments: { command: "x" },
+    ...action,
+  });
+  const next = stepsOf(document)[1];
+  const exitedThenImage = (errored: boolean): Step => ({
+    source: "agent",
+    content: [{ type: "action", action_id: "call-k" }],
+    actions: [
+      {
+        action_id: "call-k",
+        name: "shell",
+        arguments: { command: "x" },
+        errored,
+        output: [exited, typedUrl],
+      },
+    ],
+    metrics: { input_tokens: 3, output_tokens: 1 },
+  });
 
-    const names = named(bullet);
-    const ours = byKind("refused")
-      .filter((path) => path.startsWith(prefix) && !path.slice(prefix.length).includes("."))
-      .map((path) => path.slice(prefix.length));
-    expect([opening, names.filter((name) => !ours.includes(name))]).toEqual([opening, []]);
-    expect([opening, ours.filter((name) => !names.includes(name))]).toEqual([opening, []]);
-  }
-});
+  return [
+    // The compound shapes the one-pass rule is proved on, each with the paths it must name, stated outright.
+    // The times a line cannot carry (GAPS `line-times`): a one-line step's end past its start, a start the first
+    // line's call names otherwise, an end the last line's call names otherwise.
+    at(
+      "insert a person's step whose end is past its start",
+      {
+        source: "user",
+        content: [{ type: "text", text: "Hi." }],
+        start_time: T[0],
+        end_time: T[1],
+      },
+      ["steps[1].end_time"],
+    ),
+    at(
+      "insert a response opening on a call whose own start differs from the step's",
+      {
+        source: "agent",
+        content: [{ type: "action", action_id: "call-t" }],
+        actions: [
+          shell({ start_time: T[1], end_time: T[2], output: [{ type: "text", text: "ok" }] }),
+        ],
+        start_time: T[0],
+        end_time: T[2],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].start_time"],
+    ),
+    at(
+      "insert a response closing on a call whose own start differs from the step's end",
+      {
+        source: "agent",
+        content: [
+          { type: "text", text: "Running." },
+          { type: "action", action_id: "call-t" },
+        ],
+        actions: [shell({ start_time: T[1] })],
+        start_time: T[0],
+        end_time: T[2],
+      },
+      next?.source === "agent" ? ["steps[1]"] : ["steps[1].end_time"],
+    ),
+    // A response with nothing between it and the next response, once the summaryless compaction between them
+    // goes, is told from it by nothing: adjacency is judged on the steps the drops leave.
+    {
+      name: "insert a response, a compaction without a summary, and a response",
+      document: withSteps(document, (steps) => [
+        ...steps.slice(0, 1),
+        { source: "agent", content: [{ type: "text", text: "First." }] },
+        { source: "system", compaction: {} },
+        {
+          source: "agent",
+          content: [{ type: "text", text: "Second." }],
+          metrics: { input_tokens: 3, output_tokens: 1 },
+        },
+        ...steps.slice(1),
+      ]),
+      refused: ["steps[1]", "steps[2]"],
+    },
+    at(
+      "insert a response whose call is unfailed and flagged false",
+      {
+        source: "agent",
+        content: [{ type: "action", action_id: "call-t" }],
+        actions: [shell({ errored: false, output: [{ type: "text", text: "ok" }] })],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].actions[0].errored"],
+    ),
+    at(
+      "insert a response with a reasoning part naming no text",
+      {
+        source: "agent",
+        content: [
+          { type: "reasoning", reasoning: { summarized: true } },
+          { type: "text", text: "Said." },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].content[0]"],
+    ),
+    at(
+      "insert a response whose call takes a negative zero as its one argument",
+      {
+        source: "agent",
+        content: [{ type: "action", action_id: "call-t" }],
+        actions: [shell({ arguments: { n: -0 }, output: [{ type: "text", text: "ok" }] })],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].actions[0].arguments"],
+    ),
+    at(
+      "insert a response whose call carries a lone surrogate in an argument key",
+      {
+        source: "agent",
+        content: [{ type: "action", action_id: "call-t" }],
+        actions: [
+          shell({ arguments: { "a\uD800": 1, ok: 2 }, output: [{ type: "text", text: "ok" }] }),
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ['steps[1].actions[0].arguments["a\\ud800"]'],
+    ),
+    at(
+      "insert a person's step with a lone surrogate in one of two texts",
+      {
+        source: "user",
+        content: [
+          { type: "text", text: "a\uD800b" },
+          { type: "text", text: "Fine." },
+        ],
+      },
+      ["steps[1].content[0]"],
+    ),
+    at(
+      "insert a response with a negative zero cache count",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Said." }],
+        metrics: { input_tokens: 3, output_tokens: 1, cache_read_tokens: -0 },
+      },
+      ["steps[1].metrics.cache_read_tokens"],
+    ),
+    // The turn contexts carry the trajectory's model; a document of the harness's steps alone writes none.
+    {
+      name: "keep the harness's steps alone, with the agent naming a model",
+      document: withModel(
+        withSteps(foreign("text-turn.atif.jsonl"), () => [
+          { source: "system", content: [{ type: "text", text: "You are terse." }] },
+        ]),
+        "example-model",
+      ),
+      refused: ["agent.model"],
+    },
+    ...(reasoned === -1
+      ? []
+      : [
+          {
+            name: "name one kept reasoning item from two reasoning parts",
+            document: replacing(document, reasoned, (step) => ({
+              ...step,
+              content: [...(step.content ?? []), reasonedPart],
+            })),
+            refused: [
+              `steps[${reasoned}].content[${stepsOf(document)[reasoned]?.content?.length}]`,
+            ],
+          },
+        ]),
+    at(
+      "insert a response whose metrics all go, so its model has no usage record to sit on",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Said." }],
+        model: { name: "example-model" },
+        metrics: { cost_usd: 1 },
+      },
+      ["steps[1].model", "steps[1].metrics"],
+    ),
+    at(
+      "insert a response whose metrics are zero counts alone, so the record and its model go",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Said." }],
+        model: { name: "example-model" },
+        metrics: { cache_read_tokens: 0, reasoning_tokens: 0 },
+      },
+      ["steps[1].model", "steps[1].metrics"],
+    ),
+    at(
+      "insert a response with an empty metrics record",
+      { source: "agent", content: [{ type: "text", text: "Said." }], metrics: {} },
+      ["steps[1].metrics"],
+    ),
+    {
+      name: "insert a response with no metrics and no output before a response",
+      document: inserting(
+        inserting(document, 1, {
+          source: "agent",
+          content: [{ type: "text", text: "Second." }],
+          metrics: { input_tokens: 3, output_tokens: 1 },
+        }),
+        1,
+        { source: "agent", content: [{ type: "text", text: "First." }] },
+      ),
+      refused: ["steps[1]"],
+    },
+    {
+      name: "insert a response with a call answered by an output before a response",
+      document: inserting(
+        inserting(document, 1, {
+          source: "agent",
+          content: [{ type: "text", text: "Second." }],
+          metrics: { input_tokens: 3, output_tokens: 1 },
+        }),
+        1,
+        {
+          source: "agent",
+          content: [{ type: "action", action_id: "call-a" }],
+          actions: [
+            { action_id: "call-a", name: "shell", arguments: { command: "x" }, output: [exited] },
+          ],
+        },
+      ),
+      refused: [],
+    },
+    // A usage record always writes an input and an output count, so a record lacking one, counting only verbatim's
+    // namespace, or counting a negative zero (which JSON spells as 0) goes whole, and the model with it.
+    at(
+      "insert a response whose metrics lack the output count",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Said." }],
+        model: { name: "example-model" },
+        metrics: { input_tokens: 3 },
+      },
+      ["steps[1].model", "steps[1].metrics"],
+    ),
+    at(
+      "insert a response whose metrics carry verbatim's namespace alone",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Said." }],
+        metrics: { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { x: 1 } } },
+      },
+      ["steps[1].metrics"],
+    ),
+    at(
+      "insert a response whose input count is a negative zero",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Said." }],
+        metrics: { input_tokens: -0, output_tokens: 1 },
+      },
+      ["steps[1].metrics"],
+    ),
+    // An empty list reads back as none, and so does an empty arguments object; each goes by its path.
+    at(
+      "insert a response with an empty content list",
+      { source: "agent", content: [], metrics: { input_tokens: 3, output_tokens: 1 } },
+      ["steps[1].content"],
+    ),
+    at(
+      "insert a response with an empty actions list",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Said." }],
+        actions: [],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].actions"],
+    ),
+    at("insert a user step with an empty content list", { source: "user", content: [] }, [
+      "steps[1].content",
+    ]),
+    at(
+      "insert a call with an empty arguments object",
+      {
+        source: "agent",
+        content: [{ type: "action", action_id: "call-e" }],
+        actions: [{ action_id: "call-e", name: "shell", arguments: {}, output: [exited] }],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].actions[0].arguments"],
+    ),
+    // A call's end rides on its output line; a call no marker names, and a call whose marker sits before an
+    // earlier call's, go whole with their markers, since the reader places every call by its marker.
+    at(
+      "insert a call with an end and no output",
+      {
+        source: "agent",
+        content: [{ type: "action", action_id: "call-t" }],
+        actions: [
+          {
+            action_id: "call-t",
+            name: "shell",
+            arguments: { command: "pwd" },
+            start_time: "2026-03-04T23:00:01.000Z",
+            end_time: "2026-03-04T23:00:02.000Z",
+          },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].actions[0].end_time"],
+    ),
+    at(
+      "insert a response whose only call no marker names",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Checking." }],
+        actions: [
+          { action_id: "call-n", name: "shell", arguments: { command: "pwd" }, output: [exited] },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].actions"],
+    ),
+    at(
+      "insert a response with a call no marker names beside a marked one",
+      {
+        source: "agent",
+        content: [
+          { type: "text", text: "Checking." },
+          { type: "action", action_id: "call-m" },
+        ],
+        actions: [
+          { action_id: "call-m", name: "shell", arguments: { command: "pwd" }, output: [exited] },
+          { action_id: "call-n", name: "shell", arguments: { command: "ls" }, output: [exited] },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].actions[1]"],
+    ),
+    at(
+      "insert a response whose markers sit out of the calls' order",
+      {
+        source: "agent",
+        content: [
+          { type: "action", action_id: "call-b" },
+          { type: "action", action_id: "call-a" },
+        ],
+        actions: [
+          { action_id: "call-a", name: "shell", arguments: { command: "a" }, output: [exited] },
+          { action_id: "call-b", name: "shell", arguments: { command: "b" }, output: [exited] },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].content[1]", "steps[1].actions[0]"],
+    ),
+    // A compacted line holds its summary; a compaction naming none goes whole, an empty one standing in else.
+    at("insert a compaction with no summary", { source: "system", compaction: {} }, ["steps[1]"]),
+    // The rollout tells the harness's message from a person's by the role and the text's opening: a person's
+    // step made of block texts alone, and the harness's user-role block beside a plain text, read back as the
+    // other's, so each goes whole; a person's text that opens with the AGENTS.md heading and goes on stands.
+    at(
+      "insert a user step whose only text opens a harness block",
+      {
+        source: "user",
+        content: [{ type: "text", text: "<environment_context>\n  <cwd>/x</cwd>" }],
+      },
+      ["steps[1]"],
+    ),
+    at(
+      "insert a system step with a user-role block beside a plain text",
+      {
+        source: "system",
+        content: [
+          { type: "text", text: "<environment_context>\n  <cwd>/x</cwd>" },
+          { type: "text", text: "And a note." },
+        ],
+      },
+      ["steps[1]"],
+    ),
+    at(
+      "insert a user step whose text opens with the AGENTS.md heading and goes on, beside a block",
+      {
+        source: "user",
+        content: [
+          { type: "text", text: AGENTS_CHECKLIST },
+          { type: "text", text: "<environment_context>\n  <cwd>/x</cwd>" },
+        ],
+      },
+      [],
+    ),
+    // JSON spells a negative zero as 0, so one anywhere the file is written goes by its path.
+    at(
+      "insert a call whose arguments hold a negative zero",
+      {
+        source: "agent",
+        content: [{ type: "action", action_id: "call-z" }],
+        actions: [
+          { action_id: "call-z", name: "shell", arguments: { x: -0, y: 0 }, output: [exited] },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].actions[0].arguments.x"],
+    ),
+    // The rollout indexes usage records by response id: a second step naming one goes by its path and takes a
+    // minted id.
+    {
+      name: "insert two responses naming one response id",
+      document: inserting(
+        inserting(document, 1, {
+          source: "agent",
+          content: [{ type: "text", text: "Second." }],
+          metrics: { input_tokens: 3, output_tokens: 1, response_id: "resp_twice" },
+        }),
+        1,
+        {
+          source: "agent",
+          content: [{ type: "text", text: "First." }],
+          metrics: { input_tokens: 2, output_tokens: 1, response_id: "resp_twice" },
+        },
+      ),
+      refused: ["steps[2].metrics.response_id"],
+    },
+    at(
+      "insert a user step with an image by digest and a URL beside it",
+      image({ ...pixel.source, uri: "https://example.com/dot.png" }),
+      ["steps[1].content[0].source.uri"],
+      pixel.document,
+    ),
+    at(
+      "insert a user step with an image by digest sized otherwise",
+      image({ ...pixel.source, size_bytes: 1 }),
+      ["steps[1].content[0].source.size_bytes"],
+      pixel.document,
+    ),
+    at(
+      "insert a user step with an image by a digest the document holds no bytes for",
+      image(pixel.source),
+      ["steps[1].content[0]"],
+    ),
+    at(
+      "insert a user step with an image by data URL typed otherwise",
+      image({ uri: DOT_PNG_URL, media_type: "image/jpeg" }),
+      ["steps[1].content[0]"],
+    ),
+    at(
+      "insert a user step with an image by base64 data URL sized otherwise",
+      image({ uri: DOT_PNG_URL, media_type: "image/png", size_bytes: 1 }),
+      ["steps[1].content[0].source.size_bytes"],
+    ),
+    at(
+      "insert a user step with an image by a data URL that is not base64, sized",
+      image({ uri: "data:image/svg+xml,<svg/>", media_type: "image/svg+xml", size_bytes: 5 }),
+      ["steps[1].content[0].source.size_bytes"],
+    ),
+    at(
+      "insert a user step with an image by base64 data URL, typed and sized as its bytes",
+      image({ uri: DOT_PNG_URL, media_type: "image/png", size_bytes: DOT_PNG.byteLength }),
+      [],
+    ),
+    at(
+      "insert a call whose exit line is followed by a typed URL image, errored false",
+      exitedThenImage(false),
+      ["steps[1].actions[0].output[1]", "steps[1].actions[0].errored"],
+    ),
+    at(
+      "insert a call whose exit line is followed by a typed URL image, errored true",
+      exitedThenImage(true),
+      ["steps[1].actions[0].output[1]"],
+    ),
+    at(
+      "insert a user step carrying a compaction and metrics",
+      {
+        source: "user",
+        content: [{ type: "text", text: "Summed up." }],
+        compaction: { summary: "s" },
+        metrics: { input_tokens: 1, output_tokens: 1 },
+      },
+      ["steps[1].compaction", "steps[1].metrics"],
+    ),
+    at(
+      "insert a failed call with a data part behind its exit line, errored false",
+      failing(false),
+      ["steps[1].actions[0].output[1]", "steps[1].actions[0].errored"],
+    ),
+    at("insert a failed call with a data part behind its exit line, errored true", failing(true), [
+      "steps[1].actions[0].output[1]",
+    ]),
+    // The call's own error is under a record refused whole, so it is not named.
+    at(
+      "insert a user step with actions and a marker naming none of them",
+      {
+        source: "user",
+        content: [
+          { type: "action", action_id: "call-none" },
+          { type: "text", text: "Do it." },
+        ],
+        actions: [
+          {
+            action_id: "call-u",
+            name: "shell",
+            arguments: { command: "x" },
+            error: { message: "it broke" },
+          },
+        ],
+      },
+      ["steps[1].actions", "steps[1].content[0]"],
+    ),
+    at(
+      "insert a user step with a reasoning part",
+      {
+        source: "user",
+        content: [
+          { type: "reasoning", reasoning: { text: "hm" } },
+          { type: "text", text: "Hi." },
+        ],
+      },
+      ["steps[1].content[0]"],
+    ),
+    at(
+      "insert a response with a zero cache count",
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Counted." }],
+        metrics: { input_tokens: 2, output_tokens: 1, cache_read_tokens: 0 },
+      },
+      ["steps[1].metrics.cache_read_tokens"],
+    ),
+    at(
+      "insert a user step with an image by URL, typed and sized",
+      image({ uri: "https://example.com/dot.png", media_type: "image/png", size_bytes: 68 }),
+      ["steps[1].content[0]"],
+    ),
+    at(
+      "insert a user step with an image by URL of the unknown type, sized",
+      image({ uri: "https://example.com/dot.png", media_type: "image/*", size_bytes: 68 }),
+      ["steps[1].content[0].source.size_bytes"],
+    ),
+    at(
+      "insert a user step with an image by digest whose media type carries parameters",
+      image({ ...pixel.source, media_type: "image/png;charset=binary" }),
+      ["steps[1].content[0]"],
+      pixel.document,
+    ),
+    // The blob's data URL is read back by the one decoder: a comma ends the head, a slash past the first or a
+    // bare type is no media type, and a fragment mark (a token character) ends the URL, so none of these comes
+    // back as given.
+    at(
+      "insert a user step with an image by digest whose media type carries a comma",
+      image({ ...pixel.source, media_type: "image/png,extra" }),
+      ["steps[1].content[0]"],
+      pixel.document,
+    ),
+    at(
+      "insert a user step with an image by digest whose media type has a second slash",
+      image({ ...pixel.source, media_type: "image/a/b" }),
+      ["steps[1].content[0]"],
+      pixel.document,
+    ),
+    at(
+      "insert a user step with an image by digest whose media type names no subtype",
+      image({ ...pixel.source, media_type: "image/" }),
+      ["steps[1].content[0]"],
+      pixel.document,
+    ),
+    at(
+      "insert a user step with an image by digest whose media type carries a fragment mark",
+      image({ ...pixel.source, media_type: "image/a#b" }),
+      ["steps[1].content[0]"],
+      pixel.document,
+    ),
+    at(
+      "insert a response with a marker naming no call, under another namespace's extension",
+      {
+        source: "agent",
+        content: [
+          { type: "text", text: "Ran." },
+          { type: "action", action_id: "call-none", extensions: { "com.example": { k: 1 } } },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].content[1]"],
+    ),
+    at(
+      "insert a user step carrying an extension under a namespace an identifier spells",
+      {
+        source: "user",
+        content: [{ type: "text", text: "Hi." }],
+        extensions: { example: { k: 1 } },
+      },
+      ["steps[1].extensions"],
+    ),
+    at(
+      "insert a response with two markers naming one call",
+      {
+        source: "agent",
+        content: [
+          { type: "action", action_id: "call-r" },
+          { type: "text", text: "Ran." },
+          { type: "action", action_id: "call-r" },
+        ],
+        actions: [
+          { action_id: "call-r", name: "shell", arguments: { command: "x" }, output: [exited] },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[1].content[2]"],
+    ),
+    // The base step is the source of the base instructions on the document the drops leave: a marked base text
+    // on a compaction goes with the compaction's content, so the mirror is judged against the base step alone.
+    {
+      name: "insert a compaction carrying two marked base texts before the base step",
+      document: inserting(document, 0, {
+        source: "system",
+        compaction: { summary: "s" },
+        content: [marked("Other instructions."), marked("More instructions.")],
+      }),
+      refused: ["steps[0].content"],
+    },
+    {
+      name: "insert a compaction carrying one marked base text before the base step",
+      document: inserting(document, 0, {
+        source: "system",
+        compaction: { summary: "s" },
+        content: [marked("Other instructions.")],
+      }),
+      refused: ["steps[0].content"],
+    },
+    // The compaction's marked text goes with its content; a mirror that matches it still contradicts the base
+    // step that survives, so the mirror goes with the content wherever the fixture has a base step.
+    {
+      name: "insert a compaction carrying the mirror's text as a marked base text before a differing base step",
+      document: withRoot(
+        inserting(document, 0, {
+          source: "system",
+          compaction: { summary: "s" },
+          content: [marked("Other instructions.")],
+        }),
+        (own) => ({
+          ...own,
+          trajectory: {
+            ...own.trajectory,
+            agent: { ...own.trajectory.agent, system_instructions: "Other instructions." },
+          },
+        }),
+      ),
+      refused: ["steps[0].content", ...(baseAt === -1 ? [] : ["agent.system_instructions"])],
+    },
+    {
+      name: "insert a response carrying the mirror's text as a marked base part, with no metrics, before a response",
+      document: withRoot(
+        inserting(
+          inserting(document, 0, {
+            source: "agent",
+            content: [{ type: "text", text: "Second." }],
+            metrics: { input_tokens: 3, output_tokens: 1 },
+          }),
+          0,
+          { source: "agent", content: [marked("Other instructions.")] },
+        ),
+        (own) => ({
+          ...own,
+          trajectory: {
+            ...own.trajectory,
+            agent: { ...own.trajectory.agent, system_instructions: "Other instructions." },
+          },
+        }),
+      ),
+      refused: ["steps[0]", ...(baseAt === -1 ? [] : ["agent.system_instructions"])],
+    },
+    ...(custom === -1
+      ? []
+      : [
+          {
+            name: "give the retained custom call an argument past its input",
+            document: replacing(document, custom, (step) => ({
+              ...step,
+              actions: (step.actions ?? []).map((action) => ({
+                ...action,
+                arguments: { ...action.arguments, extra: true },
+              })),
+            })),
+            refused: [`steps[${custom}].actions[0].arguments.extra`],
+          },
+          {
+            name: "give the retained custom call an argument under an empty key",
+            document: replacing(document, custom, (step) => ({
+              ...step,
+              actions: (step.actions ?? []).map((action) => ({
+                ...action,
+                arguments: { ...action.arguments, "": true },
+              })),
+            })),
+            refused: [`steps[${custom}].actions[0].arguments[""]`],
+          },
+          {
+            name: "give the retained custom call an argument under a key with a dot",
+            document: replacing(document, custom, (step) => ({
+              ...step,
+              actions: (step.actions ?? []).map((action) => ({
+                ...action,
+                arguments: { ...action.arguments, "x.y": 1 },
+              })),
+            })),
+            refused: [`steps[${custom}].actions[0].arguments["x.y"]`],
+          },
+          {
+            name: "give the retained custom call an input that is no string",
+            document: replacing(document, custom, (step) => ({
+              ...step,
+              actions: (step.actions ?? []).map((action) => ({
+                ...action,
+                arguments: { input: { x: 1 } },
+              })),
+            })),
+            refused: [
+              `steps[${custom}].actions`,
+              `steps[${custom}].content[${customMarker}]`,
+              `steps[${custom}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+            ],
+          },
+          {
+            name: "delete the retained custom call's arguments",
+            document: replacing(document, custom, (step) => ({
+              ...step,
+              actions: (step.actions ?? []).map(({ arguments: _input, ...action }) => action),
+            })),
+            refused: [
+              `steps[${custom}].actions`,
+              `steps[${custom}].content[${customMarker}]`,
+              `steps[${custom}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+            ],
+          },
+          {
+            name: "mark the retained custom call twice and take its input away",
+            document: replacing(document, custom, (step) => ({
+              ...step,
+              content: [
+                ...(step.content ?? []),
+                { type: "action", action_id: step.actions?.[0]?.action_id ?? "" },
+              ],
+              actions: (step.actions ?? []).map(({ arguments: _input, ...action }) => action),
+            })),
+            refused: [
+              `steps[${custom}].actions`,
+              `steps[${custom}].content[${customMarker}]`,
+              `steps[${custom}].content[${stepsOf(document)[custom]?.content?.length}]`,
+              `steps[${custom}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+            ],
+          },
+        ]),
+  ];
+}
 
 /** Every case the vocabulary yields for one fixture, by family. */
 function casesOf(document: SessionDocument): Record<string, Case[]> {
@@ -2235,100 +2407,8 @@ function casesOf(document: SessionDocument): Record<string, Case[]> {
     list: listCases(document, steps.length),
     trajectory: trajectoryCases(document),
     atif: atifCases(document),
+    kinds: kindCases(document),
   };
-}
-
-// The store tells two responses apart by the usage record or the output between them (GAPS `responses-apart`):
-// an agent step without either, followed by another agent step (every agent step writes at least one item, an
-// empty message when it has nothing else), is refused rather than written.
-function responsesApart(steps: readonly Step[]): boolean {
-  return steps.some(
-    (step, index) =>
-      step.source === "agent" &&
-      step.metrics === undefined &&
-      !(step.actions ?? []).some((action) => action.output !== undefined) &&
-      steps[index + 1]?.source === "agent",
-  );
-}
-
-// A base part whose text the agent's mirror contradicts is refused by both the writer and the derivation.
-function mirrorContradicts(document: SessionDocument): boolean {
-  const [root] = document.trajectory.trajectories;
-  if (root === undefined) return false;
-
-  const part = root.steps
-    .flatMap((step) => step.content ?? [])
-    .find((own) => extensionOf<PartExtension>(own)?.injected?.kind === "base_instructions");
-  const mirror = root.trajectory.agent.system_instructions;
-
-  return part?.type === "text" && mirror !== undefined && part.text !== mirror;
-}
-
-// What the writer refuses by name: a model field past the name (past the provider on the trajectory's), actions
-// on a step that is neither the model's nor a compaction, an action part naming no action, and a kept usage
-// record whose step dropped its model or response id.
-function unrepresentable(document: SessionDocument): string | undefined {
-  const [root] = document.trajectory.trajectories;
-  const agentExtra = Object.keys(root?.trajectory.agent.model ?? {}).filter(
-    (key) => key !== "name" && key !== "provider",
-  );
-  if (agentExtra.length > 0) return `the trajectory's agent carries model.${agentExtra[0]}`;
-
-  for (const [index, step] of stepsOf(document).entries()) {
-    const refused = unrepresentableStep(step, index);
-    if (refused !== undefined) return refused;
-  }
-
-  return undefined;
-}
-
-function unrepresentableStep(step: Step, index: number): string | undefined {
-  const extra = Object.keys(step.model ?? {}).filter((key) => key !== "name");
-  if (extra.length > 0) return `step ${index} carries model.${extra[0]}`;
-
-  const acting = (step.actions?.length ?? 0) > 0;
-  if (step.source !== "agent" && step.compaction === undefined && acting)
-    return `step ${index} is not the model's and carries actions`;
-
-  const unnamed = (step.content ?? []).find(
-    (part) =>
-      part.type === "action" && !(step.actions ?? []).some((a) => a.action_id === part.action_id),
-  );
-  if (unnamed?.type === "action")
-    return `action part "${unnamed.action_id}" names no action of its step`;
-
-  const keptUsage = extensionOf<StepExtension>(step)?.usage !== undefined;
-  const dropped = step.model?.name === undefined || step.metrics?.response_id === undefined;
-
-  return step.source === "agent" && step.metrics !== undefined && keptUsage && dropped
-    ? "needs the step's metrics.response_id and model.name"
-    : undefined;
-}
-
-/** The refusal the writer owes an edited document, when it owes one. */
-function expectedRefusal(edited: SessionDocument): string | undefined {
-  if (mirrorContradicts(edited)) return "base instructions differ";
-
-  const refused = unrepresentable(edited);
-  if (refused !== undefined) return refused;
-
-  return responsesApart(stepsOf(edited))
-    ? "two agent steps in a row where the first has no metrics and no tool output"
-    : undefined;
-}
-
-async function runCase(home: string, edited: SessionDocument): Promise<void> {
-  const refusal = expectedRefusal(edited);
-  if (refusal !== undefined) {
-    await expect(write(edited, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(refusal);
-    return;
-  }
-
-  const written = await writeInto(home, edited);
-  const back = await read(written.path);
-  expectReadsBackAs(back, edited, written.lines);
-  const keptIds = keptIdsOf(edited);
-  expect(derivation(back, keptIds)).toEqual(derivation(edited, keptIds));
 }
 
 const DOCUMENTS = new Map(
@@ -2352,6 +2432,7 @@ test("every family yields cases for every fixture that has the shape it edits", 
       list: true,
       trajectory: true,
       atif: true,
+      kinds: true,
     };
     for (const [family, cases] of Object.entries(families)) {
       expect([name, family, cases.length > 0]).toEqual([
@@ -2367,9 +2448,9 @@ for (const [name, families] of VOCABULARY) {
   for (const [family, cases] of Object.entries(families)) {
     test(`${name}: every ${family} edit alone writes a file that holds the invariants, reads back as edited, and derives the same request`, async () => {
       await withHome(async (home) => {
-        for (const [index, { name: caseName, document }] of cases.entries()) {
+        for (const [index, { name: caseName, document, refused }] of cases.entries()) {
           try {
-            await runCase(join(home, String(index)), document);
+            await runCase(join(home, String(index)), document, refused);
           } catch (error) {
             throw new Error(`${caseName}: ${(error as Error).message}`, { cause: error });
           }
@@ -2378,446 +2459,3 @@ for (const [name, families] of VOCABULARY) {
     });
   }
 }
-
-/** The ids of a file's items, in file order. */
-function itemIds(lines: readonly Line[]): string[] {
-  return items(lines).flatMap((item) => (typeof item.id === "string" ? [item.id] : []));
-}
-
-/** The string under `key` of each line of `type`, in file order; a line without one is a defect of the file. */
-function idsOf(lines: readonly Line[], type: string, key: string): string[] {
-  return lines
-    .filter((line) => line.type === type)
-    .map((line) => {
-      const id = line.payload[key];
-      if (typeof id !== "string") throw new Error(`a ${type} line without a string ${key}`);
-
-      return id;
-    });
-}
-
-// The writer's ids are a function of a step's place, so a step inserted before a retained one would mint the id
-// that retained one took at the earlier write; the retained ids are reserved first, and the minted one moves on.
-test("a fresh step inserted before a retained one takes an id of its own, and the retained ids stand in their order", async () => {
-  const given = foreign("text-turn.atif.jsonl");
-  await withHome(async (home) => {
-    const first = await writeInto(join(home, "1"), given);
-    const readBack = await read(first.path);
-    const edited = inserting(readBack, 0, {
-      source: "user",
-      content: [{ type: "text", text: "Before all." }],
-    });
-    const second = await writeInto(join(home, "2"), edited);
-    const before = itemIds(first.lines);
-    const after = itemIds(second.lines);
-
-    expect(after.slice(1)).toEqual(before);
-    expect(before).not.toContain(after[0]);
-  });
-});
-
-// The writer mints a usage record's response id and a compaction's response id by the step's place too, so a
-// step inserted before a retained one would mint the id that retained one took; those ids are reserved as well.
-test("a usage record or a compaction inserted before a retained one takes a response id of its own, and the retained one keeps its id at its new place", async () => {
-  const given = foreign("text-turn.atif.jsonl");
-  const counted = (text: string): Step => ({
-    source: "agent",
-    content: [{ type: "text", text }],
-    metrics: { input_tokens: 7, output_tokens: 2 },
-  });
-  const compaction = (summary: string): Step => ({ source: "system", compaction: { summary } });
-  const base = withSteps(given, (steps) => [
-    ...steps.filter((step) => step.source === "user").slice(0, 1),
-    counted("First count."),
-    compaction("First summary."),
-  ]);
-  await withHome(async (home) => {
-    const first = await writeInto(join(home, "1"), base);
-    const readBack = await read(first.path);
-    // The inserted count takes the retained count's place (1) and the inserted compaction the retained
-    // compaction's (2): each would mint the id the retained one took at the first write.
-    const edited = inserting(
-      inserting(readBack, 1, counted("Inserted count.")),
-      2,
-      compaction("Inserted summary."),
-    );
-    const second = await writeInto(join(home, "2"), edited);
-    const [retainedResponse] = idsOf(first.lines, "token_usage_record", "response_id");
-    const [retainedCompaction] = idsOf(first.lines, "compacted", "compaction_response_id");
-    const responses = idsOf(second.lines, "token_usage_record", "response_id");
-    const compactions = idsOf(second.lines, "compacted", "compaction_response_id");
-
-    expect(responses).toHaveLength(2);
-    expect(responses[1]).toBe(retainedResponse ?? "");
-    expect(responses[0]).not.toBe(retainedResponse);
-    expect(compactions).toHaveLength(2);
-    expect(compactions[1]).toBe(retainedCompaction ?? "");
-    expect(compactions[0]).not.toBe(retainedCompaction);
-  });
-});
-
-// A step's own `metrics.response_id` is written as given, so a fresh counted step before it would mint that very
-// id; the given ids are reserved like the ones read from a rollout.
-test("a fresh counted step before a step that names the response id the fresh one would mint takes another id, and the named one stands", async () => {
-  const given = foreign("text-turn.atif.jsonl");
-  const user = withSteps(given, (steps) =>
-    steps.filter((step) => step.source === "user").slice(0, 1),
-  );
-  const counted = (text: string, responseId?: string): Step => ({
-    source: "agent",
-    content: [{ type: "text", text }],
-    metrics: {
-      input_tokens: 7,
-      output_tokens: 2,
-      ...(responseId === undefined ? {} : { response_id: responseId }),
-    },
-  });
-  await withHome(async (home) => {
-    const alone = await writeInto(
-      join(home, "1"),
-      withSteps(user, (steps) => [...steps, counted("Fresh.")]),
-    );
-    const [minted] = idsOf(alone.lines, "token_usage_record", "response_id");
-    if (minted === undefined) throw new Error("no usage record");
-    const both = await writeInto(
-      join(home, "2"),
-      withSteps(user, (steps) => [...steps, counted("Fresh."), counted("Given.", minted)]),
-    );
-    const ids = idsOf(both.lines, "token_usage_record", "response_id");
-
-    expect(ids).toHaveLength(2);
-    expect(ids[1]).toBe(minted);
-    expect(ids[0]).not.toBe(minted);
-  });
-});
-
-// A usage record no response claimed stays a context line the writer writes back as read; it may carry the very
-// id a fresh counted step at its place would mint, so the context lines' ids are reserved like the steps'.
-test("a kept usage record no response claimed keeps its response id, and a fresh counted step at its place takes another", async () => {
-  const given = foreign("text-turn.atif.jsonl");
-  const user = withSteps(given, (steps) =>
-    steps.filter((step) => step.source === "user").slice(0, 1),
-  );
-  const counted: Step = {
-    source: "agent",
-    content: [{ type: "text", text: "Fresh." }],
-    metrics: { input_tokens: 7, output_tokens: 2 },
-  };
-  await withHome(async (home) => {
-    const learned = await writeInto(
-      join(home, "1"),
-      withSteps(user, (steps) => [...steps, counted]),
-    );
-    const record = learned.lines.find((line) => line.type === "token_usage_record");
-    const minted = record?.payload.response_id;
-    if (record === undefined || typeof minted !== "string") throw new Error("no usage record");
-    const alone = await writeInto(join(home, "2"), user);
-    const last = alone.lines.at(-1);
-    if (last === undefined) throw new Error("an empty file");
-    // Appended after the user message, the record finds no open response and reads back as a context line.
-    appendFileSync(alone.path, `${JSON.stringify({ ...record, ordinal: last.ordinal + 1 })}\n`);
-    const readBack = await read(alone.path);
-    const both = await writeInto(join(home, "3"), inserting(readBack, 1, counted));
-    const ids = idsOf(both.lines, "token_usage_record", "response_id");
-
-    expect(ids).toHaveLength(2);
-    expect(ids.filter((id) => id === minted)).toHaveLength(1);
-    expect(new Set(ids).size).toBe(2);
-  });
-});
-
-// A changed message is the ATIF's rendering under its retained id: the original's status and passthrough described
-// the content as it was, and a profile's exemplar from a live rollout carries the one that described its own.
-test("an edited or emptied message is written from the ATIF under its retained id alone, the passthrough of the original and of the exemplar left behind, while an untouched message keeps its own", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const generated = {
-    ...PROFILE,
-    exemplars: await exemplars({
-      sessionId: "",
-      paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
-    }),
-  };
-  const agentEdited = (edit: (step: Step) => Step) =>
-    withSteps(document, (steps) =>
-      steps.map((step) => (step.source === "agent" ? edit(step) : step)),
-    );
-  const retexted = agentEdited((step) => ({
-    ...step,
-    content: (step.content ?? []).map((part) =>
-      part.type === "text" ? { ...part, text: "Hello from the edit." } : part,
-    ),
-  }));
-  const emptied = agentEdited((step) => ({ ...step, content: [] }));
-  const assistant = (lines: readonly Line[]) =>
-    items(lines).find((item) => item.role === "assistant");
-  const rendered = (content: unknown[]) => ({
-    type: "message",
-    status: "completed",
-    id: "msg_asst_1",
-    role: "assistant",
-    content,
-  });
-  await withHome(async (home) => {
-    for (const [name, profile] of [
-      ["fixture", PROFILE],
-      ["generated", generated],
-    ] as const) {
-      const same = await writeInto(join(home, name, "1"), document, WORKSPACE, profile);
-      const changed = await writeInto(join(home, name, "2"), retexted, WORKSPACE, profile);
-      const cleared = await writeInto(join(home, name, "3"), emptied, WORKSPACE, profile);
-
-      expect([name, assistant(same.lines)]).toEqual([
-        name,
-        expect.objectContaining({
-          id: "msg_asst_1",
-          internal_chat_message_metadata_passthrough: expect.objectContaining({
-            content_item_kinds: ["unknown"],
-          }),
-        }),
-      ]);
-      expect([name, assistant(changed.lines)]).toEqual([
-        name,
-        rendered([{ type: "output_text", text: "Hello from the edit." }]),
-      ]);
-      expect([name, assistant(cleared.lines)]).toEqual([name, rendered([])]);
-    }
-  });
-});
-
-test("one document with a start time written twice gives the same file, and is the same document after", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
-  const edited = inserting(document, 4, {
-    source: "agent",
-    content: [{ type: "text", text: "Counted first." }],
-    metrics: { input_tokens: 9, output_tokens: 2 },
-    start_time: "2026-03-04T13:00:00.500Z",
-    end_time: "2026-03-04T13:00:00.600Z",
-  });
-  const before = JSON.stringify(edited.trajectory);
-  const uuids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
-  await withHome(async (home) => {
-    const first = await writeInto(join(home, "1"), edited);
-    const second = await writeInto(join(home, "2"), edited);
-
-    expect(readFileSync(second.path, "utf8").replace(uuids, "(uuid)")).toBe(
-      readFileSync(first.path, "utf8").replace(uuids, "(uuid)"),
-    );
-    expect(JSON.stringify(edited.trajectory)).toBe(before);
-  });
-});
-
-test("a part prepended before the base instructions part leaves session_meta's base instructions the base text", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const prepended = replacing(document, 0, (step) => ({
-    ...step,
-    content: [{ type: "text", text: "A note before." }, ...(step.content ?? [])],
-  }));
-  await withHome(async (home) => {
-    const { lines } = await writeInto(home, prepended);
-
-    expect(lines[0]?.payload.base_instructions).toMatchObject({
-      text: "You are an example coding agent.",
-    });
-    expect(items(lines)[0]?.content).toEqual([
-      { type: "input_text", text: "A note before." },
-      { type: "input_text", text: "You are an example coding agent." },
-    ]);
-  });
-});
-
-test("a reasoning part that says nothing about being a summary is the full text: written as content, read back as such", async () => {
-  const document = withSteps(foreign("text-turn.atif.jsonl"), (steps) => [
-    ...steps,
-    {
-      source: "agent",
-      content: [
-        { type: "reasoning", reasoning: { text: "Full thought." } },
-        { type: "text", text: "Said." },
-      ],
-      metrics: { input_tokens: 4, output_tokens: 1 },
-      start_time: "2026-01-02T10:00:04Z",
-      end_time: "2026-01-02T10:00:04Z",
-    },
-  ]);
-  await withHome(async (home) => {
-    const written = await writeInto(home, document);
-    const reasoning = items(written.lines).find((item) => item.type === "reasoning");
-    const back = await read(written.path);
-    const part = back.trajectory.trajectories[0]?.steps.at(-1)?.content?.[0];
-
-    expect(reasoning).toMatchObject({
-      summary: [],
-      content: [{ type: "reasoning_text", text: "Full thought." }],
-    });
-    expect(part).toMatchObject({ type: "reasoning", reasoning: { text: "Full thought." } });
-    expect((part as { reasoning: { summarized?: boolean } }).reasoning.summarized).toBeUndefined();
-  });
-});
-
-test("a changed trajectory id reaches the file name, session_meta, and every kept line that names the thread", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
-  const [root] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  const id = "00000000-0000-4000-8000-00000000ffff";
-  const renamed: SessionDocument = {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...root, trajectory_id: id }],
-      extensions: document.trajectory.extensions.map((entry) => ({ ...entry, trajectory_id: id })),
-    },
-  };
-  await withHome(async (home) => {
-    const written = await writeInto(home, renamed);
-    const named = written.lines.flatMap((line) => {
-      const payload = line.payload;
-      const item = payload.item as Record<string, unknown> | undefined;
-
-      return [payload.thread_id, payload.session_id, item?.thread_id].filter(
-        (value) => value !== undefined,
-      );
-    });
-
-    expect(written.sessionId).toBe(id);
-    expect(basename(written.path)).toContain(id);
-    expect(written.lines[0]?.payload).toMatchObject({ id, session_id: id });
-    expect(named.length).toBeGreaterThan(3);
-    expect(new Set(named)).toEqual(new Set([id]));
-  });
-});
-
-test("metrics removed from the last response write no usage record; removed from one followed by another response, the file is refused", async () => {
-  const document = await read(join(FIXTURES, "two-answers.jsonl"));
-  const without = (at: number) =>
-    withSteps(document, (steps) =>
-      steps.map((step, index) => {
-        if (index !== at) return step;
-
-        const { metrics: _metrics, ...rest } = step;
-
-        return rest;
-      }),
-    );
-  await withHome(async (home) => {
-    const { lines } = await writeInto(home, without(4));
-    const records = lines
-      .filter((line) => line.type === "token_usage_record")
-      .map((line) => line.payload.response_id);
-
-    expect(records).toEqual(["resp_0001"]);
-    await expect(
-      write(without(3), PROFILE, { home: join(home, "refused"), workspace: WORKSPACE }),
-    ).rejects.toThrow("two agent steps in a row where the first has no metrics and no tool output");
-  });
-});
-
-test("a part the store has no form for, and a profile without the exemplar a step needs, are refused by name", async () => {
-  const document = foreign("text-turn.atif.jsonl");
-  const { exemplars: _exemplars, ...rest } = PROFILE;
-  const withoutExemplars = { ...rest, exemplars: {} } as Profile;
-  const withData = withSteps(document, (steps) => [
-    ...steps,
-    { source: "agent", content: [{ type: "data", data: { answer: 42 } }] },
-  ]);
-  await withHome(async (home) => {
-    await expect(write(document, withoutExemplars, { home, workspace: WORKSPACE })).rejects.toThrow(
-      'no exemplar "session_meta"',
-    );
-    await expect(write(withData, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
-      'a "data" part has no Codex item',
-    );
-    await expect(
-      write({ ...document, trajectory: { ...document.trajectory, trajectories: [] } }, PROFILE, {
-        home,
-        workspace: WORKSPACE,
-      }),
-    ).rejects.toThrow("the document holds no trajectory");
-  });
-});
-
-/** The step with its first kept item's id blanked. */
-function withBlankItemId(step: Step): Step {
-  const own = extensionOf<StepExtension>(step);
-  const [kept, ...rest] = own?.items ?? [];
-  if (own === undefined || kept === undefined) throw new Error("the step keeps an item");
-
-  const items = [{ ...kept, item: { ...kept.item, id: "" } }, ...rest];
-
-  return {
-    ...step,
-    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { ...own, items } as unknown as JsonObject },
-  };
-}
-
-/** The compaction step with its summary entry's id blanked. */
-function withBlankSummaryId(step: Step): Step {
-  const compacted = extensionOf<CompactionExtension>(step)?.compacted;
-  const history = compacted?.payload.replacement_history ?? [];
-  const summary = history.at(-1);
-  if (compacted === undefined || summary === undefined) throw new Error("the step is a compaction");
-
-  const payload = {
-    ...compacted.payload,
-    replacement_history: [...history.slice(0, -1), { ...summary, id: "" }],
-  };
-
-  return {
-    ...step,
-    extensions: {
-      [VERBATIM_EXTENSION_NAMESPACE]: {
-        compacted: { ...compacted, payload },
-      } as unknown as JsonObject,
-    },
-  };
-}
-
-// The base item (outside every history) gets an empty id, and so does the summary entry: with the lookup keyed on
-// the string alone the summary would inherit the base item's number 1; keyed on a non-empty id it takes the next.
-test("an empty id retains nothing: a summary entry with an empty id takes a new number, never a blank line's", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
-  const blanked = withSteps(document, (steps) =>
-    steps.map((step, index) => {
-      if (index === 0) return withBlankItemId(step);
-
-      return index === 5 ? withBlankSummaryId(step) : step;
-    }),
-  );
-  await withHome(async (home) => {
-    const { lines } = await writeInto(home, blanked);
-    const entries = lines.find((line) => line.type === "compacted")?.payload
-      .replacement_history_metadata as { history_sequence: number }[];
-
-    expect(lines[1]?.payload.id).toBe("");
-    expect(entries.map((entry) => entry.history_sequence)).toEqual([2, 3, 4, 6]);
-  });
-});
-
-test("a kept call that sits after its step's usage line is no longer in file order: the step writes by the cursor and reads back as one", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
-  const moved = withSteps(document, (steps) =>
-    steps.map((step, index) => {
-      if (index !== 4) return step;
-
-      const own = extensionOf<StepExtension>(step);
-      const usage = own?.usage?.line.ordinal;
-      if (own === undefined || usage === undefined) throw new Error("step 4 keeps a usage record");
-
-      const items = own.items.map((kept, i) =>
-        i === own.items.length - 1 ? { ...kept, line: { ...kept.line, ordinal: usage + 1 } } : kept,
-      );
-
-      return {
-        ...step,
-        extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { ...own, items } as unknown as JsonObject },
-      };
-    }),
-  );
-  await withHome(async (home) => {
-    const written = await writeInto(home, moved);
-    const back = await read(written.path);
-
-    expectReadsBackAs(back, moved);
-    expect(stepsOf(back)).toHaveLength(stepsOf(document).length);
-  });
-});

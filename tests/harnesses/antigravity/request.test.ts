@@ -5,6 +5,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
+import { UnwritableDocumentError } from "../../../src/atif/model.ts";
 import {
   deriveRequest,
   unstableSpan,
@@ -238,11 +239,23 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
     const turn = { type: "user", text: "Hi." } as const;
 
     expect(() => deriveRequest(nameless, profile, turn, placement, {})).toThrow("names no model");
-    expect(() => deriveRequest(none, profile, turn, placement, values)).toThrow(
-      "one trajectory per conversation; the document has 0",
+    // A meta-only document is unwritable the way every plug-in says it, with the model given so modelOf is not
+    // what finds out: the shared class, so the CLI exits 1 as it does for the other harnesses, not 2.
+    const unwritable = (run: () => unknown): string => {
+      try {
+        run();
+      } catch (error) {
+        if (error instanceof UnwritableDocumentError) return error.message;
+        throw error;
+      }
+
+      throw new Error("derived a request from a document with no trajectory");
+    };
+    expect(unwritable(() => deriveRequest(none, profile, turn, placement, values))).toBe(
+      "verbatim cannot write the document: the document holds no trajectory",
     );
-    expect(() => deriveRequest(doubled, profile, turn, placement, values)).toThrow(
-      "one trajectory per conversation; the document has 2",
+    expect(unwritable(() => deriveRequest(doubled, profile, turn, placement, values))).toBe(
+      "verbatim cannot write the document: antigravity derives one trajectory per conversation; the document has 2",
     );
     expect(() =>
       deriveRequest(document, uncompacted, { type: "compact" }, placement, values),

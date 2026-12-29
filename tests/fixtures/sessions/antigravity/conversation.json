@@ -213,7 +213,8 @@
         },
         "error": {
           "short_error": "file does not exist",
-          "full_error": "file does not exist"
+          "full_error": "file does not exist",
+          "error_code": 5
         },
         "generic": {
           "args": {

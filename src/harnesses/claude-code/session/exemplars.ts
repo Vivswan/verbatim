@@ -12,8 +12,11 @@ import type { Exemplars } from "../../../profile/records.ts";
 import {
   type AttachmentRow,
   type Block,
+  COMPACT_SUMMARY_KIND,
+  META_KIND,
   type Row,
   SESSION_SUFFIX,
+  SUBAGENT_META_KIND,
   SUBAGENT_META_SUFFIX,
   type UserRow,
 } from "../records.ts";
@@ -22,9 +25,6 @@ import { readRows, StoreError } from "./rows.ts";
 const ATTACHMENT_PREFIX = "attachment:";
 const USER_KIND = "user";
 const TOOL_RESULT_KIND = "tool_result";
-const COMPACT_SUMMARY_KIND = "compact_summary";
-const META_KIND = "meta";
-const SUBAGENT_META_KIND = "subagent-meta";
 // What the writer clones, plus the two records that carry the version's own system prompt.
 const CLONED_KINDS = new Set([
   USER_KIND,

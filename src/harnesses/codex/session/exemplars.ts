@@ -84,7 +84,7 @@ function keyOf(line: RolloutLine): string {
 }
 
 function authored(line: RolloutLine): boolean {
-  return line.type === "response_item" && line.metadata.retained_source !== undefined;
+  return line.type === "response_item" && line.metadata?.retained_source !== undefined;
 }
 
 /**

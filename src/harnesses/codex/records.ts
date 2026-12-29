@@ -5,6 +5,9 @@
 
 import type { JsonObject, JsonValue } from "../../json.ts";
 
+/** The CLI's name for this plug-in and its folder name. */
+export const HARNESS_NAME = "codex";
+
 /** The codex-cli version whose store these shapes describe; a rollout from another version is refused by name. */
 export const CODEX_VERSION = "0.179.0";
 
@@ -150,9 +153,9 @@ export interface ReasoningSummaryPart {
   readonly text: string;
 }
 
-/** One raw reasoning text of a reasoning item, present only when the provider returns it. */
+/** One raw reasoning text of a reasoning item, present only when the provider returns it; the serializer writes a plain `text` element beside the `reasoning_text` kind. */
 export interface ReasoningTextPart {
-  readonly type: "reasoning_text";
+  readonly type: "reasoning_text" | "text";
   readonly text: string;
 }
 
@@ -184,9 +187,9 @@ export type ResponseItem =
  * a person or the model wrote, the retained record it came from; a block the harness wrote has none.
  */
 export interface ResponseItemMetadata {
-  readonly history_sequence: number;
-  readonly sampled_through_sequence: number;
-  readonly client_authored: boolean;
+  readonly history_sequence?: number;
+  readonly sampled_through_sequence?: number;
+  readonly client_authored?: boolean;
   readonly retained_source?: JsonObject;
   readonly user_input_order?: number;
 }
@@ -213,7 +216,7 @@ export interface TokenUsageRecord {
   readonly session_id: string;
   readonly root_turn_id: string;
   readonly response_id: string;
-  readonly model: string;
+  readonly model?: string;
   readonly usage: TokenUsage;
   readonly turn_token_usage: TokenUsage;
   readonly thread_token_usage: TokenUsage;
@@ -261,7 +264,8 @@ export interface WorldStateLine extends LineBase {
 export interface ResponseItemLine extends LineBase {
   readonly type: "response_item";
   readonly payload: ResponseItem;
-  readonly metadata: ResponseItemMetadata;
+  /** Absent when the harness had none: the serializer skips a `None` (rollout_payload.rs, `skip_serializing_if`). */
+  readonly metadata?: ResponseItemMetadata;
 }
 
 /** One UI event. */
@@ -304,7 +308,7 @@ export type InjectedKind =
 export interface LineEnvelope {
   readonly timestamp: string;
   readonly ordinal: number;
-  readonly metadata: ResponseItemMetadata;
+  readonly metadata?: ResponseItemMetadata;
 }
 
 /**
@@ -363,7 +367,8 @@ export type ContextLine = TurnContextLine | WorldStateLine | EventMsgLine | Toke
 export interface TrajectoryExtension {
   readonly harness: { readonly name: string; readonly version: string };
   readonly rollout: {
-    readonly file: string;
+    /** The file's name as read; absent once the walk dropped one Codex cannot list. */
+    readonly file?: string;
     readonly meta: SessionMetaLine;
     readonly lines: readonly ContextLine[];
   };

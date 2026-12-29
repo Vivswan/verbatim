@@ -23,7 +23,8 @@ export interface Codec<Decoded extends object, Encoded extends object = Decoded>
   encode(value: Encoded): Uint8Array;
 }
 
-function root(): protobuf.Root {
+/** The `.proto` closure as one reflection root, loaded once. */
+export function protoRoot(): protobuf.Root {
   loaded ??= protobuf.Root.fromJSON(descriptor as protobuf.INamespace);
 
   return loaded;
@@ -34,11 +35,11 @@ function codec<Decoded extends object, Encoded extends object = Decoded>(
 ): Codec<Decoded, Encoded> {
   return {
     decode(bytes) {
-      const type = root().lookupType(typeName);
+      const type = protoRoot().lookupType(typeName);
       return type.toObject(type.decode(bytes), CONVERSION) as Decoded;
     },
     encode(value) {
-      const type = root().lookupType(typeName);
+      const type = protoRoot().lookupType(typeName);
       return type.encode(type.fromObject(value)).finish();
     },
   };
@@ -61,14 +62,15 @@ export const TRAJECTORY_METADATA: Codec<TrajectoryMetadata> = codec(
  * @throws {Error} the enum has no value of that name
  */
 export function enumNumber(enumName: string, name: string): number {
-  const value = root().lookupEnum(enumName).values[name];
+  const { values } = protoRoot().lookupEnum(enumName);
+  const value = Object.hasOwn(values, name) ? values[name] : undefined;
   if (value === undefined)
     throw new Error(`${enumName} has no value named ${JSON.stringify(name)}`);
 
   return value;
 }
 
-/** True when the enum has a value of that name. */
+/** True when the enum has a value of that name: its own, not one of the numbers-to-names map it inherits. */
 export function hasEnumValue(enumName: string, name: string): boolean {
-  return root().lookupEnum(enumName).values[name] !== undefined;
+  return Object.hasOwn(protoRoot().lookupEnum(enumName).values, name);
 }

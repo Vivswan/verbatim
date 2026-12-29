@@ -9,7 +9,13 @@ import { isJsonObject } from "../../../json.ts";
 import { type BodyLine, CODEX_VERSION, type Rollout, type RolloutLine } from "../records.ts";
 import schema from "./rollout.schema.json" with { type: "json" };
 
-const ajv = new Ajv2020({ allErrors: false, strict: true, discriminator: true });
+// strictRequired is off as in the ATIF validator: a payload may require properties the shape it references declares.
+const ajv = new Ajv2020({
+  allErrors: false,
+  strict: true,
+  strictRequired: false,
+  discriminator: true,
+});
 const validateLine = ajv.compile(schema);
 
 /** The one refusal: where in the file, why, and which version this reader knows. */

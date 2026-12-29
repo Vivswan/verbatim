@@ -26,41 +26,40 @@ import type { Mutable } from "../../../atif/util.ts";
 import type { JsonObject } from "../../../json.ts";
 import { compact } from "../../../request/dialects/util.ts";
 import type { SessionDocument } from "../../records.ts";
-import type {
-  ActionExtension,
-  BodyLine,
-  CompactedLine,
-  CompactionExtension,
-  ContextLine,
-  CustomToolCallItem,
-  CustomToolCallOutputItem,
-  FunctionCallItem,
-  FunctionCallOutputItem,
-  InjectedKind,
-  KeptItem,
-  KeptUsage,
-  MessageContentPart,
-  MessageItem,
-  PartExtension,
-  ReasoningItem,
-  ResponseItemLine,
-  Rollout,
-  StepExtension,
-  TokenUsageLine,
-  TrajectoryExtension,
-  TurnContextLine,
+import {
+  type ActionExtension,
+  type BodyLine,
+  type CompactedLine,
+  type CompactionExtension,
+  type ContextLine,
+  type CustomToolCallItem,
+  type CustomToolCallOutputItem,
+  type FunctionCallItem,
+  type FunctionCallOutputItem,
+  HARNESS_NAME,
+  type InjectedKind,
+  type KeptItem,
+  type KeptUsage,
+  type MessageContentPart,
+  type MessageItem,
+  type PartExtension,
+  type ReasoningItem,
+  type ResponseItemLine,
+  type Rollout,
+  type StepExtension,
+  type TokenUsageLine,
+  type TrajectoryExtension,
+  type TurnContextLine,
 } from "../records.ts";
 import { files } from "./locate.ts";
 import { readRollout, refusal } from "./rollout.ts";
-import { blockKind, bytesOfDataUrl, imageSourceOf, parsedObject } from "./util.ts";
+import { blockKind, exitedNonZero, imageSourceOf, parsedObject } from "./util.ts";
 
-const HARNESS_NAME = "codex";
 const SOURCE_BY_ROLE: Readonly<Record<MessageItem["role"], StepSource>> = {
   developer: "system",
   user: "user",
   assistant: "agent",
 };
-const EXIT_CODE_LINE = /^Process exited with code (?<code>-?\d+)$/m;
 const PARAGRAPH = "\n\n";
 
 type AssistantItem = ReasoningItem | FunctionCallItem | CustomToolCallItem;
@@ -94,7 +93,7 @@ function under(
 /** The item whole, with its line's envelope. */
 function kept(line: ResponseItemLine): KeptItem {
   return {
-    line: { timestamp: line.timestamp, ordinal: line.ordinal, metadata: line.metadata },
+    line: compact({ timestamp: line.timestamp, ordinal: line.ordinal, metadata: line.metadata }),
     item: line.payload as unknown as JsonObject,
   };
 }
@@ -102,8 +101,7 @@ function kept(line: ResponseItemLine): KeptItem {
 // A base64 data URL's bytes become a blob by digest; any other URL stays a reference. The URL's own spelling
 // lives in the kept item and comes back with it while the part is unchanged.
 function imageSource(url: string, blobs: Map<Sha256Urn, Uint8Array>): MediaSource {
-  const source = imageSourceOf(url);
-  const bytes = bytesOfDataUrl(url);
+  const { bytes, ...source } = imageSourceOf(url);
   if (source.digest === undefined || bytes === undefined) return source;
 
   blobs.set(source.digest, bytes);
@@ -121,15 +119,13 @@ function contentPart(
     item,
     injected: injected === undefined ? undefined : { kind: injected },
   });
+  // A part with nothing to keep (an output part) carries no record: a namespace holds a record or nothing.
+  const extensions = Object.keys(extension).length === 0 ? undefined : under(extension);
   if (part.type === "input_image") {
-    return {
-      type: "image",
-      source: imageSource(part.image_url, blobs),
-      extensions: under(extension),
-    };
+    return compact({ type: "image", source: imageSource(part.image_url, blobs), extensions });
   }
 
-  return { type: "text", text: part.text, extensions: under(extension) };
+  return compact({ type: "text", text: part.text, extensions });
 }
 
 function injectedKind(
@@ -139,7 +135,7 @@ function injectedKind(
 ): InjectedKind | undefined {
   return blockKind({
     assistant: false,
-    retained: line.metadata.retained_source !== undefined,
+    retained: line.metadata?.retained_source !== undefined,
     text: part.type === "input_text" ? part.text : undefined,
     baseText,
   });
@@ -155,13 +151,14 @@ function messageStep(
   const content = item.content.map((part, index) => contentPart(part, 0, kinds[index], blobs));
   const injected = kinds.length > 0 && kinds.every((kind) => kind !== undefined);
 
-  return {
+  // An item with no part reads as a step with no content: the file spells none and an empty list alike.
+  return compact({
     source: injected ? "system" : SOURCE_BY_ROLE[item.role],
     start_time: line.timestamp,
     end_time: line.timestamp,
-    content,
+    content: content.length === 0 ? undefined : content,
     extensions: under({ items: [kept(line)] }),
-  };
+  });
 }
 
 function bareStep(line: ResponseItemLine): Step {
@@ -206,28 +203,48 @@ function reasoningPart(item: ReasoningItem, index: number): ReasoningPart {
   };
 }
 
+// A function call's arguments as the object its text encodes; text that encodes an empty object, or no object at
+// all, reads as none, since the file spells none and an empty object alike (the text stays in the kept item).
+function argumentsOf(item: FunctionCallItem | CustomToolCallItem): JsonObject | undefined {
+  if (item.type === "custom_tool_call") return { input: item.input };
+
+  const parsed = parsedObject(item.arguments);
+
+  return parsed === undefined || Object.keys(parsed).length === 0 ? undefined : parsed;
+}
+
 function openAction(
   line: ResponseItemLine,
   item: FunctionCallItem | CustomToolCallItem,
   index: number,
 ): OpenAction {
-  const call =
-    item.type === "function_call" ? (parsedObject(item.arguments) ?? {}) : { input: item.input };
   const extension: ActionExtension = { item: index };
 
   return {
-    action: {
+    action: compact({
       action_id: item.call_id,
       name: item.name,
-      arguments: call,
+      arguments: argumentsOf(item),
       start_time: line.timestamp,
-    },
+    }),
     extension,
   };
 }
 
 function closedAction(open: OpenAction): Action {
   return { ...open.action, extensions: under(compact({ ...open.extension, output: open.output })) };
+}
+
+// The one text an output is, as a string or as a one-element list, which is the only shape a failed call's exit
+// line is read from; the writer holds `errored` to the same shape.
+function outputText(output: OutputItem["output"]): string | undefined {
+  if (typeof output === "string") return output;
+
+  const [only] = output;
+
+  return output.length === 1 && only !== undefined && only.type !== "input_image"
+    ? only.text
+    : undefined;
 }
 
 function outputParts(
@@ -239,25 +256,19 @@ function outputParts(
   return output.map((part) => contentPart(part, undefined, undefined, blobs));
 }
 
-function exitedNonZero(output: OutputItem["output"]): true | undefined {
-  if (typeof output !== "string") return undefined;
-
-  const code = EXIT_CODE_LINE.exec(output)?.groups?.code;
-
-  return code !== undefined && Number(code) !== 0 ? true : undefined;
-}
-
+// The record always carries the three cache and reasoning counts, so its zero is ATIF's absence; leaving a zero out
+// keeps a step equal to one that never counted it, which is what a trajectory from elsewhere gives the writer.
 function metricsOf(line: TokenUsageLine): StepMetrics {
   const usage = line.payload.usage;
 
-  return {
+  return compact({
     input_tokens: usage.input_tokens,
     output_tokens: usage.output_tokens,
-    cache_read_tokens: usage.cached_input_tokens,
-    cache_write_tokens: usage.cache_write_input_tokens,
-    reasoning_tokens: usage.reasoning_output_tokens,
+    cache_read_tokens: usage.cached_input_tokens || undefined,
+    cache_write_tokens: usage.cache_write_input_tokens || undefined,
+    reasoning_tokens: usage.reasoning_output_tokens || undefined,
     response_id: line.payload.response_id,
-  };
+  });
 }
 
 function openStep(line: ResponseItemLine): OpenStep {
@@ -275,8 +286,8 @@ function closedStep(open: OpenStep): Step {
     source: "agent",
     start_time: open.start_time,
     end_time: open.end_time,
-    model: open.usage === undefined ? undefined : { name: open.usage.payload.model },
-    content: open.content,
+    model: open.usage?.payload.model === undefined ? undefined : { name: open.usage.payload.model },
+    content: open.content.length === 0 ? undefined : open.content,
     actions: open.actions.length === 0 ? undefined : open.actions.map(closedAction),
     metrics: open.metrics,
     extensions: under(compact({ items: open.items, usage: open.usage })),
@@ -322,7 +333,7 @@ function attachOutput(
   }
 
   call.action.output = outputParts(item.output, blobs);
-  if (exitedNonZero(item.output)) call.action.errored = true;
+  if (exitedNonZero(outputText(item.output) ?? "")) call.action.errored = true;
   call.action.end_time = line.timestamp;
   call.output = kept(line);
   open.end_time = line.timestamp;
@@ -431,6 +442,8 @@ export async function read(path: string): Promise<SessionDocument> {
     harness: { name: HARNESS_NAME, version: meta.cli_version },
     rollout: { file: basename(path), meta: rollout.meta, lines: context },
   };
+  // A rollout with no turn context and no provider names no model; an empty record would be one the walk refuses.
+  const model = compact({ name: lastTurn?.payload.model, provider: meta.model_provider });
   const trajectory: TrajectoryWithSteps = {
     type: "trajectory",
     session_id: meta.id,
@@ -439,7 +452,7 @@ export async function read(path: string): Promise<SessionDocument> {
       agent: compact({
         name: HARNESS_NAME,
         version: meta.cli_version,
-        model: compact({ name: lastTurn?.payload.model, provider: meta.model_provider }),
+        model: Object.keys(model).length === 0 ? undefined : model,
         system_instructions: meta.base_instructions?.text,
       }),
       start_time: meta.timestamp,

@@ -2,16 +2,23 @@
 // and its meta file as the same JSON, and a document from another harness survives a pass through the store with only the namespace added.
 // A writer that reordered rows, dropped a side row, or re-spelled a block would pass every other test.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import permutations from "just-permutations";
+import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/model.ts";
 import { readAtifFile } from "../../../../src/atif/read.ts";
-import type { AtifTrajectory, Step } from "../../../../src/atif/records.ts";
+import type { AtifTrajectory, Step, TrajectoryWithSteps } from "../../../../src/atif/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/records.ts";
-import type { StoreRow } from "../../../../src/harnesses/claude-code/records.ts";
+import { CHAIN_KINDS, type StoreRow } from "../../../../src/harnesses/claude-code/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
-import type { SessionDocument } from "../../../../src/harnesses/records.ts";
+import {
+  type SessionDocument,
+  UnsupportedFieldsError,
+  withoutFields,
+} from "../../../../src/harnesses/records.ts";
+import { expectOnePass } from "../../one-pass.ts";
 import {
   chained,
   derivedSession,
@@ -21,6 +28,7 @@ import {
   FULL_SIDECHAIN,
   profile,
   rowsOf,
+  SESSION_ID,
   sidechainPathOf,
   WORKSPACE,
   withoutNamespace,
@@ -36,22 +44,6 @@ function stepsOf(document: AtifTrajectory): Step[] {
 function foreignDocument(): SessionDocument {
   return { trajectory: readAtifFile(FOREIGN_ATIF).document, blobs: new Map() };
 }
-
-test("to(from(s)) writes the session, its sidechain, and the sidechain's meta byte for byte", async () => {
-  await withScratch((home) => {
-    const written = writeChecked(readSession(FULL_SESSION), profile(), {
-      home,
-      workspace: WORKSPACE,
-    });
-    const [main, sidechain, meta] = written.paths;
-    expect(written.paths).toHaveLength(3);
-    expect(readFileSync(main ?? "", "utf8")).toBe(readFileSync(FULL_SESSION, "utf8"));
-    expect(readFileSync(sidechain ?? "", "utf8")).toBe(readFileSync(FULL_SIDECHAIN, "utf8"));
-    expect(JSON.parse(readFileSync(meta ?? "", "utf8"))).toEqual(
-      JSON.parse(readFileSync(FULL_SIDECHAIN.replace(".jsonl", ".meta.json"), "utf8")),
-    );
-  });
-});
 
 // What the store cannot keep of a foreign document: the agent's identity becomes this harness's, and a session has
 // no title, only the times its rows span.
@@ -79,6 +71,63 @@ function asThisStoreKeepsIt(document: AtifTrajectory): AtifTrajectory {
     ],
   };
 }
+
+// The value as read with every agentId its rows carry set to `id`, as the rows of a sidechain of that id carry it.
+function reidentified<T>(value: T, id: string): T {
+  if (Array.isArray(value)) return value.map((item) => reidentified(item, id)) as T;
+  if (typeof value !== "object" || value === null) return value;
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      key === "agentId" ? id : reidentified(item, id),
+    ]),
+  ) as T;
+}
+
+function withMainSteps(
+  document: SessionDocument,
+  edit: (steps: readonly Step[]) => Step[],
+): SessionDocument {
+  const [main, ...rest] = document.trajectory.trajectories;
+  if (main === undefined) throw new Error("no main trajectory");
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [{ ...main, steps: edit(main.steps) }, ...rest],
+    },
+  };
+}
+
+/** The typed refusal a write gives, as its fields. */
+function refusedFields(run: () => unknown): readonly { path: string; why: string }[] {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof UnsupportedFieldsError) return error.fields;
+    throw error;
+  }
+
+  throw new Error("written, though the store has no place for a field of it");
+}
+
+test("to(from(s)) writes the session, its sidechain, and the sidechain's meta byte for byte", async () => {
+  await withScratch((home) => {
+    const written = writeChecked(readSession(FULL_SESSION), profile(), {
+      home,
+      workspace: WORKSPACE,
+    });
+    const [main, sidechain, meta] = written.paths;
+    expect(written.paths).toHaveLength(3);
+    expect(readFileSync(main ?? "", "utf8")).toBe(readFileSync(FULL_SESSION, "utf8"));
+    expect(readFileSync(sidechain ?? "", "utf8")).toBe(readFileSync(FULL_SIDECHAIN, "utf8"));
+    expect(JSON.parse(readFileSync(meta ?? "", "utf8"))).toEqual(
+      JSON.parse(readFileSync(FULL_SIDECHAIN.replace(".jsonl", ".meta.json"), "utf8")),
+    );
+  });
+});
 
 test("from(to(x)) for a document from another harness gives the whole document back, plus the namespace", async () => {
   const foreign = foreignDocument();
@@ -108,6 +157,7 @@ test("a part appended after a read, a call added to a read response, and edited 
         content: [
           ...(step.content ?? []),
           { type: "text" as const, text: "Appended after the read." },
+          { type: "action" as const, action_id: "toolu_added" },
         ],
         actions: [
           ...(step.actions ?? []),
@@ -157,11 +207,19 @@ test("a foreign system step with text and no compaction is written as the harnes
     start_time: "2026-03-04T10:00:00Z",
     content: [{ type: "text" as const, text: "A note another harness injected." }],
   };
+  // No response is left to carry the agent's model, so the document names none.
+  const { model: _model, ...agent } = main.trajectory.agent;
   const document = {
     ...foreign,
     trajectory: {
       ...foreign.trajectory,
-      trajectories: [{ ...main, steps: [main.steps[0] ?? note, note] }],
+      trajectories: [
+        {
+          ...main,
+          trajectory: { ...main.trajectory, agent },
+          steps: [main.steps[0] ?? note, note],
+        },
+      ],
     },
   };
   await withScratch((home) => {
@@ -226,28 +284,34 @@ test("a step with no rows of its own needs the profile's exemplar of its kind, n
   });
 });
 
-test("two sidechains with one file name in different folders each write to their recorded path", async () => {
+test("two sidechains with one file name in different folders each write to their recorded path, under the id their rows carry", async () => {
   const read = readSession(FULL_SESSION);
   const [main, sidechain] = read.trajectory.trajectories;
   if (main === undefined || sidechain === undefined)
     throw new Error("the fixture lost a trajectory");
 
-  const sibling = (folder: string, id: string) => ({
-    ...sidechain,
-    trajectory_id: id,
-    trajectory: {
-      ...sidechain.trajectory,
-      extensions: {
-        [VERBATIM_EXTENSION_NAMESPACE]: {
-          ...sidechain.trajectory.extensions?.[VERBATIM_EXTENSION_NAMESPACE],
-          record: {
-            file: `${main.trajectory_id}/subagents/${folder}/calls.jsonl.record`,
-            after: [],
+  // A recorded sidechain without a meta file reads with no parent links, and gets no meta file back.
+  const { parent_action_id: _call, parent_step_id: _step, ...unlinked } = sidechain.trajectory;
+  const sibling = (folder: string, id: string) =>
+    reidentified(
+      {
+        ...sidechain,
+        trajectory_id: id,
+        trajectory: {
+          ...unlinked,
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: {
+              ...sidechain.trajectory.extensions?.[VERBATIM_EXTENSION_NAMESPACE],
+              record: {
+                file: `${main.trajectory_id}/subagents/${folder}/calls.jsonl.record`,
+                after: [],
+              },
+            },
           },
         },
       },
-    },
-  });
+      id,
+    );
   const document = {
     ...read,
     trajectory: {
@@ -262,13 +326,58 @@ test("two sidechains with one file name in different folders each write to their
       "/subagents/a/calls.jsonl.record",
       "/subagents/b/calls.jsonl.record",
     ]);
-    expect(readFileSync(written.paths[1] ?? "", "utf8")).toBe(
+    expect(readFileSync(written.paths[1] ?? "", "utf8").replaceAll("agent-a", "agent-b")).toBe(
       readFileSync(written.paths[2] ?? "", "utf8"),
+    );
+    expect(
+      readSession(written.paths[0] ?? "").trajectory.trajectories.map(
+        (trajectory) => trajectory.trajectory_id,
+      ),
+    ).toEqual([main.trajectory_id, "agent-a", "agent-b"]);
+  });
+});
+
+test("a response with no rows of its own sits ahead of the results that kept their lines", async () => {
+  const read = readSession(FULL_SESSION);
+  const [main] = read.trajectory.trajectories;
+  if (main === undefined) throw new Error("no main trajectory");
+
+  // The step's record carried the shape row, so the header fields it answered for go with it.
+  const { system_instructions: _shape, tools: _tools, ...agent } = main.trajectory.agent;
+  const fresh = withMainSteps(
+    {
+      ...read,
+      trajectory: {
+        ...read.trajectory,
+        trajectories: [{ ...main, trajectory: { ...main.trajectory, agent } }],
+      },
+    },
+    (steps) =>
+      steps.map((step, index) => {
+        if (index !== 6) return step;
+
+        const { extensions: _record, ...rest } = step;
+        return rest;
+      }),
+  );
+  await withScratch((home) => {
+    const written = writeChecked(fresh, profile(), { home, workspace: WORKSPACE });
+    const rows = rowsOf<{ type: string; message?: { id?: string; content?: { type: string }[] } }>(
+      written.paths[0] ?? "",
+    );
+    const call = rows.findLastIndex((row) => row.message?.id === "msg_001");
+    const result = rows.findIndex((row) => row.message?.content?.[0]?.type === "tool_result");
+    expect(call).toBeGreaterThan(-1);
+    // The result's recorded row follows the response's rows, with its own side row before it.
+    expect(rows.slice(call + 1, result + 1).map((row) => row.type)).toEqual(["tools-used", "user"]);
+    const back = readSession(written.paths[0] ?? "").trajectory.trajectories[0]?.steps[6];
+    expect(back?.actions?.[0]?.end_time).toBe(
+      fresh.trajectory.trajectories[0]?.steps[6]?.actions?.[0]?.end_time,
     );
   });
 });
 
-test("a recorded sidechain path that leaves the session folder, or names the folder itself, is refused; a relative home still takes a valid one", async () => {
+test("a recorded sidechain path that leaves the session folder, names the folder itself, sits outside subagents/, or lacks a transcript suffix is refused by the record's path; a relative home still takes a valid one", async () => {
   const read = readSession(FULL_SESSION);
   const [main, sidechain] = read.trajectory.trajectories;
   if (main === undefined || sidechain === undefined)
@@ -296,10 +405,22 @@ test("a recorded sidechain path that leaves the session folder, or names the fol
     },
   });
   await withScratch((home) => {
-    for (const file of [`${main.trajectory_id}/../outside.jsonl`, "only-a-name.jsonl"]) {
-      expect(() => writeChecked(withFile(file), profile(), { home, workspace: WORKSPACE })).toThrow(
-        /names a file outside its session folder/,
-      );
+    for (const file of [
+      `${main.trajectory_id}/../outside.jsonl`,
+      "only-a-name.jsonl",
+      `${main.trajectory_id}/notes/agent-x.jsonl`,
+      `${main.trajectory_id}/subagents/agent-x.txt`,
+    ]) {
+      expect(
+        refusedFields(() =>
+          writeSession(withFile(file), profile(), { home, workspace: WORKSPACE }),
+        ),
+      ).toEqual([
+        {
+          path: `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`,
+          why: "the retained record is not the shape the reader wrote (file: a transcript under the session folder's subagents/, with a transcript suffix)",
+        },
+      ]);
     }
 
     const relativeHome = relative(process.cwd(), home);
@@ -316,22 +437,6 @@ test("a recorded sidechain path that leaves the session folder, or names the fol
   });
 });
 
-function withMainSteps(
-  document: SessionDocument,
-  edit: (steps: readonly Step[]) => Step[],
-): SessionDocument {
-  const [main, ...rest] = document.trajectory.trajectories;
-  if (main === undefined) throw new Error("no main trajectory");
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...main, steps: edit(main.steps) }, ...rest],
-    },
-  };
-}
-
 test("a part removed from a read response and an answered call added to it are written from the parts", async () => {
   const read = readSession(FULL_SESSION);
   const edited = withMainSteps(read, (steps) =>
@@ -341,7 +446,10 @@ test("a part removed from a read response and an answered call added to it are w
       const [, action] = step.content ?? [];
       return {
         ...step,
-        content: action === undefined ? [] : [action],
+        content: [
+          ...(action === undefined ? [] : [action]),
+          { type: "action" as const, action_id: "toolu_late" },
+        ],
         actions: [
           ...(step.actions ?? []),
           {
@@ -422,7 +530,7 @@ test("a foreign response without a model takes the trajectory's; one with no con
   ]);
   await withScratch((home) => {
     expect(() => writeChecked(empty, profile(), { home, workspace: WORKSPACE })).toThrow(
-      /no content and no actions/,
+      /steps\[1\]: a response row holds at least one block/,
     );
   });
 });
@@ -439,7 +547,300 @@ test("a read session written for another workspace claims it on every row and fi
   });
 });
 
-test("an input count below the cached counts is refused on a read step and on a foreign one", async () => {
+// Every file's rows are built before the first is written: a sidechain refusal used to fire after the session file
+// was already on disk, leaving a home with half a session in it. The reader takes a sidechain's parent action from
+// its meta file alone, so a sidechain that hangs on no call the session makes is written without one, unlinked.
+test("a sidechain naming a call the session does not make is refused by its links with the home left empty; dropped, it is written with no meta file and reads back unlinked", async () => {
+  const read = readSession(FULL_SESSION);
+  const [main, sidechain] = read.trajectory.trajectories;
+  if (main === undefined || sidechain === undefined) throw new Error("no sidechain");
+
+  const linked = (header: typeof sidechain.trajectory) => ({
+    ...read,
+    trajectory: { ...read.trajectory, trajectories: [main, { ...sidechain, trajectory: header }] },
+  });
+  const elsewhere = linked({ ...sidechain.trajectory, parent_action_id: "toolu_nobody" });
+  await withScratch((home) => {
+    expect(
+      refusedFields(() => writeSession(elsewhere, profile(), { home, workspace: WORKSPACE }))
+        .map((field) => field.path)
+        .toSorted(),
+    ).toEqual(
+      [
+        "trajectories[1].parent_action_id",
+        "trajectories[1].parent_step_id",
+        `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
+      ].toSorted(),
+    );
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  // Dropped as named, the sidechain writes no meta file.
+  const reduced = {
+    ...elsewhere,
+    trajectory: withoutFields(elsewhere.trajectory, [
+      "trajectories[1].parent_action_id",
+      "trajectories[1].parent_step_id",
+      `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
+    ]),
+  };
+  await withScratch((home) => {
+    const written = writeChecked(reduced, profile(), { home, workspace: WORKSPACE });
+    expect(written.paths.map((path) => path.split("/").at(-1))).toEqual([
+      `${SESSION_ID}.jsonl`,
+      `agent-${sidechain.trajectory_id}.jsonl`,
+    ]);
+    const back = readSession(written.paths[0] ?? "").trajectory.trajectories[1]?.trajectory;
+    expect([back?.parent_trajectory_id, back?.parent_reason, back?.parent_action_id]).toEqual([
+      main.trajectory_id,
+      "subagent",
+      undefined,
+    ]);
+  });
+});
+
+test("a response left with no model, its own or its trajectory's, is the unwritable-document error with the home left empty", async () => {
+  const foreign = foreignDocument();
+  const [theirs] = foreign.trajectory.trajectories;
+  if (theirs === undefined) throw new Error("no foreign trajectory");
+
+  const { model: _model, ...agent } = theirs.trajectory.agent;
+  const unnamed = {
+    ...foreign,
+    trajectory: {
+      ...foreign.trajectory,
+      trajectories: [
+        {
+          ...theirs,
+          trajectory: { ...theirs.trajectory, agent },
+          steps: theirs.steps.map(({ model: _own, ...step }) => step),
+        },
+      ],
+    },
+  };
+  await withScratch((home) => {
+    const write = () => writeSession(unnamed, profile(), { home, workspace: WORKSPACE });
+    expect(write).toThrow(UnwritableDocumentError);
+    expect(write).toThrow(
+      /^claude-code cannot write steps\[1\]: an agent step names no model and the trajectory names none; name one on agent.model$/,
+    );
+    expect(readdirSync(home)).toEqual([]);
+  });
+});
+
+// The session is the document's root, the one the shared grammar spells bare (the first trajectory with no
+// parent, else the first), so the walk and the writer never hold two notions of the main: a continuation and its
+// subagent, whatever else the document carries, write the subagent as the session, its parent links refused by
+// path and the continuation whole as no sidechain of it, in one pass, read back as reduced.
+/** The fixture as a continuation (a parent elsewhere) and its subagent, in that order. */
+interface Parented {
+  readonly document: SessionDocument;
+  readonly subagent: TrajectoryWithSteps;
+  readonly continuation: TrajectoryWithSteps;
+}
+
+function parented(): Parented {
+  const read = readSession(FULL_SESSION);
+  const [main, sidechain] = read.trajectory.trajectories;
+  if (main === undefined || sidechain === undefined) throw new Error("no sidechain");
+
+  const continuation = {
+    ...main,
+    trajectory: {
+      ...main.trajectory,
+      parent_trajectory_id: "other-missing",
+      parent_reason: "continuation",
+    },
+  };
+
+  return {
+    document: {
+      ...read,
+      trajectory: { ...read.trajectory, trajectories: [sidechain, continuation] },
+    },
+    subagent: sidechain,
+    continuation,
+  };
+}
+
+function withTrajectoryList(
+  document: SessionDocument,
+  trajectories: readonly TrajectoryWithSteps[],
+): SessionDocument {
+  return { ...document, trajectory: { ...document.trajectory, trajectories } };
+}
+
+const AUDIO = {
+  type: "audio",
+  source: { uri: "https://example.com/a.wav", media_type: "audio/wav" },
+};
+// The session has no meta file, so the promoted subagent's retained meta goes by its path.
+const MAIN_META = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`;
+const PARENTED_CASES: readonly (readonly [
+  string,
+  (given: Parented) => SessionDocument,
+  string[],
+])[] = [
+  ["as given", ({ document }) => document, [MAIN_META]],
+  [
+    "with a second subagent of the continuation",
+    ({ document, subagent }) =>
+      withTrajectoryList(document, [
+        ...document.trajectory.trajectories,
+        { ...subagent, trajectory_id: "aaaa000000000002" },
+      ]),
+    [MAIN_META, "trajectories[2]"],
+  ],
+  [
+    "with a text part appended to the subagent's first response",
+    ({ document, subagent, continuation }) =>
+      withTrajectoryList(document, [
+        {
+          ...subagent,
+          steps: subagent.steps.map((step, index) =>
+            index === 2
+              ? { ...step, content: [...(step.content ?? []), { type: "text", text: "Appended." }] }
+              : step,
+          ),
+        },
+        continuation,
+      ]),
+    [MAIN_META],
+  ],
+  [
+    "with a record out of shape on the subagent",
+    ({ document, subagent, continuation }) =>
+      withTrajectoryList(document, [
+        {
+          ...subagent,
+          trajectory: {
+            ...subagent.trajectory,
+            extensions: {
+              [VERBATIM_EXTENSION_NAMESPACE]: {
+                ...subagent.trajectory.extensions?.[VERBATIM_EXTENSION_NAMESPACE],
+                record: { after: [] },
+              },
+            },
+          },
+        },
+        continuation,
+      ]),
+    [`extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`],
+  ],
+  [
+    "with a response of no surviving block and no model at the continuation's first step",
+    ({ document, subagent, continuation }) =>
+      withTrajectoryList(document, [
+        subagent,
+        {
+          ...continuation,
+          trajectory: { ...continuation.trajectory, agent: { name: "example-agent" } },
+          steps: [
+            { source: "agent", start_time: "2026-03-04T09:00:00.000Z", content: [AUDIO] },
+            ...continuation.steps.slice(1).map(({ model: _model, ...step }) => step),
+          ] as unknown as Step[],
+        },
+      ]),
+    [MAIN_META],
+  ],
+  [
+    "with a step refused whole carrying the response id of the step before it",
+    ({ document, subagent, continuation }) =>
+      withTrajectoryList(document, [
+        subagent,
+        {
+          ...continuation,
+          steps: continuation.steps.map((step, index) =>
+            index === 4
+              ? ({
+                  ...step,
+                  source: "agent",
+                  content: [{ type: "reasoning", reasoning: { signature: "c2ln" } }],
+                  metrics: { input_tokens: 1, output_tokens: 1, response_id: "msg_001" },
+                } as unknown as Step)
+              : step,
+          ),
+        },
+      ]),
+    [MAIN_META],
+  ],
+];
+
+test.each(PARENTED_CASES)(
+  "a continuation and its subagent write the subagent as the session in one pass, %s",
+  async (name, edit, also) => {
+    const given = edit(parented());
+    const walk = (document: AtifTrajectory) =>
+      unsupportedFields(document, rootTrajectory(document), WORKSPACE, given.blobs);
+    await withScratch((home) => {
+      const refused = refusedFields(() =>
+        writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+      ).map((field) => field.path);
+      expect(refused.toSorted()).toEqual(
+        [
+          "parent_trajectory_id",
+          "parent_reason",
+          "parent_action_id",
+          "parent_step_id",
+          "trajectories[1]",
+          ...also,
+        ].toSorted(),
+      );
+
+      const { reduced } = expectOnePass(walk, given.trajectory, name);
+      const written = writeChecked({ ...given, trajectory: reduced }, profile(), {
+        home: join(home, "reduced"),
+        workspace: WORKSPACE,
+      });
+      const back = readSession(written.paths[0] ?? "").trajectory;
+      expect(back.trajectories.map((entry) => entry.steps.length)).toEqual(
+        reduced.trajectories.map((entry) => entry.steps.length),
+      );
+      // The session's rows carry the session's identity alone, whatever file they were rendered from.
+      const sides = rowsOf<StoreRow>(written.paths[0] ?? "")
+        .filter((row) => (CHAIN_KINDS as readonly string[]).includes(String(row.type)))
+        .map((row) => [row.isSidechain, row.agentId]);
+      expect(new Set(sides.map((side) => JSON.stringify(side)))).toEqual(
+        new Set([JSON.stringify([false, undefined])]),
+      );
+    });
+  },
+);
+
+// A document with no trajectory has nothing the store could write; the shared error, as the CLI reports a refusal.
+test("a document with no trajectory is the unwritable-document error", async () => {
+  const read = readSession(FULL_SESSION);
+  const empty = withTrajectoryList(read, []);
+  await withScratch((home) => {
+    const write = () => writeSession(empty, profile(), { home, workspace: WORKSPACE });
+    expect(write).toThrow(UnwritableDocumentError);
+    expect(write).toThrow(/^verbatim cannot write the document: the document holds no trajectory$/);
+    expect(readdirSync(home)).toEqual([]);
+  });
+});
+
+// A session with no step left to write is no field to drop but a document the store cannot hold, raised before
+// anything is built, as the CLI reports a refusal.
+test("a session left with no step is the unwritable-document error with the home left empty", async () => {
+  const read = readSession(FULL_SESSION);
+  const [main] = read.trajectory.trajectories;
+  if (main === undefined) throw new Error("no main trajectory");
+
+  const stepless = {
+    ...read,
+    trajectory: { ...read.trajectory, trajectories: [{ ...main, steps: [] }] },
+  };
+  await withScratch((home) => {
+    const write = () => writeSession(stepless, profile(), { home, workspace: WORKSPACE });
+    expect(write).toThrow(UnwritableDocumentError);
+    expect(write).toThrow(
+      /^claude-code cannot write steps: a session file holds at least one row, and this trajectory has no step left to write$/,
+    );
+    expect(readdirSync(home)).toEqual([]);
+  });
+});
+
+test("cache counts an input count does not cover are refused by their paths on a read step and on a foreign one, and the input stands once they are dropped", async () => {
   const read = readSession(FULL_SESSION);
   const [main] = read.trajectory.trajectories;
   if (main === undefined) throw new Error("no main trajectory");
@@ -471,24 +872,98 @@ test("an input count below the cached counts is refused on a read step and on a 
           ...theirs,
           steps: theirs.steps.map((step) =>
             step.source === "agent"
-              ? { ...step, metrics: { input_tokens: 10, cache_read_tokens: 100 } }
+              ? { ...step, metrics: { input_tokens: 10, output_tokens: 2, cache_read_tokens: 100 } }
               : step,
           ),
         },
       ],
     },
   };
+  const agents = theirs.steps.flatMap((step, index) => (step.source === "agent" ? [index] : []));
   await withScratch((home) => {
-    expect(() => writeSession(lowered, profile(), { home, workspace: WORKSPACE })).toThrow(
-      /input_tokens 50 is below the cached counts 100 read and 20 written/,
+    const read = refusedFields(() =>
+      writeSession(lowered, profile(), { home, workspace: WORKSPACE }),
     );
-    expect(() => writeSession(foreignLowered, profile(), { home, workspace: WORKSPACE })).toThrow(
-      /usage: input_tokens 10 must cover cache_read_tokens 100 and cache_write_tokens 0/,
-    );
+    expect(read.map((field) => field.path)).toEqual([
+      "steps[7].metrics.cache_read_tokens",
+      "steps[7].metrics.cache_write_tokens",
+    ]);
+    expect(
+      refusedFields(() =>
+        writeSession(foreignLowered, profile(), { home, workspace: WORKSPACE }),
+      ).map((field) => field.path),
+    ).toEqual(agents.map((index) => `steps[${index}].metrics.cache_read_tokens`));
+    expect(readdirSync(home)).toEqual([]);
+
+    const reduced = {
+      ...lowered,
+      trajectory: withoutFields(
+        lowered.trajectory,
+        read.map((field) => field.path),
+      ),
+    };
+    const written = writeChecked(reduced, profile(), { home, workspace: WORKSPACE });
+    const back = readSession(written.paths[0] ?? "").trajectory.trajectories[0]?.steps[7];
+    expect(back?.metrics).toEqual({
+      input_tokens: 50,
+      output_tokens: 12,
+      reasoning_tokens: 6,
+      response_id: "msg_002",
+    });
   });
 });
 
-test("content added to an unrendered attachment is refused by name; an emptied one drops its rendering; a model edit moves requestedModel", async () => {
+// A response row writes input_tokens and output_tokens: a fresh response whose metrics lack one, or hold a cache
+// count alone (zero, or past an input it does not name), is refused as the record whole, in one pass, and reads
+// back with the zero usage the row writes, under an id the writer minted.
+test.each([
+  ["a cache read count alone", { cache_read_tokens: 5 }],
+  ["a zero cache read count alone", { cache_read_tokens: 0 }],
+  ["an output count alone", { output_tokens: 3 }],
+])(
+  "a fresh response with %s is refused as its metrics whole, in one pass",
+  async (_name, metrics) => {
+    const foreign = foreignDocument();
+    const [theirs] = foreign.trajectory.trajectories;
+    if (theirs === undefined) throw new Error("no foreign trajectory");
+
+    const partial = {
+      ...foreign,
+      trajectory: {
+        ...foreign.trajectory,
+        trajectories: [
+          {
+            ...theirs,
+            steps: theirs.steps.map((step, at) => (at === 1 ? { ...step, metrics } : step)),
+          },
+        ],
+      },
+    };
+    await withScratch((home) => {
+      const refused = refusedFields(() =>
+        writeSession(partial, profile(), { home, workspace: WORKSPACE }),
+      );
+      expect(refused.map((field) => field.path)).toEqual(["steps[1].metrics"]);
+      const { reduced } = expectOnePass(
+        (document) => unsupportedFields(document, rootTrajectory(document), WORKSPACE, new Map()),
+        partial.trajectory,
+        "partial metrics",
+      );
+      const written = writeChecked({ ...partial, trajectory: reduced }, profile(), {
+        home,
+        workspace: WORKSPACE,
+      });
+      const back = readSession(written.paths[0] ?? "").trajectory.trajectories[0]?.steps[1];
+      expect(back?.metrics).toEqual({
+        input_tokens: 0,
+        output_tokens: 0,
+        response_id: expect.stringMatching(/^msg_/) as unknown as string,
+      });
+    });
+  },
+);
+
+test("content added to an unrendered attachment is refused by its path, as is an emptied list; one with no content loses its layout by path and writes unrendered; a model edit moves requestedModel", async () => {
   const read = readSession(FULL_SESSION);
   const [main] = read.trajectory.trajectories;
   if (main === undefined) throw new Error("no main trajectory");
@@ -507,23 +982,59 @@ test("content added to an unrendered attachment is refused by name; an emptied o
     source: { media_type: "image/png", digest: "urn:sha256:00" as const, size_bytes: 1 },
   };
   await withScratch((home) => {
-    expect(() =>
-      writeSession(
-        edit(5, (step) => ({ ...step, content: [image] })),
-        profile(),
-        { home, workspace: WORKSPACE },
+    expect(
+      refusedFields(() =>
+        writeSession(
+          edit(5, (step) => ({ ...step, content: [image] })),
+          profile(),
+          { home, workspace: WORKSPACE },
+        ),
       ),
-    ).toThrow(/the prompt_snapshot attachment is unrendered and cannot take content/);
+    ).toEqual([
+      {
+        path: "steps[5].content",
+        why: "the prompt_snapshot attachment renders nothing, so it takes no content",
+      },
+    ]);
 
+    expect(
+      refusedFields(() =>
+        writeSession(
+          edit(4, (step) => ({ ...step, content: [] })),
+          profile(),
+          { home, workspace: WORKSPACE },
+        ),
+      ),
+    ).toEqual([
+      {
+        path: "steps[4].content",
+        why: "an empty list the row cannot tell from none; the reader gives none",
+      },
+      {
+        path: `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`,
+        why: RENDERED_UNFILLED,
+      },
+    ]);
+
+    // The layout the record keeps has no parts to render, so it goes by its path and the row writes unrendered.
+    const bare = edit(4, ({ content: _gone, ...step }) => step);
+    const layoutPath = `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`;
+    expect(
+      refusedFields(() => writeSession(bare, profile(), { home, workspace: WORKSPACE })),
+    ).toEqual([{ path: layoutPath, why: RENDERED_UNFILLED }]);
     const emptied = writeChecked(
-      edit(4, (step) => ({ ...step, content: [] })),
+      { ...bare, trajectory: withoutFields(bare.trajectory, [layoutPath]) },
       profile(),
       { home, workspace: WORKSPACE },
     );
-    const rows = rowsOf<{ attachment?: { type: string }; rendered?: unknown }>(
+    const date = rowsOf<{ type: string; uuid: string; attachment?: { type: string } }>(
       emptied.paths[0] ?? "",
-    );
-    expect("rendered" in (rows.find((row) => row.attachment?.type === "date") ?? {})).toBe(false);
+    ).find((row) => row.attachment?.type === "date");
+    expect(date).toMatchObject({
+      type: "attachment",
+      uuid: "00000000-0000-4000-8000-000000000005",
+    });
+    expect("rendered" in (date ?? {})).toBe(false);
 
     const renamed = writeChecked(
       edit(6, (step) => ({ ...step, model: { name: "other-model" } })),
@@ -639,7 +1150,12 @@ test("the request index survives an edit the composition still answers for and g
   });
 });
 
-test("an attachment the harness rendered as blocks keeps a block that is not text while the step is unchanged, and refuses a part that is not text when the step gains one", async () => {
+const LAYOUT =
+  "the instructions attachment renders its parts in its record's fragments, a text per bare string and a block per block of its kind, which the parts left do not fill";
+const RENDERED_UNFILLED =
+  "the fragments render parts the step leaves none for, so the row writes unrendered";
+
+test("an attachment the harness rendered as blocks keeps a block that is not text while the step is unchanged, and refuses the content whole, its layout with it, when the step gains a part", async () => {
   const INSTRUCTIONS_ROW = "00000000-0000-4000-8000-000000000004";
   const image = {
     type: "image",
@@ -689,11 +1205,20 @@ test("an attachment the harness rendered as blocks keeps a block that is not tex
         ],
       },
     };
-    expect(() =>
-      writeSession(gained, profile(), { home: join(home, "gained"), workspace: WORKSPACE }),
-    ).toThrow(
-      /the instructions attachment renders text only and cannot take a part that is not text/,
-    );
+    expect(
+      refusedFields(() =>
+        writeSession(gained, profile(), { home: join(home, "gained"), workspace: WORKSPACE }),
+      ),
+    ).toEqual([
+      {
+        path: "steps[3].content",
+        why: `none of it would stand, so it goes whole; [0]: ${LAYOUT}; [1]: ${LAYOUT}`,
+      },
+      {
+        path: `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`,
+        why: RENDERED_UNFILLED,
+      },
+    ]);
   });
 });
 
@@ -739,7 +1264,11 @@ test("a two-call response rendered anew keeps each recorded row's own fields wit
   const swapped = (id: string) => ({ toolu_201: "toolu_202", toolu_202: "toolu_201" })[id] ?? id;
   await withScratch((home) => {
     const reversed = writeChecked(
-      edited((step) => ({ ...step, content: [...(step.content ?? [])].reverse() })),
+      edited((step) => ({
+        ...step,
+        content: [...(step.content ?? [])].reverse(),
+        actions: [...(step.actions ?? [])].reverse(),
+      })),
       profile(),
       { home: join(home, "reversed"), workspace: WORKSPACE },
     );
@@ -914,6 +1443,10 @@ test("a response's rows restore byte for byte, each with its own time, in every 
               read.trajectory.trajectories[0] as (typeof read.trajectory.trajectories)[number],
               {
                 ...side,
+                trajectory: {
+                  ...side.trajectory,
+                  agent: { ...side.trajectory.agent, model: { name: "other-model" } },
+                },
                 steps: side.steps.map((step, position) =>
                   position === 3 || position === 4
                     ? { ...step, model: { name: "other-model" } }

@@ -34,8 +34,11 @@ import {
   type Attachment,
   type AttachmentRow,
   type Block,
+  COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
   isChainRow,
+  META_KIND,
+  type NamespaceKey,
   type RowEntry,
   type RowRecord,
   SESSION_FILE_SUFFIX,
@@ -52,11 +55,10 @@ import {
 
 import { resultDigest } from "./hash.ts";
 import { locateSession } from "./locate.ts";
-import { partsOfContent, type ReadPart } from "./parts.ts";
+import { fragmentFormsOf, identityOf, partsOfContent, type ReadPart } from "./parts.ts";
 import { type Line, readRows, StoreError } from "./rows.ts";
 
 const SUBAGENT_REASON = "subagent";
-const META_KIND = "meta";
 
 /** Where a trajectory's rows came from and what it is to the document. */
 interface Source {
@@ -119,13 +121,15 @@ function without(object: object, key: string): Record<string, unknown> {
 function withoutContent(row: UserRow | AssistantRow): StoreRow {
   if (row.type === "user") return { ...row, message: without(row.message, "content") };
 
-  const kinds = row.message.content.map((block) =>
-    block.type === "tool_use" && typeof block.id === "string"
-      ? { type: block.type, id: block.id }
-      : { type: block.type },
-  );
+  return { ...row, message: { ...row.message, content: row.message.content.map(identityOf) } };
+}
 
-  return { ...row, message: { ...row.message, content: kinds } };
+// An attachment row keeps its fragments' form alone, strings or blocks of which kinds, so the writer can tell
+// which form the step's parts go back in while the parts hold the text.
+function withoutFragments(row: AttachmentRow): StoreRow {
+  if (row.rendered === undefined) return row;
+
+  return { ...row, rendered: fragmentFormsOf(row.rendered) };
 }
 
 function withoutResultContent(row: UserRow, block: Block): StoreRow {
@@ -134,7 +138,9 @@ function withoutResultContent(row: UserRow, block: Block): StoreRow {
 
 // The payload is JSON by construction, parsed from the file; the store's own row shapes carry an open index.
 function recordExtension(record: RowRecord): Extensions {
-  return { [VERBATIM_EXTENSION_NAMESPACE]: { record } as unknown as JsonObject };
+  const payload = { record } satisfies Record<NamespaceKey<"record">, unknown>;
+
+  return { [VERBATIM_EXTENSION_NAMESPACE]: payload as unknown as JsonObject };
 }
 
 function recordOf(step: Step): RowRecord {
@@ -286,11 +292,14 @@ class Builder {
       return;
     }
 
+    // The reader never fabricates presence it cannot read: a row with no block gives no content.
     const harnessWrote = row.isMeta === true || row.isCompactSummary === true;
+    const kind = row.isCompactSummary === true ? COMPACT_SUMMARY_KIND : META_KIND;
+    const parts = this.#take(partsOfContent(content, harnessWrote ? kind : undefined));
     this.#pushStep({
       source: harnessWrote ? "system" : "user",
       start_time: row.timestamp,
-      content: this.#take(partsOfContent(content, harnessWrote ? META_KIND : undefined)),
+      ...(parts.length === 0 ? {} : { content: parts }),
       extensions: recordExtension({ entries: [this.#entry(withoutContent(row), line)] }),
     });
   }
@@ -452,12 +461,13 @@ class Builder {
       source: "system",
       start_time: row.timestamp,
       ...(content.length === 0 ? {} : { content }),
-      extensions: recordExtension({ entries: [this.#entry(row, line)] }),
+      extensions: recordExtension({ entries: [this.#entry(withoutFragments(row), line)] }),
     });
   }
 }
 
-function toolDefinitionOf(tool: JsonObject): ToolDefinition {
+/** The tool definition a shape row's tool reads as; the writer holds a document's `agent.tools` to it. */
+export function toolDefinitionOf(tool: JsonObject): ToolDefinition {
   const { name, description, input_schema } = tool;
 
   return {
@@ -467,17 +477,24 @@ function toolDefinitionOf(tool: JsonObject): ToolDefinition {
   };
 }
 
-function systemInstructionsOf(shape: ApiRequestShapeRow): string {
+/** The system instructions a shape row reads as; the writer holds a document's `agent.system_instructions` to it. */
+export function systemInstructionsOf(shape: ApiRequestShapeRow): string {
   return shape.shape.system
     .map((block) => block.text)
     .filter((text): text is string => typeof text === "string")
     .join("\n\n");
 }
 
-function environmentOf(built: Built): EnvironmentDefinition | undefined {
-  const snapshot = built.environment?.snapshot;
+/**
+ * The environment an environment attachment's snapshot reads as, the first chain row's cwd standing in for a
+ * working directory it does not name; the writer holds a document's `environments` to it.
+ */
+export function environmentOf(
+  snapshot: unknown,
+  rowCwd: string | undefined,
+): EnvironmentDefinition | undefined {
   const fields = isJsonObject(snapshot) ? snapshot : {};
-  const cwd = typeof fields.workingDirectory === "string" ? fields.workingDirectory : built.cwd;
+  const cwd = typeof fields.workingDirectory === "string" ? fields.workingDirectory : rowCwd;
   if (cwd === undefined) return undefined;
 
   return {
@@ -489,7 +506,7 @@ function environmentOf(built: Built): EnvironmentDefinition | undefined {
 }
 
 function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
-  const environment = environmentOf(built);
+  const environment = environmentOf(built.environment?.snapshot, built.cwd);
   const record: TrajectoryRecord = {
     file: source.file,
     after: built.after,
@@ -528,7 +545,7 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
       [VERBATIM_EXTENSION_NAMESPACE]: {
         harness: { name: HARNESS_NAME, version: STORE_VERSION },
         record,
-      } as unknown as JsonObject,
+      } satisfies Record<NamespaceKey<"trajectory">, unknown> as unknown as JsonObject,
     },
   };
 }

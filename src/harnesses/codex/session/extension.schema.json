@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "codex extension records",
+  "description": "What read.ts keeps under verbatim's namespace on each record kind, exactly as it emits it: a step's items with their line envelopes and its usage record, or its compacted line; an action's item index and its output item, one of the output kinds; a part's item index and block kind; the trajectory's rollout header, context lines, and file name. The lines and items are the rollout's own (rollout.schema.json). The walk holds every retained record to this before the writer dereferences one.",
+  "$defs": {
+    "ordinal": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "place": {
+      "type": "object",
+      "required": ["timestamp", "ordinal"],
+      "properties": {
+        "timestamp": {
+          "type": "string"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/ordinal"
+        }
+      },
+      "additionalProperties": false
+    },
+    "envelope": {
+      "type": "object",
+      "required": ["timestamp", "ordinal"],
+      "properties": {
+        "timestamp": {
+          "type": "string"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/ordinal"
+        },
+        "metadata": {
+          "$ref": "rollout#/$defs/responseItemLine/properties/metadata"
+        }
+      },
+      "additionalProperties": false
+    },
+    "keptItem": {
+      "type": "object",
+      "required": ["line", "item"],
+      "properties": {
+        "line": {
+          "$ref": "#/$defs/envelope"
+        },
+        "item": {
+          "$ref": "rollout#/$defs/item"
+        }
+      },
+      "additionalProperties": false
+    },
+    "keptOutput": {
+      "type": "object",
+      "required": ["line", "item"],
+      "properties": {
+        "line": {
+          "$ref": "#/$defs/envelope"
+        },
+        "item": {
+          "$ref": "rollout#/$defs/outputItem"
+        }
+      },
+      "additionalProperties": false
+    },
+    "keptUsage": {
+      "type": "object",
+      "required": ["line", "payload"],
+      "properties": {
+        "line": {
+          "$ref": "#/$defs/place"
+        },
+        "payload": {
+          "$ref": "rollout#/$defs/tokenUsageLine/properties/payload"
+        }
+      },
+      "additionalProperties": false
+    },
+    "keptCompaction": {
+      "type": "object",
+      "required": ["line", "payload"],
+      "properties": {
+        "line": {
+          "$ref": "#/$defs/place"
+        },
+        "payload": {
+          "$ref": "rollout#/$defs/compactedLine/properties/payload"
+        }
+      },
+      "additionalProperties": false
+    },
+    "step": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["items"],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/keptItem"
+              }
+            },
+            "usage": {
+              "$ref": "#/$defs/keptUsage"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["compacted"],
+          "properties": {
+            "compacted": {
+              "$ref": "#/$defs/keptCompaction"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "action": {
+      "type": "object",
+      "required": ["item"],
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ordinal"
+        },
+        "output": {
+          "$ref": "#/$defs/keptOutput"
+        }
+      },
+      "additionalProperties": false
+    },
+    "part": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ordinal"
+        },
+        "injected": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "enum": [
+                "base_instructions",
+                "skills_instructions",
+                "permissions_instructions",
+                "agents_md",
+                "environment_context"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "contextLine": {
+      "type": "object",
+      "$ref": "rollout#/$defs/line",
+      "properties": {
+        "type": {
+          "enum": ["turn_context", "world_state", "event_msg", "token_usage_record"]
+        }
+      }
+    },
+    "sessionMeta": {
+      "type": "object",
+      "$ref": "rollout#/$defs/line",
+      "properties": {
+        "type": {
+          "const": "session_meta"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "cli_version": {
+              "const": "0.179.0"
+            }
+          }
+        }
+      }
+    },
+    "trajectory": {
+      "type": "object",
+      "required": ["harness", "rollout"],
+      "properties": {
+        "harness": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": {
+              "const": "codex"
+            },
+            "version": {
+              "const": "0.179.0"
+            }
+          },
+          "additionalProperties": false
+        },
+        "rollout": {
+          "type": "object",
+          "required": ["meta", "lines"],
+          "properties": {
+            "file": {
+              "description": "The reader always names the file; the walk drops a name Codex cannot list by its path, and the writer names the file afresh.",
+              "type": "string"
+            },
+            "meta": {
+              "$ref": "#/$defs/sessionMeta"
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/contextLine"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

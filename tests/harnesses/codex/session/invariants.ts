@@ -96,8 +96,8 @@ function sameCounts(a: Counts, b: Counts): boolean {
 /** An item line's settled metadata, which a history entry retaining the item must carry. */
 interface ItemNumbers {
   readonly sequence: number;
-  readonly sampled: number;
-  readonly client: boolean;
+  readonly sampled: number | undefined;
+  readonly client: boolean | undefined;
 }
 
 /** What the walk carries from line to line. */
@@ -122,21 +122,34 @@ function checkSampled(walk: Walk, where: string, sequence: number, sampled: numb
 }
 
 function checkItem(walk: Walk, line: Line): void {
-  const sequence = number(line.metadata?.history_sequence);
   walk.itemCount += 1;
+  // A line without metadata (the serializer leaves it out where the harness had none, and the writer carries
+  // the absence) counts among the items and names no number of its own; one whose metadata names no sampled
+  // point has that much less to check.
+  const sequence =
+    line.metadata === undefined ? walk.itemCount : number(line.metadata.history_sequence);
   if (sequence !== walk.itemCount)
     fail(walk, "history-number", `history_sequence ${sequence} at item ${walk.itemCount}`);
 
-  checkSampled(walk, `item ${sequence}`, sequence, number(line.metadata?.sampled_through_sequence));
+  const sampled = line.metadata?.sampled_through_sequence;
+  if (sampled !== undefined) checkSampled(walk, `item ${sequence}`, sequence, number(sampled));
   walk.seen.add(sequence);
   const id = line.payload.id;
-  if (typeof id === "string" && id !== "") {
-    walk.numberById.set(id, {
-      sequence,
-      sampled: number(line.metadata?.sampled_through_sequence),
-      client: line.metadata?.client_authored === true,
-    });
-  }
+  if (typeof id === "string" && id !== "")
+    walk.numberById.set(id, numbersOf(sequence, line.metadata));
+}
+
+// The numbers a later history may retain of an item or an entry: its sequence, and its sampled point and
+// authorship where it has them, absent where it has none.
+function numbersOf(sequence: number, metadata: Record<string, unknown> | undefined): ItemNumbers {
+  const sampled = metadata?.sampled_through_sequence;
+  const client = metadata?.client_authored;
+
+  return {
+    sequence,
+    sampled: sampled === undefined ? undefined : number(sampled),
+    client: client === undefined ? undefined : client === true,
+  };
 }
 
 // An entry that retains an item of the file, or an entry of an earlier history, carries that one's settled
@@ -150,9 +163,13 @@ function checkHistoryEntry(
   const value = number(entry.history_sequence);
   const retained = typeof id === "string" && id !== "" ? walk.numberById.get(id) : undefined;
   if (retained !== undefined) {
+    const sampled =
+      entry.sampled_through_sequence === undefined
+        ? undefined
+        : number(entry.sampled_through_sequence);
     const same =
       value === retained.sequence &&
-      number(entry.sampled_through_sequence) === retained.sampled &&
+      sampled === retained.sampled &&
       entry.client_authored === retained.client;
     if (!same) {
       fail(
@@ -176,14 +193,9 @@ function checkHistoryEntry(
   }
 
   walk.seen.add(value);
-  // A later history may retain this entry (a summary carried forward) and must carry its metadata.
-  if (typeof id === "string" && id !== "") {
-    walk.numberById.set(id, {
-      sequence: value,
-      sampled: number(entry.sampled_through_sequence),
-      client: entry.client_authored === true,
-    });
-  }
+  // A later history may retain this entry (a summary carried forward) and must carry its metadata, an absent
+  // key of it included.
+  if (typeof id === "string" && id !== "") walk.numberById.set(id, numbersOf(value, entry));
 }
 
 function checkHistoryNumbers(walk: Walk, line: Line): void {
@@ -201,7 +213,9 @@ function checkHistoryNumbers(walk: Walk, line: Line): void {
     if (!(value > before))
       fail(walk, "history-order", `${where}: history number ${value} after ${before}`);
 
-    checkSampled(walk, `${where}: entry ${value}`, value, number(entry.sampled_through_sequence));
+    if (entry.sampled_through_sequence !== undefined) {
+      checkSampled(walk, `${where}: entry ${value}`, value, number(entry.sampled_through_sequence));
+    }
     checkHistoryEntry(walk, where, entry, items[position]?.id);
   }
 }

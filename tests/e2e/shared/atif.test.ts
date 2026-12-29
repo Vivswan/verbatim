@@ -6,13 +6,23 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { sha256Urn } from "../../../src/atif/blobs.ts";
+import { hydrate } from "../../../src/atif/hydrate.ts";
 import {
   ATIF_SCHEMA_VERSION,
   type AtifTrajectory,
+  type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/records.ts";
-import { isJsonObject } from "../../../src/json.ts";
-import { contentDiff, IDENTITY_FIELDS, OPAQUE_FIELDS, withoutIdentity } from "./atif.ts";
+import { isJsonObject, type JsonObject } from "../../../src/json.ts";
+import {
+  contentDiff,
+  DURATION_FIELDS,
+  IDENTITY_FIELDS,
+  OPAQUE_FIELDS,
+  readBackDefects,
+  withoutIdentity,
+} from "./atif.ts";
 
 // The types the walk's opaque set is held to.
 const RECORDS = join(resolve(import.meta.dir, "..", "..", ".."), "src", "atif", "records.ts");
@@ -42,6 +52,7 @@ const DOCUMENT: AtifTrajectory = {
       trajectory_id: "traj-1",
       trajectory: {
         status: "running",
+        final_metrics: { total_steps: 1, total_duration_ms: 5 },
         start_time: AT,
         end_time: AT,
         parent_trajectory_id: "parent",
@@ -170,7 +181,8 @@ const CONTENT = {
       type: "trajectory",
       trajectory: {
         status: "running",
-        agent: { name: "agent", model: { name: "model", parameters: { start_time: "kept" } } },
+        final_metrics: { total_steps: 1 },
+        agent: { model: { name: "model", parameters: { start_time: "kept" } } },
         environments: [{ cwd: "/w", vcs: { branch: "b" } }],
         modified_fields: {
           notes: { truncation: { original_bytes: 9 } },
@@ -249,8 +261,389 @@ function keysOf(value: unknown, out: Set<string> = new Set()): Set<string> {
   return out;
 }
 
-test("the covering document carries every identity field the walk sets aside", () => {
+test("the covering document carries every identity and duration field the walk sets aside", () => {
   const spelled = keysOf(DOCUMENT);
 
-  expect([...IDENTITY_FIELDS].filter((field) => !spelled.has(field))).toEqual([]);
+  expect([...IDENTITY_FIELDS, ...DURATION_FIELDS].filter((field) => !spelled.has(field))).toEqual(
+    [],
+  );
 });
+
+// Containment: a reading may add a field under a key the harness's GAPS row names as the store's own and nothing
+// else; the agent's name and version are the harness's; a data URL is compared as the blob it is read into.
+test("a reading contains the given document: an addition passes under an own key alone, the agent's identity is the store's, and a data URL is its digest", () => {
+  const [entry] = DOCUMENT.trajectories;
+  if (entry === undefined) throw new Error("the covering document has no trajectory");
+
+  const back: AtifTrajectory = {
+    ...DOCUMENT,
+    trajectories: [
+      {
+        ...entry,
+        trajectory: {
+          ...entry.trajectory,
+          title: "added by the store",
+          agent: { ...entry.trajectory.agent, name: "the-harness", version: "9" },
+        },
+      },
+    ],
+  };
+  expect(readBackDefects(DOCUMENT, back, new Set(["trajectory.title"]))).toEqual([]);
+  expect(
+    readBackDefects(DOCUMENT, back, new Set()).map((leaf) => [leaf.path, leaf.before, leaf.after]),
+  ).toEqual([["trajectories[0].trajectory.title", undefined, "added by the store"]]);
+  // Controls: an own key lets its own addition through and nothing else; an addition under an own key already
+  // present, one inside an opaque payload, and a changed value are defects, however the own set spells them.
+  const { environments: _covering, ...bare } = entry.trajectory;
+  const withHeader = (header: Record<string, unknown>): AtifTrajectory => ({
+    ...DOCUMENT,
+    trajectories: [{ ...entry, trajectory: { ...bare, ...header } }],
+  });
+  const paths = (given: AtifTrajectory, read: AtifTrajectory, own: string[]) =>
+    readBackDefects(given, read, new Set(own)).map((leaf) => leaf.path);
+  const environments = [{ cwd: "/work" }];
+  expect(paths(withHeader({}), withHeader({ environments }), ["trajectory.environments"])).toEqual(
+    [],
+  );
+  expect(
+    paths(withHeader({}), withHeader({ environments }), ["trajectory.environment.cwd"]),
+  ).toEqual(["trajectories[0].trajectory.environments"]);
+  expect(
+    paths(withHeader({ environments }), withHeader({ environments: [{ cwd: "/work", os: "x" }] }), [
+      "trajectory.environments",
+    ]),
+  ).toEqual(["trajectories[0].trajectory.environments[0].os"]);
+  expect(
+    paths(withHeader({ environments }), withHeader({ environments: [{ cwd: "/elsewhere" }] }), [
+      "trajectory.environments",
+      "trajectory.environment.cwd",
+    ]),
+  ).toEqual(["trajectories[0].trajectory.environments[0].cwd"]);
+  // An own name is scoped to its record: a step's model is the store's, an action's is not; a map by name takes
+  // no own addition.
+  const withStep = (step: Record<string, unknown>): AtifTrajectory => ({
+    ...DOCUMENT,
+    trajectories: [{ ...entry, steps: [step as never, ...entry.steps] }],
+  });
+  const call = { action_id: "call_1", name: "read" };
+  expect(
+    paths(
+      withStep({ source: "agent", actions: [call] }),
+      withStep({ source: "agent", actions: [call], model: { name: "m" } }),
+      ["step.model"],
+    ),
+  ).toEqual([]);
+  expect(
+    paths(
+      withStep({ source: "agent", actions: [call] }),
+      withStep({ source: "agent", actions: [{ ...call, model: { name: "m" } }] }),
+      ["step.model"],
+    ),
+  ).toEqual(["trajectories[0].steps[0].actions[0].model"]);
+  expect(
+    paths(
+      withStep({ source: "user" }),
+      withStep({ source: "user", extensions: { "com.example": { model: "m" } } }),
+      ["extension.com", "com.example.model"],
+    ),
+  ).toEqual(["trajectories[0].steps[0].extensions"]);
+  expect(
+    paths(
+      withStep({ source: "user", extensions: { "com.example": {} } }),
+      withStep({ source: "user", extensions: { "com.example": { model: "m" } } }),
+      ["com.example.model", "extension.model", "step.model"],
+    ),
+  ).toEqual(["trajectories[0].steps[0].extensions.com.example.model"]);
+  // A usage the store adds on a response that named none moves the rollup the layer derives: the own addition is
+  // taken into the given before both are derived, so the rollup agrees.
+  const { final_metrics: _rollup, status: _status, ...plain } = bare;
+  const uncounted: AtifTrajectory = {
+    ...DOCUMENT,
+    trajectories: [
+      {
+        ...entry,
+        trajectory: { ...plain, agent: { name: "a" } },
+        steps: [
+          { source: "user", content: [{ type: "text", text: "go" }] },
+          { source: "agent", content: [{ type: "text", text: "done" }], stop_reason: "completed" },
+        ],
+      },
+    ],
+  };
+  const counted: AtifTrajectory = {
+    ...uncounted,
+    trajectories: [
+      {
+        ...(uncounted.trajectories[0] as (typeof uncounted.trajectories)[number]),
+        steps: [
+          { source: "user", content: [{ type: "text", text: "go" }] },
+          {
+            source: "agent",
+            content: [{ type: "text", text: "done" }],
+            stop_reason: "completed",
+            metrics: { input_tokens: 0, output_tokens: 0 },
+          },
+        ],
+      },
+    ],
+  };
+  // The reading comes derived, as the tier reads it back.
+  expect(paths(uncounted, hydrate(counted), ["step.metrics"])).toEqual([]);
+  expect(paths(uncounted, hydrate(counted), [])).toContain("trajectories[0].steps[1].metrics");
+  const first = (document: AtifTrajectory) =>
+    document.trajectories[0] as (typeof document.trajectories)[number];
+  const withRollup = (
+    document: AtifTrajectory,
+    rollup: Record<string, unknown>,
+  ): AtifTrajectory => ({
+    ...document,
+    trajectories: [
+      {
+        ...first(document),
+        trajectory: {
+          ...first(document).trajectory,
+          final_metrics: rollup,
+        } as (typeof document.trajectories)[number]["trajectory"],
+      },
+      ...document.trajectories.slice(1),
+    ],
+  });
+  // A reading that keeps the producer's cost-only rollup beside an own usage is contained: no total the producer
+  // never declared is expected. One that drops it and derives its own lost the cost and the extension and added
+  // totals of its own; one that declares totals the given's steps never derived is held to the producer's.
+  const costedRollup = { total_cost_usd: 0.42, extensions: { "com.example": { x: 1 } } };
+  expect(
+    paths(withRollup(uncounted, costedRollup), hydrate(withRollup(counted, costedRollup)), [
+      "step.metrics",
+    ]),
+  ).toEqual([]);
+  expect(paths(withRollup(uncounted, costedRollup), hydrate(counted), ["step.metrics"])).toEqual([
+    "trajectories[0].trajectory.final_metrics.extensions",
+    "trajectories[0].trajectory.final_metrics.total_cost_usd",
+    "trajectories[0].trajectory.final_metrics.total_input_tokens",
+    "trajectories[0].trajectory.final_metrics.total_llm_calls",
+    "trajectories[0].trajectory.final_metrics.total_output_tokens",
+    "trajectories[0].trajectory.final_metrics.total_steps",
+  ]);
+  const producers = {
+    ...costedRollup,
+    total_steps: 2,
+    total_llm_calls: 1,
+    total_input_tokens: 999,
+    total_output_tokens: 50,
+  };
+  expect(paths(withRollup(uncounted, producers), hydrate(counted), ["step.metrics"])).toEqual([
+    "trajectories[0].trajectory.final_metrics.extensions",
+    "trajectories[0].trajectory.final_metrics.total_cost_usd",
+    "trajectories[0].trajectory.final_metrics.total_input_tokens",
+    "trajectories[0].trajectory.final_metrics.total_output_tokens",
+  ]);
+  // A given already derived (as the tier hands it over) carries totals the own usage moves: those follow the
+  // steps; a duration, which counts from identity, is no part of the equality that lets them.
+  const metered: Step = {
+    source: "agent",
+    content: [{ type: "text", text: "first" }],
+    metrics: { input_tokens: 10, output_tokens: 5 },
+  };
+  const unmetered: Step = {
+    source: "agent",
+    content: [{ type: "text", text: "done" }],
+    stop_reason: "completed",
+  };
+  const withSteps = (document: AtifTrajectory, steps: Step[]): AtifTrajectory => ({
+    ...document,
+    trajectories: [{ ...first(document), steps }, ...document.trajectories.slice(1)],
+  });
+  const partly = withSteps(uncounted, [metered, unmetered]);
+  const fully = withSteps(uncounted, [
+    metered,
+    { ...unmetered, metrics: { input_tokens: 1, output_tokens: 1 } },
+  ]);
+  expect(paths(hydrate(partly), hydrate(fully), ["step.metrics"])).toEqual([]);
+  expect(paths(hydrate(partly), hydrate(fully), [])).toContain("trajectories[0].steps[1].metrics");
+  // An own usage that brings a count the given's derivation lacked (a cache read) brings its total too.
+  const cached = withSteps(uncounted, [
+    metered,
+    { ...unmetered, metrics: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 3 } },
+  ]);
+  expect(paths(hydrate(partly), hydrate(cached), ["step.metrics"])).toEqual([]);
+  const { total_duration_ms: _duration, ...timeless } =
+    first(hydrate(partly)).trajectory.final_metrics ?? {};
+  expect(paths(withRollup(hydrate(partly), timeless), hydrate(fully), ["step.metrics"])).toEqual(
+    [],
+  );
+  // Controls: a reading that changed the status or an explicit rollup total is a defect; only the given's
+  // rollup is derived afresh, never the reading's.
+  const derived = hydrate(partly);
+  const header = first(derived).trajectory;
+  const declared = (changes: Record<string, unknown>): AtifTrajectory => ({
+    ...derived,
+    trajectories: [
+      { ...first(derived), trajectory: { ...header, ...changes } as typeof header & object },
+    ],
+  });
+  expect(paths(derived, declared({ status: "running" }), [])).toEqual([
+    "trajectories[0].trajectory.status",
+  ]);
+  // A given that declares what its steps do not derive is held to its declaration: the reading's derived values
+  // are a change; a declared cost or an extension the reading dropped is a drop; a changed reading is a change.
+  const declaring = declared({
+    status: "failed",
+    final_metrics: { ...(header.final_metrics ?? {}), total_input_tokens: 999 },
+  });
+  expect(paths(declaring, derived, [])).toEqual([
+    "trajectories[0].trajectory.final_metrics.total_input_tokens",
+    "trajectories[0].trajectory.status",
+  ]);
+  const costed = declared({
+    final_metrics: {
+      ...(header.final_metrics ?? {}),
+      total_cost_usd: 0.42,
+      extensions: { "com.example": { x: 1 } },
+    },
+  });
+  expect(paths(costed, derived, [])).toEqual([
+    "trajectories[0].trajectory.final_metrics.extensions",
+    "trajectories[0].trajectory.final_metrics.total_cost_usd",
+  ]);
+  expect(
+    paths(
+      derived,
+      declared({
+        status: "failed",
+        final_metrics: { total_steps: 99, total_cost_usd: 99, extensions: { "com.example": {} } },
+      }),
+      [],
+    ),
+  ).toEqual([
+    "trajectories[0].trajectory.final_metrics.extensions",
+    "trajectories[0].trajectory.final_metrics.total_cost_usd",
+    "trajectories[0].trajectory.final_metrics.total_input_tokens",
+    "trajectories[0].trajectory.final_metrics.total_llm_calls",
+    "trajectories[0].trajectory.final_metrics.total_output_tokens",
+    "trajectories[0].trajectory.final_metrics.total_steps",
+    "trajectories[0].trajectory.status",
+  ]);
+  // A subagent's rollup follows its own usage alone: one side moves, the other stands.
+  const child = (steps: Step[]): AtifTrajectory["trajectories"][number] => ({
+    type: "trajectory",
+    trajectory_id: "child",
+    trajectory: {
+      agent: { name: "worker" },
+      parent_trajectory_id: entry.trajectory_id,
+      parent_reason: "subagent",
+    },
+    steps,
+  });
+  const parentOf = (document: AtifTrajectory, steps: Step[]): AtifTrajectory => ({
+    ...document,
+    trajectories: [...document.trajectories, child(steps)],
+  });
+  const childMoves = [
+    hydrate(parentOf(uncounted, [metered, unmetered])),
+    hydrate(
+      parentOf(uncounted, [
+        metered,
+        { ...unmetered, metrics: { input_tokens: 1, output_tokens: 1 } },
+      ]),
+    ),
+  ] as const;
+  expect(paths(childMoves[0], childMoves[1], ["step.metrics"])).toEqual([]);
+  const childDefects = paths(childMoves[0], childMoves[1], []);
+  expect(childDefects).toContain("trajectories[1].steps[1].metrics");
+  expect(childDefects.every((path) => path.startsWith("trajectories[1]"))).toBe(true);
+  const rootMoves = [
+    hydrate(parentOf(uncounted, [metered, unmetered])),
+    hydrate(parentOf(counted, [metered, unmetered])),
+  ] as const;
+  expect(paths(rootMoves[0], rootMoves[1], ["step.metrics"])).toEqual([]);
+  const rootDefects = paths(rootMoves[0], rootMoves[1], []);
+  expect(rootDefects).toContain("trajectories[0].steps[1].metrics");
+  expect(rootDefects.every((path) => path.startsWith("trajectories[0]"))).toBe(true);
+  // An own name is scoped by the whole record path: a step's metrics id is not an action's.
+  const respond = (metrics: Record<string, unknown>, action: Record<string, unknown>) =>
+    withStep({
+      source: "agent",
+      content: [{ type: "text", text: "x" }],
+      metrics,
+      actions: [{ ...call, ...action }],
+    });
+  const base = respond({ input_tokens: 1, output_tokens: 1 }, { metrics: { input_tokens: 1 } });
+  expect(
+    paths(
+      base,
+      respond(
+        { input_tokens: 1, output_tokens: 1, response_id: "r1" },
+        { metrics: { input_tokens: 1 } },
+      ),
+      ["step.metrics.response_id"],
+    ),
+  ).toEqual([]);
+  expect(
+    paths(
+      base,
+      respond(
+        { input_tokens: 1, output_tokens: 1 },
+        { metrics: { input_tokens: 1, response_id: "r1" } },
+      ),
+      ["step.metrics.response_id"],
+    ),
+  ).toEqual(["trajectories[0].steps[0].actions[0].metrics.response_id"]);
+  const opaque = (data: JsonObject): AtifTrajectory => ({
+    ...DOCUMENT,
+    trajectories: [
+      { ...entry, steps: [{ source: "user", content: [{ type: "data", data }] }, ...entry.steps] },
+    ],
+  });
+  expect(paths(opaque({ k: 1 }), opaque({ k: 1, title: "x" }), ["data.title"])).toEqual([
+    "trajectories[0].steps[0].content[0].data.title",
+  ]);
+
+  const dot = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const given = withImage({
+    uri: `data:image/png;base64,${dot.toString("base64")}`,
+    media_type: "image/png",
+  });
+  const read = withImage({
+    digest: sha256Urn(new Uint8Array(dot)),
+    media_type: "image/png",
+    size_bytes: 4,
+  });
+  expect(readBackDefects(given, read, new Set())).toEqual([]);
+  // A declared size stands on both sides: a reading that changed it is a change, whatever the bytes count.
+  const sized = withImage({
+    uri: `data:image/png;base64,${dot.toString("base64")}`,
+    media_type: "image/png",
+    size_bytes: 1,
+  });
+  const resized = withImage({
+    digest: sha256Urn(new Uint8Array(dot)),
+    media_type: "image/png",
+    size_bytes: 2,
+  });
+  expect(readBackDefects(sized, resized, new Set()).map((leaf) => leaf.path)).toEqual([
+    "trajectories[0].steps[0].content[0].source.size_bytes",
+  ]);
+  // A key the given source spells with no value declares nothing: the computed size and media type stand.
+  const unsized = withImage({
+    uri: `data:image/png;base64,${dot.toString("base64")}`,
+    media_type: undefined,
+    size_bytes: undefined,
+  });
+  expect(readBackDefects(unsized, read, new Set())).toEqual([]);
+});
+
+function withImage(source: Record<string, unknown>): AtifTrajectory {
+  const [entry] = DOCUMENT.trajectories;
+  if (entry === undefined) throw new Error("the covering document has no trajectory");
+
+  return {
+    ...DOCUMENT,
+    trajectories: [
+      {
+        ...entry,
+        steps: [{ source: "user", content: [{ type: "image", source } as never] }, ...entry.steps],
+      },
+    ],
+  };
+}

@@ -42,10 +42,10 @@ import type { Request } from "../../request/records.ts";
 import type { Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
 import { type InjectedKind, PASSTHROUGH_KEY, type PartExtension } from "./records.ts";
 import { exemplarOf, ItemBuilder, retainedAcross } from "./session/items.ts";
+import { injectedKinds } from "./session/plan.ts";
 import {
   baseInstructionsOf,
   extensionOf,
-  injectedKinds,
   injectedOpening,
   keptExtension,
   parsedObject,

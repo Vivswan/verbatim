@@ -105,14 +105,13 @@ export function childTrajectory(
       parent_reason: "subagent",
       parent_step_id: parent.stepId,
       parent_action_id: parent.actionId,
-      status: "running",
       agent: { ...PROBE_AGENT, name: agentName },
     },
     steps: timed(steps, parent.at),
   };
 }
 
-/** The document around a root trajectory's steps and its children. */
+/** The document around a root trajectory's steps and its children; the status and the rollups are the file's to derive. */
 export function document(
   id: string,
   steps: readonly Step[],
@@ -125,7 +124,7 @@ export function document(
       {
         type: "trajectory",
         trajectory_id: id,
-        trajectory: { status: "running", agent: PROBE_AGENT },
+        trajectory: { agent: PROBE_AGENT },
         steps: timed(steps, 0),
       },
       ...children,

@@ -1,8 +1,11 @@
 // The end-to-end tier: each harness tests/e2e/pins.json names, at the version it pins, against its real binary.
-// prefetch builds the profile inside a fence; `to` then `from` round-trips the probe suite's trajectories and a
-// session the harness itself wrote; `request --check` compares the derived request with the live one over the suite;
-// and every gap kind the profile reports must have a row under that harness in GAPS.md. What ran and what differed
-// goes to the job summary. A harness whose binary cannot be fetched is skipped, the reason in the test's name.
+// prefetch builds the profile inside a fence; `to --drop-unsupported` then `from` round-trips each probe suite
+// trajectory less the fields the store named (the suite is one set for every harness, so a store meets fields it
+// has no home for; tests/harnesses/suite-fields.test.ts pins which, per harness, each named in GAPS.md), and `to`
+// then `from` a session the harness itself wrote; `request --check` compares the derived request with the live one
+// over the suite as the store carries it; and every gap kind the profile reports must have a row under that harness
+// in GAPS.md. What ran and what differed goes to the job summary. A harness whose binary cannot be fetched is
+// skipped, the reason in the test's name.
 //
 // Three variables shape a run, each read once below; what a run makes otherwise lives under the launcher's scratch
 // HOME, which scripts/run_tests.ts removes however the run ends (tests/shared/preload.ts refuses any other HOME):
@@ -12,11 +15,17 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { modelOf } from "../../src/atif/model.ts";
 import { readAtifFile } from "../../src/atif/read.ts";
 import type { AtifTrajectory } from "../../src/atif/records.ts";
 import { writeAtifV2 } from "../../src/atif/write.ts";
 import { fenceChoice } from "../../src/cli/util.ts";
-import { type Binary, type Harness, printHarnessRef } from "../../src/harnesses/records.ts";
+import {
+  type Binary,
+  type Harness,
+  printHarnessRef,
+  withoutFields,
+} from "../../src/harnesses/records.ts";
 import { fetchForFence } from "../../src/profile/build.ts";
 import { renderDiff } from "../../src/profile/diff.ts";
 import type { SuiteTrajectory } from "../../src/profile/probe/suite/records.ts";
@@ -27,7 +36,9 @@ import type { ScriptedTurn } from "../../src/recorder/records.ts";
 import { openSandbox } from "../../src/sandbox/run.ts";
 import { firstLine } from "../../src/sandbox/util.ts";
 import { type Outcome, verbatimWith } from "../cli/run.ts";
-import { contentDiff } from "./shared/atif.ts";
+import { atifFieldsBullets } from "../harnesses/gaps.ts";
+import { droppedPaths } from "../shared/dropped.ts";
+import { readBackDefects } from "./shared/atif.ts";
 import { pathWith, resolveBinary } from "./shared/binary.ts";
 import { gapKindVerdicts } from "./shared/gaps.ts";
 import { pinsOf } from "./shared/pins.ts";
@@ -50,6 +61,8 @@ const HARNESS_TIMEOUT_MS = 30 * 60 * 1000;
 const MODEL = "probe-model";
 const SESSION_TURN = { type: "user", text: "Say hello." } as const;
 const GIVEN_AND_BACK = { labels: { before: "given", after: "read back" } } as const;
+const OWN_BULLET = "the store's own on read back:";
+const FILLED_BULLET = "the store's own where the document names none:";
 const READINGS = { labels: { before: "first reading", after: "second reading" } } as const;
 const HELLO: ScriptedTurn = {
   text: "Hello.",
@@ -87,6 +100,12 @@ type Cli = (...args: string[]) => Promise<Outcome>;
 interface SuiteFile {
   readonly entry: SuiteTrajectory;
   readonly path: string;
+}
+
+/** The probe round trips' verdicts, and each member as the store carries it, for the request checks. */
+interface ProbeOutcome {
+  readonly verdicts: Verdict[];
+  readonly carried: SuiteFile[];
 }
 
 /** What prefetch came to: the profile it built, or why there is none. */
@@ -170,42 +189,89 @@ async function built(subject: Ready, cli: Cli, cache: string): Promise<Built> {
   return { profile };
 }
 
-// Two readings of one trajectory must be equal once the store's identity is set aside on both: a field added,
-// dropped, or changed on the way is the difference the summary shows.
+// A reading must contain the given document once the store's identity is set aside on both: a field dropped or
+// changed on the way, or one added under no key the harness's GAPS row names as its own, is the difference the
+// summary shows.
 function readBackDiffers(
   given: AtifTrajectory,
   back: AtifTrajectory,
   labels: Parameters<typeof renderDiff>[1],
+  own: ReadonlySet<string>,
 ): string | undefined {
-  const entries = contentDiff(given, back);
+  const entries = readBackDefects(given, back, own);
 
   return entries.length === 0 ? undefined : renderDiff(entries, labels);
 }
 
+/**
+ * The fields the harness's GAPS `atif-fields` row names as the store's own on read back, each scoped to its
+ * record as `record.field`, so an addition passes at that record alone.
+ */
+function ownFieldsOf(harness: string): ReadonlySet<string> {
+  const bullets = atifFieldsBullets(harness);
+  const own = bullets.get(OWN_BULLET);
+  if (own === undefined) {
+    throw new Error(`GAPS.md ${harness} atif-fields row has no bullet opening "${OWN_BULLET}"`);
+  }
+
+  // A field the store fills where the document names none is an addition on read back too.
+  const names = [...own, ...(bullets.get(FILLED_BULLET) ?? [])];
+
+  const bare = names.filter((name) => !name.includes("."));
+  if (bare.length > 0) {
+    throw new Error(`GAPS.md ${harness} own fields are not scoped to a record: ${bare.join(", ")}`);
+  }
+
+  return new Set(names);
+}
+
+// Each member through `to --drop-unsupported` and `from`: the reading must equal the member less the paths the
+// store named, which a passing verdict lists; the request checks then derive from that reduced member, written as
+// a file, since the live turn runs on what the store carries.
 async function probeRoundTrips(
   cli: Cli,
   ref: string,
+  own: ReadonlySet<string>,
   files: readonly SuiteFile[],
   work: string,
-): Promise<Verdict[]> {
+): Promise<ProbeOutcome> {
   const verdicts: Verdict[] = [];
+  const carried: SuiteFile[] = [];
   for (const { entry, path } of files) {
-    const label = `from(to(${entry.name})) reads back equal`;
     const home = join(work, entry.name, "home");
     const back = join(work, entry.name, "back.atif.jsonl");
     mkdirSync(join(work, entry.name), { recursive: true });
 
-    const failure = await firstRefusal(cli, [
-      ["to", ref, "--atif", path, "--home", home],
-      ["from", ref, "--home", home, "--out", back],
-    ]);
+    const to = await cli("to", ref, "--atif", path, "--home", home, "--drop-unsupported");
+    if (to.code !== 0) {
+      verdicts.push(verdict(`from(to(${entry.name})) reads back equal`, refused(["to"], to)));
+      carried.push({ entry, path });
+      continue;
+    }
+
+    const dropped = droppedPaths(to.stderr);
+    const given = withoutFields(readAtifFile(path).document, dropped);
+    const less = dropped.length === 0 ? "" : `, less the ${dropped.length} fields the store named`;
+    const label = `from(to(${entry.name})) reads back equal${less}`;
+    const from = await cli("from", ref, "--home", home, "--out", back);
     const differs =
-      failure ??
-      readBackDiffers(readAtifFile(path).document, readAtifFile(back).document, GIVEN_AND_BACK);
-    verdicts.push(verdict(label, differs));
+      from.code === 0
+        ? readBackDiffers(given, readAtifFile(back).document, GIVEN_AND_BACK, own)
+        : refused(["from"], from);
+    const outcome = verdict(label, differs);
+    verdicts.push(
+      outcome.ok && dropped.length > 0 ? { ...outcome, detail: dropped.join("\n") } : outcome,
+    );
+
+    let reduced = path;
+    if (dropped.length > 0) {
+      reduced = join(work, entry.name, "carried.atif.jsonl");
+      writeFileSync(reduced, writeAtifV2(given));
+    }
+    carried.push({ entry, path: reduced });
   }
 
-  return verdicts;
+  return { verdicts, carried };
 }
 
 // A session the harness wrote is read, written back through `to`, and read again: the two readings must be equal
@@ -216,6 +282,7 @@ async function sessionRoundTrip(
   profile: Profile,
   cli: Cli,
   ref: string,
+  own: ReadonlySet<string>,
   work: string,
 ): Promise<Verdict> {
   const label = "from(to(from(session))) equals from(session) on a session the harness wrote";
@@ -252,7 +319,7 @@ async function sessionRoundTrip(
 
   return verdict(
     label,
-    readBackDiffers(readAtifFile(first).document, readAtifFile(second).document, READINGS),
+    readBackDiffers(readAtifFile(first).document, readAtifFile(second).document, READINGS, own),
   );
 }
 
@@ -279,6 +346,8 @@ async function requestChecks(
 ): Promise<Verdict[]> {
   const verdicts: Verdict[] = [];
   for (const { entry, path } of files) {
+    // A member whose model went with its drops (a store with no home for the agent's model) runs on the suite's.
+    const model = modelOf(readAtifFile(path).document) === undefined ? ["--model", MODEL] : [];
     for (const turn of [["--turn", entry.turn.text], ["--compact"]]) {
       const check = await cli(
         "request",
@@ -286,6 +355,7 @@ async function requestChecks(
         "--atif",
         path,
         ...turn,
+        ...model,
         "--check",
         "--isolate",
         profile.fence,
@@ -331,9 +401,13 @@ for (const subject of SUBJECTS) {
         profile = build.profile;
         if (profile !== undefined) {
           const files = suiteFiles(join(work, "atif"));
-          verdicts.push(...(await probeRoundTrips(cli, ref, files, join(work, "probe"))));
-          verdicts.push(await sessionRoundTrip(subject, profile, cli, ref, join(work, "session")));
-          verdicts.push(...(await requestChecks(cli, ref, profile, files)));
+          const own = ownFieldsOf(subject.plugin.name);
+          const probe = await probeRoundTrips(cli, ref, own, files, join(work, "probe"));
+          verdicts.push(...probe.verdicts);
+          verdicts.push(
+            await sessionRoundTrip(subject, profile, cli, ref, own, join(work, "session")),
+          );
+          verdicts.push(...(await requestChecks(cli, ref, profile, probe.carried)));
           verdicts.push(...gapKindVerdicts(profile, GAPS));
         }
       } finally {

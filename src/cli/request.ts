@@ -4,7 +4,7 @@
 import { parseArgs } from "node:util";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { modelOf } from "../atif/model.ts";
+import { modelOf, rootTrajectory } from "../atif/model.ts";
 import { readAtifFile } from "../atif/read.ts";
 import type { Placement, SessionDocument, Turn } from "../harnesses/records.ts";
 import { printHarnessRef } from "../harnesses/records.ts";
@@ -89,6 +89,7 @@ function turnOf(text: string | undefined, compact: boolean | undefined): Turn {
 function settingsOf(values: Record<string, string | boolean | undefined>): Settings {
   if (typeof values.atif !== "string") throw new Error(USAGE);
   const session = sessionOf(readAtifFile(values.atif));
+  rootTrajectory(session.trajectory);
   const model = typeof values.model === "string" ? values.model : modelOf(session.trajectory);
   if (model === undefined) throw new Error("the trajectory names no model; pass --model <id>");
 
@@ -285,8 +286,10 @@ export async function runRequest(args: readonly string[]): Promise<number> {
     }
 
     const resolved = await resolveHarness(name);
-    const fence = fenceChoice(values.isolate);
+    // The document comes before the profile (settingsOf asks for its root), so a document with no trajectory
+    // is the unwritable error on every path, a missing profile notwithstanding.
     const settings = settingsOf(values);
+    const fence = fenceChoice(values.isolate);
     const profile = await profileFor(resolved, fence);
 
     if (values.check === true) return checkMode(resolved, profile, settings, fence);

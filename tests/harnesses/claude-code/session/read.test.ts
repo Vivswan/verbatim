@@ -83,6 +83,22 @@ test("each attachment row is a system step whose parts name the injected kind; a
   });
 });
 
+test("an attachment's record keeps its fragments' form alone: a bare string empty, blocks as their types", () => {
+  const rendered = (index: number) => {
+    const record = verbatimExtension("step", step(index))?.record as
+      | { entries: { row: { rendered: unknown } }[] }
+      | undefined;
+
+    return record?.entries[0]?.row.rendered;
+  };
+  expect(rendered(4)).toEqual([{ content: [{ type: "text" }] }]);
+  expect(rendered(5)).toEqual([{ content: "" }]);
+  expect(step(4).content?.[0]).toMatchObject({
+    type: "text",
+    text: expect.stringContaining("Contents of "),
+  });
+});
+
 test("the rows of one response fold into one agent step, in block order, with the call's result on its action", () => {
   const agent = step(7);
   expect(agent.source).toBe("agent");
@@ -236,7 +252,7 @@ test("a document block reads as a document part by digest and writes back with i
       [],
       new Map(),
     ),
-  ).toThrow(/no block for a audio part/);
+  ).toThrow(/a audio part was refused by the walk/);
 });
 
 test("a text part's own text and kind win over the keys its block carried", () => {

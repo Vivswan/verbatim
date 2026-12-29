@@ -1,0 +1,1243 @@
+// What agy's store has no home for, by path, found over the whole document before anything is built: a key the
+// reader never exposes, a value a field cannot hold (a zero or unsafe count, an error code outside 32 bits, a stop
+// reason outside agy's enum or at its zero, a second, empty, or non-base64 signature, an empty string the wire
+// drops, a time the wire does not keep to the instant), a part with no home or out of the place the reader gives
+// it, a call no marker names, an empty list, an extension under a namespace verbatim does not write, a compaction
+// on a person's or the model's step, content on a checkpoint or an error step, calls or a stop reason off the
+// model's step, a second workspace, a retained record that is not the shape the reader wrote (record-schema.ts)
+// or that the wire would not give back, a value no encoding gives back as given (the shared leaf check), and a
+// trajectory record past the conversation's own. Last, each step the drops leave is rendered as the writer would
+// render it and read back through the wire, and any field the reader would not give back as given is refused by
+// its path, so the writer's own read-back has nothing left to find. The tables name what the store does carry;
+// GAPS `atif-fields` lists the rest. Every path named is one the CLI can drop, and no path is named under a
+// record refused whole.
+
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { getInUnsafe } from "@thi.ng/paths";
+import { rootTrajectory } from "../../../atif/model.ts";
+import type {
+  Action,
+  AtifTrajectory,
+  ContentPart,
+  ErrorInfo,
+  Extensible,
+  Step,
+  Trajectory,
+  TrajectoryWithSteps,
+} from "../../../atif/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/records.ts";
+import { compareTimestamps } from "../../../atif/util.ts";
+import { messageOf } from "../../../error.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../json.ts";
+import {
+  allRefused,
+  DERIVED_HEADER,
+  documentKeys,
+  type FieldKey,
+  fieldPath,
+  foldEmptied,
+  keysBefore,
+  NON_RECORD_NAMESPACE,
+  OWN_HEADER,
+  refuseDerived,
+  refuseDocumentRecords,
+  refuseEncoding,
+  refuseField,
+  refuseKeys,
+  refuseLeaves,
+  refuseNamespaces,
+  trajectoryKeys,
+  type UnsupportedField,
+  withoutFields,
+} from "../../records.ts";
+import {
+  type Conversation,
+  HARNESS_NAME,
+  INJECTED_SYSTEM_MESSAGE,
+  KIND_OF_TYPE,
+  MODEL_ENUM,
+  type ProtoTimestamp,
+  SIDE_TABLES,
+  STEP_TYPE,
+  STORE_VERSION,
+  type StoredStep,
+  type TrajectoryMetadata,
+} from "../records.ts";
+import { differences } from "./difference.ts";
+import { stepsOf } from "./read.ts";
+import { headerRecordFault, stepRecordFault } from "./record-schema.ts";
+import { storedStepsOf, wiredSteps } from "./render.ts";
+import { storedRecord, unchangedHeader, unchangedSinceRead } from "./retained.ts";
+import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "./schema.ts";
+import { isoToTimestamp, ran, timestampToIso } from "./util.ts";
+
+/** The enum a stop reason must name. */
+const STOP_REASON_ENUM = "exa.codeium_common_pb.StopReason";
+
+/** The path, under a record's extensions, of what the reader retained from the store. */
+const RECORD: readonly FieldKey[] = ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record"];
+
+/** A text that spells a decimal. */
+const DIGITS = /^\d+$/;
+
+/** What the walk renders the steps under to read them back: any identity, since the comparison sets it aside. */
+const RENDERING_IDENTITY = {
+  conversationId: "00000000-0000-4000-8000-000000000000",
+  trajectoryId: "00000000-0000-4000-8000-000000000001",
+} as const;
+
+/**
+ * The leaf check's limits for agy: numbers alone, since a lone surrogate travels where the wire carries a string
+ * raw and survives where it carries escaped JSON (the arguments past their first level), which the rules below
+ * tell apart.
+ */
+const ENCODING = { strings: "any" } as const;
+
+/** What the reader has rendered of the model's step so far: nothing, the thinking, the text, the markers. */
+const THINKING_STAGE = 1;
+const TEXT_STAGE = 2;
+const MARKER_STAGE = 3;
+
+/** The largest error code the wire keeps. */
+const UINT32_MAX = 4294967295;
+
+// The reason each rule gives, in the words the refusal carries.
+const NO_HOME = "agy's store has no home for it";
+const ONE_CONVERSATION = "a conversation is one trajectory; the root is it";
+const ONE_ENVIRONMENT = "agy records one workspace, the conversation's";
+const NOT_CHECKPOINT = "a checkpoint is agy's own step, never a person's or the model's";
+const CHECKPOINT_CONTENT =
+  "a compaction step carries no content; agy's checkpoint holds only the summary";
+const ERROR_CONTENT = "an error step carries no content; agy's error message holds only the error";
+const MODEL_ONLY = "only the model's step carries it";
+const NOT_ERRORED = "the store holds a failed call's error alone, and the action is not errored";
+const NOT_KEPT_TIME =
+  "agy keeps a time to the nanosecond within the years 0000 to 9999, and this one is not";
+const EMPTY_SIGNATURE = "agy drops an empty signature on the wire";
+const ONE_REASONING = "agy holds one thinking per step, and an earlier reasoning part is it";
+const NOT_BASE64 = "agy keeps the signature as bytes, spelled here as canonical base64";
+const ZERO_ENUM = "the enum's zero name, which agy's wire drops";
+const ALL_REFUSED = "none of its keys has a home, so the record goes whole";
+const NOTHING_LEFT = "nothing of it would come back, so the record goes whole";
+const PERSON_PART = "a person's step holds text alone; agy renders nothing else of it";
+const FALSE_FLAG = "agy's wire drops a false errored flag, so it does not come back";
+const NO_MODEL_NAME =
+  "agy names a model by its name alone, and this one would have none the wire keeps";
+const EMPTY_TEXT = "agy drops an empty reasoning text on the wire";
+const EMPTY_STRING = "agy's wire drops an empty string, so it would not come back";
+const UNMARKED =
+  "agy's reader writes nothing of its own on this record, so the writer would drop it in silence";
+const PAST_MARKS = "agy's reader writes only its own keys here, so this one would not come back";
+const OWN_MARK =
+  "agy's reader writes this mark itself, and its value would stand in for the one given";
+const EMPTY_PART = "agy's wire drops an empty text, so the part would not come back";
+const EMPTY_LIST = "agy's reader gives no empty list, so it would come back as none";
+const ONE_TEXT =
+  "agy's response is one text, after its thinking and before its calls; this one would not come back in its place";
+const THINKING_FIRST =
+  "agy holds its thinking before the response text; a reasoning part after it would not come back in its place";
+const ONE_MESSAGE = "agy's system message is one text; a second would not come back";
+const NO_ACTION = "names no action of its step";
+const SECOND_MARKER = "a second marker for one call; agy's reader gives each call one";
+const MARKER_ORDER =
+  "agy's reader places the calls' markers in the calls' order; this call and its marker sit out of it";
+const NO_MARKER =
+  "no marker in the content names it; agy's reader gives every call a marker after the text, so the content would not come back as given";
+const FOREIGN_KIND_CHANGED =
+  "a step of a kind agy's reader never renders is kept as read or not at all; this one changed";
+const OUTPUT_WHOLE =
+  "agy's tool output holds one text; none or more than one does not come back as given, so the output goes whole";
+const EMPTY_CALL =
+  "agy's wire drops an empty string and has no bytes for a lone surrogate, so a call with no id or name to keep would not come back; it goes with its marker";
+const NOT_UTF8 =
+  "agy's wire carries text as UTF-8, which has no bytes for a lone surrogate, so the text would not come back";
+const NOT_A_RECORD = "no record agy's store gave back";
+const EMPTIED_RECORD =
+  "no record agy's reader wrote: a message in it is emptied of every key, which the reader never gives back, and the step renders anew, so the writer would replace the record in silence";
+const READ_BACK =
+  "agy's reader would not give it back as given: the wire or the reader's rendering drops or reshapes it";
+const RETAINED_RESULT =
+  "a tool step kept as read right after the model's step names a call the document leaves unanswered, so agy's reader would give it as that call's answer";
+
+/**
+ * The fields the writer takes from the document, per record kind: each has a home in agy's tables, and comes back
+ * as given.
+ */
+export const CARRIED = {
+  trajectory: ["start_time"],
+  agent: [],
+  environment: [],
+  step: [
+    "source",
+    "start_time",
+    "end_time",
+    "content",
+    "actions",
+    "model",
+    "metrics",
+    "error",
+    "stop_reason",
+    "compaction",
+  ],
+  action: [
+    "action_id",
+    "name",
+    "arguments",
+    "output",
+    "errored",
+    "error",
+    "start_time",
+    "end_time",
+  ],
+  text: ["type", "text"],
+  reasoning: ["type", "reasoning"],
+  reasoningContent: ["text", "signature"],
+  marker: ["type", "action_id"],
+  model: ["name"],
+  metrics: [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "response_id",
+  ],
+  error: ["code", "message"],
+  compaction: ["summary"],
+} as const satisfies Record<string, readonly string[]>;
+
+/**
+ * The header fields the writer answers for itself, so they are the store's on read back whatever the document
+ * says: the file's own (OWN_HEADER), the harness identity (the agent's name and version), and the placement (the
+ * environments and the one environment's cwd).
+ */
+export const WRITERS_OWN = {
+  trajectory: [...OWN_HEADER, "environments"],
+  agent: ["name", "version"],
+  environment: ["cwd"],
+} as const satisfies Record<string, readonly string[]>;
+
+/**
+ * The keys the walk accepts, per record kind: the carried, the writer's own, the file's derivations, the agent
+ * record that holds the identity, and `extensions`, which means verbatim's namespace alone.
+ */
+export const KNOWN = {
+  trajectory: [
+    ...CARRIED.trajectory,
+    "agent",
+    ...WRITERS_OWN.trajectory,
+    ...DERIVED_HEADER,
+    "extensions",
+  ],
+  agent: [...CARRIED.agent, ...WRITERS_OWN.agent, "extensions"],
+  environment: [...CARRIED.environment, ...WRITERS_OWN.environment, "extensions"],
+  step: [...CARRIED.step, "extensions"],
+  action: [...CARRIED.action, "extensions"],
+  text: [...CARRIED.text, "extensions"],
+  reasoning: [...CARRIED.reasoning, "extensions"],
+  reasoningContent: [...CARRIED.reasoningContent],
+  marker: [...CARRIED.marker, "extensions"],
+  model: [...CARRIED.model, "extensions"],
+  metrics: [...CARRIED.metrics, "extensions"],
+  error: [...CARRIED.error, "extensions"],
+  compaction: [...CARRIED.compaction, "extensions"],
+} as const satisfies Record<string, readonly string[]>;
+
+/**
+ * What the reader writes under verbatim's namespace on the records it marks: each key, with the reader's one
+ * value where it has one (a record is the record's own, validated apart). Every other record it leaves unmarked.
+ */
+const READER_MARKS = {
+  record: { record: undefined },
+  header: { harness: { name: HARNESS_NAME, version: STORE_VERSION }, record: undefined },
+  harnessText: { injected: { kind: INJECTED_SYSTEM_MESSAGE } },
+  none: {},
+} as const satisfies Record<string, Readonly<Record<string, JsonValue | undefined>>>;
+
+/** ATIF's token counts, each a uint64 on agy's wire. */
+const COUNTS = [
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "cache_write_tokens",
+  "reasoning_tokens",
+] as const;
+
+type Out = UnsupportedField[];
+
+// What the reader has rendered of the model's step so far (nothing, the thinking, the text, the markers), the
+// parts that survive, the calls a marker names, and the calls that go, each with its reason.
+interface Rendering {
+  stage: number;
+  kept: number;
+  readonly named: Set<number>;
+  readonly gone: Map<number, string>;
+  /** The calls with no id or no name the wire keeps: each goes with its marker. */
+  readonly empty: ReadonlySet<number>;
+}
+
+/** A step as the walk's own drops leave it, and its place on the document given. */
+interface Surviving {
+  readonly step: Step;
+  readonly index: number;
+}
+
+// A text the wire carries whole: its UTF-8 has no bytes for a lone surrogate, which the decode refuses.
+function wellFormed(text: string): boolean {
+  return text.isWellFormed();
+}
+
+// What a value gives back through its codec: nothing to say when it comes back as it is, the first fault else.
+function wireDefect(back: () => unknown, given: unknown): string | undefined {
+  try {
+    return isDeepStrictEqual(back(), given)
+      ? undefined
+      : "the wire would not give it back as it is";
+  } catch (error) {
+    return `the wire takes no such record: ${messageOf(error)}`;
+  }
+}
+
+// A record's times, which the reader turns into text: each names an instant RFC 3339 spells, or the reader throws.
+function timestampsDefect(metadata: unknown): string | undefined {
+  if (!isJsonObject(metadata)) return undefined;
+
+  for (const key of ["created_at", "completed_at"]) {
+    const value = metadata[key];
+    if (value === undefined) continue;
+
+    try {
+      timestampToIso(value as ProtoTimestamp);
+    } catch (error) {
+      return `${key} is no instant agy keeps: ${messageOf(error)}`;
+    }
+  }
+
+  return undefined;
+}
+
+// A step record the writer may trust: the shape the reader wrote (the schema), times the reader can spell, and a
+// payload the wire gives back as it is (a value the codec coerces or drops, a zero the wire omits).
+function storedStepDefect(record: unknown): string | undefined {
+  const fault = stepRecordFault(record);
+  if (fault !== undefined) return fault;
+
+  const { payload } = record as StoredStep;
+  const { type, status } = payload;
+
+  return (
+    timestampsDefect(payload.metadata) ??
+    wireDefect(() => ({ ...STEP.decode(STEP.encode(payload)), type, status }), payload)
+  );
+}
+
+// The header's metadata the writer may trust: times the reader can spell, the wire giving it back as it is, and a
+// first workspace URI the reader can place.
+function metadataDefect(metadata: TrajectoryMetadata): string | undefined {
+  const defect =
+    timestampsDefect(metadata) ??
+    wireDefect(() => TRAJECTORY_METADATA.decode(TRAJECTORY_METADATA.encode(metadata)), metadata);
+  if (defect !== undefined) return defect;
+
+  const [workspace] = Array.isArray(metadata.workspace_uris) ? metadata.workspace_uris : [];
+  if (workspace === undefined) return undefined;
+
+  try {
+    fileURLToPath(String(workspace));
+
+    return undefined;
+  } catch {
+    return "the first workspace URI is no file URL";
+  }
+}
+
+// The rows of one side table as the reader gives them: one per index, since the index is the table's key, and
+// in index order, since that is the order it reads them in.
+function sideRowsDefect(
+  table: string,
+  rows: readonly { readonly idx: number }[],
+): string | undefined {
+  for (const [position, row] of rows.entries()) {
+    const previous = rows[position - 1];
+    if (previous === undefined) continue;
+    if (previous.idx === row.idx) return `${table} holds two rows under the index ${row.idx}`;
+    if (previous.idx > row.idx) return `${table} holds its rows out of index order`;
+  }
+
+  return undefined;
+}
+
+// A header record the writer may trust: the shape the reader wrote (the schema), metadata the wire gives back
+// with times the reader can spell and a workspace it can place, and side tables as the reader orders them.
+function headerRecordDefect(record: unknown): string | undefined {
+  const fault = headerRecordFault(record);
+  if (fault !== undefined) return fault;
+
+  const { metadata, tables } = record as {
+    readonly metadata: TrajectoryMetadata;
+    readonly tables: Readonly<Record<string, readonly { readonly idx: number }[]>>;
+  };
+
+  return (
+    metadataDefect(metadata) ??
+    SIDE_TABLES.map((table) => sideRowsDefect(table, tables[table] ?? [])).find(
+      (defect) => defect !== undefined,
+    )
+  );
+}
+
+// Whether a record holds a message emptied of every key, which agy's reader never gives back (a message holds its
+// fields or is absent): on a step the writer renders anew such a record is no longer the reader's.
+function emptiedMessage(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(emptiedMessage);
+  if (!isJsonObject(value)) return false;
+
+  return Object.keys(value).length === 0 || Object.values(value).some(emptiedMessage);
+}
+
+// The owner without its retained record, as the drop of the record's path leaves it.
+function withoutRecord<T extends Extensible>(owner: T): T {
+  const own = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  if (!isJsonObject(own) || !("record" in own)) return owner;
+
+  const { record: _gone, ...rest } = own;
+
+  return { ...owner, extensions: { ...owner.extensions, [VERBATIM_EXTENSION_NAMESPACE]: rest } };
+}
+
+// The step with every retained record the store could not take back set aside, so the rules, and the writer after
+// them, see the step the drop leaves: rendered from the ATIF. The records' refusals are returned, not named yet,
+// since a record under an owner the rules refuse whole goes with the owner.
+function recordFaults(step: Step, at: readonly FieldKey[]): { step: Step; faults: Out } {
+  const faults: Out = [];
+  const own = verbatimExtension("step", step)?.record;
+  const defect = own === undefined ? undefined : storedStepDefect(own);
+  if (defect !== undefined) refuseField(faults, [...at, ...RECORD], `${NOT_A_RECORD}: ${defect}`);
+  const kept = defect === undefined ? step : withoutRecord(step);
+  if (kept.actions === undefined) return { step: kept, faults };
+
+  const actions = kept.actions.map((action, index) => {
+    const record = verbatimExtension("action", action)?.record;
+    const fault = record === undefined ? undefined : storedStepDefect(record);
+    if (fault === undefined) return action;
+
+    refuseField(faults, [...at, "actions", index, ...RECORD], `${NOT_A_RECORD}: ${fault}`);
+
+    return withoutRecord(action);
+  });
+
+  return { step: { ...kept, actions }, faults };
+}
+
+// Whether `path` is `owner` or sits under it, as the grammar spells a field under a record.
+function within(path: string, owner: string): boolean {
+  return path === owner || path.startsWith(`${owner}.`) || path.startsWith(`${owner}[`);
+}
+
+// Verbatim's own namespace on a record, held to what agy's reader writes there, since the writer carries nothing
+// else of it: on a record the reader never marks the entry goes whole; where it writes keys (`marks`), a key past
+// them goes by its path, and a mark given another value than the reader's own goes too, since the reader's would
+// stand in for it. No other rule sees under this namespace, so the writer would otherwise drop it in silence.
+function refuseVerbatim(
+  out: Out,
+  owner: Extensible,
+  at: readonly FieldKey[],
+  marks: Readonly<Record<string, JsonValue | undefined>>,
+): void {
+  const own = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  if (own === undefined) return;
+
+  const under = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE];
+  if (Object.keys(marks).length === 0) {
+    refuseField(out, under, UNMARKED);
+    return;
+  }
+  if (!isJsonObject(own)) {
+    refuseField(out, under, NON_RECORD_NAMESPACE);
+    return;
+  }
+  for (const [key, value] of Object.entries(own)) {
+    if (!Object.hasOwn(marks, key)) refuseField(out, [...under, key], PAST_MARKS);
+    else if (marks[key] !== undefined && !isDeepStrictEqual(value, marks[key])) {
+      refuseField(out, [...under, key], OWN_MARK);
+    }
+  }
+}
+
+// agy keeps the arguments as JSON text, and their top-level keys and string values besides as the strings of its
+// args map, which go on the wire raw, where a lone surrogate has no bytes; a string deeper down travels as escaped
+// JSON and comes back as given, and a number anywhere is the shared leaf check's.
+function knownArguments(out: Out, args: JsonObject | undefined, at: readonly FieldKey[]): void {
+  for (const [key, value] of Object.entries(args ?? {})) {
+    const malformed = !wellFormed(key) || (typeof value === "string" && !wellFormed(value));
+    if (malformed) refuseField(out, [...at, key], NOT_UTF8);
+  }
+}
+
+// A record is refused whole when none of its keys has a home, so the drop leaves no empty record behind.
+// A time has a home while the protobuf timestamp it becomes names the same instant back: a leap second lands on
+// the next second, a tenth non-zero fraction digit is rounded away, an instant before the year 0000 in UTC has no
+// text, and a text that is no RFC 3339 date-time no timestamp.
+function keptInstant(text: string): boolean {
+  try {
+    return compareTimestamps(text, timestampToIso(isoToTimestamp(text))) === 0;
+  } catch {
+    return false;
+  }
+}
+
+function knownTimes(
+  out: Out,
+  owner: { readonly start_time?: string; readonly end_time?: string },
+  at: readonly FieldKey[],
+): void {
+  for (const key of ["start_time", "end_time"] as const) {
+    const text = owner[key];
+    if (text !== undefined && !keptInstant(text)) refuseField(out, [...at, key], NOT_KEPT_TIME);
+  }
+}
+
+// agy's wire drops a zero count, which would read back as none, and keeps a count as a decimal, which a JSON
+// number past the safe integers cannot spell exactly. A count the wire keeps is a positive whole number, and a
+// response id one that is not empty; metrics with neither left go whole.
+function knownMetrics(out: Out, step: Step, at: readonly FieldKey[]): void {
+  const { metrics } = step;
+  if (metrics === undefined) return;
+
+  const unkept = COUNTS.filter((field) => {
+    const value = metrics[field];
+
+    return value !== undefined && (!Number.isSafeInteger(value) || value <= 0);
+  });
+  const countLeft = COUNTS.some((field) => metrics[field] !== undefined && !unkept.includes(field));
+  const id = metrics.response_id;
+  const idLeft = id !== undefined && id !== "" && wellFormed(id);
+  if (allRefused(metrics, KNOWN.metrics) || !(countLeft || idLeft)) {
+    refuseField(out, at, allRefused(metrics, KNOWN.metrics) ? ALL_REFUSED : NOTHING_LEFT);
+    return;
+  }
+
+  refuseKeys(out, metrics, KNOWN.metrics, at, NO_HOME);
+  refuseNamespaces(out, metrics, at);
+  refuseVerbatim(out, metrics, at, READER_MARKS.none);
+  for (const field of unkept) {
+    const value = metrics[field];
+    refuseField(
+      out,
+      [...at, field],
+      `${Object.is(value, -0) ? "-0" : value} cannot be stored; agy's wire keeps only a positive whole count`,
+    );
+  }
+  if (id === "") refuseField(out, [...at, "response_id"], EMPTY_STRING);
+  else if (id !== undefined && !wellFormed(id)) refuseField(out, [...at, "response_id"], NOT_UTF8);
+}
+
+// A code the wire spells: a decimal from 1 to UINT32_MAX, spelled plainly.
+function codeKept(code: string | undefined): boolean {
+  if (code === undefined || !DIGITS.test(code)) return false;
+
+  const value = Number(code);
+
+  return String(value) === code && value >= 1 && value <= UINT32_MAX;
+}
+
+// Whether anything of an error would come back: a message that is not empty, or a code the wire spells.
+function errorLeft(error: ErrorInfo): boolean {
+  const { message } = error;
+  const messageKept = message !== undefined && message !== "" && wellFormed(message);
+
+  return !allRefused(error, KNOWN.error) && (messageKept || codeKept(error.code));
+}
+
+// An error keeps a message that is not empty and a code the wire spells; one with neither left goes whole.
+function knownError(out: Out, error: ErrorInfo, at: readonly FieldKey[]): void {
+  if (!errorLeft(error)) {
+    refuseField(out, at, NOTHING_LEFT);
+    return;
+  }
+
+  refuseKeys(out, error, KNOWN.error, at, NO_HOME);
+  refuseNamespaces(out, error, at);
+  refuseVerbatim(out, error, at, READER_MARKS.none);
+  if (error.message === "") refuseField(out, [...at, "message"], EMPTY_STRING);
+  else if (error.message !== undefined && !wellFormed(error.message)) {
+    refuseField(out, [...at, "message"], NOT_UTF8);
+  }
+  if (error.code !== undefined && !codeKept(error.code)) {
+    refuseField(
+      out,
+      [...at, "code"],
+      `${JSON.stringify(error.code)} is not a code agy's wire keeps: a decimal from 1 to ${UINT32_MAX}, spelled plainly`,
+    );
+  }
+}
+
+// A text part's keys; false when the text would not come back: empty, which the wire drops on the model's and the
+// harness's step, or one the wire's UTF-8 cannot carry.
+function knownText(
+  out: Out,
+  part: ContentPart & { readonly type: "text" },
+  at: readonly FieldKey[],
+  emptyKept: boolean,
+  marks: Readonly<Record<string, JsonValue | undefined>>,
+): boolean {
+  if (part.text === "" && !emptyKept) {
+    refuseField(out, at, EMPTY_PART);
+    return false;
+  }
+  if (!wellFormed(part.text)) {
+    refuseField(out, at, NOT_UTF8);
+    return false;
+  }
+
+  refuseKeys(out, part, KNOWN.text, at, NO_HOME);
+  refuseNamespaces(out, part, at);
+  refuseVerbatim(out, part, at, marks);
+
+  return true;
+}
+
+// The one reasoning part's signature is kept when it is not empty and spells canonical base64.
+function signatureRefusal(signature: string | undefined): string | undefined {
+  if (signature === undefined) return undefined;
+  if (signature === "") return EMPTY_SIGNATURE;
+
+  return Buffer.from(signature, "base64").toString("base64") === signature ? undefined : NOT_BASE64;
+}
+
+// A reasoning part keeps a text that is not empty and a signature the wire keeps; one with neither goes whole.
+function knownReasoning(
+  out: Out,
+  part: ContentPart & { readonly type: "reasoning" },
+  at: readonly FieldKey[],
+  signatureRefusal: string | undefined,
+): boolean {
+  const { text, signature } = part.reasoning;
+  const textKept = text !== undefined && text !== "" && wellFormed(text);
+  const signatureStays = signature !== undefined && signatureRefusal === undefined;
+  if (!textKept && !signatureStays) {
+    refuseField(out, at, NOTHING_LEFT);
+    return false;
+  }
+
+  refuseKeys(out, part, KNOWN.reasoning, at, NO_HOME);
+  refuseKeys(out, part.reasoning, KNOWN.reasoningContent, [...at, "reasoning"], NO_HOME);
+  refuseNamespaces(out, part, at);
+  refuseVerbatim(out, part, at, READER_MARKS.none);
+  if (text === "") refuseField(out, [...at, "reasoning", "text"], EMPTY_TEXT);
+  else if (text !== undefined && !wellFormed(text)) {
+    refuseField(out, [...at, "reasoning", "text"], NOT_UTF8);
+  }
+  if (signatureRefusal !== undefined) {
+    refuseField(out, [...at, "reasoning", "signature"], signatureRefusal);
+  }
+
+  return true;
+}
+
+function knownAction(out: Out, action: Action, at: readonly FieldKey[]): void {
+  refuseKeys(out, action, KNOWN.action, at, NO_HOME);
+  refuseNamespaces(out, action, at);
+  refuseVerbatim(out, action, at, READER_MARKS.record);
+  knownTimes(out, action, at);
+  knownArguments(out, action.arguments, [...at, "arguments"]);
+  if (action.errored === false) refuseField(out, [...at, "errored"], FALSE_FLAG);
+  if (action.error !== undefined && action.errored !== true) {
+    refuseField(out, [...at, "error"], `action ${action.action_id}: ${NOT_ERRORED}`);
+  } else if (action.error !== undefined) {
+    knownError(out, action.error, [...at, "error"]);
+  }
+  const output = action.output ?? [];
+  const texts = output.filter((part) => part.type === "text" && wellFormed(part.text)).length;
+  const outputGoes = action.output !== undefined && texts !== 1;
+  if (outputGoes) refuseField(out, [...at, "output"], OUTPUT_WHOLE);
+  for (const [index, part] of outputGoes ? [] : output.entries()) {
+    const here = [...at, "output", index];
+    if (part.type === "text") knownText(out, part, here, true, READER_MARKS.none);
+    else refuseField(out, here, OUTPUT_WHOLE);
+  }
+}
+
+// What the step's kind allows: a checkpoint (a system step whose compaction stands) is agy's own step and holds
+// the summary alone; the harness's step with an error that stays holds the error alone; calls and a stop reason
+// sit on the model's step alone. A compaction on another step is refused by itself, and the step held to its own
+// kind's rules besides.
+function knownKind(out: Out, step: Step, at: readonly FieldKey[], checkpoint: boolean): boolean {
+  const content = step.content?.length ?? 0;
+  if (step.compaction !== undefined && step.source !== "system") {
+    refuseField(out, [...at, "compaction"], NOT_CHECKPOINT);
+  }
+  let contentGoes = false;
+  if (checkpoint && content > 0) {
+    refuseField(out, [...at, "content"], CHECKPOINT_CONTENT);
+    contentGoes = true;
+  }
+  // The error message step holds the error alone; an error that goes whole leaves a system message with its text.
+  const errorStays = step.error !== undefined && errorLeft(step.error);
+  if (!checkpoint && step.source === "system" && errorStays && content > 0) {
+    refuseField(out, [...at, "content"], ERROR_CONTENT);
+    contentGoes = true;
+  }
+  if (step.source === "agent") return contentGoes;
+
+  for (const key of ["actions", "stop_reason"] as const) {
+    if (step[key] !== undefined) refuseField(out, [...at, key], MODEL_ONLY);
+  }
+
+  return contentGoes;
+}
+
+// A model is named by its name alone: one with no name, an empty one, or the enum's zero, or a record with
+// nothing else carried, goes whole.
+function knownModel(out: Out, step: Step, at: readonly FieldKey[]): void {
+  const { model } = step;
+  if (model === undefined) return;
+
+  const { name } = model;
+  const zero =
+    name !== undefined && hasEnumValue(MODEL_ENUM, name) && enumNumber(MODEL_ENUM, name) === 0;
+  if (allRefused(model, KNOWN.model)) {
+    refuseField(out, at, ALL_REFUSED);
+    return;
+  }
+  if (name === undefined || name === "" || zero || !wellFormed(name)) {
+    refuseField(out, at, NO_MODEL_NAME);
+    return;
+  }
+
+  refuseKeys(out, model, KNOWN.model, at, NO_HOME);
+  refuseNamespaces(out, model, at);
+  refuseVerbatim(out, model, at, READER_MARKS.none);
+}
+
+// A stop reason agy's enum names, and not at its zero, which the wire drops.
+function knownStopReason(out: Out, step: Step, at: readonly FieldKey[]): void {
+  if (step.source !== "agent" || step.stop_reason === undefined) return;
+
+  if (!hasEnumValue(STOP_REASON_ENUM, step.stop_reason)) {
+    refuseField(
+      out,
+      [...at, "stop_reason"],
+      `${JSON.stringify(step.stop_reason)} is not one of agy's stop reasons`,
+    );
+  } else if (enumNumber(STOP_REASON_ENUM, step.stop_reason) === 0) {
+    refuseField(out, [...at, "stop_reason"], ZERO_ENUM);
+  }
+}
+
+function renderedReasoning(
+  out: Out,
+  part: ContentPart & { readonly type: "reasoning" },
+  at: readonly FieldKey[],
+  rendering: Rendering,
+): void {
+  if (rendering.stage > 0) {
+    refuseField(out, at, rendering.stage === THINKING_STAGE ? ONE_REASONING : THINKING_FIRST);
+  } else if (knownReasoning(out, part, at, signatureRefusal(part.reasoning.signature))) {
+    rendering.kept += 1;
+    rendering.stage = THINKING_STAGE;
+  }
+}
+
+function renderedText(
+  out: Out,
+  part: ContentPart & { readonly type: "text" },
+  at: readonly FieldKey[],
+  rendering: Rendering,
+): void {
+  if (rendering.stage > THINKING_STAGE) {
+    refuseField(out, at, ONE_TEXT);
+  } else if (knownText(out, part, at, false, READER_MARKS.none)) {
+    rendering.kept += 1;
+    rendering.stage = TEXT_STAGE;
+  }
+}
+
+// A marker naming no call, or a second for one call, goes; one naming a call the wire would drop, or a call
+// before the last named, goes with its call, since the reader places the markers in the calls' order. The first
+// call of the id is the one, since the file's own parser admits no action id twice within a trajectory.
+function renderedMarker(
+  out: Out,
+  part: ContentPart & { readonly type: "action" },
+  at: readonly FieldKey[],
+  actions: readonly Action[],
+  rendering: Rendering,
+): void {
+  const call = actions.findIndex((action) => action.action_id === part.action_id);
+  if (call === -1) {
+    refuseField(out, at, NO_ACTION);
+  } else if (rendering.empty.has(call)) {
+    refuseField(out, at, EMPTY_CALL);
+    rendering.gone.set(call, EMPTY_CALL);
+  } else if (rendering.named.has(call)) {
+    refuseField(out, at, SECOND_MARKER);
+  } else if (call < Math.max(-1, ...rendering.named)) {
+    refuseField(out, at, MARKER_ORDER);
+    rendering.gone.set(call, MARKER_ORDER);
+  } else {
+    refuseKeys(out, part, KNOWN.marker, at, NO_HOME);
+    refuseNamespaces(out, part, at);
+    refuseVerbatim(out, part, at, READER_MARKS.none);
+    rendering.named.add(call);
+    rendering.kept += 1;
+    rendering.stage = MARKER_STAGE;
+  }
+}
+
+// The calls with no id or no name the wire keeps: an empty string it drops, a lone surrogate it cannot carry.
+function emptyCalls(actions: readonly Action[]): Set<number> {
+  const kept = (text: string) => text !== "" && wellFormed(text);
+
+  return new Set(
+    actions.flatMap((action, index) =>
+      kept(action.action_id) && kept(action.name) ? [] : [index],
+    ),
+  );
+}
+
+// Every call no marker took goes: one the wire would drop for what it is, the rest for the marker they lack.
+function takeUnmarked(rendering: Rendering, actions: readonly Action[]): void {
+  for (const index of actions.keys()) {
+    if (rendering.named.has(index) || rendering.gone.has(index)) continue;
+
+    rendering.gone.set(index, rendering.empty.has(index) ? EMPTY_CALL : NO_MARKER);
+  }
+}
+
+// The model's step as the reader renders it: its thinking, then its one response text, then one marker per call
+// in the calls' order. A part out of that place is refused where it stands, the first in document order taking
+// the place; a call no marker names, or with no id or name for the wire to keep, goes.
+function knownResponse(
+  out: Out,
+  step: Step,
+  at: readonly FieldKey[],
+): { readonly kept: number; readonly gone: Map<number, string> } {
+  const actions = step.actions ?? [];
+  const empty = emptyCalls(actions);
+  const rendering: Rendering = { stage: 0, kept: 0, named: new Set(), gone: new Map(), empty };
+  for (const [index, part] of (step.content ?? []).entries()) {
+    const here = [...at, index];
+    if (part.type === "reasoning") renderedReasoning(out, part, here, rendering);
+    else if (part.type === "text") renderedText(out, part, here, rendering);
+    else if (part.type === "action") renderedMarker(out, part, here, actions, rendering);
+    else refuseField(out, here, `agy's store has no home for a ${part.type} part here`);
+  }
+  takeUnmarked(rendering, actions);
+
+  return { kept: rendering.kept, gone: rendering.gone };
+}
+
+// A person's step renders text alone, every text it holds, an empty one too; the harness's message is one text,
+// and not an empty one.
+function knownPersonContent(out: Out, step: Step, at: readonly FieldKey[]): number {
+  let kept = 0;
+  for (const [index, part] of (step.content ?? []).entries()) {
+    const here = [...at, index];
+    if (part.type !== "text") {
+      refuseField(out, here, PERSON_PART);
+    } else if (step.source === "system" && kept > 0) {
+      refuseField(out, here, ONE_MESSAGE);
+    } else if (
+      knownText(
+        out,
+        part,
+        here,
+        step.source === "user",
+        step.source === "system" ? READER_MARKS.harnessText : READER_MARKS.none,
+      )
+    ) {
+      kept += 1;
+    }
+  }
+
+  return kept;
+}
+
+// The content as the reader gives it back: the parts in the places it renders, the rest refused where they stand;
+// content given empty, or none of whose parts would survive, goes whole. The calls the content's rule takes
+// along are returned by index, each with its reason, for the step to name beside its actions.
+function knownContent(out: Out, step: Step, at: readonly FieldKey[]): Map<number, string> {
+  const own: Out = [];
+  const content = [...at, "content"];
+  const { kept, gone } =
+    step.source === "agent"
+      ? knownResponse(own, step, content)
+      : { kept: knownPersonContent(own, step, content), gone: new Map<number, string>() };
+  const parts = step.content ?? [];
+  if (step.content !== undefined && parts.length === 0) {
+    refuseField(out, content, EMPTY_LIST);
+  } else if (parts.length > 0 && kept === 0) {
+    refuseField(out, content, NOTHING_LEFT);
+  } else {
+    out.push(...own);
+  }
+
+  return gone;
+}
+
+// The model's calls: none, or none left once the content's rule took its callers, goes whole; else each call the
+// content named goes with the reason it gave, and the rest are held to the action's rules.
+function knownActions(
+  out: Out,
+  actions: readonly Action[],
+  gone: ReadonlyMap<number, string>,
+  at: readonly FieldKey[],
+): void {
+  if (actions.length === 0 || gone.size === actions.length) {
+    refuseField(out, [...at, "actions"], actions.length === 0 ? EMPTY_LIST : NOTHING_LEFT);
+    return;
+  }
+
+  for (const [index, action] of actions.entries()) {
+    const why = gone.get(index);
+    if (why === undefined) knownAction(out, action, [...at, "actions", index]);
+    else refuseField(out, [...at, "actions", index], why);
+  }
+}
+
+// A step's own rules, the ones its fields answer for, judged on the step less the retained records the store
+// could not take back; a record's refusal is named only when no rule refused its owner whole. A step kept of a
+// kind the reader never renders stays as read or goes whole: changed since read, or with anything named on it.
+function knownStep(out: Out, given: Step, at: readonly FieldKey[], document: AtifTrajectory): void {
+  const { step, faults } = recordFaults(given, at);
+  const own = storedRecord(step);
+  const foreign = own !== undefined && !(own.payload.type in KIND_OF_TYPE);
+  const fields: Out = [];
+  if (!foreign || unchangedSinceRead(step) !== undefined) stepRules(fields, step, at, document);
+  if (foreign && (fields.length > 0 || unchangedSinceRead(step) === undefined)) {
+    refuseField(out, at, FOREIGN_KIND_CHANGED);
+    return;
+  }
+
+  out.push(...fields);
+  const owners = fields.map((field) => field.path);
+  out.push(...faults.filter((fault) => !owners.some((owner) => within(fault.path, owner))));
+}
+
+// A system step's compaction under agy's checkpoint rules (the summary alone, not empty, spelled; its extensions
+// go by namespace, since the checkpoint writes none back), and whether the drop of what they and the shared leaf
+// check name under it (an empty extensions map among its leaves) leaves any of it, asked of the shared fold: a
+// compaction whose every key goes takes the checkpoint with it, so the step is judged as the plain system step the
+// drop leaves, its text kept; one with no key is the reader's own for an empty summary, and stands.
+function checkpointStands(
+  out: Out,
+  step: Step,
+  at: readonly FieldKey[],
+  document: AtifTrajectory,
+): boolean {
+  if (step.compaction === undefined || step.source !== "system") return false;
+
+  const under = [...at, "compaction"];
+  refuseKeys(out, step.compaction, KNOWN.compaction, under, NO_HOME);
+  refuseNamespaces(out, step.compaction, under);
+  refuseVerbatim(out, step.compaction, under, READER_MARKS.none);
+  const { summary } = step.compaction;
+  if (summary === "") refuseField(out, [...under, "summary"], EMPTY_STRING);
+  else if (summary !== undefined && !wellFormed(summary)) {
+    refuseField(out, [...under, "summary"], NOT_UTF8);
+  }
+  const whole = fieldPath(...under);
+  const keys = documentKeys(document, whole);
+  const spell = (leaf: readonly FieldKey[]) => fieldPath(...under, ...leaf.slice(keys.length));
+  const skip = (leaf: readonly FieldKey[]) => out.some((field) => within(spell(leaf), field.path));
+  const leaves: Out = [];
+  refuseLeaves(leaves, step.compaction, keys, { skip, spell, limits: ENCODING, root: "document" });
+
+  return !foldEmptied(document, [...out, ...leaves]).some((field) => field.path === whole);
+}
+
+function stepRules(out: Out, step: Step, at: readonly FieldKey[], document: AtifTrajectory): void {
+  refuseKeys(out, step, KNOWN.step, at, NO_HOME);
+  refuseNamespaces(out, step, at);
+  refuseVerbatim(out, step, at, READER_MARKS.record);
+  knownTimes(out, step, at);
+  const compaction: Out = [];
+  const contentGoes = knownKind(out, step, at, checkpointStands(compaction, step, at, document));
+  const callsGo = step.source !== "agent" && step.actions !== undefined;
+  const gone = contentGoes ? new Map<number, string>() : knownContent(out, step, at);
+  if (!callsGo && step.actions !== undefined) knownActions(out, step.actions, gone, at);
+  knownModel(out, step, [...at, "model"]);
+  knownMetrics(out, step, [...at, "metrics"]);
+  if (step.error !== undefined) knownError(out, step.error, [...at, "error"]);
+  knownStopReason(out, step, at);
+  out.push(...compaction);
+}
+
+// The tool step a step read as one of its own is written back as, when kept as read: the reader gives it as a
+// step of its own again, never as the model's step that folds results.
+function keptGeneric(step: Step): StoredStep | undefined {
+  const record = storedRecord(step);
+
+  return record?.payload.type === STEP_TYPE.generic && unchangedSinceRead(step) !== undefined
+    ? record
+    : undefined;
+}
+
+// The document as the drop of `fields` leaves it, folded as refusalOf folds them before it drops: a container the
+// drops would empty goes whole, so a rule judging the steps left sees the very list the writer will.
+function droppedFrom(
+  document: AtifTrajectory,
+  fields: readonly UnsupportedField[],
+): AtifTrajectory {
+  return withoutFields(
+    document,
+    foldEmptied(document, fields).map((field) => field.path),
+  );
+}
+
+// The root's steps as the drops `own` names leave them, each at its place on the document given: the fields named
+// gone, the steps refused whole gone, so the rule that looks past a step sees the list the writer will.
+function survivingSteps(
+  document: AtifTrajectory,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  own: readonly Out[],
+): Surviving[] {
+  const whole = new Set(
+    own.flatMap((fields, position) =>
+      fields.some((field) => field.path === fieldPath(...at, "steps", position)) ? [position] : [],
+    ),
+  );
+  const reduced = droppedFrom(document, own.flat());
+  const steps = reduced.trajectories[document.trajectories.indexOf(root)]?.steps ?? [];
+  const places = root.steps.flatMap((_step, position) => (whole.has(position) ? [] : [position]));
+
+  return steps.map((step, position) => ({ step, index: places[position] as number }));
+}
+
+// The calls a step as written leaves without a result step: kept as read, the calls without a retained record (a
+// record is written back as it was, whatever the call produced); rendered, the calls that left no trace of running.
+function unansweredIds(step: Step): Set<string> {
+  const kept = unchangedSinceRead(step) !== undefined;
+
+  return new Set(
+    (step.actions ?? []).flatMap((action) =>
+      (kept ? storedRecord(action) !== undefined : ran(action)) ? [] : [action.action_id],
+    ),
+  );
+}
+
+// The reader folds the tool steps right after the model's step into the calls they answer, as many per call id
+// as the step has calls, and stops at the first it cannot. A tool step kept as read, standing there in the written
+// list and naming a call the written step leaves without a result, would come back as that call's answer; it goes
+// whole, and a refused copy frees no place, since its drop moves the next copy up, so every consecutive one goes.
+function absorbedCopies(surviving: readonly Surviving[]): Set<number> {
+  const absorbed = new Set<number>();
+  for (const [position, { step }] of surviving.entries()) {
+    if (step.source !== "agent" || keptGeneric(step) !== undefined) continue;
+
+    const wanted = unansweredIds(step);
+    for (let next = position + 1; next < surviving.length; next += 1) {
+      const entry = surviving[next] as Surviving;
+      const id = keptGeneric(entry.step)?.payload.metadata?.tool_call?.id;
+      if (id === undefined || !wanted.has(id)) break;
+
+      absorbed.add(entry.index);
+    }
+  }
+
+  return absorbed;
+}
+
+// The step's fields among `fields` whose path sits under the step at `position`.
+function underStep(
+  fields: readonly UnsupportedField[],
+  at: readonly FieldKey[],
+  position: number,
+): UnsupportedField[] {
+  const owner = fieldPath(...at, "steps", position);
+
+  return fields.filter((field) => within(field.path, owner));
+}
+
+// The list elements the folded drops under a step take, by the list's keys under the step.
+function removedUnder(
+  document: AtifTrajectory,
+  stepKeys: readonly FieldKey[],
+  folded: readonly UnsupportedField[],
+): Map<string, Set<number>> {
+  const owner = fieldPath(...stepKeys);
+  const base = documentKeys(document, owner).length;
+  const removed = new Map<string, Set<number>>();
+  for (const field of folded) {
+    if (field.path === owner || !within(field.path, owner)) continue;
+
+    const keys = documentKeys(document, field.path).slice(base);
+    const last = keys.at(-1);
+    if (typeof last !== "number") continue;
+
+    const list = JSON.stringify(keys.slice(0, -1));
+    removed.set(list, new Set([...(removed.get(list) ?? []), last]));
+  }
+
+  return removed;
+}
+
+// The records a step the writer would render anew still holds, judged on the step as the pass's other drops leave
+// it (a step changed only by a field those drops take is kept as read once they are in): one holding a message
+// emptied of every key is named, since the fresh render would replace it in silence; a step unchanged since read
+// writes its records back as given. An action's place is spelled in the step's own keys (keysBefore).
+function emptiedRecords(
+  document: AtifTrajectory,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  judged: readonly Out[],
+): Out[] {
+  const folded = foldEmptied(document, judged.flat());
+  const out: Out[] = root.steps.map(() => []);
+  for (const { step, index } of survivingSteps(document, root, at, judged)) {
+    if (unchangedSinceRead(step) !== undefined) continue;
+
+    const stepKeys = [...at, "steps", index];
+    const removed = removedUnder(document, stepKeys, folded);
+    const fields: Out = [];
+    if (emptiedMessage(storedRecord(step)))
+      refuseField(fields, [...stepKeys, ...RECORD], EMPTIED_RECORD);
+    for (const [position, action] of (step.actions ?? []).entries()) {
+      if (!emptiedMessage(storedRecord(action))) continue;
+
+      const place = keysBefore(removed, ["actions", position]);
+      refuseField(fields, [...stepKeys, ...place, ...RECORD], EMPTIED_RECORD);
+    }
+    out[index] = fields.filter((field) => !folded.some((named) => within(field.path, named.path)));
+  }
+
+  return out;
+}
+
+// Each surviving step, as reduced, rendered and read back through the wire: a field the reader would not give back
+// is refused by its path, spelled in the step's own keys (keysBefore); nothing is named under a drop of the step's
+// own, and a container that would not come back subsumes whatever is named beneath it. A whole step the reader
+// folds away, or a field it adds, is the step whole. No edit that passes the rules reaches here today.
+function readBackRefusals(
+  out: Out,
+  document: AtifTrajectory,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  own: readonly Out[],
+): void {
+  const folded = foldEmptied(document, own.flat());
+  const surviving = survivingSteps(document, root, at, own);
+  const steps = surviving.map((entry) => entry.step);
+  const produced = stepsOf(wiredSteps(storedStepsOf(steps, () => undefined, RENDERING_IDENTITY)));
+  const extra: Out = [];
+  for (const path of differences(steps, produced, "")) {
+    const [position = "", ...rest] = path.split(".");
+    const entry = surviving[Number(position)];
+    if (entry === undefined) continue;
+
+    const reduced = rest.map((key) => (DIGITS.test(key) ? Number(key) : key));
+    const held = reduced.length > 0 && getInUnsafe(entry.step, reduced) !== undefined;
+    const stepKeys = [...at, "steps", entry.index];
+    const keys = held ? keysBefore(removedUnder(document, stepKeys, folded), reduced) : [];
+    const target = fieldPath(...stepKeys, ...keys);
+    if (folded.some((field) => within(target, field.path))) continue;
+
+    extra.push({ path: target, why: READ_BACK });
+  }
+  const subsumed = (field: UnsupportedField) =>
+    extra.some((added) => field.path !== added.path && within(field.path, added.path));
+  out.splice(
+    0,
+    out.length,
+    ...out.filter((field) => !subsumed(field)),
+    ...extra.filter((field) => !subsumed(field)),
+  );
+}
+
+function knownHeader(out: Out, header: Trajectory, at: readonly FieldKey[]): void {
+  refuseKeys(out, header, KNOWN.trajectory, at, NO_HOME);
+  refuseNamespaces(out, header, at);
+  refuseVerbatim(out, header, at, READER_MARKS.header);
+  // The end time is the file's own (OWN_HEADER), derived on every write; the start is the store's.
+  knownTimes(out, { start_time: header.start_time }, at);
+  refuseKeys(out, header.agent, KNOWN.agent, [...at, "agent"], NO_HOME);
+  refuseNamespaces(out, header.agent, [...at, "agent"]);
+  refuseVerbatim(out, header.agent, [...at, "agent"], READER_MARKS.none);
+  for (const [index, environment] of (header.environments ?? []).entries()) {
+    if (index > 0) {
+      refuseField(out, [...at, "environments", index], ONE_ENVIRONMENT);
+      continue;
+    }
+
+    refuseKeys(out, environment, KNOWN.environment, [...at, "environments", index], NO_HOME);
+    refuseNamespaces(out, environment, [...at, "environments", index]);
+    refuseVerbatim(out, environment, [...at, "environments", index], READER_MARKS.none);
+  }
+}
+
+// Each step's own refusals, the rules' and then the leaf check's (what no encoding gives back, under nothing the
+// rules or the document's refusals named); a copy the model's step before it would absorb then goes whole in their
+// place, judged on the steps every one of those drops leaves, so nothing is named under it. The leaves outside
+// the steps (the header's, an extension record's) are returned apart.
+function stepRefusals(
+  header: Out,
+  others: Out,
+  document: AtifTrajectory,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+): { readonly own: Out[]; readonly leaves: Out } {
+  const rules = root.steps.map((step, position) => {
+    const fields: Out = [];
+    knownStep(fields, step, [...at, "steps", position], document);
+
+    return fields;
+  });
+  const encoded: Out = [...header, ...rules.flat(), ...others];
+  const named = encoded.length;
+  refuseEncoding(encoded, document, ENCODING);
+  const leaves = encoded.slice(named);
+  const judged = rules.map((fields, position) => [...fields, ...underStep(leaves, at, position)]);
+  const emptied = emptiedRecords(document, root, at, judged);
+  const decided = judged.map((fields, position) => [...fields, ...(emptied[position] ?? [])]);
+  const absorbed = absorbedCopies(survivingSteps(document, root, at, decided));
+  const whole = (position: number): Out => [
+    { path: fieldPath(...at, "steps", position), why: RETAINED_RESULT },
+  ];
+
+  return {
+    own: decided.map((fields, position) => (absorbed.has(position) ? whole(position) : fields)),
+    leaves: leaves.filter((leaf) => !within(leaf.path, fieldPath(...at, "steps"))),
+  };
+}
+
+/**
+ * Every field of the document agy's store has no home for, in document order: the root trajectory's header, its
+ * steps with their parts and actions, and every other trajectory record whole.
+ *
+ * @throws {UnwritableDocumentError} the document holds no trajectory
+ */
+export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] {
+  const out: Out = [];
+  const root = rootTrajectory(document);
+  const at = trajectoryKeys(document, document.trajectories.indexOf(root));
+  const record = verbatimExtension("trajectory", root.trajectory)?.record;
+  const defect = record === undefined ? undefined : headerRecordDefect(record);
+  if (defect !== undefined) refuseField(out, [...at, ...RECORD], `${NOT_A_RECORD}: ${defect}`);
+  knownHeader(out, root.trajectory, at);
+  // A header the writer renders anew drops its record likewise; one holding an emptied message is named, the
+  // header judged as its own drops leave it (a faulty record is gone from it already).
+  const left = droppedFrom(document, out).trajectories[document.trajectories.indexOf(root)]
+    ?.trajectory;
+  const kept = left === undefined ? undefined : verbatimExtension("trajectory", left)?.record;
+  if (
+    left !== undefined &&
+    kept !== undefined &&
+    !unchangedHeader(left, kept as unknown as Conversation) &&
+    emptiedMessage(kept)
+  ) {
+    refuseField(out, [...at, ...RECORD], EMPTIED_RECORD);
+  }
+  const others: Out = [];
+  for (const [index, entry] of document.trajectories.entries()) {
+    if (entry !== root) refuseField(others, ["trajectories", index], ONE_CONVERSATION);
+  }
+  refuseDocumentRecords(others, document);
+  const { own, leaves } = stepRefusals(out, others, document, root, at);
+  out.push(...own.flat(), ...others, ...leaves);
+  readBackRefusals(out, document, root, at, own);
+  refuseDerived(out, document);
+
+  return out;
+}

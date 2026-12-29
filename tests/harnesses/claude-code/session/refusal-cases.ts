@@ -1,0 +1,273 @@
+// The case machinery the claude-code refusal suites share: a document edited into one the rows cannot hold as
+// given, the fields the refusal must name for it, and the assertion that runs each case (the typed refusal, the
+// one-pass contract, and the document less the refused paths writing and reading back as the rule claims), with
+// the edits and reasons more than one suite spells.
+import { expect } from "bun:test";
+import { join } from "node:path";
+import { rootTrajectory } from "../../../../src/atif/model.ts";
+import type {
+  Action,
+  AtifTrajectory,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../../src/atif/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/records.ts";
+import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { type SessionDocument, UnsupportedFieldsError } from "../../../../src/harnesses/records.ts";
+import type { JsonObject } from "../../../../src/json.ts";
+import { expectOnePass } from "../../one-pass.ts";
+import {
+  FULL_SESSION,
+  profile,
+  WORKSPACE,
+  withoutNamespace,
+  withScratch,
+  writeChecked,
+} from "../fixtures.ts";
+
+export const NS = VERBATIM_EXTENSION_NAMESPACE;
+export const STORE_VERSION = "2.1.353";
+
+/** One field a typed refusal names. */
+export interface Refusal {
+  readonly path: string;
+  readonly why: string;
+}
+
+/** A document edited into one the rows cannot hold as given, and the fields the refusal must name for it. */
+export interface Case {
+  readonly name: string;
+  readonly edit: (document: SessionDocument) => SessionDocument;
+  readonly refused: readonly Refusal[];
+  /** A step whose read back equals the document less the refused paths, as trajectory and step index. */
+  readonly same?: readonly [trajectory: number, step: number];
+  /** What else the reduced document reads back as, where the rule claims it. */
+  readonly back?: (reduced: AtifTrajectory, back: AtifTrajectory) => void;
+}
+
+export type Edit<T> = (value: T) => T;
+export type Header = TrajectoryWithSteps["trajectory"];
+export type Extended = { readonly extensions?: Readonly<Record<string, JsonObject>> };
+
+export function recordPath(at: string): string {
+  return `${at}.extensions["${NS}"].record`;
+}
+
+export function outOfShape(fault: string): string {
+  return `the retained record is not the shape the reader wrote (${fault})`;
+}
+
+export const NOTHING_LEFT = "none of it would stand, so it goes whole";
+export const MARK_NOT_CARRIED =
+  "the row this step writes carries no such mark back: the reader gives the row's own kind to a system step's text, and none to any other";
+export const NOT_A_FIELD = "not a field of the record";
+// A step's or an action's namespace holds its record alone, so a record refused whole takes the extensions with
+// it under the shared fold, which spells the reason under each level; a sidechain's namespace holds its harness
+// too, so its record is named as is (recordPath).
+export function wholeRecord(owner: string, why: string): Refusal {
+  const namespace = JSON.stringify(NS);
+
+  return {
+    path: `${owner}.extensions`,
+    why: `${NOTHING_LEFT}; [${namespace}].record: ${why}`,
+  };
+}
+
+export function fixture(): SessionDocument {
+  return readSession(FULL_SESSION);
+}
+
+export function withTrajectory(
+  document: SessionDocument,
+  index: number,
+  change: Edit<TrajectoryWithSteps>,
+): SessionDocument {
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: document.trajectory.trajectories.map((trajectory, at) =>
+        at === index ? change(trajectory) : trajectory,
+      ),
+    },
+  };
+}
+
+export function withStep(
+  document: SessionDocument,
+  index: number,
+  change: Edit<Step>,
+  trajectory = 0,
+): SessionDocument {
+  return withTrajectory(document, trajectory, (entry) => ({
+    ...entry,
+    steps: entry.steps.map((step, at) => (at === index ? change(step) : step)),
+  }));
+}
+
+export function withHeader(document: SessionDocument, change: Edit<Header>, trajectory = 0) {
+  return withTrajectory(document, trajectory, (entry) => ({
+    ...entry,
+    trajectory: change(entry.trajectory),
+  }));
+}
+
+export function withAction(step: Step, index: number, change: Edit<Action>): Step {
+  return {
+    ...step,
+    actions: (step.actions ?? []).map((action, at) => (at === index ? change(action) : action)),
+  };
+}
+
+export function stepOf(
+  trajectory: AtifTrajectory,
+  at: readonly [number, number],
+): Step | undefined {
+  return trajectory.trajectories[at[0]]?.steps[at[1]];
+}
+
+// The step and the calls of it that carry a retained record, so a record the reduced document keeps is seen to
+// come back and none is lost in silence.
+export function recordHolders(step: Step | undefined): string[] {
+  const holders = [
+    ["step", step] as const,
+    ...(step?.actions ?? []).map((action, index) => [`actions[${index}]`, action] as const),
+  ];
+
+  return holders.flatMap(([name, owner]) =>
+    owner?.extensions?.[NS]?.record === undefined ? [] : [name],
+  );
+}
+
+// The row uuid each answered call's retained record holds, by call: a record restored keeps its uuid, a fresh
+// row mints one.
+export function resultRecordUuids(step: Step | undefined): Record<string, unknown> {
+  return Object.fromEntries(
+    (step?.actions ?? []).flatMap((action, index) => {
+      const record = action.extensions?.[NS]?.record as JsonObject | undefined;
+      if (action.output === undefined || record === undefined) return [];
+
+      return [[`actions[${index}]`, (entriesOf(record)[0]?.row as JsonObject | undefined)?.uuid]];
+    }),
+  );
+}
+
+// A text whose mark the row will not give back loses it, the fold lifting the one key to the extensions map.
+export function markGone(part: string): Refusal {
+  return {
+    path: `${part}.extensions`,
+    why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}].injected: ${MARK_NOT_CARRIED}`,
+  };
+}
+
+// The step as given with the fields the rows fill where it names none, taken from the read: a response's end and
+// a call's end, which GAPS lists as the store's own on read back.
+export function withOwn(given: Step | undefined, back: Step | undefined): Step | undefined {
+  if (given === undefined || back === undefined) return given;
+
+  const actions = given.actions?.map((action) => {
+    const read = back.actions?.find((candidate) => candidate.action_id === action.action_id);
+
+    return action.end_time === undefined && read?.end_time !== undefined
+      ? { ...action, end_time: read.end_time }
+      : action;
+  });
+
+  return {
+    ...given,
+    ...(given.end_time === undefined && back.end_time !== undefined
+      ? { end_time: back.end_time }
+      : {}),
+    ...(actions === undefined ? {} : { actions }),
+  };
+}
+
+export function recordOf(owner: Extended): JsonObject {
+  const record = owner.extensions?.[NS]?.record;
+  if (record === undefined) throw new Error("the fixture carries a record here");
+
+  return record as JsonObject;
+}
+
+export function withRecord<T extends Extended>(owner: T, record: unknown): T {
+  return {
+    ...owner,
+    extensions: { ...owner.extensions, [NS]: { ...owner.extensions?.[NS], record } },
+  } as T;
+}
+
+export function without<T extends object>(object: T, key: keyof T): Omit<T, keyof T> {
+  const { [key]: _gone, ...rest } = object;
+
+  return rest;
+}
+
+export function entriesOf(record: JsonObject): JsonObject[] {
+  return record.entries as JsonObject[];
+}
+
+export function withEntry(record: JsonObject, change: Edit<JsonObject>, index = 0): JsonObject {
+  return {
+    ...record,
+    entries: entriesOf(record).map((entry, at) => (at === index ? change(entry) : entry)),
+  };
+}
+
+export function withRow(record: JsonObject, change: Edit<JsonObject>, index = 0): JsonObject {
+  return withEntry(record, (entry) => ({ ...entry, row: change(entry.row as JsonObject) }), index);
+}
+
+/** The typed refusal a write gives, as its fields. */
+export function refusedFields(run: () => unknown): readonly Refusal[] {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof UnsupportedFieldsError) return error.fields;
+    throw error;
+  }
+
+  throw new Error("written, though the rows have no place for a field of it");
+}
+
+export function byPath(fields: readonly Refusal[]): Refusal[] {
+  return fields.toSorted((a, b) => a.path.localeCompare(b.path));
+}
+
+export async function expectRefused({ name, edit, refused, same, back }: Case): Promise<void> {
+  const given = edit(fixture());
+  const walk = (document: AtifTrajectory) =>
+    unsupportedFields(document, rootTrajectory(document), WORKSPACE, given.blobs);
+  await withScratch((home) => {
+    const fields = refusedFields(() =>
+      writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+    );
+    expect(byPath(fields), name).toEqual(byPath(refused));
+
+    const { reduced } = expectOnePass(walk, given.trajectory, name);
+    const written = writeChecked({ ...given, trajectory: reduced }, profile(), {
+      home: join(home, "reduced"),
+      workspace: WORKSPACE,
+    });
+    const read = readSession(written.paths[0] ?? "").trajectory;
+    if (same !== undefined) {
+      expect(withoutNamespace(stepOf(read, same)), name).toEqual(
+        withoutNamespace(withOwn(stepOf(reduced, same), stepOf(read, same))),
+      );
+      expect(recordHolders(stepOf(read, same)), `${name}: retained records on read back`).toEqual(
+        expect.arrayContaining(recordHolders(stepOf(reduced, same))),
+      );
+      const retained = resultRecordUuids(stepOf(reduced, same));
+      expect(
+        Object.fromEntries(
+          Object.entries(resultRecordUuids(stepOf(read, same))).filter(
+            ([call]) => call in retained,
+          ),
+        ),
+        `${name}: retained result records restored, not re-minted`,
+      ).toEqual(retained);
+    }
+    back?.(reduced, read);
+  });
+}

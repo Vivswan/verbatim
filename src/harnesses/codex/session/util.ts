@@ -1,13 +1,16 @@
 // What the session modules share: the verbatim extension of any holder, the thread id a trajectory id becomes,
 // the one rule that tells a harness block from a person's text (the reader applies it to a line, the writer and
 // the derivation to a step's parts), the one source of a trajectory's base instructions, the one reading of a
-// call's arguments text, the one reading of an image URL, and where a thread's rollout goes.
+// call's arguments text, the one reading of an image URL, the one reading of a command output's exit line, and
+// where a thread's rollout goes.
 
 import { join } from "node:path";
 import { v5, validate } from "uuid";
 import { sha256Urn } from "../../../atif/blobs.ts";
-import type { Sha256Urn, Step, TrajectoryWithSteps } from "../../../atif/records.ts";
+import { dataUrlOf, isMediaType } from "../../../atif/data-url.ts";
+import type { Sha256Urn, TrajectoryWithSteps } from "../../../atif/records.ts";
 import { type ExtensionRecord, VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
+import { parseTimestamp, utcMs } from "../../../atif/util.ts";
 import type { SessionDocument } from "../../../harnesses/records.ts";
 import type { JsonObject } from "../../../json.ts";
 import { isJsonObject } from "../../../json.ts";
@@ -16,7 +19,6 @@ import {
   type PartExtension,
   ROLLOUT_FILE_NAME,
   SESSIONS_DIR,
-  type StepExtension,
   type TrajectoryExtension,
 } from "../records.ts";
 
@@ -32,25 +34,36 @@ const INJECTED_PREFIXES: readonly (readonly [string, InjectedKind])[] = [
 // Codex's AGENTS.md heading, bare or `for <directory>`, then the INSTRUCTIONS tag (`user_instructions.rs`).
 const AGENTS_BLOCK = /^# AGENTS\.md instructions( for [^\n]*)?\n\n<INSTRUCTIONS>\n/;
 
-const DATA_URL = /^data:(?<head>[^,]*),(?<data>.*)$/s;
-const BASE64_FLAG = ";base64";
+const EXIT_CODE_LINE = /^Process exited with code (?<code>-?\d+)$/m;
 const UNKNOWN_IMAGE_TYPE = "image/*";
+const BASE64_HEAD = ";base64,";
 
 // The namespace of the thread a non-UUID trajectory id becomes, shared by the writer and the derivation.
 const THREAD_NAMESPACE = "9b1e4a2c-7d3f-5e8a-9c6b-2f1d0e3a4b5c";
 
-/** A data URL taken apart as RFC 2397 has it: the media type, the base64 flag, the data. */
-export interface DataUrl {
-  readonly media: string;
-  readonly base64: boolean;
-  readonly data: string;
-}
+// The last year the rollout file name's four digits spell.
+const LAST_NAMED_YEAR = 9999;
 
 /** The holder's data under the verbatim namespace, typed as the caller knows it; absent when it kept none. */
 export function extensionOf<T>(holder: {
   readonly extensions?: Record<string, unknown>;
 }): T | undefined {
   return holder.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as T | undefined;
+}
+
+/**
+ * Whether a leaf comes back from the file as given: a number finite, no negative zero, and an integer within the
+ * range JSON keeps exactly; a string well formed. The same rule the shared encoding check applies to every leaf;
+ * the walk applies it first to the leaves a record cannot stand without, so the record goes whole in one pass.
+ */
+export function isSpelled(value: unknown): boolean {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || Object.is(value, -0)) return false;
+
+    return !Number.isInteger(value) || Number.isSafeInteger(value);
+  }
+
+  return typeof value !== "string" || value.isWellFormed();
 }
 
 /**
@@ -105,31 +118,6 @@ export function blockKind(input: BlockInput): InjectedKind | undefined {
 }
 
 /**
- * The block kind of each content part of a step, by blockKind: a part's retention is its own item's line, and a
- * fresh part's that of the step's kept message line, the one item a step that is not the model's writes into
- * (none for a fresh step); the base instructions by the reader's mark (their text is free); undefined where the
- * part is a person's text, or no longer the block it was read as.
- */
-export function injectedKinds(step: Step): (InjectedKind | undefined)[] {
-  const items = extensionOf<StepExtension>(step)?.items ?? [];
-  const messageLine = items.find((own) => own.item.type === "message")?.line;
-
-  return (step.content ?? []).map((part) => {
-    const own = extensionOf<PartExtension>(part);
-    if (own?.injected?.kind === BASE_INSTRUCTIONS) return BASE_INSTRUCTIONS;
-
-    const line = own?.item === undefined ? messageLine : (items[own.item]?.line ?? messageLine);
-
-    return blockKind({
-      assistant: step.source === "agent",
-      retained: line?.metadata.retained_source !== undefined,
-      text: part.type === "text" ? part.text : undefined,
-      baseText: undefined,
-    });
-  });
-}
-
-/**
  * The trajectory's base instructions. The base developer step is the source; `agent.system_instructions` mirrors
  * it on read and stands alone only for a trajectory with no such step.
  *
@@ -152,42 +140,125 @@ export function baseInstructionsOf(trajectory: TrajectoryWithSteps): string | un
   return fromStep ?? declared;
 }
 
-/** The data URL `url` encodes, or nothing when it is not one; a missing media type reads as `image/*`. */
-export function dataUrlOf(url: string): DataUrl | undefined {
-  const groups = DATA_URL.exec(url)?.groups;
-  if (groups?.head === undefined || groups.data === undefined) return undefined;
+/**
+ * Whether a command's output text says the process exited with a non-zero code, which is the one mark of a failed
+ * call the rollout has: the reader sets `errored` from it, and the writer carries no other.
+ */
+export function exitedNonZero(output: string): boolean {
+  const code = EXIT_CODE_LINE.exec(output)?.groups?.code;
 
-  const base64 = groups.head.endsWith(BASE64_FLAG);
-  const head = base64 ? groups.head.slice(0, -BASE64_FLAG.length) : groups.head;
-  const [media = ""] = head.split(";");
-
-  return { media: media === "" ? UNKNOWN_IMAGE_TYPE : media, base64, data: groups.data };
+  return code !== undefined && Number(code) !== 0;
 }
 
-/** The bytes a base64 data URL carries, or nothing for any other URL. */
-export function bytesOfDataUrl(url: string): Uint8Array | undefined {
-  const parsed = dataUrlOf(url);
-  if (parsed === undefined || !parsed.base64) return undefined;
+/**
+ * How the item carries an image source, the one rule the writer and its walk share: by its blob when it names a
+ * digest, else by the data URL it gives, else by its URL alone; `media` is the type the reader would give back
+ * (`image/*` for a URL that names none).
+ */
+export type ImageCarriage =
+  | { readonly by: "blob"; readonly digest: Sha256Urn }
+  | { readonly by: "data"; readonly media: string; readonly bytes: Uint8Array | undefined }
+  | { readonly by: "url"; readonly media: string };
 
-  return new Uint8Array(Buffer.from(parsed.data, "base64"));
+/** The carriage of an image source. */
+export function imageCarriage(source: {
+  readonly digest?: Sha256Urn;
+  readonly uri?: string;
+}): ImageCarriage {
+  if (source.digest !== undefined) return { by: "blob", digest: source.digest };
+  if (source.uri === undefined) return { by: "url", media: UNKNOWN_IMAGE_TYPE };
+
+  const parsed = dataUrlOf(source.uri);
+  if (parsed === undefined) return { by: "url", media: UNKNOWN_IMAGE_TYPE };
+
+  return { by: "data", media: parsed.media ?? UNKNOWN_IMAGE_TYPE, bytes: parsed.bytes };
 }
 
 /** An image's source as the reader has it: a base64 data URL by its bytes' digest, any other URL as a reference. */
-export interface ImageSourceKey {
+export interface ImageSource {
   readonly digest?: Sha256Urn;
   readonly uri?: string;
   readonly media_type: string;
+  readonly bytes?: Uint8Array;
 }
 
-/** The one reading of an image URL into a source, bytes left to the caller. */
-export function imageSourceOf(url: string): ImageSourceKey {
-  const parsed = dataUrlOf(url);
-  const bytes = bytesOfDataUrl(url);
-  if (parsed === undefined || bytes === undefined) {
-    return { uri: url, media_type: parsed?.media ?? UNKNOWN_IMAGE_TYPE };
-  }
+/** The data URL an image by digest is written as: its media type as given, then its bytes in base64. */
+export function blobDataUrl(mediaType: string, bytes: Uint8Array): string {
+  return `data:${mediaType}${BASE64_HEAD}${Buffer.from(bytes).toString("base64")}`;
+}
 
-  return { digest: sha256Urn(bytes), media_type: parsed.media };
+/**
+ * Whether an image by digest would read back under its media type: a media type as RFC 2045 spells one, which
+ * the data URL it is written as, read by the one decoder, gives back as given with the bytes as base64. A type
+ * with parameters, a comma, a second slash, or a fragment mark comes back changed, or not as a data URL at all.
+ */
+export function mediaTypeCarried(mediaType: string): boolean {
+  const back = dataUrlOf(blobDataUrl(mediaType, new Uint8Array()));
+
+  return isMediaType(mediaType) && back?.base64 === true && back.media === mediaType;
+}
+
+/** The one reading of an image URL into a source: a base64 data URL's bytes come with it, by their digest. */
+export function imageSourceOf(url: string): ImageSource {
+  const parsed = dataUrlOf(url);
+  const media_type = parsed?.media ?? UNKNOWN_IMAGE_TYPE;
+  if (parsed?.bytes === undefined) return { uri: url, media_type };
+
+  return { digest: sha256Urn(parsed.bytes), media_type, bytes: parsed.bytes };
+}
+
+function padded(part: number, width = 2): string {
+  return String(part).padStart(width, "0");
+}
+
+/**
+ * The UTC day and clock of an RFC 3339 date-time as the rollout file name spells them: the offset taken off and
+ * each part read from the Date's own UTC fields (a leap second as the 59th the instant holds, since Codex's name
+ * parser takes no 60th); nothing when the UTC year is outside the four digits the name spells.
+ */
+export function rolloutStamp(
+  text: string,
+): { readonly date: string; readonly clock: string } | undefined {
+  const parsed = parseTimestamp(text);
+  if (parsed === undefined) return undefined;
+
+  const at = new Date(parsed.seconds * 1000);
+  const year = at.getUTCFullYear();
+  if (year < 0 || year > LAST_NAMED_YEAR) return undefined;
+
+  return {
+    date: `${padded(year, 4)}-${padded(at.getUTCMonth() + 1)}-${padded(at.getUTCDate())}`,
+    clock: `${padded(at.getUTCHours())}:${padded(at.getUTCMinutes())}:${padded(at.getUTCSeconds())}`,
+  };
+}
+
+/**
+ * Whether `name` has the rollout file's shape with a stamp Codex's name parser cannot take: a 60th second, an
+ * impossible day, an hour past 23. The binary parses the stamp as a calendar time (rollout_file_name.rs) and lists
+ * no file named otherwise, so a retained name like it is refused before it is written back.
+ */
+export function isUnlistableName(name: string): boolean {
+  const stamp = ROLLOUT_FILE_NAME.exec(name)?.groups?.stamp;
+  if (stamp === undefined) return false;
+
+  const [year, month, day, hour, minute, second] = stamp.split(/[-T]/).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const at = new Date(utcMs(year, month, day, hour, minute, second));
+
+  return (
+    at.getUTCFullYear() !== year ||
+    at.getUTCMonth() + 1 !== month ||
+    at.getUTCDate() !== day ||
+    at.getUTCHours() !== hour ||
+    at.getUTCMinutes() !== minute ||
+    at.getUTCSeconds() !== second
+  );
 }
 
 /**
@@ -209,15 +280,28 @@ export function rolloutPath(
     return join(home, SESSIONS_DIR, String(year), String(month), String(day), keptName);
   }
 
-  const at = new Date(startTime);
-  if (Number.isNaN(at.getTime()))
-    throw new Error(`"${startTime}" is not a timestamp the file can be named by`);
+  const at = rolloutStamp(startTime);
+  if (at === undefined) {
+    throw new Error(
+      `"${startTime}" names no UTC day the rollout file name spells, which the walk refuses first`,
+    );
+  }
 
-  const [date, clock] = at.toISOString().slice(0, 19).split("T");
-  const [year, month, day] = String(date).split("-");
-  const name = `rollout-${date}T${String(clock).replaceAll(":", "-")}-${id}.jsonl`;
+  const [year, month, day] = at.date.split("-");
+  const name = `rollout-${at.date}T${at.clock.replaceAll(":", "-")}-${id}.jsonl`;
 
   return join(home, SESSIONS_DIR, String(year), String(month), String(day), name);
+}
+
+/** Whether `record` is the one the writer reads: the trajectory's own under verbatim's namespace, naming a rollout. */
+export function isKeptRecord(record: ExtensionRecord, id: string): boolean {
+  const data = record.extension.data as Partial<TrajectoryExtension>;
+
+  return (
+    record.trajectory_id === id &&
+    record.extension.namespace === VERBATIM_EXTENSION_NAMESPACE &&
+    data.rollout !== undefined
+  );
 }
 
 /** The rollout a document kept for the trajectory `id`, when it was read from one. */
@@ -225,11 +309,7 @@ export function keptExtension(
   document: SessionDocument,
   id: string,
 ): TrajectoryExtension | undefined {
-  const record = document.trajectory.extensions.find(
-    (entry: ExtensionRecord) =>
-      entry.trajectory_id === id && entry.extension.namespace === VERBATIM_EXTENSION_NAMESPACE,
-  );
-  const data = record?.extension.data as TrajectoryExtension | undefined;
+  const record = document.trajectory.extensions.find((entry) => isKeptRecord(entry, id));
 
-  return data?.rollout === undefined ? undefined : data;
+  return record?.extension.data as TrajectoryExtension | undefined;
 }

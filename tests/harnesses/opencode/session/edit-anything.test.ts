@@ -9,42 +9,80 @@
 // cannot leave absent (the start, the agent's version, the environment) is deleted all the same, and the case
 // expects the writer's own value back. The foreign document, once stored, is a second source, so its assistant
 // error and its unanswered call get the same edits. Every ATIF field the store has no home for is set once, one of
-// each kind, and must be refused by its path. Not covered here: the recorded project columns and rawFinish (under
-// the namespace this comparison strips; write.test asserts them on the rows) and structural edits on system steps.
+// each kind, and must be refused by its path in the typed refusal; a field the ATIF layer owns or derives is set
+// too and must pass, read back as the layer or the store has it. Not covered here: the recorded project columns
+// and rawFinish (under the namespace this comparison strips; write.test asserts them on the rows) and structural
+// edits on system steps.
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deleteInUnsafe, getInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import type {
-  Action,
-  AtifTrajectory,
-  ContentPart,
-  Sha256Urn,
-  Step,
-  TrajectoryWithSteps,
+import {
+  type Action,
+  type AtifTrajectory,
+  type ContentPart,
+  type MediaPart,
+  type Sha256Urn,
+  type Step,
+  type TrajectoryWithSteps,
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
 } from "../../../../src/atif/records.ts";
 import {
   HARNESS_NAME,
+  isAttachment,
   PROVIDER_ID,
   SESSION_TITLE,
 } from "../../../../src/harnesses/opencode/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import type { SessionDocument } from "../../../../src/harnesses/records.ts";
-import type { Profile } from "../../../../src/profile/records.ts";
 import {
-  buildStore,
-  fixture,
-  type RowsFixture,
-  type SchemaFixture,
-  stripNamespace,
-} from "./store.ts";
+  fieldKeys,
+  fieldPath,
+  type SessionDocument,
+  UnsupportedFieldsError,
+} from "../../../../src/harnesses/records.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/json.ts";
+import type { Profile } from "../../../../src/profile/records.ts";
+import { derivedOf } from "../../derived.ts";
+import { expectOnePass } from "../../one-pass.ts";
+import { foreignDocument, PIXEL, WORKSPACE } from "./foreign.ts";
+import { fixture, fixtureDocument, stripNamespace } from "./store.ts";
 
-const WORKSPACE = "/home/example/project";
 const PROFILE = fixture<Profile>("profile.json");
 const STORE_OWNED = new Set(["type", "action_id", "source", "extensions", "digest", "size_bytes"]);
+// The session columns the store binds to nothing, named here apart from the writer's own list so a column
+// dropped from that list shows as a loss: every session_v2 column but the header's (id, parent, directory,
+// title, version, model, creation) and the usage and update columns the writer moves.
+const SESSION_UNBOUND = [
+  "slug",
+  "workspace_id",
+  "fork_session_id",
+  "fork_boundary",
+  "path",
+  "share_url",
+  "summary_additions",
+  "summary_deletions",
+  "summary_files",
+  "summary_diffs",
+  "metadata",
+  "revert",
+  "permission",
+  "agent",
+  "time_busy",
+  "time_idle",
+  "time_viewed",
+  "idle_outcome",
+  "time_compacting",
+  "time_archived",
+  "time_suspended",
+  "resume_attempts",
+  "doorbell",
+] as const;
 const STEP_OPTIONAL = ["end_time", "stop_reason", "error"] as const;
 const ACTION_OPTIONAL = ["output", "start_time", "end_time", "error"] as const;
 const TRAJECTORY_OPTIONAL = [
@@ -62,29 +100,23 @@ interface Uncarried {
   readonly value: unknown;
   /** The path the refusal names, when it lies under the one set. */
   readonly at?: string;
+  /** The paths the refusal names, stated outright, where they are neither the path set nor its namespaces. */
+  readonly refused?: readonly string[];
 }
 
 const UNCARRIED: readonly Uncarried[] = [
-  { path: "meta.create_time", value: "2026-02-01T08:00:00.000Z" },
+  { path: "meta.extensions", value: { "example.com": {} } },
   {
     path: "extensions[0]",
     value: { type: "extension", extension: { namespace: "example.com", data: {} } },
   },
-  { path: "trajectories[0].trajectory.status", value: "completed" },
-  { path: "trajectories[0].trajectory.end_time", value: "2026-02-01T09:00:00.000Z" },
-  { path: "trajectories[0].trajectory.final_metrics", value: { total_llm_calls: 1 } },
-  { path: "trajectories[0].trajectory.ancestor_trajectory_ids", value: ["elsewhere"] },
-  { path: "trajectories[0].trajectory.trajectory_depth", value: 7 },
   { path: "trajectories[0].trajectory.step_count", value: 99 },
   { path: "trajectories[0].trajectory.tags", value: ["x"] },
   { path: "trajectories[0].trajectory.notes", value: "n" },
   { path: "trajectories[0].trajectory.version", value: "1" },
   { path: "trajectories[0].trajectory.principal", value: { identifier: "u" } },
   { path: "trajectories[0].trajectory.error", value: { message: "m" } },
-  { path: "trajectories[0].trajectory.first_step_id", value: 2 },
   { path: "trajectories[0].trajectory.modified_fields", value: {} },
-  { path: "trajectories[0].trajectory.agent.name", value: "verbatim-probe" },
-  { path: "trajectories[0].trajectory.agent.version", value: "9.9.9" },
   { path: "trajectories[0].trajectory.agent.role", value: "r" },
   { path: "trajectories[0].trajectory.agent.identifier", value: "i" },
   { path: "trajectories[0].trajectory.agent.system_instructions", value: "s" },
@@ -97,37 +129,11 @@ const UNCARRIED: readonly Uncarried[] = [
   { path: "trajectories[0].trajectory.extensions", value: { "example.com": {} } },
   { path: "trajectories[0].trajectory.environments[0].os", value: "linux" },
   { path: "trajectories[0].trajectory.environments[1]", value: { cwd: "/elsewhere" } },
-  { path: "trajectories[0].session_id", value: "ses_other" },
-  { path: "sessions[0].session_id", value: "ses_other" },
-  { path: "sessions[0].session.title", value: "another title" },
-  { path: "sessions[0].session.end_time", value: "2026-02-01T09:00:00.000Z" },
-  { path: "sessions[0].session.tags", value: ["x"] },
-  { path: "sessions[0].session.principal", value: { identifier: "u" } },
   { path: "trajectories[0].steps[0].agent_name", value: "build" },
   { path: "trajectories[0].steps[0].stop_reason", value: "stop" },
   { path: "trajectories[0].steps[0].metrics", value: { input_tokens: 1 } },
-  {
-    path: "trajectories[0].steps[0].content[1]",
-    value: { type: "data", data: {} },
-    at: "trajectories[0].steps[0].content[1].type",
-  },
-  {
-    path: "trajectories[0].steps[0].content[1]",
-    value: { type: "audio", source: { media_type: "audio/wav" } },
-    at: "trajectories[0].steps[0].content[1].type",
-  },
-  {
-    path: "trajectories[0].steps[0].content[1]",
-    value: { type: "video", source: { media_type: "video/mp4" } },
-    at: "trajectories[0].steps[0].content[1].type",
-  },
-  {
-    path: "trajectories[0].steps[0].content[1]",
-    value: { type: "document", source: { media_type: "application/pdf" } },
-    at: "trajectories[0].steps[0].content[1].type",
-  },
+  { path: "trajectories[0].steps[0].content[1]", value: { type: "data", data: {} } },
   { path: "trajectories[0].steps[0].extensions", value: { "example.com": {} } },
-  { path: "sessions[0].session.extensions", value: { "example.com": {} } },
   { path: "trajectories[0].trajectory.agent.extensions", value: { "example.com": {} } },
   { path: "trajectories[0].trajectory.environments[0].extensions", value: { "example.com": {} } },
   { path: "trajectories[0].steps[1].event_ids", value: ["e"] },
@@ -140,32 +146,30 @@ const UNCARRIED: readonly Uncarried[] = [
   {
     path: "trajectories[0].steps[1].content[2]",
     value: { type: "reasoning", reasoning: { text: "r" } },
-    at: "trajectories[0].steps[1].content[2].type",
   },
   {
     path: "trajectories[0].steps[1].content[2]",
     value: { type: "image", source: { media_type: "image/png" } },
-    at: "trajectories[0].steps[1].content[2].type",
   },
   {
     path: "trajectories[0].steps[1].content[2]",
     value: { type: "data", data: { type: "text", text: "x" } },
-    at: "trajectories[0].steps[1].content[2].data.type",
   },
   {
     path: "trajectories[0].steps[1].content[2]",
     value: { type: "data", data: { type: "tool", tool: "shell" } },
-    at: "trajectories[0].steps[1].content[2].data.type",
   },
-  {
-    path: "trajectories[0].steps[1].content[2]",
-    value: { type: "data", data: {} },
-    at: "trajectories[0].steps[1].content[2].data.type",
-  },
+  { path: "trajectories[0].steps[1].content[2]", value: { type: "data", data: {} } },
   { path: "trajectories[0].steps[1].content[0].extensions", value: { "example.com": {} } },
   { path: "trajectories[0].steps[1].content[1].extensions", value: { "example.com": {} } },
   { path: "trajectories[0].steps[1].actions[0].extensions", value: { "example.com": {} } },
-  { path: "trajectories[0].steps[1].actions[0].error.extensions", value: { "example.com": {} } },
+  // An error with a namespace of another's: the map goes whole, its one namespace refused, and the flag the store
+  // gives back beside an error is its own.
+  {
+    path: "trajectories[0].steps[1].actions[0].error",
+    value: { code: "tool.execution", message: "boom", extensions: { "example.com": {} } },
+    refused: ["steps[1].actions[0].error.extensions"],
+  },
   { path: "trajectories[0].steps[1].actions[0].errored", value: false },
   {
     path: "trajectories[0].steps[1].actions[0].canonical",
@@ -203,18 +207,38 @@ const UNCARRIED_COMPACTION: readonly { readonly key: string; readonly value: unk
   { key: "compaction.extensions", value: { "example.com": {} } },
   { key: "extensions", value: { "example.com": {} } },
 ];
-const PIXEL =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+// The fields the ATIF layer owns (its header derivations, which it fills again on the next file) and the agent's
+// identity (the harness's own on read back), each set and written: what comes back is the layer's or the store's.
+interface Owned {
+  readonly path: string;
+  readonly value: unknown;
+  /** What the read-back holds there; absent means the reader gives none. */
+  readonly back?: unknown;
+}
+
+const OWNED: readonly Owned[] = [
+  { path: "meta.create_time", value: "2026-02-01T08:00:00.000Z" },
+  { path: "trajectories[0].trajectory.end_time", value: "2026-02-01T09:00:00.000Z" },
+  { path: "trajectories[0].trajectory.ancestor_trajectory_ids", value: ["elsewhere"] },
+  { path: "trajectories[0].trajectory.trajectory_depth", value: 7 },
+  { path: "trajectories[0].trajectory.first_step_id", value: 2 },
+  { path: "trajectories[0].trajectory.agent.name", value: "verbatim-probe", back: HARNESS_NAME },
+  {
+    path: "trajectories[0].trajectory.agent.version",
+    value: "9.9.9",
+    back: PROFILE.harness.version,
+  },
+];
 
 type Path = readonly (string | number)[];
 type TrajectoryRecord = TrajectoryWithSteps["trajectory"];
 
-/** One edited document and what the round trip must give back: the edit itself, a transform of it, or a refusal. */
+/** One edited document and what the round trip must give back: the edit itself, a transform of it, or the paths of the typed refusal. */
 interface Case {
   readonly name: string;
   readonly document: SessionDocument;
   readonly expected?: AtifTrajectory;
-  readonly refused?: string;
+  readonly refused?: readonly string[];
 }
 
 /** Every scalar under `value`, with its path, skipping the keys the store owns. */
@@ -244,24 +268,6 @@ function mutated(value: unknown, shiftMs = 1000): unknown {
   return value;
 }
 
-function valueAt(root: unknown, path: Path): unknown {
-  let value = root;
-  for (const key of path) value = (value as Record<string | number, unknown>)[key];
-
-  return value;
-}
-
-function withoutKey(root: unknown, path: Path): unknown {
-  const parent = path.slice(0, -1);
-  const key = path[path.length - 1];
-
-  return setPath(root, parent, (value) => {
-    const { [key as string]: _dropped, ...kept } = value as Record<string, unknown>;
-
-    return kept;
-  });
-}
-
 function withStep(
   document: SessionDocument,
   at: number,
@@ -277,60 +283,94 @@ function withStep(
   return { blobs: document.blobs, trajectory: { ...document.trajectory, trajectories } };
 }
 
-/** A path as the writer prints one: dotted keys with `[n]` indexes. */
-function printPath(path: Path): string {
-  let text = "";
-  for (const segment of path) {
-    if (typeof segment === "number") text += `[${segment}]`;
-    else text += text === "" ? segment : `.${segment}`;
-  }
-
-  return text;
+/** The record's prefix in the writer's grammar: the root bare, a child under `trajectories[k]`. */
+function prefix(at: number): string {
+  return at === 0 ? "" : `trajectories[${at}].`;
 }
 
-/** The words the writer refuses an edited scalar by: the flag's own path for errored, the step's path and the word for a value the store lacks. */
-function scalarRefusal(at: number, index: number, path: Path): string | undefined {
+/** A set path in this file's spelling as the writer names it: the header's fields bare under the record. */
+function grammarOf(setPath: string): string {
+  const keys = fieldKeys(setPath);
+  const [first, second, third] = keys;
+  if (first !== "trajectories" || typeof second !== "number") return fieldPath(...keys);
+
+  const rest = third === "trajectory" ? keys.slice(3) : keys.slice(2);
+
+  return fieldPath(...(second === 0 ? rest : ["trajectories", second, ...rest]));
+}
+
+/**
+ * The path the writer refuses an edited scalar by: the flag's own for errored, the field's for a value the store
+ * lacks; a trigger that is the compaction's only key empties it, and a system step without one has no row, so
+ * the step goes whole.
+ */
+function scalarRefusal(at: number, index: number, path: Path, step: Step): string[] | undefined {
   const key = String(path.at(-1));
-  const step = `${HARNESS_NAME} refuses trajectories[${at}].steps[${index}]`;
-  if (key === "errored") return `${step}.${printPath(path)}`;
-  if (key === "stop_reason") return `${step}.stop_reason: stop reason`;
-  if (key === "trigger") return `${step}.compaction.trigger: compaction trigger`;
+  const owner = `${prefix(at)}steps[${index}]`;
+  if (key === "errored") return [`${owner}.${fieldPath(...path)}`];
+  if (key === "stop_reason") return [`${owner}.stop_reason`];
+  if (key === "trigger") {
+    return Object.keys(step.compaction ?? {}).length === 1
+      ? [owner]
+      : [`${owner}.compaction.trigger`];
+  }
 
   return undefined;
 }
 
-/** A dotted path with `[n]` indexes, as the writer prints one, as the keys to walk. */
-function pathOf(text: string): Path {
-  return text.split(".").flatMap((segment) => {
-    const match = /^([^[]+)((?:\[\d+\])*)$/.exec(segment);
-    if (match === null) throw new Error(`not a path segment: ${segment}`);
+/**
+ * The paths a set field is refused by: as stated; each namespace of the document's own extensions map; else the
+ * field, or the part, itself (a map set under a trajectory loses every namespace, so it goes whole).
+ */
+function refusedBy({ path, value, at, refused }: Uncarried): string[] {
+  if (refused !== undefined) return [...refused];
 
-    const indexes = [...(match[2] ?? "").matchAll(/\[(\d+)\]/g)].map((found) => Number(found[1]));
-
-    return [match[1] ?? "", ...indexes];
-  });
-}
-
-/** `root` with the value at `path` replaced by `edit` of it; a missing key or an index at a list's end is added. */
-function setPath(root: unknown, path: Path, edit: (value: unknown) => unknown): unknown {
-  const [head, ...rest] = path;
-  if (head === undefined) return edit(root);
-  if (Array.isArray(root)) {
-    const list = head === root.length ? [...root, undefined] : root;
-
-    return list.map((item, index) => (index === head ? setPath(item, rest, edit) : item));
+  const base = grammarOf(at ?? path);
+  if (path.endsWith("extensions") && !path.startsWith("trajectories")) {
+    return Object.keys(value as object).map((namespace) => `${base}[${JSON.stringify(namespace)}]`);
   }
 
-  const record = (root ?? {}) as Record<string, unknown>;
+  return [base];
+}
 
-  return { ...record, [head]: setPath(record[head], rest, edit) };
+/** Every field the ATIF layer owns or derives, set and written: read back as the layer or the store has it. */
+function ownedCases(document: SessionDocument): Case[] {
+  const [root] = document.trajectory.trajectories;
+  const derived = derivedOf(document.trajectory, root?.trajectory_id ?? "");
+  const entries: Owned[] = [
+    ...OWNED,
+    { path: "trajectories[0].trajectory.status", value: derived.status },
+    { path: "trajectories[0].trajectory.final_metrics", value: derived.final_metrics },
+  ];
+
+  return entries.map(({ path, value, back }) => {
+    const keys = fieldKeys(path);
+    const edited = updateInUnsafe(document.trajectory, keys, () => value) as AtifTrajectory;
+    const expected = (
+      back === undefined ? deleteInUnsafe(edited, keys) : updateInUnsafe(edited, keys, () => back)
+    ) as AtifTrajectory;
+
+    return {
+      name: `${root?.trajectory_id ?? "document"}: ${path} set, the layer's or the store's`,
+      document: { blobs: document.blobs, trajectory: edited },
+      expected,
+    };
+  });
 }
 
 /** Every field the store has no home for, set on the document and refused by that path. */
 function uncarriedCases(document: SessionDocument): Case[] {
-  const entries = [...UNCARRIED];
-  if (document.trajectory.trajectories.length > 1) entries.push(...UNCARRIED_CHILD);
   const [root] = document.trajectory.trajectories;
+  const derived = derivedOf(document.trajectory, root?.trajectory_id ?? "");
+  const entries: Uncarried[] = [
+    ...UNCARRIED,
+    {
+      path: "trajectories[0].trajectory.status",
+      value: derived.status === "cancelled" ? "running" : "cancelled",
+    },
+    { path: "trajectories[0].trajectory.final_metrics", value: { total_llm_calls: 999 } },
+  ];
+  if (document.trajectory.trajectories.length > 1) entries.push(...UNCARRIED_CHILD);
   const compaction = root?.steps.findIndex((step) => step.compaction?.summary !== undefined) ?? -1;
   if (compaction >= 0) {
     for (const { key, value } of UNCARRIED_COMPACTION) {
@@ -345,16 +385,30 @@ function uncarriedCases(document: SessionDocument): Case[] {
   if (imageStep >= 0 && image >= 0) {
     const source = `trajectories[0].steps[${imageStep}].content[${image}].source`;
     entries.push({ path: `${source}.size_bytes`, value: 999 });
-    entries.push({ path: `${source}.digest`, value: `urn:sha256:${"0".repeat(64)}` });
   }
 
-  return entries.map(({ path, value, at }) => ({
-    name: `${root?.trajectory_id ?? "document"}: ${path} set`,
+  // A part set on an agent step is appended, so no marker of the step is displaced.
+  const appended = (entry: Uncarried): Uncarried => {
+    const match = /^trajectories\[0\]\.steps\[(\d+)\]\.content\[\d+\]$/.exec(entry.path);
+    const step = match === null ? undefined : root?.steps[Number(match[1])];
+    if (step === undefined || step.source !== "agent") return entry;
+
+    const end = step.content?.length ?? 0;
+
+    return { ...entry, path: `trajectories[0].steps[${match?.[1]}].content[${end}]` };
+  };
+
+  return entries.map(appended).map((entry) => ({
+    name: `${root?.trajectory_id ?? "document"}: ${entry.path} set`,
     document: {
       blobs: document.blobs,
-      trajectory: setPath(document.trajectory, pathOf(path), () => value) as AtifTrajectory,
+      trajectory: updateInUnsafe(
+        document.trajectory,
+        fieldKeys(entry.path),
+        () => entry.value,
+      ) as AtifTrajectory,
     },
-    refused: `${HARNESS_NAME} refuses ${at ?? path}`,
+    refused: refusedBy(entry),
   }));
 }
 
@@ -362,15 +416,15 @@ function stepCases(document: SessionDocument, at: number, index: number, step: S
   const label = `${document.trajectory.trajectories[at]?.trajectory_id ?? at} step ${index + 1}`;
   const cases: Case[] = [];
   for (const path of scalarPaths(step, [])) {
-    const edited = setPath(step, path, mutated) as Step;
-    const refused = scalarRefusal(at, index, path);
+    const edited = updateInUnsafe(step, path, mutated) as Step;
+    const refused = scalarRefusal(at, index, path, step);
     cases.push({
       name: `${label}: ${path.join(".")} edited`,
       document: withStep(document, at, index, edited),
       ...(refused === undefined ? {} : { refused }),
     });
-    if (isTimestamp(valueAt(step, path))) {
-      const earlier = setPath(step, path, (value) => mutated(value, -1000)) as Step;
+    if (isTimestamp(getInUnsafe(step, path))) {
+      const earlier = updateInUnsafe(step, path, (value: unknown) => mutated(value, -1000)) as Step;
       cases.push({
         name: `${label}: ${path.join(".")} moved earlier`,
         document: withStep(document, at, index, earlier),
@@ -378,12 +432,33 @@ function stepCases(document: SessionDocument, at: number, index: number, step: S
     }
   }
 
+  cases.push(...deletionCases(document, at, index, step, label));
+  (step.actions ?? []).forEach((action, position) => {
+    cases.push(...actionCases(document, at, index, step, action, position));
+  });
+
+  return cases;
+}
+
+// Each optional field of the step deleted alone. A compaction row holds a summary, or an error when it failed:
+// a compaction left with neither goes whole.
+function deletionCases(
+  document: SessionDocument,
+  at: number,
+  index: number,
+  step: Step,
+  label: string,
+): Case[] {
+  const cases: Case[] = [];
+  const own = `${prefix(at)}steps[${index}]`;
+  const bare = step.source === "system" && step.compaction?.summary === undefined;
   for (const key of STEP_OPTIONAL) {
     if (!(key in step)) continue;
 
     cases.push({
       name: `${label}: ${key} deleted`,
-      document: withStep(document, at, index, withoutKey(step, [key]) as Step),
+      document: withStep(document, at, index, deleteInUnsafe(step, [key]) as Step),
+      ...(key === "error" && bare ? { refused: [own] } : {}),
     });
   }
 
@@ -392,38 +467,62 @@ function stepCases(document: SessionDocument, at: number, index: number, step: S
     cases.push({
       name: `${label}: compaction.summary deleted`,
       document: withStep(document, at, index, edited),
+      ...(step.error === undefined ? { refused: [own] } : {}),
     });
   }
 
-  (step.actions ?? []).forEach((action, position) => {
-    const replace = (edited: Action): SessionDocument =>
-      withStep(document, at, index, {
-        ...step,
-        actions: step.actions?.map((own, i) => (i === position ? edited : own)),
-      });
-    for (const key of ACTION_OPTIONAL) {
-      if (!(key in action)) continue;
+  return cases;
+}
 
-      if (key === "error") {
-        const { errored: _errored, ...rest } = action;
-        cases.push({
-          name: `${label}: action ${action.action_id} error and errored deleted`,
-          document: replace(withoutKey(rest, [key]) as Action),
-        });
-        cases.push({
-          name: `${label}: action ${action.action_id} error deleted alone`,
-          document: replace(withoutKey(action, [key]) as Action),
-          refused: `${HARNESS_NAME} refuses trajectories[${at}].steps[${index}].actions[${position}].errored: the action is marked errored without error details`,
-        });
-        continue;
-      }
-
-      cases.push({
-        name: `${label}: action ${action.action_id} ${key} deleted`,
-        document: replace(withoutKey(action, [key]) as Action),
-      });
-    }
+// Each optional field of one action deleted alone. A call left with neither a result nor an error has no state
+// the store holds (its record read it finished), so it goes with its marker, and a step's one call with its list.
+function actionCases(
+  document: SessionDocument,
+  at: number,
+  index: number,
+  step: Step,
+  action: Action,
+  position: number,
+): Case[] {
+  const label = `${document.trajectory.trajectories[at]?.trajectory_id ?? at} step ${index + 1}`;
+  const own = `${prefix(at)}steps[${index}].actions[${position}]`;
+  const marker = (step.content ?? []).findIndex(
+    (part) => part.type === "action" && part.action_id === action.action_id,
+  );
+  const whole = (step.actions ?? []).length === 1 ? `${prefix(at)}steps[${index}].actions` : own;
+  const unanswered = [whole, `${prefix(at)}steps[${index}].content[${marker}]`];
+  const replace = (edited: Action): SessionDocument =>
+    withStep(document, at, index, {
+      ...step,
+      actions: step.actions?.map((kept, i) => (i === position ? edited : kept)),
+    });
+  const deleted = (name: string, edited: Action, refused?: readonly string[]): Case => ({
+    name: `${label}: action ${action.action_id} ${name}`,
+    document: replace(edited),
+    ...(refused === undefined ? {} : { refused }),
   });
+  // Once its error goes, a call with no result is unanswered.
+  const stays = action.output === undefined ? unanswered : undefined;
+  const cases: Case[] = [];
+  if ("error" in action) {
+    const { errored: _errored, ...rest } = action;
+    cases.push(
+      deleted("error and errored deleted", deleteInUnsafe(rest, ["error"]) as Action, stays),
+    );
+    cases.push(
+      deleted(
+        "error deleted alone",
+        deleteInUnsafe(action, ["error"]) as Action,
+        stays ?? [`${own}.errored`],
+      ),
+    );
+  }
+  for (const key of ACTION_OPTIONAL) {
+    if (key === "error" || !(key in action)) continue;
+
+    const goes = key === "output" && action.error === undefined ? unanswered : undefined;
+    cases.push(deleted(`${key} deleted`, deleteInUnsafe(action, [key]) as Action, goes));
+  }
 
   return cases;
 }
@@ -434,7 +533,7 @@ function referencedBlobs(document: SessionDocument): Sha256Urn[] {
     .flatMap((entry) => entry.steps)
     .flatMap((step) => step.content ?? [])
     .flatMap((part) =>
-      part.type === "image" && part.source.digest !== undefined ? [part.source.digest] : [],
+      isAttachment(part) && part.source.digest !== undefined ? [part.source.digest] : [],
     );
 
   return [...new Set(digests)].sort();
@@ -442,12 +541,13 @@ function referencedBlobs(document: SessionDocument): Sha256Urn[] {
 
 /**
  * A user message is one text, then its attachments. Every user step gets every arrangement, from the hand-authored
- * pixel where it has no image: an image appended survives; a second text, an attachment before the text, no text,
- * and no content are refused by the part's path.
+ * pixel where it has no image: an image appended survives; a second text and an attachment before the text are
+ * refused by the part's path, and a step with no text, or no content, whole.
  */
 function userCases(document: SessionDocument, at: number, index: number, step: Step): Case[] {
   const label = `${document.trajectory.trajectories[at]?.trajectory_id ?? at} step ${index + 1}`;
-  const where = `${HARNESS_NAME} refuses trajectories[${at}].steps[${index}].content`;
+  const own = `${prefix(at)}steps[${index}]`;
+  const where = `${own}.content`;
   const content = step.content ?? [];
   const bytes = new Uint8Array(Buffer.from(PIXEL, "base64"));
   const digest = sha256Urn(bytes);
@@ -456,7 +556,7 @@ function userCases(document: SessionDocument, at: number, index: number, step: S
     source: { digest, media_type: "image/png", size_bytes: bytes.byteLength, filename: "dot.png" },
   };
   const blobs = new Map([...document.blobs, [digest, bytes]]);
-  const arranged = (name: string, parts: readonly ContentPart[], refused?: string): Case => ({
+  const arranged = (name: string, parts: readonly ContentPart[], refused?: string[]): Case => ({
     name: `${label}: ${name}`,
     document: { ...withStep(document, at, index, { ...step, content: parts }), blobs },
     ...(refused === undefined ? {} : { refused }),
@@ -468,18 +568,72 @@ function userCases(document: SessionDocument, at: number, index: number, step: S
     arranged(
       "second text appended",
       [...content, { type: "text", text: "after" }],
-      `${where}[${content.length}]`,
+      [`${where}[${content.length}]`],
     ),
-    arranged("image before the text", [...withImage].reverse(), `${where}[0]`),
+    arranged("image before the text", [...withImage].reverse(), [`${where}[0]`]),
     arranged(
       "text deleted, the image kept",
       withImage.filter((part) => part.type !== "text"),
-      `${where}[0]`,
+      [own],
     ),
-    arranged("content emptied", [], `${where}[0]`),
+    arranged("content emptied", [], [own]),
   ];
   cases.push(
     images.length > 0 ? arranged("image deleted", texts) : arranged("image appended", withImage),
+  );
+  // The store holds an attachment of any mime (2.6.7), each read back as the kind its mime names: a text file, a
+  // sound, and a clip appended come back as the document, audio, and video parts they are, and the store fills a
+  // document's size from its bytes as it does an image's.
+  const note = new Uint8Array(Buffer.from("a note\n"));
+  const attached = (
+    name: string,
+    kind: "document" | "audio" | "video",
+    mime: string,
+    sized = true,
+  ): Case => {
+    const made: SessionDocument = {
+      ...withStep(document, at, index, {
+        ...step,
+        content: [
+          ...withImage,
+          {
+            type: kind,
+            source: {
+              digest: sha256Urn(note),
+              media_type: mime,
+              ...(sized ? { size_bytes: note.byteLength } : {}),
+              filename: `note.${kind}`,
+            },
+          },
+        ],
+      }),
+      blobs: new Map([...blobs, [sha256Urn(note), note]]),
+    };
+
+    return {
+      name: `${label}: ${name}`,
+      document: made,
+      ...(sized ? {} : { expected: storeFilled(made) }),
+    };
+  };
+  cases.push(
+    attached("text attachment appended", "document", "text/plain"),
+    attached("audio attachment appended", "audio", "audio/wav"),
+    attached("video attachment appended", "video", "video/mp4"),
+    attached("document attachment appended without its size", "document", "application/pdf", false),
+  );
+  // The store's attachment name is optional (2.6.7), so an image without a filename comes back without one.
+  cases.push(
+    arranged(
+      "image filename deleted",
+      withImage.map((part) => {
+        if (part.type !== "image") return part;
+
+        const { filename: _filename, ...source } = part.source;
+
+        return { ...part, source };
+      }),
+    ),
   );
 
   return cases;
@@ -526,17 +680,29 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
   ];
   const firstText = content.findIndex((part) => part.type === "text");
   if (firstText >= 0) {
+    // An empty content left behind has no row of its own: the reader gives a message with no parts none.
     cases.push({
       name: `${label}: text part removed`,
       document: withStep(document, at, index, {
         ...step,
         content: content.filter((_part, i) => i !== firstText),
       }),
+      ...(content.length === 1 ? { refused: [`${prefix(at)}steps[${index}].content`] } : {}),
     });
   }
 
   const [firstAction] = actions;
+  const marker = content.findIndex(
+    (part) => part.type === "action" && part.action_id === firstAction?.action_id,
+  );
+  // The only call of a step goes with its list, since the reader gives no empty list back.
+  const firstCall =
+    actions.length === 1
+      ? `${prefix(at)}steps[${index}].actions`
+      : `${prefix(at)}steps[${index}].actions[0]`;
   if (firstAction !== undefined && firstAction.error === undefined) {
+    // A result with no text leaves a completed call with no content, which the harness does not resume: the
+    // call goes whole with its marker.
     cases.push({
       name: `${label}: action ${firstAction.action_id} given a non-text result`,
       document: withStep(document, at, index, {
@@ -547,7 +713,7 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
             : action,
         ),
       }),
-      refused: `${HARNESS_NAME} refuses trajectories[${at}].steps[${index}].actions[0].output[0].type`,
+      refused: [firstCall, `${prefix(at)}steps[${index}].content[${marker}]`],
     });
   }
 
@@ -560,16 +726,18 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
           (part) => part.type !== "action" || part.action_id !== firstAction.action_id,
         ),
       }),
-      refused: `${HARNESS_NAME} refuses trajectories[${at}].steps[${index}].actions[0]: it has no part in the step's content`,
+      refused: [firstCall],
     });
+    const left = actions.filter((action) => action.action_id !== firstAction.action_id);
+    const { actions: _actions, ...withoutActions } = step;
     cases.push({
       name: `${label}: action removed`,
       document: withStep(document, at, index, {
-        ...step,
+        ...withoutActions,
         content: content.filter(
           (part) => part.type !== "action" || part.action_id !== firstAction.action_id,
         ),
-        actions: actions.filter((action) => action.action_id !== firstAction.action_id),
+        ...(left.length === 0 ? {} : { actions: left }),
       }),
     });
   }
@@ -600,20 +768,21 @@ function withTrajectory(
   return { ...document.trajectory, sessions, trajectories };
 }
 
-/** One field deleted alone: the record as edited, the record the round trip hands back, or the words it is refused by. */
+/** One field deleted alone: the record as edited, the record the round trip hands back, or the paths it is refused by. */
 interface Deleted {
   readonly edited: TrajectoryRecord;
   readonly back: TrajectoryRecord;
-  readonly refused?: string;
+  readonly refused?: readonly string[];
 }
 
 /**
  * A trajectory field deleted alone. The store cannot leave the title, the start, or the environment empty, so
  * the writer's own value comes back (the session title, the first step's time, the target workspace); a dropped
- * parent link leaves the document with two roots, which the writer refuses.
+ * parent link makes the child a second root, which the writer refuses whole.
  */
 function trajectoryDeleted(
   entry: TrajectoryWithSteps,
+  at: number,
   key: (typeof TRAJECTORY_OPTIONAL)[number],
 ): Deleted {
   const { [key]: _dropped, ...edited } = entry.trajectory;
@@ -629,11 +798,7 @@ function trajectoryDeleted(
     case "environments":
       return { edited, back: { ...edited, environments: [{ cwd: WORKSPACE }] } };
     case "parent_trajectory_id":
-      return {
-        edited,
-        back: edited,
-        refused: `${HARNESS_NAME} refuses trajectories: an OpenCode session is one root trajectory`,
-      };
+      return { edited, back: edited, refused: [`trajectories[${at}]`] };
   }
 }
 
@@ -665,6 +830,21 @@ function trajectoryCases(document: SessionDocument): Case[] {
     }
 
     edit({ ...trajectory, start_time: "2025-01-15T09:59:00.000Z" }, "start_time edited");
+    // The session's directory is the placement's workspace (GAPS `atif-fields`, the store's own on read back), so
+    // an edited cwd comes back as the one the write claimed.
+    if (trajectory.environments?.[0]?.cwd !== undefined) {
+      cases.push({
+        name: `${label}: environments[0].cwd edited`,
+        document: {
+          blobs: document.blobs,
+          trajectory: withTrajectory(document, at, {
+            ...trajectory,
+            environments: [{ ...trajectory.environments[0], cwd: "/home/example/elsewhere" }],
+          }),
+        },
+        expected: withTrajectory(document, at, trajectory),
+      });
+    }
     const model = trajectory.agent.model;
     if (model !== undefined) {
       edit(
@@ -679,7 +859,7 @@ function trajectoryCases(document: SessionDocument): Case[] {
     const deletions: [string, Deleted][] = [
       ...TRAJECTORY_OPTIONAL.filter((key) => key in trajectory).map((key): [string, Deleted] => [
         `${key} deleted`,
-        trajectoryDeleted(entry, key),
+        trajectoryDeleted(entry, at, key),
       ]),
       ...AGENT_OPTIONAL.filter((key) => key in trajectory.agent).map((key): [string, Deleted] => [
         `agent.${key} deleted`,
@@ -698,6 +878,810 @@ function trajectoryCases(document: SessionDocument): Case[] {
   return cases;
 }
 
+/** Where the shapes the compound cases edit sit in a source: the step indexes, stated per source. */
+interface Shape {
+  readonly user: number;
+  /** An agent step whose first marker, at `marker` in its content, names `actions[0]`, a completed call. */
+  readonly agent: number;
+  readonly marker: number;
+  /** An agent step carrying an error with a code, where the source has one. */
+  readonly errored?: number;
+  /** An agent step whose `actions[failedCall.action]` is a failed call with no result. */
+  readonly failedCall: { readonly step: number; readonly action: number };
+  readonly failed: number;
+  readonly completed: number;
+}
+
+const MISSING_BLOB = `urn:sha256:${"1".repeat(64)}` as const;
+
+/**
+ * The compound shapes, each with the paths the refusal names stated outright: a result with no text, a metrics
+ * record the columns cannot hold as given, a model or a provider the rows cannot spell, an error the store would
+ * fill in, a record refused whole with fields under it, a second marker, a duplicated record, and a blob the
+ * document lacks. Each writes once refused, then less what it named.
+ */
+function compoundCases(document: SessionDocument, shape: Shape): Case[] {
+  const [root] = document.trajectory.trajectories;
+  const label = root?.trajectory_id ?? "document";
+  const stepAt = (index: number): Step => {
+    const step = root?.steps[index];
+    if (step === undefined) throw new Error(`${label} has no step ${index}`);
+
+    return step;
+  };
+  const edited = (index: number, edit: (step: Step) => Step): SessionDocument =>
+    withStep(document, 0, index, edit(stepAt(index)));
+  const withFirstAction = (step: Step, edit: (action: Action) => Action): Step => ({
+    ...step,
+    actions: (step.actions ?? []).map((action, i) => (i === 0 ? edit(action) : action)),
+  });
+  const header = (edit: (trajectory: TrajectoryRecord) => TrajectoryRecord): SessionDocument => ({
+    blobs: document.blobs,
+    trajectory: withTrajectory(document, 0, edit(root?.trajectory ?? { agent: { name: "x" } })),
+  });
+  const named = (name: string, edit: SessionDocument, refused?: string[]): Case => ({
+    name: `${label}: ${name}`,
+    document: edit,
+    ...(refused === undefined ? {} : { refused }),
+  });
+  const agent = `steps[${shape.agent}]`;
+  const user = `steps[${shape.user}]`;
+  const failed = `steps[${shape.failed}]`;
+  const completed = `steps[${shape.completed}]`;
+  const agentContent = stepAt(shape.agent).content ?? [];
+  const userContent = stepAt(shape.user).content ?? [];
+  const userImage = userContent.find((part): part is MediaPart => part.type === "image");
+  const firstAction = stepAt(shape.agent).actions?.[0];
+  const failedCall = `steps[${shape.failedCall.step}].actions[${shape.failedCall.action}]`;
+  const withFailedCall = (edit: (action: Action) => Action): SessionDocument =>
+    edited(shape.failedCall.step, (step) => ({
+      ...step,
+      actions: (step.actions ?? []).map((action, i) =>
+        i === shape.failedCall.action ? edit(action) : action,
+      ),
+    }));
+  const unanswered = (action: Action): Action => {
+    const { output: _output, error: _error, errored: _errored, end_time: _end, ...rest } = action;
+
+    return rest;
+  };
+  // The call's record as read, its state left in one of the unfinished states the store has for such a call:
+  // running with its input, or streaming with the input text received so far and no arguments.
+  // The record's state as the store holds the status given: its status and input, over which the patch goes,
+  // and nothing of the state it had (a result, an error) that another status does not hold.
+  const withState = (action: Action, patch: JsonObject): Action => {
+    const payload = action.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
+    const record = (payload.record ?? {}) as JsonObject;
+    const state = (record.state ?? {}) as JsonObject;
+    const kept = Object.fromEntries(
+      Object.entries({ status: state.status, input: state.input }).filter(
+        ([, value]) => value !== undefined,
+      ),
+    ) as JsonObject;
+
+    return {
+      ...action,
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          ...payload,
+          record: { ...record, state: { ...kept, ...patch } },
+        },
+      },
+    };
+  };
+  const runningAsRead = (action: Action): Action =>
+    withState(unanswered(action), { status: "running", metadata: {} });
+  // The record's state replaced whole: running with its input and nothing else, the metadata the store requires gone.
+  const runningBare = (action: Action): Action => {
+    const bare = unanswered(action);
+    const payload = bare.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
+    const record = (payload.record ?? {}) as JsonObject;
+    const state = (record.state ?? {}) as JsonObject;
+
+    return {
+      ...bare,
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          ...payload,
+          record: { ...record, state: { status: "running", input: state.input ?? {} } },
+        },
+      },
+    };
+  };
+  const streamingAsRead = (action: Action): Action => {
+    const { arguments: _arguments, ...rest } = unanswered(action);
+
+    return withState(rest, { status: "streaming", input: "{" });
+  };
+  // The step's record as read, with keys of it replaced: its row's status word, its row's id.
+  const withRecord = (step: Step, patch: JsonObject): Step => {
+    const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
+    const record = (payload.record ?? {}) as JsonObject;
+
+    return {
+      ...step,
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: { ...payload, record: { ...record, ...patch } },
+      },
+    };
+  };
+  const withStatus = (step: Step, status: string): Step => withRecord(step, { status });
+  // A running compaction row holds the summary so far and no usage, model, credential, or native data (2.6.7),
+  // so a completed record restated as running sheds those keys with the status; one keeping them is a shape off
+  // the reader's, which record-schema.test.ts and retained.test.ts pin.
+  const asRunning = (step: Step): Step => {
+    const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
+    const record = isJsonObject(payload.record) ? payload.record : {};
+    const {
+      model: _model,
+      credentialID: _credential,
+      native: _native,
+      cost: _cost,
+      tokens: _tokens,
+      ...bare
+    } = record;
+
+    return {
+      ...step,
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: { ...payload, record: { ...bare, status: "running" } },
+      },
+    };
+  };
+  const recordIdOf = (step: Step): string => {
+    const id = ((step.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record ?? {}) as JsonObject).id;
+    if (typeof id !== "string") throw new Error(`${label}: the step carries no record id`);
+
+    return id;
+  };
+  const failedStep = stepAt(shape.failedCall.step);
+  const failedAction = failedStep.actions?.[shape.failedCall.action];
+  const failedMarker = (failedStep.content ?? []).findIndex(
+    (part) => part.type === "action" && part.action_id === failedAction?.action_id,
+  );
+  const failedCallWhole = [
+    (failedStep.actions ?? []).length === 1
+      ? `steps[${shape.failedCall.step}].actions`
+      : failedCall,
+    `steps[${shape.failedCall.step}].content[${failedMarker}]`,
+  ];
+  // The list goes whole with its only call, since the reader gives no empty list back.
+  const firstCall =
+    (stepAt(shape.agent).actions ?? []).length === 1 ? `${agent}.actions` : `${agent}.actions[0]`;
+  // A record off the reader's shape goes whole, and the map with it, verbatim's namespace being its only entry.
+  const recordWhole = (owner: string): string => `${owner}.extensions`;
+  const recordId = `${completed}.extensions[${JSON.stringify(VERBATIM_EXTENSION_NAMESPACE)}].record.id`;
+  const metrics = (record: Step["metrics"], name: string): Case =>
+    named(
+      `${agent} metrics ${name}`,
+      edited(shape.agent, (step) => ({ ...step, metrics: record })),
+      [`${agent}.metrics`],
+    );
+  const agentText = agentContent.findIndex((part) => part.type === "text");
+  const surrogate = "a\uD800b";
+  const emptyBlob = new Uint8Array();
+  const withEmptyBlob = (made: SessionDocument): SessionDocument => ({
+    ...made,
+    blobs: new Map([...made.blobs, [sha256Urn(emptyBlob), emptyBlob]]),
+  });
+  const withText = (step: Step, text: string): Step => ({
+    ...step,
+    content:
+      agentText === -1
+        ? [...(step.content ?? []), { type: "text", text }]
+        : (step.content ?? []).map((part, index) =>
+            index === agentText && part.type === "text" ? { ...part, text } : part,
+          ),
+  });
+  const textAt = agentText === -1 ? agentContent.length : agentText;
+  const appended =
+    (part: ContentPart): ((step: Step) => Step) =>
+    (step) => ({
+      ...step,
+      content: [...(step.content ?? []), part],
+    });
+  const appendedAt = `${agent}.content[${agentContent.length}]`;
+  const twoCalls = failedStep.actions ?? [];
+  const markerOf = (id: string): number =>
+    (failedStep.content ?? []).findIndex((part) => part.type === "action" && part.action_id === id);
+  const cases: Case[] = [
+    named(
+      `${agent} call given an empty result`,
+      edited(shape.agent, (step) => withFirstAction(step, (action) => ({ ...action, output: [] }))),
+      [firstCall, `${agent}.content[${shape.marker}]`],
+    ),
+    // The store holds a running call with its metadata (2.6.7): a record naming the state without it is no state
+    // the store holds, so the call is as unanswered as one with no record.
+    named(
+      `${agent} call left running as read without metadata`,
+      edited(shape.agent, (step) => withFirstAction(step, runningBare)),
+      [firstCall, `${agent}.content[${shape.marker}]`],
+    ),
+    // The store's parts are text, reasoning with a text, and tool: a data part spelling any other row has none.
+    named(
+      `${agent} data part outside the store's union`,
+      edited(shape.agent, appended({ type: "data", data: { type: "custom" } })),
+      [appendedAt],
+    ),
+    named(
+      `${agent} reasoning part without a text`,
+      edited(shape.agent, appended({ type: "data", data: { type: "reasoning" } })),
+      [appendedAt],
+    ),
+    named(
+      `${agent} reasoning part with a key the row lacks`,
+      edited(
+        shape.agent,
+        appended({ type: "data", data: { type: "reasoning", text: "r", extra: 1 } }),
+      ),
+      [`${appendedAt}.data.extra`],
+    ),
+    named(
+      `${agent} reasoning part with a time the row cannot hold`,
+      edited(
+        shape.agent,
+        appended({ type: "data", data: { type: "reasoning", text: "r", time: "x" } }),
+      ),
+      [`${appendedAt}.data.time`],
+    ),
+    named(
+      `${agent} reasoning part appended`,
+      edited(
+        shape.agent,
+        appended({
+          type: "data",
+          data: { type: "reasoning", text: "r", time: { created: 1736935202100 } },
+        }),
+      ),
+    ),
+    // An empty content, like an empty list of calls, has no row of its own; an empty input is what the store
+    // writes for a call with no arguments, and the reader gives none back.
+    named(
+      `${agent} call given empty arguments`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => ({ ...action, arguments: {} })),
+      ),
+      [`${agent}.actions[0].arguments`],
+    ),
+    named(
+      `${completed} record id empty`,
+      edited(shape.completed, (step) => withRecord(step, { id: "" })),
+      [recordId],
+    ),
+    // The store writes JSON in UTF-8 columns: a negative zero, an integer past 2^53, and a lone surrogate come
+    // back changed, so each is refused where it stands, or takes the record that cannot stand without it.
+    named(
+      `${agent} call argument of negative zero`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => ({
+          ...action,
+          arguments: { ...action.arguments, zero: -0 },
+        })),
+      ),
+      [`${agent}.actions[0].arguments.zero`],
+    ),
+    named(
+      `${agent} record metadata holding an integer past 2^53`,
+      edited(shape.agent, (step) => withRecord(step, { metadata: { big: 2 ** 53 + 2 } })),
+      [recordWhole(agent)],
+    ),
+    named(
+      `${agent} reasoning time created of negative zero`,
+      edited(
+        shape.agent,
+        appended({ type: "data", data: { type: "reasoning", text: "r", time: { created: -0 } } }),
+      ),
+      [`${appendedAt}.data.time`],
+    ),
+    named(
+      `${agent} reasoning record with its native as a string`,
+      edited(
+        shape.agent,
+        appended({
+          type: "data",
+          data: { type: "reasoning", text: "r" },
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: {
+              record: { inline: agentContent.length, type: "reasoning", text: "r", native: "x" },
+            },
+          },
+        }),
+      ),
+      [recordWhole(appendedAt)],
+    ),
+    metrics({ input_tokens: 2 ** 53 + 2, output_tokens: 1 }, "with a count past 2^53"),
+    // A result whose only text the store would give back changed leaves the call no result: it goes with its
+    // marker in the one pass.
+    named(
+      `${agent} result of one text with a lone surrogate`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => ({
+          ...action,
+          output: [{ type: "text", text: surrogate }],
+        })),
+      ),
+      [firstCall, `${agent}.content[${shape.marker}]`],
+    ),
+    named(
+      `${user} attachment of an empty blob with a size of negative zero`,
+      withEmptyBlob(
+        edited(shape.user, (step) => ({
+          ...step,
+          content: [
+            ...userContent,
+            {
+              type: "image",
+              source: { digest: sha256Urn(emptyBlob), media_type: "image/png", size_bytes: -0 },
+            },
+          ],
+        })),
+      ),
+      [`${user}.content[${userContent.length}].source.size_bytes`],
+    ),
+    // A call that goes on its own account is no part of the markers' order: the one that stays stands in its place.
+    named(
+      `${agent} unanswered call listed before the one its marker follows`,
+      edited(shape.agent, (step) => ({
+        ...step,
+        content: [...(step.content ?? []), { type: "action", action_id: "call_unanswered" }],
+        actions: [
+          { action_id: "call_unanswered", name: "shell", arguments: {} },
+          ...(step.actions ?? []),
+        ],
+      })),
+      [`${agent}.actions[0]`, appendedAt],
+    ),
+    named(
+      `${agent} text with a lone surrogate`,
+      edited(shape.agent, (step) => withText(step, surrogate)),
+      [`${agent}.content[${textAt}]`],
+    ),
+    named(
+      `${user} text with a lone surrogate`,
+      edited(shape.user, (step) => ({
+        ...step,
+        content: (step.content ?? []).map((part) =>
+          part.type === "text" ? { ...part, text: surrogate } : part,
+        ),
+      })),
+      [user],
+    ),
+    named(
+      `${completed} summary with a lone surrogate`,
+      edited(shape.completed, (step) => ({
+        ...step,
+        compaction: { ...step.compaction, summary: surrogate },
+      })),
+      [completed],
+    ),
+    metrics({ input_tokens: -0, output_tokens: 1 }, "with a negative zero count"),
+    // The store places calls in their markers' order and the reader gives them back so: a list that orders two
+    // calls otherwise keeps the longest run that agrees and loses the rest with their markers.
+    ...(twoCalls.length === 2
+      ? [
+          named(
+            `steps[${shape.failedCall.step}] calls swapped under their markers`,
+            edited(shape.failedCall.step, (step) => ({
+              ...step,
+              actions: [...(step.actions ?? [])].reverse(),
+            })),
+            [
+              `steps[${shape.failedCall.step}].actions[1]`,
+              `steps[${shape.failedCall.step}].content[${markerOf(twoCalls[0]?.action_id ?? "")}]`,
+            ],
+          ),
+        ]
+      : []),
+    named(
+      `${agent} call left with neither a result nor an error`,
+      edited(shape.agent, (step) => withFirstAction(step, unanswered)),
+      [firstCall, `${agent}.content[${shape.marker}]`],
+    ),
+    named(
+      `${agent} call left running as read`,
+      edited(shape.agent, (step) => withFirstAction(step, runningAsRead)),
+    ),
+    named(
+      `${agent} call left streaming as read`,
+      edited(shape.agent, (step) => withFirstAction(step, streamingAsRead)),
+    ),
+    named(
+      `${agent} streaming call given arguments`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => ({
+          ...streamingAsRead(action),
+          arguments: { command: "ls" },
+        })),
+      ),
+      [`${agent}.actions[0].arguments`],
+    ),
+    named(
+      `${agent} call renamed`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => ({ ...action, name: `${action.name}-renamed` })),
+      ),
+    ),
+    named(
+      `${agent} given an empty list of calls`,
+      edited(shape.agent, (step) => ({
+        ...step,
+        content: (step.content ?? []).filter((part) => part.type !== "action"),
+        actions: [],
+      })),
+      [`${agent}.actions`],
+    ),
+    named(
+      `${failedCall} error without a code`,
+      withFailedCall((action) => ({ ...action, error: { message: "boom" } })),
+      failedCallWhole,
+    ),
+    named(
+      `${failedCall} error without a message`,
+      withFailedCall((action) => ({ ...action, error: { code: "x" } })),
+      failedCallWhole,
+    ),
+    named(
+      `${failedCall} error without a code, given an empty result`,
+      withFailedCall((action) => ({ ...action, error: { message: "boom" }, output: [] })),
+      failedCallWhole,
+    ),
+    named(
+      `${completed} compaction left running as read`,
+      edited(shape.completed, ({ metrics: _metrics, ...step }) => asRunning(step)),
+    ),
+    named(`${completed} running compaction with usage`, edited(shape.completed, asRunning), [
+      `${completed}.metrics`,
+    ]),
+    named(
+      `${completed} record naming a state the store lacks`,
+      edited(shape.completed, (step) => withStatus(step, "queued")),
+      [recordWhole(completed)],
+    ),
+    named(
+      `${completed} running compaction with an error and usage`,
+      edited(shape.completed, (step) => asRunning({ ...step, error: { code: "x", message: "m" } })),
+      [`${completed}.error`, `${completed}.metrics`],
+    ),
+    named(
+      `${completed} record id of ${agent}'s step`,
+      edited(shape.completed, (step) => withRecord(step, { id: recordIdOf(stepAt(shape.agent)) })),
+      [recordId],
+    ),
+    named(
+      `${agent} streaming call with an object input under the record`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => withState(streamingAsRead(action), { input: {} })),
+      ),
+      [firstCall, `${agent}.content[${shape.marker}]`],
+    ),
+    named(
+      `${agent} streaming call with no input under the record`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => {
+          const streaming = streamingAsRead(action);
+          const payload = streaming.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
+          const record = (payload.record ?? {}) as JsonObject;
+          const { input: _input, ...state } = record.state as JsonObject;
+
+          return {
+            ...streaming,
+            extensions: {
+              [VERBATIM_EXTENSION_NAMESPACE]: { ...payload, record: { ...record, state } },
+            },
+          };
+        }),
+      ),
+      [firstCall, `${agent}.content[${shape.marker}]`],
+    ),
+    named(
+      `${failedCall} failed call given an empty result`,
+      withFailedCall((action) => ({ ...action, output: [] })),
+      [`${failedCall}.output`],
+    ),
+    named(
+      `${failedCall} failed call given a data result`,
+      withFailedCall((action) => ({ ...action, output: [{ type: "data", data: { a: 1 } }] })),
+      [`${failedCall}.output`],
+    ),
+    named(
+      `${failed} compaction error deleted`,
+      edited(shape.failed, ({ error: _error, ...step }) => step),
+      [failed],
+    ),
+    metrics({ cache_read_tokens: 100 }, "with the cache count alone"),
+    metrics({ input_tokens: 5 }, "with the input count alone"),
+    metrics(
+      { input_tokens: 50, output_tokens: 1, cache_read_tokens: 100 },
+      "input below the cache counts",
+    ),
+    metrics({ input_tokens: 0, output_tokens: 0 }, "of zeros"),
+    metrics({}, "empty"),
+    named(
+      `${completed} compaction.trigger outside the store's reasons`,
+      edited(shape.completed, (step) => ({
+        ...step,
+        compaction: { ...step.compaction, trigger: "limit" },
+      })),
+      [`${completed}.compaction.trigger`],
+    ),
+    named(
+      `${agent} model.provider empty`,
+      edited(shape.agent, (step) => ({ ...step, model: { ...step.model, provider: "" } })),
+      [`${agent}.model.provider`],
+    ),
+    named(
+      `${agent} model nameless beside the agent's`,
+      edited(shape.agent, (step) => ({ ...step, model: { provider: PROVIDER_ID } })),
+      [`${agent}.model`],
+    ),
+    named(
+      `${agent} model empty`,
+      edited(shape.agent, (step) => ({ ...step, model: {} })),
+      [`${agent}.model`],
+    ),
+    named(
+      "agent.model.provider empty",
+      header((trajectory) => ({
+        ...trajectory,
+        agent: { ...trajectory.agent, model: { ...trajectory.agent.model, provider: "" } },
+      })),
+      ["agent.model.provider"],
+    ),
+    named(
+      "agent.model nameless beside the steps'",
+      header((trajectory) => ({
+        ...trajectory,
+        agent: { ...trajectory.agent, model: { provider: "other" } },
+      })),
+      ["agent.model"],
+    ),
+    named(
+      `${user} error and metrics, with a namespace under the error`,
+      edited(shape.user, (step) => ({
+        ...step,
+        error: { code: "x", message: "m", extensions: { "example.com": {} } },
+        metrics: { input_tokens: 1, output_tokens: 1 },
+      })),
+      [`${user}.error`, `${user}.metrics`],
+    ),
+    named(
+      `${completed} error beside the summary, with a namespace under it`,
+      edited(shape.completed, (step) => ({
+        ...step,
+        error: { code: "x", message: "m", extensions: { "example.com": {} } },
+      })),
+      [`${completed}.error`],
+    ),
+    named(
+      `${user} textless, with a compaction`,
+      edited(shape.user, (step) => ({ ...step, content: [], compaction: { trigger: "auto" } })),
+      [user],
+    ),
+    named(
+      `${agent} second marker naming the first call`,
+      edited(shape.agent, (step) => ({
+        ...step,
+        content: [...agentContent, { type: "action", action_id: firstAction?.action_id ?? "" }],
+      })),
+      [`${agent}.content[${agentContent.length}]`],
+    ),
+    named(
+      `${user} image whose blob the document lacks`,
+      edited(shape.user, (step) => ({
+        ...step,
+        content: [
+          ...userContent,
+          { type: "image", source: { digest: MISSING_BLOB, media_type: "image/png" } },
+        ],
+      })),
+      [`${user}.content[${userContent.length}]`],
+    ),
+    // The store holds an attachment by its mime, and the reader gives it back as the kind the mime names: a part
+    // of another kind would read back changed, so it goes whole, whichever side disagrees.
+    ...(userImage === undefined
+      ? []
+      : [
+          named(
+            `${user} document part whose mime names an image`,
+            edited(shape.user, (step) => ({
+              ...step,
+              content: [...userContent, { type: "document", source: userImage.source }],
+            })),
+            [`${user}.content[${userContent.length}]`],
+          ),
+          named(
+            `${user} image part whose mime names a document`,
+            edited(shape.user, (step) => ({
+              ...step,
+              content: [
+                ...userContent,
+                { type: "image", source: { ...userImage.source, media_type: "text/plain" } },
+              ],
+            })),
+            [`${user}.content[${userContent.length}]`],
+          ),
+          // The store holds an attachment by its mime: one it would give back changed takes the part.
+          named(
+            `${user} image part whose mime holds a lone surrogate`,
+            edited(shape.user, (step) => ({
+              ...step,
+              content: [
+                ...userContent,
+                {
+                  type: "image",
+                  source: { ...userImage.source, media_type: `image/${surrogate}` },
+                },
+              ],
+            })),
+            [`${user}.content[${userContent.length}]`],
+          ),
+        ]),
+    named(
+      `${failed} error without a message`,
+      edited(shape.failed, (step) => ({ ...step, error: { code: "x" } })),
+      [failed],
+    ),
+    named(
+      `${failed} error.code deleted`,
+      edited(shape.failed, (step) => {
+        const { code: _code, ...error } = step.error ?? {};
+
+        return { ...step, error };
+      }),
+      [failed],
+    ),
+    named(
+      `${agent} error empty`,
+      edited(shape.agent, (step) => ({ ...step, error: {} })),
+      [`${agent}.error`],
+    ),
+    named(
+      `${agent} call error without a code`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => ({ ...action, errored: true, error: { message: "m" } })),
+      ),
+      [`${agent}.actions[0].error`, `${agent}.actions[0].errored`],
+    ),
+    named(
+      `${agent} call error without a message`,
+      edited(shape.agent, (step) =>
+        withFirstAction(step, (action) => ({ ...action, errored: true, error: { code: "x" } })),
+      ),
+      [`${agent}.actions[0].error`, `${agent}.actions[0].errored`],
+    ),
+  ];
+  if (shape.errored !== undefined) {
+    cases.push(
+      named(
+        `steps[${shape.errored}] error.code deleted`,
+        edited(shape.errored, (step) => {
+          const { code: _code, ...error } = step.error ?? {};
+
+          return { ...step, error };
+        }),
+        [`steps[${shape.errored}].error`],
+      ),
+    );
+  }
+
+  const child = document.trajectory.trajectories[1];
+  if (child !== undefined) {
+    const trajectories = [...document.trajectory.trajectories, { ...child }];
+    cases.push(
+      named(
+        "child trajectory record duplicated",
+        { blobs: document.blobs, trajectory: { ...document.trajectory, trajectories } },
+        [`trajectories[${trajectories.length - 1}]`],
+      ),
+    );
+  }
+
+  return cases;
+}
+
+// A step as the store gives it back once a drop left a field it answers for: a compaction's trigger, an
+// attachment's size from its blob, a step's model or provider from the agent's or the plug-in's, and the errored
+// flag beside an error.
+function storeFilledStep(
+  step: Step,
+  agentModel: Step["model"],
+  blobs: SessionDocument["blobs"],
+): Step {
+  if (step.source === "system" && step.compaction !== undefined) {
+    return { ...step, compaction: { trigger: "auto", ...step.compaction } };
+  }
+  if (step.source === "user") {
+    const content = step.content?.map((part) => {
+      const bytes = isAttachment(part) ? blobs.get(part.source.digest ?? MISSING_BLOB) : undefined;
+
+      return isAttachment(part) && bytes !== undefined
+        ? { ...part, source: { size_bytes: bytes.byteLength, ...part.source } }
+        : part;
+    });
+
+    return content === undefined ? step : { ...step, content };
+  }
+  if (step.source !== "agent") return step;
+
+  const model =
+    step.model === undefined
+      ? agentModel
+      : { ...step.model, provider: step.model.provider ?? agentModel?.provider ?? PROVIDER_ID };
+  const actions = step.actions?.map((action) =>
+    action.error !== undefined && action.errored === undefined
+      ? { ...action, errored: true }
+      : action,
+  );
+
+  return {
+    ...step,
+    ...(model === undefined ? {} : { model }),
+    ...(actions === undefined ? {} : { actions }),
+  };
+}
+
+/**
+ * The document less what a refusal named, as the store gives it back: where a drop left a field the store
+ * answers for, the store's own stands (GAPS `atif-fields`, the store's own on read back).
+ */
+function storeFilled(document: SessionDocument): AtifTrajectory {
+  return {
+    ...document.trajectory,
+    trajectories: document.trajectory.trajectories.map((entry) => {
+      const agentModel = entry.trajectory.agent.model;
+      const filledAgent =
+        agentModel === undefined
+          ? undefined
+          : { ...agentModel, provider: agentModel.provider ?? PROVIDER_ID };
+
+      return {
+        ...entry,
+        trajectory: {
+          ...entry.trajectory,
+          agent: {
+            ...entry.trajectory.agent,
+            ...(filledAgent === undefined ? {} : { model: filledAgent }),
+          },
+        },
+        steps: entry.steps.map((step) => storeFilledStep(step, filledAgent, document.blobs)),
+      };
+    }),
+  };
+}
+
+// The retained columns the store binds to nothing, by the row they ride on: a session's unbound columns by its
+// id, and a message's metadata, agents, and skills by its id. The round trip compares exposed ATIF
+// (stripNamespace) against the store's fills (storeFilled), so a loss confined to such a column would pass it;
+// these are held equal to the written document's, a row the writer minted anew (no id, or an edited one) aside.
+// A column bound to a value (a call's metadata, a response's credential) is write.test.ts's to pin, since an edit
+// may rightly drop it.
+function unboundColumns(trajectory: AtifTrajectory): Map<string, unknown> {
+  const columns = new Map<string, unknown>();
+  const pick = (record: JsonObject, keys: readonly string[]): Record<string, unknown> =>
+    Object.fromEntries(keys.flatMap((key) => (key in record ? [[key, record[key]]] : [])));
+  for (const entry of trajectory.trajectories) {
+    const session = verbatimExtension("trajectory", entry.trajectory)?.record;
+    if (isJsonObject(session)) {
+      columns.set(`session ${entry.trajectory_id}`, pick(session, SESSION_UNBOUND));
+    }
+    for (const step of entry.steps) {
+      const record = verbatimExtension("step", step)?.record;
+      if (isJsonObject(record) && typeof record.id === "string") {
+        columns.set(`message ${record.id}`, pick(record, ["metadata", "agents", "skills"]));
+      }
+    }
+  }
+
+  return columns;
+}
+
+function expectUnboundColumns(written: AtifTrajectory, back: AtifTrajectory, label: string): void {
+  const after = unboundColumns(back);
+  for (const [row, columns] of unboundColumns(written)) {
+    if (after.has(row)) expect(after.get(row), `${label}: ${row}`).toEqual(columns);
+  }
+}
+
 async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-edit-"));
   try {
@@ -707,183 +1691,6 @@ async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-}
-
-async function fixtureDocument(): Promise<SessionDocument> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-edit-src-"));
-  try {
-    buildStore(home, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-
-    return await read(locate(home));
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-}
-
-/** A document a user could hand to `to`: every optional field present, an agent provider unlike the plug-in's, an assistant error, a failed and an unanswered call. */
-function foreignDocument(): SessionDocument {
-  const bytes = new Uint8Array(Buffer.from(PIXEL, "base64"));
-  const digest = sha256Urn(bytes);
-  const trajectory: AtifTrajectory = {
-    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
-    sessions: [
-      {
-        type: "session",
-        session_id: "ses_foreign0000000000000000001",
-        session: { title: "foreign", start_time: "2026-02-01T08:00:00.000Z" },
-      },
-    ],
-    trajectories: [
-      {
-        type: "trajectory",
-        session_id: "ses_foreign0000000000000000001",
-        trajectory_id: "ses_foreign0000000000000000001",
-        trajectory: {
-          title: "foreign",
-          start_time: "2026-02-01T08:00:00.000Z",
-          agent: {
-            name: "opencode",
-            version: "2.6.7",
-            model: { name: "example-model", provider: "other-provider" },
-          },
-          environments: [{ cwd: WORKSPACE }],
-        },
-        steps: [
-          {
-            source: "user",
-            start_time: "2026-02-01T08:00:00.000Z",
-            content: [
-              { type: "text", text: "Look at this." },
-              {
-                type: "image",
-                source: {
-                  digest,
-                  media_type: "image/png",
-                  size_bytes: bytes.byteLength,
-                  filename: "dot.png",
-                },
-              },
-            ],
-          },
-          {
-            source: "agent",
-            agent_name: "build",
-            start_time: "2026-02-01T08:00:01.000Z",
-            model: { name: "example-model", provider: "anthropic" },
-            content: [
-              { type: "text", text: "Checking." },
-              { type: "action", action_id: "call_a" },
-              { type: "action", action_id: "call_b" },
-              { type: "action", action_id: "call_c" },
-              { type: "action", action_id: "call_d" },
-            ],
-            actions: [
-              {
-                action_id: "call_a",
-                name: "shell",
-                arguments: { command: "printf hi" },
-                output: [{ type: "text", text: "hi" }],
-                start_time: "2026-02-01T08:00:01.200Z",
-                end_time: "2026-02-01T08:00:01.400Z",
-              },
-              {
-                action_id: "call_b",
-                name: "read",
-                arguments: { path: "/home/example/project/missing.txt" },
-                errored: true,
-                error: { code: "tool.execution", message: "File not found" },
-                start_time: "2026-02-01T08:00:01.500Z",
-                end_time: "2026-02-01T08:00:01.600Z",
-              },
-              { action_id: "call_c", name: "glob", arguments: { pattern: "*" } },
-              { action_id: "call_d", name: "grep", arguments: { pattern: "dot" } },
-            ],
-            metrics: {
-              input_tokens: 700,
-              output_tokens: 8,
-              cache_read_tokens: 100,
-              cache_write_tokens: 50,
-              reasoning_tokens: 0,
-              cost_usd: 0.01,
-            },
-            end_time: "2026-02-01T08:00:02.000Z",
-            stop_reason: "tool-calls",
-          },
-          {
-            source: "agent",
-            agent_name: "build",
-            start_time: "2026-02-01T08:00:03.000Z",
-            model: { name: "example-model", provider: "anthropic" },
-            content: [],
-            actions: [],
-            metrics: {
-              input_tokens: 10,
-              output_tokens: 0,
-              cache_read_tokens: 0,
-              cache_write_tokens: 0,
-              reasoning_tokens: 0,
-              cost_usd: 0,
-            },
-            end_time: "2026-02-01T08:00:03.500Z",
-            stop_reason: "error",
-            error: { code: "provider.transport", message: "connection reset" },
-          },
-          {
-            source: "user",
-            start_time: "2026-02-01T08:00:04.000Z",
-            content: [{ type: "text", text: "Again." }],
-          },
-          {
-            source: "system",
-            start_time: "2026-02-01T08:00:04.100Z",
-            compaction: { trigger: "auto" },
-            metrics: {
-              input_tokens: 400,
-              output_tokens: 12,
-              cache_read_tokens: 0,
-              cache_write_tokens: 0,
-              reasoning_tokens: 0,
-              cost_usd: 0,
-            },
-            error: { code: "compaction.failed", message: "off template" },
-          },
-          {
-            source: "system",
-            start_time: "2026-02-01T08:00:04.200Z",
-            compaction: { trigger: "auto", summary: "## Objective\n- Look at the dot." },
-            metrics: {
-              input_tokens: 410,
-              output_tokens: 20,
-              cache_read_tokens: 0,
-              cache_write_tokens: 0,
-              reasoning_tokens: 0,
-              cost_usd: 0,
-            },
-          },
-          {
-            source: "agent",
-            agent_name: "build",
-            start_time: "2026-02-01T08:00:05.000Z",
-            model: { name: "example-model", provider: "anthropic" },
-            content: [{ type: "text", text: "A dot." }],
-            actions: [],
-            metrics: {
-              input_tokens: 120,
-              output_tokens: 3,
-              cache_read_tokens: 0,
-              cache_write_tokens: 0,
-              reasoning_tokens: 0,
-              cost_usd: 0,
-            },
-            end_time: "2026-02-01T08:00:05.500Z",
-            stop_reason: "stop",
-          },
-        ],
-      },
-    ],
-    extensions: [],
-  };
-  return { trajectory, blobs: new Map([[digest, bytes]]) };
 }
 
 /**
@@ -946,11 +1753,13 @@ function providerCases(document: SessionDocument): Case[] {
   return cases;
 }
 
-function casesOf(source: SessionDocument): Case[] {
+function casesOf(source: SessionDocument, shape: Shape): Case[] {
   return [
     ...trajectoryCases(source),
     ...providerCases(source),
     ...uncarriedCases(source),
+    ...ownedCases(source),
+    ...compoundCases(source, shape),
     ...source.trajectory.trajectories.flatMap((entry, at) =>
       entry.steps.flatMap((step, index) => [
         ...stepCases(source, at, index, step),
@@ -963,7 +1772,24 @@ function casesOf(source: SessionDocument): Case[] {
 const SOURCE = await fixtureDocument();
 const FOREIGN = foreignDocument();
 const FOREIGN_STORED = await roundTrip(FOREIGN);
-const CASES: Case[] = [...casesOf(SOURCE), ...casesOf(FOREIGN_STORED)];
+const SOURCE_SHAPE: Shape = {
+  user: 0,
+  agent: 1,
+  marker: 1,
+  failedCall: { step: 2, action: 1 },
+  failed: 7,
+  completed: 8,
+};
+const FOREIGN_SHAPE: Shape = {
+  user: 0,
+  agent: 1,
+  marker: 1,
+  errored: 2,
+  failedCall: { step: 1, action: 1 },
+  failed: 4,
+  completed: 5,
+};
+const CASES: Case[] = [...casesOf(SOURCE, SOURCE_SHAPE), ...casesOf(FOREIGN_STORED, FOREIGN_SHAPE)];
 
 // The classes that exist only while the fixtures hold their source: a failed call on the foreign document, a
 // marker removed from its action, a result deleted, and a timestamp moved earlier.
@@ -978,11 +1804,31 @@ test("the fixtures still yield the source-dependent classes", () => {
 });
 
 // Each case writes through the production writer, durable fsyncs included, so a loaded machine gets a wider
-// allowance than bun's default before a case counts as hung.
+// allowance than bun's default before a case counts as hung. A refused case is the one-pass contract: the typed
+// refusal names the stated paths, the walk names them in one pass with none under another, and the document less
+// them writes and reads back as given, the store's own fills aside.
 for (const entry of CASES) {
   test(`edit survives the store: ${entry.name}`, async () => {
     if (entry.refused !== undefined) {
-      await expect(roundTrip(entry.document)).rejects.toThrow(entry.refused);
+      const error = await roundTrip(entry.document).then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      );
+      expect(error, entry.name).toBeInstanceOf(UnsupportedFieldsError);
+      expect((error as UnsupportedFieldsError).paths.toSorted()).toEqual(
+        [...entry.refused].toSorted(),
+      );
+      const { paths, reduced } = expectOnePass(
+        (document) => unsupportedFields(document, entry.document.blobs),
+        entry.document.trajectory,
+        entry.name,
+      );
+      expect([...new Set(paths)].toSorted()).toEqual([...entry.refused].toSorted());
+      const less = { blobs: entry.document.blobs, trajectory: reduced };
+      const back = await roundTrip(less);
+      expect(stripNamespace(back.trajectory)).toEqual(stripNamespace(storeFilled(less)));
+      expect([...back.blobs.keys()].sort()).toEqual(referencedBlobs(less));
+      expectUnboundColumns(reduced, back.trajectory, entry.name);
       return;
     }
 
@@ -990,6 +1836,7 @@ for (const entry of CASES) {
     const expected = entry.expected ?? entry.document.trajectory;
     expect(stripNamespace(back.trajectory)).toEqual(stripNamespace(expected));
     expect([...back.blobs.keys()].sort()).toEqual(referencedBlobs(entry.document));
+    expectUnboundColumns(entry.document.trajectory, back.trajectory, entry.name);
   }, 30_000);
 }
 

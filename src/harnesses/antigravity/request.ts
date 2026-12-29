@@ -8,7 +8,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { modelOf } from "../../atif/model.ts";
+import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../atif/model.ts";
 import type { Action, Step } from "../../atif/records.ts";
 import { verbatimExtension } from "../../atif/records.ts";
 import { messageOf } from "../../error.ts";
@@ -475,10 +475,11 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
 ): Request {
+  // A document with no trajectory is unwritable the way every plug-in says it; one with more is agy's own limit.
   const { trajectories } = document.trajectory;
-  const [trajectory, ...rest] = trajectories;
-  if (trajectory === undefined || rest.length > 0) {
-    throw new Error(
+  const trajectory = rootTrajectory(document.trajectory);
+  if (trajectories.length > 1) {
+    throw new UnwritableDocumentError(
       `antigravity derives one trajectory per conversation; the document has ${trajectories.length}`,
     );
   }

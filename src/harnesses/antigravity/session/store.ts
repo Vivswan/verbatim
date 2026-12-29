@@ -17,7 +17,13 @@ import type {
   StoredStep,
   TrajectoryRow,
 } from "../records.ts";
-import { STORE_VERSION } from "../records.ts";
+import {
+  BLOB_COLUMNS,
+  SIDE_TABLES,
+  STEP_STATUS_ENUM,
+  STEP_TYPE_ENUM,
+  STORE_VERSION,
+} from "../records.ts";
 import { enumNumber, STEP, STEP_METADATA, TRAJECTORY_METADATA } from "./schema.ts";
 import { base64ToBlob, blobToBase64 } from "./util.ts";
 
@@ -38,16 +44,7 @@ const INDEXES: readonly string[] = [
   "CREATE INDEX `idx_steps_status` ON `steps`(`status`)",
   "CREATE INDEX `idx_steps_step_type` ON `steps`(`step_type`)",
 ];
-const BLOB_COLUMNS = ["error_details", "permissions", "task_details", "render_info"] as const;
-const SIDE_TABLES = [
-  "gen_metadata",
-  "executor_metadata",
-  "parent_references",
-  "battle_mode_infos",
-] as const;
 const METADATA_ROW_ID = "main";
-const STEP_TYPE_ENUM = "exa.cortex_pb.CortexStepType";
-const STEP_STATUS_ENUM = "exa.cortex_pb.CortexStepStatus";
 const INSERT_STEP =
   "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, error_details, permissions, task_details, render_info, step_payload, step_format) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 

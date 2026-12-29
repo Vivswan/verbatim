@@ -2,6 +2,8 @@
 // action, each attachment a media part. Every row field has a home: the mapped ones in ATIF's own fields, the
 // rest under verbatim's extension namespace, so the writer can put the rows back as they were.
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
 import type {
@@ -11,35 +13,43 @@ import type {
   MediaPart,
   Sha256Urn,
   Step,
-  StepMetrics,
   TextPart,
   Timestamp,
   TrajectoryWithSteps,
 } from "../../../atif/records.ts";
 import { ATIF_SCHEMA_VERSION, VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
 import { isPresent } from "../../../fs.ts";
-import type { JsonObject } from "../../../json.ts";
+import { isJsonObject, type JsonObject } from "../../../json.ts";
 import type { SessionDocument } from "../../records.ts";
 import {
   type AssistantMessageData,
+  attachmentKindOf,
   type CompactionMessageData,
   type EventSequenceRow,
   HARNESS_NAME,
   type IdleMessageData,
+  INLINE_PART,
+  MEDIA_REF,
+  MESSAGES_USAGE,
   type MessageRow,
   type MessageTokens,
+  metricsOf,
   type PartRow,
   type ProjectRow,
+  RESOLVED_DIGEST,
   type SessionRow,
   type TextPartData,
   type ToolPartData,
+  type ToolResultItem,
   type UserFile,
   type UserMessageData,
 } from "../records.ts";
 import { databasePath, openStoreCopy, parseLocation } from "./util.ts";
 
-const MEDIA_TYPES = ["image", "audio", "video"] as const;
+const BLOBS_DIR = "blobs";
 
+// The rows of one open store, by the key each is looked up by; blobFile is the file the store keeps a blob's
+// bytes in, by the hex hash a media reference names.
 interface StoreReader {
   readonly session: (id: string) => SessionRow | undefined;
   readonly children: (id: string) => SessionRow[];
@@ -47,6 +57,7 @@ interface StoreReader {
   readonly sequence: (id: string) => EventSequenceRow | undefined;
   readonly messages: (sessionId: string) => MessageRow[];
   readonly parts: (messageId: string) => PartRow[];
+  readonly blobFile: (hash: string) => string;
 }
 
 function ext(record: JsonObject): Extensions {
@@ -57,7 +68,7 @@ function isoTime(ms: number): Timestamp {
   return new Date(ms).toISOString();
 }
 
-function reader(db: DatabaseSync): StoreReader {
+function reader(db: DatabaseSync, dataDir: string): StoreReader {
   const session = db.prepare("SELECT * FROM session_v2 WHERE id = ?");
   const children = db.prepare(
     "SELECT * FROM session_v2 WHERE parent_id = ? ORDER BY time_created, id",
@@ -76,17 +87,7 @@ function reader(db: DatabaseSync): StoreReader {
     sequence: (id) => rows<EventSequenceRow>(sequence, id)[0],
     messages: (sessionId) => rows<MessageRow>(messages, sessionId),
     parts: (messageId) => rows<PartRow>(parts, messageId),
-  };
-}
-
-function metrics(tokens: MessageTokens, cost: number): StepMetrics {
-  return {
-    input_tokens: tokens.input + tokens.cache.read + tokens.cache.write,
-    output_tokens: tokens.output,
-    cache_read_tokens: tokens.cache.read,
-    cache_write_tokens: tokens.cache.write,
-    reasoning_tokens: tokens.reasoning,
-    cost_usd: cost,
+    blobFile: (hash) => join(dataDir, BLOBS_DIR, hash),
   };
 }
 
@@ -103,53 +104,90 @@ function partIdentity(row: PartRow): JsonObject {
   return { ordinal: row.ordinal, time_created: row.time_created, time_updated: row.time_updated };
 }
 
-function mediaPart(file: UserFile, blobs: Map<Sha256Urn, Uint8Array>): MediaPart {
-  const prefix = file.mime.split("/")[0] ?? "";
-  const found = MEDIA_TYPES.find((type) => type === prefix);
-  const bytes = new Uint8Array(Buffer.from(file.data, "base64"));
+// An attachment as the media part it becomes and the record the reader keeps for it.
+interface Attachment {
+  readonly part: MediaPart;
+  readonly record: JsonObject;
+}
+
+// An attachment's bytes: inline as base64, or under a media reference to the store's blob directory (2.6.7 keeps
+// a file's bytes at <data>/blobs/<sha256 hex> and names them `media:<hex>`); a reference whose blob file the store
+// lacks is refused by name, since no row says what the bytes were.
+function fileBytes(file: UserFile, store: StoreReader): Uint8Array {
+  if ("data" in file) return new Uint8Array(Buffer.from(file.data, "base64"));
+
+  const hash = MEDIA_REF.exec(file.uri)?.groups?.hash;
+  const label = file.name ?? file.mime;
+  if (hash === undefined) {
+    throw new Error(
+      `attachment ${label} carries neither inline bytes nor a media reference; this plug-in has no shape for it`,
+    );
+  }
+
+  const path = store.blobFile(hash);
+  if (!isPresent(path)) {
+    throw new Error(
+      `attachment ${label} is the media reference ${file.uri}, and the store holds no blob file at ${path} for it; this plug-in reads a reference only beside its blob`,
+    );
+  }
+
+  return new Uint8Array(readFileSync(path));
+}
+
+// An attachment as the media part its mime makes it, and the record the reader keeps for it: the row's entry in
+// its key order with the bytes' digest in the bytes' place (the blob holds them), or beside a media reference the
+// digest of the bytes it resolved, so the writer puts the entry back as it was and tells this attachment from
+// another by its bytes, mime, and name, the reference dropped or not.
+function attachmentOf(
+  file: UserFile,
+  blobs: Map<Sha256Urn, Uint8Array>,
+  store: StoreReader,
+): Attachment {
+  const bytes = fileBytes(file, store);
   const digest = sha256Urn(bytes);
   blobs.set(digest, bytes);
+  const record = Object.fromEntries(
+    Object.entries(file).map(([key, value]) => (key === "data" ? [key, digest] : [key, value])),
+  );
+  if ("uri" in file) record[RESOLVED_DIGEST] = digest;
 
   return {
-    type: found ?? "document",
-    source: { digest, media_type: file.mime, size_bytes: bytes.byteLength, filename: file.name },
+    part: {
+      type: attachmentKindOf(file.mime),
+      source: {
+        digest,
+        media_type: file.mime,
+        size_bytes: bytes.byteLength,
+        ...(file.name === undefined ? {} : { filename: file.name }),
+      },
+    },
+    record,
   };
 }
 
-/** The attachments' `source` fields, one per media part in order, kept on the step since ATIF has no field for them. */
-function userStep(row: MessageRow, blobs: Map<Sha256Urn, Uint8Array>): Step {
+// The row's data rides under the record in its key order, each attachment as its record, so the writer puts an
+// unchanged row back as it was; a row without a `files` list (2.6.7 has it optional) keeps none.
+function userStep(row: MessageRow, blobs: Map<Sha256Urn, Uint8Array>, store: StoreReader): Step {
   const data = JSON.parse(row.data) as UserMessageData;
-  const { text, files, time, ...rest } = data;
-  const content: ContentPart[] = [
-    { type: "text", text },
-    ...files.map((file) => mediaPart(file, blobs)),
-  ];
+  const attachments = (data.files ?? []).map((file) => attachmentOf(file, blobs, store));
+  const record = Object.fromEntries(
+    Object.entries(data).map(([key, value]) =>
+      key === "files" ? [key, attachments.map((made) => made.record)] : [key, value],
+    ),
+  );
 
   return {
     source: "user",
-    start_time: isoTime(time.created),
-    content,
-    extensions: ext({
-      ...rowIdentity(row),
-      time,
-      files: files.map((file) => ({ source: file.source })),
-      ...rest,
-    }),
+    start_time: isoTime(data.time.created),
+    content: [{ type: "text", text: data.text }, ...attachments.map((made) => made.part)],
+    extensions: ext({ ...rowIdentity(row), ...record }),
   };
 }
 
-function textPart(data: TextPartData): TextPart {
-  return { type: "text", text: data.text };
-}
-
-/**
- * A call's result as the store holds it: text items. Any other item kind is unmeasured and refused by name.
- *
- * @throws {Error} a content item that is not a text item
- */
+// A call's result as the store holds it: text items. Any other item kind is unmeasured and refused by name.
 function outputParts(
   callId: string,
-  content: readonly TextPartData[] | undefined,
+  content: readonly ToolResultItem[] | undefined,
 ): TextPart[] | undefined {
   if (content === undefined) return undefined;
 
@@ -164,54 +202,92 @@ function outputParts(
   });
 }
 
-function action(row: PartRow, data: ToolPartData): Action {
-  const { state, time, id, name, type, ...rest } = data;
-  const { input, content, error, status, ...stateRest } = state;
-  const output = outputParts(id, content);
+// The row's data goes under the record whole, in its key order (the state parsed, the tool's name beside it), so
+// the writer can tell a call written back as read from one edited; a call whose input still streamed holds it as
+// text there alone, since ATIF's arguments are an object. The arguments are the record's input copied, so an edit
+// of one in place leaves the baseline the writer judges the call by as read.
+function action(identity: JsonObject, data: ToolPartData): Action {
+  const { state, time, id, name } = data;
+  const { input } = state;
+  const output = outputParts(id, "content" in state ? state.content : undefined);
+  const error = "error" in state ? state.error : undefined;
 
+  // An empty input is what the store writes for a call with no arguments, so none are given back.
   return {
     action_id: id,
     name,
-    arguments: input,
+    ...(isJsonObject(input) && Object.keys(input).length > 0
+      ? { arguments: structuredClone(input) }
+      : {}),
     ...(output === undefined ? {} : { output }),
-    ...(error === undefined
-      ? {}
-      : { errored: true, error: { code: error.type, message: error.message } }),
+    ...(error === undefined ? {} : { errored: true, error: stepError(error) }),
     ...(time.ran === undefined ? {} : { start_time: isoTime(time.ran) }),
     ...(time.completed === undefined ? {} : { end_time: isoTime(time.completed) }),
-    extensions: ext({ ...partIdentity(row), type, status, time, state: stateRest, ...rest }),
+    extensions: ext({ ...identity, ...(data as unknown as JsonObject) }),
   };
 }
 
+// A message's parts as ATIF has them: its content in row order, and the calls its markers name.
 interface AssistantParts {
   readonly content: ContentPart[];
   readonly actions: Action[];
 }
 
-/** Each row's identity rides on its own part: an action's on the action, a text or data part's on the part. */
-function assistantParts(rows: readonly PartRow[]): AssistantParts {
+// A part's data with the identity it rides under: a row's ordinal and times, or the index of an item the
+// assistant row held in its own `content`.
+interface PartItem {
+  readonly identity: JsonObject;
+  readonly data: JsonObject;
+}
+
+// Each item's identity rides on its own part: an action's on the action, a text or data part's on the part; the
+// item's data rides under the record whole, in its key order, as the baseline the writer tells an unchanged part
+// by (a text by its text, a row of another kind by its whole data) and the walk a replay datum's text. A data
+// part's payload is that data copied, so an edit of it in place leaves the baseline as read.
+function partsOf(items: readonly PartItem[]): AssistantParts {
   const content: ContentPart[] = [];
   const actions: Action[] = [];
-  for (const row of rows) {
-    const data = JSON.parse(row.data) as JsonObject;
+  for (const { identity, data } of items) {
+    const record = ext({ ...identity, ...data });
     if (data.type === "tool") {
-      const made = action(row, data as unknown as ToolPartData);
+      const made = action(identity, data as unknown as ToolPartData);
       actions.push(made);
       content.push({ type: "action", action_id: made.action_id });
     } else if (data.type === "text") {
-      content.push({
-        ...textPart(data as unknown as TextPartData),
-        extensions: ext(partIdentity(row)),
-      });
+      const { text } = data as unknown as TextPartData;
+      content.push({ type: "text", text, extensions: record });
     } else {
-      content.push({ type: "data", data, extensions: ext(partIdentity(row)) });
+      content.push({ type: "data", data: structuredClone(data), extensions: record });
     }
   }
 
   return { content, actions };
 }
 
-/** A message's error in ATIF's words, the mapping the tool action uses: `type` is the code. */
+// A message's parts: its part rows, or, where it has none, the items its own `content` holds (2.6.7 writes a
+// message so with part rows off, and keeps one an older store wrote), each marked by its index there in place of
+// a row's ordinal, so the writer puts an unchanged row back with them in place and gives an edited one part rows.
+function assistantParts(rows: readonly PartRow[], inline: readonly JsonObject[]): AssistantParts {
+  if (rows.length > 0 || inline.length === 0) {
+    return partsOf(
+      rows.map((row) => ({
+        identity: partIdentity(row),
+        data: JSON.parse(row.data) as JsonObject,
+      })),
+    );
+  }
+
+  // Each part's record is its own copy of the item, apart from the message record's list, so an edit of one in
+  // place leaves the other as read.
+  return partsOf(
+    inline.map((data, index) => ({
+      identity: { [INLINE_PART]: index },
+      data: structuredClone(data),
+    })),
+  );
+}
+
+// A message's error in ATIF's words, the mapping the tool action uses: `type` is the code.
 function stepError(error: JsonObject): { code?: string; message: string } {
   const message = String(error.message ?? "");
 
@@ -220,53 +296,78 @@ function stepError(error: JsonObject): { code?: string; message: string } {
 
 function assistantStep(row: MessageRow, parts: readonly PartRow[]): Step {
   const data = JSON.parse(row.data) as AssistantMessageData;
-  const { time, agent, model, tokens, cost, finish, error, ...rest } = data;
-  const recordedFinish: JsonObject = finish === undefined ? {} : { finish };
-  const { content, actions } = assistantParts(parts);
+  const { time, agent, model, tokens, cost, finish, error } = data;
+  const { content, actions } = assistantParts(parts, data.content ?? []);
+  const usage = metricsOf(tokens, cost);
+  // A message with no parts has no content and no calls, not empty lists of them, so none is given back.
   const step: Step = {
     source: "agent",
     agent_name: agent,
     start_time: isoTime(time.created),
     model: { name: model.id, provider: model.providerID },
-    content,
-    actions,
-    metrics: metrics(tokens, cost),
+    ...(content.length === 0 ? {} : { content }),
+    ...(actions.length === 0 ? {} : { actions }),
+    ...(usage === undefined ? {} : { metrics: usage }),
     ...(time.completed === undefined ? {} : { end_time: isoTime(time.completed) }),
     ...(finish === undefined ? {} : { stop_reason: finish }),
     ...(error === undefined ? {} : { error: stepError(error) }),
   };
 
-  const { id: modelId, providerID, ...modelRest } = model;
-  const record: JsonObject = {
-    ...rowIdentity(row),
-    time,
-    model: modelRest,
-    ...recordedFinish,
-    ...(error === undefined ? {} : { error }),
-    ...rest,
+  // The row's data whole, in its key order, and the part count: the writer tells a response still the row's (its
+  // credential and native data stand) from one edited by its model, finish, error, usage, and parts.
+  return {
+    ...step,
+    extensions: ext({
+      ...rowIdentity(row),
+      parts: content.length,
+      ...(data as unknown as JsonObject),
+    }),
   };
-
-  return { ...step, extensions: ext(record) };
 }
 
+// A compaction row in whichever of its three states: the summary where the state holds one, the error where it
+// failed, and the usage where the state carries one (a running row holds none).
 function compactionStep(row: MessageRow): Step {
   const data = JSON.parse(row.data) as CompactionMessageData;
-  const { time, reason, summary, tokens, cost, error, ...rest } = data;
+  const { time, reason } = data;
+  const summary = data.status === "failed" ? undefined : data.summary;
+  const error = data.status === "failed" ? data.error : undefined;
+  const usage = data.status === "running" ? undefined : metricsOf(data.tokens, data.cost);
   const step: Step = {
     source: "system",
     start_time: isoTime(time.created),
     compaction: summary === undefined ? { trigger: reason } : { trigger: reason, summary },
-    metrics: metrics(tokens, cost),
+    ...(usage === undefined ? {} : { metrics: usage }),
     ...(error === undefined ? {} : { error: stepError(error) }),
   };
-  const record: JsonObject = {
-    ...rowIdentity(row),
-    time,
-    ...(error === undefined ? {} : { error }),
-    ...rest,
-  };
+  return { ...step, extensions: ext({ ...rowIdentity(row), ...(data as unknown as JsonObject) }) };
+}
 
-  return { ...step, extensions: ext(record) };
+// The usage the session's message rows carry, summed as the session's columns count it (2.6.7 adds each settled
+// message's tokens and cost), so the writer can move the columns by what a step's usage changed.
+function messagesUsage(rows: readonly MessageRow[]): JsonObject {
+  const total = {
+    cost: 0,
+    tokens_input: 0,
+    tokens_output: 0,
+    tokens_reasoning: 0,
+    tokens_cache_read: 0,
+    tokens_cache_write: 0,
+  };
+  for (const row of rows) {
+    if (row.type !== "assistant" && row.type !== "compaction") continue;
+
+    const data = JSON.parse(row.data) as { tokens?: MessageTokens; cost?: number };
+    const tokens = data.tokens;
+    total.cost += data.cost ?? 0;
+    total.tokens_input += tokens?.input ?? 0;
+    total.tokens_output += tokens?.output ?? 0;
+    total.tokens_reasoning += tokens?.reasoning ?? 0;
+    total.tokens_cache_read += tokens?.cache.read ?? 0;
+    total.tokens_cache_write += tokens?.cache.write ?? 0;
+  }
+
+  return total;
 }
 
 function idleRecord(row: MessageRow): JsonObject {
@@ -293,7 +394,7 @@ function stepsOf(
   const leadingIdle: JsonObject[] = [];
   for (const row of store.messages(sessionId)) {
     if (row.type === "user") {
-      steps.push(userStep(row, blobs));
+      steps.push(userStep(row, blobs, store));
     } else if (row.type === "assistant") {
       steps.push(assistantStep(row, store.parts(row.id)));
     } else if (row.type === "compaction") {
@@ -323,27 +424,16 @@ function trajectoryOf(
   blobs: Map<Sha256Urn, Uint8Array>,
 ): TrajectoryWithSteps {
   const { steps, leadingIdle } = stepsOf(store, row.id, blobs);
-  const {
-    id,
-    parent_id,
-    directory,
-    title,
-    version,
-    model,
-    time_created,
-    tokens_input,
-    tokens_output,
-    tokens_reasoning,
-    tokens_cache_read,
-    tokens_cache_write,
-    cost,
-    ...rest
-  } = row;
+  const { id, parent_id, directory, title, version, model, time_created, ...rest } = row;
   const parsedModel = model === null ? undefined : (JSON.parse(model) as JsonObject);
   const sequence = store.sequence(id);
+  // The row's model whole (its variant included, 2.6.7), so the writer can tell an agent model still the row's;
+  // its usage columns as read, since a fork's are no sum of its steps (2.6.7 starts them at zero).
   const record: JsonObject = {
     ...rest,
+    ...(parsedModel === undefined ? {} : { model: parsedModel }),
     leading_idle: leadingIdle,
+    [MESSAGES_USAGE]: messagesUsage(store.messages(row.id)),
     ...(project === undefined ? {} : { project: { ...project } }),
     ...(sequence === undefined
       ? {}
@@ -422,7 +512,7 @@ function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
 export async function read(path: string): Promise<SessionDocument> {
   const location = parseLocation(path);
   using store = openStoreCopy(location.database);
-  const rows = reader(store.db);
+  const rows = reader(store.db, dirname(location.database));
   const root = rows.session(location.sessionId);
   if (root === undefined) {
     throw new Error(`no session ${location.sessionId} in ${location.database}`);
@@ -441,7 +531,7 @@ export async function readSession(home: string, id: string): Promise<SessionDocu
   if (!isPresent(database)) return undefined;
 
   using store = openStoreCopy(database);
-  const rows = reader(store.db);
+  const rows = reader(store.db, dirname(database));
   const root = rows.session(id);
 
   return root === undefined ? undefined : documentOf(rows, root);

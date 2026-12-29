@@ -11,6 +11,11 @@ export const HARNESS_NAME = "claude-code";
 
 /** The store version these shapes describe; a file from another version is refused by name. */
 export const STORE_VERSION = "2.1.353";
+/** The mark the reader gives a text the harness wrote in the user's voice: a compaction's summary, or any other. */
+export const COMPACT_SUMMARY_KIND = "compact_summary";
+export const META_KIND = "meta";
+/** The exemplar kind of a sidechain's meta file. */
+export const SUBAGENT_META_KIND = "subagent-meta";
 
 /** The variable the harness reads its config directory from; sessions live under it. */
 export const CONFIG_DIR_VARIABLE = "CLAUDE_CONFIG_DIR";
@@ -29,6 +34,9 @@ export const SUBAGENTS_DIR = "subagents";
 
 /** The suffix of a session file and of a sidechain's transcript. */
 export const SESSION_SUFFIX = ".jsonl";
+
+/** What a sidechain's transcript is named by when no record names it: this prefix, its trajectory id, the suffix. */
+export const SUBAGENT_FILE_PREFIX = "agent-";
 
 /** What a session id may be: a UUID, the one name the harness gives a session file, so an id names a file and nothing beyond it. */
 export const SESSION_ID_GRAMMAR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -235,7 +243,7 @@ export interface Attachment {
   readonly type: string;
 }
 
-/** One rendered fragment: a message's content, as a string or as blocks. */
+/** One rendered fragment: a message's content, as a string or as blocks; a record keeps its form alone. */
 export interface RenderedFragment {
   readonly content: string | readonly Block[];
 }
@@ -304,9 +312,23 @@ export type SideRow = ApiRequestRow | ApiRequestShapeRow | ApiRequestBlobRow | B
 /** Any row of a session file. */
 export type Row = ChainRow | SideRow;
 
+/** The keys the reader writes under verbatim's namespace, by the record they sit on; the walk refuses any other by path. */
+export const NAMESPACE_KEYS = {
+  record: ["record"],
+  trajectory: ["harness", "record"],
+  part: ["extras", "injected"],
+} as const;
+
+/** One of the keys the reader writes under verbatim's namespace on a record of kind `K`. */
+export type NamespaceKey<K extends keyof typeof NAMESPACE_KEYS> =
+  (typeof NAMESPACE_KEYS)[K][number];
+
 /** The file beside a sidechain transcript: the agent's type, the tool call that spawned it, and its model. */
 export interface SubagentMeta {
+  /** The agent's type, description, model, and whatever else the harness wrote beside the call. */
   readonly [key: string]: unknown;
+
+  /** The call that spawned the sidechain, which the file and a retained meta both name. */
   readonly toolUseId: string;
 }
 

@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { readAtifFile } from "../../src/atif/read.ts";
 import { writeAtifV2 } from "../../src/atif/write.ts";
 import { agentStep, document, toolAction, userStep } from "../../src/profile/probe/suite/util.ts";
 import { cacheRoot, profileOf } from "../../src/profile/records.ts";
@@ -410,4 +411,47 @@ test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => 
 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(stderr);
+});
+
+// The same error from `request`: --model passes over the model lookup, and the derivation then asks for the root
+// trajectory, so a document with no trajectory exits 1 with the shared message through the one command runner.
+test("request on a document with no trajectory exits 1 with the unwritable message, --model given", async () => {
+  const given = readAtifFile(fx.atif("fresh")).document;
+  const path = join(fx.work, "request-no-trajectory.atif.jsonl");
+  await writeFile(path, writeAtifV2({ ...given, trajectories: [] }));
+
+  const expected =
+    "verbatim request: verbatim cannot write the document: the document holds no trajectory\n";
+  const outcome = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    path,
+    "--model",
+    "m",
+    "--turn",
+    "hi",
+  );
+  expect([outcome.code, outcome.stdout, outcome.stderr]).toEqual([1, "", expected]);
+  // A session record without a trajectory, and a turn the harness answers locally, reach the same refusal first.
+  const sessionOnly = join(fx.work, "request-session-only.atif.jsonl");
+  await writeFile(
+    sessionOnly,
+    writeAtifV2({
+      ...given,
+      sessions: [{ type: "session", session_id: "sess-only", session: {} }],
+      trajectories: [],
+    } as typeof given),
+  );
+  const local = await verbatim(
+    "request",
+    "example",
+    "--atif",
+    sessionOnly,
+    "--model",
+    "m",
+    "--turn",
+    "/help",
+  );
+  expect([local.code, local.stdout, local.stderr]).toEqual([1, "", expected]);
 });

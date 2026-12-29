@@ -121,6 +121,7 @@
               "start_time": "2026-01-01T00:00:03.100000000Z",
               "errored": true,
               "error": {
+                "code": "5",
                 "message": "file does not exist"
               }
             }

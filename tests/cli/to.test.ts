@@ -1,14 +1,30 @@
 // `to` is the only writer users run: a session written somewhere the harness's own resume does not find it, or a
-// workspace claimed from the wrong source, would make every converted session unusable without an error.
+// workspace claimed from the wrong source, would make every converted session unusable without an error; a field
+// the store cannot carry written away in silence would make a converted session say less than its trajectory
+// without a word, so the refusal names every path and the one flag that drops them lists each.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { rootTrajectory } from "../../src/atif/model.ts";
+import { parseAtifV2, readAtifFile } from "../../src/atif/read.ts";
+import type { AtifTrajectory } from "../../src/atif/records.ts";
 import { writeAtifV2 } from "../../src/atif/write.ts";
+import { withoutFields } from "../../src/harnesses/records.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
+import { cacheRoot, type Profile } from "../../src/profile/records.ts";
+import { writeProfile } from "../../src/profile/store.ts";
 import { BUILD_CAP } from "../shared/constants.ts";
+import { droppedPaths, refusedPaths } from "../shared/dropped.ts";
 import { type Fixture, fixture } from "./commands.ts";
-import { verbatim } from "./run.ts";
+import { verbatim, verbatimWith } from "./run.ts";
+
+// Fixture profiles planted in the launcher's cache so `to codex@0.179.0` and `to opencode@2.6.7` need no binary:
+// codex's store cannot carry what the suite's trajectories say, and opencode's keys a session by an id it must spell.
+const CODEX_PROFILE = resolve(import.meta.dir, "../fixtures/sessions/codex/profile.json");
+const OPENCODE_PROFILE = resolve(import.meta.dir, "../fixtures/sessions/opencode/profile.json");
+const OPENCODE = "opencode@2.6.7";
+const CODEX = "codex@0.179.0";
 
 let fx: Fixture;
 
@@ -78,6 +94,274 @@ test("a missing --home or --atif is a usage refusal with exit 2", async () => {
 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(
-    /^verbatim to: usage: verbatim to <harness>\[@<version>\] --atif <file> --home <dir> \[--workspace <dir>\] \[--isolate <fence>\]/,
+    /^verbatim to: usage: verbatim to <harness>\[@<version>\] --atif <file> --home <dir> \[--workspace <dir>\] \[--drop-unsupported\] \[--isolate <fence>\]/,
   );
 });
+
+// What a codex rollout carries of a document, which the round trip must hand back whole; only what the store
+// mints or owns is set aside: every extension, the ids, the trajectory's end (the last line's time), the agent's
+// name and version (the harness's), a step's model it fills from the agent's, a response id it mints.
+function contentOf(document: AtifTrajectory): unknown {
+  const bare = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(bare);
+    if (typeof value !== "object" || value === null) return value;
+
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key !== "extensions")
+        .map(([key, item]) => [key, bare(item)]),
+    );
+  };
+  const root = rootTrajectory(document);
+  const { agent, start_time } = root.trajectory;
+
+  return {
+    start_time,
+    model: agent.model?.name,
+    provider: agent.model?.provider,
+    system_instructions: agent.system_instructions,
+    steps: root.steps.map((step) =>
+      bare({
+        source: step.source,
+        start_time: step.start_time,
+        end_time: step.end_time,
+        content: step.content,
+        actions: step.actions,
+        stop_reason: step.stop_reason,
+        compaction: step.compaction,
+        metrics:
+          step.metrics === undefined ? undefined : { ...step.metrics, response_id: undefined },
+      }),
+    ),
+  };
+}
+
+test("a field the store cannot carry refuses by path, every one at once, exit 1, nothing written; --drop-unsupported drops exactly those, lists each once, exits 0, and the session reads back as the document minus them", async () => {
+  await writeProfile(
+    cacheRoot(process.env),
+    JSON.parse(readFileSync(CODEX_PROFILE, "utf8")) as Profile,
+  );
+  const home = join(fx.work, "home-codex");
+  // The file derived its status from the last stop reason; with that stop reason refused, the derivation moves, so
+  // the status goes too. The rollup equals its derivation either way and passes.
+  const unsupported = ["status", "steps[1].stop_reason"];
+
+  const refused = await verbatim("to", CODEX, "--atif", fx.atif("fresh"), "--home", home);
+  expect(refused.code).toBe(1);
+  expect(refused.stdout).toBe("");
+  expect(refused.stderr).toMatch(
+    /^verbatim to: codex has no place for 2 fields of the trajectory:\n/,
+  );
+  expect(refusedPaths(refused.stderr).toSorted()).toEqual(unsupported.toSorted());
+  expect(refused.stderr).toMatch(
+    /\nverbatim to: --drop-unsupported drops them, writes the session, and lists each dropped path\n$/,
+  );
+  expect(existsSync(home)).toBe(false);
+
+  const dropped = await verbatim(
+    "to",
+    CODEX,
+    "--atif",
+    fx.atif("fresh"),
+    "--home",
+    home,
+    "--drop-unsupported",
+  );
+  expect(dropped.code).toBe(0);
+  expect(dropped.stdout).toMatch(/^codex@0\.179\.0 session [0-9a-f-]{36} under /);
+  expect(droppedPaths(dropped.stderr).toSorted()).toEqual(unsupported.toSorted());
+  expect(dropped.stderr.split("\n").filter((line) => line !== "")).toHaveLength(unsupported.length);
+
+  const back = await verbatim("from", "codex", "--home", home);
+  expect(back.code).toBe(0);
+  const given = readAtifFile(fx.atif("fresh")).document;
+  expect(contentOf(parseAtifV2(back.stdout).document)).toEqual(
+    contentOf(withoutFields(given, unsupported)),
+  );
+});
+
+// Two rules can name one path (a person's step with actions: the marker goes with the actions, and the marker
+// names no action of a response); the list prints each path once and the write succeeds.
+test("a path two rules named is listed once and dropped once", async () => {
+  const [root] = FRESH.trajectory.trajectories;
+  const acting = {
+    ...FRESH.trajectory,
+    trajectories: [
+      {
+        ...root,
+        steps: [
+          ...(root?.steps ?? []),
+          {
+            source: "user",
+            content: [
+              { type: "action", action_id: "call-u" },
+              { type: "text", text: "Also this." },
+            ],
+            actions: [{ action_id: "call-u", name: "shell", arguments: {} }],
+          },
+        ],
+      },
+    ],
+  } as typeof FRESH.trajectory;
+  const path = join(fx.work, "acting.atif.jsonl");
+  await writeFile(path, writeAtifV2(acting));
+  const home = join(fx.work, "home-twice");
+
+  const dropped = await verbatim("to", CODEX, "--atif", path, "--home", home, "--drop-unsupported");
+
+  expect(dropped.code).toBe(0);
+  const listed = droppedPaths(dropped.stderr);
+  expect(listed).toContain("steps[2].content[0]");
+  expect(listed).toContain("steps[2].actions");
+  expect(new Set(listed).size).toBe(listed.length);
+  const back = await verbatim("from", "codex", "--home", home);
+  expect(back.code).toBe(0);
+  expect(parseAtifV2(back.stdout).document.trajectories[0]?.steps.at(-1)?.content).toEqual([
+    { type: "text", text: "Also this.", extensions: expect.anything() },
+  ]);
+});
+
+test("the flag drops nothing and says nothing when the store carries every field", async () => {
+  const home = join(fx.work, "home-silent");
+
+  const outcome = await verbatim(
+    "to",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--home",
+    home,
+    "--drop-unsupported",
+  );
+
+  expect(outcome.code).toBe(0);
+  expect(outcome.stderr).toBe("");
+});
+
+// The printed lines are read in the path grammar, not up to the first ": ", since a quoted key may spell one.
+test("a printed path is read in the grammar, a quoted key holding a colon included", () => {
+  const dropped = [
+    'verbatim to: dropped steps[1].extensions["a: b"]: an extension under a namespace verbatim does not write',
+    "verbatim to: dropped agent.version: no field: none at all",
+    "verbatim to: something else",
+    "",
+  ].join("\n");
+  expect(droppedPaths(dropped)).toEqual(['steps[1].extensions["a: b"]', "agent.version"]);
+  // A quoted key may hold a line separator JSON leaves unescaped; the CLI's lines end at a newline alone.
+  expect(droppedPaths('verbatim to: dropped steps[0].extensions["a\u2028b"]: why\n')).toEqual([
+    'steps[0].extensions["a\u2028b"]',
+  ]);
+  expect(
+    refusedPaths('codex has no place for one field:\n  steps[0].extensions["x: y"]: why\n'),
+  ).toEqual(['steps[0].extensions["x: y"]']);
+  expect(() => droppedPaths("verbatim to: dropped .bad: why\n")).toThrow("no path in the grammar");
+});
+
+// An input no drop would make writable is the writer's own error, raised before anything is built: the CLI exits
+// as it does for a refusal, with the writer's message, since the input is at fault and not the invocation.
+test("a document no drop makes writable exits 1 with the writer's message, nothing written", async () => {
+  await writeProfile(
+    cacheRoot(process.env),
+    JSON.parse(readFileSync(OPENCODE_PROFILE, "utf8")) as Profile,
+  );
+  const given = readAtifFile(fx.atif("fresh")).document;
+  const [root, ...rest] = given.trajectories;
+  if (root === undefined) throw new Error("the fresh fixture has no trajectory");
+
+  const unwritable = {
+    ...given,
+    trajectories: [{ ...root, trajectory_id: `${root.trajectory_id}\ud800` }, ...rest],
+  };
+  const path = join(fx.work, "unspelled-root.atif.jsonl");
+  await writeFile(path, writeAtifV2(unwritable));
+  const home = join(fx.work, "home-unwritable");
+
+  const outcome = await verbatim("to", OPENCODE, "--atif", path, "--home", home);
+  expect(outcome.code).toBe(1);
+  expect(outcome.stdout).toBe("");
+  expect(outcome.stderr).toBe(
+    "verbatim to: opencode cannot write trajectories[0].trajectory_id: the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session\n",
+  );
+  expect(existsSync(home)).toBe(false);
+});
+
+// The document is read before the harness's profile is looked up, so the unwritable document is the refusal
+// even where no profile has been fetched for the harness: the run gets an empty cache of its own.
+test("a document with no trajectory exits 1 before a missing profile is reported", async () => {
+  const given = readAtifFile(fx.atif("fresh")).document;
+  const path = join(fx.work, "no-trajectory-no-profile.atif.jsonl");
+  await writeFile(path, writeAtifV2({ ...given, trajectories: [] }));
+  const cache = join(fx.work, "empty-cache");
+  await mkdir(cache, { recursive: true });
+
+  const outcome = await verbatimWith(
+    { XDG_CACHE_HOME: cache },
+    "to",
+    "antigravity@1.6.4",
+    "--atif",
+    path,
+    "--home",
+    join(fx.work, "h-none"),
+  );
+  expect([outcome.code, outcome.stdout, outcome.stderr]).toEqual([
+    1,
+    "",
+    "verbatim to: verbatim cannot write the document: the document holds no trajectory\n",
+  ]);
+});
+
+// A document with no trajectory is unwritable whichever way the CLI reaches it and whichever writer: the workspace
+// default asks the root trajectory before the writer does, every writer asks it first (a session record with no
+// trajectory under it changes nothing), and all raise the one error, so both paths exit 1 with one message.
+const PROFILES: Readonly<Record<string, string>> = {
+  [CODEX]: CODEX_PROFILE,
+  [OPENCODE]: OPENCODE_PROFILE,
+  "claude-code@2.1.353": resolve(import.meta.dir, "../fixtures/sessions/claude-code/profile.json"),
+  "antigravity@1.6.4": resolve(import.meta.dir, "../fixtures/sessions/antigravity/profile.json"),
+};
+const SESSION_ONLY = [{ type: "session", session_id: "sess-only", session: {} }];
+const UNWRITABLE =
+  "verbatim to: verbatim cannot write the document: the document holds no trajectory\n";
+
+test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.4"])(
+  "a document with no trajectory, with or without a session record, exits 1 with the same message with and without --workspace: %s",
+  async (harness) => {
+    const profile = PROFILES[harness];
+    if (profile !== undefined) {
+      await writeProfile(
+        cacheRoot(process.env),
+        JSON.parse(readFileSync(profile, "utf8")) as Profile,
+      );
+    }
+    const given = readAtifFile(fx.atif("fresh")).document;
+    const tag = harness.replace(/[@.]/g, "-");
+    const documents = {
+      "meta-only": { ...given, trajectories: [] },
+      "session-only": { ...given, sessions: SESSION_ONLY, trajectories: [] } as AtifTrajectory,
+    };
+    for (const [name, document] of Object.entries(documents)) {
+      const path = join(fx.work, `${name}-${tag}.atif.jsonl`);
+      await writeFile(path, writeAtifV2(document));
+      const homes = [join(fx.work, `${name}-${tag}-h1`), join(fx.work, `${name}-${tag}-h2`)];
+      const defaulted = await verbatim("to", harness, "--atif", path, "--home", homes[0] ?? "");
+      const placed = await verbatim(
+        "to",
+        harness,
+        "--atif",
+        path,
+        "--home",
+        homes[1] ?? "",
+        "--workspace",
+        "/w",
+      );
+      expect([name, defaulted.code, defaulted.stdout, defaulted.stderr]).toEqual([
+        name,
+        1,
+        "",
+        UNWRITABLE,
+      ]);
+      expect([name, placed.code, placed.stdout, placed.stderr]).toEqual([name, 1, "", UNWRITABLE]);
+      expect(homes.some((home) => existsSync(home))).toBe(false);
+    }
+  },
+);

@@ -4,7 +4,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MODEL_OWNERS, modelOf, rootTrajectory } from "../../src/atif/model.ts";
+import {
+  MODEL_OWNERS,
+  modelOf,
+  rootTrajectory,
+  UnwritableDocumentError,
+} from "../../src/atif/model.ts";
 import type { AtifTrajectory, Step, TrajectoryWithSteps } from "../../src/atif/records.ts";
 import { ATIF_SCHEMA_VERSION } from "../../src/atif/records.ts";
 
@@ -40,7 +45,10 @@ test("the root is the trajectory with no parent, wherever it sits; the first whe
 
   expect(rootTrajectory(documentOf(child, root)).trajectory_id).toBe("root");
   expect(rootTrajectory(documentOf(child)).trajectory_id).toBe("child");
-  expect(() => rootTrajectory(documentOf())).toThrow("the document holds no trajectory");
+  expect(() => rootTrajectory(documentOf())).toThrow(UnwritableDocumentError);
+  expect(() => rootTrajectory(documentOf())).toThrow(
+    "verbatim cannot write the document: the document holds no trajectory",
+  );
 });
 
 test("the model is the agent's, else the last step's that names one, else none", () => {

@@ -6,6 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import writeFileAtomic from "write-file-atomic";
 import { sha256Urn } from "../../../atif/blobs.ts";
+import { rootTrajectory } from "../../../atif/model.ts";
 import type { AtifTrajectory } from "../../../atif/records.ts";
 import { writeAtifV2 } from "../../../atif/write.ts";
 import type { Profile } from "../../../profile/records.ts";
@@ -14,15 +15,15 @@ import type { SessionFile } from "../records.ts";
 import { locate } from "./locate.ts";
 
 /**
- * The id a document's session goes by: its first session record's id, else its first trajectory's id.
+ * The id a document's session goes by: its first session record's id, else its root trajectory's id; the root is
+ * asked for first, since a document with no trajectory has nothing to write whatever its session records say.
  *
- * @throws {Error} the document has neither
+ * @throws {UnwritableDocumentError} the document holds no trajectory
  */
 export function sessionIdOf(trajectory: AtifTrajectory): string {
-  const id = trajectory.sessions[0]?.session_id ?? trajectory.trajectories[0]?.trajectory_id;
-  if (id === undefined) throw new Error("the document names no session and no trajectory");
+  const root = rootTrajectory(trajectory);
 
-  return id;
+  return trajectory.sessions[0]?.session_id ?? root.trajectory_id;
 }
 
 /**
@@ -48,8 +49,9 @@ export function renderSessionFile(file: SessionFile): string {
 /**
  * Write the document as a session under the target home.
  *
- * @throws {Error} the document names no session, its id is not one path segment, a blob does not hash to its
- *   digest, or the file could not be written
+ * @throws {UnwritableDocumentError} the document holds no trajectory
+ * @throws {Error} the session id is not one path segment, a blob does not hash to its digest, or the file could
+ *   not be written
  * @throws {AtifError} the document would not read back as valid ATIF
  */
 export async function write(
