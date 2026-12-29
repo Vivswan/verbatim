@@ -2,14 +2,29 @@
 // a row even with no run, and a step that did not run shows no slowest, since a 0.0 there would read as measured.
 //
 // What the job's log gets, which nothing else enforces: the measurement line, the one place outside GitHub's UI the
-// measurement can be read from, and nothing else of a summary while GitHub names a file.
+// measurement can be read from, and nothing else of a summary while GitHub names a file; and the profile check's
+// line, written as its verdict is made.
+//
+// The profile check's two readings, on the example, since no real harness builds here: a rebuild of a profile the
+// example built is no drift, and a prompt planted into the stored profile is drift named at its path. The example
+// is a script of the package that reaches nothing, so it builds with no fence, and the check follows the stored one.
 import { expect, spyOn, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  prefetch,
+  printHarnessRef,
+  profileCheck,
+  profileShow,
+  resolveHarness,
+} from "../../../src/api/index.ts";
+import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { profileDrift } from "../../../src/profile/build/check.ts";
+import { BUILD_CAP } from "../../helpers/constants.ts";
 import { exampleProfile } from "../../helpers/profiles.ts";
 import { withVariable } from "../../shared/env.ts";
-import { publishSummary, renderSummary } from "./report.ts";
+import { profileCheckVerdict, publishSummary, renderSummary } from "./report.ts";
 
 test("the summary's timing table aggregates each step's own runs and shows no slowest for a step that did not run", () => {
   const summary = renderSummary(
@@ -28,6 +43,7 @@ test("the summary's timing table aggregates each step's own runs and shows no sl
     "| step | runs | total (s) | slowest (s) |",
     "| --- | ---: | ---: | ---: |",
     "| prefetch | 1 | 30.9 | 30.9 |",
+    "| profile check | 0 | 0.0 | - |",
     "| to | 2 | 3.5 | 2.5 |",
     "| from | 0 | 0.0 | - |",
     "| request | 0 | 0.0 | - |",
@@ -79,3 +95,41 @@ test("the summary goes whole to the file GitHub names and its measurement line a
     summary,
   ]);
 });
+
+test(
+  "on the example, a healthy rebuild is no drift, a prompt planted into the stored profile is drift at prompt.text with the diff as the detail, and a rebuild that failed names why; each line goes to stderr as its verdict is made",
+  async () => {
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+    await prefetch({ harness: { name: "example" }, isolate: "none" });
+    const harness = await resolveHarness({ harness: { name: "example" } });
+    const ref = printHarnessRef(harness);
+    const stored = await profileShow({ harness });
+    const rebuilt = await profileCheck({ harness, isolate: stored.fence });
+    const planted = profileDrift(
+      { ...stored, prompt: { ...stored.prompt, text: `${stored.prompt.text} Be brief.` } },
+      stored,
+      example,
+    );
+
+    expect(profileCheckVerdict(ref, { drift: rebuilt })).toEqual({
+      label: `profile check ${ref}: no drift`,
+      ok: true,
+    });
+    expect(profileCheckVerdict(ref, { drift: planted })).toEqual({
+      label: `profile check ${ref}: drift at prompt.text`,
+      ok: false,
+      detail: planted.report,
+    });
+    expect(profileCheckVerdict(ref, { failure: "the harness's turn exited 1" })).toEqual({
+      label: `profile check ${ref}: the rebuild failed`,
+      ok: false,
+      detail: "the harness's turn exited 1",
+    });
+    expect(write.mock.calls.map(([chunk]) => String(chunk))).toEqual([
+      `profile check ${ref}: no drift\n`,
+      `profile check ${ref}: drift at prompt.text\n`,
+      `profile check ${ref}: the rebuild failed\n`,
+    ]);
+  },
+  BUILD_CAP,
+);

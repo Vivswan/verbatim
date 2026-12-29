@@ -1,15 +1,17 @@
-// What one harness's run publishes: a verdict per check and the seconds each step took, rendered as markdown for
-// the job summary (GITHUB_STEP_SUMMARY where GitHub names it, stdout otherwise), the summary's measurement line
-// going to stdout as well so the job's log carries it, and the version the harness was green at as a step output
-// (GITHUB_OUTPUT where named), which the nightly's pin bump reads.
+// What one harness's run publishes: a verdict per check and the seconds each step took, as markdown for the job
+// summary (GITHUB_STEP_SUMMARY where GitHub names it, stdout otherwise), the measurement line on stdout for the
+// job's log, and the version the harness was green at as a step output (GITHUB_OUTPUT where named), which the
+// nightly's pin bump reads. The profile check's verdict logs its line as it is made.
 import { appendFileSync } from "node:fs";
 import { fenced } from "../../../scripts/markdown.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import type { Drift } from "../../../src/profile/build/check.ts";
 import type { Gap, Profile } from "../../../src/profile/store/records.ts";
 
 // The timing table's rows, in its order, every one shown even at 0 runs.
 const STEPS = [
   "prefetch",
+  "profile check",
   "to",
   "from",
   "request",
@@ -23,13 +25,16 @@ const STEPS = [
 const MEASUREMENT = "- profile: ";
 const MEASUREMENT_LINE = 2;
 
+// The lead of the profile check's label.
+const CHECK = "profile check ";
+
 /**
  * One step of a harness's run; `request` alone is the derived request, `cross` the cross member's own: each of its
  * CLI calls, and each source's probe run, a run of the step too.
  */
 export type Step = (typeof STEPS)[number];
 
-/** One run of a step, a CLI call or the cross member's probe run: the step and its wall-clock seconds. */
+/** One measured run of a step: the step and its wall-clock seconds. */
 export interface Timing {
   readonly step: Step;
   readonly seconds: number;
@@ -42,9 +47,42 @@ export interface Verdict {
   readonly detail?: string;
 }
 
+/** What `profile check` came to: the drift between the stored profile and one rebuilt, or why none was rebuilt. */
+export type Checked =
+  | { readonly drift: Drift; readonly failure?: never }
+  | { readonly drift?: never; readonly failure: string };
+
+/** What the check came to in the label's words, and what the summary shows under it. */
+interface CheckOutcome {
+  readonly text: string;
+  readonly detail?: string;
+}
+
 /** A verdict from a check: ok with no failure, failed with the failure as its detail. */
 export function verdict(label: string, failure?: string): Verdict {
   return failure === undefined ? { label, ok: true } : { label, ok: false, detail: failure };
+}
+
+function checkOutcome(checked: Checked): CheckOutcome {
+  if (checked.failure !== undefined) return { text: "the rebuild failed", detail: checked.failure };
+
+  const paths = checked.drift.entries.map((entry) => entry.path);
+  if (paths.length === 0) return { text: "no drift" };
+
+  return { text: `drift at ${paths.join(", ")}`, detail: checked.drift.report };
+}
+
+/**
+ * The profile check's verdict, its label the one line: no drift, the paths that drifted (the diff as the detail),
+ * or a rebuild that failed (why, as the detail). The line goes to the log as the verdict is made, since the summary
+ * alone sits in GitHub's UI and a run that hangs later never publishes it.
+ */
+export function profileCheckVerdict(ref: string, checked: Checked): Verdict {
+  const outcome = checkOutcome(checked);
+  const label = `${CHECK}${ref}: ${outcome.text}`;
+  process.stderr.write(`${label}\n`);
+
+  return verdict(label, outcome.detail);
 }
 
 /** The verdicts that failed. */

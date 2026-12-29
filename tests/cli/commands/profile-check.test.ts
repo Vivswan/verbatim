@@ -1,5 +1,5 @@
-// `profile check` is the one command that says whether a harness moved under its stored profile: a healthy rebuild
-// reported as drift, or a changed prompt reported as none, would each break that alarm.
+// `profile check` compares a rebuild with the profile stored for the version, built moments or nights before: a
+// healthy rebuild reported as drift, or a changed prompt reported as none, would each break that reading.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";

@@ -1,5 +1,6 @@
 // The end-to-end tier: each harness tests/e2e/gate/pins.json names, at the version it pins, against its real binary.
-// prefetch builds the profile inside a fence; `to --drop-unsupported` then `from` round-trips each probe suite
+// prefetch builds the profile inside a fence, and a second build must agree with it (`profile check`);
+// `to --drop-unsupported` then `from` round-trips each probe suite
 // trajectory less the fields the store named (the suite is one set for every harness, so a store meets fields it
 // has no home for; tests/harnesses/contract/suite-fields.test.ts pins which, per harness, each named in GAPS.md), and `to`
 // then `from` a session the harness itself wrote; `request` runs derived, `--live`, and `--check` over the suite as
@@ -38,6 +39,7 @@ import {
   withoutFields,
 } from "../../../src/harnesses/contract/records.ts";
 import { fetchForFence } from "../../../src/profile/build/build.ts";
+import { checkProfile } from "../../../src/profile/build/check.ts";
 import { renderDiff } from "../../../src/profile/measure/diff.ts";
 import { type ProbeCapture, runProbe } from "../../../src/profile/probe/runner/run.ts";
 import { cacheRoot, type Profile } from "../../../src/profile/store/records.ts";
@@ -69,7 +71,9 @@ import {
 import { gapKindVerdicts, settledFieldVerdicts } from "../helpers/gaps.ts";
 import { pinsOf } from "../helpers/pins.ts";
 import {
+  type Checked,
   failed,
+  profileCheckVerdict,
   publishOutput,
   publishSummary,
   renderSummary,
@@ -184,18 +188,20 @@ function stepOf(command: Command, flags: readonly string[]): Step {
   return "request";
 }
 
+// A run of a step, timed under it however it ends.
+async function timed<T>(step: Step, timings: Timing[], run: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  try {
+    return await run();
+  } finally {
+    timings.push({ step, seconds: (performance.now() - started) / 1000 });
+  }
+}
+
 // Each call is timed under its own step, or under `step` when one is given (the cross member's calls all under it).
 function timedCli(env: Readonly<Record<string, string>>, timings: Timing[], step?: Step): Cli {
-  return async (command, ...flags) => {
-    const started = performance.now();
-    const outcome = await verbatimWith(env, command, ...flags);
-    timings.push({
-      step: step ?? stepOf(command, flags),
-      seconds: (performance.now() - started) / 1000,
-    });
-
-    return outcome;
-  };
+  return (command, ...flags) =>
+    timed(step ?? stepOf(command, flags), timings, () => verbatimWith(env, command, ...flags));
 }
 
 /** The refusal a call's exit is, or nothing when it exited 0. */
@@ -241,6 +247,28 @@ async function built(subject: Ready, cli: Cli, cache: string): Promise<Built> {
   }
 
   return { profile };
+}
+
+// The profile built once more, under the fence the first build ran in, and compared as `profile check` compares:
+// two back-to-back builds at the pin must agree. Whether the harness still gives an earlier night's profile is not
+// measured here. A rebuild that fails is the verdict's failure, its reason named.
+async function rebuilt(subject: Ready, profile: Profile, timings: Timing[]): Promise<Checked> {
+  try {
+    const drift = await timed("profile check", timings, () =>
+      checkProfile({
+        plugin: subject.plugin,
+        binary: subject.binary,
+        stored: profile,
+        fence: profile.fence,
+        notice: () => {},
+        env: process.env,
+      }),
+    );
+
+    return { drift };
+  } catch (error) {
+    return { failure: messageOf(error) };
+  }
 }
 
 // A reading must contain the given document once the store's identity is set aside on both: a field dropped or
@@ -544,21 +572,20 @@ async function capturedSource(
   sandboxes: AsyncDisposableStack,
 ): Promise<CapturedSource> {
   const { profile, cli, timings } = run;
-  const started = performance.now();
   let capture: ProbeCapture;
   try {
-    capture = await runProbe(openingSuite(source.plugin), {
-      plugin: source.plugin,
-      binary: source.binary,
-      model: MODEL,
-      fence: profile.fence,
-      notice: () => {},
-      sandboxes,
-    });
+    capture = await timed("cross", timings, () =>
+      runProbe(openingSuite(source.plugin), {
+        plugin: source.plugin,
+        binary: source.binary,
+        model: MODEL,
+        fence: profile.fence,
+        notice: () => {},
+        sandboxes,
+      }),
+    );
   } catch (error) {
     return { failure: messageOf(error) };
-  } finally {
-    timings.push({ step: "cross", seconds: (performance.now() - started) / 1000 });
   }
 
   const first = join(work, "first", "session.atif.jsonl");
@@ -682,7 +709,7 @@ for (const subject of RUNS) {
   }
 
   test(
-    `${title}: prefetch under a fence, the round trips, request in its three modes, each other pinned harness's session converted into it, and its rows in GAPS.md`,
+    `${title}: prefetch under a fence and a second build that agrees, the round trips, request in its three modes, each other pinned harness's session converted into it, and its rows in GAPS.md`,
     async () => {
       const timings: Timing[] = [];
       const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
@@ -693,10 +720,11 @@ for (const subject of RUNS) {
       let profile: Profile | undefined;
       try {
         const build = await built(subject, cli, CACHE);
-        const ref = `${subject.plugin.name}@${subject.binary.version}`;
+        const ref = printHarnessRef({ name: subject.plugin.name, version: subject.binary.version });
         verdicts.push(verdict(`prefetch ${ref} builds the profile inside a fence`, build.failure));
         profile = build.profile;
         if (profile !== undefined) {
+          verdicts.push(profileCheckVerdict(ref, await rebuilt(subject, profile, timings)));
           const files = suiteFiles(join(work, "atif"));
           const own = ownFieldsOf(subject.plugin.name);
           const probe = await probeRoundTrips(cli, ref, own, files, join(work, "probe"));
