@@ -89,6 +89,7 @@ function scratchCheckout(root: string): string {
     join("src", "harnesses", "example", "harness", "records.ts"),
     join("src", "sandbox", "process", "util.ts"),
     join("src", "shared", "fs.ts"),
+    join("src", "shared", "temp.ts"),
     join("tests", "helpers", "paths_under.ts"),
   ]) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
