@@ -1,4 +1,5 @@
-# Runs this repository's own checks under the all-green gate.
+# Runs this repository's own checks under the all-green gate, as jobs side by side: the static checks, the unit tier
+# one group per job, and the build with each built program run once under Node 24.
 #
 # This file is repo-owned, seeded once by the fleet sync and never overwritten by a later sync, so edit freely.
 #
@@ -20,9 +21,51 @@ permissions:
   contents: read
 
 jobs:
-  checks:
+  static:
+    runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Lint
+        run: bun run lint
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Dead code
+        run: bun run knip
+
+  # One unit job per group. The list is scripts/run_tests.ts's GROUPS, core and one per harness the registry names,
+  # and tests/run_tests.test.ts pins the two to each other.
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, antigravity, claude-code, codex, opencode]
     runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 15
+    env:
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      # A test that runs a built program does so under the `node` on PATH, so that node is the engines floor.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: The ATIF conformance suite the tests read
+        run: bun scripts/fetch_atif_conformance.ts
+      - name: Test
+        run: bun run test --group "$GROUP"
+
+  build:
+    runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -33,14 +76,6 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-      - name: Lint
-        run: bun run lint
-      - name: Typecheck
-        run: bun run typecheck
-      - name: The ATIF conformance suite the tests read
-        run: bun scripts/fetch_atif_conformance.ts
-      - name: Test
-        run: bun run test
       - name: Build
         run: bun run build
       # Each built program once under the node on PATH, in the one mode that needs no model, no network, and no
@@ -93,5 +128,3 @@ jobs:
           }
           EOF
           node dist/sandbox/inside.js "$root/input.json" "$root/result.json"
-      - name: Dead code
-        run: bun run knip

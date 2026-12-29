@@ -2,12 +2,22 @@
 // removed when it ends.
 // The unit tier's PATH is one scratch bin, so no unit test can reach a harness installed on the machine.
 // A run killed outright never reaches its cleanup, so each run starts by sweeping the homes of runs that are gone.
+// The unit tier runs in CI as groups, one per harness the registry names and core for every other file; a group's
+// files go to `bun test` as a list, so each file runs in exactly one group.
 
-import { mkdirSync, mkdtempDisposableSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import which from "which";
+import { HARNESSES } from "../src/harnesses/registry.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const LAUNCHER_MARK = "VERBATIM_TEST_LAUNCHER";
@@ -17,6 +27,88 @@ const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
 const UNIT_TOOLS = ["node", "git", "sh", "ip", "unshare", "bwrap", "docker", "podman"];
 const HOME_PREFIX = "verbatim-test-home-";
 const HOME_NAME = new RegExp(`^${HOME_PREFIX}([1-9]\\d*)-[A-Za-z0-9]{6}$`);
+const GROUP_FLAG = "--group";
+const TESTS_FOLDER = "tests";
+const E2E_FOLDER = "tests/e2e/";
+const HARNESS_FOLDERS = "tests/harnesses/";
+const CORE_GROUP = "core";
+const EXAMPLE = "example";
+const HARNESS_GROUPS = HARNESSES.map((plugin) => plugin.name)
+  .filter((name) => name !== EXAMPLE)
+  .sort();
+
+/** Every name bun's test discovery treats as a test file, under the folder a scan is rooted at. */
+export const TEST_FILES = new Bun.Glob(
+  "**/*{.test,_test,.spec,_spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
+);
+
+/** The unit tier's groups: core, then one per harness the registry names; the example's tests are core's. */
+export const GROUPS: readonly string[] = [CORE_GROUP, ...HARNESS_GROUPS];
+
+/** One launch: the command and its arguments, the tier's environment, and the unit group whose files it runs. */
+interface Run {
+  readonly command: readonly string[];
+  readonly args: readonly string[];
+  readonly tier: "unit" | "e2e";
+  readonly group: string | undefined;
+}
+
+/** The unit tier's test files as bunfig.toml discovers them, relative to the repository root, in code-unit order. */
+export function unitTestFiles(): string[] {
+  return [...TEST_FILES.scanSync({ cwd: join(REPO_ROOT, TESTS_FOLDER) })]
+    .map((file) => `${TESTS_FOLDER}/${file}`)
+    .filter((file) => !file.startsWith(E2E_FOLDER))
+    .sort();
+}
+
+/** The group a unit test file runs in: the harness whose folder under tests/harnesses/ holds it, else core. */
+export function groupOf(file: string): string {
+  if (!file.startsWith(HARNESS_FOLDERS)) return CORE_GROUP;
+
+  const folder = file.slice(HARNESS_FOLDERS.length).split("/")[0] ?? "";
+
+  return HARNESS_GROUPS.includes(folder) ? folder : CORE_GROUP;
+}
+
+// A refusal is one line and no stack, since the message says what the argument may be.
+function refuse(message: string): never {
+  process.stderr.write(`${message}\n`);
+  process.exit(2);
+}
+
+/** The run of one unit group, the name checked against GROUPS; any other is refused with the list. */
+function groupRun(group: string, args: readonly string[]): Run {
+  if (!GROUPS.includes(group)) {
+    refuse(`${GROUP_FLAG} takes one of ${GROUPS.join(", ")}, not ${JSON.stringify(group)}`);
+  }
+
+  return { command: UNIT_COMMAND, args, tier: "unit", group };
+}
+
+/** A unit run: `--group <name>` or `--group=<name>` first selects a group, and the rest goes to `bun test`. */
+function unitRun(argv: readonly string[]): Run {
+  const [first = "", second = ""] = argv;
+  if (first === GROUP_FLAG) return groupRun(second, argv.slice(2));
+  if (first.startsWith(`${GROUP_FLAG}=`)) {
+    return groupRun(first.slice(GROUP_FLAG.length + 1), argv.slice(1));
+  }
+
+  return { command: UNIT_COMMAND, args: argv, tier: "unit", group: undefined };
+}
+
+function e2eRun(args: readonly string[]): Run {
+  return { command: E2E_COMMAND, args, tier: "e2e", group: undefined };
+}
+
+// A group's files reach `bun test` as a list in the scratch home, so bun itself refuses an empty group and a filter
+// beside the list, while a `./path` argument still adds its file.
+function groupArgs(group: string, home: string): string[] {
+  const list = join(home, "test-files");
+  const files = unitTestFiles().filter((file) => groupOf(file) === group);
+  writeFileSync(list, files.map((file) => `${file}\n`).join(""));
+
+  return [`--files-from=${list}`];
+}
 
 // Only ESRCH says the owner is gone: EPERM is a live process of another user, and any other answer keeps the home.
 function isGone(pid: number): boolean {
@@ -75,13 +167,10 @@ function launcherEnv(home: string, tier: "unit" | "e2e"): Record<string, string>
   });
 }
 
-async function runTests(
-  command: readonly string[],
-  args: readonly string[],
-  tier: "unit" | "e2e",
-): Promise<number> {
+async function runTests(run: Run): Promise<number> {
   sweepStaleHomes(tmpdir());
   using home = mkdtempDisposableSync(join(tmpdir(), `${HOME_PREFIX}${process.pid}-`));
+  const files = run.group === undefined ? [] : groupArgs(run.group, home.path);
   let child: Subprocess | undefined;
   const forward = (signal: NodeJS.Signals): void => {
     child?.kill(signal);
@@ -90,9 +179,9 @@ async function runTests(
   process.on("SIGINT", forward);
   process.on("SIGTERM", forward);
   try {
-    child = Bun.spawn([...command, ...args], {
+    child = Bun.spawn([...run.command, ...run.args, ...files], {
       cwd: REPO_ROOT,
-      env: launcherEnv(home.path, tier),
+      env: launcherEnv(home.path, run.tier),
       stdio: ["inherit", "inherit", "inherit"],
     });
     return await child.exited;
@@ -102,13 +191,9 @@ async function runTests(
   }
 }
 
-const argv = process.argv.slice(2);
-const e2e = argv[0] === "--e2e";
+if (import.meta.main) {
+  const argv = process.argv.slice(2);
+  const run = argv[0] === "--e2e" ? e2eRun(argv.slice(1)) : unitRun(argv);
 
-process.exit(
-  await runTests(
-    e2e ? E2E_COMMAND : UNIT_COMMAND,
-    e2e ? argv.slice(1) : argv,
-    e2e ? "e2e" : "unit",
-  ),
-);
+  process.exit(await runTests(run));
+}

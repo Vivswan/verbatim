@@ -4,13 +4,12 @@
 import { expect, test } from "bun:test";
 import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { TEST_FILES } from "../scripts/run_tests.ts";
 import { pathsUnder } from "./shared/paths_under.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const SRC = join(REPO_ROOT, "src");
 const TESTS = join(REPO_ROOT, "tests");
-// Every name bun's test discovery treats as a test file.
-const TEST_FILES = new Bun.Glob("**/*{.test,_test,.spec,_spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}");
 
 test("no file bun would run as a test sits under src/", () => {
   expect([...TEST_FILES.scanSync({ cwd: SRC })].sort()).toEqual([]);
