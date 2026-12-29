@@ -1060,7 +1060,8 @@ function kindCases(document: SessionDocument): Case[] {
       },
       ["steps[0].metrics.cache_read_tokens"],
     ),
-    // The turn contexts carry the trajectory's model; a document of the harness's steps alone writes none.
+    // The turn contexts carry the trajectory's model; a document of the harness's steps alone writes none, and
+    // the session record's end and rollup, derived from the steps that are gone, go by their paths.
     {
       name: "keep the harness's steps alone, with the agent naming a model",
       document: withModel(
@@ -1069,7 +1070,7 @@ function kindCases(document: SessionDocument): Case[] {
         ]),
         "example-model",
       ),
-      refused: ["agent.model"],
+      refused: ["agent.model", "sessions[0].session.end_time", "sessions[0].session.final_metrics"],
     },
     ...(reasoned === -1
       ? []

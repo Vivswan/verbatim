@@ -67,11 +67,12 @@ const BESIDE_HOLDER: Readonly<Record<string, readonly string[]>> = {
   own: ["own", "refused"],
 };
 // The records a walk reads, by the prefix the grammar spells a root trajectory's fields under: the header bare, the
-// steps, and the extension records.
+// steps, the extension records, and the session records.
 const WALKED_ROOTS: readonly (readonly [prefix: string, ref: string])[] = [
   ["", "atif-record.schema.json#/$defs/Trajectory"],
   ["steps[]", "atif-record.schema.json#/$defs/Step"],
   ["extensions[]", "atif-record.schema.json#/$defs/ExtensionRecord"],
+  ["sessions[]", "atif-record.schema.json#/$defs/SessionRecord"],
 ];
 // How many times the free-position enumeration enters a definition below itself: once, so a multi action's members
 // are listed and a multi among them is where the enumeration stops; the walks' own reading has no such limit.
@@ -271,7 +272,7 @@ function freePositionsUnder(
 /**
  * Every position of the records a walk reads (WALKED_ROOTS) the ATIF schema types as a free object, in the grammar
  * with every index as `[]`: the independent enumeration the walks' reading of the schema (`schemaAt` in
- * src/harnesses/contract/records.ts) is held to.
+ * src/harnesses/contract/paths.ts) is held to.
  */
 export function freeJsonPositions(): Set<string> {
   return new Set(

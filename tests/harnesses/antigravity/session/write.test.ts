@@ -382,8 +382,12 @@ test("rendered checkpoints carry their place by position: the row they end at, t
     ...exchange("Two."),
     compaction("<summary>two</summary>"),
   ]);
-  // The fixture's totals were derived from its own steps, which are gone.
-  const document = withoutFields(replaced.trajectory, ["final_metrics"]);
+  // The fixture's totals, and the session record's end and totals, were derived from its own steps, which are gone.
+  const document = withoutFields(replaced.trajectory, [
+    "final_metrics",
+    "sessions[0].session.end_time",
+    "sessions[0].session.final_metrics",
+  ]);
   await withScratch(async (dir) => {
     const written = await writeTrajectory({ trajectory: document, blobs: new Map() }, profile, {
       home: dir,
@@ -1203,9 +1207,11 @@ test("a document with no session id is written under its trajectory id when that
     const [trajectory] = document.trajectory.trajectories;
     if (trajectory === undefined) throw new Error("the fixture has no trajectory");
     const { session_id: _session, ...unsessioned } = trajectory;
+    // No session id anywhere: the record goes with the link, since a record no trajectory names derives nothing
+    // and its declared start would be refused by its path.
     const withTrajectory = (entry: typeof unsessioned): SessionDocument => ({
       ...document,
-      trajectory: { ...document.trajectory, trajectories: [entry] },
+      trajectory: { ...document.trajectory, sessions: [], trajectories: [entry] },
     });
 
     const byTrajectory = await writeTrajectory(withTrajectory(unsessioned), profile, {

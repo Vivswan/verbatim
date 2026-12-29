@@ -51,6 +51,40 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
   expect(stored.atif).toBe(writeAtifV2(document.trajectory));
 });
 
+// The file holds the document as the ATIF writer spells it, so the session record goes whole: every field the
+// schema offers, with the times and the rollup as declared (the file fills only what a record leaves out), and a
+// second record, written and read back as given; the walk names none of them.
+test("a session record carrying every field, and a second record, are written whole and read back as given", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
+  const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
+  const trajectory: AtifTrajectory = {
+    ...documentWith(STEPS),
+    sessions: [
+      {
+        type: "session",
+        session_id: SESSION_ID,
+        session: {
+          title: "A title",
+          principal: { identifier: "example-user" },
+          tags: ["example"],
+          extensions: { "com.example.vendor": { example: true } },
+          start_time: "2026-03-05T01:00:00.000Z",
+          end_time: "2026-03-05T03:00:00.000Z",
+          final_metrics: { total_steps: 99 },
+        },
+      },
+      { type: "session", session_id: "a-second-session", session: { title: "A second record" } },
+    ],
+  };
+
+  expect(unsupportedFields(trajectory)).toEqual([]);
+  const written = await write({ trajectory, blobs: new Map() }, exampleProfile(), target);
+  const back = (await read(written.paths[0] ?? "")).trajectory;
+
+  expect(back.sessions).toEqual(trajectory.sessions);
+  expect(back).toEqual(asWritten(trajectory));
+});
+
 test("a document with no session record is stored under its trajectory id, where locate finds it with no id given", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };

@@ -34,6 +34,7 @@ import type {
   Extensible,
   MediaPart,
   ModelMetadata,
+  SessionRecord,
   Step,
   Timestamp,
   TrajectoryWithSteps,
@@ -1032,6 +1033,14 @@ function sessionRow(
   };
 }
 
+// The root's row is the session's: the session record's title fills its column first, the row's own where the
+// record has none (the walk refuses a root title beside another on the record).
+function titled(row: SessionRow, record: SessionRecord | undefined): SessionRow {
+  const title = record?.session.title;
+
+  return title === undefined ? row : { ...row, title };
+}
+
 function insert(db: DatabaseSync, table: Table, row: Record<string, unknown>): void {
   const columns: readonly string[] = TABLE_COLUMNS[table];
   const values = columns.map((column) => {
@@ -1244,7 +1253,8 @@ export async function write(
       const project = projectRow(db, profile, target.workspace, keptProject);
       for (const [index, entry] of trajectory.trajectories.entries()) {
         const base = trajectoryKeys(trajectory, index);
-        const session = sessionRow(entry, ids, project, profile, target, base);
+        const row = sessionRow(entry, ids, project, profile, target, base);
+        const session = titled(row, entry === root ? trajectory.sessions[0] : undefined);
         // A session already in the store is the destination's state, not a document no drop makes writable,
         // so it is a plain error, raised after the store is opened.
         if (exists.get(session.id) !== undefined) {

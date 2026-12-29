@@ -674,15 +674,10 @@ export function readSession(path: string): SessionDocument {
   const sidechains = sidechainFiles(join(dirname(path), sessionId, SUBAGENTS_DIR)).map((file) =>
     sidechainTrajectory(file, path, main.trajectory),
   );
-  const { start_time, end_time } = main.trajectory.trajectory;
-  const session: SessionRecord = {
-    type: "session",
-    session_id: sessionId,
-    session: {
-      ...(start_time === undefined ? {} : { start_time }),
-      ...(end_time === undefined ? {} : { end_time }),
-    },
-  };
+  // The session record declares nothing the file derives: its start, end, and rollup come from the trajectories
+  // that name the session, the sidechains included; this plug-in's rows carry no field of it.
+  const { start_time } = main.trajectory.trajectory;
+  const session: SessionRecord = { type: "session", session_id: sessionId, session: {} };
   const blobs: Blobs = new Map([main, ...sidechains].flatMap((read) => [...read.blobs]));
 
   return {

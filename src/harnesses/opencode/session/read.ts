@@ -522,14 +522,13 @@ function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
   );
   const trajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
+    // The row's title is the session's as it is the root trajectory's; the times and the rollup are the file's
+    // to derive.
     sessions: [
       {
         type: "session",
         session_id: root.id,
-        session: {
-          ...(root.title === null ? {} : { title: root.title }),
-          start_time: isoTime(root.time_created),
-        },
+        session: root.title === null ? {} : { title: root.title },
       },
     ],
     trajectories,

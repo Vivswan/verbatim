@@ -20,6 +20,7 @@ import { projectSlug } from "../../../../src/harnesses/claude-code/session/locat
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type {
   Placement,
   SessionDocument,
@@ -62,7 +63,13 @@ function derive(
 
 // The foreign fixture names no image, so its document travels with no blobs.
 function foreignDocument(): SessionDocument {
-  return { trajectory: readAtifFile(FOREIGN_ATIF).document, blobs: new Map() };
+  // The foreign session record's title has no row of this plug-in's (refused by its path, session/round-trip.test.ts);
+  // less it, the document writes.
+  const document = withoutFields(readAtifFile(FOREIGN_ATIF).document, [
+    "sessions[0].session.title",
+  ]);
+
+  return { trajectory: document, blobs: new Map() };
 }
 
 // The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:

@@ -55,13 +55,24 @@ const LAYOUT =
 const RENDERED_UNFILLED =
   "the fragments render parts the step leaves none for, so the row writes unrendered";
 
+// The session record's title of the foreign fixture, which this plug-in's rows do not carry: refused by its path
+// (shown once below), never dropped in silence.
+const FOREIGN_TITLE = "sessions[0].session.title";
+
 // The foreign fixture names no image, so its document travels with no blobs.
-function foreignDocument(): SessionDocument {
+function foreignAsGiven(): SessionDocument {
   return { trajectory: readAtifFile(FOREIGN_ATIF).document, blobs: new Map() };
 }
 
-// What the store cannot keep of a foreign document: the agent's identity becomes this harness's, and a session has
-// no title, only the times its rows span.
+// The foreign document less the session title, so the cases write.
+function foreignDocument(): SessionDocument {
+  const given = foreignAsGiven();
+
+  return { ...given, trajectory: withoutFields(given.trajectory, [FOREIGN_TITLE]) };
+}
+
+// What the store cannot keep of a foreign document: the agent's identity becomes this harness's, and the session
+// record carries nothing: its times and rollup are the file's to derive, and its title has no row of this plug-in's.
 function asThisStoreKeepsIt(document: AtifTrajectory): AtifTrajectory {
   const [trajectory] = document.trajectories;
   if (trajectory === undefined) throw new Error("no trajectory");
@@ -70,10 +81,7 @@ function asThisStoreKeepsIt(document: AtifTrajectory): AtifTrajectory {
     ...document,
     sessions: document.sessions.map((session) => ({
       ...session,
-      session: {
-        start_time: trajectory.trajectory.start_time,
-        end_time: trajectory.trajectory.end_time,
-      },
+      session: {},
     })),
     trajectories: [
       {
@@ -132,9 +140,12 @@ test("to(from(s)) writes the session, its sidechain, and the sidechain's meta by
   });
 });
 
-test("from(to(x)) for a document from another harness gives the whole document back, plus the namespace", async () => {
+test("from(to(x)) for a document from another harness refuses the session title no row holds by its path, and less it gives the whole document back, plus the namespace", async () => {
   const foreign = foreignDocument();
   await withScratch((home) => {
+    expect(() => writeChecked(foreignAsGiven(), profile(), { home, workspace: WORKSPACE })).toThrow(
+      `${FOREIGN_TITLE}: a session record's field the writer carries nowhere in the store`,
+    );
     const written = writeChecked(foreign, profile(), { home, workspace: WORKSPACE });
     const back = readSession(written.paths[0] ?? "").trajectory;
     expect(written.sessionId).toBe("22222222-2222-4222-8222-222222222222");

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type {
   AtifTrajectory,
   ExtensionRecord,
+  SessionRecord,
   Step,
   TrajectoryWithSteps,
 } from "../../../src/atif/document/records.ts";
@@ -329,7 +330,7 @@ function withUndefinedTitle(document: AtifTrajectory): AtifTrajectory {
 
 // The document's own records are addressed by their own roots: `meta` for the header, `sessions[i]` and
 // `extensions[i]` for a record by index; `extensions["ns"]` stays the root trajectory's map.
-test("the header's extensions and every extension record `kept` does not name are refused by path, and dropping them takes the record by index, an emptied header map with it, and the root's map by its quoted key", () => {
+test("the header's extensions, a session record's field no column holds, and every extension record `kept` does not name are refused by path; the drop takes the record by index, an emptied header map, and the root's map by its quoted key", () => {
   const given = twoTrajectories();
   const document: AtifTrajectory = {
     ...given,
@@ -340,13 +341,16 @@ test("the header's extensions and every extension record `kept` does not name ar
     sessions: [{ type: "session", session_id: "s", session: { title: "t" } }],
   };
   const out: UnsupportedField[] = [];
-  refuseDocumentRecords(out, document, (record) => record.trajectory_id === "root");
+  refuseDocumentRecords(out, document, {
+    extension: (record) => record.trajectory_id === "root",
+  });
   const none: UnsupportedField[] = [];
   refuseDocumentRecords(none, document);
 
   expect(out.map((field) => field.path)).toEqual([
     'meta.extensions["com.example.one"]',
     'meta.extensions["com.example.two"]',
+    "sessions[0].session.title",
     "extensions[0]",
   ]);
   expect(none.map((field) => field.path).at(-1)).toBe("extensions[1]");
@@ -982,7 +986,7 @@ test("an empty extensions map is named by path at all ten places and the meta, a
     ],
   };
   const out: UnsupportedField[] = [];
-  refuseDocumentRecords(out, given, () => true);
+  refuseDocumentRecords(out, given, { extension: () => true });
   refuseEncoding(out, given, { strings: "any" });
   expect(out.map((field) => field.path).toSorted()).toEqual(
     [
@@ -1021,7 +1025,7 @@ test("an empty extensions map is named by path at all ten places and the meta, a
     if (current.trajectories[1]?.steps[0]?.compaction?.summary === "") {
       named.push({ path: "steps[0].compaction.summary", why: "an empty summary" });
     }
-    refuseDocumentRecords(named, current, () => true);
+    refuseDocumentRecords(named, current, { extension: () => true });
     refuseEncoding(named, current, { strings: "any" });
 
     return named;
@@ -1578,4 +1582,160 @@ test("withDropped puts the dropped fields on an error once and leaves one carryi
   expect(withDropped("text", dropped)).toBe("text");
   expect(droppedBefore(withDropped(new Error("none"), []))).toEqual([]);
   expect(droppedBefore("text")).toEqual([]);
+});
+
+// The session records are the document's own records too: a store holds one session, so every record past the
+// first goes whole; on the first, the fields no column holds go by their path unless the caller's store carries
+// them, an empty extensions map by the rule every own record has, and the drop takes exactly those.
+test("refuseDocumentRecords names every session record past the first whole and the first's uncarried fields by path, an empty extensions map as everywhere, and the drop takes them", () => {
+  const given = twoTrajectories();
+  const first: SessionRecord = {
+    type: "session",
+    session_id: "s",
+    session: {
+      title: "t",
+      principal: { identifier: "p" },
+      tags: ["x"],
+      extensions: { "com.example": { a: 1 } },
+      start_time: "2026-03-05T02:00:00.000Z",
+    },
+  };
+  const second: SessionRecord = { type: "session", session_id: "other", session: { title: "u" } };
+  const document: AtifTrajectory = { ...given, sessions: [first, second] };
+  const out: UnsupportedField[] = [];
+  refuseDocumentRecords(out, document);
+
+  const noPlace = "a session record's field the writer carries nowhere in the store";
+  expect(out.map((field) => [field.path, field.why])).toEqual([
+    ["sessions[0].session.title", noPlace],
+    ["sessions[0].session.principal", noPlace],
+    ["sessions[0].session.tags", noPlace],
+    ["sessions[0].session.extensions", noPlace],
+    ["sessions[1]", "a second session record; a store holds one session, the first record's"],
+    ["extensions[0]", "an extension record the store does not read"],
+    ["extensions[1]", "an extension record the store does not read"],
+  ]);
+  const carried: UnsupportedField[] = [];
+  refuseDocumentRecords(carried, document, { session: ["title"] });
+  expect(carried.map((field) => field.path)).not.toContain("sessions[0].session.title");
+  const empty: UnsupportedField[] = [];
+  refuseDocumentRecords(empty, {
+    ...given,
+    sessions: [{ type: "session", session_id: "s", session: { extensions: {} } }],
+  });
+  expect(empty[0]).toEqual({ path: "sessions[0].session.extensions", why: EMPTY_EXTENSIONS });
+  expect(
+    withoutFields(
+      document,
+      out.map((field) => field.path),
+    ).sessions,
+  ).toEqual([
+    { type: "session", session_id: "s", session: { start_time: "2026-03-05T02:00:00.000Z" } },
+  ]);
+});
+
+// A session record's start, end, and rollup are the file's from the trajectories that name the session, as a
+// header's status and rollup are from its steps, stated here by hand: a two-step trajectory starting at 02:00:00
+// and ending at 02:00:02 with one metered call gives the session that span, a rollup of two steps and one call,
+// and a duration of two seconds. A time is judged by its instant, a dropped step moves the derivation, a record
+// refused whole is not looked at, and a record no trajectory names derives nothing, so what it declares goes.
+test("refuseDerived holds a session record's start, end, and rollup to the trajectories that name it, a time by its instant", () => {
+  const steps: Step[] = [
+    {
+      source: "user",
+      content: [{ type: "text", text: "go" }],
+      start_time: "2026-03-05T02:00:00.000Z",
+    },
+    {
+      source: "agent",
+      content: [{ type: "text", text: "done" }],
+      start_time: "2026-03-05T02:00:01.000Z",
+      end_time: "2026-03-05T02:00:02.000Z",
+      stop_reason: "completed",
+      metrics: { input_tokens: 1, output_tokens: 2 },
+    },
+  ];
+  const rollup = {
+    total_steps: 2,
+    total_llm_calls: 1,
+    total_input_tokens: 1,
+    total_output_tokens: 2,
+    total_duration_ms: 2000,
+  };
+  const span = { start_time: "2026-03-05T02:00:00.000Z", end_time: "2026-03-05T02:00:02.000Z" };
+  const record = (session: SessionRecord["session"], id = "s"): SessionRecord => ({
+    type: "session",
+    session_id: id,
+    session,
+  });
+  const naming = (sessions: readonly SessionRecord[]): AtifTrajectory => ({
+    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+    sessions,
+    trajectories: [
+      {
+        type: "trajectory",
+        session_id: "s",
+        trajectory_id: "root",
+        trajectory: { agent: { name: "a" } },
+        steps,
+      },
+    ],
+    extensions: [],
+  });
+  const paths = (document: AtifTrajectory, before: readonly string[] = []): string[] => {
+    const out: UnsupportedField[] = before.map((path) => ({ path, why: "elsewhere" }));
+    refuseDerived(out, document);
+
+    return out.map((field) => field.path);
+  };
+
+  expect(paths(naming([record({ ...span, final_metrics: rollup })]))).toEqual([]);
+  expect(paths(naming([record({ start_time: "2026-03-05T02:00:00+00:00" })]))).toEqual([]);
+  expect(paths(naming([record({ start_time: "2026-03-05T01:59:00.000Z" })]))).toEqual([
+    "sessions[0].session.start_time",
+  ]);
+  expect(paths(naming([record({ end_time: "2026-03-05T03:00:00.000Z" })]))).toEqual([
+    "sessions[0].session.end_time",
+  ]);
+  expect(
+    paths(naming([record({ final_metrics: { ...rollup, total_steps: 9 } })]), [
+      "sessions[0].session.final_metrics.total_steps",
+    ]),
+  ).toEqual(["sessions[0].session.final_metrics"]);
+  // The last step dropped elsewhere moves the end and the rollup; the start stands.
+  expect(paths(naming([record({ ...span, final_metrics: rollup })]), ["steps[1]"])).toEqual([
+    "steps[1]",
+    "sessions[0].session.end_time",
+    "sessions[0].session.final_metrics",
+  ]);
+  const two = naming([record(span), record({ start_time: "2026-03-05T02:00:00.000Z" }, "other")]);
+  expect(paths(two, ["sessions[1]"])).toEqual(["sessions[1]"]);
+  expect(paths(two)).toEqual(["sessions[1].session.start_time"]);
+});
+
+// A session record's fields are walked for what the store's encoding would give back changed; its own id is
+// identity, which no writer's store spells, and is left alone.
+test("refuseEncoding names a session record's fields by path and leaves its id alone", () => {
+  const document: AtifTrajectory = {
+    ...twoTrajectories(),
+    sessions: [
+      {
+        type: "session",
+        session_id: "\uD800",
+        session: { title: "\uD800", tags: ["ok"], final_metrics: { total_steps: 2 ** 53 } },
+      },
+    ],
+  };
+  const out: UnsupportedField[] = [];
+  refuseEncoding(out, document, { strings: "wellFormed" });
+  expect(out.map((field) => field.path)).toEqual([
+    "sessions[0].session.title",
+    "sessions[0].session.final_metrics.total_steps",
+  ]);
+  const named: UnsupportedField[] = [{ path: "sessions[0].session.title", why: "named" }];
+  refuseEncoding(named, document, { strings: "wellFormed" });
+  expect(named.map((field) => field.path)).toEqual([
+    "sessions[0].session.title",
+    "sessions[0].session.final_metrics.total_steps",
+  ]);
 });

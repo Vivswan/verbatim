@@ -817,11 +817,13 @@ export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
   }
   // The writer reads the first rollout record of the root; a second one is a record it does not read.
   let read = false;
-  refuseDocumentRecords(out, document, (record) => {
-    if (read || !isKeptRecord(record, root.trajectory_id)) return false;
-    read = true;
+  refuseDocumentRecords(out, document, {
+    extension: (record) => {
+      if (read || !isKeptRecord(record, root.trajectory_id)) return false;
+      read = true;
 
-    return true;
+      return true;
+    },
   });
   const rollout = checkKeptRecord(out, document, root.trajectory_id);
   checkKeptBase(out, rollout, root, walked);

@@ -386,16 +386,11 @@ function trajectoryOf(conversation: Conversation, path: string): TrajectoryWithS
 export async function readTrajectory(path: string): Promise<SessionDocument> {
   const conversation = readConversation(path);
   const trajectory = trajectoryOf(conversation, path);
-  const start = trajectory.trajectory.start_time;
   const document: AtifTrajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
-    sessions: [
-      {
-        type: "session",
-        session_id: conversation.trajectory.cascade_id,
-        session: start === undefined ? {} : { start_time: start },
-      },
-    ],
+    // The session record declares nothing the file derives (its times and rollup), and the store has no field
+    // of its own for it.
+    sessions: [{ type: "session", session_id: conversation.trajectory.cascade_id, session: {} }],
     trajectories: [trajectory],
     extensions: [],
   };

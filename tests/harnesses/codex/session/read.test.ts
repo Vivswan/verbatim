@@ -178,7 +178,7 @@ test("every line that is no item or usage record rides on the trajectory's exten
     {
       type: "session",
       session_id: "00000000-0000-4000-8000-000000000001",
-      session: { start_time: "2026-03-04T09:00:00.000Z" },
+      session: {},
     },
   ]);
   expect(data.harness).toEqual({ name: "codex", version: "0.179.0" });

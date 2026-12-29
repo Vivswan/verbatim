@@ -5,6 +5,7 @@
 
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
+import { withoutKeys } from "../../../shared/json.ts";
 import type { SessionFiles } from "../../contract/records.ts";
 import type { StepKind, StepPayload, StoredStep, TrajectoryMetadata } from "../harness/records.ts";
 import { EXEMPLAR, KIND_OF_TYPE } from "../harness/records.ts";
@@ -54,22 +55,16 @@ const BLANKED_BODY: Readonly<Record<string, readonly string[]>> = {
 };
 const BLANKED_TRAJECTORY = ["created_at", "root_conversation_id", "initialization_state_id"];
 
-function without(record: object, keys: readonly string[]): JsonObject {
-  return Object.fromEntries(
-    Object.entries(record).filter(([key]) => !keys.includes(key)),
-  ) as JsonObject;
-}
-
 function blankedPayload(payload: StepPayload): StepPayload {
-  const blanked: Record<string, unknown> = without(payload, ["error", "step"]);
+  const blanked: Record<string, unknown> = { ...withoutKeys(payload, ["error", "step"]) };
   if (payload.metadata !== undefined)
-    blanked.metadata = without(payload.metadata, BLANKED_METADATA);
+    blanked.metadata = withoutKeys(payload.metadata, BLANKED_METADATA);
   const body = payload.step;
   const held =
     body === undefined ? undefined : (payload as unknown as Record<string, unknown>)[body];
   const blankedBody =
     body !== undefined && typeof held === "object" && held !== null
-      ? { [body]: without(held, BLANKED_BODY[body] ?? []) }
+      ? { [body]: withoutKeys(held, BLANKED_BODY[body] ?? []) }
       : {};
 
   return { ...blanked, ...blankedBody } as unknown as StepPayload;
@@ -83,7 +78,7 @@ function blankedStep(step: StoredStep): JsonObject {
 }
 
 function blankedTrajectory(metadata: TrajectoryMetadata): JsonObject {
-  const blanked: Record<string, unknown> = without(metadata, BLANKED_TRAJECTORY);
+  const blanked: Record<string, unknown> = { ...withoutKeys(metadata, BLANKED_TRAJECTORY) };
   if (Array.isArray(metadata.workspaces)) {
     blanked.workspaces = [{ workspace_folder_absolute_uri: "file://{cwd}", repository: {} }];
   }

@@ -7,9 +7,7 @@
     {
       "type": "session",
       "session_id": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0",
-      "session": {
-        "start_time": "2026-01-01T00:00:00.000000000Z"
-      }
+      "session": {}
     }
   ],
   "trajectories": [

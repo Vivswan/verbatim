@@ -50,7 +50,13 @@ import {
 } from "../../../../src/harnesses/contract/paths.ts";
 import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { derivedMismatches, derivedOf } from "../../contract/derived.ts";
+import {
+  derivedMismatches,
+  derivedOf,
+  derivedSessionOf,
+  sessionFieldPaths,
+  sessionMismatches,
+} from "../../contract/derived.ts";
 import { keptRecordIndex, outputFailed } from "../harness/fixtures.ts";
 
 export type AtifClass = "carried" | "refused" | "own" | "derived";
@@ -1483,12 +1489,14 @@ function expectedDocumentPaths(document: AtifTrajectory, rootId: string): string
     document.meta.extensions !== undefined && namespaces.length === 0
       ? ["meta.extensions"]
       : namespaces.map((namespace) => fieldPath("meta", "extensions", namespace));
+  // The session records: the first's fields no field of the rollout holds, every record past the first whole.
+  const sessions = sessionFieldPaths(document);
   const read = keptRecordIndex(document, rootId);
   const records = document.extensions.flatMap((_record, index) =>
     index === read ? [] : [`extensions[${index}]`],
   );
 
-  return [...header, ...records];
+  return [...header, ...sessions, ...records];
 }
 
 // The agent's model: whole when nothing in it has a field, when its name or provider JSON would spell otherwise
@@ -2261,6 +2269,9 @@ export function expectedUnsupported(document: SessionDocument): string[] {
   paths.push(
     ...encodingPaths(header, [], paths),
     ...root.steps.flatMap((step, position) => encodingPaths(step, ["steps", position], paths)),
+    ...document.trajectory.sessions.flatMap((record, position) =>
+      encodingPaths(record.session, ["sessions", position, "session"], paths),
+    ),
     ...document.trajectory.extensions.flatMap((entry, position) =>
       encodingPaths(entry, ["extensions", position], paths),
     ),
@@ -2270,7 +2281,13 @@ export function expectedUnsupported(document: SessionDocument): string[] {
   paths.push(...timePaths(reduced(document.trajectory, paths), kept));
   // The file's derivation is judged on the document the drops leave, since a dropped stop reason moves it.
   const left = withoutFields(document.trajectory, paths);
-  const all = [...paths, ...derivedMismatches(header, derivedOf(left, root.trajectory_id), "")];
+  const all = [
+    ...paths,
+    ...derivedMismatches(header, derivedOf(left, root.trajectory_id), ""),
+    ...left.sessions.flatMap((record, index) =>
+      sessionMismatches(record, derivedSessionOf(left, index), index),
+    ),
+  ];
   const folded = foldEmptied(
     document.trajectory,
     all.map((path) => ({ path, why: "" })),

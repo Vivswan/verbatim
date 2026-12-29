@@ -27,7 +27,12 @@ import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import { type AtifShape, atifPaths, shaped } from "../../contract/atif-schema.ts";
-import { derivedOf } from "../../contract/derived.ts";
+import {
+  derivedOf,
+  derivedSessionOf,
+  sessionFieldPaths,
+  sessionMismatches,
+} from "../../contract/derived.ts";
 import {
   chained,
   derivedSession,
@@ -1107,15 +1112,22 @@ function linkRefusals(
 }
 
 // The paths the walk's rules refuse on a mutated document beside the paths the mutation states: the response
-// rules on the document as given, then the derived header rules on what those drops leave.
+// rules and the session records on the document as given, then the derived header rules on what those drops
+// leave, and last the session record's derived fields on what every drop leaves.
 export function ruleRefusals(document: SessionDocument, stated: readonly string[]): string[] {
   const steps = stepRefusals(document, stated);
+  const sessions = sessionFieldPaths(document.trajectory);
   const reduced = {
     ...document,
-    trajectory: withoutFields(document.trajectory, [...stated, ...steps]),
+    trajectory: withoutFields(document.trajectory, [...stated, ...steps, ...sessions]),
   };
+  const headers = headerRefusals(reduced);
+  const left = withoutFields(reduced.trajectory, headers);
+  const derived = left.sessions.flatMap((record, index) =>
+    sessionMismatches(record, derivedSessionOf(left, index), index),
+  );
 
-  return [...new Set([...stated, ...steps, ...headerRefusals(reduced)])];
+  return [...new Set([...stated, ...steps, ...sessions, ...headers, ...derived])];
 }
 
 // The paths as the shared fold lifts them: a record every child of which is named goes whole in their place.

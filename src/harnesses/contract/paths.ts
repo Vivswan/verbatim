@@ -19,16 +19,22 @@ import { isJsonObject } from "../../shared/json.ts";
 const PATH_TOKEN =
   /^(?:(?<first>[A-Za-z_][A-Za-z0-9_]*)|\.(?<key>[A-Za-z_][A-Za-z0-9_]*)|\[(?<index>0|[1-9]\d*)\]|\[(?<quoted>"(?:[^"\\]|\\.)*")\])/;
 
+// A key an identifier spells, which the grammar writes bare; any other is quoted.
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 /** The document's own key for its header record. */
 export const META = "meta";
-const SESSIONS = "sessions";
+/** The document's own key for its session records. */
+export const SESSIONS = "sessions";
+/** A session record's key for its session fields. */
+export const SESSION = "session";
 /** The document's own key for its trajectory records. */
 export const TRAJECTORIES = "trajectories";
 /** A trajectory record's key for its header. */
 export const HEADER = "trajectory";
 /** A trajectory record's key for its steps. */
 export const STEPS = "steps";
+// A trajectory record's keys for its own ids.
 const TRAJECTORY_ID = "trajectory_id";
 const SESSION_ID = "session_id";
 /** The key of an extensions map, and the document's own key for its extension records. */
@@ -219,8 +225,8 @@ export function holds(document: AtifTrajectory, keys: readonly FieldKey[]): bool
   return true;
 }
 
-/** The record indices among `keyed` that name a trajectory record whole. */
-export function wholeRecords(keyed: readonly (readonly FieldKey[])[]): Set<number> {
+// The record indices among `keyed` that name a trajectory record whole.
+function wholeRecords(keyed: readonly (readonly FieldKey[])[]): Set<number> {
   return new Set(
     keyed.flatMap((keys) =>
       keys[0] === TRAJECTORIES && keys.length === 2 ? [keys[1] as number] : [],
@@ -296,8 +302,8 @@ function dropped(document: AtifTrajectory, keys: readonly FieldKey[]): AtifTraje
   return emptied ? dropped(out, parent) : out;
 }
 
-/** Each path's keys, one entry per field however the path spells it (bare or under the root's `trajectories[k]`). */
-export function keysOfPaths(document: AtifTrajectory, paths: readonly string[]): FieldKey[][] {
+// Each path's keys, one entry per field however the path spells it (bare or under the root's `trajectories[k]`).
+function keysOfPaths(document: AtifTrajectory, paths: readonly string[]): FieldKey[][] {
   const byKeys = new Map(
     paths.map((path) => {
       const keys = documentKeys(document, path);

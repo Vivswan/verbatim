@@ -17,7 +17,10 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/records.ts";
+import {
+  type SessionDocument,
+  UnsupportedFieldsError,
+} from "../../../../src/harnesses/contract/records.ts";
 import {
   expectReadsBackAs,
   FIXTURES,
@@ -71,14 +74,28 @@ test("a rollout read back goes under sessions/YYYY/MM/DD by its start time, name
   });
 });
 
+// The document with `start` as its root's start and its session record's alike: the record's start is the file's
+// derivation from the root's, so a test of the root's start moves both, and the record's rollup, whose duration
+// counts from the start, goes for the file to derive anew.
+function withStart(document: SessionDocument, start: string): SessionDocument {
+  const rooted = withRoot(document, (root) => ({
+    ...root,
+    trajectory: { ...root.trajectory, start_time: start },
+  }));
+  const sessions = rooted.trajectory.sessions.map((record) => {
+    const { final_metrics: _rollup, ...session } = record.session;
+
+    return { ...record, session: { ...session, start_time: start } };
+  });
+
+  return { ...rooted, trajectory: { ...rooted.trajectory, sessions } };
+}
+
 // RFC 3339 allows a leap second, which ECMAScript's Date has no instant for and Codex's name parser takes no 60th
 // of: the file name takes the UTC day and clock of the instant, the offset taken off and the second as the 59th,
 // while the rollout keeps the start as written.
 test("a start time on a leap second names a fresh file by its UTC day and clock, the second as the 59th Codex parses, and keeps the leap second in the rollout", async () => {
-  const given = withRoot(foreign("text-turn.atif.jsonl"), (root) => ({
-    ...root,
-    trajectory: { ...root.trajectory, start_time: "2016-12-31T21:59:60-02:00" },
-  }));
+  const given = withStart(foreign("text-turn.atif.jsonl"), "2016-12-31T21:59:60-02:00");
   await withHome(async (home) => {
     const written = await writeInto(home, given);
 
@@ -92,25 +109,24 @@ test("a start time on a leap second names a fresh file by its UTC day and clock,
 // The name's parts come from the Date's own UTC reading, so an offset that crosses the day names the UTC day,
 // and a year the name's four digits cannot spell is refused by its path before anything is written.
 test("a start with an offset across midnight names the file by its UTC day and clock, and a start whose UTC year leaves four digits is refused by its path", async () => {
-  const withStart = (start: string) =>
-    withRoot(foreign("text-turn.atif.jsonl"), (root) => ({
-      ...root,
-      trajectory: { ...root.trajectory, start_time: start },
-    }));
+  const started = (start: string) => withStart(foreign("text-turn.atif.jsonl"), start);
+  // A start the name cannot spell goes by its path, and the session record's start with it: with the root's gone,
+  // the file derives the session's from the first step, which the record's unspellable one is not.
+  const unnameable = ["start_time", "sessions[0].session.start_time"];
   await withHome(async (home) => {
-    const written = await writeInto(join(home, "across"), withStart("2016-01-01T01:30:00+03:00"));
+    const written = await writeInto(join(home, "across"), started("2016-01-01T01:30:00+03:00"));
 
     expect(relative(join(home, "across"), written.path)).toMatch(
       /^sessions\/2015\/12\/31\/rollout-2015-12-31T22-30-00-[0-9a-f-]{36}\.jsonl$/,
     );
-    await runCase(join(home, "past"), withStart("9999-12-31T23:59:59-02:00"), ["start_time"]);
-    await runCase(join(home, "text"), withStart("not-a-timestamp"), ["start_time"]);
+    await runCase(join(home, "past"), started("9999-12-31T23:59:59-02:00"), unnameable);
+    await runCase(join(home, "text"), started("not-a-timestamp"), unnameable);
     // Codex reads the start back in milliseconds and takes a count before 2020 as seconds, so one millisecond
     // before 1969-09-26T12:49:58.772Z leaves its calendar on resume (measured on the binary); the edge resumes.
-    const edge = await writeInto(join(home, "edge"), withStart("1969-09-26T12:49:58.772Z"));
+    const edge = await writeInto(join(home, "edge"), started("1969-09-26T12:49:58.772Z"));
 
     expect(relative(join(home, "edge"), edge.path)).toMatch(/^sessions\/1969\/09\/26\//);
-    await runCase(join(home, "early"), withStart("1969-09-26T12:49:58.771Z"), ["start_time"]);
+    await runCase(join(home, "early"), started("1969-09-26T12:49:58.771Z"), unnameable);
   });
 });
 
@@ -131,18 +147,27 @@ test("a start the name cannot spell on the first step is judged on the first ste
 
       return { ...root, trajectory: header, steps: [...steps] };
     });
+  // The steps rewritten, the session record's start, end, and rollup no longer derive from them, so each goes by
+  // its path beside the start the name cannot spell.
+  const session = [
+    "sessions[0].session.start_time",
+    "sessions[0].session.end_time",
+    "sessions[0].session.final_metrics",
+  ];
   await withHome(async (home) => {
     await runCase(join(home, "both-far"), withSteps([response(far, false), response(far, true)]), [
       "steps[0]",
       "steps[1].start_time",
+      ...session,
     ]);
     await runCase(
       join(home, "second-far"),
       withSteps([response("2026-03-04T09:00:00Z", false), response(far, true)]),
-      ["steps[0]", "steps[1].start_time"],
+      ["steps[0]", "steps[1].start_time", ...session],
     );
     await runCase(join(home, "first-far"), withSteps([response(far, true), response(far, true)]), [
       "steps[0].start_time",
+      ...session,
     ]);
   });
 });
@@ -519,14 +544,16 @@ test("an agent step whose call has no marker in its content is refused by the ca
     },
   ]);
   const last = stepsOf(document).length - 1;
+  // The appended response moves the session record's rollup, which the fixture declares, so it goes too.
+  const refused = [`steps[${last}].actions[1]`, "sessions[0].session.final_metrics"];
   await withHome(async (home) => {
     const error = await refusalOf(document, home);
     expect(error).toBeInstanceOf(UnsupportedFieldsError);
-    expect((error as UnsupportedFieldsError).paths).toEqual([`steps[${last}].actions[1]`]);
+    expect((error as UnsupportedFieldsError).paths).toEqual(refused);
 
     const reduced = {
       ...document,
-      trajectory: withoutFields(document.trajectory, [`steps[${last}].actions[1]`]),
+      trajectory: withoutFields(document.trajectory, refused),
     };
     const written = await writeInto(home, reduced);
     const calls = items(written.lines).filter((item) => item.type === "function_call");
@@ -688,6 +715,11 @@ test("an action output part the store has no form for is refused by its path, no
       {
         path: "steps[2].actions[0].output",
         why: "none of it would stand, so it goes whole; [0]: a tool output holds text and images alone",
+      },
+      // The appended step moves the session record's rollup, which the fixture declares.
+      {
+        path: "sessions[0].session.final_metrics",
+        why: "the file derives it (a header's from its steps, a session's from the trajectories that name it), and this value differs from that derivation",
       },
     ]);
   });

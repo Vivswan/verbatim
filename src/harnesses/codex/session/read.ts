@@ -463,7 +463,9 @@ export async function read(path: string): Promise<SessionDocument> {
 
   const document: AtifTrajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
-    sessions: [{ type: "session", session_id: meta.id, session: { start_time: meta.timestamp } }],
+    // The session record declares nothing the file derives (its times and rollup); this plug-in maps no rollout
+    // field to the rest of it.
+    sessions: [{ type: "session", session_id: meta.id, session: {} }],
     trajectories: [trajectory],
     extensions: [
       {

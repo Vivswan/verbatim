@@ -32,6 +32,7 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import { fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import {
+  SESSION_DERIVED,
   type SessionDocument,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
@@ -46,7 +47,7 @@ import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, withoutKeys } from "../../../../src/shared/json.ts";
 import { derivedOf } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
@@ -744,7 +745,7 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
   return cases;
 }
 
-/** The document with one trajectory record replaced; the root's title and start time also stand on the session record, which the reader derives from the same row. */
+/** The document with one trajectory record replaced; the root's title also stands on the session record, which the reader gives from the same row. */
 function withTrajectory(
   document: SessionDocument,
   at: number,
@@ -757,11 +758,10 @@ function withTrajectory(
   const sessions = document.trajectory.sessions.map((session) => {
     if (session.session_id !== entry?.trajectory_id) return session;
 
-    const { title: _title, start_time: _start, ...rest } = session.session;
+    const { title: _title, ...rest } = session.session;
     const title = trajectory.title === undefined ? {} : { title: trajectory.title };
-    const start = trajectory.start_time === undefined ? {} : { start_time: trajectory.start_time };
 
-    return { ...session, session: { ...rest, ...title, ...start } };
+    return { ...session, session: { ...rest, ...title } };
   });
 
   return { ...document.trajectory, sessions, trajectories };
@@ -1843,9 +1843,15 @@ for (const entry of CASES) {
   }, 30_000);
 }
 
-test("a foreign document with every optional field present reads back as itself plus the namespace", async () => {
+test("a foreign document with every optional field present reads back as itself plus the namespace, the session record's derived fields left to the file", async () => {
   const document = FOREIGN;
   const back = FOREIGN_STORED;
-  expect(stripNamespace(back.trajectory)).toEqual(document.trajectory);
+  // The record's declared start equals the file's derivation, so the writer passes it, and the reader declares
+  // none: the file fills the session's start, end, and rollup on `from`.
+  const sessions = document.trajectory.sessions.map((record) => ({
+    ...record,
+    session: withoutKeys(record.session, SESSION_DERIVED),
+  }));
+  expect(stripNamespace(back.trajectory)).toEqual({ ...document.trajectory, sessions });
   expect([...back.blobs.keys()]).toEqual([...document.blobs.keys()]);
 });

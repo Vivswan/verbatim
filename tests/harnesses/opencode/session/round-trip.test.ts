@@ -116,14 +116,11 @@ test("a document written to an ATIF file and parsed back, the derived fields the
     if (root === undefined) throw new Error("the fixture has no trajectory");
 
     // The session row's start precedes its first message, as a live session's does; the file's rollups count
-    // from it, and the writer must derive them the same way.
+    // from it (the session record's too, which the reader leaves to the file), and the writer must derive them
+    // the same way.
     const earlier = new Date(Date.parse(root.trajectory.start_time ?? "") - 1000).toISOString();
     const document = {
       ...stored.trajectory,
-      sessions: stored.trajectory.sessions.map((record) => ({
-        ...record,
-        session: { ...record.session, start_time: earlier },
-      })),
       trajectories: [
         { ...root, trajectory: { ...root.trajectory, start_time: earlier } },
         ...others,
@@ -156,9 +153,12 @@ test("from(to(x)) is x plus verbatim's namespace, and the session title the harn
     if (session === undefined || entry === undefined)
       throw new Error("the fresh document is short");
 
+    // The session record's declared start equals the file's derivation, so the writer passes it, and the reader
+    // leaves it to the file: the record comes back with the title the row got and nothing else.
+    const { start_time: _start, ...declared } = session.session;
     expect(stripNamespace(back.trajectory)).toEqual({
       ...FRESH_TRAJECTORY,
-      sessions: [{ ...session, session: { ...session.session, title: SESSION_TITLE } }],
+      sessions: [{ ...session, session: { ...declared, title: SESSION_TITLE } }],
       trajectories: [{ ...entry, trajectory: { ...entry.trajectory, title: SESSION_TITLE } }],
     });
     expect(back.blobs.size).toBe(0);

@@ -163,6 +163,8 @@ const DUPLICATE_MESSAGE_ID =
 const REPEATED_PART_PLACE =
   "a part record before this one in content order already names this place (a row's ordinal, or an inline item's index), so the writer would number this one afresh; a record without its place is none the reader wrote";
 const ONE_DIRECTORY = "the store holds one directory";
+const ONE_TITLE =
+  "the session row has one title column, which the session record's title fills; this one differs from it";
 const ONE_TEXT = "the store holds a user message as one text, then its attachments";
 const NO_TEXT =
   "the store holds a user message as one text, then its attachments; this step has no text";
@@ -942,6 +944,20 @@ function knownHeader(out: Out, header: Trajectory, at: FieldKey[]): void {
   }
 }
 
+// The root's row is the session's, and its title column takes the session record's title first (the reader gives
+// the column back on the record and on the root alike), so a root title beside another on the record has no
+// column and goes by its path; with no title on the record the root's fills the column.
+function checkSessionTitle(out: Out, document: AtifTrajectory, root: number): void {
+  // A record title the column would not give back (the store's one string rule) is the encoding rule's, and
+  // fills nothing.
+  const record = document.sessions[0]?.session.title;
+  const own = document.trajectories[root]?.trajectory.title;
+  const carried = record !== undefined && uncarriedValue(record) === undefined;
+  if (carried && own !== undefined && own !== record) {
+    refuseField(out, [...trajectoryKeys(document, root), "title"], ONE_TITLE);
+  }
+}
+
 // The record kind the reader hangs on a step: a user, an assistant, or a compaction row's; none for a system step
 // with no compaction, which has no row and goes whole.
 function stepRecordKind(step: Step): RecordKind | undefined {
@@ -1246,7 +1262,8 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
   }
   heldSwitches(out, document, walked);
   knownMessageIds(out, document, walked);
-  refuseDocumentRecords(out, document);
+  checkSessionTitle(out, document, root);
+  refuseDocumentRecords(out, document, { session: ["title"] });
   // The leaf check runs on the document as given, the records already named skipped, so a reason says what was
   // given (a record set aside is no empty payload).
   refuseEncoding(out, given, ENCODING);

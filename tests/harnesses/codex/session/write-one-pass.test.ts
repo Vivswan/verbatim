@@ -195,6 +195,10 @@ function withOutputOrdinal(step: Step, ordinal: number): Step {
 
 // The store tells two responses apart by the usage record or the output between them, and an output line
 // carries a call's end: an output whose every part goes is no output, on the pass that drops the parts.
+// The foreign fixture's session record declares the end and the rollup its own steps derive; a case that rewrites
+// the steps moves both, so the shared derived rule names them beside what the case states.
+const SESSION_MOVED = ["sessions[0].session.end_time", "sessions[0].session.final_metrics"];
+
 test("an output whose every part goes is no output on the first pass: the response before another goes whole, and a call's end has no line", async () => {
   const document = await read(join(FIXTURES, "tool-calls.jsonl"));
   const steps = stepsOf(document);
@@ -308,8 +312,12 @@ test("the base text is the surviving steps' own: a marked base part on a step th
   const apart = withSteps(given, () => [{ source: "agent", content: [marked] }, counted, victim]);
   const byText = withSteps(given, () => [{ source: "user", content: [marked, block] }, victim]);
   await withHome(async (home) => {
-    await runCase(join(home, "apart"), apart, ["steps[0]", "steps[2].content"]);
-    await runCase(join(home, "by-text"), byText, ["steps[0]", "steps[1].content"]);
+    await runCase(join(home, "apart"), apart, ["steps[0]", "steps[2].content", ...SESSION_MOVED]);
+    await runCase(join(home, "by-text"), byText, [
+      "steps[0]",
+      "steps[1].content",
+      ...SESSION_MOVED,
+    ]);
   });
 });
 
@@ -417,7 +425,7 @@ test("a user step of blocks under a marked base part goes, and the next step, ju
     { source: "user", content: [{ type: "text", text: "Base A" }, block] },
   ]);
   await withHome(async (home) => {
-    await runCase(home, document, ["steps[0]"]);
+    await runCase(home, document, ["steps[0]", ...SESSION_MOVED]);
   });
 });
 
@@ -573,7 +581,7 @@ test("a marked base step that goes by its own text does not take an earlier step
     { source: "user", content: [marked, block] },
   ]);
   await withHome(async (home) => {
-    await runCase(home, document, ["steps[1]"]);
+    await runCase(home, document, ["steps[1]", ...SESSION_MOVED]);
   });
 });
 
@@ -749,22 +757,29 @@ test("a marked uncounted response goes by the response that would follow it once
     counted,
   ]);
   await withHome(async (home) => {
-    await runCase(join(home, "marked-separator"), markedSeparator, ["steps[1]", "steps[2]"]);
+    await runCase(join(home, "marked-separator"), markedSeparator, [
+      "steps[1]",
+      "steps[2]",
+      ...SESSION_MOVED,
+    ]);
     await runCase(join(home, "marked-block-separator"), markedBlockSeparator, [
       "steps[1]",
       "steps[2]",
+      ...SESSION_MOVED,
     ]);
     // The cloned separator stands under the mirror and keeps the two responses apart; the marked part on the
     // model's step goes by its path, since an assistant message is never marked on read.
     await runCase(join(home, "cloned-separator"), clonedSeparator, [
       "steps[1].content[0].extensions",
+      ...SESSION_MOVED,
     ]);
-    await runCase(join(home, "user-first"), userFirst, ["steps[1]", "steps[2]"]);
+    await runCase(join(home, "user-first"), userFirst, ["steps[1]", "steps[2]", ...SESSION_MOVED]);
     // The harness step's unmarked copy of the mirror reads back as the base part, so it goes by its path; the
     // step and its additional_tools record stand.
     await runCase(join(home, "system-first"), systemFirst, [
       "steps[0].content",
       "steps[1]",
+      ...SESSION_MOVED,
       "steps[2]",
     ]);
   });
@@ -798,8 +813,8 @@ test("a marked base part whose text is not the settled base text is refused by i
   const other = withSteps(given, () => [baseStep("Base A"), baseStep("Base X"), counted]);
   const same = withSteps(given, () => [baseStep("Base A"), baseStep("Base A"), counted]);
   await withHome(async (home) => {
-    await runCase(join(home, "other"), other, ["steps[1].content[0].extensions"]);
-    await runCase(join(home, "same"), same, []);
+    await runCase(join(home, "other"), other, ["steps[1].content[0].extensions", ...SESSION_MOVED]);
+    await runCase(join(home, "same"), same, SESSION_MOVED);
   });
 });
 
@@ -933,11 +948,19 @@ test("a base mark the writer cannot write as the base goes by the mark's path, i
     await runCase(join(home, "before-doomed"), beforeDoomed, [
       "steps[0].content[0].extensions",
       "steps[1]",
+      ...SESSION_MOVED,
     ]);
-    await runCase(join(home, "alone"), alone, ["steps[0].content[0].extensions"]);
-    await runCase(join(home, "beside"), beside, ["steps[0].content[0].extensions"]);
+    await runCase(join(home, "alone"), alone, ["steps[0].content[0].extensions", ...SESSION_MOVED]);
+    await runCase(join(home, "beside"), beside, [
+      "steps[0].content[0].extensions",
+      ...SESSION_MOVED,
+    ]);
+    // The retained mark rides on the fixture's own steps, so the record's end and rollup still derive.
     await runCase(join(home, "retained"), retained, [`steps[${user}].content[0].extensions`]);
-    await runCase(join(home, "pictured"), pictured, ["steps[1].content[0].extensions"]);
+    await runCase(join(home, "pictured"), pictured, [
+      "steps[1].content[0].extensions",
+      ...SESSION_MOVED,
+    ]);
     await runCase(join(home, "marker"), markedMarker, [
       `steps[${called}].content[${markerAt}].extensions`,
     ]);
@@ -1063,7 +1086,7 @@ test("a step whose dropped base mark uncovers a user-role block is judged as tha
     { source: "user", content: [{ type: "text", text: "Hi" }] },
   ]);
   await withHome(async (home) => {
-    await runCase(home, document, ["steps[1]"]);
+    await runCase(home, document, ["steps[1]", ...SESSION_MOVED]);
   });
 });
 
@@ -1091,9 +1114,15 @@ test("an injected mark the reader would not give back goes by the mark's path: a
     { source: "user", content: [{ type: "text", text: "Hi" }] },
   ]);
   await withHome(async (home) => {
-    await runCase(join(home, "on-model"), onModel, ["steps[1].content[0].extensions"]);
-    await runCase(join(home, "unopened"), unopened, ["steps[0].content[0].extensions"]);
-    await runCase(join(home, "borne-out"), borneOut, []);
+    await runCase(join(home, "on-model"), onModel, [
+      "steps[1].content[0].extensions",
+      ...SESSION_MOVED,
+    ]);
+    await runCase(join(home, "unopened"), unopened, [
+      "steps[0].content[0].extensions",
+      ...SESSION_MOVED,
+    ]);
+    await runCase(join(home, "borne-out"), borneOut, SESSION_MOVED);
   });
 });
 

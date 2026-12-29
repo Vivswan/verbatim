@@ -27,6 +27,16 @@ export function parsedObject(text: string): JsonObject | undefined {
   }
 }
 
+/** The record less the keys named, the rest shared. */
+export function withoutKeys<T extends object, K extends string>(
+  record: T,
+  keys: readonly K[],
+): Omit<T, K> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => !(keys as readonly string[]).includes(key)),
+  ) as Omit<T, K>;
+}
+
 /** A record's own value at `key`: a key the record lacks is absent, whatever its prototype answers (`__proto__`). */
 export function ownValue(record: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;

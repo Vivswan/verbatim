@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import { exemplars } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   FOREIGN_ATIF,
   FULL_SESSION,
@@ -58,7 +59,11 @@ test("identity and content are blanked, the harness's other fields kept, the res
 
 test("the extracted exemplars are enough to write a document from another harness, which reads back whole", async () => {
   const got = await exemplars(files);
-  const { document } = readAtifFile(FOREIGN_ATIF);
+  // The foreign session record's title has no row of this plug-in's (refused by its path, round-trip.test.ts);
+  // less it, the exemplars carry the rest.
+  const document = withoutFields(readAtifFile(FOREIGN_ATIF).document, [
+    "sessions[0].session.title",
+  ]);
   await withScratch((home) => {
     const written = writeChecked(
       { trajectory: document, blobs: new Map() },
