@@ -20,6 +20,7 @@ import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
 import { cacheRoot, keptDir } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
 import { nonsenseClaude } from "../cli/app/nonsense-claude.ts";
+import { onPath } from "../e2e/helpers/binary.ts";
 import { exampleProfile } from "../helpers/profiles.ts";
 
 let cache: string;
@@ -50,24 +51,18 @@ test("harnesses lists the registry in order with each binary's state: the exampl
 // A `claude` on PATH whose --version prints no version fails claude-code's probe; the listing still reports the
 // example before it and codex after it, and the failure is that row's state with the probe's message.
 test("a probe that fails between two that succeed is one row's state, not the listing's end", async () => {
-  const previousPath = process.env.PATH;
-  process.env.PATH = nonsenseClaude(cache).env.PATH;
-  try {
-    const statuses = await harnesses();
+  const statuses = await onPath(nonsenseClaude(cache).env.PATH, () => harnesses());
 
-    expect(statuses.map((status) => [status.name, status.binary.state])).toEqual([
-      ["example", "installed"],
-      ["claude-code", "failed"],
-      ["codex", "absent"],
-      ["opencode", "absent"],
-      ["antigravity", "absent"],
-    ]);
-    expect(statuses[1]?.binary).toMatchObject({
-      message: expect.stringContaining("not a version"),
-    });
-  } finally {
-    process.env.PATH = previousPath;
-  }
+  expect(statuses.map((status) => [status.name, status.binary.state])).toEqual([
+    ["example", "installed"],
+    ["claude-code", "failed"],
+    ["codex", "absent"],
+    ["opencode", "absent"],
+    ["antigravity", "absent"],
+  ]);
+  expect(statuses[1]?.binary).toMatchObject({
+    message: expect.stringContaining("not a version"),
+  });
 });
 
 test("inventory lists the profiles stored and the binaries kept, by plug-in in registry order", async () => {

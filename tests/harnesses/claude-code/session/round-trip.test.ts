@@ -24,11 +24,7 @@ import {
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
-import {
-  type SessionDocument,
-  UnsupportedFieldsError,
-  withoutFields,
-} from "../../../../src/harnesses/contract/records.ts";
+import { type SessionDocument, withoutFields } from "../../../../src/harnesses/contract/records.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,
@@ -47,6 +43,7 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
+import { refusedFields } from "./refusal-cases.ts";
 
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])]);
@@ -116,18 +113,6 @@ function withMainSteps(
       trajectories: [{ ...main, steps: edit(main.steps) }, ...rest],
     },
   };
-}
-
-/** The typed refusal a write gives, as its fields. */
-function refusedFields(run: () => unknown): readonly { path: string; why: string }[] {
-  try {
-    run();
-  } catch (error) {
-    if (error instanceof UnsupportedFieldsError) return error.fields;
-    throw error;
-  }
-
-  throw new Error("written, though the store has no place for a field of it");
 }
 
 test("to(from(s)) writes the session, its sidechain, and the sidechain's meta byte for byte", async () => {

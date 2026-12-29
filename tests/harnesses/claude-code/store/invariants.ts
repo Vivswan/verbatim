@@ -10,7 +10,6 @@ import type { AtifTrajectory, Step } from "../../../../src/atif/document/records
 import type { ReferenceField } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   isChainKind,
-  META_CALL_FIELD,
   RESULT_CALL_FIELD,
   RESULT_SOURCE_FIELD,
   referencesOf,
@@ -18,6 +17,9 @@ import {
 
 // The chain row kind that carries each block kind; a wire message a side row carries is not a row of the chain.
 const BLOCK_ROWS = { tool_use: "assistant", tool_result: "user" } as const;
+
+// The one field of a sidechain's meta file that names the call that spawned it.
+const META_CALL_FIELD = "toolUseId";
 
 type Json = Record<string, unknown>;
 

@@ -22,6 +22,7 @@ import { join, relative } from "node:path";
 import { create } from "tar";
 import { launch } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
+import { onPath } from "../../../e2e/helpers/binary.ts";
 
 const SESSION = "00000000-0000-4000-8000-000000000001";
 // The directory the platform package names for each platform: the spec the launcher's selection must meet.
@@ -55,16 +56,10 @@ async function withDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
+// withRegistry stubs the registry variable for its test; the file restores the environment after each.
 afterEach(() => {
   vi.unstubAllEnvs();
 });
-
-/** The PATH for one lookup; the file's afterEach restores the environment. */
-async function withPath<T>(path: string, run: () => Promise<T>): Promise<T> {
-  vi.stubEnv("PATH", path);
-
-  return await run();
-}
 
 test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, and names both homes", async () => {
   await withDir(async (home) => {
@@ -96,11 +91,11 @@ test("binary reads the version of the codex on PATH; none when PATH has no codex
   await withDir(async (dir) => {
     const path = fakeCodex(dir);
 
-    expect(await withPath(dir, () => launch.binary())).toEqual({ path, version: "9.9.9" });
-    expect(await withPath(join(dir, "empty"), () => launch.binary())).toBeUndefined();
+    expect(await onPath(dir, () => launch.binary())).toEqual({ path, version: "9.9.9" });
+    expect(await onPath(join(dir, "empty"), () => launch.binary())).toBeUndefined();
 
     fakeCodex(dir, 0, "something else");
-    await expect(withPath(dir, () => launch.binary())).rejects.toThrow(
+    await expect(onPath(dir, () => launch.binary())).rejects.toThrow(
       "printed something else, not a version",
     );
   });
@@ -112,7 +107,7 @@ test("binary reports a codex whose --version exits non-zero, rather than saying 
     writeFileSync(path, "#!/bin/sh\necho 'broken install' >&2\nexit 3\n");
     chmodSync(path, 0o755);
 
-    await expect(withPath(dir, () => launch.binary())).rejects.toThrow(
+    await expect(onPath(dir, () => launch.binary())).rejects.toThrow(
       `${path} --version exited 3: broken install`,
     );
   });
@@ -309,7 +304,7 @@ test("fetch unpacks the platform package the registry serves, picks this platfor
       // The link at the folder's top is relative, so the folder can be copied or moved whole; with the folder
       // first on PATH, `binary` finds the fetched executable through it.
       expect(readlinkSync(join(into, "codex"))).toBe(relative(into, binary.path));
-      expect(await withPath(into, () => launch.binary())).toEqual({
+      expect(await onPath(into, () => launch.binary())).toEqual({
         path: join(into, "codex"),
         version: FETCHED,
       });

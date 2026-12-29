@@ -45,9 +45,10 @@ function isRunnerFailure(error: unknown): boolean {
   return typeof code === "string" && !NETWORK_CODES.has(code);
 }
 
-async function onPath<T>(dir: string, look: () => Promise<T>): Promise<T> {
+/** `look` with `path` as the PATH, the launcher's restored after, whatever `look` does. */
+export async function onPath<T>(path: string, look: () => Promise<T>): Promise<T> {
   const previous = process.env.PATH;
-  process.env.PATH = pathWith(dir);
+  process.env.PATH = path;
   try {
     return await look();
   } finally {
@@ -70,7 +71,7 @@ export async function resolveBinary(
   pin: string,
   dir: string,
 ): Promise<Resolution> {
-  const installed = await onPath(dir, () => plugin.launch.binary());
+  const installed = await onPath(pathWith(dir), () => plugin.launch.binary());
   if (installed !== undefined && installed.version === pin) return { binary: installed };
 
   rmSync(dir, { recursive: true, force: true });
@@ -82,7 +83,7 @@ export async function resolveBinary(
     return { unavailable: error instanceof Error ? error.message : String(error) };
   }
 
-  const found = await onPath(dir, () => plugin.launch.binary());
+  const found = await onPath(pathWith(dir), () => plugin.launch.binary());
   if (found === undefined || !within(dir, found.path)) {
     throw new Error(
       `${plugin.name}@${pin}: the binary fetched into ${dir} is not the one the plug-in finds`,

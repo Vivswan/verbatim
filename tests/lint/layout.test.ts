@@ -41,9 +41,9 @@ function under(folder: string, roots: readonly string[]): boolean {
   return roots.some((root) => folder === root || folder.startsWith(`${root}/`));
 }
 
-/** The name an entry adds to its folder's listing: `x.ts` and `x.test.ts` are one name, a folder is its own. */
+/** The name an entry adds to its folder's listing: `x.test.ts` counts as `x.ts`; any other entry is its own. */
 function nameOf(entry: Dirent): string {
-  return entry.isDirectory() ? entry.name : entry.name.replace(/(\.test)?\.[^.]+$/, "");
+  return entry.isDirectory() ? entry.name : entry.name.replace(/\.test\.ts$/, ".ts");
 }
 
 function testFilesUnder(root: string): string[] {
@@ -112,16 +112,17 @@ test(`no folder under src/ or tests/ lists more than ${CAP} names`, () => {
 });
 
 // One drift each: a test under src/, a source folder with no mirror, a tests folder with no source, a folder of
-// files and folders, a ninth name. Beside them what the exemptions pass: nine mirrored folders under each root, a
-// mirror of eight modules with their eight tests, a helper folder, and a fixture tree of files, folders, and a
-// nine-entry folder.
+// files and folders, a ninth name (a data file sharing a module's stem). Beside them what the exemptions pass: nine
+// mirrored folders under each root, a mirror of eight modules with their eight tests, a helper folder, and a fixture
+// tree of files, folders, and a nine-entry folder.
 function plant(root: string): void {
   const files = [
     "src/mixed/a.ts",
     "src/mixed/inner/b.ts",
     "src/mixed/stray.test.ts",
     "src/alone/a.ts",
-    ...Array.from({ length: CAP + 1 }, (_, i) => `src/wide/n${i}.ts`),
+    ...Array.from({ length: CAP }, (_, i) => `src/wide/n${i}.ts`),
+    "src/wide/n0.json",
     ...Array.from({ length: CAP + 1 }, (_, i) => `src/root${i}/a.ts`),
     "tests/mixed/a.test.ts",
     "tests/mixed/inner/b.test.ts",

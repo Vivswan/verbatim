@@ -59,6 +59,7 @@ import {
   injectedOf,
   responseBlocks,
 } from "../store/parts.ts";
+import { isSidechainOf } from "./identities.ts";
 import { sessionPath } from "./locate.ts";
 import { rowKindOf, sidechainDestination, type TurnRowKind, turnRowOf } from "./retained.ts";
 import { unsupportedFields } from "./unsupported.ts";
@@ -1115,8 +1116,7 @@ export function writeSession(
   const pending: Pending[] = [{ path, text: () => writeRows(path, rows) }];
   const sidechainDir = join(dirname(path), sessionId);
   for (const trajectory of document.trajectory.trajectories) {
-    if (trajectory === main || trajectory.trajectory.parent_trajectory_id !== main.trajectory_id)
-      continue;
+    if (!isSidechainOf(main, trajectory)) continue;
 
     pending.push(
       ...sidechainFiles(trajectory, sidechainDir, {

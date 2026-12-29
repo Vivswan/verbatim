@@ -51,6 +51,8 @@ const SESSIONS = "sessions";
 const TRAJECTORIES = "trajectories";
 const HEADER = "trajectory";
 const STEPS = "steps";
+const TRAJECTORY_ID = "trajectory_id";
+const SESSION_ID = "session_id";
 const MAX_PASSES = 100;
 const EXTENSIONS = "extensions";
 
@@ -607,8 +609,8 @@ export function trajectoryKeys(document: AtifTrajectory, index: number): FieldKe
 
 // Where a path's keys sit: on the document itself (`meta`, `sessions[i]`, `extensions[i]`), or in a trajectory
 // record, `trajectories[k]` or the root's by default, with the keys inside it; there `steps` names the steps,
-// `trajectory` after an explicit `trajectories[k]` the header outright (the document's own keys), and any other
-// first key a field of the header, as the grammar reads it.
+// `trajectory_id` and `session_id` the record's own ids, `trajectory` after an explicit `trajectories[k]` the header
+// outright (the document's own keys), and any other first key a field of the header, as the grammar reads it.
 function placeOf(
   keys: readonly FieldKey[],
 ): readonly [record: number | undefined, inside: readonly FieldKey[]] | undefined {
@@ -619,7 +621,11 @@ function placeOf(
   const record = first === TRAJECTORIES && typeof second === "number" ? second : undefined;
   const inside = record === undefined ? keys : keys.slice(2);
   const [section] = inside;
-  const named = section === STEPS || (section === HEADER && record !== undefined);
+  const named =
+    section === STEPS ||
+    section === TRAJECTORY_ID ||
+    section === SESSION_ID ||
+    (section === HEADER && record !== undefined);
 
   return [record, section === undefined || named ? inside : [HEADER, ...inside]];
 }
@@ -627,8 +633,8 @@ function placeOf(
 /**
  * The keys a path names on the document: the header (`meta`), a session or extension record by its index, else a
  * trajectory record, bare for the root and under `trajectories[k]` otherwise; inside the record, `steps` names
- * its steps and every other key a field of its header (`extensions["ns"]` the root's map, `extensions[i]` a
- * document record).
+ * its steps, `trajectory_id` and `session_id` its own ids, and every other key a field of its header
+ * (`extensions["ns"]` the root's map, `extensions[i]` a document record).
  *
  * @throws {Error} the text is not a path in the grammar
  */
@@ -1147,7 +1153,8 @@ export function refuseUnwrittenNamespace(
   }
 }
 
-// The grammar's spelling of a path's keys, the inverse of `documentKeys` on the same document.
+// The grammar's spelling of a path's keys, the inverse of `documentKeys` on the same document: the header's own key
+// stays implicit; the steps and the record's ids keep theirs.
 function pathOfKeys(document: AtifTrajectory, keys: readonly FieldKey[]): string {
   const [first, index, section, ...rest] = keys;
   if (first !== TRAJECTORIES || typeof index !== "number" || section === undefined) {
@@ -1156,7 +1163,7 @@ function pathOfKeys(document: AtifTrajectory, keys: readonly FieldKey[]): string
 
   const at = trajectoryKeys(document, index);
 
-  return section === STEPS ? fieldPath(...at, STEPS, ...rest) : fieldPath(...at, ...rest);
+  return section === HEADER ? fieldPath(...at, ...rest) : fieldPath(...at, section, ...rest);
 }
 
 // Whether keys are at or under a path `out` already names, so a later rule names nothing twice or beneath.

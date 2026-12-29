@@ -9,7 +9,6 @@ import { join, resolve } from "node:path";
 import {
   fillProfile,
   fillPrompt,
-  fillRequest,
   fillSlots,
   findSlots,
   localDate,
@@ -41,13 +40,6 @@ const VALUES: SlotValues = {
   git: "false",
   "token-budget": "190000",
   timezone: "Europe/Paris",
-};
-const REQUEST = {
-  harness: { name: "example", version: "1" },
-  model: "{model}",
-  system: [{ text: "cwd {cwd}", extras: { cache: { note: "{date}" } } }],
-  messages: [{ role: "user" as const, parts: [{ type: "text" as const, text: "{home}/x" }] }],
-  params: { max_tokens: 1 },
 };
 // The specimen: the opencode profile fixture's prompt, whose git line the harness prints as `no`, and a sentence of
 // its edit tool's description, where `no` is a word.
@@ -259,16 +251,14 @@ test("fillPrompt fills around the unstable spans and moves them to the filled of
   });
 });
 
-test("fillRequest keeps a property named __proto__, as a provider body may carry one", () => {
+test("fillProfile keeps a property named __proto__ in a measured request body, as a provider body may carry one", () => {
   const extras = JSON.parse('{"__proto__": {"note": "{cwd}"}, "plain": "{cwd}"}') as JsonObject;
-  const request = { ...REQUEST, params: { max_tokens: 1, extras } };
+  const profile = { ...MEASURED, request: { turn: { extras }, compact: null } };
 
-  const filled = fillRequest(request, ["cwd"], VALUES) as unknown as {
-    params: { extras: Record<string, unknown> };
-  };
+  const filled = fillProfile(profile, VALUES);
 
-  expect(Object.keys(filled.params.extras)).toEqual(["__proto__", "plain"]);
-  expect(JSON.stringify(filled.params.extras)).toBe(
+  expect(Object.keys(filled.request.turn.extras)).toEqual(["__proto__", "plain"]);
+  expect(JSON.stringify(filled.request.turn.extras)).toBe(
     '{"__proto__":{"note":"/tmp/probe/work"},"plain":"/tmp/probe/work"}',
   );
 });
@@ -307,18 +297,6 @@ test("a prompt that already holds a marker is refused rather than misfilled", ()
 test("localDate prints the local calendar day with two-digit month and day", () => {
   expect(localDate(new Date(2026, 0, 2, 23, 59))).toBe("2026-01-02");
   expect(localDate(new Date(2026, 11, 27))).toBe("2026-12-27");
-});
-
-test("fillRequest fills markers in every string of a request and nothing else", () => {
-  const request = REQUEST;
-
-  expect(fillRequest(request, ["cwd", "home", "model", "date"], VALUES)).toEqual({
-    harness: { name: "example", version: "1" },
-    model: "probe-model-7",
-    system: [{ text: "cwd /tmp/probe/work", extras: { cache: { note: "2026-01-02" } } }],
-    messages: [{ role: "user", parts: [{ type: "text", text: "/tmp/probe/home/x" }] }],
-    params: { max_tokens: 1 },
-  });
 });
 
 test("profileSlots is every slot marked in the prompt or anywhere in the measured fields, in rule order", () => {

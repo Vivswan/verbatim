@@ -1,7 +1,8 @@
-// The action shapes the store cannot hold, each with the path under its step and the words both the writer and
-// the derivation refuse it by. One table, exercised on both paths, so a shape that slips past one of them while the
-// other refuses it shows up. The edited step is the second of the root trajectory: one action, named by its second
-// part. The writer names the path in the one grammar (the root bare); the derivation spells the step's path itself.
+// The action shapes the store cannot hold: for each, the path under its step and the words the writer and the
+// derivation both refuse it by, in the one grammar (the root's paths bare). One table, exercised on both paths, so a
+// shape that slips past one of them while the other refuses it shows up.
+//
+// The edited step is the second of the root trajectory: one action, named by its second part.
 import { setIn } from "@thi.ng/paths";
 import type { Action, AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 
@@ -86,8 +87,8 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
 ];
 
 /**
- * The root naming a parent, refused on write at its bare path and on derive under the root's own spelling, by one
- * reason: the edit of the document, the field, and why.
+ * The root naming a parent, refused on write and on derive at its bare path, by one reason: the edit of the
+ * document, the field, and why.
  */
 export const PARENTED_ROOT = {
   edit: (trajectory: AtifTrajectory): AtifTrajectory => {

@@ -62,9 +62,7 @@ function spelledId(trajectory: AtifTrajectory): SpelledId {
     return { path: fieldPath("sessions", 0, "session_id"), id: session.session_id };
   }
 
-  const index = trajectory.trajectories.indexOf(root);
-
-  return { path: fieldPath("trajectories", index, "trajectory_id"), id: root.trajectory_id };
+  return { path: "trajectory_id", id: root.trajectory_id };
 }
 
 /**

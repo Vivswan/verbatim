@@ -5,7 +5,6 @@
 import { existsSync } from "node:fs";
 import { platform } from "node:os";
 import { basename, join } from "node:path";
-import type { Request } from "../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import type { ProfileFields, Prompt, SlotName, SlotSite, Span } from "../store/records.ts";
 
@@ -411,21 +410,6 @@ export function profileSlots(profile: MeasuredFields): SlotName[] {
   const found = markersIn(measured(profile), new Set<SlotName>());
 
   return SLOT_NAMES.filter((name) => found.has(name));
-}
-
-/**
- * Fill the slots in every string of a JSON-shaped record a plug-in clones from a profile, the system blocks and the
- * injected blocks alike; never a record that carries the document's own words.
- *
- * @throws {Error} a slot the profile lists has no value here, or an empty one
- */
-export function fillRequest(
-  request: Request,
-  slots: readonly SlotName[],
-  values: SlotValues,
-  render: SlotRenderer = sameText,
-): Request {
-  return fillLeaf(request, { text: "", slots }, values, render) as Request;
 }
 
 /**

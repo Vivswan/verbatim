@@ -357,7 +357,7 @@ test.each([
     expect([outcome.code, outcome.stdout, outcome.stderr]).toEqual([
       1,
       "",
-      'verbatim to: example cannot write trajectories[0].trajectory_id: the session id "team/run" is not one path segment of plain characters; the store names the session\'s file by it\n',
+      'verbatim to: example cannot write trajectory_id: the session id "team/run" is not one path segment of plain characters; the store names the session\'s file by it\n',
     ]);
     expect(existsSync(home)).toBe(false);
   },

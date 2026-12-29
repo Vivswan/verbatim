@@ -409,13 +409,13 @@ test("an overflowed compaction with no user turn after the last compaction is re
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
   expect(() => wire(overflowed(place.document, root.steps), { type: "compact" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].steps[9].metrics.input_tokens: the reply overflowed the context, so the compaction keeps the last user turn, and the history has none after its last compaction`,
+    `${HARNESS_NAME} cannot write steps[9].metrics.input_tokens: the reply overflowed the context, so the compaction keeps the last user turn, and the history has none after its last compaction`,
   );
 
   expect(() =>
     wire(withSteps(place.document, root.steps.slice(0, 9)), { type: "compact" }, place),
   ).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].steps[8]: the history ends on this completed compaction; the harness makes no compaction call for it`,
+    `${HARNESS_NAME} cannot write steps[8]: the history ends on this completed compaction; the harness makes no compaction call for it`,
   );
 
   const [failed, completed] = root.steps.slice(7, 9);
@@ -423,7 +423,7 @@ test("an overflowed compaction with no user turn after the last compaction is re
 
   const failedLast = [...root.steps.slice(0, 2), completed, failed];
   expect(() => wire(withSteps(place.document, failedLast), { type: "compact" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].steps[2]: the history ends on this completed compaction; the harness makes no compaction call for it`,
+    `${HARNESS_NAME} cannot write steps[2]: the history ends on this completed compaction; the harness makes no compaction call for it`,
   );
 });
 
@@ -467,7 +467,7 @@ test("the checkpoint's recent context carries every kept step from the one keepI
   expect(() =>
     wire(withSteps(place.document, [first, agent, keepsFirst]), { type: "user", text: "x" }, place),
   ).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].steps[1]: the compaction at trajectories[0].steps[2] keeps it, and it holds a tool call, an attachment, or a compaction`,
+    `${HARNESS_NAME} cannot write steps[1]: the compaction at steps[2] keeps it, and it holds a tool call, an attachment, or a compaction`,
   );
 });
 
@@ -489,7 +489,7 @@ test("a compaction whose keepID names no step before it is refused as unmeasured
     root.steps.filter((_step, index) => index !== 6),
   );
   expect(() => wire(moved, { type: "user", text: "x" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].steps[7].extensions.${VERBATIM_EXTENSION_NAMESPACE}.record.metadata.keepID: it names message `,
+    `${HARNESS_NAME} cannot write steps[7].extensions[${JSON.stringify(VERBATIM_EXTENSION_NAMESPACE)}].record.metadata.keepID: it names message `,
   );
 
   const compaction = root.steps[8];
@@ -630,9 +630,7 @@ test("a document naming no model anywhere, with no model slot, is refused by the
   const placement = { home: place.home, osHome: place.osHome, workspace: place.workspace };
   expect(() =>
     deriveRequest(nameless, PROFILE, { type: "user", text: "x" }, placement, {}),
-  ).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].trajectory.agent.model.name: neither it nor any step names a model`,
-  );
+  ).toThrow(`${HARNESS_NAME} cannot write agent.model.name: neither it nor any step names a model`);
 });
 
 for (const { name, edit, path, why } of ACTION_REFUSALS) {
@@ -644,7 +642,7 @@ for (const { name, edit, path, why } of ACTION_REFUSALS) {
     const steps = root.steps.slice(0, 2).map((step, index) => (index === 1 ? edit(step) : step));
     const document = withSteps(place.document, steps);
     expect(() => wire(document, { type: "user", text: "x" }, place)).toThrow(
-      `${HARNESS_NAME} cannot write trajectories[0].steps[1].${path}: ${why}`,
+      `${HARNESS_NAME} cannot write steps[1].${path}: ${why}`,
     );
   });
 }
@@ -709,7 +707,7 @@ test("an action without a result gets no tool_result, and a non-image attachment
   }));
   const withAudio = withSteps(place.document, audio);
   expect(() => wire(withAudio, { type: "user", text: "x" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].steps[0].content[1].type: the derivation sends no "audio" attachment`,
+    `${HARNESS_NAME} cannot write steps[0].content[1].type: the derivation sends no "audio" attachment`,
   );
 });
 
@@ -736,7 +734,7 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
       place,
     ),
   ).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].steps[0].content[1].source.digest: the blob under it does not hash to it`,
+    `${HARNESS_NAME} cannot write steps[0].content[1].source.digest: the blob under it does not hash to it`,
   );
 
   const [user, agent] = root.steps;
@@ -750,14 +748,14 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
   expect(() =>
     wire(withSteps(place.document, [user, bare]), { type: "user", text: "x" }, place),
   ).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].steps[1]: a system step without a compaction has no row in this store`,
+    `${HARNESS_NAME} cannot write steps[1]: a system step without a compaction has no row in this store`,
   );
 
   const userCompaction: Step = {
     ...user,
     compaction: { trigger: "auto", summary: "## Objective\n- x" },
   };
-  const refused = `${HARNESS_NAME} cannot write trajectories[0].steps[0].compaction: only a system step may carry a compaction in this store; this one's source is user`;
+  const refused = `${HARNESS_NAME} cannot write steps[0].compaction: only a system step may carry a compaction in this store; this one's source is user`;
   expect(() =>
     wire(withSteps(place.document, [userCompaction]), { type: "user", text: "x" }, place),
   ).toThrow(refused);
@@ -772,7 +770,7 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
   const parentedWire = () => wire(parented, { type: "user", text: "x" }, place);
   expect(parentedWire).toThrow(UnwritableDocumentError);
   expect(parentedWire).toThrow(
-    `${HARNESS_NAME} cannot write trajectories[0].trajectory.${PARENTED_ROOT.path}: ${PARENTED_ROOT.why}`,
+    `${HARNESS_NAME} cannot write ${PARENTED_ROOT.path}: ${PARENTED_ROOT.why}`,
   );
 });
 

@@ -77,9 +77,6 @@ export const RESULT_SOURCE_FIELD = "sourceToolAssistantUUID";
 /** The one field of a tool result block that names its call. */
 export const RESULT_CALL_FIELD = "tool_use_id";
 
-/** The one field of a sidechain's meta file that names the call that spawned it. */
-export const META_CALL_FIELD = "toolUseId";
-
 /**
  * Every field of an assistant row the 2.1.353 store writes, classified. A row rendered for a block no recorded row
  * stood for takes the response's first row's response and identity fields and nothing else, so a field this roster

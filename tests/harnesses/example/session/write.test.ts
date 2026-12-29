@@ -106,7 +106,7 @@ const NESTED: readonly { spelledBy: string; trajectory: AtifTrajectory; path: st
       sessions: [],
       trajectories: BASE.trajectories.map((entry) => ({ ...entry, trajectory_id: NESTED_ID })),
     },
-    path: "trajectories[0].trajectory_id",
+    path: "trajectory_id",
   },
   {
     spelledBy: "a session record's id",

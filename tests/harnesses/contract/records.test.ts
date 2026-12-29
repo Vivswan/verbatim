@@ -1442,6 +1442,19 @@ test("documentKeys reads the header's own key after trajectories[k] alone, and a
   ]);
 });
 
+// A record's own ids sit beside `trajectory` and `steps`, not in the header, and the grammar spells them like the
+// rest: bare for the root, under `trajectories[k]` otherwise. The example writer once spelled the root's id as
+// `trajectories[0].trajectory_id` because the bare key read as a header field.
+test("documentKeys reads trajectory_id and session_id as the record's own keys, bare for the root and under trajectories[k]", () => {
+  const document = twoTrajectories();
+  expect(documentKeys(document, "trajectory_id")).toEqual(["trajectories", 1, "trajectory_id"]);
+  expect(documentKeys(document, "trajectories[0].session_id")).toEqual([
+    "trajectories",
+    0,
+    "session_id",
+  ]);
+});
+
 // Only a map the schema types as namespaces is absence when emptied: a record named extensions inside a tool's
 // JSON is the tool's own, and stays as the empty record the drop left it.
 test("withoutFields takes an emptied extensions map by its position, and leaves an emptied record named extensions inside tool JSON", () => {

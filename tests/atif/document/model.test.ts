@@ -5,7 +5,6 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  MODEL_OWNERS,
   modelOf,
   rootTrajectory,
   UnwritableDocumentError,
@@ -16,6 +15,16 @@ import type {
   TrajectoryWithSteps,
 } from "../../../src/atif/document/records.ts";
 import { ATIF_SCHEMA_VERSION } from "../../../src/atif/document/records.ts";
+
+// A new schema owner of `model` needs a decision on whether `modelOf` reads it: one not listed here fails the test.
+const MODEL_OWNERS = {
+  AgentMetadataProperties: "resolved",
+  Step: "resolved",
+  Action: "excluded",
+  ActionEvent: "excluded",
+  StepEvent: "excluded",
+  CanonicalGenerateMediaProps: "excluded",
+} as const satisfies Record<string, "resolved" | "excluded">;
 
 function trajectory(
   id: string,

@@ -1932,7 +1932,7 @@ export function unsupportedFields(
     };
     if (trajectory === main) {
       checkTrajectory(out, trajectory, at, false, walk);
-    } else if (trajectory.trajectory.parent_trajectory_id === main.trajectory_id) {
+    } else if (isSidechainOf(main, trajectory)) {
       checkTrajectory(out, trajectory, at, true, walk);
     } else {
       refuseField(out, at, NOT_SIDECHAIN);

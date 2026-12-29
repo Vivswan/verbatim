@@ -5,20 +5,6 @@
 import type { AtifTrajectory, TrajectoryWithSteps } from "./records.ts";
 
 /**
- * Every schema definition that owns a `model` property, classified: resolved ones feed `modelOf`, in the order it
- * reads them; excluded ones name a model for something other than the trajectory (an action's own, an event
- * record's, a canonical media generation's). A definition the schema gains fails the owners test until listed.
- */
-export const MODEL_OWNERS = {
-  AgentMetadataProperties: "resolved",
-  Step: "resolved",
-  Action: "excluded",
-  ActionEvent: "excluded",
-  StepEvent: "excluded",
-  CanonicalGenerateMediaProps: "excluded",
-} as const satisfies Record<string, "resolved" | "excluded">;
-
-/**
  * A document no drop would make writable: one holding no trajectory, a root without steps, a root whose id a store
  * cannot key, a rollout with no model to name. Raised before anything is built, naming the harness and the path
  * where there is one and the reason; the CLI exits as it does for a refusal, since the input is at fault, not the

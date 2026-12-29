@@ -20,12 +20,14 @@ import type { Profile, SlotName, SlotSite, SlotValues } from "../../../profile/s
 import { anthropic } from "../../../request/anthropic.ts";
 import { callsOrigin, type Origin, type Request, withOrigins } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type {
-  HomePath,
-  Placement,
-  PlacementPath,
-  SessionDocument,
-  Turn,
+import {
+  type FieldKey,
+  fieldPath,
+  type HomePath,
+  type Placement,
+  type PlacementPath,
+  type SessionDocument,
+  type Turn,
 } from "../../contract/records.ts";
 import {
   attachmentBytes,
@@ -285,8 +287,8 @@ function fillInjected(text: string, placement: Placement): string {
   return `${text.slice(0, open)}${skills}\n\n${renderInstructions(placement)}${text.slice(date)}`;
 }
 
-function stepPath(at: string, index: number): string {
-  return `${at}.steps[${index}]`;
+function stepPath(index: number, ...keys: FieldKey[]): string {
+  return fieldPath("steps", index, ...keys);
 }
 
 function imageBlock(part: MediaPart, blobs: Blobs, where: string): JsonObject {
@@ -441,7 +443,7 @@ function isTextOnly(step: Step): boolean {
  * nothing of a compaction written from elsewhere. The probe showed the harness rendering a kept user text and a
  * kept assistant text; a kept tool call or attachment is unmeasured and refused.
  */
-function keptSpan(steps: readonly Step[], index: number, at: string): Step[] {
+function keptSpan(steps: readonly Step[], index: number): Step[] {
   const recordOf = (step: Step | undefined): JsonObject => {
     const record = step === undefined ? undefined : verbatimExtension("step", step)?.record;
 
@@ -454,19 +456,19 @@ function keptSpan(steps: readonly Step[], index: number, at: string): Step[] {
   const start = before.findIndex((step) => recordOf(step).id === keepId);
   if (start === -1) {
     throw refusal(
-      `${stepPath(at, index)}.extensions.${VERBATIM_EXTENSION_NAMESPACE}.record.metadata.keepID`,
+      stepPath(index, "extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "metadata", "keepID"),
       `it names message ${keepId}, which is not before the compaction; the harness's rendering of that is unmeasured`,
     );
   }
 
   const kept = before.flatMap((step, i) =>
-    i >= start && !isFailedCompaction(step, stepPath(at, i)) ? [{ step, i }] : [],
+    i >= start && !isFailedCompaction(step, stepPath(i)) ? [{ step, i }] : [],
   );
   const offending = kept.find(({ step }) => step.source === "system" || !isTextOnly(step));
   if (offending !== undefined) {
     throw refusal(
-      stepPath(at, offending.i),
-      `the compaction at ${stepPath(at, index)} keeps it, and it holds a tool call, an attachment, or a compaction; the harness's rendering of that is unmeasured`,
+      stepPath(offending.i),
+      `the compaction at ${stepPath(index)} keeps it, and it holds a tool call, an attachment, or a compaction; the harness's rendering of that is unmeasured`,
     );
   }
 
@@ -481,11 +483,10 @@ function renderMessages(
   trajectory: TrajectoryWithSteps,
   steps: readonly Step[],
   blobs: Blobs,
-  at: string,
 ): WireMessage[] {
   let messages: WireMessage[] = [];
   steps.forEach((step, index) => {
-    const where = stepPath(at, index);
+    const where = stepPath(index);
     const kind = stepKind(step, where);
     const stepId = stepIdAt(trajectory, index);
     if (kind === "user") {
@@ -494,7 +495,7 @@ function renderMessages(
     } else if (kind === "compaction") {
       const summary = step.compaction?.summary;
       if (compactionOutcome(step, where) === "completed" && summary !== undefined) {
-        messages = [checkpoint(summary, keptSpan(steps, index, at), stepId)];
+        messages = [checkpoint(summary, keptSpan(steps, index), stepId)];
       }
     } else {
       messages.push(...agentMessages(step, stepId, where));
@@ -523,12 +524,12 @@ function overflowedReply(steps: readonly Step[]): number {
  * @throws {Error} the history ends on a completed compaction, or the last reply overflowed and no user step
  *   follows the last completed compaction
  */
-function summarizedSteps(steps: readonly Step[], at: string): readonly Step[] {
-  const lastIndex = steps.findLastIndex((step, i) => !isFailedCompaction(step, stepPath(at, i)));
+function summarizedSteps(steps: readonly Step[]): readonly Step[] {
+  const lastIndex = steps.findLastIndex((step, i) => !isFailedCompaction(step, stepPath(i)));
   const last = steps[lastIndex];
-  if (last !== undefined && isCompletedCompaction(last, stepPath(at, lastIndex))) {
+  if (last !== undefined && isCompletedCompaction(last, stepPath(lastIndex))) {
     throw refusal(
-      stepPath(at, lastIndex),
+      stepPath(lastIndex),
       "the history ends on this completed compaction; the harness makes no compaction call for it",
     );
   }
@@ -537,12 +538,10 @@ function summarizedSteps(steps: readonly Step[], at: string): readonly Step[] {
   if (reply === -1) return steps;
 
   const lastUser = steps.findLastIndex((step) => step.source === "user");
-  const lastCompaction = steps.findLastIndex((step, i) =>
-    isCompletedCompaction(step, stepPath(at, i)),
-  );
+  const lastCompaction = steps.findLastIndex((step, i) => isCompletedCompaction(step, stepPath(i)));
   if (lastUser === -1 || lastUser < lastCompaction) {
     throw refusal(
-      `${stepPath(at, reply)}.metrics.input_tokens`,
+      stepPath(reply, "metrics", "input_tokens"),
       "the reply overflowed the context, so the compaction keeps the last user turn, and the history has none after its last compaction; the harness's compaction of that is unmeasured",
     );
   }
@@ -554,22 +553,17 @@ function summarizedSteps(steps: readonly Step[], at: string): readonly Step[] {
  * The compaction prompt: the profile's, or, once the history holds a checkpoint, the harness's update preamble in
  * place of the profile prompt's first paragraph, as the probe saw it sent over a written checkpoint.
  */
-function compactionPrompt(profile: Profile, history: readonly Step[], at: string): string {
+function compactionPrompt(profile: Profile, history: readonly Step[]): string {
   const prompt = profile.wrapping.compaction_prompt;
-  if (!history.some((step, i) => isCompletedCompaction(step, stepPath(at, i)))) return prompt;
+  if (!history.some((step, i) => isCompletedCompaction(step, stepPath(i)))) return prompt;
 
   const tail = prompt.indexOf(PARAGRAPH_BREAK);
 
   return `${UPDATE_PREAMBLE}${tail === -1 ? "" : prompt.slice(tail)}`;
 }
 
-function turnMessage(
-  turn: Turn,
-  profile: Profile,
-  history: readonly Step[],
-  at: string,
-): WireMessage {
-  const text = turn.type === "user" ? turn.text : compactionPrompt(profile, history, at);
+function turnMessage(turn: Turn, profile: Profile, history: readonly Step[]): WireMessage {
+  const text = turn.type === "user" ? turn.text : compactionPrompt(profile, history);
 
   return { role: "user", content: [{ type: "text", text }], origin: { from: "turn" } };
 }
@@ -591,9 +585,9 @@ function markLast(messages: WireMessage[]): JsonObject[] {
  * @param placement - the OS home and workspace whose instruction files and skills the request quotes
  * @param slots - the values the caller fixed; `model` stands in for the trajectory's
  * @returns the request in the neutral shape, parsed from the Anthropic body the rules produce
- * @throws {UnwritableDocumentError} what the document gives no request for, by its path: no trajectory, a root
- *   naming a parent, no model named by the trajectory or the model slot, a step, part, or blob the request cannot
- *   carry as given, or a compaction shape the probe has not measured
+ * @throws {UnwritableDocumentError} what the document gives no request for, by its path as the writer spells a
+ *   refusal, the root's bare: no trajectory, a root naming a parent, no model named by the trajectory or the model
+ *   slot, a step, part, or blob the request cannot carry as given, or a compaction shape the probe has not measured
  * @throws {Error} no live request of the turn's kind
  */
 export function deriveRequest(
@@ -605,14 +599,13 @@ export function deriveRequest(
 ): Request {
   const { trajectory, blobs } = document;
   const root = rootTrajectory(trajectory);
-  const at = `trajectories[${trajectory.trajectories.indexOf(root)}]`;
   if (root.trajectory.parent_trajectory_id !== undefined) {
-    throw refusal(`${at}.trajectory.parent_trajectory_id`, ROOT_WITH_PARENT);
+    throw refusal("parent_trajectory_id", ROOT_WITH_PARENT);
   }
   const model = slots.model ?? modelOf(trajectory);
   if (model === undefined) {
     throw refusal(
-      `${at}.trajectory.agent.model.name`,
+      "agent.model.name",
       "neither it nor any step names a model, and the request has to name one; the model slot stands in for it",
     );
   }
@@ -626,11 +619,8 @@ export function deriveRequest(
     text: fillInjected(block.text, placement),
     origin: { from: "prompt" } as const,
   }));
-  const history = turn.type === "compact" ? summarizedSteps(root.steps, at) : root.steps;
-  const rendered = [
-    ...renderMessages(root, history, blobs, at),
-    turnMessage(turn, profile, history, at),
-  ];
+  const history = turn.type === "compact" ? summarizedSteps(root.steps) : root.steps;
+  const rendered = [...renderMessages(root, history, blobs), turnMessage(turn, profile, history)];
   const carried = anthropic.parse({ ...body, messages: markLast(rendered) }, harness);
 
   return withOrigins(

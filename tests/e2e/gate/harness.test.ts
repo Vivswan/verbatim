@@ -38,9 +38,9 @@ import { cacheRoot, type Profile } from "../../../src/profile/store/records.ts";
 import { readProfile } from "../../../src/profile/store/store.ts";
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
 import { openSandbox } from "../../../src/sandbox/process/run.ts";
-import { firstLine } from "../../../src/sandbox/process/util.ts";
+import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts";
 import { isJsonObject } from "../../../src/shared/json.ts";
-import { type Outcome, verbatimWith } from "../../cli/app/run.ts";
+import { verbatimWith } from "../../cli/app/run.ts";
 import {
   atifFieldsBullets,
   FILLED_BULLET,
@@ -117,7 +117,7 @@ type Command = "prefetch" | "to" | "from" | "request";
  * `verbatim <command> <flags>` in the harness's environment: its binary folder first on PATH, the private cache;
  * each call is timed under its step.
  */
-type Cli = (command: Command, ...flags: string[]) => Promise<Outcome>;
+type Cli = (command: Command, ...flags: string[]) => Promise<Collected>;
 
 /** One suite trajectory written as an ATIF file. */
 interface SuiteFile {
@@ -178,7 +178,7 @@ function timedCli(env: Readonly<Record<string, string>>, timings: Timing[]): Cli
 }
 
 /** The refusal a call's exit is, or nothing when it exited 0. */
-function refusal(command: Command, outcome: Outcome): string | undefined {
+function refusal(command: Command, outcome: Collected): string | undefined {
   if (outcome.code === 0) return undefined;
 
   return `verbatim ${command} exited ${outcome.code}:\n${outcome.stderr}`;
@@ -370,7 +370,7 @@ async function sessionRoundTrip(
 
 // `--check` prints the wire remainder between the derived request and the live one and exits 1 on any. An exact
 // profile allows none; an inexact one shows its remainder in the summary, and GAPS.md must have rows for its kinds.
-function checkVerdict(label: string, check: Outcome, exact: boolean): Verdict {
+function checkVerdict(label: string, check: Collected, exact: boolean): Verdict {
   if (check.code === 0) return verdict(label);
   if (check.code !== 1 || check.stdout === "") return verdict(label, refusal("request", check));
   if (exact)
@@ -385,7 +385,7 @@ function checkVerdict(label: string, check: Outcome, exact: boolean): Verdict {
 
 // A printed request is one JSON object on stdout, the neutral shape the CLI prints with no `--as`; an exit 0 with
 // anything else on stdout printed nothing a reader could use.
-function printedRequest(outcome: Outcome): string | undefined {
+function printedRequest(outcome: Collected): string | undefined {
   const failure = refusal("request", outcome);
   if (failure !== undefined) return failure;
   if (isRequestText(outcome.stdout)) return undefined;
