@@ -23,17 +23,48 @@ test(
   "no arguments warms every installed harness; a second run reports the profile present",
   async () => {
     const env = { XDG_CACHE_HOME: cache };
-    const path = join(cache, "verbatim", "profiles", "example@1.0.0.json");
+    const path = join(cache, "verbatim", "profiles", "example@1.0.0", "probe-model.json");
+    const note = "; serves that model string alone (name another with --model)";
 
     const first = await verbatimWith(env, "prefetch");
     const second = await verbatimWith(env, "prefetch", "example");
 
     expect(first.code).toBe(0);
-    expect(first.stdout).toBe(`example@1.0.0: profile built at ${path}\n`);
-    expect(second.stdout).toBe(`example@1.0.0: profile present at ${path}\n`);
+    expect(first.stdout).toBe(
+      `example@1.0.0 --model probe-model: profile built at ${path}${note}\n`,
+    );
+    expect(second.stdout).toBe(
+      `example@1.0.0 --model probe-model: profile present at ${path}${note}\n`,
+    );
     expect(existsSync(path)).toBe(true);
   },
   BUILD_CAP,
+);
+
+test(
+  "--model builds one profile per string named, each line naming its key and none the probe name's note",
+  async () => {
+    const env = { XDG_CACHE_HOME: cache };
+    const under = join(cache, "verbatim", "profiles", "example@1.0.0");
+
+    const outcome = await verbatimWith(
+      env,
+      "prefetch",
+      "example",
+      "--model",
+      "a-model",
+      "--model",
+      "b/model:1[1m]",
+    );
+
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toBe(
+      `example@1.0.0 --model a-model: profile built at ${join(under, "a-model.json")}\n` +
+        `example@1.0.0 --model 'b/model:1[1m]': profile built at ${join(under, "b%2Fmodel%3A1%5B1m%5D.json")}\n`,
+    );
+    expect(existsSync(join(under, "probe-model.json"))).toBe(false);
+  },
+  2 * BUILD_CAP,
 );
 
 test(
@@ -45,12 +76,14 @@ test(
     const kept = await verbatimWith(env, "prefetch", "example@3.0.0", "--keep");
 
     expect(removed.stdout).toMatch(
-      /^example@2\.0\.0: profile built at .*; the fetched binary was removed\n$/,
+      /^example@2\.0\.0 --model probe-model: profile built at .*; the binary was fetched for the build; serves /,
     );
     expect(kept.stdout).toMatch(
-      /^example@3\.0\.0: profile built at .*; kept under .*kept\/example@3\.0\.0\n$/,
+      /^example@3\.0\.0 --model probe-model: profile built at .*; kept under .*kept\/example@3\.0\.0\/probe-model; serves /,
     );
-    expect(existsSync(join(cache, "verbatim", "kept", "example@3.0.0", "binary"))).toBe(true);
+    expect(
+      existsSync(join(cache, "verbatim", "kept", "example@3.0.0", "probe-model", "binary")),
+    ).toBe(true);
   },
   2 * BUILD_CAP,
 );

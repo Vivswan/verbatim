@@ -2,9 +2,13 @@
 // request cloned from the profile the profile module handed over filled, its conversation replaced by the one the
 // steps compose with the turn, the file-quoting reminders regenerated from the placement, the billing header's
 // suffix recomputed for the conversation's first message, and the messages sent in the forms the harness gives
-// them. A session this store wrote names the system blocks and tools of its last request, which stand in for the
-// clone's. Every message names the step it renders, the turn, or the block the harness puts in; the reminders the
-// derive regenerates name their kind, as the reader names the attachment rows they stand for.
+// them. The profile was built under the model string the request names, so what it shows is what that model
+// draws: where the context pieces go (a system turn or wrapped blocks of the user message), whether a token
+// budget reminder rides with every turn, and whether the task reminder fires; the derive reads each off the
+// profile's own turn body and copies no table of models. A session this store wrote under the same model names
+// the system blocks and tools of its last request, which stand in for the clone's. Every message names the step it
+// renders, the turn, or the block the harness puts in; the reminders the derive regenerates name their kind, as the
+// reader names the attachment rows they stand for.
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -31,16 +35,20 @@ import { isJsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import { type Block, configFileOf, PROJECTS_DIR } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
+import { responseBlocks } from "../store/parts.ts";
 import { recordOf } from "../store/retained.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
-import { instructionsText, memoryPath, memoryText, type Values } from "./blocks.ts";
+import { instructionsText, memoryPath, memoryText, unwrapped, type Values } from "./blocks.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
   type ComposedMessage,
   composeMessages,
   isPersonsTurn,
+  type Layout,
+  layoutOf,
   type RequestIndex,
   requestIndexOf,
+  SYSTEM_ROLE,
   type TurnAttachment,
   type TurnItems,
   type WireMessage,
@@ -50,28 +58,39 @@ const EPHEMERAL = { type: "ephemeral" };
 const TEXT = "text";
 const INSTRUCTIONS_OPENING = "<system-reminder>\nCodebase and user instructions are shown below.";
 const MEMORY_OPENING = "<system-reminder>\nAuto-memory is shown below.";
-const SYSTEM_ROLE = "system";
 
 // The kinds of the blocks the derive puts in: the two reminders it regenerates, by the attachment kind the reader
-// gives their rows, any other reminder cloned from the probe's opening, and the system turn's pieces.
+// gives their rows, any other reminder cloned from the probe's opening, the system-side pieces, and the two the
+// harness adds by the model (the token budget, the task reminder), by their attachment kinds.
 const INSTRUCTIONS_KIND = "instructions";
 const MEMORY_KIND = "memory";
 const REMINDER_KIND = "reminder";
 const SYSTEM_TURN_KIND = "system-turn";
+const BUDGET_KIND = "total_tokens_reminder";
+const TASK_KIND = "task_reminder";
 
-// The pieces of the system turn the harness opens a session with, by their openings: the context pieces, which it
-// writes at a session's first turn and again after a compaction of its own, and the date, which it writes among
-// every opening turn's own reminders.
-const SYSTEM_PIECE_OPENINGS = [
-  "# Environment",
-  "You are powered by the model",
-  "The following deferred tools",
-  "Available agent types for the Agent tool:",
-  "The following skills are available",
-  "Today's date is",
-] as const;
-const DATE_PIECE = 5;
+// The system-side pieces the harness opens a session with, by their openings: the context pieces, which it writes
+// at a session's first turn and again after a compaction of its own; the token budget, which a model the harness
+// knows draws with every turn of the person's; and the date, which it writes among every opening turn's own
+// reminders. Under one layout they are the system turn's pieces, under the other wrapped blocks of the user message.
+const PIECE_OPENINGS = {
+  environment: "# Environment",
+  model: "You are powered by the model",
+  deferred: "The following deferred tools",
+  agents: "Available agent types for the Agent tool:",
+  skills: "The following skills are available",
+  budget: "<total_tokens>",
+  date: "Today's date is",
+} as const;
+const PIECE_KINDS = Object.keys(PIECE_OPENINGS) as PieceKind[];
 const PIECE_SEPARATOR = "\n\n";
+
+// The task reminder the harness adds at a prompt once this many assistant rows stand since the latest of the
+// session's start, its own compaction, the last reminder, or the last task call (GAPS `task-reminder`); the probe
+// draws it on its second turn under a model whose task tools are on, and from there the derive takes its text.
+const TASK_OPENING = "The task tools haven't been used recently";
+const TASK_REMINDER_ROWS = 10;
+const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate"]);
 
 // The billing header's version suffix: a sha256 over this salt, which the 2.1.353 binary carries, three characters
 // of the conversation's first message, and the version, cut to three hex digits (GAPS `billing-suffix`).
@@ -89,9 +108,12 @@ const MULTI_TURN = 2;
 /** How the harness meets a turn: a session it has not written yet or one verbatim wrote, the first turn after its own compaction, or one more turn. */
 type Situation = "opening" | "reopening" | "continuing";
 
-/** One piece of the opening system turn: which opening it starts with, and its text. */
+/** The kinds of the system-side pieces, by their openings; `head` is text before the first opening. */
+type PieceKind = keyof typeof PIECE_OPENINGS | "head";
+
+/** One system-side piece: which opening it starts with, and its text. */
 interface SystemPiece {
-  readonly kind: number;
+  readonly kind: PieceKind;
   readonly text: string;
 }
 
@@ -142,29 +164,47 @@ function isReminderOf(block: Block, opening: string): boolean {
   return typeof block.text === "string" && block.text.startsWith(opening);
 }
 
+// The kind of a system-side piece a block or text opens with, or none.
+function pieceKindOf(text: string): PieceKind | undefined {
+  return PIECE_KINDS.find((kind) => kind !== "head" && text.startsWith(PIECE_OPENINGS[kind]));
+}
+
+// A captured block's text as its row carries it: the probe's blocks are as sent, so the one before the person's
+// text ends in the newline the merge put there, outside its wrapper; every reader classifies the text without it.
+function capturedText(block: Block): string | undefined {
+  if (typeof block.text !== "string") return undefined;
+
+  return block.text.endsWith("\n") ? block.text.slice(0, -1) : block.text;
+}
+
 // The user-side reminders the harness opens a turn with, as the probe's first message carried them, without the two
-// that quote files, which are regenerated for the placement. The probe's blocks are as sent, so the one before the
-// person's text ends in the newline the merge put there; the row's own text has none.
+// that quote files, which are regenerated for the placement, and without the system-side pieces the reminders
+// layout carries there as wrapped blocks.
 function otherReminders(exemplar: WireMessage | undefined): Block[] {
-  return (exemplar?.content ?? [])
-    .slice(0, -1)
-    .filter(
-      (block) => !isReminderOf(block, INSTRUCTIONS_OPENING) && !isReminderOf(block, MEMORY_OPENING),
-    )
-    .map((block) =>
-      typeof block.text === "string" && block.text.endsWith("\n")
-        ? { ...block, text: block.text.slice(0, -1) }
-        : block,
-    );
+  return (exemplar?.content ?? []).slice(0, -1).flatMap((block): Block[] => {
+    const text = capturedText(block);
+    if (text === undefined) return [block];
+    if (
+      isReminderOf(block, INSTRUCTIONS_OPENING) ||
+      isReminderOf(block, MEMORY_OPENING) ||
+      pieceKindOf(unwrapped(text)) !== undefined
+    ) {
+      return [];
+    }
+
+    return [{ ...block, text }];
+  });
 }
 
 // The probe's system turn cut at each opening it carries, in the order found; text before the first opening, or
 // a turn with none, is one piece.
 function systemPieces(text: string): SystemPiece[] {
-  const found = SYSTEM_PIECE_OPENINGS.map((opening, kind) => ({ kind, at: text.indexOf(opening) }))
+  const found = PIECE_KINDS.flatMap((kind) =>
+    kind === "head" ? [] : [{ kind, at: text.indexOf(PIECE_OPENINGS[kind]) }],
+  )
     .filter((piece) => piece.at !== -1)
     .sort((a, b) => a.at - b.at);
-  if (found.length === 0) return [{ kind: -1, text }];
+  if (found.length === 0) return [{ kind: "head", text }];
 
   const pieces = found.map((piece, index) => ({
     kind: piece.kind,
@@ -172,7 +212,7 @@ function systemPieces(text: string): SystemPiece[] {
   }));
   const head = text.slice(0, found[0]?.at);
 
-  return head === "" ? pieces : [{ kind: -1, text: head.replace(/\n\n$/, "") }, ...pieces];
+  return head === "" ? pieces : [{ kind: "head", text: head.replace(/\n\n$/, "") }, ...pieces];
 }
 
 // The harness opens a session it has not written with the context pieces and the turn's reminders; the first turn
@@ -201,27 +241,108 @@ function rowsOn(
   return blocks.map((block) => ({ side, blocks: [block], origins: [injected(kind)] }));
 }
 
+// The system-side pieces the probe's opening carried, as captured: under the system-turns layout the system turn's
+// text cut at the openings, under the reminders layout the wrapped blocks of the first user message that open with
+// one, each unwrapped. The listings are recomputed where a piece is emitted, not here.
+function openingPieces(messages: readonly WireMessage[]): SystemPiece[] {
+  const [opening, systemTurn] = messages;
+  if (systemTurn?.role === SYSTEM_ROLE) {
+    const text = systemTurn.content
+      .flatMap((block) => (typeof block.text === "string" ? [block.text] : []))
+      .join(PIECE_SEPARATOR);
+
+    return systemPieces(text);
+  }
+
+  return (opening?.content ?? []).flatMap((block): SystemPiece[] => {
+    const captured = capturedText(block);
+    if (captured === undefined) return [];
+    const text = unwrapped(captured);
+    const kind = pieceKindOf(text);
+
+    return kind === undefined ? [] : [{ kind, text }];
+  });
+}
+
+// The task reminder's text, from the probe's last user turn, which drew it under a model whose task tools are on;
+// none where the probe drew none, and then the derive never adds one. The text's own trailing newline stays inside
+// the wrapper.
+function taskReminderText(messages: readonly WireMessage[]): string | undefined {
+  const last = messages.findLast((message) => message.role === "user");
+  for (const block of last?.content ?? []) {
+    const text = capturedText(block);
+    if (text !== undefined && unwrapped(text).startsWith(TASK_OPENING)) return unwrapped(text);
+  }
+
+  return undefined;
+}
+
+// Whether the task reminder is due at the next prompt: the assistant rows (one per block) since the latest of the
+// session's start, a compaction boundary (the harness's own or one verbatim wrote, measured alike), the last
+// reminder, or the last task call (that call's row excluded, the blocks after it counted) reach the count.
+function taskReminderDue(
+  trajectory: TrajectoryWithSteps,
+  blobs: SessionDocument["blobs"],
+): boolean {
+  let rows = 0;
+  for (const step of trajectory.steps) {
+    const row = recordOf(step)?.entries[0]?.row;
+    const resets =
+      step.compaction !== undefined ||
+      (row?.type === "attachment" &&
+        isJsonObject(row.attachment) &&
+        row.attachment.type === TASK_KIND);
+    if (resets) {
+      rows = 0;
+      continue;
+    }
+    if (step.source !== "agent") continue;
+
+    const blocks = responseBlocks(step, blobs);
+    const lastTask = blocks.findLastIndex(
+      (block) =>
+        block.type === "tool_use" && typeof block.name === "string" && TASK_TOOLS.has(block.name),
+    );
+    rows = lastTask === -1 ? rows + blocks.length : blocks.length - lastTask - 1;
+  }
+
+  return rows >= TASK_REMINDER_ROWS;
+}
+
 // The order the harness writes a turn's reminder rows in, which decides where a newline joins two texts: the
-// context pieces when the session opens, the instruction and memory reminders, the date, then the attribution
-// and whatever else the probe's first message carried.
+// context pieces when the session opens, the task reminder when due, the token budget under a model that draws
+// one, the instruction and memory reminders, the date, then the attribution and whatever else the probe's first
+// message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. `task` is
+// the reminder's text when it is due, else nothing.
 function openingAttachments(
   situation: Situation,
-  exemplars: LiveRequests,
+  messages: readonly WireMessage[],
   placement: Placement,
+  task: string | undefined,
 ): TurnAttachment[] {
-  const [opening, systemTurn] = messagesOf(exemplars.turn);
-  const text =
-    systemTurn?.role === SYSTEM_ROLE
-      ? systemTurn.content
-          .flatMap((block) => (typeof block.text === "string" ? [block.text] : []))
-          .join(PIECE_SEPARATOR)
-      : "";
-  const pieces = systemPieces(withAgentListing(withSkillListing(text, placement), placement));
+  const [opening] = messages;
+  const pieces = openingPieces(messages);
+  const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
+  // The listings are read off the placement only for the context pieces an opening emits; a listing left empty
+  // (every bundled skill a probe's, none in the placement) drops its piece, as the harness sends none.
+  const listed = (piece: SystemPiece): SystemPiece => ({
+    ...piece,
+    text: withAgentListing(withSkillListing(piece.text, placement), placement),
+  });
   const context =
-    situation === "opening" ? pieces.filter((piece) => piece.kind !== DATE_PIECE) : [];
-  const date = pieces.filter((piece) => piece.kind === DATE_PIECE);
+    situation === "opening"
+      ? pieces
+          .filter((piece) => piece.kind !== "date" && piece.kind !== "budget")
+          .map(listed)
+          .filter((piece) => piece.text !== "")
+      : [];
   const asBlocks = (list: readonly SystemPiece[]): Block[] =>
     list.map((piece) => ({ type: TEXT, text: piece.text }));
+  const taskRows =
+    task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
+  const budgetRows = rowsOn("system", asBlocks(ofKind("budget")), BUDGET_KIND);
+  if (situation === "continuing") return [...taskRows, ...budgetRows];
+
   // The instructions row renders the memory reminder as its second fragment, so no newline parts the two.
   const files: Block[] = [];
   const kinds: Origin[] = [];
@@ -236,8 +357,10 @@ function openingAttachments(
 
   return [
     ...rowsOn("system", asBlocks(context), SYSTEM_TURN_KIND),
+    ...taskRows,
+    ...budgetRows,
     ...(files.length === 0 ? [] : [{ side: "user" as const, blocks: files, origins: kinds }]),
-    ...rowsOn("system", asBlocks(date), SYSTEM_TURN_KIND),
+    ...rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND),
     ...rowsOn("user", otherReminders(opening), REMINDER_KIND),
   ];
 }
@@ -252,45 +375,56 @@ function promptText(exemplars: LiveRequests, prompts: number): string {
   return prompts < MULTI_TURN ? block.text.replace(MULTI_TURN_NOTE, "") : block.text;
 }
 
-// The turn as the harness adds it: a user turn's text, and with it the opening reminders when the situation calls
-// for them, the listings recomputed for the placement; a compaction on a session the harness opens attaches the
-// date alone (the e2e's written members), nothing on one it wrote.
+// The turn as the harness adds it: a user turn's text, and with it the reminders the situation calls for, the
+// listings recomputed for the placement; a compaction on a session the harness opens attaches the date alone (the
+// e2e's written members), nothing on one it wrote. The probe's turn body is read once here for every reader.
 function turnItemsOf(
   turn: Turn,
+  document: SessionDocument,
   trajectory: TrajectoryWithSteps,
   exemplars: LiveRequests,
   placement: Placement,
   prompts: number,
 ): TurnItems {
   const situation = situationOf(trajectory);
+  const messages = messagesOf(exemplars.turn);
   if (turn.type === "compact") {
+    // The date alone, so no placement file is read for a turn that sends none of them.
     const date =
       situation === "opening"
-        ? openingAttachments(situation, exemplars, placement).filter((attachment) =>
-            attachment.blocks.some((block) =>
-              isReminderOf(block, SYSTEM_PIECE_OPENINGS[DATE_PIECE]),
-            ),
-          )
+        ? openingPieces(messages).filter((piece) => piece.kind === "date")
         : [];
 
-    return { kind: "compaction", text: promptText(exemplars, prompts), attachments: date };
+    return {
+      kind: "compaction",
+      text: promptText(exemplars, prompts),
+      attachments: rowsOn(
+        "system",
+        date.map((piece) => ({ type: TEXT, text: piece.text })),
+        SYSTEM_TURN_KIND,
+      ),
+    };
   }
 
-  if (situation === "continuing") return { kind: "user", text: turn.text, attachments: [] };
+  // The count is taken only where the probe drew a task reminder at all.
+  const text = taskReminderText(messages);
+  const task = text !== undefined && taskReminderDue(trajectory, document.blobs) ? text : undefined;
 
   return {
     kind: "user",
     text: turn.text,
-    attachments: openingAttachments(situation, exemplars, placement),
+    attachments: openingAttachments(situation, messages, placement, task),
   };
 }
 
-// A session this store wrote names the system blocks and tools of its last request; they stand in for the clone's,
-// behind the billing header the clone keeps, with the cache breakpoints the harness puts on every prompt block.
-function ownShape(index: RequestIndex, body: JsonObject): JsonObject {
+// A session this store wrote names the system blocks and tools of its last request, which stand in for the clone's
+// when that request went to the wire model this request goes to (the row's own `params.model`), behind the billing
+// header the clone keeps, with the cache breakpoints the harness puts on every prompt block. A last request under
+// another model keeps the clone's, since the prompt and the tools follow the model.
+function ownShape(index: RequestIndex, body: JsonObject, model: string): JsonObject {
   const last = index.requests.at(-1);
   const shape = last === undefined ? undefined : index.shapes.get(last.shapeHash);
-  if (shape === undefined) return {};
+  if (shape === undefined || last?.params.model !== model) return {};
 
   const [header] = Array.isArray(body.system) ? body.system : [];
   const system = [...(header === undefined ? [] : [header]), ...shape.shape.system.map(withCache)];
@@ -439,8 +573,10 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
 
 /**
  * The request the harness would send next for `document`, at `turn`, placed in `placement`. `profile` arrives with
- * its slots filled by the profile module; `slots` holds the values the caller fixed, of which the model names the
- * one the request asks for; an image's bytes come from the document's blobs.
+ * its slots filled by the profile module and was built under the model string the request names, so its turn body
+ * carries the `model` the harness sends for that string (an alias, a context tag, or a capital rewritten) and the
+ * layout the derive composes in; `slots` holds the values the caller fixed; an image's bytes come from the
+ * document's blobs.
  *
  * @throws {Error} the document has no main trajectory, the profile's compaction request ends in no prompt, or an
  *   image names a blob the document lacks
@@ -450,24 +586,24 @@ export function deriveRequest(
   profile: Profile,
   turn: Turn,
   placement: Placement,
-  slots: SlotValues,
+  _slots: SlotValues,
 ): Request {
   const main = rootTrajectory(document.trajectory);
   const index = requestIndexOf(main);
   const exemplars = profile.request;
   const body =
     turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
-  const model = slots.model ?? main.trajectory.agent.model?.name ?? String(body.model ?? "");
+  const model = String(body.model ?? profile.model);
   const values: Values = {
     placement,
-    model,
     entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
   };
-  const composition = composeMessages(main, document.blobs, (history) =>
-    turnItemsOf(turn, main, exemplars, placement, history.prompts),
+  const layout: Layout = layoutOf(exemplars.turn);
+  const composition = composeMessages(main, document.blobs, layout, (history) =>
+    turnItemsOf(turn, document, main, exemplars, placement, history.prompts),
   );
   const messages = sentMessages(composition.messages, turn);
-  const shaped: JsonObject = { ...body, ...ownShape(index, body) };
+  const shaped: JsonObject = { ...body, ...ownShape(index, body, model) };
   const system = withBillingSuffix(shaped.system, composition.firstText);
   const wire: JsonObject = {
     ...shaped,

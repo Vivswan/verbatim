@@ -12,6 +12,8 @@ import {
   type Gaps,
   type InexactProfile,
   keptDir,
+  modelFileName,
+  modelOfFileName,
   type Profile,
   type ProfileFields,
   printUnstableRow,
@@ -20,8 +22,10 @@ import {
 } from "../../../src/profile/store/records.ts";
 
 const HARNESS = { name: "example", version: "0.1.0" };
+const KEY = { harness: HARNESS, model: "example-model" };
 const FIELDS: ProfileFields = {
   harness: HARNESS,
+  model: "example-model",
   binary: "/opt/example/bin/example",
   os: "linux",
   built_at: "2026-01-01T00:00:00Z",
@@ -76,16 +80,43 @@ test("profileOf takes the shape from the open list, so derived_exact never sits 
   expect(profileOf(FIELDS, OPEN)).toEqual(INEXACT);
 });
 
-test("the profile file and the kept dir sit in the documented layout, under a root only cacheRoot makes", () => {
+test("the profile file and the kept dir sit in the documented layout, one per version and model, under a root only cacheRoot makes", () => {
   const root = cacheRoot({ XDG_CACHE_HOME: "/cache" });
 
-  expect(profilePath(root, HARNESS)).toBe("/cache/verbatim/profiles/example@0.1.0.json");
-  expect(keptDir(root, HARNESS)).toBe("/cache/verbatim/kept/example@0.1.0");
+  expect(profilePath(root, KEY)).toBe("/cache/verbatim/profiles/example@0.1.0/example-model.json");
+  expect(keptDir(root, KEY)).toBe("/cache/verbatim/kept/example@0.1.0/example-model");
   // @ts-expect-error a bare string is not a CacheRoot, so no caller can hand the path functions a relative root
-  expect(profilePath("/cache/verbatim", HARNESS)).toBe(profilePath(root, HARNESS));
+  expect(profilePath("/cache/verbatim", KEY)).toBe(profilePath(root, KEY));
   // @ts-expect-error the same for the kept dir
-  expect(keptDir("/cache/verbatim", HARNESS)).toBe(keptDir(root, HARNESS));
+  expect(keptDir("/cache/verbatim", KEY)).toBe(keptDir(root, KEY));
 });
+
+// A model string reaches the disk as its own name: a provider prefix carries `/` and `.`, a Bedrock id `:`, a
+// context tag `[1m]`, and a capital would merge with its lowercase on a case-insensitive disk.
+test.each([
+  ["probe-model", "probe-model"],
+  ["claude-sonnet-4-5", "claude-sonnet-4-5"],
+  [
+    "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "us%2Eanthropic%2Eclaude-sonnet-4-5-20250929-v1%3A0",
+  ],
+  ["claude-sonnet-4-5[1m]", "claude-sonnet-4-5%5B1m%5D"],
+  ["Claude-Sonnet", "%43laude-%53onnet"],
+  ["vendor/model", "vendor%2Fmodel"],
+  ["50%", "50%25"],
+  ["..", "%2E%2E"],
+  ["na\u00efve", "na%C3%AFve"],
+])("the model %j is the file name %s, and reads back from it", (model, name) => {
+  expect(modelFileName(model)).toBe(name);
+  expect(modelOfFileName(name)).toBe(model);
+});
+
+test.each(["A", "%61", "%zz", "a.b"])(
+  "%s is no model file name, since the encoder never writes it, so the inverse refuses it",
+  (name) => {
+    expect(() => modelOfFileName(name)).toThrow(`${name} is not a model file name`);
+  },
+);
 
 test.each(CACHE_ROOTS)("cacheRoot(%j) is %s: a variable counts only when absolute", (env, root) => {
   expect<string>(cacheRoot(env)).toBe(root);

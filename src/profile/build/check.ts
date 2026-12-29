@@ -196,6 +196,7 @@ export async function checkProfile(input: CheckInput): Promise<Drift> {
   const rebuilt = await buildProfile({
     plugin: input.plugin,
     binary: input.binary,
+    model: input.stored.model,
     fence: input.fence,
     notice: input.notice,
     env: input.env,

@@ -46,7 +46,7 @@ function profileBranch(): CommandUnknownOpts {
   return new Command("profile")
     .usage("<command> [options]")
     .description(
-      "The per-version profile the conversions read, built by `prefetch` or on first use: show it as a person reads it, or rebuild it and diff the two.",
+      "The profile the conversions read, one per harness version and model string, built by `prefetch` or on first use: show it as a person reads it, or rebuild it and diff the two.",
     )
     .addCommand(profileShowCommand())
     .addCommand(profileCheckCommand());

@@ -3,6 +3,7 @@
     "name": "opencode",
     "version": "2.6.7"
   },
+  "model": "probe-model",
   "binary": "/home/example/.cache/verbatim/kept/opencode@2.6.7/opencode",
   "os": "linux",
   "built_at": "2026-01-15T09:00:00Z",

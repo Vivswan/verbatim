@@ -3,6 +3,7 @@
     "name": "codex",
     "version": "0.179.0"
   },
+  "model": "probe-model",
   "binary": "/home/example/.local/bin/codex",
   "os": "linux",
   "built_at": "2026-03-04T08:00:00Z",

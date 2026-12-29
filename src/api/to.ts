@@ -4,10 +4,11 @@
 // drops exactly those fields through the drop every write shares and writes the session, each dropped path in the
 // result. The plug-in knows nothing of the flag: it refuses, and the contract's `writeSession` drops, the one rule
 // `request` writes by too.
-import { rootTrajectory } from "../atif/document/model.ts";
+import { modelOf, rootTrajectory } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
 import { readAtifFile } from "../atif/v2/read.ts";
 import { type UnsupportedField, writeSession } from "../harnesses/contract/records.ts";
+import { PROBE_MODEL } from "../profile/store/records.ts";
 import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { sessionOf } from "./atif.ts";
@@ -81,7 +82,13 @@ export async function to(options: ToOptions): Promise<ToResult> {
   // on every path, a missing profile notwithstanding.
   const session = sessionOf(readAtifFile(options.atif));
   rootTrajectory(session.trajectory);
-  const profile = await profileFor(options.harness, options.isolate ?? "auto", notice);
+  // The profile of the model the document names, as `request` reads it; the probe name when it names none.
+  const profile = await profileFor(
+    options.harness,
+    modelOf(session.trajectory) ?? PROBE_MODEL,
+    options.isolate ?? "auto",
+    notice,
+  );
   const workspace = workspaceOf(options.workspace, session.trajectory);
   const placement = { home: options.home, workspace: workspace.path };
   const { written: files, dropped } = await writeSession(

@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "verbatim profile",
-  "description": "The profile of one harness version as the cache stores it; the rules that reach across fields (the harness the file is read for, derived_exact against gaps.open, the unstable spans inside the prompt in order) are checked by the store.",
+  "description": "The profile of one harness version under one model string as the cache stores it; the rules that reach across fields (the harness and model the file is read for, derived_exact against gaps.open, the unstable spans inside the prompt in order) are checked by the store.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "harness",
+    "model",
     "binary",
     "os",
     "built_at",
@@ -35,6 +36,10 @@
           "type": "string"
         }
       }
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1
     },
     "binary": {
       "type": "string"

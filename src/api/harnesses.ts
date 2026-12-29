@@ -13,12 +13,12 @@ import {
 import { HARNESSES, harnessNamed } from "../harnesses/contract/registry.ts";
 import { buildProfile } from "../profile/build/build.ts";
 import { temporaryBinary } from "../profile/build/prefetch.ts";
-import { cacheRoot, type Profile } from "../profile/store/records.ts";
+import { cacheRoot, type Profile, type ProfileKey } from "../profile/store/records.ts";
 import {
-  keptVersions,
+  keptProfiles,
   MissingProfileError,
   readProfile,
-  storedVersions,
+  storedProfiles,
   writeProfile,
 } from "../profile/store/store.ts";
 import type { HarnessId } from "../request/records.ts";
@@ -43,10 +43,10 @@ export interface HarnessStatus {
   readonly binary: BinaryState;
 }
 
-/** What the cache holds: the versions a profile is stored for, and the versions `prefetch` with `keep` left a binary under. */
+/** What the cache holds: the keys a profile is stored under, and the keys `prefetch` with `keep` left a binary and evidence under. */
 export interface Inventory {
-  readonly profiles: readonly HarnessId[];
-  readonly kept: readonly HarnessId[];
+  readonly profiles: readonly ProfileKey[];
+  readonly kept: readonly ProfileKey[];
 }
 
 /** A reference to settle. */
@@ -140,27 +140,32 @@ export async function heldBinary(resolved: ResolvedHarness, notice: Notice): Pro
 }
 
 /**
- * The stored profile, built on first use when the binary is installed.
+ * The stored profile of the version under `model`, built under that model on first use when the binary is installed.
  *
- * @throws {MissingProfileError} no profile is stored and no binary of that version is installed
+ * @throws {MissingProfileError} no profile is stored under the model and no binary of that version is installed
  */
 export async function profileFor(
   resolved: ResolvedHarness,
+  model: string,
   fence: FenceChoice,
   notice: Notice,
 ): Promise<Profile> {
   const plugin = pluginOf(resolved);
   const root = cacheRoot(process.env);
+  const key: ProfileKey = { harness: harnessId(resolved), model };
   try {
-    return await readProfile(root, harnessId(resolved));
+    return await readProfile(root, key);
   } catch (error) {
     if (!(error instanceof MissingProfileError) || resolved.binary === undefined) throw error;
   }
 
-  notice(`building the profile of ${printHarnessRef(resolved)} on first use`);
+  notice(
+    `building the profile of ${printHarnessRef(resolved)} under the model ${model} on first use`,
+  );
   const profile = await buildProfile({
     plugin,
     binary: resolved.binary,
+    model,
     fence,
     notice,
     env: process.env,
@@ -195,12 +200,12 @@ export async function harnesses(): Promise<readonly HarnessStatus[]> {
 /** What the cache holds, by plug-in in registry order and version in sorted order. */
 export async function inventory(): Promise<Inventory> {
   const root = cacheRoot(process.env);
-  const profiles: HarnessId[] = [];
-  const kept: HarnessId[] = [];
+  const profiles: ProfileKey[] = [];
+  const kept: ProfileKey[] = [];
 
   for (const { name } of HARNESSES) {
-    for (const version of await storedVersions(root, name)) profiles.push({ name, version });
-    for (const version of await keptVersions(root, name)) kept.push({ name, version });
+    profiles.push(...(await storedProfiles(root, name)));
+    kept.push(...(await keptProfiles(root, name)));
   }
 
   return { profiles, kept };

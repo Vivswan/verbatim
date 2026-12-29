@@ -41,7 +41,7 @@ import {
   SUBAGENT_META_SUFFIX,
   type SubagentMeta,
 } from "../harness/records.ts";
-import { composeMessages } from "../request/wire.ts";
+import { composeMessages, LAYOUTS } from "../request/wire.ts";
 import { type HashedMessage, messageHash, resultDigest } from "../store/hash.ts";
 import {
   blockIdentities,
@@ -996,7 +996,13 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, context: Context): Stor
 
   const record = recordOfTrajectory(trajectory.trajectory);
   const renamed = new Map(emitted.flatMap((group) => group.renamed ?? []));
-  const composed = new Set(composeMessages(trajectory, context.blobs).seen.map(messageHash));
+  // A retained request was made under its own model's layout, which may not be the profile's: the messages the
+  // history composes to under either layout answer its tail.
+  const composed = new Set(
+    LAYOUTS.flatMap((layout) =>
+      composeMessages(trajectory, context.blobs, layout).seen.map(messageHash),
+    ),
+  );
 
   return settled(
     [...emitted.flatMap((group) => group.rows), ...(record?.after ?? [])],

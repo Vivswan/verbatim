@@ -24,7 +24,7 @@ test(
     const outcome = await verbatim("profile", "check", "example");
 
     expect(outcome.code).toBe(0);
-    expect(outcome.stdout).toBe("example@1.0.0: no drift\n");
+    expect(outcome.stdout).toBe("example@1.0.0 --model probe-model: no drift\n");
   },
   BUILD_CAP,
 );
@@ -33,7 +33,10 @@ test(
   "a changed prompt in the stored profile is drift: the diff on stdout and exit 1",
   async () => {
     const root = cacheRoot(process.env);
-    const stored = await readProfile(root, { name: "example", version: "1.0.0" });
+    const stored = await readProfile(root, {
+      harness: { name: "example", version: "1.0.0" },
+      model: "probe-model",
+    });
     await writeProfile(root, {
       ...stored,
       prompt: { ...stored.prompt, text: `${stored.prompt.text} Be brief.` },
@@ -75,6 +78,35 @@ test("a version with no profile is refused naming the prefetch command", async (
 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(
-    /^verbatim profile check: no profile for example@4\.4\.4 at .*; run `verbatim prefetch example@4\.4\.4`\n$/,
+    /^verbatim profile check: no profile for example@4\.4\.4 under the model probe-model at .*; run `verbatim prefetch example@4\.4\.4 --model probe-model`\n$/,
   );
 });
+
+// The key governs both the stored read and the rebuild: drift planted under one model shows under that model alone.
+test(
+  "--model checks the profile stored under that model string: drift planted there is reported, and the probe name's profile beside it stays clean",
+  async () => {
+    const root = cacheRoot(process.env);
+    const key = { harness: { name: "example", version: "1.0.0" }, model: "probe-model" };
+    const stored = await readProfile(root, key);
+    await writeProfile(root, {
+      ...stored,
+      model: "a-model",
+      prompt: { ...stored.prompt, text: `${stored.prompt.text} Be brief.` },
+    });
+
+    const named = await verbatim("profile", "check", "example", "--model", "a-model");
+    const plain = await verbatim("profile", "check", "example");
+
+    expect(named.code).toBe(1);
+    expect(named.stdout).toStartWith("example@1.0.0 --model a-model: drift\n");
+    expect(named.stdout).toContain("--- prompt.text\tstored\n+++ prompt.text\trebuilt\n");
+    // The rebuild ran under the named model: nothing but the planted drift shows.
+    expect(named.stdout).not.toContain("--- model");
+    expect([plain.code, plain.stdout]).toEqual([
+      0,
+      "example@1.0.0 --model probe-model: no drift\n",
+    ]);
+  },
+  2 * BUILD_CAP,
+);

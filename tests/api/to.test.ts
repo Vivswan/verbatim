@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import {
   type ResolvedHarness,
   resolveHarness,
@@ -14,6 +15,7 @@ import {
   UnsupportedFieldsError,
   WriteAfterDropError,
 } from "../../src/api/index.ts";
+import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../src/atif/v2/write.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot, type Profile } from "../../src/profile/store/records.ts";
@@ -105,4 +107,23 @@ test("a store that cannot carry a field refuses by type with every path and writ
     CODEX_REFUSES,
   );
   expect((failed as WriteAfterDropError).cause).toBeInstanceOf(Error);
+});
+
+test("a document whose agent names an empty model writes under the probe name's profile, as one naming none does", async () => {
+  const document = readAtifFile(fx.atif("fresh")).document;
+  const unnamed = join(fx.work, "to-unnamed.atif.jsonl");
+  await writeFile(
+    unnamed,
+    writeAtifV2(
+      setInUnsafe(document, ["trajectories", 0, "trajectory", "agent", "model", "name"], ""),
+    ),
+  );
+  const home = join(fx.work, "home-unnamed");
+  // No binary to build with: the write succeeds only off the probe name's stored profile.
+  const settled: ResolvedHarness = { ...example, binary: undefined };
+
+  const result = await to({ harness: settled, atif: unnamed, home });
+
+  expect(result.harness).toEqual({ name: "example", version: "1.0.0" });
+  expect(result.paths).toHaveLength(1);
 });

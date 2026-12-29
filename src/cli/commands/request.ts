@@ -70,7 +70,10 @@ function line() {
       "the session's cwd (default: a new temp directory; the store judges the trajectory's, else the process's, as to does)",
     )
     .optionsGroup("Slots:")
-    .option("--model <id>", "the model slot (default: the trajectory's)")
+    .option(
+      "--model <id>",
+      "the model string the request is for: its profile (built on first use; refused when the version is not installed) and the model slot (default: the trajectory's)",
+    )
     .addOption(
       new Option(
         "--date <YYYY-MM-DD>",

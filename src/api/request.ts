@@ -234,9 +234,9 @@ export function calendarDay(text: string): CalendarDay {
 function settingsOf(options: RequestInputs, date: CalendarDay | undefined): Settings {
   const day = date ?? calendarDay(localDate());
   const session = sessionOf(readAtifFile(options.atif));
-  // The root is asked for before the model, which a given `model` would pass over.
+  // The root is asked for before the model, which a given `model` would pass over; an empty name is none.
   rootTrajectory(session.trajectory);
-  const model = options.model ?? modelOf(session.trajectory);
+  const model = (options.model || undefined) ?? modelOf(session.trajectory);
   if (model === undefined) throw new MissingModelError();
 
   return {
@@ -266,7 +266,7 @@ async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prep
   // The document comes before the profile, so a document with no trajectory is the unwritable error on every
   // path, a missing profile notwithstanding.
   const settings = settingsOf(options, date);
-  const profile = await profileFor(resolved, fence, notice);
+  const profile = await profileFor(resolved, settings.model, fence, notice);
 
   return { resolved, plugin, profile, settings, fence, notice };
 }

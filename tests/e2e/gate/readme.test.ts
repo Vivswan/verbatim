@@ -14,7 +14,7 @@ import { createCommand } from "commander";
 import { fenced } from "../../../scripts/markdown.ts";
 import { isolateOption } from "../../../src/cli/app/util.ts";
 import { type Harness, printHarnessRef } from "../../../src/harnesses/contract/records.ts";
-import { cacheRoot } from "../../../src/profile/store/records.ts";
+import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { readProfile } from "../../../src/profile/store/store.ts";
 import type { HarnessId } from "../../../src/request/records.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
@@ -80,7 +80,10 @@ async function measured(title: string, harness: HarnessId): Promise<Verdict> {
     );
   }
 
-  const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: CACHE }), harness);
+  const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: CACHE }), {
+    harness,
+    model: PROBE_MODEL,
+  });
   if (profile.fence === "none") {
     return verdict(
       `prefetch ${ref} built the profile inside a fence`,

@@ -7,15 +7,21 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
-import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import type { Block, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
+import {
+  type ComposedMessage,
+  composeMessages,
+  type TurnAttachment,
+} from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
@@ -35,7 +41,7 @@ import {
   userStep,
 } from "../../../../src/profile/probe/suite/util.ts";
 import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
-import type { SlotValues } from "../../../../src/profile/store/records.ts";
+import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -74,6 +80,7 @@ function foreignDocument(): SessionDocument {
 
 // The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:
 // without the sentence on the summarization request itself, which the harness adds at two user turns or more.
+const SESSION_MODEL = "example-model";
 const COMPACTION_PROMPT =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
 const COMPACTION_PROMPT_ONE_TURN =
@@ -107,7 +114,8 @@ test("a session the store wrote: its messages composed from the store's rows in 
       {},
     );
     const messages = request.messages ?? [];
-    expect(request.model).toBe("example-model");
+    // The profile's own model: the session named example-model, the profile is keyed by probe-model.
+    expect(request.model).toBe("probe-model");
     expect(texts(messages[0])[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(texts(messages[0]).at(-1)).toBe("Read notes.txt and summarize it.");
     expect(messages[1]).toMatchObject({ role: "user", extras: { role: "system" } });
@@ -187,29 +195,55 @@ test("every message and system block names what it renders: a written session's 
   });
 });
 
-test("the system blocks and tools of a written session come from its own last shape, behind the billing header", async () => {
+// The prompt and the tools follow the model, so a session's own last shape stands in for the clone's only under
+// the model the session ran; a profile built under another model keeps its own.
+test("the system blocks and tools of a written session come from its own last shape, behind the billing header, under the session's model; under another model the profile's own stand", async () => {
   await withScratch((home) => {
     const document = readSession(beforeCompaction(home));
-    const request = derive(
+    const placement = { home, osHome: home, workspace: WORKSPACE };
+    const turn = { type: "user", text: "And now?" } as const;
+    const names = (request: Request): (string | undefined)[] =>
+      (request.tools ?? []).map((tool) => (tool.type === "function" ? tool.name : tool.type));
+
+    const own = deriveRequest(
       document,
-      { type: "user", text: "And now?" },
-      { home, osHome: home, workspace: WORKSPACE },
+      { ...filledProfile(placement, { model: SESSION_MODEL }), model: SESSION_MODEL },
+      turn,
+      placement,
       {},
     );
-    expect(request.system?.map((block) => block.text.slice(0, 30))).toEqual([
+    expect(own.system?.map((block) => block.text.slice(0, 30))).toEqual([
       "x-anthropic-billing-header: cc",
       "You are a Claude agent, built ",
       "\nYou are an agent working with",
     ]);
-    expect(request.system?.map((block) => block.extras?.cache_control)).toEqual([
+    expect(own.system?.map((block) => block.extras?.cache_control)).toEqual([
       undefined,
       { type: "ephemeral" },
       { type: "ephemeral" },
     ]);
-    expect(
-      request.tools?.map((tool) => (tool.type === "function" ? tool.name : tool.type)),
-    ).toEqual(["Read", "Bash", "Agent"]);
-    expect(request.params).toMatchObject({ max_tokens: 32000, stream: true });
+    expect(names(own)).toEqual(["Read", "Bash", "Agent"]);
+    expect(own.params).toMatchObject({ max_tokens: 32000, stream: true });
+
+    // A profile built under another model, its own prompt marked so the source of the system blocks shows.
+    const filled = filledProfile(placement, { model: "other-model" });
+    const system = (filled.request.turn.system as JsonObject[]).map((block, at) =>
+      at === 2 ? { ...block, text: `${String(block.text)} Other model.` } : block,
+    );
+    const otherProfile: Profile = {
+      ...filled,
+      model: "other-model",
+      request: { ...filled.request, turn: { ...filled.request.turn, system } },
+    };
+    const other = deriveRequest(document, otherProfile, turn, placement, {});
+    expect(other.system?.map((block) => block.text.slice(0, 30))).toEqual([
+      "x-anthropic-billing-header: cc",
+      "You are a Claude agent, built ",
+      "\nYou are an agent working with",
+    ]);
+    expect(other.system?.[2]?.text).toEndWith(" Other model.");
+    expect(own.system?.[2]?.text).not.toEndWith(" Other model.");
+    expect(names(other)).toEqual(["Read", "Bash"]);
   });
 });
 
@@ -386,7 +420,7 @@ test("a document from elsewhere opens on the new turn: the reminders regenerated
     expect(turn).toContain(
       ` - Primary working directory: ${workspace}\n - Is a git repository: false`,
     );
-    expect(turn).toContain("You are powered by the model example-model.");
+    expect(turn).toContain("You are powered by the model probe-model.");
     expect(turn).toEndWith(`Today's date is ${localDate()}.`);
     expect(opening[2]).toEndWith("</system-reminder>\n");
     expect(texts(first).at(-1)).toBe("Next.");
@@ -1339,5 +1373,295 @@ test("the compaction request leaves out the response after the last call's resul
     expect(texts(continued.messages?.at(-2))).toEqual([COMPACTION_PROMPT]);
     expect(JSON.stringify(continued.messages)).toContain("The notes are tidy.");
     expect(texts(continued.messages?.at(-3))).toEqual(["Done."]);
+  });
+});
+
+// The reminders layout, as a model the harness sends no system turns to draws it, measured on 2.1.353 under
+// claude-sonnet-4-5: the pieces are hand-authored here, one opening each.
+const PIECES = {
+  environment: "# Environment\nPlatform: linux",
+  model: "You are powered by the model named Sonnet 4.5. The exact model ID is claude-sonnet-4-5.",
+  deferred: "The following deferred tools are now available via ToolSearch.\nWebFetch",
+  agents: "Available agent types for the Agent tool:\n- Explore: searches the tree",
+  skills: "The following skills are available for use with the Skill tool:\n\n- dataviz: Charts",
+  budget: "<total_tokens>15000000 tokens left</total_tokens>",
+  date: "Today's date is 2026-01-02.",
+  attribution: "Attribution for git commits and pull requests you create from here on.",
+  task: "The task tools haven't been used recently. Consider using TaskCreate.\n",
+} as const;
+
+function wrapped(text: string): string {
+  return `<system-reminder>\n${text}\n</system-reminder>`;
+}
+
+function textBlock(text: string): JsonObject {
+  return { type: "text", text };
+}
+
+// A profile whose turn body shows the reminders layout: the opening message carries the pieces as wrapped
+// blocks, no system message follows, and the last user turn carries the task reminder and the budget.
+function remindersProfile(model: string, bodyModel = model): Profile {
+  const opening = {
+    role: "user",
+    content: [
+      PIECES.environment,
+      PIECES.model,
+      PIECES.deferred,
+      PIECES.agents,
+      PIECES.skills,
+      PIECES.budget,
+      PIECES.date,
+    ]
+      .map((text) => textBlock(wrapped(text)))
+      .concat([textBlock(`${wrapped(PIECES.attribution)}\n`), textBlock("Read it.")]),
+  };
+  const last = {
+    role: "user",
+    content: [
+      textBlock(wrapped(PIECES.task)),
+      textBlock(`${wrapped(PIECES.budget)}\n`),
+      textBlock("Thanks."),
+    ],
+  };
+  const fixture = profile();
+  const turn = {
+    ...fixture.request.turn,
+    model: bodyModel,
+    messages: [opening, { role: "assistant", content: [textBlock("Done.")] }, last],
+  };
+
+  return { ...fixture, model, request: { ...fixture.request, turn } };
+}
+
+// A document of one prompt and `responses` responses, one block each but the last, which makes an answered call
+// (two blocks), so the assistant rows the task reminder counts are `responses + 1`.
+function conversation(responses: number): SessionDocument {
+  const steps = [
+    userStep("Read it."),
+    ...Array.from({ length: responses - 1 }, (_, at) => agentStep(`Step ${at + 1}.`)),
+    agentStep("Reading.", [toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t")]),
+  ];
+
+  return suiteDocument("reminders-doc", steps);
+}
+
+// A document whose first response makes a task call and then says `after` more things, then one more response: the
+// rows the task reminder counts are `after + 1`, the call's own row excluded.
+function afterTaskCall(after: number): SessionDocument {
+  const call = toolAction("task_1", "TaskCreate", { subject: "Count" }, "created");
+  const steps: Step[] = [
+    userStep("Track it."),
+    {
+      source: "agent",
+      content: [
+        { type: "action", action_id: call.action_id },
+        ...Array.from({ length: after }, (_, at) => ({
+          type: "text" as const,
+          text: `Note ${at + 1}.`,
+        })),
+      ],
+      actions: [call],
+      stop_reason: "tool_use",
+      metrics: { input_tokens: 100, output_tokens: 10 },
+    },
+    agentStep("Done."),
+  ];
+
+  return suiteDocument("task-doc", steps);
+}
+
+// A document of `responses` responses, a compaction boundary, then `after` more: the boundary restarts the count.
+function afterBoundary(responses: number, after = 1): SessionDocument {
+  const steps: Step[] = [
+    userStep("Count."),
+    ...Array.from({ length: responses }, (_, at) => agentStep(`Row ${at + 1}.`)),
+    {
+      source: "system",
+      compaction: {
+        trigger: "compaction",
+        boundary: "replace",
+        summary: "Summary: counted.",
+        tokens_before: 5000,
+        tokens_after: 300,
+      },
+      content: [{ type: "text", text: "Context compacted." }],
+    },
+    ...Array.from({ length: after }, (_, at) => agentStep(`After ${at + 1}.`)),
+  ];
+
+  return suiteDocument("boundary-doc", steps);
+}
+
+// A session the harness wrote: the call answered, the budget row it persisted after the result, then its response.
+function withBudgetRow(): SessionDocument {
+  const budgetRow = {
+    type: "attachment",
+    uuid: "b1",
+    attachment: { type: "total_tokens_reminder", text: PIECES.budget },
+    renderedRole: "system",
+    rendered: [{ content: wrapped(PIECES.budget) }],
+  } as unknown as StoreRow;
+  const steps: Step[] = [
+    userStep("Read it."),
+    agentStep("Reading.", [toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t")]),
+    {
+      source: "system",
+      content: [{ type: "text", text: wrapped(PIECES.budget) }],
+      extensions: kept(budgetRow),
+    },
+    agentStep("Done."),
+  ];
+
+  return suiteDocument("budget-doc", steps);
+}
+
+function blockTexts(message: { content: readonly Block[] }): string[] {
+  return message.content.map((block) =>
+    typeof block.text === "string" ? block.text : JSON.stringify(block.content),
+  );
+}
+
+// Under the reminders layout a turn's reminders of both sides form one list of wrapped blocks before the text with
+// no newline among them, the block before the text takes the seam newline, a system-side row after a tool result
+// rides inside that result's trimmed content, and no system message is sent; under system turns the same pieces
+// split as before.
+test("the reminders layout: one wrapped list before the text, the seam newline on its last block, a budget row folded into the result it follows, no system message; system turns split the same pieces", () => {
+  const main = rootTrajectory(withBudgetRow().trajectory);
+  const attachment = (side: TurnAttachment["side"], text: string): TurnAttachment => ({
+    side,
+    blocks: [textBlock(text) as Block],
+    origins: [{ from: "injected", kind: "reminder" }],
+  });
+  const turnOf = () => ({
+    kind: "user" as const,
+    text: "Next.",
+    attachments: [
+      attachment("system", PIECES.budget),
+      attachment("system", PIECES.date),
+      attachment("user", wrapped(PIECES.attribution)),
+    ],
+  });
+
+  const reminders = composeMessages(main, new Map(), "reminders", turnOf).messages;
+  expect(reminders.map((message) => message.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+  ]);
+  expect(blockTexts(reminders[2] as ComposedMessage)).toEqual([
+    JSON.stringify(`line\n\n${wrapped(PIECES.budget)}`),
+  ]);
+  expect(blockTexts(reminders[4] as ComposedMessage)).toEqual([
+    wrapped(PIECES.budget),
+    wrapped(PIECES.date),
+    `${wrapped(PIECES.attribution)}\n`,
+    "Next.",
+  ]);
+
+  const systemTurns = composeMessages(main, new Map(), "system-turns", turnOf).messages;
+  expect(systemTurns.map((message) => message.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "system",
+    "assistant",
+    "user",
+    "system",
+  ]);
+  expect(blockTexts(systemTurns[2] as ComposedMessage)).toEqual([JSON.stringify("line\t")]);
+  expect(blockTexts(systemTurns[3] as ComposedMessage)).toEqual([PIECES.budget]);
+  expect(blockTexts(systemTurns[5] as ComposedMessage)).toEqual([
+    `${wrapped(PIECES.attribution)}\n`,
+    "Next.",
+  ]);
+  expect(blockTexts(systemTurns[6] as ComposedMessage)).toEqual([
+    `${PIECES.budget}\n\n${PIECES.date}`,
+  ]);
+});
+
+// A profile whose turn body shows the reminders layout opens a document from elsewhere with the pieces as wrapped
+// blocks of the user message in the harness's row order, the budget after the skills, the files regenerated, the
+// task reminder before the budget once ten assistant rows stand, and no system message.
+test("a reminders-layout profile opens a document from elsewhere as wrapped blocks in row order, the files regenerated, the task reminder before the budget at ten assistant rows", async () => {
+  await withScratch((scratch) => {
+    writeFileSync(join(scratch, "CLAUDE.md"), "# Project\n\nBe brief.\n");
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    const turn = { type: "user", text: "Next." } as const;
+
+    const nine = deriveRequest(
+      conversation(8),
+      remindersProfile("claude-sonnet-4-5"),
+      turn,
+      placement,
+      {},
+    );
+    const opening = nine.messages?.at(-1);
+    // The wire role: the neutral record keeps `system` in extras, its own roles being user and assistant.
+    expect(nine.messages?.map((message) => message.extras?.role ?? message.role)).not.toContain(
+      "system",
+    );
+    expect(texts(opening).map((text) => text.slice(0, 40))).toEqual([
+      wrapped(PIECES.environment).slice(0, 40),
+      wrapped(PIECES.model).slice(0, 40),
+      wrapped(PIECES.deferred).slice(0, 40),
+      wrapped(PIECES.agents).slice(0, 40),
+      wrapped(PIECES.skills).slice(0, 40),
+      wrapped(PIECES.budget).slice(0, 40),
+      "<system-reminder>\nCodebase and user inst",
+      wrapped(PIECES.date).slice(0, 40),
+      wrapped(PIECES.attribution).slice(0, 40),
+      "Next.",
+    ]);
+    expect(texts(opening).at(-2)).toEndWith("</system-reminder>\n");
+    expect(texts(opening).at(-3)).toEndWith("</system-reminder>");
+
+    const ten = deriveRequest(
+      conversation(9),
+      remindersProfile("claude-sonnet-4-5"),
+      turn,
+      placement,
+      {},
+    );
+    const dueTexts = texts(ten.messages?.at(-1));
+    expect(dueTexts[5]).toBe(wrapped(PIECES.task));
+    expect(dueTexts[6]).toBe(wrapped(PIECES.budget));
+  });
+});
+
+// The count restarts after a task call's own row (the blocks after it in the same response count) and at a
+// compaction boundary, a written one as the harness's own (measured under claude-sonnet-4-5: ten rows, a written
+// boundary, one row, a turn drew no reminder; the same eleven rows without the boundary drew it).
+test("the task reminder's count restarts after a task call's row, counting the blocks after it, and at a compaction boundary", async () => {
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    const turn = { type: "user", text: "Next." } as const;
+    const profile = remindersProfile("claude-sonnet-4-5");
+    const lastTexts = (document: SessionDocument): string[] =>
+      texts(deriveRequest(document, profile, turn, placement, {}).messages?.at(-1));
+
+    expect(lastTexts(afterTaskCall(8))).not.toContain(wrapped(PIECES.task));
+    expect(lastTexts(afterTaskCall(9))).toContain(wrapped(PIECES.task));
+    expect(lastTexts(afterBoundary(10))).not.toContain(wrapped(PIECES.task));
+    expect(lastTexts(afterBoundary(10, 10))).toContain(wrapped(PIECES.task));
+    expect(lastTexts(conversation(10))).toContain(wrapped(PIECES.task));
+  });
+});
+
+// The harness rewrites some spellings it is asked for (a `[1m]` tag is dropped from the body), so the captured
+// body's model wins over the requested string at the request boundary; the pair here is synthetic.
+test("the wire model is the captured body's where it differs from the string the profile was built under", async () => {
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    const request = deriveRequest(
+      conversation(1),
+      remindersProfile("example-model[1m]", "example-model"),
+      { type: "user", text: "Next." },
+      placement,
+      { model: "example-model[1m]" },
+    );
+
+    expect(request.model).toBe("example-model");
   });
 });

@@ -1,6 +1,7 @@
 // The library entry, shipped as dist/index.js: the operations the CLI offers and the records they take and give.
 // Each operation takes one options record and returns one result record; the two listings take none, `harnesses`
-// returns the list itself, `serializeAtif` returns bytes, and `writeAtif` returns nothing. The plug-ins, the profile
+// returns the list itself, `prefetch` returns one result per model string (at least one), `serializeAtif` returns
+// bytes, and `writeAtif` returns nothing. The plug-ins, the profile
 // store, the sandbox, and the recorder stay behind this file; a path under those folders is reached from here only
 // through an operation. The values from outside this folder are the operations' own contract: the reference grammar
 // a caller spells a harness in, and the errors a caller catches by type. Every type a public record's field names is
@@ -85,7 +86,7 @@ export {
   withDropped,
 } from "../harnesses/contract/records.ts";
 export type { Drift } from "../profile/build/check.ts";
-export type { PrefetchOutcome } from "../profile/build/prefetch.ts";
+export type { PrefetchOutcome, PrefetchOutcomes } from "../profile/build/prefetch.ts";
 export type { Alignment, Remainder } from "../profile/measure/compare.ts";
 export type { DiffEntry } from "../profile/measure/diff.ts";
 export { TurnExitError } from "../profile/probe/runner/run.ts";
@@ -100,6 +101,7 @@ export type {
   LiveRequests,
   Profile,
   ProfileFields,
+  ProfileKey,
   Prompt,
   SideCall,
   SlotName,
@@ -108,7 +110,12 @@ export type {
   UnstableRow,
   Wrapping,
 } from "../profile/store/records.ts";
-export { printUnstableRow } from "../profile/store/records.ts";
+export {
+  PROBE_MODEL,
+  printModel,
+  printProfileKey,
+  printUnstableRow,
+} from "../profile/store/records.ts";
 export { MissingProfileError } from "../profile/store/store.ts";
 export type {
   DialectName,

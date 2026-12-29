@@ -14,16 +14,19 @@ import {
 } from "../../../src/profile/store/records.ts";
 import {
   hasProfile,
-  keptVersions,
+  keptProfiles,
   MissingProfileError,
   readProfile,
-  storedVersions,
+  storedProfiles,
   writeProfile,
 } from "../../../src/profile/store/store.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
 
 const HARNESS = { name: "example", version: "1.0.0" };
 const OTHER = { name: "example", version: "2.0.0" };
+const KEY = { harness: HARNESS, model: "probe-model" };
+const OTHER_KEY = { harness: OTHER, model: "probe-model" };
+const NAMED = { harness: HARNESS, model: "example-model[1m]" };
 const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
   [
     "a file that is not a profile",
@@ -34,6 +37,16 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     "a profile of another version under this version's name",
     JSON.stringify(exampleProfile({ harness: OTHER })),
     /another harness version/,
+  ],
+  [
+    "a profile built under another model string under this one's name",
+    JSON.stringify(exampleProfile({ model: "example-model" })),
+    /another model/,
+  ],
+  [
+    "a profile whose model string is empty",
+    JSON.stringify(exampleProfile({ model: "" })),
+    /is not a profile at \/model/,
   ],
   [
     "a profile whose flag disagrees with its open gaps",
@@ -162,39 +175,46 @@ test("a written profile reads back equal, and nothing but the one file is left b
 
   const path = await writeProfile(root, profile);
 
-  expect(path).toBe(profilePath(root, HARNESS));
-  expect(await readProfile(root, HARNESS)).toEqual(profile);
-  expect(await readdir(dirname(path))).toEqual(["example@1.0.0.json"]);
+  expect(path).toBe(profilePath(root, KEY));
+  expect(await readProfile(root, KEY)).toEqual(profile);
+  expect(await readdir(dirname(path))).toEqual(["probe-model.json"]);
   expect(await readFile(path, "utf8")).toEndWith("}\n");
 });
 
-test("a missing profile refuses with the prefetch command for that exact version", async () => {
-  expect(await hasProfile(root, HARNESS)).toBe(false);
-  const refusal = await readProfile(root, HARNESS).catch((error: unknown) => error);
+test("a missing profile refuses with the prefetch command for that exact version and model", async () => {
+  expect(await hasProfile(root, KEY)).toBe(false);
+  const refusal = await readProfile(root, KEY).catch((error: unknown) => error);
 
   expect(refusal).toBeInstanceOf(MissingProfileError);
   expect((refusal as Error).message).toBe(
-    `no profile for example@1.0.0 at ${profilePath(root, HARNESS)}; run \`verbatim prefetch example@1.0.0\``,
+    `no profile for example@1.0.0 under the model probe-model at ${profilePath(root, KEY)}; run \`verbatim prefetch example@1.0.0 --model probe-model\``,
+  );
+  const named = await readProfile(root, NAMED).catch((error: unknown) => error);
+  expect((named as Error).message).toEndWith(
+    "run `verbatim prefetch example@1.0.0 --model 'example-model[1m]'`",
   );
 });
 
-test("a profile for one version is not served for another", async () => {
+test("a profile for one version or one model string is not served for another", async () => {
   await writeProfile(root, exampleProfile());
 
-  expect(await hasProfile(root, HARNESS)).toBe(true);
-  expect(await hasProfile(root, OTHER)).toBe(false);
+  expect(await hasProfile(root, KEY)).toBe(true);
+  expect(await hasProfile(root, OTHER_KEY)).toBe(false);
+  expect(await hasProfile(root, NAMED)).toBe(false);
 });
 
 test.each(CORRUPT)("%s is refused, naming the rebuild command", async (_name, text, message) => {
-  const path = profilePath(root, HARNESS);
+  const path = profilePath(root, KEY);
   await writeProfile(root, exampleProfile());
   await writeFile(path, text);
 
-  const refusal = readProfile(root, HARNESS);
+  const refusal = readProfile(root, KEY);
 
   await expect(refusal).rejects.toThrow(message);
-  await expect(refusal).rejects.toThrow("verbatim prefetch example@1.0.0 --rebuild");
-  await expect(hasProfile(root, HARNESS)).rejects.toThrow(message);
+  await expect(refusal).rejects.toThrow(
+    "verbatim prefetch example@1.0.0 --model probe-model --rebuild",
+  );
+  await expect(hasProfile(root, KEY)).rejects.toThrow(message);
 });
 
 test("a profile that breaks a rule is refused at write and never reaches the disk", async () => {
@@ -202,9 +222,9 @@ test("a profile that breaks a rule is refused at write and never reaches the dis
   const broken = { ...profile, prompt: { ...profile.prompt, slots: ["cwd", "cwd"] as const } };
 
   await expect(writeProfile(root, broken)).rejects.toThrow(
-    /^refusing to write .*example@1\.0\.0\.json: it is not a profile at \/prompt\/slots/,
+    /^refusing to write .*example@1\.0\.0\/probe-model\.json: it is not a profile at \/prompt\/slots/,
   );
-  expect(await hasProfile(root, HARNESS)).toBe(false);
+  expect(await hasProfile(root, KEY)).toBe(false);
 });
 
 // A harness may send no system prompt at all (Codex carries its base instructions as the first developer item),
@@ -214,38 +234,47 @@ test("a profile whose prompt text is empty writes and reads back, since a harnes
   const silent: Profile = { ...profile, prompt: { text: "", slots: [], unstable: [] } };
 
   await writeProfile(root, silent);
-  expect(await readProfile(root, HARNESS)).toEqual(silent);
+  expect(await readProfile(root, KEY)).toEqual(silent);
 });
 
 test("a write whose rename fails leaves no temp file beside what was there", async () => {
-  const path = profilePath(root, HARNESS);
+  const path = profilePath(root, KEY);
   await mkdir(path, { recursive: true });
   await writeFile(join(path, "occupied"), "");
 
   const failure = writeProfile(root, exampleProfile());
 
   await expect(failure).rejects.toThrow();
-  expect(await readdir(dirname(path))).toEqual(["example@1.0.0.json"]);
+  expect(await readdir(dirname(path))).toEqual(["probe-model.json"]);
   expect(await readdir(path)).toEqual(["occupied"]);
 });
 
-test("the version listings read the reference grammar and the entry's kind, and skip the rest", async () => {
+test("the listings read the reference grammar, the model file name, and the entry's kind, and skip the rest", async () => {
   await writeProfile(root, exampleProfile());
+  await writeProfile(root, exampleProfile({ model: "example-model[1m]" }));
   await writeProfile(root, exampleProfile({ harness: { name: "example", version: "0.9.0" } }));
   await writeProfile(root, exampleProfile({ harness: { name: "other", version: "1.0.0" } }));
-  const profiles = dirname(profilePath(root, HARNESS));
-  await writeFile(join(profiles, ".DS_Store"), "");
-  await writeFile(join(profiles, "example@1.0.0.json.leftover.tmp"), "");
-  await writeFile(join(profiles, "Example@2.json"), "");
-  await mkdir(join(profiles, "example@3.0.0.json"));
-  await mkdir(keptDir(root, OTHER), { recursive: true });
-  await mkdir(join(dirname(keptDir(root, OTHER)), "stray dir"), { recursive: true });
-  await writeFile(join(dirname(keptDir(root, OTHER)), "example@4.0.0"), "");
+  const versions = dirname(dirname(profilePath(root, KEY)));
+  await writeFile(join(versions, ".DS_Store"), "");
+  await writeFile(join(versions, "example@1.0.0.json"), "");
+  await mkdir(join(versions, "Example@2"));
+  await mkdir(join(versions, "example@3.0.0"));
+  await writeFile(join(dirname(profilePath(root, KEY)), "leftover.tmp"), "");
+  await mkdir(join(dirname(profilePath(root, KEY)), "stray.json"));
+  await mkdir(keptDir(root, OTHER_KEY), { recursive: true });
+  await mkdir(join(dirname(dirname(keptDir(root, OTHER_KEY))), "stray dir"), { recursive: true });
+  await writeFile(join(dirname(keptDir(root, OTHER_KEY)), "example@4.0.0"), "");
 
-  expect(await storedVersions(root, "example")).toEqual(["0.9.0", "1.0.0"]);
-  expect(await storedVersions(root, "other")).toEqual(["1.0.0"]);
-  expect(await keptVersions(root, "example")).toEqual(["2.0.0"]);
+  expect(await storedProfiles(root, "example")).toEqual([
+    { harness: { name: "example", version: "0.9.0" }, model: "probe-model" },
+    { harness: HARNESS, model: "example-model[1m]" },
+    KEY,
+  ]);
+  expect(await storedProfiles(root, "other")).toEqual([
+    { harness: { name: "other", version: "1.0.0" }, model: "probe-model" },
+  ]);
+  expect(await keptProfiles(root, "example")).toEqual([OTHER_KEY]);
   expect(
-    await storedVersions(cacheRoot({ XDG_CACHE_HOME: join(scratch, "missing") }), "example"),
+    await storedProfiles(cacheRoot({ XDG_CACHE_HOME: join(scratch, "missing") }), "example"),
   ).toEqual([]);
 });

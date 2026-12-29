@@ -33,10 +33,9 @@ const COMMENT_OPEN = /^ {0,3}<!--/;
 const COMMENT = /<!--[\s\S]*?-->/g;
 const COMMENT_END = "-->";
 
-/** What the request varies with beyond the slots: where the session runs, the model, and who the harness bills as. */
+/** What the request varies with beyond the slots: where the session runs and who the harness bills as. */
 export interface Values {
   readonly placement: Placement;
-  readonly model: string;
   readonly entrypoint: string;
 }
 

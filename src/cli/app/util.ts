@@ -86,6 +86,14 @@ export function harnessArgument(): Argument<"<harness>"> {
   return new Argument("<harness>", "<name>[@<version>]; the installed version when none is named");
 }
 
+/** The `--model <id>` option of a command that reads or rebuilds one stored profile: the model string it was built under, the probe name when absent. */
+export function modelOption(verb: string): Option<"--model <id>"> {
+  return new Option(
+    "--model <id>",
+    `the model string the profile ${verb} was built under (default: the probe name)`,
+  );
+}
+
 /** The `--isolate <fence>` option every runner takes; commander admits the fence names alone and defaults to auto. */
 export function isolateOption(
   around: string,

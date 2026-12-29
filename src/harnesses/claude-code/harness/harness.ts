@@ -14,7 +14,7 @@ import {
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
-import { exemplars } from "../session/exemplars.ts";
+import { catalogGaps, exemplars } from "../session/exemplars.ts";
 import { files, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
@@ -44,6 +44,7 @@ export const harness: Harness = {
     walk,
     write: async (document, profile, target) => writeSession(document, profile, target),
     exemplars,
+    unverified: catalogGaps,
   },
   probe,
   placementPaths,

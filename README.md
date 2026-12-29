@@ -24,7 +24,7 @@ const next = await request({
 });
 ```
 
-The library offers one function per command, `request` taking `live: true` for `--live`, with `requestCheck` for `--check` and `requestMap` for `--map` as functions of their own, each taking one options record and returning one result record; the two listings, `harnesses` and `inventory`, take none and `harnesses` returns the list itself, `serializeAtif` returns bytes, and `writeAtif` returns nothing.
+The library offers one function per command, `request` taking `live: true` for `--live`, with `requestCheck` for `--check` and `requestMap` for `--map` as functions of their own, each taking one options record and returning one result record (`prefetch` one per model string, at least one); the two listings, `harnesses` and `inventory`, take none and `harnesses` returns the list itself, `serializeAtif` returns bytes, and `writeAtif` returns nothing.
 
 A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/index.ts` is the whole surface.
 
@@ -148,8 +148,9 @@ The Anthropic Messages API (version 2026-10-21) takes no sampling parameters: a 
 ## How the request is exact
 
 ```text
-verbatim prefetch <harness>    builds the profile once per harness version: from the installed binary, ahead of
-                               time or on the first `to` or `request`; from a version named, fetched for the build, here alone
+verbatim prefetch <harness>    builds the profile once per harness version and model string (--model, else the
+                               probe name): from the installed binary, ahead of time or on the first `to` or
+                               `request` under that string; from a version named, fetched for the build, here alone
   the harness runs twice in a sandbox, a recorder playing the model
   what both runs agree on is the profile; what differs (ids, timestamps) is listed as unstable
 
@@ -170,7 +171,9 @@ verbatim request --live        the real binary, exact by construction
 
 The gate is the profile a build writes: derived `request` is served while that profile's `open` list is empty and refuses naming its kinds otherwise.
 
-Claude Code's derived request has the shape its build measured under the probe's model name; the two recognized model names probed got another shape (GAPS `model-shape`). GAPS.md records what the builds measured, and each harness's `open` list there holds what stayed open at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
+Claude Code's request follows the model string it is asked for (GAPS `model-string`), so its profile is built under the exact string a request names and serves that string alone; another string builds its own on first use, or ahead with `prefetch --model`.
+
+GAPS.md records what the builds measured, and each harness's `open` list there holds what stayed open at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
 
 The `request` cell above follows that measurement: the end-to-end tier builds each harness's profile at its pinned version and fails when the cell says derived is served and the profile is not exact, or the reverse.
 

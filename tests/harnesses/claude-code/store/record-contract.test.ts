@@ -381,7 +381,7 @@ test("pruned-requests: an edited prompt drops exactly the request rows the edite
   await withScratch((home) => {
     const { back, kept, dropped } = prunedByPromptEdit(home);
     const main = rootTrajectory(back.trajectory);
-    const seen = new Set(composeMessages(main, back.blobs).seen.map(messageHash));
+    const seen = new Set(composeMessages(main, back.blobs, "system-turns").seen.map(messageHash));
     const was = rowsOfKind(rowsOf<StoreRow>(FULL_SESSION), "api-request");
 
     expect([kept.length, dropped.length]).toEqual([2, 4]);
@@ -539,7 +539,7 @@ test("a summary and the user row after it compose as one user message of two tex
   const summary = main.steps[COMPACTION]?.compaction?.summary ?? "";
   const caveat = textOf(main.steps[CAVEAT]?.content?.[0]);
 
-  const { messages } = composeMessages(main, document.blobs);
+  const { messages } = composeMessages(main, document.blobs, "system-turns");
   const from = messages.findIndex((message) => message.content[0]?.text === `${summary}\n`);
   expect(from).toBeGreaterThan(-1);
   expect(messages.slice(from).map(({ role, content }) => ({ role, content }))).toEqual([

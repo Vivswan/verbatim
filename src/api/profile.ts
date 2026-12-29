@@ -1,10 +1,14 @@
-// The profile of one harness version, the only thing the conversions read: made to exist by `prefetch`, read by
-// `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
+// The profiles of one harness version, one per model string, the only thing the conversions read: made to exist by
+// `prefetch`, read by `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
 import type { HarnessRef } from "../harnesses/contract/records.ts";
 import { harnessNamed } from "../harnesses/contract/registry.ts";
 import { checkProfile, type Drift } from "../profile/build/check.ts";
-import { type PrefetchOutcome, prefetch as prefetchProfile } from "../profile/build/prefetch.ts";
-import { cacheRoot, type Profile } from "../profile/store/records.ts";
+import {
+  type PrefetchOutcome,
+  type PrefetchOutcomes,
+  prefetch as prefetchProfile,
+} from "../profile/build/prefetch.ts";
+import { cacheRoot, PROBE_MODEL, type Profile } from "../profile/store/records.ts";
 import { readProfile } from "../profile/store/store.ts";
 import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
@@ -19,46 +23,68 @@ import {
 
 /**
  * What a prefetch runs with: a reference, since prefetch settles it itself (`latest` means the newest release, and
- * a version that is not installed is fetched). `keep` builds even when the profile is present and leaves the fetched
- * binary and the probe's evidence under the cache; `rebuild` builds even when the profile is present.
+ * a version that is not installed is fetched), and the model strings to build under, the probe name when none is
+ * given. `keep` builds even when a profile is present and leaves the fetched binary and the probe's evidence under
+ * the cache; `rebuild` builds even when a profile is present.
  */
 export interface PrefetchOptions {
   readonly harness: HarnessRef;
+  readonly models?: readonly string[];
   readonly keep?: boolean;
   readonly rebuild?: boolean;
   readonly isolate?: FenceChoice;
   readonly notice?: Notice;
+
+  /** Hears each model's outcome as it is settled, before the whole list returns. */
+  readonly each?: (outcome: PrefetchOutcome) => void;
 }
 
-/** What a check runs with: the settled harness whose stored profile is rebuilt and compared. */
+/** What a check runs with: the settled harness whose stored profile under `model` (the probe name when absent) is rebuilt and compared. */
 export interface ProfileCheckOptions {
   readonly harness: ResolvedHarness;
+  readonly model?: string;
   readonly isolate?: FenceChoice;
   readonly notice?: Notice;
 }
 
-/** What a check found for the version it ran for: the drift entries, and the report that prints them. */
+/** What a check found for the version and model string it ran for: the drift entries, and the report that prints them. */
 export interface ProfileCheckResult extends Drift {
   readonly harness: HarnessId;
+  readonly model: string;
 }
 
-/** What a show reads: the settled harness whose stored profile is returned. */
+/** What a show reads: the settled harness whose stored profile under `model` (the probe name when absent) is returned. */
 export interface ProfileShowOptions {
   readonly harness: ResolvedHarness;
+  readonly model?: string;
+}
+
+/** The model string a command reads under: the one given, else the probe name; an empty string is none. */
+function keyModel(model: string | undefined): string {
+  return model === undefined || model === "" ? PROBE_MODEL : model;
+}
+
+/** The model strings a command builds under, each settled by the same rule (an empty string is the probe name), once each, in the order given; the probe name alone when none is given. */
+export function modelsOf(models: readonly string[] | undefined): readonly [string, ...string[]] {
+  const [first, ...rest] = [...new Set((models ?? []).map(keyModel))];
+
+  return first === undefined ? [PROBE_MODEL] : [first, ...rest];
 }
 
 /**
- * Make the profile of a reference exist. With no version, the installed binary's; a stored profile of it is reported
- * present without a fetch. Any other version is fetched first, even when its profile is already stored (the fetched
- * binary is then removed), so a version other than the installed one needs the network whatever the cache holds;
- * `latest` means the newest release.
+ * Make the profiles of a reference exist, one per model string, each reported through `each` as it is settled.
+ * With no version, the installed binary's. Another version is fetched at the first profile that is to be built and
+ * the fetched binary removed once every profile exists; with every wanted profile stored, nothing is fetched.
+ * `latest` means the newest release, which always asks the registry.
  *
- * @throws {Error} the reference names no plug-in, names no version with no binary installed, or the fetch or the
- * build failed
+ * @throws {Error} the reference names no plug-in, names no version with no binary installed, or the fetch or a
+ * build failed, the latter naming its model string
  */
-export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcome> {
+export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcomes> {
   return prefetchProfile(harnessNamed(options.harness.name), options.harness, {
     root: cacheRoot(process.env),
+    models: modelsOf(options.models),
+    ...(options.each === undefined ? {} : { each: options.each }),
     keep: options.keep === true,
     rebuild: options.rebuild === true,
     fence: options.isolate ?? "auto",
@@ -77,7 +103,11 @@ export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcom
 export async function profileCheck(options: ProfileCheckOptions): Promise<ProfileCheckResult> {
   const notice = options.notice ?? SILENT;
   const plugin = pluginOf(options.harness);
-  const stored = await readProfile(cacheRoot(process.env), harnessId(options.harness));
+  const model = keyModel(options.model);
+  const stored = await readProfile(cacheRoot(process.env), {
+    harness: harnessId(options.harness),
+    model,
+  });
   await using binary = await heldBinary(options.harness, notice);
   const drift = await checkProfile({
     plugin,
@@ -88,7 +118,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
     env: process.env,
   });
 
-  return { harness: harnessId(options.harness), ...drift };
+  return { harness: harnessId(options.harness), model, ...drift };
 }
 
 /**
@@ -101,5 +131,8 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
 export async function profileShow(options: ProfileShowOptions): Promise<Profile> {
   pluginOf(options.harness);
 
-  return readProfile(cacheRoot(process.env), harnessId(options.harness));
+  return readProfile(cacheRoot(process.env), {
+    harness: harnessId(options.harness),
+    model: keyModel(options.model),
+  });
 }

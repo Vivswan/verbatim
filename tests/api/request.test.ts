@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, expect, onTestFinished, spyOn, test, vi } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import {
   calendarDay,
   InexactProfileError,
@@ -28,7 +29,7 @@ import { stripFields, withoutFields } from "../../src/harnesses/contract/paths.t
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
 import { agentStep, document, toolAction, userStep } from "../../src/profile/probe/suite/util.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
-import { readProfile, writeProfile } from "../../src/profile/store/store.ts";
+import { hasProfile, readProfile, writeProfile } from "../../src/profile/store/store.ts";
 import type { Origin, Request } from "../../src/request/records.ts";
 import {
   profile as claudeCodeProfile,
@@ -62,22 +63,31 @@ afterAll(async () => {
   await fx[Symbol.asyncDispose]();
 });
 
-test("derived: the model is the trajectory's unless given, and the body is the request through the example's anthropic dialect", async () => {
-  const derived = await request({ harness: example, atif: fx.atif("fresh"), turn: TURN });
-  const fixed = await request({
-    harness: example,
-    atif: fx.atif("fresh"),
-    turn: TURN,
-    model: "other-model",
-  });
+test(
+  "derived: the model is the trajectory's unless given, and the body is the request through the example's anthropic dialect; a model the cache holds no profile for is built under it on first use",
+  async () => {
+    const root = cacheRoot(process.env);
+    const key = { harness: { name: "example", version: "1.0.0" }, model: "other-model" };
+    expect(await hasProfile(root, key)).toBe(false);
 
-  expect(derived.harness).toEqual({ name: "example", version: "1.0.0" });
-  expect(derived.request.model).toBe("probe-model");
-  expect(JSON.parse(derived.body)).toEqual(
-    renderRequest({ request: derived.request, dialect: "anthropic" }),
-  );
-  expect(fixed.request.model).toBe("other-model");
-});
+    const derived = await request({ harness: example, atif: fx.atif("fresh"), turn: TURN });
+    const fixed = await request({
+      harness: example,
+      atif: fx.atif("fresh"),
+      turn: TURN,
+      model: "other-model",
+    });
+
+    expect(derived.harness).toEqual({ name: "example", version: "1.0.0" });
+    expect(derived.request.model).toBe("probe-model");
+    expect(JSON.parse(derived.body)).toEqual(
+      renderRequest({ request: derived.request, dialect: "anthropic" }),
+    );
+    expect(fixed.request.model).toBe("other-model");
+    expect((await readProfile(root, key)).model).toBe("other-model");
+  },
+  BUILD_CAP,
+);
 
 test(
   "requestCheck names the version beside an empty remainder for the example",
@@ -118,13 +128,38 @@ test("a trajectory naming no model rejects with MissingModelError until a model 
   await expect(request({ harness: example, atif: path, turn: TURN })).rejects.toBeInstanceOf(
     MissingModelError,
   );
+  // An empty name, given or the document's, is none: the ATIF schema admits it and no profile can be keyed by it.
+  await expect(
+    request({ harness: example, atif: path, turn: TURN, model: "" }),
+  ).rejects.toBeInstanceOf(MissingModelError);
+  const unnamed = join(fx.work, "unnamed.atif.jsonl");
+  const document = readAtifFile(fx.atif("fresh")).document;
+  await writeFile(
+    unnamed,
+    writeAtifV2(
+      setInUnsafe(document, ["trajectories", 0, "trajectory", "agent", "model", "name"], ""),
+    ),
+  );
+  await expect(request({ harness: example, atif: unnamed, turn: TURN })).rejects.toBeInstanceOf(
+    MissingModelError,
+  );
+  // The given model's profile, stood up from the built one so no build runs here.
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
+  await writeProfile(root, { ...exact, model: "given-model" });
   const given = await request({ harness: example, atif: path, turn: TURN, model: "given-model" });
   expect(given.request.model).toBe("given-model");
 });
 
 test("a profile whose derivation is inexact rejects a derived request with InexactProfileError", async () => {
   const root = cacheRoot(process.env);
-  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
   await writeProfile(root, exampleProfile(exact, ["system"]));
   try {
     await expect(
@@ -214,7 +249,8 @@ test("a step dropped whole: the derived request's origins and the map name the c
 // request learns its document by: claude-code carries the foreign fixture's recorded cwd and refuses nothing there,
 // where a temp workspace would refuse its environment whole; so plain `request` and the map derive without a flag.
 test("with no workspace named, request judges the write against the trajectory's cwd as to does: the foreign fixture derives with nothing dropped", async () => {
-  await writeProfile(cacheRoot(process.env), claudeCodeProfile());
+  // The profile under the model the foreign fixture names, the one a request on it reads.
+  await writeProfile(cacheRoot(process.env), { ...claudeCodeProfile(), model: "example-model" });
   vi.stubEnv("SHELL", "/bin/bash");
   onTestFinished(() => vi.unstubAllEnvs());
   const inputs = { harness: CLAUDE_CODE, atif: FOREIGN_ATIF, turn: TURN };

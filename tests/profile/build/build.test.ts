@@ -36,7 +36,13 @@ import { spanNamer } from "../../../src/profile/measure/unstable.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
-import type { Gap, NamedSpan, Profile, Variation } from "../../../src/profile/store/records.ts";
+import {
+  type Gap,
+  type NamedSpan,
+  PROBE_MODEL,
+  type Profile,
+  type Variation,
+} from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
@@ -93,8 +99,8 @@ const COMPACT_TURNS = [
 let binary: Binary;
 let exactBuilt: Promise<Profile> | undefined;
 
-function input(plugin: Harness): BuildInput {
-  return buildInput(plugin, binary);
+function input(plugin: Harness, model = PROBE_MODEL): BuildInput {
+  return { ...buildInput(plugin, binary), model };
 }
 
 // The one build of the unmodified example, started by the first test that reads it and shared with the rest: the
@@ -647,3 +653,34 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
     },
   ]);
 });
+
+test(
+  "a build under another model string asks the harness for it everywhere: the profile names it, the probe's request carries it, and every trajectory the writer suite hands the store, root and child, names it",
+  async () => {
+    const written: (string | undefined)[][] = [];
+    const plugin: Harness = {
+      ...example,
+      session: {
+        ...example.session,
+        write: async (document, profile, target) => {
+          written.push(
+            document.trajectory.trajectories.map((entry) => entry.trajectory.agent?.model?.name),
+          );
+
+          return example.session.write(document, profile, target);
+        },
+      },
+    };
+
+    const profile = await buildProfile(input(plugin, "other-model"));
+
+    expect(profile.model).toBe("other-model");
+    expect(profile.derived_exact).toBe(true);
+    expect(profile.request.turn).toMatchObject({ model: "{model}" });
+    // One write per member at least: a member the writer refuses by path is written again less those paths.
+    expect(written.length).toBeGreaterThanOrEqual(SUITE_TRAJECTORIES.length);
+    expect(written.flat()).toEqual(written.flat().map(() => "other-model"));
+    expect(written.some((names) => names.length > 1)).toBe(true);
+  },
+  BUILD_CAP,
+);

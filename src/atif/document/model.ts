@@ -40,17 +40,25 @@ export function rootTrajectory(document: AtifTrajectory): TrajectoryWithSteps {
   return root ?? first;
 }
 
+// A name the schema admits that names nothing.
+function modelNamed(name: string | undefined): string | undefined {
+  return name === "" ? undefined : name;
+}
+
 /**
- * The model the root trajectory names: its agent's, else that of the last step that names one.
+ * The model the root trajectory names: its agent's, else that of the last step that names one; an empty name,
+ * which the schema admits, names none.
  *
  * @returns undefined when neither names a model
  */
 export function modelOf(document: AtifTrajectory): string | undefined {
   const root = rootTrajectory(document);
-  const fromAgent = root.trajectory.agent.model?.name;
+  const fromAgent = modelNamed(root.trajectory.agent.model?.name);
   if (fromAgent !== undefined) return fromAgent;
 
-  return root.steps.findLast((step) => step.model?.name !== undefined)?.model?.name;
+  return modelNamed(
+    root.steps.findLast((step) => modelNamed(step.model?.name) !== undefined)?.model?.name,
+  );
 }
 
 /** The wire step id of the step at `index`: `first_step_id`, 1 where none is declared, plus the index. */

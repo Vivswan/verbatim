@@ -45,23 +45,36 @@ afterEach(async () => {
 });
 
 test(
-  "prefetch builds once under the cache root and reports the profile present after",
+  "prefetch builds once under the cache root, the probe name when no model is named, and reports the profile present after; a named model builds its own profile beside it",
   async () => {
     process.env.XDG_CACHE_HOME = cache;
 
     const built = await prefetch({ harness: EXAMPLE });
     const present = await prefetch({ harness: EXAMPLE });
+    const named = await prefetch({ harness: EXAMPLE, models: ["a-model"] });
 
-    expect(built).toEqual({
-      harness: { name: "example", version: "1.0.0" },
-      path: join(cache, "verbatim", "profiles", "example@1.0.0.json"),
-      built: true,
-      fetched: false,
-      kept: undefined,
-    });
-    expect(present).toEqual({ ...built, built: false });
+    expect(built).toEqual([
+      {
+        key: { harness: { name: "example", version: "1.0.0" }, model: "probe-model" },
+        path: join(cache, "verbatim", "profiles", "example@1.0.0", "probe-model.json"),
+        built: true,
+        fetched: false,
+        kept: undefined,
+      },
+    ]);
+    expect(present).toEqual([{ ...built[0], built: false }]);
+    expect(named).toEqual([
+      {
+        key: { harness: { name: "example", version: "1.0.0" }, model: "a-model" },
+        path: join(cache, "verbatim", "profiles", "example@1.0.0", "a-model.json"),
+        built: true,
+        fetched: false,
+        kept: undefined,
+      },
+    ]);
+    expect((await profileShow({ harness: example, model: "a-model" })).model).toBe("a-model");
   },
-  BUILD_CAP,
+  2 * BUILD_CAP,
 );
 
 test("profileShow returns the stored profile of the settled version and refuses one with none by type", async () => {

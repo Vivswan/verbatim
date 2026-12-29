@@ -65,16 +65,29 @@ test("a probe that fails between two that succeed is one row's state, not the li
   });
 });
 
-test("inventory lists the profiles stored and the binaries kept, by plug-in in registry order", async () => {
+test("inventory lists the profiles stored and the binaries kept, by plug-in in registry order, each under its version and model string", async () => {
   const root = cacheRoot(process.env);
   for (const plugin of HARNESSES) {
-    await writeProfile(root, exampleProfile({ harness: { name: plugin.name, version: "9.9.9" } }));
-    await mkdir(keptDir(root, { name: plugin.name, version: "9.9.8" }), { recursive: true });
+    const harness = { name: plugin.name, version: "9.9.9" };
+    await writeProfile(root, exampleProfile({ harness }));
+    await writeProfile(root, exampleProfile({ harness, model: "a-model[1m]" }));
+    await mkdir(
+      keptDir(root, { harness: { name: plugin.name, version: "9.9.8" }, model: "probe-model" }),
+      {
+        recursive: true,
+      },
+    );
   }
 
   expect(await inventory()).toEqual({
-    profiles: HARNESSES.map((plugin) => ({ name: plugin.name, version: "9.9.9" })),
-    kept: HARNESSES.map((plugin) => ({ name: plugin.name, version: "9.9.8" })),
+    profiles: HARNESSES.flatMap((plugin) => [
+      { harness: { name: plugin.name, version: "9.9.9" }, model: "a-model[1m]" },
+      { harness: { name: plugin.name, version: "9.9.9" }, model: "probe-model" },
+    ]),
+    kept: HARNESSES.map((plugin) => ({
+      harness: { name: plugin.name, version: "9.9.8" },
+      model: "probe-model",
+    })),
   });
 });
 

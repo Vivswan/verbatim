@@ -1,11 +1,13 @@
 // The wire messages Claude Code sends for a conversation, composed from ATIF steps as the harness normalizes its
-// rows for the API, which two fenced sessions of 2.1.353 showed: the reminders of a turn bubble up above its user
-// rows, adjacent user pieces merge into one message with a newline between touching texts and the tool results
-// first, a system-side reminder stands apart and the system turn goes after the user message, one assistant
-// message per response, and after a compaction the summary with what the boundary preserved spliced at its anchor.
-// Each message names the step it renders, and a block another step or the derive holds names that step and part. A
-// trajectory that came from this store also carries the harness's own request index, read here for the system
-// blocks and tools its last request named.
+// rows for the API, which fenced sessions of 2.1.353 showed: the reminders of a turn bubble up above its user rows,
+// adjacent user pieces merge into one message with a newline between touching texts and the tool results first,
+// one assistant message per response, and after a compaction the summary with what the boundary preserved spliced
+// at its anchor. Where a system-side reminder goes depends on the model the harness runs under (the profile's turn
+// body shows which): under one layout it stands apart and the system turn goes after the user message; under the
+// other a turn's reminders of both sides form one list of wrapped blocks before the row's text, with no newline
+// among them, and one after a tool result rides inside that result's content. Each message names the step it
+// renders, and a block another step or the derive holds names that step and part. A trajectory that came from this
+// store also carries the harness's own request index, read here for the system blocks and tools its last request named.
 
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { stepIdAt } from "../../../atif/document/model.ts";
@@ -16,7 +18,7 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { callsOrigin, type Origin } from "../../../request/records.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type {
   ApiRequestRow,
   ApiRequestShapeRow,
@@ -34,12 +36,15 @@ import {
   type TurnRowKind,
   turnRowOf,
 } from "../store/retained.ts";
-import { unwrapped } from "./blocks.ts";
+import { reminder, unwrapped } from "./blocks.ts";
 
 const TEXT = "text";
 const TOOL_RESULT = "tool_result";
 const TOOL_USE = "tool_use";
 const SYSTEM_TURN_JOINER = "\n\n";
+
+/** The role of the system turn the harness sends under the system-turns layout. */
+export const SYSTEM_ROLE = "system";
 const NO_RESPONSE = "No response requested.";
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
 // The rows the harness writes around a slash command in the user's voice, each a sequence of wrapped elements and
@@ -50,6 +55,25 @@ const COMMAND_ROWS = [
   rowPattern(["command-name", "command-message", "command-args"]),
   rowPattern(["local-command-stdout"]),
 ];
+
+/**
+ * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it as a
+ * `system` message after the user message; `reminders` sends it as a wrapped block of the user message, the way
+ * the harness announces context to a model it sends no system turns to.
+ */
+export const LAYOUTS = ["system-turns", "reminders"] as const;
+
+/** One of the two layouts, the roster above being the one list a reader covering both walks. */
+export type Layout = (typeof LAYOUTS)[number];
+
+/** The layout a captured turn body shows: a `system` message among its messages means the harness sends system turns under that model. */
+export function layoutOf(body: JsonObject): Layout {
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+
+  return messages.some((message) => isJsonObject(message) && message.role === SYSTEM_ROLE)
+    ? "system-turns"
+    : "reminders";
+}
 
 /** One message as the Messages API takes it; `role` may be `system` under the beta the harness sends with. */
 export interface WireMessage {
@@ -248,6 +272,82 @@ function roleOf(item: Item): WireMessage["role"] {
   return item.side === "system" ? "system" : "user";
 }
 
+// A system-side block as the reminders layout sends it: wrapped, whether its row kept it wrapped or the derive put it in bare.
+function wrappedBlock(block: Block): Block {
+  return typeof block.text === "string"
+    ? { ...block, text: reminder(unwrapped(block.text)) }
+    : block;
+}
+
+// A system-side piece, its blocks already wrapped, folded into the tool result it follows, as the reminders layout
+// sends a budget reminder: its text after a blank line at the end of the last result's content, the content's
+// trailing whitespace gone; a result with block content takes a text block.
+function foldedIntoResult(last: Composed, item: Item): Composed {
+  const blocks = originated(last.message);
+  const result = blocks.at(-1);
+  if (result === undefined) return last;
+  const text = item.blocks
+    .flatMap((block) => (typeof block.text === "string" ? [block.text] : []))
+    .join(SYSTEM_TURN_JOINER);
+  const content = result.block.content;
+  const folded: Block =
+    typeof content === "string"
+      ? { ...result.block, content: `${content.trimEnd()}${SYSTEM_TURN_JOINER}${text}` }
+      : {
+          ...result.block,
+          content: [...((content ?? []) as Block[]), { type: TEXT, text }] as unknown as JsonValue,
+        };
+  const kept = [...blocks.slice(0, -1), { ...result, block: folded }];
+
+  return {
+    ...last,
+    message: {
+      ...last.message,
+      content: kept.map((entry) => entry.block),
+      blockOrigins: kept.map((entry) => entry.origin),
+    },
+    rows: new Set([...last.rows, ...item.rows]),
+  };
+}
+
+// A piece as the reminders layout sends it: a system-side reminder's blocks wrapped, anything else as it is.
+function asReminderPiece(item: Item): Item {
+  return item.kind === "attachment" && item.side === "system"
+    ? { ...item, blocks: item.blocks.map(wrappedBlock) }
+    : item;
+}
+
+// How a piece joins the user message before it under the reminders layout: a reminder of either side as blocks
+// with no newline, a system-side one after a tool result inside that result, a row's text with the newline at the seam.
+function joinedAsReminder(last: Composed, piece: Item): Composed {
+  if (piece.kind !== "attachment") return mergedUser(last, composedOf(piece, "user"), true);
+  if (piece.side === "system" && last.message.content.at(-1)?.type === TOOL_RESULT) {
+    return foldedIntoResult(last, piece);
+  }
+
+  return mergedUser(last, composedOf(piece, "user"), false);
+}
+
+// The walk under the reminders layout: every piece but a response joins the user message before it, and a
+// response stands on its own.
+function walkedAsReminders(items: readonly Item[]): Composed[] {
+  const out: Composed[] = [];
+  for (const item of items) {
+    if (sendsNothing(item)) continue;
+
+    const piece = asReminderPiece(item);
+    const last = out.at(-1);
+    if (piece.kind === "assistant" || last?.message.role !== "user") {
+      out.push(composedOf(piece, piece.kind === "assistant" ? "assistant" : "user"));
+      continue;
+    }
+
+    out[out.length - 1] = joinedAsReminder(last, piece);
+  }
+
+  return out;
+}
+
 // A system-side piece reaches the model as text alone, so one with none (an image) claims nothing of the turn.
 function sendsNothing(item: Item): boolean {
   if (item.kind === "assistant" || item.kind === "results") return item.blocks.length === 0;
@@ -357,8 +457,10 @@ function paired(items: readonly Item[]): Item[] {
   });
 }
 
-function compose(items: readonly Item[]): Composed[] {
-  return collapsed(walked(reordered(paired(items))));
+function compose(items: readonly Item[], layout: Layout): Composed[] {
+  const ordered = reordered(paired(items));
+
+  return layout === "reminders" ? walkedAsReminders(ordered) : collapsed(walked(ordered));
 }
 
 // The conversation's first message as the harness reads it for the billing header: the first user row it did not
@@ -403,12 +505,14 @@ function syntheticResponse(): WireMessage {
 class Composer {
   readonly #blobs: Blobs;
   readonly #trajectory: TrajectoryWithSteps;
+  readonly #layout: Layout;
   #dropped: Composed[] = [];
   #items: Item[] = [];
 
-  constructor(blobs: Blobs, trajectory: TrajectoryWithSteps) {
+  constructor(blobs: Blobs, trajectory: TrajectoryWithSteps, layout: Layout) {
     this.#blobs = blobs;
     this.#trajectory = trajectory;
+    this.#layout = layout;
   }
 
   add(step: Step, index: number): void {
@@ -434,14 +538,14 @@ class Composer {
 
   /** What the steps compose, with `turn` added as the harness adds it: the messages, every message seen on the way, whether the history's tail awaited a response, and the first message's text. */
   finish(turn: TurnItems | undefined): Composition {
-    const history = compose(this.#items);
+    const history = compose(this.#items, this.#layout);
     // A prompt or tool result after the last response awaits one, whether or not a system turn follows it.
     const tail = history.slice(
       history.findLastIndex((item) => item.message.role === "assistant") + 1,
     );
     const awaited = tail.some((item) => item.message.role === "user" && item.awaited);
     const items = turn === undefined ? this.#items : this.#withTurn(turn, awaited);
-    const composed = turn === undefined ? history : compose(items);
+    const composed = turn === undefined ? history : compose(items, this.#layout);
 
     return {
       messages: composed.map((item) => item.message),
@@ -595,7 +699,7 @@ class Composer {
   // summary, else before it), and the turn the harness had not answered yet after them.
   #addCompaction(step: Step, stepId: number): void {
     const { preserved, anchor } = compactMetadataOf(step);
-    this.#dropped.push(...compose(this.#items));
+    this.#dropped.push(...compose(this.#items, this.#layout));
     const lastAssistant = this.#items.findLastIndex((item) => item.kind === "assistant");
     const kept = this.#items.filter((item) => item.rows.some((uuid) => preserved.has(uuid)));
     // A result the boundary did not keep stays behind with its response: the harness sends nothing before its
@@ -718,13 +822,14 @@ export interface HistoryFacts {
   readonly prompts: number;
 }
 
-/** The messages a trajectory's steps compose, with the turn `turnOf` builds from what the history shows, added as the harness adds a turn; the history alone without it. */
+/** The messages a trajectory's steps compose under `layout`, with the turn `turnOf` builds from what the history shows, added as the harness adds a turn; the history alone without it. */
 export function composeMessages(
   trajectory: TrajectoryWithSteps,
   blobs: Blobs,
+  layout: Layout,
   turnOf?: (history: HistoryFacts) => TurnItems,
 ): Composition {
-  const composer = new Composer(blobs, trajectory);
+  const composer = new Composer(blobs, trajectory, layout);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   return composer.finish(turnOf?.({ prompts: composer.prompts }));

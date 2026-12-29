@@ -1,4 +1,4 @@
-// Builds the profile of one harness version: the plug-in's probe suites run twice through the sandbox; the prompt,
+// Builds the profile of one harness version under one model string: the plug-in's probe suites run twice through the sandbox asking for that model; the prompt,
 // tools, wrapping, and side calls are read off the first run, the exemplars off its session files through the
 // plug-in, and the unstable spans off the two runs' disagreement; derived_exact is decided by deriving every
 // captured turn, and every trajectory of the writer's suite written through the plug-in, and comparing with the
@@ -8,7 +8,7 @@
 // once per member, so derived_exact is judged on what was written.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { modelOf, rootTrajectory } from "../../atif/document/model.ts";
+import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import { documentKeys } from "../../harnesses/contract/paths.ts";
 import {
@@ -61,6 +61,7 @@ import type { CapturedTurn, ProbeCapture } from "../probe/runner/run.ts";
 import { runProbe, runTurn, SUMMARY_TURN, sessionSnapshot } from "../probe/runner/run.ts";
 import type { SuiteTrajectory } from "../probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../probe/suite/trajectories.ts";
+import { underModel } from "../probe/suite/util.ts";
 import {
   type Exemplars,
   type Gap,
@@ -75,9 +76,6 @@ import {
   type Variation,
   type VariedText,
 } from "../store/records.ts";
-
-// The model id every probe asks for.
-const PROBE_MODEL = "probe-model";
 
 // The placement a suite's files are read at for the digest: any fixed one, so a changed file changes the digest.
 const DIGEST_PLACEMENT: Placement = { home: "/home", osHome: "/os-home", workspace: "/workspace" };
@@ -101,10 +99,11 @@ const ATIF_FIELDS_KIND = "atif-fields";
 // The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
 const TRAJECTORIES_KEY = "trajectories";
 
-/** What a build runs with. */
+/** What a build runs with; `model` is the model string every probe and writer turn asks the harness for, the profile's key. */
 export interface BuildInput {
   readonly plugin: Plugin;
   readonly binary: Binary;
+  readonly model: string;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -349,7 +348,7 @@ async function captureRun(
     const capture = await runProbe(suite, {
       plugin: input.plugin,
       binary: input.binary,
-      model: PROBE_MODEL,
+      model: input.model,
       fence: input.fence,
       notice: input.notice,
       sandboxes,
@@ -374,7 +373,7 @@ function firstRequest(capture: ProbeCapture): Request {
 
 // The second run's prompt, marked alone, is what the first run's is diffed against for the unstable spans.
 function secondPromptText(second: Run, input: BuildInput, render: SlotRenderer): string {
-  const values = slotValues(inputsOf(second.base, PROBE_MODEL, input.env));
+  const values = slotValues(inputsOf(second.base, input.model, input.env));
 
   return findSlots(systemText(firstRequest(second.base)), values, render).text;
 }
@@ -410,12 +409,12 @@ function lastUserTurn(base: ProbeCapture): AnsweredTurn {
 // than the base suite's, whose values would leave its paths unmarked.
 function markedCompaction(
   compaction: CapturedCompaction | undefined,
-  env: BuildInput["env"],
+  input: BuildInput,
   render: SlotRenderer,
 ): JsonObject | null {
   if (compaction === undefined) return null;
 
-  const values = slotValues(inputsOf(compaction.capture, PROBE_MODEL, env));
+  const values = slotValues(inputsOf(compaction.capture, input.model, input.env));
 
   return markBody(parsedBody(compaction.turn.first), values, render, "request.compact");
 }
@@ -446,6 +445,18 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
   }
 
   return Object.fromEntries(merged);
+}
+
+// What the plug-in reads off the first run's session files that the build cannot settle, each noticed once.
+async function unverifiedOfRun(input: BuildInput, run: Run): Promise<Gap[]> {
+  const gaps: Gap[] = [];
+  for (const capture of run.captures) {
+    gaps.push(...((await input.plugin.session.unverified?.(capture.files)) ?? []));
+  }
+  const once = unique(gaps);
+  for (const gap of once) input.notice(`${gap.kind}: ${gap.note}`);
+
+  return once;
 }
 
 function digestOf(plugin: Plugin): string {
@@ -497,7 +508,8 @@ function turnGaps(
   label: string,
 ): Gap[] {
   if (turn.first === undefined) return [];
-  const values = slotValues(inputsOf(placement, turn.first.request.model, input.env));
+  // The requested string, as `request` fills: the wire's model may be the harness's rewriting of it.
+  const values = slotValues(inputsOf(placement, input.model, input.env));
   const render = rendererOf(input.plugin);
   const filled = fillProfile(draft, values, render);
   let derived: Request;
@@ -519,11 +531,12 @@ function turnGaps(
   return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}` }));
 }
 
-// One turn's live body as the harness sent it, with the placement's slot values and the session the run continued.
-function runBody(first: Answered, capture: ProbeCapture, env: BuildInput["env"]): RunBody {
+// One turn's live body as the harness sent it, with the placement's slot values and the session the run continued;
+// the values under the requested string, as `request` fills (the wire's model may be the harness's rewriting of it).
+function runBody(first: Answered, capture: ProbeCapture, input: BuildInput): RunBody {
   return {
     body: JSON.parse(first.body) as JsonValue,
-    values: slotValues(inputsOf(capture, first.request.model, env)),
+    values: slotValues(inputsOf(capture, input.model, input.env)),
     sessionId: capture.files.sessionId,
   };
 }
@@ -533,24 +546,24 @@ function otherBody(
   other: Run,
   suite: string,
   index: number,
-  env: BuildInput["env"],
+  input: BuildInput,
 ): RunBody | undefined {
   const capture = other.captures.find((candidate) => candidate.suite === suite);
   const turn = capture?.turns[index];
   if (capture === undefined || turn?.first === undefined) return undefined;
 
-  return runBody(turn.first, capture, env);
+  return runBody(turn.first, capture, input);
 }
 
 // Every captured turn of the first run paired with the second run's same turn.
 function pairedTurns(input: BuildInput, first: Run, second: Run): PairedTurn[] {
   return first.captures.flatMap((capture) =>
     capture.turns.map((turn, index) => {
-      const other = otherBody(second, capture.suite, index, input.env);
+      const other = otherBody(second, capture.suite, index, input);
       const leaves =
         turn.first === undefined || other === undefined
           ? []
-          : variedLeaves(input.plugin, runBody(turn.first, capture, input.env), other);
+          : variedLeaves(input.plugin, runBody(turn.first, capture, input), other);
 
       return {
         capture,
@@ -625,22 +638,21 @@ export function inDocumentOrder(document: AtifTrajectory, paths: readonly string
     .map((entry) => entry.path);
 }
 
-// The writer's suite: each trajectory written through the plug-in, continued live by its next turn and a
-// compaction, and derived from the trajectory as written for the turn and as the harness then holds it for the
-// compaction, which is what `request` and `to` do. The paths the writer refused are dropped first and settled once
-// per member, so the turns and the derive judge what was written; any other throw from the writer is this member's
-// open gap, not the build's failure.
+// The writer's suite: each trajectory, naming the build's model, written through the plug-in, continued live by
+// its next turn and a compaction, and derived from the trajectory as written for the turn and as the harness then
+// holds it for the compaction, which is what `request` and `to` do. The paths the writer refused are dropped first
+// and settled once per member, so the turns and the derive judge what was written; any other throw from the writer
+// is this member's open gap, not the build's failure.
 async function writerGaps(
   input: BuildInput,
   draft: Profile,
   entry: SuiteTrajectory,
 ): Promise<MemberGaps> {
-  const model = modelOf(entry.trajectory) ?? PROBE_MODEL;
   await using sandbox = await openSandbox({
     harness: input.plugin,
     homeLayout: "default",
     binary: input.binary,
-    model,
+    model: input.model,
     files: () => [],
     fence: input.fence,
     notice: input.notice,
@@ -650,7 +662,10 @@ async function writerGaps(
     osHome: sandbox.osHome,
     workspace: sandbox.workspace,
   };
-  const whole: SessionDocument = { trajectory: entry.trajectory, blobs: new Map() };
+  const whole: SessionDocument = {
+    trajectory: underModel(entry.trajectory, input.model),
+    blobs: new Map(),
+  };
   let member: DroppedWrite;
   try {
     member = await writeLessRefused(input.plugin, whole, draft, placement);
@@ -740,6 +755,7 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
   const paired = pairedTurns(input, first, second);
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
+    model: input.model,
     binary: input.binary.path,
     os: first.base.os,
     built_at: new Date().toISOString(),
@@ -759,7 +775,7 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
   };
   const marked = markMeasured(
     unmarked,
-    slotValues(inputsOf(first.base, PROBE_MODEL, input.env)),
+    slotValues(inputsOf(first.base, input.model, input.env)),
     render,
   );
   const secondText = secondPromptText(second, input, render);
@@ -772,13 +788,17 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
   const fields: ProfileFields = {
     ...marked,
     prompt,
-    request: { ...marked.request, compact: markedCompaction(compaction, input.env, render) },
+    request: { ...marked.request, compact: markedCompaction(compaction, input, render) },
   };
   const known: Gaps = {
     slots: profileSlots(fields).map((name) => ({ kind: name, note: SLOT_RULES[name].note })),
     unstable: [...spanRows(prompt.text, promptNamed, "prompt"), ...leafVariation(paired)],
     open: [],
-    unverified: [...reading.unverified, ...compactionGaps(first.captures)],
+    unverified: [
+      ...reading.unverified,
+      ...compactionGaps(first.captures),
+      ...(await unverifiedOfRun(input, first)),
+    ],
     settled: [],
   };
   const draft = profileOf(fields, known);

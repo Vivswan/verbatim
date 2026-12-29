@@ -1,6 +1,7 @@
-// The profile of one harness version: what its probe showed, kept as one file in the cache and the only thing a
-// conversion reads. A profile is exact or it is not. The two are different types, so one with an open gap cannot be
-// served as exact. The cache paths are here because the file is named by the printed reference.
+// The profile of one harness version under one model string: what its probe showed when asked for that model, kept
+// as one file in the cache and the only thing a conversion reads. A profile is exact or it is not. The two are
+// different types, so one with an open gap cannot be served as exact. The cache paths are here because the file is
+// named by the printed reference and the model string.
 
 import { isAbsolute, join } from "node:path";
 import { printHarnessRef } from "../../harnesses/contract/records.ts";
@@ -10,7 +11,13 @@ import type { JsonObject } from "../../shared/json.ts";
 const CACHE_DIR = "verbatim";
 const PROFILES_DIR = "profiles";
 const KEPT_DIR = "kept";
+// The characters a model string keeps in its file name; every other byte is percent-encoded, so a `/`, a `:`, a
+// `[1m]`, or a capital reaches the disk as its own name, and two spellings never share a file on a case-insensitive disk.
+const PLAIN = /[a-z0-9_-]/;
 declare const CACHE_ROOT: unique symbol;
+
+/** The model id the probe asks for when nothing names one, which the harness does not recognize: the default key of a harness version's profiles. */
+export const PROBE_MODEL = "probe-model";
 
 /** An absolute cache root; `cacheRoot` is its only source, so no path function can be handed a relative one. */
 export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
@@ -157,9 +164,14 @@ export interface Gaps<Open extends readonly Gap[] = readonly Gap[]> {
   readonly settled: readonly Gap[];
 }
 
-/** What the probe established about a harness version, before the gaps decide which profile shape it is. */
-export interface ProfileFields {
+/** What names one profile: the harness version and the model string its build asked the harness for, as given. */
+export interface ProfileKey {
   readonly harness: HarnessId;
+  readonly model: string;
+}
+
+/** What the probe established about a harness version under a model string, before the gaps decide which profile shape it is. */
+export interface ProfileFields extends ProfileKey {
   readonly binary: string;
   readonly os: string;
   readonly built_at: string;
@@ -194,7 +206,7 @@ export interface InexactProfile extends ProfileFields {
   readonly gaps: Gaps<readonly [Gap, ...Gap[]]>;
 }
 
-/** The profile of one harness version. */
+/** The profile of one harness version under one model string. */
 export type Profile = ExactProfile | InexactProfile;
 
 /** Pair the probe's findings with its gaps; the open list picks the shape, so no caller sets `derived_exact`. */
@@ -237,12 +249,63 @@ export function cacheRoot(env: Readonly<Record<string, string | undefined>>): Ca
   return join(home, ".cache", CACHE_DIR) as CacheRoot;
 }
 
-/** The one file a conversion reads for a harness version. */
-export function profilePath(root: CacheRoot, harness: HarnessId): string {
-  return join(root, PROFILES_DIR, `${printHarnessRef(harness)}.json`);
+/** A model string as its file name: `[a-z0-9_-]` as it is, every other byte percent-encoded in UTF-8. */
+export function modelFileName(model: string): string {
+  let name = "";
+  for (const byte of new TextEncoder().encode(model)) {
+    const char = String.fromCharCode(byte);
+    name +=
+      byte < 0x80 && PLAIN.test(char)
+        ? char
+        : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+
+  return name;
+}
+
+/**
+ * The model string a file name spells: the canonical inverse of `modelFileName`, so a spelling the encoder never
+ * writes (a capital, a percent-encoded plain letter) is no model file name.
+ *
+ * @throws {Error} the name is not one `modelFileName` wrote
+ */
+export function modelOfFileName(name: string): string {
+  let model: string;
+  try {
+    model = decodeURIComponent(name);
+  } catch {
+    throw new Error(`${name} is not a model file name`);
+  }
+  if (modelFileName(model) !== name) throw new Error(`${name} is not a model file name`);
+
+  return model;
+}
+
+/** The key a profile is stored and read under. */
+export function profileKeyOf(profile: ProfileKey): ProfileKey {
+  return { harness: profile.harness, model: profile.model };
+}
+
+// What a shell takes as one bare word, and a listing reads as one name; anything else is single-quoted, a quote
+// inside closed, escaped, and reopened.
+const BARE_WORD = /^[A-Za-z0-9._/:@%+=-]+$/;
+
+/** A model string as a command line or a listing shows it: bare where a shell and a reader take it as one word, else single-quoted. */
+export function printModel(model: string): string {
+  return BARE_WORD.test(model) ? model : `'${model.replaceAll("'", "'\\''")}'`;
+}
+
+/** The reference and the model string as `prefetch` takes them on a command line. */
+export function printProfileKey(key: ProfileKey): string {
+  return `${printHarnessRef(key.harness)} --model ${printModel(key.model)}`;
+}
+
+/** The one file a conversion reads for a harness version under a model string. */
+export function profilePath(root: CacheRoot, key: ProfileKey): string {
+  return join(root, PROFILES_DIR, printHarnessRef(key.harness), `${modelFileName(key.model)}.json`);
 }
 
 /** Where `prefetch --keep` leaves the fetched binary and the probe's session files and requests. */
-export function keptDir(root: CacheRoot, harness: HarnessId): string {
-  return join(root, KEPT_DIR, printHarnessRef(harness));
+export function keptDir(root: CacheRoot, key: ProfileKey): string {
+  return join(root, KEPT_DIR, printHarnessRef(key.harness), modelFileName(key.model));
 }

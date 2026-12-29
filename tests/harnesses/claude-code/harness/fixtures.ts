@@ -2,7 +2,8 @@
 // removed however the test ends.
 
 import { expect } from "bun:test";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, readFileSync } from "node:fs";
+import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
@@ -32,8 +33,8 @@ import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "..", "..", "fixtures", "sessions", "claude-code");
 
-// The model the fixture profile was measured with.
-const PROBE_MODEL = "example-model";
+// The model the hand-authored fixture profile is keyed by, which its filled body names unless a test names another.
+const PROBE_MODEL = "probe-model";
 
 /** The example session id the full fixture uses. */
 export const SESSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -112,12 +113,9 @@ export function withoutNamespace<T>(value: T): T {
 
 /** Runs `body` with a scratch directory that is removed on every path. */
 export async function withScratch<T>(body: (dir: string) => T | Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), "verbatim-claude-code-"));
-  try {
-    return await body(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await using scratch = await mkdtempDisposable(join(tmpdir(), "verbatim-claude-code-"));
+
+  return await body(scratch.path);
 }
 
 /** The rows of a session file, through the store's own reader, so a row the store would refuse fails the test. */

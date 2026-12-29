@@ -235,7 +235,10 @@ async function built(subject: Ready, cli: Cli, cache: string): Promise<Built> {
   const failure = refusal("prefetch", outcome);
   if (failure !== undefined) return { failure };
 
-  const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: cache }), harness);
+  const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: cache }), {
+    harness,
+    model: MODEL,
+  });
   if (profile.fence === "none") {
     return {
       failure: `the build ran with no fence, so the harness could reach the network:\n${outcome.stderr}`,

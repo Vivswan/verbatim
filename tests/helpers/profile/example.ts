@@ -19,7 +19,7 @@ import type {
   ProfileFields,
   UnstableRow,
 } from "../../../src/profile/store/records.ts";
-import { profileOf } from "../../../src/profile/store/records.ts";
+import { PROBE_MODEL, profileOf } from "../../../src/profile/store/records.ts";
 
 /** One suite trajectory written as an ATIF file. */
 export interface SuiteFile {
@@ -36,6 +36,7 @@ export interface SuiteFixture extends AsyncDisposable {
 /** The fields of a profile for `example@1.0.0` whose probe found the cwd, model, and date slots. */
 export const EXAMPLE_FIELDS: ProfileFields = {
   harness: { name: "example", version: "1.0.0" },
+  model: "probe-model",
   binary: "/opt/example/bin/example",
   os: "linux",
   built_at: "2026-01-02T10:00:00.000Z",
@@ -107,7 +108,7 @@ export async function exampleBinary(): Promise<Binary> {
 
 /** A build of `plugin` from `binary` under the automatic fence, silent, in this process's environment: what a build test runs. */
 export function buildInput(plugin: Harness, binary: Binary): BuildInput {
-  return { plugin, binary, fence: "auto", notice: () => {}, env: process.env };
+  return { plugin, binary, model: PROBE_MODEL, fence: "auto", notice: () => {}, env: process.env };
 }
 
 /** The suite's trajectories as ATIF files under `dir`, made as needed. */

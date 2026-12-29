@@ -71,8 +71,20 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
   async (name) => {
     const root = cacheRoot({ XDG_CACHE_HOME: cache });
     await writeProfile(root, exampleProfile({ harness: { name, version: "9.9.9" } }));
+    await writeProfile(
+      root,
+      exampleProfile({ harness: { name, version: "9.9.9" }, model: "a-model" }),
+    );
 
     const shown = await verbatimWith({ XDG_CACHE_HOME: cache }, "profile", "show", `${name}@9.9.9`);
+    const named = await verbatimWith(
+      { XDG_CACHE_HOME: cache },
+      "profile",
+      "show",
+      `${name}@9.9.9`,
+      "--model",
+      "a-model",
+    );
     const missing = await verbatimWith(
       { XDG_CACHE_HOME: cache },
       "profile",
@@ -81,12 +93,15 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
     );
 
     expect(shown.code).toBe(0);
-    expect(shown.stdout).toStartWith(`${name}@9.9.9\n`);
+    expect(shown.stdout).toStartWith(`${name}@9.9.9\n  model             probe-model\n`);
+    expect(named.code).toBe(0);
+    expect(named.stdout).toStartWith(`${name}@9.9.9\n  model             a-model\n`);
     expect(missing.code).toBe(2);
     expect(missing.stderr).toMatch(
       new RegExp(
-        `^verbatim profile show: no profile for ${name}@9\\.9\\.7 at .*; run \`verbatim prefetch ${name}@9\\.9\\.7\`\n$`,
+        `^verbatim profile show: no profile for ${name}@9\\.9\\.7 under the model probe-model at .*; run \`verbatim prefetch ${name}@9\\.9\\.7 --model probe-model\`\n$`,
       ),
     );
   },
+  20_000,
 );

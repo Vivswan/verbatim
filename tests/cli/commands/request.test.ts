@@ -331,7 +331,10 @@ test("--check with a workspace holding an AGENTS.md derives against the placemen
 
 test("--home fills the home slot as given, and without it the harness home sits where the plug-in lays it under --os-home", async () => {
   const root = cacheRoot(process.env);
-  const stored = await readProfile(root, { name: "example", version: "1.0.0" });
+  const stored = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
   const harnessHome = join(fx.work, "harness-home");
   const osHome = join(fx.work, "os-home");
   await mkdir(harnessHome, { recursive: true });
@@ -397,7 +400,10 @@ test("a marker the document itself spells, in a turn or a tool result, survives 
 
 test("a slot marked in a measured field the plug-in copies is filled for the request: the control for the fill", async () => {
   const root = cacheRoot(process.env);
-  const stored = await readProfile(root, { name: "example", version: "1.0.0" });
+  const stored = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
   const workspace = join(fx.work, "control-workspace");
   await mkdir(workspace, { recursive: true });
   const { derived_exact: _exact, gaps, ...fields } = stored;
@@ -436,6 +442,13 @@ test("a slot marked in a measured field the plug-in copies is filled for the req
 });
 
 test("--as neutral and --as anthropic print the same request in the two shapes; a slot value comes from the flags", async () => {
+  // The named model's profile, stood up from the built one so no build runs here, under a key of this file's own.
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
+  await writeProfile(root, { ...exact, model: "cli-other-model" });
   const neutral = await verbatim(
     "request",
     "example",
@@ -444,7 +457,7 @@ test("--as neutral and --as anthropic print the same request in the two shapes; 
     "--turn",
     "Next.",
     "--model",
-    "other-model",
+    "cli-other-model",
   );
   const anthropic = await verbatim(
     "request",
@@ -456,14 +469,17 @@ test("--as neutral and --as anthropic print the same request in the two shapes; 
     "--as",
     "anthropic",
     "--model",
-    "other-model",
+    "cli-other-model",
   );
 
   expect(JSON.parse(neutral.stdout)).toMatchObject({
-    model: "other-model",
+    model: "cli-other-model",
     messages: expect.any(Array),
   });
-  expect(JSON.parse(anthropic.stdout)).toMatchObject({ model: "other-model", max_tokens: 1024 });
+  expect(JSON.parse(anthropic.stdout)).toMatchObject({
+    model: "cli-other-model",
+    max_tokens: 1024,
+  });
   expect(JSON.parse(neutral.stdout).messages.at(-1)).toEqual({
     role: "user",
     parts: [{ type: "text", text: "Next." }],
@@ -485,7 +501,10 @@ test("--map on the derived request names each message's step, call, or the turn,
 
 test("--map --live with a derive the plug-in refuses says so and maps the live request by its calls and its order: the turn placed nowhere", async () => {
   const root = cacheRoot(process.env);
-  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
   await writeProfile(root, {
     ...exact,
     request: { ...exact.request, compact: null },
@@ -522,7 +541,10 @@ test("--map --live with a derive the plug-in refuses says so and maps the live r
 
 test("--check with a planted difference in a message names the step beside it: the compaction prompt is the turn", async () => {
   const root = cacheRoot(process.env);
-  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
   await writeProfile(root, {
     ...exact,
     wrapping: { ...exact.wrapping, compaction_prompt: "Summarize everything." },
@@ -549,7 +571,10 @@ test("--check with a planted difference in a message names the step beside it: t
 
 test("an inexact profile refuses the derived request, names the open gap kinds, and points at --live", async () => {
   const root = cacheRoot(process.env);
-  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
   await writeProfile(root, exampleProfile({ ...exact }, ["system", "tools"]));
   try {
     const derived = await verbatim(
@@ -596,7 +621,10 @@ test("an inexact profile refuses the derived request, names the open gap kinds, 
 
 test("--check on a profile forced inexact still runs both paths and prints the remainder, exit 1, where plain request refuses", async () => {
   const root = cacheRoot(process.env);
-  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
   await writeProfile(
     root,
     exampleProfile(
@@ -655,7 +683,10 @@ test("a turn the harness answers with no model call: --live and --check refuse b
 
 test("--check with a derive that disagrees prints the wire diff, the prompt named beside it, and exits 1", async () => {
   const root = cacheRoot(process.env);
-  const exact = await readProfile(root, { name: "example", version: "1.0.0" });
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
   await writeProfile(root, {
     ...exact,
     prompt: { ...exact.prompt, text: `${exact.prompt.text} Be brief.` },
@@ -907,7 +938,8 @@ test.for([
 // cwd, as `to` judges it: the foreign fixture records one claude-code carries, so plain request derives it with no
 // refusal and no hint, where a temp workspace would refuse its environment whole.
 test("request claude-code on the foreign fixture with no --workspace derives it: exit 0, nothing dropped, no hint", async () => {
-  await writeProfile(cacheRoot(process.env), claudeCodeProfile());
+  // The profile under the model the foreign fixture names, the one a request on it reads.
+  await writeProfile(cacheRoot(process.env), { ...claudeCodeProfile(), model: "example-model" });
 
   const outcome = await verbatimWith(
     { SHELL: "/bin/bash" },

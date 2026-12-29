@@ -62,6 +62,7 @@ const WORD = /[A-Za-z0-9_]/;
 // fills it, or identity, carried as it is. A field added to the contract fails to compile until it is classified.
 const FIELD_KINDS = {
   harness: "identity",
+  model: "identity",
   binary: "identity",
   os: "identity",
   built_at: "identity",

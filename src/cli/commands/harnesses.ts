@@ -1,14 +1,15 @@
-// `harnesses`: one line per plug-in with the version installed, the versions a profile exists for, and the
-// versions `prefetch --keep` left a build for. A binary that fails its probe is that line's state, every line still
-// prints, and the command then refuses naming the failure.
+// `harnesses`: one line per plug-in with the version installed, the versions a profile exists for with the model
+// strings it is stored under, and the same for the builds `prefetch --keep` left. A binary that fails its probe is
+// that line's state, every line still prints, and the command then refuses naming the failure.
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   type BinaryState,
-  type HarnessId,
   type HarnessStatus,
   harnesses,
   type Inventory,
   inventory,
+  type ProfileKey,
+  printModel,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
 import { action, probeFailures } from "../app/util.ts";
@@ -17,8 +18,15 @@ function listed(label: string, versions: readonly string[], none: string): strin
   return versions.length === 0 ? none : `${label} ${versions.join(" ")}`;
 }
 
-function versionsOf(entries: readonly HarnessId[], name: string): string[] {
-  return entries.filter((entry) => entry.name === name).map((entry) => entry.version);
+// Each version once, its model strings in parentheses in the listing's order, `2.1.353 (probe-model, claude-sonnet-4-5)`,
+// a string the listing could not tell from two quoted.
+function versionsOf(entries: readonly ProfileKey[], name: string): string[] {
+  const own = entries.filter((entry) => entry.harness.name === name);
+  const byVersion = Map.groupBy(own, (entry) => entry.harness.version);
+
+  return [...byVersion].map(
+    ([version, keys]) => `${version} (${keys.map((key) => printModel(key.model)).join(", ")})`,
+  );
 }
 
 function installed(binary: BinaryState): string {
@@ -57,7 +65,7 @@ export function harnessesCommand(): CommandUnknownOpts {
   const command = new Command("harnesses")
     .summary("every plug-in: the version installed, the profiles stored, the builds kept")
     .description(
-      "One line per plug-in: the version installed on this machine, the versions a profile is stored for, and the versions `prefetch --keep` kept a build for. " +
+      "One line per plug-in: the version installed on this machine, the versions a profile is stored for with the model strings it is stored under, and the same for the builds `prefetch --keep` kept. " +
         "A binary whose probe fails is that line's state, and the command exits 2 after the table naming it.",
     );
 

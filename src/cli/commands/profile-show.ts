@@ -1,4 +1,5 @@
-// `profile show`: the stored profile of one harness version, section by section, as a person reads it.
+// `profile show`: the stored profile of one harness version under one model string, section by section, as a
+// person reads it.
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   type Gap,
@@ -13,7 +14,7 @@ import {
   type UnstableRow,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
-import { action, harnessArgument } from "../app/util.ts";
+import { action, type FlagsOf, harnessArgument, modelOption } from "../app/util.ts";
 
 const LABEL_WIDTH = 18;
 
@@ -60,6 +61,7 @@ export function renderProfile(profile: Profile): string {
 
   return [
     `${printHarnessRef(profile.harness)}\n`,
+    row("model", profile.model),
     row("binary", profile.binary),
     row("os", profile.os),
     row("built_at", profile.built_at),
@@ -98,21 +100,26 @@ export function renderProfile(profile: Profile): string {
   ].join("");
 }
 
-async function runProfileShow(text: string): Promise<number> {
+function line() {
+  return new Command("show")
+    .summary("print the stored profile, section by section")
+    .description(
+      "Print the stored profile of a harness version under a model string as a person reads it: its header, the prompt with its slots, the tools, the wrapping, the request shapes, the exemplars, the side calls, and the gaps.",
+    )
+    .addArgument(harnessArgument())
+    .addOption(modelOption("read"));
+}
+
+async function runProfileShow(text: string, flags: FlagsOf<typeof line>): Promise<number> {
   const harness = await resolveHarness({ harness: parseHarnessRef(text) });
-  process.stdout.write(renderProfile(await profileShow({ harness })));
+  process.stdout.write(renderProfile(await profileShow({ harness, model: flags.model })));
 
   return EXIT_OK;
 }
 
-/** The `profile show` command: print the stored profile the reference names. */
+/** The `profile show` command: print the stored profile the reference and model name. */
 export function profileShowCommand(): CommandUnknownOpts {
-  const command = new Command("show")
-    .summary("print the stored profile, section by section")
-    .description(
-      "Print the stored profile of a harness version as a person reads it: its header, the prompt with its slots, the tools, the wrapping, the request shapes, the exemplars, the side calls, and the gaps.",
-    )
-    .addArgument(harnessArgument());
+  const command = line();
 
   return command.action(action(command, runProfileShow));
 }

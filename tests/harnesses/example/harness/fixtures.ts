@@ -18,6 +18,7 @@ import {
 } from "../../../../src/harnesses/example/harness/records.ts";
 import {
   type LiveRequests,
+  PROBE_MODEL,
   type Profile,
   profileOf,
 } from "../../../../src/profile/store/records.ts";
@@ -92,6 +93,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
   return profileOf(
     {
       harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
+      model: PROBE_MODEL,
       binary: "script.ts",
       os: "linux 6.0",
       built_at: "2026-01-02T00:00:00Z",

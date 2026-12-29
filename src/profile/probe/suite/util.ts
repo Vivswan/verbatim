@@ -1,5 +1,7 @@
 // The builders every suite trajectory is written with: steps whose times run one second apart, tool actions with
 // their outputs, and the document around them, so each trajectory file reads as the exchange it describes.
+
+import { setIn } from "@thi.ng/paths";
 import type {
   Action,
   AtifTrajectory,
@@ -10,16 +12,27 @@ import type {
 } from "../../../atif/document/records.ts";
 import { ATIF_SCHEMA_VERSION } from "../../../atif/document/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
+import { PROBE_MODEL } from "../../store/records.ts";
 
 const START_MS = Date.UTC(2026, 0, 2, 10, 0, 0);
 const SECOND_MS = 1000;
 
-/** The agent every suite trajectory names; the model name is a value the slot rules find by exact match. */
+/** The agent every suite trajectory names; a build renames the model to the one it runs under (`underModel`). */
 export const PROBE_AGENT = {
   name: "verbatim-probe",
   version: "0",
-  model: { name: "probe-model" },
+  model: { name: PROBE_MODEL },
 } as const;
+
+/** The document with every trajectory's agent naming `model`: what a build writes, so the written session names the model the build asks the harness for. */
+export function underModel(document: AtifTrajectory, model: string): AtifTrajectory {
+  return {
+    ...document,
+    trajectories: document.trajectories.map((trajectory) =>
+      setIn(trajectory, ["trajectory", "agent", "model", "name"], model),
+    ),
+  };
+}
 
 /** The timestamp of step `index`, counted from the suite's fixed start. */
 export function at(index: number): string {
