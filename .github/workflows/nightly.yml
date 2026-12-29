@@ -39,11 +39,13 @@ jobs:
     # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
-  # Every harness green at its newest release moves its line in tests/e2e/gate/pins.json. The pull request the repository
-  # token opens gets its CI run in an approval-required state, which a maintainer starts from the merge box, as for a
-  # branch the fleet's sync pushes.
+  # Every harness green at its newest release moves its line in tests/e2e/gate/pins.json. One red matrix member must
+  # not hold the green harnesses' pins where they are, so the job runs once the checks job has finished, green or red,
+  # and skips only behind one cancelled at its timeout. A green harness alone publishes a pin artifact, so
+  # scripts/bump_pins.ts leaves every other pin as it is.
   pins:
     needs: [checks]
+    if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'failure') }}
     runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
@@ -73,7 +75,9 @@ jobs:
           echo "moved=$moved" >> "$GITHUB_OUTPUT"
 
       # Only when a pin moved: the action closes an open bump pull request when the branch holds no diff, and a night
-      # on which every harness was skipped moved nothing without making the open pull request wrong.
+      # on which no harness was green moved nothing without making the open pull request wrong. The pull request the
+      # repository token opens gets its CI run in an approval-required state, which a maintainer starts from the merge
+      # box, as for a branch the fleet's sync pushes.
       - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         if: steps.bump.outputs.moved != ''
         with:
@@ -91,8 +95,8 @@ jobs:
             This pull request's checks wait in the merge box for a maintainer to approve the run. The release gate proves the new pins on the next release pull request, or on a dispatch of CI for this branch.
 
   # A CANCELLED job counts as red: hitting the timeout cancels rather
-  # than fails, and a hang is exactly what a nightly exists to catch. A pin bump that failed is red too; one that was
-  # skipped behind a red checks job is already red through checks.
+  # than fails, and a hang is exactly what a nightly exists to catch. A pin bump that failed is red too; one skipped
+  # behind a cancelled checks job is already red through checks.
   report:
     needs: [checks, release-gate, pins]
     if: always()

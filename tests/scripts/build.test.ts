@@ -20,9 +20,9 @@ import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../src/harnesses/example/har
 import { parseNetworkCheck } from "../../src/sandbox/fence/control/network.ts";
 import { SANDBOX_SCRIPTS } from "../../src/sandbox/process/util.ts";
 import { pathsUnder } from "../helpers/paths_under.ts";
+import { BUILD, buildPackage } from "./fixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
-const BUILD = join(REPO_ROOT, "scripts", "build.ts");
 const SHEBANG = "#!/usr/bin/env node\n";
 const VERSION = "0.0.0-built";
 const EXECUTABLE = 0o111;
@@ -46,20 +46,9 @@ function run(
   return { code: child.exitCode ?? -1, stdout: child.stdout.toString() };
 }
 
-// A package as npm lays it out, package.json with dist/ beside it, where cli.js reads its version one level up.
-function buildPackage(root: string): string {
-  const dist = join(root, "dist");
-  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "built", version: VERSION }));
-
-  const build = Bun.spawnSync([process.execPath, BUILD, dist], { cwd: REPO_ROOT, stderr: "pipe" });
-  if (build.exitCode !== 0) throw new Error(`build exited ${build.exitCode}: ${build.stderr}`);
-
-  return dist;
-}
-
 test("the build emits the cli and every script the sandbox resolves, each running as the package will, and the library with its declarations where the exports map points", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
-  const dist = buildPackage(scratch.path);
+  const dist = buildPackage(scratch.path, VERSION);
   const scripts = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
   const programs = ["cli.js", ...scripts.map((name) => `${name}.js`)];
   const built = pathsUnder(dist, (entry) => entry.isFile());

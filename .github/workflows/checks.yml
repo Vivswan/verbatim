@@ -37,8 +37,8 @@ jobs:
       - name: Dead code
         run: bun run knip
 
-  # One unit job per group. The list is scripts/run_tests.ts's GROUPS, core and one per harness the registry names,
-  # and tests/scripts/run_tests.test.ts pins the two to each other.
+  # One unit job per group, scripts/run_tests.ts's GROUPS: core and one per harness the registry names but the example,
+  # whose tests are core's. tests/scripts/run_tests.test.ts pins the two lists to each other.
   unit:
     strategy:
       fail-fast: false
@@ -87,46 +87,6 @@ jobs:
       - name: The example script under Node 24
         run: node dist/harnesses/example/launch/script.js --version
       - name: The in-fence driver under Node 24
-        # One example turn against the recorder with no fence: exit 0 is the driver's word that the turn ran. The paths
-        # are a SandboxPaths record: the example lays its harness home at the OS home, so `home` is `osHome`. $PWD and
-        # $RUNNER_TEMP expand unquoted inside the JSON; a hosted runner's paths hold no quote or backslash.
-        run: |
-          root="$RUNNER_TEMP/inside"
-          trap 'rm -rf "$root"' EXIT
-          mkdir -p "$root/home/.config" "$root/workspace"
-          cat > "$root/input.json" <<EOF
-          {
-            "harness": "example",
-            "binary": { "path": "$PWD/dist/harnesses/example/launch/script.js", "version": "1.0.0" },
-            "model": "example-model",
-            "fence": "none",
-            "paths": {
-              "root": "$root",
-              "osHome": "$root/home",
-              "home": "$root/home",
-              "configDir": "$root/home/.config",
-              "workspace": "$root/workspace"
-            },
-            "logDirectory": "$root/recorder",
-            "env": {},
-            "run": {
-              "turn": { "type": "user", "text": "Say hello." },
-              "sessionId": "ci-turn",
-              "turns": [
-                {
-                  "text": "Hello.",
-                  "tool_calls": [],
-                  "stop": "end_turn",
-                  "usage": {
-                    "input_tokens": 1,
-                    "output_tokens": 1,
-                    "cache_read_tokens": 0,
-                    "cache_write_tokens": 0,
-                    "reasoning_tokens": 0
-                  }
-                }
-              ]
-            }
-          }
-          EOF
-          node dist/sandbox/process/inside.js "$root/input.json" "$root/result.json"
+        # One example turn against the recorder with no fence, through scripts/run_driver.ts: its input is the typed
+        # record, and its verdict reads the result file and the recorder's log, not the exit code alone.
+        run: bun run driver dist

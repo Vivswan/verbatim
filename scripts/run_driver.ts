@@ -1,0 +1,106 @@
+// One example turn through the built inner program, the in-fence driver, under the node on PATH: the build job's
+// proof that the built driver runs. The input is a value typed InsideInput, so a field added to the record fails
+// the typecheck here; the job's hand-written JSON once omitted callsBefore, the recorder numbered its call null,
+// and the step passed on the exit code alone. The verdict reads the exit, the result file, and the recorder's log.
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { harness as example } from "../src/harnesses/example/harness/harness.ts";
+import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../src/harnesses/example/harness/records.ts";
+import { makeHome, type SandboxHome } from "../src/sandbox/process/home.ts";
+import type { InsideInput, InsideResult } from "../src/sandbox/process/records.ts";
+import { insideResultOf } from "../src/sandbox/process/run.ts";
+import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
+import { messageOf } from "../src/shared/error.ts";
+import { isPresent } from "../src/shared/fs.ts";
+import { recordedCalls, textTurn } from "../tests/harnesses/example/harness/fixtures.ts";
+
+const USAGE = "usage: bun run driver <dist directory>";
+const MODEL = "example-model";
+const SESSION_ID = "ci-turn";
+const INPUT_FILE = "input.json";
+const RESULT_FILE = "result.json";
+const LOG_DIR = "recorder";
+
+function fail(message: string): never {
+  process.stderr.write(`run_driver: ${message}\n`);
+  process.exit(1);
+}
+
+// The driver's entry guard compares argv[1] to its own real path, so a dist reached through a link is named real.
+function distAt(path: string): string {
+  const named = resolve(path);
+
+  return isPresent(named) ? realpathSync(named) : named;
+}
+
+function inputFor(home: SandboxHome, dist: string): InsideInput {
+  const { root, osHome, home: harnessHome, configDir, workspace } = home;
+
+  return {
+    harness: example.name,
+    binary: { path: join(dist, `${EXAMPLE_SCRIPT}.js`), version: EXAMPLE_VERSION },
+    model: MODEL,
+    fence: "none",
+    paths: { root, osHome, home: harnessHome, configDir, workspace },
+    logDirectory: join(root, LOG_DIR),
+    env: {},
+    run: {
+      turn: { type: "user", text: "Say hello." },
+      sessionId: SESSION_ID,
+      turns: [textTurn("Hello.")],
+    },
+    callsBefore: 0,
+  };
+}
+
+/** Why the run is no proof, read from its exit, its result file, and the recorder's log, or nothing when it is. */
+function failureOf(
+  input: InsideInput,
+  resultPath: string,
+  exitCode: number | null,
+): string | undefined {
+  if (!isPresent(resultPath)) return `the driver wrote no result (exit ${exitCode})`;
+
+  let result: InsideResult;
+  try {
+    result = insideResultOf(JSON.parse(readFileSync(resultPath, "utf8")), input.fence);
+  } catch (error) {
+    return `${resultPath}: ${messageOf(error)}`;
+  }
+  if (result.outcome !== "ran") return `the turn ${result.outcome}: ${result.failure}`;
+  if (exitCode !== 0) return `the driver exited ${exitCode} after a turn it called ran`;
+
+  const log = result.recorder.log;
+  const serials = isPresent(log) ? recordedCalls(log).map((call) => call.serial) : [];
+  const expected = input.callsBefore + 1;
+  if (serials.length !== 1 || serials[0] !== expected) {
+    return `the recorder numbered the calls ${JSON.stringify(serials)}; one call at ${expected} was expected`;
+  }
+
+  return undefined;
+}
+
+/** Run the turn in a sandbox tree of its own, removed however the run ends; why it is no proof, or nothing. */
+async function turn(dist: string): Promise<string | undefined> {
+  await using home = await makeHome("default", example.launch.homeUnder, () => []);
+  const input = inputFor(home, dist);
+  const inputPath = join(home.root, INPUT_FILE);
+  const resultPath = join(home.root, RESULT_FILE);
+  writeFileSync(inputPath, JSON.stringify(input));
+
+  const driver = join(dist, `${SANDBOX_SCRIPTS.inside}.js`);
+  const run = Bun.spawnSync(["node", driver, inputPath, resultPath], {
+    cwd: home.workspace,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+
+  return failureOf(input, resultPath, run.exitCode);
+}
+
+if (import.meta.main) {
+  const [dist, ...extra] = process.argv.slice(2);
+  if (dist === undefined || extra.length > 0) fail(USAGE);
+
+  const failure = await turn(distAt(dist));
+  if (failure !== undefined) fail(failure);
+}
