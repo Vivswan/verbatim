@@ -48,9 +48,9 @@ import {
   fieldKeys,
   fieldPath,
   foldEmptied,
-  OPAQUE_KEYS,
   refuseUnwrittenNamespace,
   type SessionDocument,
+  schemaAt,
   type UnsupportedField,
   withoutFields,
 } from "../../../../src/harnesses/contract/records.ts";
@@ -1680,15 +1680,6 @@ function duplicateIdPaths(
   return out;
 }
 
-// An extensions key the store reads as one: under no opaque key, and not itself under an extensions map.
-function interpreted(at: readonly (string | number)[]): boolean {
-  return at.every(
-    (key, index) =>
-      !(typeof key === "string" && OPAQUE_KEYS.has(key)) &&
-      !(key === "extensions" && index < at.length - 1),
-  );
-}
-
 // What the file's JSON would give back changed, anywhere it is written and outside what is named already: a
 // number that is not finite, a negative zero, an integer past 2^53 - 1, a string or key with a lone surrogate;
 // and an empty extensions map, which no store carries and no reader gives back (the shared law).
@@ -1702,7 +1693,7 @@ function encodingPaths(
   if (Array.isArray(value)) {
     return value.flatMap((item, index) => encodingPaths(item, [...at, index], named));
   }
-  if (isJsonObject(value) && at.at(-1) === "extensions" && interpreted(at)) {
+  if (isJsonObject(value) && schemaAt(at) === "namespaces") {
     if (Object.keys(value).length === 0) return [path];
   }
   if (isJsonObject(value)) {

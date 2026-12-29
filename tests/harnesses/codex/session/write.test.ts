@@ -19,6 +19,7 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
+import { definition, RECORD_SCHEMA } from "../../../../src/atif/schema/position.ts";
 import type {
   ActionExtension,
   PartExtension,
@@ -35,13 +36,7 @@ import {
   withoutFields,
 } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
-import {
-  ATIF_SHAPES,
-  type AtifShape,
-  atifDef,
-  atifPaths,
-  shaped,
-} from "../../contract/atif-schema.ts";
+import { ATIF_SHAPES, type AtifShape, atifPaths, shaped } from "../../contract/atif-schema.ts";
 import {
   AGENTS_CHECKLIST,
   AGENTS_DIRECTORY_HEADING,
@@ -1528,7 +1523,7 @@ const HELD_TO_PATH: Readonly<Record<string, string>> = {
 // The header's derived paths (`status`, `final_metrics`) are compared by the derivation, the action's flag (derived
 // from its output) by the projection, since the read-back shows it.
 test("the projection compares every carried path, the action's derived flag, and no other", () => {
-  const [stepNode, stepFrom] = atifDef(ATIF_SHAPES.step.ref, "atif-record.schema.json");
+  const { node: stepNode, from: stepFrom } = definition(ATIF_SHAPES.step.ref, RECORD_SCHEMA);
   const full = {
     ...(shaped(stepNode, stepFrom) as JsonObject),
     source: "agent",

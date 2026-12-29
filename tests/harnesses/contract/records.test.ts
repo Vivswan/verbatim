@@ -9,8 +9,10 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../src/atif/document/records.ts";
+import type { SchemaKind } from "../../../src/atif/schema/position.ts";
 import {
   allRefused,
+  documentKeys,
   EMPTY_EXTENSIONS,
   EMPTY_NAMESPACE,
   type FieldKey,
@@ -20,7 +22,6 @@ import {
   isDefaultLayout,
   keysBefore,
   NON_RECORD_NAMESPACE,
-  OPAQUE_KEYS,
   parseHarnessRef,
   pastLimit,
   printHarnessRef,
@@ -30,6 +31,7 @@ import {
   refuseEncoding,
   refuseLeaves,
   refuseUnwrittenNamespace,
+  schemaAt,
   trajectoryKeys,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
@@ -39,7 +41,7 @@ import {
   withoutFields,
 } from "../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
-import { freeJsonKeys } from "./atif-schema.ts";
+import { freeJsonPositions } from "./atif-schema.ts";
 
 const ROUND_TRIPS = [
   ["claude-code", { name: "claude-code" }],
@@ -1244,9 +1246,207 @@ test.each(LAYOUTS)("%s is the default layout: %j", (_layout, isDefault, home) =>
   expect(isDefaultLayout(placement, CONFIG_UNDER)).toBe(isDefault);
 });
 
-// The walks skip a payload by its key alone, so the set must be the schema's free-JSON property names exactly.
-// A key dropped would open the payload and name its empty maps. A free property the schema gains and the set
-// lacks would be read as a record.
-test("OPAQUE_KEYS is exactly the set of property names the ATIF schema types as JsonObject", () => {
-  expect([...OPAQUE_KEYS].sort()).toEqual([...freeJsonKeys()].sort());
+// The walks read the schema by a field's position, so a key is told from a property and a payload from a record by
+// where it sits, whatever the key's name; the cases below are the collisions the old name rule got wrong, and the
+// enumeration is the independent reading the lookups are held to at every free position.
+const SCHEMA_READINGS: readonly (readonly [path: string, kind: SchemaKind])[] = [
+  ["trajectories[0].trajectory.agent.model.parameters", "free"],
+  ["trajectory.agent", "none"],
+  ["steps[0].actions[0].arguments", "free"],
+  ['steps[0].actions[0].arguments[""]', "free"],
+  ["trajectories[1].steps[0].actions[0].arguments", "free"],
+  ["trajectories[0].trajectory.agent.tools[2].input_schema", "free"],
+  ["agent.tools[2].input_schema", "free"],
+  [
+    "steps[0].actions[0].canonical.multi.actions[0].multi.actions[0].elicitation.requested_schema",
+    "free",
+  ],
+  ["steps[0].actions[0].canonical.script_exec.arguments", "list"],
+  ["steps[0].actions[0].canonical.skill_script.arguments[0]", "scalar"],
+  ["steps[0].modified_fields", "keyed"],
+  ["steps[0].modified_fields.arguments", "fields"],
+  ["steps[0].modified_fields.arguments.truncation.extensions", "namespaces"],
+  ["steps[0].modified_fields.extensions", "fields"],
+  ["steps[0].modified_fields.extensions.truncation.extensions", "namespaces"],
+  ["steps[0].extensions", "namespaces"],
+  ['steps[0].extensions["com.example"]', "free"],
+  ['steps[0].extensions["com.example"].extensions', "free"],
+  ["extensions", "namespaces"],
+  ["extensions[0]", "fields"],
+  ["extensions[0].extension.data", "free"],
+  ["extensions[0].extension.data.extensions", "free"],
+  ["meta.extensions", "namespaces"],
+  ["steps[0].content", "list"],
+  ["steps[0].source", "scalar"],
+  ["steps[0].nothing", "none"],
+  ["steps[0].nothing.extensions", "none"],
+];
+
+test("schemaAt reads a field's kind by its position, document keys and the grammar's alike, and calls free every position the schema enumeration finds", () => {
+  for (const [path, kind] of SCHEMA_READINGS) {
+    expect([path, schemaAt(fieldKeys(path))]).toEqual([path, kind]);
+  }
+  // The enumeration is the independent reading: not empty, and with the one position everyone knows.
+  const free = [...freeJsonPositions()];
+  expect(free).toContain("steps[].actions[].arguments");
+  const misread = free.filter(
+    (position) => schemaAt(fieldKeys(position.replaceAll("[]", "[0]"))) !== "free",
+  );
+  expect(misread).toEqual([]);
+});
+
+// A modified_fields entry is keyed by the field it modifies, so one keyed after a free-JSON field, or after
+// `extensions`, holds a record at a key spelled like a payload or a map. The walks judge it by its position: its
+// empty maps and empty namespace payloads are named, verbatim's payload there is a holder, and a tool's data stays
+// the tool's.
+test("an extensions map under a modified_fields entry named after a free field, or after extensions, is the document's own: judged by position and not by its key's name", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const ns = "com.github.vivswan.verbatim";
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        steps: [
+          {
+            source: "agent",
+            content: [
+              {
+                type: "text",
+                text: "hi",
+                modified_fields: { data: { redactions: [{ count: 1, extensions: {} }] } },
+              },
+            ],
+            actions: [
+              {
+                action_id: "c1",
+                name: "t",
+                modified_fields: {
+                  arguments: { truncation: { original_bytes: 9, extensions: {} } },
+                },
+              },
+              {
+                action_id: "c2",
+                name: "t",
+                modified_fields: { arguments: { truncation: { extensions: { [ns]: {} } } } },
+              },
+              {
+                action_id: "c3",
+                name: "t",
+                modified_fields: { arguments: { extensions: { [ns]: { foo: 1 } } } },
+              },
+              {
+                action_id: "c4",
+                name: "t",
+                modified_fields: {
+                  extensions: { redactions: [{ count: 1 }], truncation: { extensions: {} } },
+                },
+              },
+            ],
+            modified_fields: { data: { extensions: {} } },
+          },
+        ],
+      },
+    ],
+    extensions: [
+      {
+        type: "extension",
+        trajectory_id: "root",
+        extension: { namespace: "com.example", data: { extensions: {} } },
+      },
+    ],
+  };
+  const out: UnsupportedField[] = [];
+  refuseEncoding(out, given, { strings: "any" });
+  expect(out.map((field) => [field.path, field.why])).toEqual([
+    ["steps[0].content[0].modified_fields.data.redactions[0].extensions", EMPTY_EXTENSIONS],
+    ["steps[0].actions[0].modified_fields.arguments.truncation.extensions", EMPTY_EXTENSIONS],
+    [
+      `steps[0].actions[1].modified_fields.arguments.truncation.extensions[${JSON.stringify(ns)}]`,
+      EMPTY_NAMESPACE,
+    ],
+    ["steps[0].actions[3].modified_fields.extensions.truncation.extensions", EMPTY_EXTENSIONS],
+    ["steps[0].modified_fields.data.extensions", EMPTY_EXTENSIONS],
+  ]);
+  // The reader writes under the header alone.
+  const unwritten: UnsupportedField[] = [];
+  refuseUnwrittenNamespace(unwritten, given, (holder) => holder.length === 3);
+  expect(unwritten.map((field) => field.path)).toEqual([
+    `steps[0].actions[1].modified_fields.arguments.truncation.extensions[${JSON.stringify(ns)}]`,
+    `steps[0].actions[2].modified_fields.arguments.extensions[${JSON.stringify(ns)}]`,
+  ]);
+});
+
+// The grammar spells a root trajectory's header fields bare and the header's own key never, so a bare `trajectory`
+// is a header field and the key is read only after an explicit `trajectories[k]`: the document's own keys and the
+// grammar's resolve through the one place.
+test("documentKeys reads the header's own key after trajectories[k] alone, and a bare trajectory as a header field", () => {
+  const document = twoTrajectories();
+  expect(documentKeys(document, "trajectories[0].trajectory.agent")).toEqual([
+    "trajectories",
+    0,
+    "trajectory",
+    "agent",
+  ]);
+  expect(documentKeys(document, "trajectory.agent")).toEqual([
+    "trajectories",
+    1,
+    "trajectory",
+    "trajectory",
+    "agent",
+  ]);
+  expect(documentKeys(document, "trajectories[0].steps[1]")).toEqual([
+    "trajectories",
+    0,
+    "steps",
+    1,
+  ]);
+  expect(documentKeys(document, "trajectories[0]")).toEqual(["trajectories", 0]);
+  expect(documentKeys(document, "agent.model")).toEqual([
+    "trajectories",
+    1,
+    "trajectory",
+    "agent",
+    "model",
+  ]);
+});
+
+// Only a map the schema types as namespaces is absence when emptied: a record named extensions inside a tool's
+// JSON is the tool's own, and stays as the empty record the drop left it.
+test("withoutFields takes an emptied extensions map by its position, and leaves an emptied record named extensions inside tool JSON", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const given: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        steps: [
+          {
+            source: "agent",
+            actions: [
+              {
+                action_id: "c1",
+                name: "t",
+                arguments: { extensions: { x: 1 } },
+                extensions: { "com.example": { y: 2 } },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const left = withoutFields(given, [
+    "steps[0].actions[0].arguments.extensions.x",
+    'steps[0].actions[0].extensions["com.example"]',
+  ]);
+  expect(left.trajectories[1]?.steps[0]?.actions?.[0]).toEqual({
+    action_id: "c1",
+    name: "t",
+    arguments: { extensions: {} },
+  });
 });

@@ -31,6 +31,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import {
   coveredBy,
+  expectCoveredByPosition,
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
@@ -1352,4 +1353,10 @@ test("an inline part's record is its own copy of the row's item, so an edit of o
     const kept = isJsonObject(item) && isJsonObject(item.state) ? item.state.input : undefined;
     expect(isJsonObject(kept) ? kept.path : undefined).toBe(NOTES);
   });
+});
+
+test("an empty extensions map under a modified_fields entry named arguments is covered on pass one", () => {
+  const document = foreignDocument();
+  const walk = (reduced: AtifTrajectory) => unsupportedFields(reduced, document.blobs);
+  expectCoveredByPosition(walk, document.trajectory);
 });

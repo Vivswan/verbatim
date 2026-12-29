@@ -14,6 +14,12 @@ import {
   type Trajectory,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../atif/document/records.ts";
+import {
+  DOCUMENT,
+  type SchemaKind,
+  TRAJECTORY_RECORD,
+  typedAt,
+} from "../../atif/schema/position.ts";
 import { hydrate } from "../../atif/v2/hydrate.ts";
 import type { ProbeSuite } from "../../profile/probe/runner/records.ts";
 import type {
@@ -87,19 +93,6 @@ export const UNWRITTEN_NAMESPACE =
 /** Why an empty extensions map at the document's own records is refused: no store carries one, no reader gives one back. */
 export const EMPTY_EXTENSIONS =
   "an empty extensions map, which no store carries and no reader gives back; a map with no namespace is absence";
-
-/** Keys the ATIF schema types as `JsonObject` (`additionalProperties: true`, nothing declared): own data no store reads. */
-export const OPAQUE_KEYS: ReadonlySet<string> = new Set([
-  "arguments",
-  "data",
-  "parameters",
-  "input_schema",
-  "output_schema",
-  "annotations",
-  "headers",
-  "requested_schema",
-]);
-
 const ENCODED_TEXT =
   "a string that is not well formed (a lone surrogate), which no encoding gives back as given";
 
@@ -611,6 +604,25 @@ export function trajectoryKeys(document: AtifTrajectory, index: number): FieldKe
   return index === rootIndex(document) ? [] : [TRAJECTORIES, index];
 }
 
+// Where a path's keys sit: on the document itself (`meta`, `sessions[i]`, `extensions[i]`), or in a trajectory
+// record, `trajectories[k]` or the root's by default, with the keys inside it; there `steps` names the steps,
+// `trajectory` after an explicit `trajectories[k]` the header outright (the document's own keys), and any other
+// first key a field of the header, as the grammar reads it.
+function placeOf(
+  keys: readonly FieldKey[],
+): readonly [record: number | undefined, inside: readonly FieldKey[]] | undefined {
+  const [first, second] = keys;
+  const byIndex = typeof second === "number";
+  if (first === META || ((first === SESSIONS || first === EXTENSIONS) && byIndex)) return undefined;
+
+  const record = first === TRAJECTORIES && typeof second === "number" ? second : undefined;
+  const inside = record === undefined ? keys : keys.slice(2);
+  const [section] = inside;
+  const named = section === STEPS || (section === HEADER && record !== undefined);
+
+  return [record, section === undefined || named ? inside : [HEADER, ...inside]];
+}
+
 /**
  * The keys a path names on the document: the header (`meta`), a session or extension record by its index, else a
  * trajectory record, bare for the root and under `trajectories[k]` otherwise; inside the record, `steps` names
@@ -621,16 +633,23 @@ export function trajectoryKeys(document: AtifTrajectory, index: number): FieldKe
  */
 export function documentKeys(document: AtifTrajectory, path: string): FieldKey[] {
   const keys = fieldKeys(path);
-  const [first, second] = keys;
-  const byIndex = typeof second === "number";
-  if (first === META || ((first === SESSIONS || first === EXTENSIONS) && byIndex)) return keys;
+  const place = placeOf(keys);
+  if (place === undefined) return keys;
 
-  const explicit = first === TRAJECTORIES && byIndex;
-  const index = explicit ? second : rootIndex(document);
-  const inside = explicit ? keys.slice(2) : keys;
-  if (inside.length === 0) return [TRAJECTORIES, index];
+  const [record, inside] = place;
 
-  return [TRAJECTORIES, index, ...(inside[0] === STEPS ? inside : [HEADER, ...inside])];
+  return [TRAJECTORIES, record ?? rootIndex(document), ...inside];
+}
+
+/**
+ * What the ATIF schema types at `keys`, read by position: the document's keys or the grammar's keys of a root
+ * trajectory alike, since the grammar leaves `trajectories[k]` and the header's own key implicit and no header
+ * field spells them.
+ */
+export function schemaAt(keys: readonly FieldKey[]): SchemaKind {
+  const place = placeOf(keys);
+
+  return place === undefined ? typedAt(DOCUMENT, keys) : typedAt(TRAJECTORY_RECORD, place[1]);
 }
 
 // A map with no keys; a list with no elements is not one (the document's `extensions` stays, emptied).
@@ -746,14 +765,15 @@ function updated(
 }
 
 // The document without the field at `keys`, copied the way down and the rest shared; a path that names nothing
-// drops nothing, and an `extensions` map the drop emptied goes with it, since no reader writes an empty one.
+// drops nothing, and an extensions map (the schema's, by position) the drop emptied goes with it, since no reader
+// writes an empty one.
 function dropped(document: AtifTrajectory, keys: readonly FieldKey[]): AtifTrajectory {
   const key = keys.at(-1);
   if (key === undefined || !holds(document, keys)) return document;
 
   const parent = keys.slice(0, -1);
   const out = updated(document, parent, (holder) => without(holder, key)) as AtifTrajectory;
-  const emptied = parent.at(-1) === EXTENSIONS && isEmptyRecord(valueAt(out, parent));
+  const emptied = schemaAt(parent) === "namespaces" && isEmptyRecord(valueAt(out, parent));
 
   return emptied ? dropped(out, parent) : out;
 }
@@ -915,20 +935,10 @@ function refuseLeaf(
   }
 }
 
-// Whether keys name a field of the document's own records: none of them an opaque payload's key, and none an
-// extensions map followed by a namespace, whose payload no walk reads.
-function interpreted(keys: readonly FieldKey[]): boolean {
-  return keys.every(
-    (key, index) =>
-      !(typeof key === "string" && OPAQUE_KEYS.has(key)) &&
-      !(key === EXTENSIONS && index < keys.length - 1),
-  );
-}
-
 // Whether `keys` name an extensions map of the document's own records under a document root, where an empty map
-// or an empty namespace payload is a value no reader gives back.
+// or an empty namespace payload is a value no reader gives back; the schema says which key is one, by position.
 function extensionsAt(keys: readonly FieldKey[], root: LeafRoot): boolean {
-  return root === "document" && keys.at(-1) === EXTENSIONS && interpreted(keys);
+  return root === "document" && schemaAt(keys) === "namespaces";
 }
 
 // A payload under a namespace of such a map that is no record, or an empty one, named by the namespace's path
@@ -989,20 +999,24 @@ export function refuseLeaves(
   }
 }
 
-// Every holder of the document's own records that carries verbatim's namespace, by the holder's keys.
+// Every holder of the document's own records that carries verbatim's namespace, by the holder's keys: a record the
+// schema gives an extensions map; a payload the schema types as free JSON is the store's own data, with no holder in it.
 function verbatimHolders(value: unknown, keys: readonly FieldKey[]): (readonly FieldKey[])[] {
+  if (schemaAt(keys) === "free") return [];
   if (Array.isArray(value)) {
     return value.flatMap((item, index) => verbatimHolders(item, [...keys, index]));
   }
   if (!isJsonObject(value)) return [];
 
   const map = value[EXTENSIONS];
-  const own = isJsonObject(map) && VERBATIM_EXTENSION_NAMESPACE in map ? [keys] : [];
+  const namespaces = schemaAt([...keys, EXTENSIONS]) === "namespaces";
+  const marked = isJsonObject(map) && Object.hasOwn(map, VERBATIM_EXTENSION_NAMESPACE);
+  const own = namespaces && marked ? [keys] : [];
 
   return [
     ...own,
     ...Object.entries(value).flatMap(([key, inner]) =>
-      OPAQUE_KEYS.has(key) || key === EXTENSIONS ? [] : verbatimHolders(inner, [...keys, key]),
+      namespaces && key === EXTENSIONS ? [] : verbatimHolders(inner, [...keys, key]),
     ),
   ];
 }
@@ -1074,7 +1088,9 @@ export function refuseEncoding(
     refuseLeaves(out, entry.trajectory, [TRAJECTORIES, index, HEADER], walk);
     refuseLeaves(out, entry.steps, [TRAJECTORIES, index, STEPS], walk);
   }
-  refuseLeaves(out, document.extensions, [EXTENSIONS], walk);
+  for (const [index, record] of document.extensions.entries()) {
+    refuseLeaves(out, record, [EXTENSIONS, index], walk);
+  }
 }
 
 // A container the pass's drops would leave empty: a list or record under a step or a header (never the step, the

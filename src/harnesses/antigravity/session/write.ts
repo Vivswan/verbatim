@@ -45,9 +45,6 @@ const DEFAULT_PROJECT = "default-cli-project";
 /** A whole string that is a UUID, the only id the writer keeps as given. */
 const UUID = new RegExp(`^${UUID_SOURCE}$`, "i");
 
-/** A path segment as the difference table spells a list index. */
-const DOTTED_INDEX = /^\d+$/;
-
 /** Decoded protobuf fields under construction. */
 type Fields = Record<string, unknown>;
 
@@ -59,12 +56,9 @@ const NO_TABLES: SideTables = {
   battle_mode_infos: [],
 };
 
-// The read-back names the first differing field as the difference table spells it, dots throughout; the refusal
-// spells it in the one grammar every writer uses. The comparison sets extensions aside, so no key holds a dot.
-function refuse(dotted: string, detail: string): never {
-  const keys: FieldKey[] = dotted
-    .split(".")
-    .map((key) => (DOTTED_INDEX.test(key) ? Number(key) : key));
+// The read-back names the first differing field by its keys; the refusal spells them in the one grammar every
+// writer uses.
+function refuse(keys: readonly FieldKey[], detail: string): never {
   throw new Error(`${fieldPath(...keys)}: ${detail}`);
 }
 
@@ -75,16 +69,15 @@ function exemplar(profile: Profile, kind: string): StoredStep | undefined {
 }
 
 // What the reader makes of the whole conversation, back from the wire, is the trajectory as given: the header's
-// content and every step, extensions aside and times by instant. The first field that is not is refused by its
-// path, so a loss shows whichever conversion makes it and whichever step boundary it crosses.
+// content and every step, extensions aside and times by instant, each under the grammar's root so a tool's JSON
+// is known by its position. The first field that is not is refused by its path, so a loss shows whichever
+// conversion makes it and whichever step boundary it crosses.
 function verified(trajectory: TrajectoryWithSteps, conversation: Conversation): void {
   const wired = throughWire(conversation);
-  const produced = {
-    trajectory: contentOf(trajectoryHeader(wired, "trajectory")),
-    steps: stepsOf(wired.steps),
-  };
-  const given = { trajectory: contentOf(trajectory.trajectory), steps: trajectory.steps };
-  const difference = firstDifference(given, produced, "");
+  const header = contentOf(trajectoryHeader(wired, "trajectory"));
+  const difference =
+    firstDifference(contentOf(trajectory.trajectory), header, []) ??
+    firstDifference(trajectory.steps, stepsOf(wired.steps), ["steps"]);
   if (difference !== undefined) {
     refuse(
       difference,

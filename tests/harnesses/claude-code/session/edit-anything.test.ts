@@ -39,6 +39,7 @@ import {
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import {
   coveredBy,
+  expectCoveredByPosition,
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
@@ -2623,4 +2624,10 @@ test("a payload under verbatim's namespace is named at every holder kind the sch
   );
 
   expect(silent).toEqual([]);
+});
+
+test("an empty extensions map under a modified_fields entry named arguments is covered on pass one", () => {
+  const walk = (reduced: AtifTrajectory) =>
+    unsupportedFields(reduced, rootTrajectory(reduced), WORKSPACE, read.blobs);
+  expectCoveredByPosition(walk, read.trajectory);
 });

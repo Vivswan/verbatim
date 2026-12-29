@@ -12,16 +12,21 @@ import type {
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
-import { OPAQUE_PATHS } from "../../../../src/harnesses/antigravity/store/difference.ts";
 import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
-import { refusalOf, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import {
+  type FieldKey,
+  refusalOf,
+  type SessionDocument,
+  schemaAt,
+} from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import {
   coveredBy,
+  expectCoveredByPosition,
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
@@ -739,20 +744,32 @@ const CASES: readonly Case[] = [
     edit: (step) => ({ ...step, metrics: { ...step.metrics, input_tokens: 2 ** 53 } }),
     refused: ["steps[3].metrics.input_tokens"],
   },
+  // The walk's read-back compares a tool's arguments byte for byte under the grammar's `steps` root; compared as
+  // an ATIF record, an object under the key `type` read back as another record and the arguments were refused whole.
+  {
+    name: "a tool argument named type holding an object survives the read-back as the tool's own JSON",
+    step: CALL,
+    edit: (step) => withArguments(step, { type: { name: "x" } }),
+    refused: [],
+  },
 ];
 
 // The value with verbatim's namespace gone wherever an ATIF record carries extensions, so a written step compares
 // to the given one by the fields the document owns: the reader's records and its injected marks are its own. The
 // JSON a tool owns (an action's arguments, a part's data) is left as it is, every byte of it the document's.
-function withoutVerbatim<T>(value: T, position = "steps"): T {
-  if (OPAQUE_PATHS.has(position)) return value;
-  if (Array.isArray(value)) return value.map((item) => withoutVerbatim(item, `${position}.*`)) as T;
+function withoutVerbatim<T>(value: T, keys: readonly FieldKey[] = ["steps"]): T {
+  if (schemaAt(keys) === "free") return value;
+  if (Array.isArray(value)) {
+    return value.map((item, index) => withoutVerbatim(item, [...keys, index])) as T;
+  }
   if (!isJsonObject(value)) return value;
 
   return Object.fromEntries(
     Object.entries(value).flatMap(([key, item]) => {
-      const below = `${position}.${key}`;
-      if (key !== "extensions" || !isJsonObject(item)) return [[key, withoutVerbatim(item, below)]];
+      const below = [...keys, key];
+      if (schemaAt(below) !== "namespaces" || !isJsonObject(item)) {
+        return [[key, withoutVerbatim(item, below)]];
+      }
 
       const { [VERBATIM]: _own, ...others } = item;
 
@@ -855,8 +872,8 @@ test("a checkpoint's empty summary takes the compaction with it in one pass, and
     });
     const back = await readTrajectory(written.paths[0] as string);
     const { compaction: _gone, ...plain } = original;
-    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6])).toEqual(
-      withoutVerbatim(plain),
+    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
+      withoutVerbatim(plain, ["steps", 6]),
     );
     const kinds = (file: string) => readConversation(file).steps.map((step) => step.payload.type);
     expect(kinds(written.paths[0] as string)).toEqual(
@@ -902,8 +919,8 @@ test("a checkpoint's empty summary beside a text takes the compaction alone, and
     });
     const back = await readTrajectory(written.paths[0] as string);
     const { compaction: _gone, ...plain } = original;
-    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6])).toEqual(
-      withoutVerbatim({ ...plain, content: [...text] }),
+    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
+      withoutVerbatim({ ...plain, content: [...text] }, ["steps", 6]),
     );
     // A compaction on the way out does not make the step a checkpoint for its other rules either: with an error
     // that stays, the plain system step is the error message step, which holds the error alone.
@@ -955,8 +972,8 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
     });
     const back = await readTrajectory(written.paths[0] as string);
     const { compaction: _gone, ...plain } = original;
-    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6])).toEqual(
-      withoutVerbatim({ ...plain, content: [...text] }),
+    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
+      withoutVerbatim({ ...plain, content: [...text] }, ["steps", 6]),
     );
     // The map alone: the leaf check's one refusal empties the compaction, unlike a compaction given keyless.
     const mapOnly = withStep(source, 6, (step) => ({
@@ -976,8 +993,8 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
       workspace: WORKSPACE,
     });
     const keptBack = await readTrajectory(kept.paths[0] as string);
-    expect(withoutVerbatim(keptBack.trajectory.trajectories[0]?.steps[6])).toEqual(
-      withoutVerbatim({ ...plain, content: [...text] }),
+    expect(withoutVerbatim(keptBack.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
+      withoutVerbatim({ ...plain, content: [...text] }, ["steps", 6]),
     );
   });
 });
@@ -1282,8 +1299,8 @@ test.each(PAYLOADS)(
       expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps)).toEqual(
         withoutVerbatim(reduced.trajectories[0]?.steps),
       );
-      expect(withoutVerbatim(back.trajectory.trajectories[0]?.trajectory, "trajectory")).toEqual(
-        withoutVerbatim(reduced.trajectories[0]?.trajectory, "trajectory"),
+      expect(withoutVerbatim(back.trajectory.trajectories[0]?.trajectory, [])).toEqual(
+        withoutVerbatim(reduced.trajectories[0]?.trajectory, []),
       );
       // The payload went with its path, and the reader's marks come back as the reader's own: nothing of the
       // hand-written values is in the store.
@@ -1408,5 +1425,12 @@ test("a step's emptied record is judged on the step the pass's drops leave: the 
       `steps[1].${RECORD}`,
     ]);
     expectOnePass(unsupportedFields, document, "emptied record at the drop boundary");
+  });
+});
+
+test("an empty extensions map under a modified_fields entry named arguments is covered on pass one", async () => {
+  await withScratch(async (dir) => {
+    const { trajectory } = await readTrajectory(fixtureDb(dir));
+    expectCoveredByPosition(unsupportedFields, trajectory);
   });
 });

@@ -1122,12 +1122,12 @@ function readBackRefusals(
   const steps = surviving.map((entry) => entry.step);
   const produced = stepsOf(wiredSteps(storedStepsOf(steps, () => undefined, RENDERING_IDENTITY)));
   const extra: Out = [];
-  for (const path of differences(steps, produced, "")) {
-    const [position = "", ...rest] = path.split(".");
-    const entry = surviving[Number(position)];
+  for (const difference of differences(steps, produced, ["steps"])) {
+    const index = difference[1];
+    const entry = typeof index === "number" ? surviving[index] : undefined;
     if (entry === undefined) continue;
 
-    const reduced = rest.map((key) => (DIGITS.test(key) ? Number(key) : key));
+    const reduced = difference.slice(2);
     const held = reduced.length > 0 && getInUnsafe(entry.step, reduced) !== undefined;
     const stepKeys = [...at, "steps", entry.index];
     const keys = held ? keysBefore(removedUnder(document, stepKeys, folded), reduced) : [];

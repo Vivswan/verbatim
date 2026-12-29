@@ -5,41 +5,15 @@
 // cwd) with the required keys (`atifFields`, the paths a census classifies), so a harness's table of what it carries,
 // refuses, or answers for itself is held to the schema both ways and a field ATIF gains fails every harness until
 // it is classified.
-import atifRecord from "../../../src/atif/schema/atif-record.schema.json" with { type: "json" };
-import canonicalActions from "../../../src/atif/schema/canonical-actions.schema.json" with {
-  type: "json",
-};
-import commonDefs from "../../../src/atif/schema/common-defs.schema.json" with { type: "json" };
+import {
+  branches,
+  definition,
+  RECORD_SCHEMA,
+  type SchemaNode,
+} from "../../../src/atif/schema/position.ts";
 import type { FieldKey } from "../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../src/shared/json.ts";
 
-interface AtifNode {
-  readonly $ref?: string;
-  readonly type?: string | readonly string[];
-  readonly properties?: Record<string, AtifNode>;
-  readonly required?: readonly string[];
-  readonly items?: AtifNode;
-  readonly enum?: readonly JsonValue[];
-  readonly const?: JsonValue;
-  readonly oneOf?: readonly AtifNode[];
-  readonly anyOf?: readonly AtifNode[];
-  readonly allOf?: readonly AtifNode[];
-  readonly then?: AtifNode;
-  readonly else?: AtifNode;
-  readonly additionalProperties?: AtifNode | boolean;
-  readonly format?: string;
-}
-
-// One schema file: a node of its own (the record schema's root declares properties and branches) with its definitions.
-interface AtifSchema extends AtifNode {
-  readonly $defs: Record<string, AtifNode>;
-}
-
-const ATIF_SCHEMAS: Readonly<Record<string, AtifSchema>> = {
-  "atif-record.schema.json": atifRecord as unknown as AtifSchema,
-  "common-defs.schema.json": commonDefs as unknown as AtifSchema,
-  "canonical-actions.schema.json": canonicalActions as unknown as AtifSchema,
-};
 const ISO_TIME = "2026-03-05T02:00:00.000Z";
 // Shapes the walk does not build: a part is a text part, bytes a digest, maps one example entry.
 const SHAPED_REFS: Readonly<Record<string, JsonValue>> = {
@@ -92,6 +66,16 @@ const BESIDE_HOLDER: Readonly<Record<string, readonly string[]>> = {
   derived: ["derived"],
   own: ["own", "refused"],
 };
+// The records a walk reads, by the prefix the grammar spells a root trajectory's fields under: the header bare, the
+// steps, and the extension records.
+const WALKED_ROOTS: readonly (readonly [prefix: string, ref: string])[] = [
+  ["", "atif-record.schema.json#/$defs/Trajectory"],
+  ["steps[]", "atif-record.schema.json#/$defs/Step"],
+  ["extensions[]", "atif-record.schema.json#/$defs/ExtensionRecord"],
+];
+// How many times the free-position enumeration enters a definition below itself: once, so a multi action's members
+// are listed and a multi among them is where the enumeration stops; the walks' own reading has no such limit.
+const REENTRIES = 1;
 /** The objects the store holds in part, edited and classified leaf by leaf. */
 const ATIF_LEAVES: Readonly<Record<string, string>> = {
   "step.metrics": "common-defs.schema.json#/$defs/StepMetrics",
@@ -105,7 +89,7 @@ export interface AtifPath {
   readonly path: string;
   readonly shape: AtifShape;
   readonly keys: readonly string[];
-  readonly node: AtifNode;
+  readonly node: SchemaNode;
   readonly from: string;
 }
 
@@ -119,19 +103,9 @@ export interface AtifField {
   readonly path: string;
   readonly shape: AtifShape;
   readonly keys: readonly FieldKey[];
-  readonly node: AtifNode;
+  readonly node: SchemaNode;
   readonly from: string;
   readonly holder: string | undefined;
-}
-
-/** The node a `$ref` names, with the file it was found in. */
-export function atifDef(ref: string, from: string): [AtifNode, string] {
-  const [file = "", hash = ""] = ref.split("#");
-  const source = file === "" ? from : file;
-  const node = ATIF_SCHEMAS[source]?.$defs[hash.replace("/$defs/", "")];
-  if (node === undefined) throw new Error(`no ATIF definition ${ref}`);
-
-  return [node, source];
 }
 
 /**
@@ -139,16 +113,16 @@ export function atifDef(ref: string, from: string): [AtifNode, string] {
  * may carry), each with the file it came from, and the names allOf requires.
  */
 function atifProperties(
-  node: AtifNode,
+  node: SchemaNode,
   from: string,
-): { properties: Record<string, [AtifNode, string]>; required: string[] } {
+): { properties: Record<string, [SchemaNode, string]>; required: string[] } {
   if (node.$ref !== undefined) {
-    const [target, source] = atifDef(node.$ref, from);
+    const { node: target, from: source } = definition(node.$ref, from);
 
     return atifProperties(target, source);
   }
 
-  const properties: Record<string, [AtifNode, string]> = {};
+  const properties: Record<string, [SchemaNode, string]> = {};
   for (const [name, child] of Object.entries(node.properties ?? {}))
     properties[name] = [child, from];
   const required = [...(node.required ?? [])];
@@ -162,7 +136,7 @@ function atifProperties(
 }
 
 /** A value of a scalar or list node: strings by format, numbers one, lists of one element, maps of one entry. */
-function shapedScalar(node: AtifNode, from: string, depth: number): JsonValue {
+function shapedScalar(node: SchemaNode, from: string, depth: number): JsonValue {
   const type = Array.isArray(node.type) ? node.type[0] : node.type;
   if (type === "string") return node.format === "date-time" ? ISO_TIME : "example";
   if (type === "integer" || type === "number") return 1;
@@ -176,12 +150,12 @@ function shapedScalar(node: AtifNode, from: string, depth: number): JsonValue {
 }
 
 /** A value of the node's shape: every property at the top, the required ones below, one element per list. */
-export function shaped(node: AtifNode, from: string, depth = 0): JsonValue {
+export function shaped(node: SchemaNode, from: string, depth = 0): JsonValue {
   if (node.$ref !== undefined) {
     const known = SHAPED_REFS[node.$ref.slice(node.$ref.lastIndexOf("/") + 1)];
     if (known !== undefined) return known;
 
-    const [target, source] = atifDef(node.$ref, from);
+    const { node: target, from: source } = definition(node.$ref, from);
 
     return shaped(target, source, depth);
   }
@@ -209,7 +183,7 @@ export function atifPaths(): AtifPath[] {
     AtifShape,
     { ref: string; skip: readonly string[] },
   ][]) {
-    const [node, from] = atifDef(ref, "atif-record.schema.json");
+    const { node, from } = definition(ref, RECORD_SCHEMA);
     for (const [leaf, [child, source]] of Object.entries(atifProperties(node, from).properties)) {
       if (skip.includes(leaf) || `${shape}.${leaf}` in ATIF_LEAVES) continue;
 
@@ -218,7 +192,7 @@ export function atifPaths(): AtifPath[] {
   }
 
   for (const [object, ref] of Object.entries(ATIF_LEAVES)) {
-    const [node, from] = atifDef(ref, "atif-record.schema.json");
+    const { node, from } = definition(ref, RECORD_SCHEMA);
     const [shape, field = ""] = object.split(".") as [AtifShape, string];
     for (const [leaf, [child, source]] of Object.entries(atifProperties(node, from).properties)) {
       paths.push({
@@ -235,58 +209,78 @@ export function atifPaths(): AtifPath[] {
 }
 
 // The node a field's value takes, through `$ref`, with the name of the definition it reached (for the leaf refs).
-function resolved(node: AtifNode, from: string): [AtifNode, string, string | undefined] {
+function resolved(node: SchemaNode, from: string): [SchemaNode, string, string | undefined] {
   if (node.$ref === undefined) return [node, from, undefined];
 
   const name = node.$ref.slice(node.$ref.lastIndexOf("/") + 1);
-  const [target, source] = atifDef(node.$ref, from);
+  const { node: target, from: source } = definition(node.$ref, from);
   const [deeper, deeperFrom, deeperName] = resolved(target, source);
 
   return [deeper, deeperFrom, deeperName ?? name];
 }
 
-// A node's subschemas that describe the same value, as the validator expands them; `if` is a predicate, not a shape.
-function branches(node: AtifNode): AtifNode[] {
-  const found = [...(node.allOf ?? []), ...(node.anyOf ?? []), ...(node.oneOf ?? [])];
-  if (node.then !== undefined) found.push(node.then);
-  if (node.else !== undefined) found.push(node.else);
-
-  return found;
+// Whether a node is the schema's free object, `additionalProperties: true` with nothing declared (its `JsonObject`).
+function isFreeObject(node: SchemaNode): boolean {
+  return node.additionalProperties === true && node.properties === undefined;
 }
 
-// Every property of a node and of its inline structure (the branches, list items, map values); a `$ref` is a leaf
-// here, resolved by the caller, since every definition is walked on its own.
-function inlineProperties(node: AtifNode): [string, AtifNode][] {
-  const found: [string, AtifNode][] = [];
-  for (const [name, child] of Object.entries(node.properties ?? {})) {
-    found.push([name, child], ...inlineProperties(child));
+// Every position under `node` at `path` the schema types as a free object: through `$ref`, the branches, the
+// properties, and list items, a definition entered REENTRIES times below itself. An `extensions` map is the
+// namespace rule's and not entered. A map's keys have no spelling, so a free object under one is an error here.
+function freePositionsUnder(
+  node: SchemaNode,
+  from: string,
+  path: string,
+  open: ReadonlyMap<string, number>,
+): string[] {
+  if (node.$ref !== undefined) {
+    const { node: target, from: source } = definition(node.$ref, from);
+    const key = `${source}#${node.$ref.split("#")[1] ?? ""}`;
+    const opened = open.get(key) ?? 0;
+    if (opened > REENTRIES) return [];
+
+    return freePositionsUnder(target, source, path, new Map(open).set(key, opened + 1));
   }
-  for (const branch of branches(node)) found.push(...inlineProperties(branch));
-  if (node.items !== undefined) found.push(...inlineProperties(node.items));
+  if (isFreeObject(node)) return [path];
+
+  const found = [
+    ...branches(node).flatMap((branch) => freePositionsUnder(branch, from, path, open)),
+    ...Object.entries(node.properties ?? {})
+      .filter(([name]) => name !== "extensions")
+      .flatMap(([name, child]) => {
+        const under = path === "" ? name : `${path}.${name}`;
+
+        return freePositionsUnder(child, from, under, open);
+      }),
+  ];
+  if (node.items !== undefined) {
+    found.push(...freePositionsUnder(node.items, from, `${path}[]`, open));
+  }
   if (typeof node.additionalProperties === "object") {
-    found.push(...inlineProperties(node.additionalProperties));
+    const keyed = freePositionsUnder(node.additionalProperties, from, `${path}[*]`, open);
+    if (keyed.length > 0) {
+      throw new Error(
+        `a free object under a map's key, which no position spells: ${keyed.join(", ")}`,
+      );
+    }
   }
 
   return found;
 }
 
 /**
- * The names of the properties the ATIF schema types as free JSON, `additionalProperties: true` with no property
- * declared (its `JsonObject`), through the root and every definition of the three files: the payloads no walk
- * descends into, which OPAQUE_KEYS in src/harnesses/contract/records.ts names.
+ * Every position of the records a walk reads (WALKED_ROOTS) the ATIF schema types as a free object, in the grammar
+ * with every index as `[]`: the independent enumeration the walks' reading of the schema (`schemaAt` in
+ * src/harnesses/contract/records.ts) is held to.
  */
-export function freeJsonKeys(): Set<string> {
-  const names = new Set<string>();
-  for (const [file, schema] of Object.entries(ATIF_SCHEMAS)) {
-    for (const holder of [schema, ...Object.values(schema.$defs)]) {
-      for (const [name, child] of inlineProperties(holder)) {
-        const [node] = resolved(child, file);
-        if (node.additionalProperties === true && node.properties === undefined) names.add(name);
-      }
-    }
-  }
+export function freeJsonPositions(): Set<string> {
+  return new Set(
+    WALKED_ROOTS.flatMap(([prefix, ref]) => {
+      const { node, from } = definition(ref, RECORD_SCHEMA);
 
-  return names;
+      return freePositionsUnder(node, from, prefix, new Map());
+    }),
+  );
 }
 
 // Every field under one: a list's by its first element, an object's by name, each followed down to its leaves.
@@ -324,7 +318,7 @@ function leavesUnder(field: AtifField, holder: string): AtifField[] {
 export function atifFields(): AtifField[] {
   const required = (Object.entries(REQUIRED_KEYS) as [AtifShape, readonly string[]][]).flatMap(
     ([shape, keys]) => {
-      const [node, from] = atifDef(ATIF_SHAPES[shape].ref, "atif-record.schema.json");
+      const { node, from } = definition(ATIF_SHAPES[shape].ref, RECORD_SCHEMA);
       const { properties } = atifProperties(node, from);
 
       return keys.map((key): AtifField => {

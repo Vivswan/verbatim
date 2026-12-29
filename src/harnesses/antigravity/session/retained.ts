@@ -6,14 +6,14 @@
 import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { DERIVED_HEADER, OWN_HEADER } from "../../contract/records.ts";
+import { DERIVED_HEADER, type FieldKey, OWN_HEADER } from "../../contract/records.ts";
 import { type Conversation, STEP_TYPE, type StoredStep } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { stepsOf, trajectoryHeader } from "./read.ts";
 import { ran } from "./util.ts";
 
 /** Where the read-back comparison places the one step it compares. */
-const STEP_POSITION = "steps.0";
+const STEP_POSITION: readonly FieldKey[] = ["steps", 0];
 
 /** Whether a value is a store record: a payload and its columns. */
 export function isStoredStep(value: unknown): value is StoredStep {
@@ -82,5 +82,5 @@ export function contentOf(header: Trajectory): Omit<Trajectory, "agent" | "envir
 export function unchangedHeader(header: Trajectory, record: Conversation): boolean {
   const produced = contentOf(trajectoryHeader(record, "trajectory.extensions"));
 
-  return firstDifference(contentOf(header), produced, "") === undefined;
+  return firstDifference(contentOf(header), produced, []) === undefined;
 }
