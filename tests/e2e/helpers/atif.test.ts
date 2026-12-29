@@ -1,11 +1,8 @@
-// The identity walk's contracts with src/atif/document/records.ts, which nothing else holds: the fields it keeps opaque are
-// exactly the ones the types declare JsonObject, so no identity-named key inside a tool's data is ever taken; the
-// identity it sets aside is taken off every record that owns one, at every depth, while the content stays, a
-// modification keyed like an opaque or an identity field included; and the comparison built on it sees a field added
-// as much as one dropped.
+// The identity walk's contracts, which nothing else holds: it keeps opaque exactly the payloads the ATIF schema types
+// as free JSON, read by position, so no identity-named key inside a tool's data is ever taken while an identity
+// field of a typed record is, at every depth, a modification keyed like an opaque or an identity field included;
+// and the comparison built on it sees a field added as much as one dropped.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { sha256Urn } from "../../../src/atif/document/blobs.ts";
 import {
   ATIF_SCHEMA_VERSION,
@@ -19,22 +16,9 @@ import {
   contentDiff,
   DURATION_FIELDS,
   IDENTITY_FIELDS,
-  OPAQUE_FIELDS,
   readBackDefects,
   withoutIdentity,
 } from "./atif.ts";
-
-// The types the walk's opaque set is held to.
-const RECORDS = join(
-  resolve(import.meta.dir, "..", "..", ".."),
-  "src",
-  "atif",
-  "document",
-  "records.ts",
-);
-
-// An opaque field as records.ts declares it, on one line; one wrapped over two would not be read here.
-const OPAQUE_DECLARATION = /^\s*readonly ([a-z_]+)\??: JsonObject;$/gm;
 
 // A namespace that is not verbatim's, whose payloads stay.
 const OTHER = "com.example.other";
@@ -155,6 +139,24 @@ const DOCUMENT: AtifTrajectory = {
               ],
               metrics: { input_tokens: 1, extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} } },
             },
+            // A canonical action's own free JSON, which no field name marks as a payload.
+            {
+              action_id: "call-2",
+              name: "fetch",
+              canonical: {
+                type: "web_fetch",
+                web_fetch: { url: "https://example.com/", headers: { session_id: "kept" } },
+              },
+            },
+            // A canonical record is a typed record, not a payload: its identity comes off like any other's.
+            {
+              action_id: "call-3",
+              name: "send",
+              canonical: {
+                type: "message_send",
+                message_send: { sender: { name: "worker", trajectory_id: "peer" }, message: "hi" },
+              },
+            },
           ],
           extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: {} } },
         },
@@ -218,6 +220,22 @@ const CONTENT = {
               output: [{ type: "text", text: "o", extensions: { [OTHER]: { kept: 1 } } }],
               metrics: { input_tokens: 1 },
             },
+            {
+              action_id: "call-2",
+              name: "fetch",
+              canonical: {
+                type: "web_fetch",
+                web_fetch: { url: "https://example.com/", headers: { session_id: "kept" } },
+              },
+            },
+            {
+              action_id: "call-3",
+              name: "send",
+              canonical: {
+                type: "message_send",
+                message_send: { sender: { name: "worker" }, message: "hi" },
+              },
+            },
           ],
         },
       ],
@@ -228,16 +246,37 @@ const CONTENT = {
   ],
 };
 
-test("the opaque fields are exactly the ones src/atif/document/records.ts types as JsonObject", () => {
-  const declared = [...readFileSync(RECORDS, "utf8").matchAll(OPAQUE_DECLARATION)].flatMap(
-    (match) => (match[1] === undefined ? [] : [match[1]]),
-  );
-
-  expect([...new Set(declared)].sort()).toEqual([...OPAQUE_FIELDS].sort());
-});
-
 test("identity comes off every record that owns it, at every depth, and the content and the opaque payloads stay", () => {
   expect(withoutIdentity(DOCUMENT)).toEqual(CONTENT);
+});
+
+// A map's key is any string the document spells, `__proto__` included; a key assigned onto a plain object would
+// set its prototype instead and vanish from every comparison.
+test("a modification named __proto__ is a key like any other, kept with its record", () => {
+  const [entry] = DOCUMENT.trajectories;
+  if (entry === undefined) throw new Error("the covering document has no trajectory");
+
+  // Parsed, so the key is the record's own; an object literal's `__proto__` would set its prototype.
+  const given: AtifTrajectory = {
+    ...DOCUMENT,
+    trajectories: [
+      {
+        ...entry,
+        trajectory: {
+          ...entry.trajectory,
+          modified_fields: JSON.parse('{"__proto__":{"truncation":{"original_bytes":9}}}'),
+        },
+      },
+    ],
+  };
+  const cleaned = withoutIdentity(given) as {
+    trajectories: { trajectory: { modified_fields: JsonObject } }[];
+  };
+  const map = cleaned.trajectories[0]?.trajectory.modified_fields ?? {};
+  expect(Object.hasOwn(map, "__proto__")).toBe(true);
+  expect(Object.getOwnPropertyDescriptor(map, "__proto__")?.value).toEqual({
+    truncation: { original_bytes: 9 },
+  });
 });
 
 test("the content comparison sees a field the read side added, and nothing between a document and itself", () => {
@@ -357,9 +396,28 @@ test("a reading contains the given document: an addition passes under an own key
     paths(
       withStep({ source: "user", extensions: { "com.example": {} } }),
       withStep({ source: "user", extensions: { "com.example": { model: "m" } } }),
-      ["com.example.model", "extension.model", "step.model"],
+      ["com.example.model", "extension.model", "step.model", "step.extensions.com.example.model"],
     ),
   ).toEqual(["trajectories[0].steps[0].extensions.com.example.model"]);
+  // A namespace added to the map is an addition inside it, however exactly the own set spells it.
+  expect(
+    paths(
+      withStep({ source: "user", extensions: { "com.example": {} } }),
+      withStep({ source: "user", extensions: { "com.example": {}, "com.example.other": {} } }),
+      ["step.extensions.com.example.other"],
+    ),
+  ).toEqual(["trajectories[0].steps[0].extensions.com.example.other"]);
+  // A map by field name takes no own addition either, however exactly the own set spells the key.
+  const modified = { notes: { truncation: { original_bytes: 1 } } };
+  expect(
+    paths(
+      withHeader({ modified_fields: modified }),
+      withHeader({
+        modified_fields: { ...modified, title: { truncation: { original_bytes: 2 } } },
+      }),
+      ["trajectory.modified_fields", "trajectory.modified_fields.title"],
+    ),
+  ).toEqual(["trajectories[0].trajectory.modified_fields.title"]);
   // A usage the store adds on a response that named none moves the rollup the layer derives: the own addition is
   // taken into the given before both are derived, so the rollup agrees.
   const { final_metrics: _rollup, status: _status, ...plain } = bare;
@@ -601,9 +659,9 @@ test("a reading contains the given document: an addition passes under an own key
       { ...entry, steps: [{ source: "user", content: [{ type: "data", data }] }, ...entry.steps] },
     ],
   });
-  expect(paths(opaque({ k: 1 }), opaque({ k: 1, title: "x" }), ["data.title"])).toEqual([
-    "trajectories[0].steps[0].content[0].data.title",
-  ]);
+  expect(
+    paths(opaque({ k: 1 }), opaque({ k: 1, title: "x" }), ["data.title", "step.part.data.title"]),
+  ).toEqual(["trajectories[0].steps[0].content[0].data.title"]);
 
   const dot = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
   const given = withImage({

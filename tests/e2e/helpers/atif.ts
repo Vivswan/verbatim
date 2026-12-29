@@ -6,55 +6,23 @@
 // compared in its digest spelling. What is left must come back whole: every field of the given present in the
 // reading with its value, and a field the reading adds only where the harness's GAPS row names it as its own.
 //
-// The walk visits every typed record by key and stops at the fields the ATIF types declare opaque JSON, so a new
-// opaque field fails the test beside this module until it is named below.
+// The walk reads the schema by position (`schemaAt`): a payload the schema types as free JSON stays as it is, a
+// record's extensions are a map by namespace, a map's keys are names and never fields, and every other record is
+// visited field by field.
 import { isDeepStrictEqual } from "node:util";
 import { setInUnsafe } from "@thi.ng/paths";
 import { sha256Urn } from "../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../src/atif/document/data-url.ts";
 import {
   type AtifTrajectory,
+  type ExtensionRecord,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
+import type { SchemaKind } from "../../../src/atif/schema/position.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
+import { schemaAt } from "../../../src/harnesses/contract/records.ts";
 import { type DiffEntry, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
-
-/** The fields src/atif/document/records.ts types as JsonObject: payloads the walk keeps as they are. */
-export const OPAQUE_FIELDS: ReadonlySet<string> = new Set([
-  "arguments",
-  "data",
-  "parameters",
-  "input_schema",
-  "output_schema",
-  "annotations",
-  "record",
-  "message_send",
-  "message_read",
-  "elicitation",
-  "timer",
-  "synthetic_context",
-  "task_status",
-  "task_list",
-  "task_stop",
-  "shell_command",
-  "shell_send_input",
-  "script_exec",
-  "file_read",
-  "file_write",
-  "file_search",
-  "file_list",
-  "file_move",
-  "file_delete",
-  "search",
-  "web_fetch",
-  "skill_activate",
-  "skill_reference",
-  "skill_script",
-  "generate_media",
-  "extension",
-  "resource_discovery",
-]);
 
 /** The session records, the ids a store mints with the links between them, and every timestamp. */
 export const IDENTITY_FIELDS: ReadonlySet<string> = new Set([
@@ -90,11 +58,15 @@ const AGENT_FIELD = "agent";
 const SOURCE_FIELD = "source";
 const ANY_IMAGE = "image/*";
 
-// The map by namespace a record's extensions are, or the list of records a document's are.
+// The document's list of extension records, by its key at the document's root; a record's map by namespace the
+// schema names by position.
 const EXTENSIONS_FIELD = "extensions";
 
-// The map from a field's name to its modification record; its keys are names, never fields of the walk's own.
-const MODIFIED_FIELDS = "modified_fields";
+// The document's header, by its key at the document's root.
+const META_FIELD = "meta";
+
+// What a reading may add nothing under: a free payload, a map by namespace, a map by field name.
+const INSIDE: ReadonlySet<SchemaKind> = new Set(["free", "namespaces", "keyed"]);
 
 // The rollup keys the ATIF layer derives from the steps (src/atif/v2/hydrate.ts); the duration counts from timestamps,
 // which are identity, so it is no part of any comparison here.
@@ -122,6 +94,9 @@ const KIND_OF_LIST: Readonly<Record<string, string>> = {
 // The envelope list of trajectory records, which names no record kind: a record's header sits under `trajectory`.
 const ENVELOPE = "trajectories";
 
+/** A field's keys on the document, from its root down. */
+type Keys = readonly (string | number)[];
+
 // A record's extensions without verbatim's namespace, the other namespaces' payloads as they are; nothing when none
 // is left.
 function ownExtensions(extensions: JsonObject): JsonObject | undefined {
@@ -130,26 +105,15 @@ function ownExtensions(extensions: JsonObject): JsonObject | undefined {
   return Object.keys(others).length === 0 ? undefined : others;
 }
 
-function isOwnRecord(record: unknown): boolean {
-  return (
-    isJsonObject(record) &&
-    isJsonObject(record.extension) &&
-    record.extension.namespace === VERBATIM_EXTENSION_NAMESPACE
-  );
+function isOwnRecord(record: ExtensionRecord): boolean {
+  return record.extension.namespace === VERBATIM_EXTENSION_NAMESPACE;
 }
 
-// The document's extensions are a list of records; one under verbatim's namespace is the store's. A record's own
-// extensions are a map by namespace.
-function cleanExtensions(value: unknown): unknown {
-  if (Array.isArray(value)) return value.filter((record) => !isOwnRecord(record)).map(clean);
-
-  return isJsonObject(value) ? ownExtensions(value) : value;
-}
-
-function cleanModifications(value: unknown): unknown {
-  if (!isJsonObject(value)) return value;
-
-  return Object.fromEntries(Object.entries(value).map(([field, record]) => [field, clean(record)]));
+// The document's extension records without the store's own, each cleaned as the record it is.
+function cleanRecords(records: readonly ExtensionRecord[]): unknown[] {
+  return records
+    .filter((record) => !isOwnRecord(record))
+    .map((record, index) => clean(record, [EXTENSIONS_FIELD, index]));
 }
 
 // A source given by a base64 data URL, in the spelling the reader gives back: the URL as the bytes' digest, the
@@ -172,40 +136,46 @@ function canonicalSource(source: JsonObject): JsonObject {
   };
 }
 
-function cleanField(key: string, value: unknown): unknown {
-  if (key === EXTENSIONS_FIELD) return cleanExtensions(value);
-  if (key === MODIFIED_FIELDS) return cleanModifications(value);
-  if (key === SOURCE_FIELD && isJsonObject(value)) return clean(canonicalSource(value));
-  if (OPAQUE_FIELDS.has(key)) return value;
-
-  return clean(value);
+// The agent record without the harness's own name and version.
+function withoutHarnessIdentity(agent: JsonObject): JsonObject {
+  return Object.fromEntries(
+    Object.entries(agent).filter(([own]) => own !== "name" && own !== "version"),
+  );
 }
 
-function clean(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(clean);
+// A value by what the schema types at its position: a free payload as it is, an extensions map without verbatim's
+// namespace, a media source in its digest spelling, and every other record field by field, its identity off.
+function clean(value: unknown, keys: Keys): unknown {
+  if (Array.isArray(value)) return value.map((item, index) => clean(item, [...keys, index]));
   if (!isJsonObject(value)) return value;
 
-  const content: Record<string, unknown> = {};
-  for (const [key, inner] of Object.entries(value)) {
-    if (IDENTITY_FIELDS.has(key) || DURATION_FIELDS.has(key)) continue;
+  const kind = schemaAt(keys);
+  if (kind === "free") return value;
+  if (kind === "namespaces") return ownExtensions(value);
 
-    const kept =
-      key === AGENT_FIELD && isJsonObject(inner)
-        ? clean(
-            Object.fromEntries(
-              Object.entries(inner).filter(([own]) => own !== "name" && own !== "version"),
-            ),
-          )
-        : cleanField(key, inner);
-    if (kept !== undefined) content[key] = kept;
+  // A map's keys are names, never fields: a modification keyed like an identity field stays.
+  const keyed = kind === "keyed";
+  const record = keys.at(-1) === SOURCE_FIELD ? canonicalSource(value) : value;
+  const entries: [string, unknown][] = [];
+  for (const [key, inner] of Object.entries(record)) {
+    if (!keyed && (IDENTITY_FIELDS.has(key) || DURATION_FIELDS.has(key))) continue;
+
+    const agent = !keyed && key === AGENT_FIELD && isJsonObject(inner);
+    const kept = clean(agent ? withoutHarnessIdentity(inner) : inner, [...keys, key]);
+    if (kept !== undefined) entries.push([key, kept]);
   }
 
-  return content;
+  // Built from entries, so a key named `__proto__` is an own key and never the record's prototype.
+  return Object.fromEntries(entries);
 }
 
 /** The document's content alone: no namespace, no session record, no minted id or link, no timestamp. */
 export function withoutIdentity(document: AtifTrajectory): object {
-  return clean(document) as object;
+  return {
+    [META_FIELD]: clean(document.meta, [META_FIELD]),
+    [ENVELOPE]: clean(document.trajectories, [ENVELOPE]),
+    [EXTENSIONS_FIELD]: cleanRecords(document.extensions),
+  };
 }
 
 /** The leaves where two documents' content differs, identity aside on both: a field added, dropped, or changed. */
@@ -214,15 +184,16 @@ export function contentDiff(given: AtifTrajectory, back: AtifTrajectory): DiffEn
 }
 
 // An addition the diff reports at the topmost key the given lacks, named as the GAPS rows name it: the records
-// down to it and the field (`step.model`, `trajectory.title`, `step.metrics.response_id`). None inside an opaque
-// payload or a map by name (a record's extensions, its modified fields), which the store writes as given or not
-// at all.
-function ownNameOf(keys: readonly (string | number)[]): string | undefined {
+// down to it and the field (`step.model`, `trajectory.title`, `step.metrics.response_id`). None under the
+// document's extension records, nor inside a free payload or a map (a record's extensions, its modified fields),
+// which the store writes as given or not at all.
+function ownNameOf(keys: Keys): string | undefined {
   const names = keys.filter((key): key is string => typeof key === "string");
-  const inside = names
+  const inside = keys
     .slice(0, -1)
-    .some((key) => OPAQUE_FIELDS.has(key) || key === EXTENSIONS_FIELD || key === MODIFIED_FIELDS);
-  if (names.length < 2 || typeof keys.at(-1) !== "string" || inside) return undefined;
+    .some((_key, index) => INSIDE.has(schemaAt(keys.slice(0, index + 1))));
+  const records = keys[0] === EXTENSIONS_FIELD;
+  if (records || names.length < 2 || typeof keys.at(-1) !== "string" || inside) return undefined;
 
   const holders = names.slice(0, -1).filter((key) => key !== ENVELOPE);
 
