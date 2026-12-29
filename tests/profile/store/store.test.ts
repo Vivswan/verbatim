@@ -72,6 +72,30 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     /is not a profile at \/tools\/0/,
   ],
   [
+    "a profile whose compaction body has no session",
+    JSON.stringify({
+      ...exampleProfile(),
+      request: { ...exampleProfile().request, compact: { model: "{model}" } },
+    }),
+    /is not a profile at \/sessions\/compact/,
+  ],
+  [
+    "a profile whose compaction session has no body",
+    JSON.stringify({
+      ...exampleProfile(),
+      sessions: { ...exampleProfile().sessions, compact: "session-example-compaction" },
+    }),
+    /is not a profile at \/sessions\/compact/,
+  ],
+  [
+    "a profile whose unstable row is the note-only row of old",
+    JSON.stringify({
+      ...exampleProfile(),
+      gaps: { ...exampleProfile().gaps, unstable: [{ kind: "uuid", note: "record ids" }] },
+    }),
+    /is not a profile at \/gaps\/unstable\/0/,
+  ],
+  [
     "a profile whose unstable span runs past the prompt",
     JSON.stringify({
       ...exampleProfile(),

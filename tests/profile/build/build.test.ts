@@ -6,8 +6,7 @@
 // it, and an unstable span named by a kind of the build's own instead of the plug-in's would have no row in
 // GAPS.md to match.
 import { beforeAll, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import {
   type Binary,
@@ -42,6 +41,8 @@ import type { JsonObject } from "../../../src/shared/json.ts";
 import { settledFieldVerdicts } from "../../e2e/helpers/gaps.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
 import { gapRows, refusedBullets } from "../../helpers/gaps_rows.ts";
+import { buildInput, exampleBinary } from "../../helpers/profiles.ts";
+import { MINTED_KIND, MINTED_LEAF, MINTING_SCRIPT, mintingExample } from "./minting.ts";
 
 // The members by their root id: the document a writer gets after a drop is a copy, so identity names nothing.
 const SUITE_NAMES = new Map(
@@ -71,10 +72,6 @@ const ASKED = [
 // A plug-in whose one grammar is a clock, built from the production classifier.
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 const clockNaming = { unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]) };
-// The example's script minting a `metadata.user_id` at every call, and the grammar that owns such an id.
-const MINTING_SCRIPT = resolve(import.meta.dir, "minting_example.ts");
-const MINTED_LEAF = "metadata.user_id";
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 // Every probe turn, labelled as the build labels it; each of the example's draws a call.
 const PROBE_TURNS = example.probe.flatMap((suite) =>
   suite.steps
@@ -97,7 +94,7 @@ let binary: Binary;
 let exactBuilt: Promise<Profile> | undefined;
 
 function input(plugin: Harness): BuildInput {
-  return { plugin, binary, fence: "auto", notice: () => {}, env: process.env };
+  return buildInput(plugin, binary);
 }
 
 // The one build of the unmodified example, started by the first test that reads it and shared with the rest: the
@@ -189,25 +186,8 @@ function failingFill(): Harness {
   };
 }
 
-// The example as a harness that mints a wire id at the turn: its binary is the minting script, its grammar owns
-// the id, and its derive mints one of its own where the script's stands, as a derive of such a harness must.
-function mintingExample(): Harness {
-  return {
-    ...example,
-    unstableSpan: spanNamer([{ pattern: UUID, kind: "minted-id" }]),
-    deriveRequest: (document, profile, turn, placement, slots) => {
-      const derived = example.deriveRequest(document, profile, turn, placement, slots);
-      const extras = { ...derived.params.extras, metadata: { user_id: randomUUID() } };
-
-      return { ...derived, params: { ...derived.params, extras } };
-    },
-  };
-}
-
 beforeAll(async () => {
-  const found = await example.launch.binary();
-  if (found === undefined) throw new Error("the example binary is not installed");
-  binary = found;
+  binary = await exampleBinary();
 });
 
 test.concurrent(
@@ -219,6 +199,8 @@ test.concurrent(
     expect(profile.harness).toEqual({ name: "example", version: binary.version });
     expect(profile.prompt).toEqual({ text: EXAMPLE_PROMPT, slots: [], unstable: [] });
     expect(profile.unstable_leaves).toEqual([]);
+    expect(profile.sessions.turn).not.toBe("");
+    expect(profile.sessions.compact).toBe(profile.sessions.turn);
     expect(profile.tools).toEqual(EXAMPLE_TOOLS);
     expect(profile.wrapping.compaction_prompt).toBe(EXAMPLE_COMPACTION_PROMPT);
     expect(profile.request.turn).toMatchObject({ model: "{model}", system: EXAMPLE_PROMPT });
@@ -274,6 +256,8 @@ test.concurrent(
     expect(profile.gaps.unverified.filter((gap) => gap.kind === "compaction")).toEqual([
       { kind: "compaction", note: `${bare.name}: the suite has no compact step` },
     ]);
+    expect(profile.sessions.compact).not.toBeNull();
+    expect(profile.sessions.compact).not.toBe(profile.sessions.turn);
     expect(profile.derived_exact).toBe(true);
   },
   BUILD_CAP,
@@ -306,21 +290,24 @@ test.concurrent(
 test.concurrent(
   "a wire id the harness mints at every call is the grammar's kind under unstable, once per probe turn, and nothing under open: the writer's suite is judged by the leaves the two probe runs measured, as the probe suites are",
   async () => {
-    const profile = await buildProfile({
-      ...input(mintingExample()),
-      binary: { path: MINTING_SCRIPT, version: binary.version },
-    });
+    const profile = await buildProfile(
+      buildInput(mintingExample(), { path: MINTING_SCRIPT, version: binary.version }),
+    );
 
     expect(profile.derived_exact).toBe(true);
     expect(profile.unstable_leaves).toEqual([MINTED_LEAF]);
     expect(profile.gaps.open).toEqual([]);
     expect(profile.gaps.settled).toEqual([SETTLED]);
-    expect(profile.gaps.unstable.map((gap) => gap.kind)).toEqual(
-      PROBE_TURNS.map(() => "minted-id"),
+    expect(profile.gaps.unstable.map(({ kind, where, span }) => ({ kind, where, span }))).toEqual(
+      PROBE_TURNS.map((label) => ({
+        kind: MINTED_KIND,
+        where: `${label}: ${MINTED_LEAF}`,
+        span: { start: 0, end: 36 },
+      })),
     );
-    expect(profile.gaps.unstable.map((gap) => gap.note.split("[0:36] ")[0])).toEqual(
-      PROBE_TURNS.map((label) => `${label}: ${MINTED_LEAF}`),
-    );
+    expect(
+      profile.gaps.unstable.every((row) => validate(row.excerpt) && version(row.excerpt) === 4),
+    ).toBe(true);
   },
   BUILD_CAP,
 );
@@ -610,10 +597,13 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   ).toEqual([]);
 
   const asIs = {
-    unstableSpan: ({ first, second }: Variation): NamedSpan => ({
-      ...first.span,
-      kind: `second at ${second.span.start}-${second.span.end}`,
-    }),
+    unstableSpan: Object.assign(
+      ({ first, second }: Variation): NamedSpan => ({
+        ...first.span,
+        kind: `second at ${second.span.start}-${second.span.end}`,
+      }),
+      { kinds: [] },
+    ),
   };
 
   expect(

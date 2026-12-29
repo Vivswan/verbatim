@@ -465,5 +465,9 @@
     "unverified": [],
     "settled": []
   },
-  "unstable_leaves": []
+  "unstable_leaves": [],
+  "sessions": {
+    "turn": "session-antigravity-fixture",
+    "compact": "session-antigravity-compaction"
+  }
 }

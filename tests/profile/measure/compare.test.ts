@@ -10,10 +10,9 @@ import {
   alignRequest,
   compareRequests,
   printMap,
-  type UnstableLeaves,
 } from "../../../src/profile/measure/compare.ts";
 import type { FilledPrompt } from "../../../src/profile/measure/slots.ts";
-import { spanNamer } from "../../../src/profile/measure/unstable.ts";
+import { spanNamer, type UnstableLeaves } from "../../../src/profile/measure/unstable.ts";
 import { agentStep, toolAction, userStep } from "../../../src/profile/probe/suite/util.ts";
 import { DIALECTS } from "../../../src/request/dialects.ts";
 import type {

@@ -1,5 +1,5 @@
-// `profile check` is the nightly's drift gate: a healthy rebuild reported as drift, or a changed prompt reported
-// as none, would each break the one alarm that says a harness moved.
+// `profile check` is the one command that says whether a harness moved under its stored profile: a healthy rebuild
+// reported as drift, or a changed prompt reported as none, would each break that alarm.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";

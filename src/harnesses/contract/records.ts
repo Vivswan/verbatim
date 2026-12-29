@@ -24,12 +24,11 @@ import { hydrate } from "../../atif/v2/hydrate.ts";
 import type { ProbeSuite } from "../../profile/probe/runner/records.ts";
 import type {
   Exemplars,
-  NamedSpan,
   Profile,
   SlotName,
   SlotSite,
   SlotValues,
-  Variation,
+  UnstableNamer,
 } from "../../profile/store/records.ts";
 import type { DialectName, Request } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
@@ -384,7 +383,7 @@ export interface Harness {
    * no grammar holds on both sides: in the cloned prompt that fails the build, since a variation no one can name is
    * a finding and not a profile row; in a wire leaf the derivation recomputes it is left to the comparison.
    */
-  unstableSpan(variation: Variation): NamedSpan | undefined;
+  readonly unstableSpan: UnstableNamer;
 
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)

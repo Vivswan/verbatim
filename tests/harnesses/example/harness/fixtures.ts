@@ -109,6 +109,10 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       exemplars: {},
       side_calls: [],
       unstable_leaves: [],
+      sessions: {
+        turn: "session-fixture",
+        compact: request.compact === null ? null : "session-fixture-compaction",
+      },
     },
     { slots: [], unstable: [], open: [], unverified: [], settled: [] },
   );

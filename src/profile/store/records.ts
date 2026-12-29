@@ -53,7 +53,7 @@ export interface SlotSite {
   readonly form?: string;
 }
 
-/** A half-open character range in `Prompt.text`: start inclusive, end exclusive. */
+/** A half-open character range in a text: start inclusive, end exclusive. */
 export interface Span {
   readonly start: number;
   readonly end: number;
@@ -77,6 +77,12 @@ export interface VariedText {
 export interface Variation {
   readonly first: VariedText;
   readonly second: VariedText;
+}
+
+/** A plug-in's grammar of what varies run to run: the token around a variation by its kind, nothing where no rule holds; `kinds` are every kind its rules name. */
+export interface UnstableNamer {
+  (variation: Variation): NamedSpan | undefined;
+  readonly kinds: readonly string[];
 }
 
 /** The system prompt as the probe saw it, each slot value replaced by its `{name}` marker. */
@@ -113,6 +119,12 @@ export interface LiveRequests {
   readonly compact: JsonObject | null;
 }
 
+/** The session each live body continued, `compact` null where there is no compaction body. */
+export interface BodySessions {
+  readonly turn: string;
+  readonly compact: string | null;
+}
+
 /** A call the harness made to the recorder besides the model turn. */
 export interface SideCall {
   readonly method: string;
@@ -125,13 +137,21 @@ export interface Gap {
   readonly note: string;
 }
 
+/** One unstable row: the kind of token that varied, where (the prompt, or a turn's wire leaf), its span in the first run's text, and that text's excerpt. */
+export interface UnstableRow {
+  readonly kind: string;
+  readonly where: string;
+  readonly span: Span;
+  readonly excerpt: string;
+}
+
 /**
  * The five gap lists, GAPS.md's own; `Open` is empty for an exact profile and non-empty for the rest. `settled`
  * holds what the build dropped by design (the paths a writer refused of a suite member) and never decides the shape.
  */
 export interface Gaps<Open extends readonly Gap[] = readonly Gap[]> {
   readonly slots: readonly Gap[];
-  readonly unstable: readonly Gap[];
+  readonly unstable: readonly UnstableRow[];
   readonly open: Open;
   readonly unverified: readonly Gap[];
   readonly settled: readonly Gap[];
@@ -157,6 +177,9 @@ export interface ProfileFields {
    * (`input[*].id`, `messages[*].content`): where the comparison lets the plug-in's grammar settle a difference.
    */
   readonly unstable_leaves: readonly string[];
+
+  /** The session each live body continued: what the build masked where it measured the bodies, and `profile check` masks in each. */
+  readonly sessions: BodySessions;
 }
 
 /** A profile whose derived request matched the live one byte for byte after slots; `open` is empty by type. */
@@ -182,6 +205,13 @@ export function profileOf(fields: ProfileFields, gaps: Gaps): Profile {
   }
 
   return { ...fields, derived_exact: false, gaps: { ...gaps, open: [first, ...rest] } };
+}
+
+/** An unstable row as a person reads it: its place, then the excerpt quoted; a span with no width is a place the other run put text, named alone. */
+export function printUnstableRow(row: UnstableRow): string {
+  if (row.span.start === row.span.end) return `an insertion at ${row.where}[${row.span.start}]`;
+
+  return `${row.where}[${row.span.start}:${row.span.end}] ${JSON.stringify(row.excerpt)}`;
 }
 
 /** `value` when it is an absolute path, else nothing. XDG's rule for its variables, applied here to `HOME` too. */

@@ -7,7 +7,12 @@
 // path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
 // tests/helpers/gaps_rows.ts.
 import { fieldKeys } from "../../../src/harnesses/contract/records.ts";
-import type { Profile } from "../../../src/profile/store/records.ts";
+import {
+  type Gap,
+  type Profile,
+  printUnstableRow,
+  type UnstableRow,
+} from "../../../src/profile/store/records.ts";
 import { isPath } from "../../helpers/dropped.ts";
 import { LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "../../helpers/gaps_rows.ts";
 import { type Verdict, verdict } from "./report.ts";
@@ -69,6 +74,11 @@ interface FieldNames {
   readonly kinds?: readonly string[];
 }
 
+// What a row says, as a verdict quotes it: a gap's note, an unstable row's place and excerpt.
+function noteOf(gap: Gap | UnstableRow): string {
+  return "note" in gap ? gap.note : printUnstableRow(gap);
+}
+
 /** One verdict per kind the profile reports in each list: ok when GAPS.md has its row under the harness's list. */
 export function gapKindVerdicts(profile: Profile, markdown: string): Verdict[] {
   const { name } = profile.harness;
@@ -80,7 +90,7 @@ export function gapKindVerdicts(profile: Profile, markdown: string): Verdict[] {
   return LISTS.flatMap((list) => {
     const rows = kinds.get(list) ?? new Set<string>();
     const noteByKind = new Map<string, string>();
-    for (const gap of profile.gaps[list]) noteByKind.getOrInsert(gap.kind, gap.note);
+    for (const gap of profile.gaps[list]) noteByKind.getOrInsert(gap.kind, noteOf(gap));
 
     return [...noteByKind].map(([kind, note]) =>
       verdict(

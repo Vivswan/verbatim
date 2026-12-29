@@ -8,9 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prefetch } from "../../src/api/index.ts";
 import { writeAtifFile } from "../../src/atif/v2/write.ts";
+import type { Binary, Harness } from "../../src/harnesses/contract/records.ts";
+import { harness as example } from "../../src/harnesses/example/harness/harness.ts";
+import type { BuildInput } from "../../src/profile/build/build.ts";
 import type { SuiteTrajectory } from "../../src/profile/probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../../src/profile/probe/suite/trajectories.ts";
-import type { Gap, Profile, ProfileFields } from "../../src/profile/store/records.ts";
+import type { Gap, Profile, ProfileFields, UnstableRow } from "../../src/profile/store/records.ts";
 import { profileOf } from "../../src/profile/store/records.ts";
 
 /** One suite trajectory written as an ATIF file. */
@@ -63,24 +66,43 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   exemplars: { user: { type: "user", id: "", text: "" } },
   side_calls: [],
   unstable_leaves: [],
+  sessions: { turn: "session-example", compact: null },
 };
 
-/** A profile from the example fields, exact unless an open gap is given, with the settled gaps given. */
+/** A profile from the example fields, exact unless an open gap is given, with the settled gaps and unstable rows given. */
 export function exampleProfile(
   overrides: Partial<ProfileFields> = {},
   open: string[] = [],
   settled: Gap[] = [],
+  unstable: UnstableRow[] = [],
 ): Profile {
   return profileOf(
     { ...EXAMPLE_FIELDS, ...overrides },
     {
       slots: [{ kind: "cwd", note: "found" }],
-      unstable: [],
+      unstable,
       open: open.map((kind) => ({ kind, note: `${kind} differs` })),
       unverified: [],
       settled,
     },
   );
+}
+
+/**
+ * The example's binary: the script shipped in the package, which its launch finds in the package tree.
+ *
+ * @throws {Error} the binary is not installed
+ */
+export async function exampleBinary(): Promise<Binary> {
+  const found = await example.launch.binary();
+  if (found === undefined) throw new Error("the example binary is not installed");
+
+  return found;
+}
+
+/** A build of `plugin` from `binary` under the automatic fence, silent, in this process's environment: what a build test runs. */
+export function buildInput(plugin: Harness, binary: Binary): BuildInput {
+  return { plugin, binary, fence: "auto", notice: () => {}, env: process.env };
 }
 
 /** The suite's trajectories as ATIF files under `dir`, made as needed. */

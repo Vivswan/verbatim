@@ -1,26 +1,46 @@
-// `profile check`: the stored profile against one built afresh. Two builds of one harness version differ in when
-// they ran and where the binary sat, so those two paths are expected; every other difference is drift.
+// `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so what
+// either profile measured as the harness's own variation is not drift, each body's own session is a placement,
+// and a body that carries the prompt is judged by the prompt's spans. The build time, the binary path, and the
+// sessions are each build's own and expected; every other difference is drift.
 
 import type { Binary, Harness as Plugin } from "../../harnesses/contract/records.ts";
+import { BLOCK_SEPARATOR } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
-import { type DiffEntry, renderDiff, structuralDiff } from "../measure/diff.ts";
-import type { Profile } from "../store/records.ts";
+import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
+import {
+  leafMatcher,
+  matchesShape,
+  occurrences,
+  ownedThroughout,
+  pieceShape,
+  placedVariations,
+  type SpanNamer,
+  sessionPlacements,
+  stableShape,
+} from "../measure/unstable.ts";
+import type { BodySessions, Profile, Prompt, UnstableRow } from "../store/records.ts";
 import { buildProfile } from "./build.ts";
 
-const EXPECTED_TO_DIFFER: readonly (readonly string[])[] = [["built_at"], ["binary"]];
+// Not diffed: identity by construction, and the measurement itself, which the rules below read.
+const SET_ASIDE: readonly (readonly string[])[] = [
+  ["built_at"],
+  ["binary"],
+  ["sessions"],
+  ["unstable_leaves"],
+  ["gaps", "unstable"],
+];
 const OPTIONS = { labels: { before: "stored", after: "rebuilt" } } as const;
+
+// The two live bodies, under `request`, each with the session it continued under `sessions`.
+const BODIES = ["turn", "compact"] as const satisfies readonly (keyof BodySessions)[];
+
+// The prompt's text, judged by its own spans.
+const PROMPT_TEXT = "prompt.text";
 
 /** What a check found: the drift entries, and the report that prints them; both empty when the profile holds. */
 export interface Drift {
   readonly entries: readonly DiffEntry[];
   readonly report: string;
-}
-
-/** The drift between the stored profile and a rebuilt one. */
-export function profileDrift(stored: Profile, rebuilt: Profile): Drift {
-  const entries = structuralDiff(stored, rebuilt, EXPECTED_TO_DIFFER);
-
-  return { entries, report: renderDiff(entries, OPTIONS) };
 }
 
 /** What a check runs with: the stored profile and what rebuilds it. */
@@ -31,6 +51,140 @@ export interface CheckInput {
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
   readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+/** The two profiles a check compares, and the grammar that judges a measured leaf. */
+interface Sides {
+  readonly stored: Profile;
+  readonly rebuilt: Profile;
+  readonly namer: SpanNamer;
+}
+
+// The body an entry's path sits under, if any.
+function bodyOf(path: string): keyof BodySessions | undefined {
+  return BODIES.find((body) => path.startsWith(`request.${body}.`));
+}
+
+// A body text's offsets against the prompt: negative where the text holds the prompt whole (the system seat, or
+// the compaction's prompt with a line after it), and where the text is one whole block of the prompt. A text that
+// is any other piece of the prompt is no copy of it.
+function promptOffsets(text: string, prompt: string): number[] {
+  const holds = occurrences(text, prompt).map((at) => -at);
+  if (text.includes(BLOCK_SEPARATOR)) return holds;
+
+  const blocks = occurrences(prompt, text).filter(
+    (at) =>
+      (at === 0 || prompt.endsWith(BLOCK_SEPARATOR, at)) &&
+      (at + text.length === prompt.length || prompt.startsWith(BLOCK_SEPARATOR, at + text.length)),
+  );
+
+  return [...holds, ...blocks];
+}
+
+// Whether a body's text carries the prompt and the rebuilt text is the same with anything inside the prompt's
+// spans at every place the text could sit: a span the build named in the prompt alone is the prompt's wherever a
+// body carries it, and a block spelled like another is held to the stricter of the two.
+function promptCopy(stored: string, rebuilt: string, prompt: Prompt): boolean {
+  const offsets = promptOffsets(stored, prompt.text);
+
+  return (
+    offsets.length > 0 &&
+    offsets.every((at) => matchesShape(rebuilt, pieceShape(stored, at, prompt)))
+  );
+}
+
+// Whether a body leaf's difference is variation either profile measured. The leaf is read with each side's own
+// session masked, as the build measured it: no variation left is none; what is left at a measured leaf is the
+// grammar's to settle on the live texts; else the leaf may carry the prompt.
+function leafMeasured(
+  before: string,
+  after: string,
+  body: keyof BodySessions,
+  sides: Sides,
+  measured: boolean,
+): boolean {
+  const pairs = placedVariations(
+    before,
+    after,
+    sessionPlacements(before, sides.stored.sessions[body] ?? ""),
+    sessionPlacements(after, sides.rebuilt.sessions[body] ?? ""),
+  );
+  if (pairs.length === 0) return true;
+  if (measured && ownedThroughout(before, after, pairs, sides.namer)) return true;
+
+  return promptCopy(before, after, sides.stored.prompt);
+}
+
+// Whether a difference is variation either profile measured: the leaves both lists name are set aside in both
+// bodies, since one build's two runs may agree where the other's did not.
+function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
+  const { stored, rebuilt } = sides;
+  const leaves = new Set([...stored.unstable_leaves, ...rebuilt.unstable_leaves]);
+  const measured = leafMatcher(
+    BODIES.flatMap((body) => [...leaves].map((leaf) => `request.${body}.${leaf}`)),
+  );
+
+  return (entry) => {
+    if (entry.path === PROMPT_TEXT) {
+      return matchesShape(rebuilt.prompt.text, stableShape(stored.prompt));
+    }
+
+    const body = bodyOf(entry.path);
+    if (body === undefined) return false;
+    if (typeof entry.before !== "string" || typeof entry.after !== "string") return false;
+
+    return leafMeasured(entry.before, entry.after, body, sides, measured(entry.path));
+  };
+}
+
+function rowKey(row: UnstableRow): string {
+  return `${row.kind}\n${row.where}`;
+}
+
+function rowEntry(
+  index: number,
+  before: UnstableRow | undefined,
+  after: UnstableRow | undefined,
+): DiffEntry {
+  const keys = ["gaps", "unstable", index];
+
+  return { keys, path: pathOf(keys), before, after };
+}
+
+// The unstable rows one side alone measured whose kind the plug-in's grammar does not name: a variation the
+// harness grew, or one verbatim stopped naming. A row both sides hold, whatever each measured there, and a
+// one-sided row of a named kind (a variation one build's two runs happened to agree on) are the harness's own.
+function rowDrift(
+  stored: readonly UnstableRow[],
+  rebuilt: readonly UnstableRow[],
+  kinds: ReadonlySet<string>,
+): DiffEntry[] {
+  const mine = new Set(stored.map(rowKey));
+  const theirs = new Set(rebuilt.map(rowKey));
+  const grown = (row: UnstableRow, other: ReadonlySet<string>): boolean =>
+    !other.has(rowKey(row)) && !kinds.has(row.kind);
+
+  return [
+    ...stored.flatMap((row, index) =>
+      grown(row, theirs) ? [rowEntry(index, row, undefined)] : [],
+    ),
+    ...rebuilt.flatMap((row, index) => (grown(row, mine) ? [rowEntry(index, undefined, row)] : [])),
+  ];
+}
+
+/**
+ * The drift between the stored profile and a rebuilt one: every difference but the variation either profile
+ * measured and the fields expected to differ. The check's business is the prompt, the tools, and the bodies'
+ * shape, not where the harness's own variation lands, so a row of a named kind that moved is quiet.
+ */
+export function profileDrift(stored: Profile, rebuilt: Profile, namer: SpanNamer): Drift {
+  const measured = measuredBy({ stored, rebuilt, namer });
+  const entries = [
+    ...structuralDiff(stored, rebuilt, SET_ASIDE).filter((entry) => !measured(entry)),
+    ...rowDrift(stored.gaps.unstable, rebuilt.gaps.unstable, new Set(namer.unstableSpan.kinds)),
+  ];
+
+  return { entries, report: renderDiff(entries, OPTIONS) };
 }
 
 /**
@@ -47,5 +201,5 @@ export async function checkProfile(input: CheckInput): Promise<Drift> {
     env: input.env,
   });
 
-  return profileDrift(input.stored, rebuilt);
+  return profileDrift(input.stored, rebuilt, input.plugin);
 }

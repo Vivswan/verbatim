@@ -7,6 +7,7 @@ import { basename } from "node:path";
 import { runCollectedSync } from "../../sandbox/process/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import type { ProfileFields, Prompt, SlotName, SlotSite, Span } from "../store/records.ts";
+import { occurrences } from "./unstable.ts";
 
 /** The rule of every slot; the record's key type holds it complete, and its key order is the slots' order. */
 export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
@@ -73,6 +74,7 @@ const FIELD_KINDS = {
   exemplars: "identity",
   side_calls: "identity",
   unstable_leaves: "identity",
+  sessions: "identity",
 } as const satisfies Record<keyof ProfileFields, "measured" | "identity">;
 const MEASURED_KEYS = Object.keys(FIELD_KINDS).filter(
   (key) => FIELD_KINDS[key as keyof ProfileFields] === "measured",
@@ -170,10 +172,10 @@ function slotEntries(values: SlotValues): [SlotName, string][] {
 // An occurrence at the slot's site: the spelling right after the text the harness prints before it, and bounded,
 // since a word character on either side means the value is part of a longer word or path. A word that spells the
 // same elsewhere (`no` in prose, for a git state printed as `no`) stays a word.
-function occurrences(text: string, name: SlotName, site: SlotSite): SlotMatch[] {
+function siteMatches(text: string, name: SlotName, site: SlotSite): SlotMatch[] {
   const matches: SlotMatch[] = [];
 
-  for (let at = text.indexOf(site.text); at !== -1; at = text.indexOf(site.text, at + 1)) {
+  for (const at of occurrences(text, site.text)) {
     const end = at + site.text.length;
     const placed = text.endsWith(site.before, at);
     if (placed && !WORD.test(text[at - 1] ?? "") && !WORD.test(text[end] ?? ""))
@@ -244,7 +246,7 @@ export function slotMatches(
   values: SlotValues,
   render: SlotRenderer = sameText,
 ): SlotMatch[] {
-  return disjoint(sitesOf(values, render).flatMap(([name, site]) => occurrences(text, name, site)));
+  return disjoint(sitesOf(values, render).flatMap(([name, site]) => siteMatches(text, name, site)));
 }
 
 /**

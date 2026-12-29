@@ -90,6 +90,7 @@ export type { Alignment, Remainder } from "../profile/measure/compare.ts";
 export type { DiffEntry } from "../profile/measure/diff.ts";
 export { TurnExitError } from "../profile/probe/runner/run.ts";
 export type {
+  BodySessions,
   ExactProfile,
   Exemplars,
   Fence,
@@ -104,8 +105,10 @@ export type {
   SlotName,
   Span,
   ToolResultFraming,
+  UnstableRow,
   Wrapping,
 } from "../profile/store/records.ts";
+export { printUnstableRow } from "../profile/store/records.ts";
 export { MissingProfileError } from "../profile/store/store.ts";
 export type {
   DialectName,

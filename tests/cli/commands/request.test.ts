@@ -486,7 +486,11 @@ test("--map on the derived request names each message's step, call, or the turn,
 test("--map --live with a derive the plug-in refuses says so and maps the live request by its calls and its order: the turn placed nowhere", async () => {
   const root = cacheRoot(process.env);
   const exact = await readProfile(root, { name: "example", version: "1.0.0" });
-  await writeProfile(root, { ...exact, request: { ...exact.request, compact: null } });
+  await writeProfile(root, {
+    ...exact,
+    request: { ...exact.request, compact: null },
+    sessions: { ...exact.sessions, compact: null },
+  });
   try {
     const live = await verbatim(
       "request",

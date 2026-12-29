@@ -1,11 +1,17 @@
 // Derived against live, on the wire: both requests go through the plug-in's dialect, the live one from the bytes it
 // sent, and the two bodies are diffed as JSON values, so a provider's spelling kept in an extra counts as much as a
-// word of the prompt. The harness's own run-to-run variation is honored first, by where each piece sits: a system
-// block, or a part of its content list, that differs from the live one only inside the prompt's unstable spans
-// takes the live text before the render; a string leaf of the wire at a path the two probe runs showed vary (an id
-// the harness mints at the turn, a wall clock stamped into a message) takes the live text when the two differ only
-// in tokens the plug-in's grammar owns on both sides. What remains is the open gaps that turn derived off, and the
-// diff a check prints, each leaf headed by the step it came from.
+// word of the prompt.
+//
+// The harness's own run-to-run variation is honored first, by where each piece sits. A system block, or a part of
+// its content list, that differs from the live one only inside the prompt's unstable spans takes the live text
+// before the render.
+//
+// A differing string leaf of the wire at a path the two probe runs showed vary (an id the harness mints at the
+// turn, a wall clock stamped into a message) is dropped from the diff when the two differ only in tokens the
+// plug-in's grammar owns on both sides.
+//
+// What remains is the open gaps that turn derived off, and the diff a check prints, each leaf headed by the step it
+// came from.
 //
 // The step is the alignment's: every message and system block of a request placed in the trajectory, by the origin
 // a derive wrote on it, for a request read off the wire by the origin of the derived request's message it pairs
@@ -19,8 +25,8 @@
 
 import { stepIdAt } from "../../atif/document/model.ts";
 import type { CompactionInfo, Step, TrajectoryWithSteps } from "../../atif/document/records.ts";
-import type { Harness as Plugin } from "../../harnesses/contract/records.ts";
 import {
+  BLOCK_SEPARATOR,
   callsOrigin,
   type Dialect,
   type Message,
@@ -33,7 +39,7 @@ import {
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import type { Gap } from "../store/records.ts";
-import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "./diff.ts";
+import { type DiffEntry, renderDiff, structuralDiff } from "./diff.ts";
 import { type Pair, pairBySequence, type Score } from "./pair.ts";
 import {
   agrees,
@@ -48,7 +54,13 @@ import {
   sameSignature,
 } from "./signature.ts";
 import type { FilledPrompt } from "./slots.ts";
-import { matchesShape, type StableShape, stableShape, variations } from "./unstable.ts";
+import {
+  matchesShape,
+  occurrences,
+  ownedVariation,
+  pieceShape,
+  type UnstableLeaves,
+} from "./unstable.ts";
 
 // What the two sides of the report are called.
 const LABELS = { before: "derived", after: "live" } as const;
@@ -66,9 +78,6 @@ const HELD_CALL = 5;
 // The compaction boundary ATIF names for one that keeps the steps before it.
 const APPEND = "append";
 
-// What `systemText` joins the system blocks with, so the prompt's offsets map onto the blocks.
-const BLOCK_SEPARATOR = "\n\n";
-
 // The extras key a dialect keeps a system block's content list under.
 const CONTENT_KEY = "content";
 
@@ -77,10 +86,6 @@ const BODY_KIND = "body";
 
 // The key a dialect's refusal names, as its message spells it.
 const REFUSED_KEY = /^request body: ([A-Za-z_][A-Za-z0-9_]*)\b/;
-
-// An index in a printed path, which a leaf pattern spells as `*`; a pattern may open some indices and fix others.
-const INDEX = /\[\d+\]/g;
-const ANY_INDEX = "[*]";
 
 // The Chat dialect joins a content list's texts into the block's text with this; the block is recognized by it.
 const CONTENT_SEPARATOR = "\n\n";
@@ -103,34 +108,9 @@ export interface Alignment {
   readonly parts: readonly (readonly (Origin | undefined)[])[];
 }
 
-/** The plug-in's grammar of what varies run to run, the one judge of a difference inside an unstable leaf. */
-export type SpanNamer = Pick<Plugin, "unstableSpan">;
-
-/** The wire paths the two probe runs showed vary, exact or with `*` for an index, and the grammar that settles a difference inside one. */
-export interface UnstableLeaves {
-  readonly paths: readonly string[];
-  readonly namer: SpanNamer;
-}
-
 /** A text part of a block's content list, as a dialect keeps it in the block's extras. */
 interface TextItem extends JsonObject {
   readonly text: string;
-}
-
-// The shape of a derived piece that sits at prompt offset `at` (before the prompt's start when negative): the
-// piece's own text, with the prompt's spans that overlap it, or are insertion points inside it or at an edge,
-// mapped onto it. Whatever lies outside the prompt has no span and must match exactly.
-function pieceShape(piece: string, at: number, prompt: FilledPrompt): StableShape {
-  const end = at + piece.length;
-  const unstable = prompt.unstable
-    .filter(
-      (span) =>
-        (span.start < end && span.end > at) ||
-        (span.start === span.end && span.start >= at && span.start <= end),
-    )
-    .map((span) => ({ start: Math.max(span.start, at) - at, end: Math.min(span.end, end) - at }));
-
-  return stableShape({ text: piece, unstable });
 }
 
 // The live text stands in for the derived piece when the two differ only inside the spans.
@@ -200,13 +180,6 @@ function alignedAt(
   });
 }
 
-function occurrences(text: string, needle: string): number[] {
-  const found: number[] = [];
-  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) found.push(at);
-
-  return found;
-}
-
 // The blocks sit in the derived joined text at known offsets, and the prompt sits in that text whole, at the start
 // or after what the derive put before it. Where the prompt text occurs more than once, the occurrence is the one
 // whose alignment gives the live system back; failing that, the first. Blocks outside the prompt, and a joined text
@@ -229,64 +202,6 @@ function alignedSystem(derived: Request, live: Request, prompt: FilledPrompt): R
   const exact = attempts.find((system) => joinedText(system) === liveText);
 
   return { ...derived, system: exact ?? first };
-}
-
-/** A printed path with every index opened to `*`: the pattern a profile keeps for a varying leaf. */
-export function leafPattern(path: string): string {
-  return path.replaceAll(INDEX, ANY_INDEX);
-}
-
-/** Whether a printed path is the pattern, each index of the path its own or under a `*`. */
-export function leafMatches(path: string, pattern: string): boolean {
-  const source = RegExp.escape(pattern).replaceAll("\\[\\*\\]", "\\[\\d+\\]");
-
-  return new RegExp(`^${source}$`).test(path);
-}
-
-// Whether every place the two texts disagree is a token the grammar owns on both sides.
-function ownedThroughout(derived: string, live: string, namer: SpanNamer): boolean {
-  return variations(derived, live).every(
-    (pair) =>
-      namer.unstableSpan({
-        first: { text: derived, span: pair.first },
-        second: { text: live, span: pair.second },
-      }) !== undefined,
-  );
-}
-
-// The live text stands in for a derived string leaf at a path the runs showed vary, when the two differ only in
-// tokens the grammar owns on both sides; any other leaf, and any difference of shape, is left as derived and the
-// wire shows it.
-function alignedLeaves(
-  derived: JsonValue,
-  live: JsonValue | undefined,
-  keys: readonly (string | number)[],
-  leaves: readonly string[],
-  namer: SpanNamer,
-): JsonValue {
-  if (typeof derived === "string" && typeof live === "string") {
-    const path = pathOf(keys);
-    if (derived === live || !leaves.some((pattern) => leafMatches(path, pattern))) return derived;
-
-    return ownedThroughout(derived, live, namer) ? live : derived;
-  }
-
-  if (Array.isArray(derived) && Array.isArray(live)) {
-    return derived.map((item, index) =>
-      alignedLeaves(item, live[index], [...keys, index], leaves, namer),
-    );
-  }
-
-  if (isJsonObject(derived) && isJsonObject(live)) {
-    return Object.fromEntries(
-      Object.entries(derived).map(([key, value]) => [
-        key,
-        alignedLeaves(value, live[key], [...keys, key], leaves, namer),
-      ]),
-    );
-  }
-
-  return derived;
 }
 
 // The dialect's two directions, each a refusal instead of a throw: this comparison decides derived_exact and prints
@@ -778,8 +693,8 @@ export function compareRequests(
   const system = rendered(alignedSystem(seen, live.request, prompt), dialect);
   if (typeof system === "string") return refused(system, wire, liveWire);
 
-  const aligned = alignedLeaves(system, liveWire, [], unstable.paths, unstable.namer);
-  const entries = structuralDiff(aligned, liveWire);
+  const owned = ownedVariation(unstable);
+  const entries = structuralDiff(system, liveWire).filter((entry) => !owned(entry));
   const siteOf = dialect.sites(derived);
   const placeOf = (entry: DiffEntry): string | undefined => {
     const site = siteOf(entry.keys);

@@ -1,8 +1,13 @@
 // The harness's own run-to-run variation: the spans of the first run's marked prompt that the second run did not
 // reproduce (ids, timestamps), and the stable shape left when they are cut out, which a live prompt is matched
 // against so that variation inside a span is never counted as mismatch.
+//
+// A differing string leaf at a path the two runs varied in is the harness's own where the plug-in's grammar owns
+// every difference: the one set-aside the build, `request --check`, and `profile check` share.
 import { diffWordsWithSpace } from "diff";
-import type { NamedSpan, Prompt, Span, Variation } from "../store/records.ts";
+import type { Harness as Plugin } from "../../harnesses/contract/records.ts";
+import type { NamedSpan, Prompt, Span, UnstableNamer, Variation } from "../store/records.ts";
+import type { DiffEntry } from "./diff.ts";
 
 /** A lowercase UUID whole, no hex digit running into it or out of it; a harness names its kind by what it ids. */
 export const UUID_PATTERN =
@@ -13,6 +18,16 @@ export const ISO_TIMESTAMP: UnstableRule = {
   pattern: /(?<!\d)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})(?!\d)/g,
   kind: "timestamp",
 };
+
+// An index in a printed path, which a leaf pattern spells as `*`; a pattern may open some indices and fix others.
+const INDEX = /\[\d+\]/g;
+const ANY_INDEX = "[*]";
+
+// The delimiter around a placement's label where a text's placements are masked; no text spells it.
+const MASK = "\u0000";
+
+/** The label of a session id among a text's placements, beside the slot names. */
+export const SESSION_LABEL = "session";
 
 /** One place two texts disagree: the span of the first and the span of the second standing there. */
 export interface SpanPair {
@@ -31,6 +46,35 @@ export interface StableShape {
   readonly segments: readonly string[];
   readonly openStart: boolean;
   readonly openEnd: boolean;
+}
+
+/** A stretch of a text that spells a placement value (a slot value, a session id), by its label. */
+export interface PlacementPiece {
+  readonly label: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** A text with its placements masked, and the live span a span of the masked text stands for. */
+interface MaskedText {
+  readonly text: string;
+  liveSpan(span: Span): Span;
+}
+
+interface MaskedPiece {
+  readonly maskedStart: number;
+  readonly maskedEnd: number;
+  readonly liveStart: number;
+  readonly liveEnd: number;
+}
+
+/** The plug-in's grammar of what varies run to run, the one judge of a difference inside an unstable leaf. */
+export type SpanNamer = Pick<Plugin, "unstableSpan">;
+
+/** The paths the two probe runs showed vary, exact or with `*` for an index, and the grammar that settles a difference inside one. */
+export interface UnstableLeaves {
+  readonly paths: readonly string[];
+  readonly namer: SpanNamer;
 }
 
 /** The spans in text order with overlapping and touching ones joined, as bare spans whatever else each carried. */
@@ -143,11 +187,11 @@ export function spanAround(
   return undefined;
 }
 
-/** A plug-in's `unstableSpan` from its rule list: the span and kind `spanAround` finds, nothing for a variation no rule holds. */
-export function spanNamer(
-  rules: readonly UnstableRule[],
-): (variation: Variation) => NamedSpan | undefined {
-  return (variation) => spanAround(variation, rules);
+/** A plug-in's `unstableSpan` from its rule list: the span and kind `spanAround` finds, nothing for a variation no rule holds; the rules' kinds beside it. */
+export function spanNamer(rules: readonly UnstableRule[]): UnstableNamer {
+  return Object.assign((variation: Variation) => spanAround(variation, rules), {
+    kinds: rules.map((rule) => rule.kind),
+  });
 }
 
 /** The prompt's text between its unstable spans. */
@@ -212,4 +256,160 @@ export function segmentPositions(text: string, shape: StableShape): number[] | u
 /** Whether `text` is the shape's segments in order with anything at all inside the spans between them. */
 export function matchesShape(text: string, shape: StableShape): boolean {
   return segmentPositions(text, shape) !== undefined;
+}
+
+/** A printed path with every index opened to `*`: the pattern a profile keeps for a varying leaf. */
+export function leafPattern(path: string): string {
+  return path.replaceAll(INDEX, ANY_INDEX);
+}
+
+/** Whether a printed path is one of the patterns, each index of the path its own or under a `*`; compiled once. */
+export function leafMatcher(patterns: readonly string[]): (path: string) => boolean {
+  if (patterns.length === 0) return () => false;
+
+  const sources = patterns.map((pattern) =>
+    RegExp.escape(pattern).replaceAll("\\[\\*\\]", "\\[\\d+\\]"),
+  );
+  const matcher = new RegExp(`^(?:${sources.join("|")})$`);
+
+  return (path) => matcher.test(path);
+}
+
+/** Whether every place two texts disagree, given as spans of both, is a token the grammar owns on both sides. */
+export function ownedThroughout(
+  reference: string,
+  live: string,
+  pairs: readonly SpanPair[],
+  namer: SpanNamer,
+): boolean {
+  return pairs.every(
+    (pair) =>
+      namer.unstableSpan({
+        first: { text: reference, span: pair.first },
+        second: { text: live, span: pair.second },
+      }) !== undefined,
+  );
+}
+
+/**
+ * Whether a differing leaf is the harness's own variation: two strings at a path the runs showed vary that differ
+ * only in tokens the grammar owns on both sides. A difference of shape never is, and the diff shows it.
+ */
+export function ownedVariation(unstable: UnstableLeaves): (entry: DiffEntry) => boolean {
+  const measured = leafMatcher(unstable.paths);
+
+  return (entry) =>
+    typeof entry.before === "string" &&
+    typeof entry.after === "string" &&
+    measured(entry.path) &&
+    ownedThroughout(
+      entry.before,
+      entry.after,
+      variations(entry.before, entry.after),
+      unstable.namer,
+    );
+}
+
+/** Every offset at which `needle` occurs in `text`, overlapping ones included; none for an empty needle. */
+export function occurrences(text: string, needle: string): number[] {
+  if (needle === "") return [];
+
+  const found: number[] = [];
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) found.push(at);
+
+  return found;
+}
+
+/**
+ * The shape of a piece of text that sits at prompt offset `at` (before the prompt's start when negative): the
+ * piece's own text, with the prompt's spans that overlap it, or are insertion points inside it or at an edge,
+ * mapped onto it. Whatever lies outside the prompt has no span and must match exactly.
+ */
+export function pieceShape(
+  piece: string,
+  at: number,
+  prompt: Pick<Prompt, "text" | "unstable">,
+): StableShape {
+  const end = at + piece.length;
+  const unstable = prompt.unstable
+    .filter(
+      (span) =>
+        (span.start < end && span.end > at) ||
+        (span.start === span.end && span.start >= at && span.start <= end),
+    )
+    .map((span) => ({ start: Math.max(span.start, at) - at, end: Math.min(span.end, end) - at }));
+
+  return stableShape({ text: piece, unstable });
+}
+
+// Each placement becomes a stand-in of its label alone, the same on both sides whatever the value, so the diff
+// never reads a placement as variation; a brace word the text itself spells stays as it is, since nothing is
+// filled back. A span edge inside a stand-in (two sides printing different values at one place) opens to the
+// whole value.
+function masked(text: string, placements: readonly PlacementPiece[]): MaskedText {
+  const pieces: MaskedPiece[] = [];
+  let out = "";
+  let from = 0;
+  for (const placement of placements) {
+    out += text.slice(from, placement.start);
+    const standIn = `${MASK}${placement.label}${MASK}`;
+    pieces.push({
+      maskedStart: out.length,
+      maskedEnd: out.length + standIn.length,
+      liveStart: placement.start,
+      liveEnd: placement.end,
+    });
+    out += standIn;
+    from = placement.end;
+  }
+  out += text.slice(from);
+
+  const toLive = (offset: number, edge: "start" | "end"): number => {
+    let shift = 0;
+    for (const piece of pieces) {
+      if (offset <= piece.maskedStart) break;
+      if (offset < piece.maskedEnd) return edge === "start" ? piece.liveStart : piece.liveEnd;
+      shift = piece.liveEnd - piece.maskedEnd;
+    }
+
+    return offset + shift;
+  };
+
+  return {
+    text: out,
+    liveSpan: (span) => ({ start: toLive(span.start, "start"), end: toLive(span.end, "end") }),
+  };
+}
+
+/** Every occurrence of a session id in a text, as disjoint placements in text order, the earlier kept where two overlap; none for an empty id. */
+export function sessionPlacements(text: string, id: string): PlacementPiece[] {
+  const pieces: PlacementPiece[] = [];
+  for (const at of occurrences(text, id)) {
+    const last = pieces.at(-1);
+    if (last !== undefined && at < last.end) continue;
+
+    pieces.push({ label: SESSION_LABEL, start: at, end: at + id.length });
+  }
+
+  return pieces;
+}
+
+/**
+ * Where two texts disagree once each one's placements (in text order, disjoint) are masked, as spans of both live
+ * texts: a path or an id a text carries is a placement, not variation. None where the masked texts agree.
+ */
+export function placedVariations(
+  mine: string,
+  theirs: string,
+  minePlaces: readonly PlacementPiece[],
+  theirPlaces: readonly PlacementPiece[],
+): SpanPair[] {
+  const ours = masked(mine, minePlaces);
+  const other = masked(theirs, theirPlaces);
+  if (ours.text === other.text) return [];
+
+  return variations(ours.text, other.text).map((pair) => ({
+    first: ours.liveSpan(pair.first),
+    second: other.liveSpan(pair.second),
+  }));
 }

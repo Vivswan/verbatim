@@ -579,5 +579,9 @@
     "unverified": [],
     "settled": []
   },
-  "unstable_leaves": []
+  "unstable_leaves": [],
+  "sessions": {
+    "turn": "session-codex-fixture",
+    "compact": "session-codex-compaction"
+  }
 }

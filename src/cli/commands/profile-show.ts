@@ -5,10 +5,12 @@ import {
   type Profile,
   parseHarnessRef,
   printHarnessRef,
+  printUnstableRow,
   profileShow,
   resolveHarness,
   type TextPart,
   type Tool,
+  type UnstableRow,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
 import { action, harnessArgument } from "../app/util.ts";
@@ -32,12 +34,24 @@ function blocks(parts: readonly TextPart[]): string {
   return `${parts.length} block(s), ${chars} chars`;
 }
 
-function gapRows(label: string, gaps: readonly Gap[]): string {
-  if (gaps.length === 0) return row(label, "-");
+function section(label: string, lines: readonly string[]): string {
+  if (lines.length === 0) return row(label, "-");
 
-  return gaps
-    .map((gap, index) => row(index === 0 ? label : "", `${gap.kind}: ${gap.note}`))
-    .join("");
+  return lines.map((line, index) => row(index === 0 ? label : "", line)).join("");
+}
+
+function gapRows(label: string, gaps: readonly Gap[]): string {
+  return section(
+    label,
+    gaps.map((gap) => `${gap.kind}: ${gap.note}`),
+  );
+}
+
+function unstableRows(label: string, rows: readonly UnstableRow[]): string {
+  return section(
+    label,
+    rows.map((unstable) => `${unstable.kind}: ${printUnstableRow(unstable)}`),
+  );
 }
 
 /** The profile as text: a header of its scalar fields, then one section per structured field. */
@@ -77,7 +91,7 @@ export function renderProfile(profile: Profile): string {
     ...profile.side_calls.map((call) => row(call.method, call.path)),
     "\ngaps\n",
     gapRows("slots", gaps.slots),
-    gapRows("unstable", gaps.unstable),
+    unstableRows("unstable", gaps.unstable),
     gapRows("open", gaps.open),
     gapRows("unverified", gaps.unverified),
     gapRows("settled", gaps.settled),

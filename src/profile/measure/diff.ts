@@ -2,7 +2,7 @@
 // its path, and a human report of those leaves as unified patches of their pretty-printed text, so a changed
 // prompt reads as its changed lines and a changed tool as its changed keys.
 import { isDeepStrictEqual } from "node:util";
-import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { createPatch, FILE_HEADERS_ONLY } from "diff";
 import { isJsonObject, ownValue } from "../../shared/json.ts";
 
 const CONTEXT_LINES = 2;
@@ -102,17 +102,13 @@ export function renderDiff(entries: readonly DiffEntry[], options: DiffOptions):
     .map((entry) => {
       const heading = headingOf(entry, options);
 
-      return formatPatch(
-        structuredPatch(
-          heading,
-          heading,
-          asText(entry.before, entry.after),
-          asText(entry.after, entry.before),
-          options.labels.before,
-          options.labels.after,
-          { context: CONTEXT_LINES },
-        ),
-        FILE_HEADERS_ONLY,
+      return createPatch(
+        heading,
+        asText(entry.before, entry.after),
+        asText(entry.after, entry.before),
+        options.labels.before,
+        options.labels.after,
+        { context: CONTEXT_LINES, headerOptions: FILE_HEADERS_ONLY },
       );
     })
     .join("");

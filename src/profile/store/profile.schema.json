@@ -18,6 +18,7 @@
     "exemplars",
     "side_calls",
     "unstable_leaves",
+    "sessions",
     "derived_exact",
     "gaps"
   ],
@@ -55,7 +56,9 @@
       "additionalProperties": false,
       "required": ["text", "slots", "unstable"],
       "properties": {
-        "text": { "type": "string" },
+        "text": {
+          "type": "string"
+        },
         "slots": {
           "type": "array",
           "items": {
@@ -154,6 +157,19 @@
       },
       "uniqueItems": true
     },
+    "sessions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turn", "compact"],
+      "properties": {
+        "turn": {
+          "type": "string"
+        },
+        "compact": {
+          "type": ["string", "null"]
+        }
+      }
+    },
     "derived_exact": {
       "type": "boolean"
     },
@@ -166,7 +182,10 @@
           "$ref": "#/$defs/gapList"
         },
         "unstable": {
-          "$ref": "#/$defs/gapList"
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unstableRow"
+          }
         },
         "open": {
           "$ref": "#/$defs/gapList"
@@ -242,6 +261,25 @@
         }
       }
     },
+    "unstableRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "where", "span", "excerpt"],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "where": {
+          "type": "string"
+        },
+        "span": {
+          "$ref": "#/$defs/span"
+        },
+        "excerpt": {
+          "type": "string"
+        }
+      }
+    },
     "tool": {
       "oneOf": [
         {
@@ -280,6 +318,45 @@
           }
         }
       ]
+    }
+  },
+  "if": {
+    "type": "object",
+    "properties": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "compact": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "type": "object",
+    "properties": {
+      "sessions": {
+        "type": "object",
+        "properties": {
+          "compact": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  },
+  "else": {
+    "type": "object",
+    "properties": {
+      "sessions": {
+        "type": "object",
+        "properties": {
+          "compact": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

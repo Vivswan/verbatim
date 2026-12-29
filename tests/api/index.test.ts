@@ -46,6 +46,7 @@ const SURFACE = [
   "parseHarnessRef",
   "prefetch",
   "printHarnessRef",
+  "printUnstableRow",
   "profileCheck",
   "profileShow",
   "renderRequest",

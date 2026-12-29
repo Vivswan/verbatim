@@ -377,23 +377,14 @@
         "note": "the git repo line"
       }
     ],
-    "unstable": [
-      {
-        "kind": "message-id",
-        "note": "message and part ids"
-      },
-      {
-        "kind": "timestamp",
-        "note": "the time fields of a message"
-      },
-      {
-        "kind": "session-id",
-        "note": "the session id"
-      }
-    ],
+    "unstable": [],
     "open": [],
     "unverified": [],
     "settled": []
   },
-  "unstable_leaves": []
+  "unstable_leaves": [],
+  "sessions": {
+    "turn": "session-opencode-fixture",
+    "compact": "session-opencode-compaction"
+  }
 }

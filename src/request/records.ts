@@ -7,6 +7,9 @@
 
 import type { JsonObject } from "../shared/json.ts";
 
+/** What joins the system blocks into the prompt's one text, and bounds a block inside it. */
+export const BLOCK_SEPARATOR = "\n\n";
+
 /** Provider keys the neutral fields did not consume, written back under the rendered fields. */
 export type Extras = JsonObject;
 
@@ -262,7 +265,7 @@ export function withExtras<T extends object>(record: T, extras: Extras): T & { e
 
 /** The system prompt as one text, blocks joined by a blank line; empty with no blocks. */
 export function systemText(request: Request): string {
-  return (request.system ?? []).map((block) => block.text).join("\n\n");
+  return (request.system ?? []).map((block) => block.text).join(BLOCK_SEPARATOR);
 }
 
 /**

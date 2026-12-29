@@ -14,6 +14,7 @@ import {
   keptDir,
   type Profile,
   type ProfileFields,
+  printUnstableRow,
   profileOf,
   profilePath,
 } from "../../../src/profile/store/records.ts";
@@ -38,6 +39,7 @@ const FIELDS: ProfileFields = {
   exemplars: {},
   side_calls: [],
   unstable_leaves: [],
+  sessions: { turn: "session-fixture", compact: null },
 };
 const CLOSED: Gaps<readonly []> = {
   slots: [],
@@ -95,3 +97,24 @@ test.each(NO_CACHE_ROOT)(
     expect(() => cacheRoot(env)).toThrow("no cache root");
   },
 );
+
+// The printed row is what `profile show` and the GAPS.md verdicts quote: a span by its place and excerpt, an
+// insertion by its place alone, since it quotes nothing.
+test("an unstable row prints as its place and quoted excerpt, an insertion as its place alone", () => {
+  expect(
+    printUnstableRow({
+      kind: "uuid",
+      where: "prompt",
+      span: { start: 8, end: 44 },
+      excerpt: "an id",
+    }),
+  ).toBe('prompt[8:44] "an id"');
+  expect(
+    printUnstableRow({
+      kind: "mark",
+      where: "bare user turn 1: input[0].content",
+      span: { start: 5, end: 5 },
+      excerpt: "",
+    }),
+  ).toBe("an insertion at bare user turn 1: input[0].content[5]");
+});
