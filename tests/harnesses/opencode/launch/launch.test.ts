@@ -2,7 +2,9 @@
 // recorder, pins the one model for the turn and the three side agents, keeps the context limit above the output
 // limit so a reported usage can cross it, and the variables confine the harness to the temp home.
 //
-// A pin that stopped reaching the harness would pass the unit tier and only show in a real run.
+// The resume line is held through a stand-in binary, a shell script, since the unit tier runs no real harness: the
+// headless flags, the id, a title on a home without the session, `--model` for a held session whose stored model
+// is not the pin, none for one on it, and the text after `--`.
 //
 // The tokens the probe reports before a compaction stay between the answer measured not to compact and the window,
 // so the harness compacts at the compact turn and not inside the one before; binary() reports the version from
@@ -11,12 +13,32 @@
 // The fetch runs for real against a registry on loopback: `latest` is this platform package's tag, and its tarball
 // at that version leaves the binary alone at the folder's top. The pipeline's own test holds the rest.
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  type MessageModel,
+  SESSION_TITLE,
+} from "../../../../src/harnesses/opencode/harness/records.ts";
 import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
 import { onPath } from "../../../e2e/helpers/binary.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../shared/registry.ts";
+import {
+  buildStore,
+  fixture,
+  type RowsFixture,
+  type SchemaFixture,
+  seedMessage,
+} from "../harness/store.ts";
 
 const BINARY = "opencode";
 const PLATFORM = `${process.platform}-${process.arch}`;
@@ -25,6 +47,152 @@ const LATEST_PATH = `/@opencode%2Fcli-${PLATFORM}/latest`;
 const TARBALL_PATH = `/@opencode/cli-${PLATFORM}/-/cli-${PLATFORM}-${FETCHED}.tgz`;
 // The input tokens an answer reported that the harness did not compact at the next turn (GAPS.md's compaction row).
 const MEASURED_NOT_COMPACTED = 2000;
+const SESSION = "ses_0123456789abcdefghijklmn";
+const ROOT = "ses_example000000000000000000root";
+// The root session's newest assistant message in the fixture, the one the harness takes a model from when the row names none.
+const NEWEST_ASSISTANT = "msg_example0000000000000000a5";
+const TEXT = "-c is text here";
+const HEADLESS = ["run", "--standalone", "--format", "json", "--auto"];
+
+// A stand-in opencode: records its arguments and its working directory beside itself, exits 0.
+function fakeOpencode(dir: string): string {
+  const path = join(dir, BINARY);
+  writeFileSync(
+    path,
+    `#!/bin/sh\ndir=\${0%/*}\nprintf '%s\\n' "$@" > "$dir/args.txt"\npwd > "$dir/cwd.txt"\n`,
+    { mode: 0o755 },
+  );
+
+  return path;
+}
+
+/** What one resume ran: the stand-in's arguments and working directory, and the model the written config pins. */
+interface Resumed {
+  readonly args: string[];
+  readonly cwd: string;
+  readonly pinned: string;
+}
+
+// The fixture store under the harness home, its root session's model column replaced, and the model of the root's
+// newest assistant message where one is given.
+function plantStore(
+  home: string,
+  rootModel: JsonObject | null,
+  newestAssistantModel?: JsonObject,
+): void {
+  const rows = fixture<RowsFixture>("session.json");
+  const seeded =
+    newestAssistantModel === undefined
+      ? rows
+      : seedMessage(NEWEST_ASSISTANT, (data) => ({ ...data, model: newestAssistantModel }))(rows);
+  buildStore(home, fixture<SchemaFixture>("schema.json"), {
+    ...seeded,
+    session_v2: (seeded.session_v2 ?? []).map((row) =>
+      row.id === ROOT ? { ...row, model: rootModel } : row,
+    ),
+  });
+}
+
+// env() then resume() in a scratch placement, as the sandbox runs them; `plant` lays the store between the two,
+// given the model the config pins.
+async function resumed(
+  sessionId: string,
+  plant?: (home: string, pinned: string) => void,
+): Promise<Resumed> {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-launch-"));
+  const dir = scratch.path;
+  const home = join(dir, "home");
+  const osHome = join(dir, "os-home");
+  const workspace = join(dir, "ws");
+  mkdirSync(workspace);
+  const binary = { path: fakeOpencode(dir), version: "9.9.9" };
+  const env = await launch.env({
+    home,
+    osHome,
+    workspace,
+    recorderUrl: "http://127.0.0.1:1",
+    model: "probe-model",
+  });
+  const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as { model: string };
+  plant?.(home, config.model);
+  await launch.resume({ home, osHome, workspace, sessionId, text: TEXT, binary });
+
+  return {
+    args: readFileSync(join(dir, "args.txt"), "utf8").trimEnd().split("\n"),
+    // The stand-in prints its physical working directory, so a scratch root behind a symlink is resolved too.
+    cwd:
+      readFileSync(join(dir, "cwd.txt"), "utf8").trimEnd() === realpathSync(workspace)
+        ? "workspace"
+        : "elsewhere",
+    pinned: config.model,
+  };
+}
+
+test("resume on a home without the session runs the binary in the workspace, headless under the id, titled, on the config's default model, the text after the end of options", async () => {
+  const run = await resumed(SESSION);
+
+  expect(run.args).toEqual([
+    ...HEADLESS,
+    "--session",
+    SESSION,
+    "--title",
+    SESSION_TITLE,
+    "--",
+    TEXT,
+  ]);
+  expect(run.cwd).toBe("workspace");
+});
+
+/** One held session: what its root row and newest assistant message name, and whether the pin is passed. */
+interface HeldCase {
+  readonly name: string;
+  readonly rootModel: (pin: MessageModel) => JsonObject | null;
+  readonly newestAssistantModel?: (pin: MessageModel) => JsonObject;
+  readonly moved: boolean;
+}
+
+const HELD_CASES: readonly HeldCase[] = [
+  {
+    name: "whose row names another model is moved to the config's pin with --model",
+    rootModel: () => ({ id: "probe-model", providerID: "elsewhere" }),
+    moved: true,
+  },
+  {
+    name: "already on the pin names no model, so its row stands, variant included",
+    rootModel: (pin) => ({ ...pin, variant: "high" }),
+    moved: false,
+  },
+  {
+    name: "whose row names no model goes by its newest assistant message: another model moves it to the pin",
+    rootModel: () => null,
+    moved: true,
+  },
+  {
+    name: "whose row names no model and whose newest assistant message is on the pin names none",
+    rootModel: () => null,
+    newestAssistantModel: (pin) => ({ ...pin }),
+    moved: false,
+  },
+];
+
+for (const held of HELD_CASES) {
+  test(`resume on a session ${held.name}`, async () => {
+    const run = await resumed(ROOT, (home, pinned) => {
+      const at = pinned.indexOf("/");
+      const pin = { id: pinned.slice(at + 1), providerID: pinned.slice(0, at) };
+      plantStore(home, held.rootModel(pin), held.newestAssistantModel?.(pin));
+    });
+
+    expect(run.args).toEqual([
+      ...HEADLESS,
+      "--session",
+      ROOT,
+      ...(held.moved ? ["--model", run.pinned] : []),
+      "--",
+      TEXT,
+    ]);
+  });
+}
 
 test("env writes the config into the OS home's config directory, points the harness at the recorder, and confines it: the store under the harness home, everything else under the OS home", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-env-"));

@@ -1,5 +1,5 @@
-// What read and locate share: a session location, the store opened on a copy of the database file and its WAL
-// sidecars, and the schema check that refuses another version's tables by name.
+// What read, write, and locate share: a session location, the store opened on a copy of the database file and its
+// WAL sidecars, the schema check that refuses another version's tables by name, and the model a row's JSON names.
 
 import { copyFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -10,10 +10,12 @@ import {
   DATA_DIR,
   DATABASE_FILE,
   DATABASE_SIDECARS,
+  type MessageModel,
   OPENCODE_VERSION,
   TABLE_COLUMNS,
   type Table,
 } from "../harness/records.ts";
+import { isMessageModel } from "../store/record-schema.ts";
 
 const LOCATION_SEPARATOR = "#";
 
@@ -21,6 +23,15 @@ const LOCATION_SEPARATOR = "#";
 export interface SessionLocation {
   readonly database: string;
   readonly sessionId: string;
+}
+
+/** The model a row's JSON column names, as the record schema spells one; none for a null column or a value off that shape. */
+export function sessionModelOf(column: string | null): MessageModel | undefined {
+  if (column === null) return undefined;
+
+  const value: unknown = JSON.parse(column);
+
+  return isMessageModel(value) ? value : undefined;
 }
 
 /** A store opened for reading on a private copy; disposing it removes the copy. */

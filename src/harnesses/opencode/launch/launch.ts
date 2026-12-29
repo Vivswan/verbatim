@@ -9,9 +9,21 @@
 //
 // A new session is started with `--title`, which keeps the harness from naming it through a model call; the
 // writer titles every session it writes for the same reason.
+//
+// Every run turn goes to the config's model pin; the compact route follows the stored model instead (GAPS
+// `compact-model`). 2.6.7 continues a session on its row's model, else its newest assistant message's where a
+// configured provider serves it, and fails on a row's model none serves, which a session converted from another
+// harness may name.
+//
+// So a held session whose stored model is not the pin is moved to it with `--model`, while a new one takes the pin
+// as the default and one already on it keeps its row, variant included. A moved session's store then holds a
+// `model-switched` row the reader refuses (GAPS `moved-store`); no live run reads its sandbox after the turn.
+//
+// The text follows `--`: a message opening with a dash may otherwise be read as options, the usage printed and no
+// turn run.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
@@ -32,7 +44,7 @@ import {
   SESSION_TITLE,
   TOKENS_BEFORE_COMPACT,
 } from "../harness/records.ts";
-import { holds } from "../session/locate.ts";
+import { standing } from "../session/locate.ts";
 
 const BINARY_NAME = "opencode";
 const VERSION_LINE = /^opencode v?(\S+)/;
@@ -48,6 +60,7 @@ const TARGETS: ReadonlySet<string> = new Set([
 const API_KEY = "sk-none";
 const CONFIG_DIR = [".config", "opencode"] as const;
 const CONFIG_FILE = "opencode.json";
+const MODEL_SEPARATOR = "/";
 const SERVER_URL = /http:\/\/127\.0\.0\.1:\d+/;
 const SERVER_PASSWORD = /server password (\S+)/;
 const SERVER_USER = "opencode";
@@ -79,7 +92,7 @@ function homeEnv(placement: Placement): HomeEnv {
 }
 
 function config(recorderUrl: string, model: string): Record<string, unknown> {
-  const pinned = `${PROVIDER_ID}/${model}`;
+  const pinned = `${PROVIDER_ID}${MODEL_SEPARATOR}${model}`;
 
   return {
     update: "disable",
@@ -201,6 +214,25 @@ async function post(server: Server, path: string): Promise<void> {
   }
 }
 
+/** The model the config pins, as `run --model` takes it and as its two fields. */
+interface Pin {
+  readonly spelled: string;
+  readonly providerID: string;
+  readonly id: string;
+}
+
+// The pin env() wrote into the config, `<provider>/<model>`, split at its first separator as the harness splits it.
+function pinnedModel(placement: Placement): Pin {
+  const file = homeEnv(placement).OPENCODE_CONFIG;
+  const { model } = JSON.parse(readFileSync(file, "utf8")) as { readonly model?: unknown };
+  const at = typeof model === "string" ? model.indexOf(MODEL_SEPARATOR) : -1;
+  if (typeof model !== "string" || at <= 0) {
+    throw new Error(`${file} pins no <provider>/<model>; env() writes it before a turn`);
+  }
+
+  return { spelled: model, providerID: model.slice(0, at), id: model.slice(at + 1) };
+}
+
 /** This harness's launch: `run --standalone` for a turn, `serve` plus its compact route for a compaction. */
 export const launch: Launch = {
   ...npmLaunch({ binary: BINARY_NAME, versionLine: VERSION_LINE, platform: platformPackage }),
@@ -233,9 +265,16 @@ export const launch: Launch = {
       "--session",
       input.sessionId,
     ];
-    if (!holds(input.home, input.sessionId)) args.push("--title", SESSION_TITLE);
+    const session = standing(input.home, input.sessionId);
+    if (session.held) {
+      const pin = pinnedModel(input);
+      const { model } = session;
+      if (model === undefined || model.providerID !== pin.providerID || model.id !== pin.id) {
+        args.push("--model", pin.spelled);
+      }
+    } else args.push("--title", SESSION_TITLE);
 
-    const result = await run(input.binary, [...args, input.text], input);
+    const result = await run(input.binary, [...args, "--", input.text], input);
     if (result.code !== 0) {
       throw new Error(
         `opencode run exited ${result.code}:\n${result.stdout.slice(-1000)}\n${result.stderr.slice(-1000)}`,

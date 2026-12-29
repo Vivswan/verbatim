@@ -6,7 +6,7 @@
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
 import type { JsonObject } from "../../../shared/json.ts";
 import { refuseLeaves, type UnsupportedField } from "../../contract/records.ts";
-import { ENCODING } from "../harness/records.ts";
+import { ENCODING, type MessageModel } from "../harness/records.ts";
 
 /** The kinds of retained record, by the owner the reader hung it on. */
 export type RecordKind =
@@ -546,7 +546,7 @@ ajv.addSchema(RECORD_SCHEMA as unknown as JsonObject);
 
 // Ajv compiles a definition on its first lookup and keeps the validator by its reference, so no cache stands here.
 function validatorOf(
-  kind: RecordKind | "InlineItem" | "ReasoningTime",
+  kind: RecordKind | "InlineItem" | "ReasoningTime" | "MessageModel",
 ): NonNullable<ReturnType<typeof ajv.getSchema>> {
   const validate = ajv.getSchema(`${RECORD_SCHEMA.$id}#/$defs/${kind}`);
   if (validate === undefined) throw new Error(`no record schema for ${kind}`);
@@ -567,6 +567,11 @@ export function inlineItemFault(item: unknown): string | undefined {
   const validate = validatorOf("InlineItem");
 
   return validate(item) ? undefined : firstError(validate.errors);
+}
+
+/** Whether a stored JSON value is a model as the rows spell one: `id` and `providerID`, a `variant` where named. */
+export function isMessageModel(value: unknown): value is MessageModel {
+  return validatorOf("MessageModel")(value) === true;
 }
 
 function firstError(errors: readonly ErrorObject[] | null | undefined): string {

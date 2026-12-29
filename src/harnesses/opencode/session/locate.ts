@@ -6,24 +6,43 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { isPresent } from "../../../shared/fs.ts";
-import { DATABASE_SIDECARS } from "../harness/records.ts";
-import { databasePath, openStoreCopy, printLocation } from "./util.ts";
+import { DATABASE_SIDECARS, type MessageModel } from "../harness/records.ts";
+import { databasePath, openStoreCopy, printLocation, sessionModelOf } from "./util.ts";
 
-const SESSION_BY_ID = "SELECT id FROM session_v2 WHERE id = ?";
+const SESSION_BY_ID = "SELECT model FROM session_v2 WHERE id = ?";
+// The newest assistant message's model, the harness's next candidate when the row names none (2.6.7 session/store.ts
+// lastModel), taken where a configured provider serves it (session/runner/model.ts).
+const NEWEST_ASSISTANT_MODEL =
+  "SELECT json_extract(data, '$.model') AS model FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1";
 
-// Whether an open store holds the session.
-function hasSession(db: DatabaseSync, id: string): boolean {
-  return db.prepare(SESSION_BY_ID).get(id) !== undefined;
+/**
+ * A session's standing in the store under a home: not held, or held with its stored candidate for the next turn's
+ * model, its row's, else its newest assistant message's, else none. The harness fails on a row's model no
+ * configured provider serves, and passes over such a message's model for the config's default.
+ */
+export type Standing =
+  { readonly held: false } | { readonly held: true; readonly model: MessageModel | undefined };
+
+/** The session's standing in the store under a home; a home with no store holds none. */
+export function standing(home: string, id: string): Standing {
+  const database = databasePath(home);
+  if (!isPresent(database)) return { held: false };
+
+  using store = openStoreCopy(database);
+  const row = store.db.prepare(SESSION_BY_ID).get(id) as { model: string | null } | undefined;
+  if (row === undefined) return { held: false };
+  if (row.model !== null) return { held: true, model: sessionModelOf(row.model) };
+
+  const newest = store.db.prepare(NEWEST_ASSISTANT_MODEL).get(id) as
+    | { model: string | null }
+    | undefined;
+
+  return { held: true, model: sessionModelOf(newest?.model ?? null) };
 }
 
 /** Whether the store under a home holds the session; a home with no store holds none. */
 export function holds(home: string, id: string): boolean {
-  const database = databasePath(home);
-  if (!isPresent(database)) return false;
-
-  using store = openStoreCopy(database);
-
-  return hasSession(store.db, id);
+  return standing(home, id).held;
 }
 
 // The id of the home's only top-level session.

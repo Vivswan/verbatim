@@ -86,7 +86,7 @@ import {
   usageAsRead,
 } from "../harness/records.ts";
 import { walk } from "./unsupported.ts";
-import { checkSchema, databasePath } from "./util.ts";
+import { checkSchema, databasePath, sessionModelOf } from "./util.ts";
 
 const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const ID_RANDOM_LENGTH = 14;
@@ -178,12 +178,6 @@ interface Rows {
   readonly session: SessionRow;
   readonly messages: MessageRow[];
   readonly parts: PartRow[];
-}
-
-// The session row's `model` column decoded; both fields absent where the column is null.
-interface SessionModel {
-  readonly id?: string;
-  readonly providerID?: string;
 }
 
 /** Hands out sequence numbers for one session, in order. */
@@ -723,17 +717,6 @@ function userData(
   return rowData(read, fresh, USER_KEYS, asRead);
 }
 
-function sessionModelOf(session: SessionRow): SessionModel {
-  if (session.model === null) return {};
-
-  const { id, providerID } = JSON.parse(session.model) as JsonObject;
-
-  return {
-    ...(typeof id === "string" ? { id } : {}),
-    ...(typeof providerID === "string" ? { providerID } : {}),
-  };
-}
-
 // The message's model: the step's, else the session's. A variant only where the record kept one for this very
 // model: the harness writes none of its own, and a model the step moved off takes no stale variant along.
 function assistantModel(
@@ -742,11 +725,11 @@ function assistantModel(
   session: SessionRow,
   where: string,
 ): JsonObject {
-  const sessionModel = sessionModelOf(session);
+  const sessionModel = sessionModelOf(session.model);
   const kept = isJsonObject(record.model) ? record.model : {};
   const model = modelSpelling(
-    step.model?.name ?? sessionModel.id,
-    step.model?.provider ?? sessionModel.providerID,
+    step.model?.name ?? sessionModel?.id,
+    step.model?.provider ?? sessionModel?.providerID,
     `${where}.model`,
   );
   const same = kept.id === model.id && kept.providerID === model.providerID;
