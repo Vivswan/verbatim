@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
-import { refusal } from "../../helpers/refusal.ts";
+import { refusal } from "../../helpers/atif/refusal.ts";
 
 const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
 const V1_FIXTURES = readdirSync(FIXTURES)

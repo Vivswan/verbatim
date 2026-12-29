@@ -24,8 +24,8 @@ import {
   edited,
   expectOwned,
   type Keys,
+  keysTo,
   type Owned,
-  pathsUnder,
   planted,
 } from "../../census/record-contract.ts";
 import { filledFor, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
@@ -38,7 +38,7 @@ const OTHER_UUID = "00000000-0000-4000-8000-00000000ffff";
 
 const RECORD: Keys = ["extensions", NS, "record"];
 
-const { header: headerKeys, step: stepKeys, action: actionKeys } = pathsUnder(RECORD);
+const { header: headerKeys, step: stepKeys, action: actionKeys } = keysTo(RECORD);
 
 // The first model step of the fixture conversation, with its answered call.
 const PLANNER = 1;

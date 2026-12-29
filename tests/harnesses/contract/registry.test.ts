@@ -24,10 +24,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
-import { pinsOf } from "../../e2e/helpers/pins.ts";
-import { harnessTable } from "../../e2e/helpers/readme.ts";
-import { rowKindsUnder } from "../../helpers/gaps_rows.ts";
-import { pathsUnder } from "../../helpers/paths_under.ts";
+import { pathsUnder } from "../../helpers/host/fs.ts";
+import { rowKindsUnder } from "../../helpers/repo/gaps_rows.ts";
+import { pinsOf } from "../../helpers/repo/pins.ts";
+import { harnessTable } from "../../helpers/repo/readme.ts";
 import { exampleProfile, sessionWith } from "../example/harness/fixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");

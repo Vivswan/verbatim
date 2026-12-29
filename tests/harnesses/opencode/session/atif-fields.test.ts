@@ -8,7 +8,7 @@
 import { expect, test } from "bun:test";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { KNOWN } from "../../../../src/harnesses/opencode/session/unsupported.ts";
-import { atifFieldsBullets, ownNameOf } from "../../../helpers/gaps_rows.ts";
+import { atifFieldsBullets, ownNameOf } from "../../../helpers/repo/gaps_rows.ts";
 import {
   ATIF_SHAPES,
   atifFields,

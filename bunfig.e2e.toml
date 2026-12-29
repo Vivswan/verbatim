@@ -5,4 +5,4 @@ auto = "disable"
 
 [test]
 root = "tests/e2e"
-preload = ["./tests/helpers/preload.ts"]
+preload = ["./tests/helpers/host/preload.ts"]

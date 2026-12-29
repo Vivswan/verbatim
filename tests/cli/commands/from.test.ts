@@ -5,8 +5,8 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { BUILD_CAP } from "../../helpers/constants.ts";
-import type { SuiteFixture } from "../../helpers/profiles.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { verbatim } from "../app/run.ts";
 import { fixture } from "./commands.ts";
 

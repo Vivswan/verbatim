@@ -28,9 +28,8 @@ import { parse as parseToml } from "smol-toml";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
-import { onPath } from "../../../e2e/helpers/binary.ts";
-import { withVariable } from "../../../shared/env.ts";
-import { tarballOf, withRegistry } from "../../../shared/registry.ts";
+import { onPath, withVariable } from "../../../helpers/host/env.ts";
+import { tarballOf, withRegistry } from "../../../helpers/host/npm.ts";
 
 const SESSION = "00000000-0000-4000-8000-000000000001";
 // The directory the platform package names for each platform: the spec the launcher's selection must meet.

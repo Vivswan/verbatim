@@ -25,7 +25,7 @@ import {
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
-import { conversionDefects } from "../../e2e/helpers/atif.ts";
+import { conversionDefects } from "../../helpers/atif/read_back.ts";
 import {
   crossBullet,
   crossHarnessLines,
@@ -33,7 +33,7 @@ import {
   ownFieldsOf,
   SPAN_MARK,
   summarizeDropped,
-} from "../../helpers/gaps_rows.ts";
+} from "../../helpers/repo/gaps_rows.ts";
 import {
   profileFixture as antigravityProfile,
   fixtureDb,

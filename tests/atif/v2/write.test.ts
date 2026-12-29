@@ -14,7 +14,7 @@ import type {
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
-import { refusal } from "../../helpers/refusal.ts";
+import { refusal } from "../../helpers/atif/refusal.ts";
 
 const META = { schema_version: "ATIF-v2.0", document_type: "trajectories" } as const;
 const USER_STEP: Step = {

@@ -34,8 +34,8 @@ import {
   profile as claudeCodeProfile,
   FOREIGN_ATIF,
 } from "../harnesses/claude-code/harness/fixtures.ts";
-import { BUILD_CAP } from "../helpers/constants.ts";
-import { builtExample, exampleProfile, type SuiteFixture } from "../helpers/profiles.ts";
+import { BUILD_CAP } from "../helpers/profile/constants.ts";
+import { builtExample, exampleProfile, type SuiteFixture } from "../helpers/profile/example.ts";
 
 const TURN = { type: "user", text: "Next." } as const;
 // The one field of the after-compaction member the example's store has no place for.

@@ -2,7 +2,7 @@
 // a test can tell whether any probe ran at all.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathWith } from "../../e2e/helpers/binary.ts";
+import { pathWith } from "../../helpers/host/env.ts";
 
 /** The PATH that finds the planted binary first, and the file its every run appends a line to. */
 export interface NonsenseClaude {

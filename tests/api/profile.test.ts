@@ -13,8 +13,8 @@ import {
   type ResolvedHarness,
   resolveHarness,
 } from "../../src/api/index.ts";
-import { BUILD_CAP } from "../helpers/constants.ts";
-import { builtExample, type SuiteFixture } from "../helpers/profiles.ts";
+import { BUILD_CAP } from "../helpers/profile/constants.ts";
+import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 
 const EXAMPLE = { name: "example" };
 

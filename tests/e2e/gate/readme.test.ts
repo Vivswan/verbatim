@@ -1,5 +1,5 @@
 // README.md's harness table, held to the measurement: the `request` cell of each pinned harness says derived is
-// served exactly when the profile built at that pin is exact (tests/e2e/helpers/readme.ts). The profile is the one
+// served exactly when the profile built at that pin is exact (tests/helpers/repo/readme.ts). The profile is the one
 // harness.test.ts builds into the cache, read back through `prefetch` without `--rebuild`, which builds it where this
 // file runs first; a build that ran with no fence is refused, as there.
 //
@@ -18,10 +18,12 @@ import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readProfile } from "../../../src/profile/store/store.ts";
 import type { HarnessId } from "../../../src/request/records.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
-import { disposition, pathWith, resolveBinary, unfetchedTest } from "../helpers/binary.ts";
-import { pinsOf } from "../helpers/pins.ts";
-import { requestCellVerdict } from "../helpers/readme.ts";
-import { publishSummary, type Verdict, verdict } from "../helpers/report.ts";
+import { pathWith } from "../../helpers/host/env.ts";
+import { pinsOf } from "../../helpers/repo/pins.ts";
+import { requestCellVerdict } from "../../helpers/repo/readme.ts";
+import { type Verdict, verdict } from "../../helpers/repo/verdict.ts";
+import { disposition, resolveBinary, unfetchedTest } from "../helpers/binary.ts";
+import { publishSummary } from "../helpers/report.ts";
 
 function givenDir(variable: string): string | undefined {
   const value = process.env[variable];

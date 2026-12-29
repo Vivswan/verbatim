@@ -38,10 +38,10 @@ import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectorie
 import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
 import type { Gap, NamedSpan, Profile, Variation } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
-import { settledFieldVerdicts } from "../../e2e/helpers/gaps.ts";
-import { BUILD_CAP } from "../../helpers/constants.ts";
-import { gapRows, refusedBullets } from "../../helpers/gaps_rows.ts";
-import { buildInput, exampleBinary } from "../../helpers/profiles.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
+import { settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
+import { gapRows, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
 import { MINTED_KIND, MINTED_LEAF, MINTING_SCRIPT, mintingExample } from "./minting.ts";
 
 // The members by their root id: the document a writer gets after a drop is a copy, so identity names nothing.

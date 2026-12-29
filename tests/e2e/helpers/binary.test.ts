@@ -21,7 +21,7 @@ import { EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { within } from "../../../src/shared/fs.ts";
 import { npmRegistry } from "../../../src/shared/npm.ts";
-import { withRegistry } from "../../shared/registry.ts";
+import { withRegistry } from "../../helpers/host/npm.ts";
 import { type Cause, disposition, type Resolution, resolveBinary } from "./binary.ts";
 
 // What antigravity's fetch says for 1.6.5 against a manifest naming 1.6.6, as the plug-in spells it.

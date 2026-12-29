@@ -7,9 +7,9 @@
 // member, then each path once.
 import { expect, test } from "bun:test";
 import { type Gap, type Profile, profileOf } from "../../../src/profile/store/records.ts";
-import { rowKindsUnder, rowsUnder, SPAN_MARK } from "../../helpers/gaps_rows.ts";
-import { EXAMPLE_FIELDS } from "../../helpers/profiles.ts";
+import { EXAMPLE_FIELDS } from "../profile/example.ts";
 import { bulletsName, gapKindVerdicts, settledFieldVerdicts } from "./gaps.ts";
+import { rowKindsUnder, rowsUnder, SPAN_MARK } from "./gaps_rows.ts";
 
 const PAGE = [
   "# Gaps",

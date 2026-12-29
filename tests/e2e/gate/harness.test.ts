@@ -14,7 +14,7 @@
 // a skip's on stderr, a failing subject's through bun's own failure output.
 //
 // Five variables shape a run, each read once below; what a run makes otherwise lives under the launcher's scratch
-// HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/preload.ts refuses any other HOME):
+// HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/host/preload.ts refuses any other HOME):
 //   CI                      "true" on a hosted runner, as GitHub sets it; an offline binary then fails, never skips
 //   VERBATIM_E2E_HARNESS    the one pinned harness this run is the subject of (CI's job per harness); absent, every pin
 //   VERBATIM_E2E_ISOLATE    the fence the build runs under; auto when absent, container on a hosted runner
@@ -50,17 +50,19 @@ import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts"
 import { messageOf } from "../../../src/shared/error.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
-import { droppedPaths } from "../../helpers/dropped.ts";
-import { ownFieldsOf, refusedBullets } from "../../helpers/gaps_rows.ts";
-import { type SuiteFile, suiteFiles } from "../../helpers/profiles.ts";
-import { conversionDefects, READ_BACK_LABELS, readBackDefects } from "../helpers/atif.ts";
+import { droppedPaths } from "../../helpers/atif/dropped.ts";
 import {
-  disposition,
-  pathWith,
-  resolveBinary,
-  type Unfetched,
-  unfetchedTest,
-} from "../helpers/binary.ts";
+  conversionDefects,
+  READ_BACK_LABELS,
+  readBackDefects,
+} from "../../helpers/atif/read_back.ts";
+import { pathWith } from "../../helpers/host/env.ts";
+import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
+import { gapKindVerdicts, settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
+import { ownFieldsOf, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
+import { pinsOf } from "../../helpers/repo/pins.ts";
+import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
+import { disposition, resolveBinary, type Unfetched, unfetchedTest } from "../helpers/binary.ts";
 import {
   incompleteSession,
   missingTexts,
@@ -68,19 +70,14 @@ import {
   pinnedOutcome,
   sessionTexts,
 } from "../helpers/cross.ts";
-import { gapKindVerdicts, settledFieldVerdicts } from "../helpers/gaps.ts";
-import { pinsOf } from "../helpers/pins.ts";
 import {
   type Checked,
-  failed,
   profileCheckVerdict,
   publishOutput,
   publishSummary,
   renderSummary,
   type Step,
   type Timing,
-  type Verdict,
-  verdict,
 } from "../helpers/report.ts";
 import { neutralRequest } from "../helpers/request.ts";
 

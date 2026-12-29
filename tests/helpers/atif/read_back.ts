@@ -38,6 +38,7 @@ import {
 import { type DiffEntry, renderDiff, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import { compact } from "../../../src/request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
+import { ownNameOf } from "../repo/gaps_rows.ts";
 
 /** The session records, the ids a store mints with the links between them, and every timestamp. */
 export const IDENTITY_FIELDS: ReadonlySet<string> = new Set([
@@ -98,14 +99,6 @@ const DERIVED_ROLLUP: ReadonlySet<string> = new Set([
   "granular",
 ]);
 
-// The record kinds the GAPS rows name, by the list that holds them; a record held by a key is named by the key.
-const KIND_OF_LIST: Readonly<Record<string, string>> = {
-  steps: "step",
-  actions: "action",
-  content: "part",
-  output: "part",
-  environments: "environment",
-};
 // The envelope list of trajectory records, which names no record kind: a record's header sits under `trajectory`.
 const ENVELOPE = "trajectories";
 
@@ -198,11 +191,11 @@ export function contentDiff(given: AtifTrajectory, back: AtifTrajectory): DiffEn
   return structuralDiff(withoutIdentity(given), withoutIdentity(back));
 }
 
-// An addition the diff reports at the topmost key the given lacks, named as the GAPS rows name it: the records
-// down to it and the field (`step.model`, `trajectory.title`, `step.metrics.response_id`). None under the
-// document's extension records, nor inside a free payload or a map (a record's extensions, its modified fields),
-// which the store writes as given or not at all.
-function ownNameOf(keys: Keys): string | undefined {
+// An addition the diff reports at the topmost key the given lacks, named as the GAPS rows name it, in the field
+// census's spelling (ownNameOf): the records down to it and the field (`step.model`, `trajectory.title`,
+// `step.metrics.response_id`). None under the document's extension records, nor inside a free payload or a map (a
+// record's extensions, its modified fields), which the store writes as given or not at all.
+function ownNameAt(keys: Keys): string | undefined {
   const names = keys.filter((key): key is string => typeof key === "string");
   const inside = keys
     .slice(0, -1)
@@ -210,9 +203,7 @@ function ownNameOf(keys: Keys): string | undefined {
   const records = keys[0] === EXTENSIONS_FIELD;
   if (records || names.length < 2 || typeof keys.at(-1) !== "string" || inside) return undefined;
 
-  const holders = names.slice(0, -1).filter((key) => key !== ENVELOPE);
-
-  return [...holders.map((key) => KIND_OF_LIST[key] ?? key), names.at(-1)].join(".");
+  return ownNameOf(names.filter((key) => key !== ENVELOPE).join("."));
 }
 
 // A value at `keys` is the store's own when the rows name it, or when it is a record with fields, each of them
@@ -222,7 +213,7 @@ function isOwnValue(
   value: unknown,
   own: ReadonlySet<string>,
 ): boolean {
-  const name = ownNameOf(keys);
+  const name = ownNameAt(keys);
   if (name !== undefined && own.has(name)) return true;
   if (!isJsonObject(value)) return false;
 

@@ -27,8 +27,8 @@ import {
   edited,
   expectOwned,
   type Keys,
+  keysTo,
   type Owned,
-  pathsUnder,
   planted,
   without,
 } from "../../census/record-contract.ts";
@@ -48,7 +48,7 @@ import { entriesOf, fixture, NS, withStep } from "../harness/refusal-cases.ts";
 
 const RECORD: Keys = ["extensions", NS, "record"];
 
-const { header: headerKeys, step: stepKeys, action: actionKeys } = pathsUnder(RECORD);
+const { header: headerKeys, step: stepKeys, action: actionKeys } = keysTo(RECORD);
 
 const OTHER_UUID = "00000000-0000-4000-8000-00000000ffff";
 

@@ -8,11 +8,10 @@
 // the outcome for the gate's subject and its sources alike, and one function registers the test a subject gets.
 import { test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
-import { delimiter } from "node:path";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
 import { messageOf, UnservedVersionError } from "../../../src/shared/error.ts";
 import { within } from "../../../src/shared/fs.ts";
-import { withVariable } from "../../shared/env.ts";
+import { onPath, pathWith } from "../../helpers/host/env.ts";
 import { publishSummary } from "./report.ts";
 
 /** The pin that names the release a harness's distribution calls its latest, settled through the plug-in and never by an installed binary. */
@@ -63,21 +62,11 @@ export type Resolution = { readonly binary: Binary } | Unfetched;
 /** What the tier does with a binary it could not have: skip the harness under a line, or fail it with one. */
 export type Disposition = { readonly skipped: string } | { readonly failed: string };
 
-/** PATH with `dir` first. */
-export function pathWith(dir: string): string {
-  return [dir, process.env.PATH ?? ""].filter((entry) => entry !== "").join(delimiter);
-}
-
 // The string code the runtime put on the error, or nothing: a plug-in's own refusal carries none.
 function codeOf(error: unknown): string | undefined {
   const code = error instanceof Error ? (error as { readonly code?: unknown }).code : undefined;
 
   return typeof code === "string" ? code : undefined;
-}
-
-/** `look` with `path` as the PATH, the launcher's restored after, whatever `look` does. */
-export function onPath<T>(path: string, look: () => Promise<T>): Promise<T> {
-  return withVariable("PATH", path, look);
 }
 
 // A settle or a fetch that failed, as the caller's one outcome. A code that is neither tar's nor the network's is the

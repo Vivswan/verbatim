@@ -15,7 +15,7 @@ import {
 import { DERIVED_HEADER } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { atifFieldsBullets, nameDifferences, ownNameOf } from "../../../helpers/gaps_rows.ts";
+import { atifFieldsBullets, nameDifferences, ownNameOf } from "../../../helpers/repo/gaps_rows.ts";
 import { atifFields, atifPaths, censusOf, placementFaults } from "../../contract/atif-schema.ts";
 import { FIXTURES, fixtureDb, withScratch } from "../harness/shared.ts";
 

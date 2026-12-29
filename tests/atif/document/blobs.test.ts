@@ -8,7 +8,7 @@ import {
   sha256Urn,
   writeArchive,
 } from "../../../src/atif/document/blobs.ts";
-import { refusal } from "../../helpers/refusal.ts";
+import { refusal } from "../../helpers/atif/refusal.ts";
 
 const TEXT =
   '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}\n';

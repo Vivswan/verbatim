@@ -13,7 +13,7 @@ import {
   statSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { pathsUnder } from "../tests/helpers/paths_under.ts";
+import { pathsUnder } from "../tests/helpers/host/fs.ts";
 import {
   BUNDLE_TARGET,
   BUNDLES,

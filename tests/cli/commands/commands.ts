@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
-import { type SuiteFixture, suiteFixture } from "../../helpers/profiles.ts";
+import { type SuiteFixture, suiteFixture } from "../../helpers/profile/example.ts";
 import { verbatimWith } from "../app/run.ts";
 
 /**

@@ -8,8 +8,8 @@ import { buildProfile } from "../../../src/profile/build/build.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
 import type { Profile, Prompt, UnstableRow } from "../../../src/profile/store/records.ts";
-import { BUILD_CAP } from "../../helpers/constants.ts";
-import { buildInput, exampleBinary, exampleProfile } from "../../helpers/profiles.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import { buildInput, exampleBinary, exampleProfile } from "../../helpers/profile/example.ts";
 import {
   MINTED_KIND,
   MINTED_LEAF,

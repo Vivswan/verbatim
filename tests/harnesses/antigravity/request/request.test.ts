@@ -23,8 +23,8 @@ import { findSlots } from "../../../../src/profile/measure/slots.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { gapRows } from "../../../helpers/gaps_rows.ts";
-import { vary } from "../../../helpers/variation.ts";
+import { vary } from "../../../helpers/profile/variation.ts";
+import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import {
   CONVERSATION,
   FIXTURES,

@@ -20,8 +20,8 @@ import {
   edited,
   expectOwned,
   type Keys,
+  keysTo,
   type Owned,
-  pathsUnder,
   planted,
 } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
@@ -46,12 +46,7 @@ const CHILD2 = "msg_example00000000000000child2";
 
 const RECORD: Keys = ["extensions", NS, "record"];
 
-const {
-  header: headerKeys,
-  step: stepKeys,
-  part: partKeys,
-  action: actionKeys,
-} = pathsUnder(RECORD);
+const { header: headerKeys, step: stepKeys, part: partKeys, action: actionKeys } = keysTo(RECORD);
 
 // The steps of the fixture's root session the cases read: the first response (a text part and a call), the
 // second prompt, and the completed compaction.

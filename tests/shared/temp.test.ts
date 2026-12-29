@@ -20,7 +20,7 @@ import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
 import { isPresent } from "../../src/shared/fs.ts";
 import { isRunning, tempRoot } from "../../src/shared/temp.ts";
-import { pathsUnder } from "../helpers/paths_under.ts";
+import { pathsUnder } from "../helpers/host/fs.ts";
 
 const CHILD = resolve(import.meta.dir, "temp_child.ts");
 const SRC = resolve(import.meta.dir, "..", "..", "src");

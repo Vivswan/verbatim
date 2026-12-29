@@ -5,8 +5,8 @@ import { expect } from "bun:test";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { create } from "tar";
-import type { NpmLaunch } from "../../src/harnesses/contract/launch.ts";
-import { NPM_REGISTRY_VARIABLE } from "../../src/shared/npm.ts";
+import type { NpmLaunch } from "../../../src/harnesses/contract/launch.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { withVariable } from "./env.ts";
 
 /** A stand-in binary inside a platform package: its path under `package/`, and its shell script after the shebang. */

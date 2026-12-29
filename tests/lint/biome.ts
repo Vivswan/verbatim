@@ -1,5 +1,7 @@
 // The lint tests plant a shape in a scratch tree that extends the repository's biome.json and read what biome
 // reports there, so a rule or plugin that stopped firing is seen, where `biome ci` on a clean tree would pass it.
+// A test that plants one statement per line keeps its rows beside their rule and compares in file order, so a
+// mismatch reads as the file.
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -17,6 +19,47 @@ export interface BiomeDiagnostic {
 
 interface BiomeReport {
   readonly diagnostics: readonly BiomeDiagnostic[];
+}
+
+/** One planted statement and the rule that names it, or none. */
+export type PlantedRow = readonly [line: string, named: string | undefined];
+
+function fileAndLine(entry: string): [file: string, line: number] {
+  const [file = ""] = entry.split(":");
+  const [, line = "0"] = entry.split("@");
+
+  return [file, Number(line)];
+}
+
+/** Entries spelled `<path>:<rule>@<line>`, in file then line order, so a mismatch reads as the file. */
+export function byLine(a: string, b: string): number {
+  const [fileA, lineA] = fileAndLine(a);
+  const [fileB, lineB] = fileAndLine(b);
+
+  return fileA.localeCompare(fileB) || lineA - lineB || a.localeCompare(b);
+}
+
+/** The planted module's source: the rows' statements, one per line. */
+export function plantedSource(rows: readonly PlantedRow[]): string {
+  return `${rows.map(([line]) => line).join("\n")}\n`;
+}
+
+/** What the rows expect biome to name in `module`, each as `<module>:<rule>@<line>`. */
+export function expectedNamed(module: string, rows: readonly PlantedRow[]): string[] {
+  return rows.flatMap(([, rule], index) =>
+    rule === undefined ? [] : [`${module}:${rule}@${index + 1}`],
+  );
+}
+
+/** The diagnostics of `categories` at error severity, as `<path>:<rule>@<line>` in file order. */
+export function namedErrors(
+  diagnostics: readonly BiomeDiagnostic[],
+  categories: readonly string[],
+): string[] {
+  return diagnostics
+    .filter((entry) => categories.includes(entry.category) && entry.severity === "error")
+    .map((entry) => `${entry.location.path}:${entry.category}@${entry.location.start.line}`)
+    .sort(byLine);
 }
 
 /**

@@ -30,7 +30,7 @@ export interface Owned {
 }
 
 /** The builders of the keys to the root trajectory's holders, each ending in `record` and the rest given. */
-export function pathsUnder(record: Keys): Paths {
+export function keysTo(record: Keys): Paths {
   return {
     header: (...rest) => ["trajectories", 0, "trajectory", ...record, ...rest],
     step: (step, ...rest) => ["trajectories", 0, "steps", step, ...record, ...rest],

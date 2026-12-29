@@ -40,8 +40,8 @@ import {
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { gapRows } from "../../../helpers/gaps_rows.ts";
-import { vary } from "../../../helpers/variation.ts";
+import { vary } from "../../../helpers/profile/variation.ts";
+import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT } from "../harness/refusals.ts";
 import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
 

@@ -36,8 +36,8 @@ import {
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { onPath } from "../../../e2e/helpers/binary.ts";
-import { expectFetchedAtTop, platformPackage } from "../../../shared/registry.ts";
+import { onPath } from "../../../helpers/host/env.ts";
+import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
 import {
   buildStore,
   fixture,

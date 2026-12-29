@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { cacheRoot, keptDir } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
-import { exampleProfile } from "../../helpers/profiles.ts";
+import { exampleProfile } from "../../helpers/profile/example.ts";
 import { nonsenseClaude } from "../app/nonsense-claude.ts";
 import { verbatimWith } from "../app/run.ts";
 

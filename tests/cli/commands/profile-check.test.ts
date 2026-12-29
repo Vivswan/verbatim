@@ -3,8 +3,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
-import { BUILD_CAP } from "../../helpers/constants.ts";
-import type { SuiteFixture } from "../../helpers/profiles.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { verbatim } from "../app/run.ts";
 import { fixture } from "./commands.ts";
 

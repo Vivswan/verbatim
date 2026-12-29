@@ -10,7 +10,7 @@ import {
   fieldPath,
   type SessionDocument,
 } from "../../../../src/harnesses/contract/records.ts";
-import { atifFieldsBullets, nameDifferences, ownNameOf } from "../../../helpers/gaps_rows.ts";
+import { atifFieldsBullets, nameDifferences, ownNameOf } from "../../../helpers/repo/gaps_rows.ts";
 import { atifFields, censusOf, placementFaults } from "../../contract/atif-schema.ts";
 import {
   ATIF_FIELDS,

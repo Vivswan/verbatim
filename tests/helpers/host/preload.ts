@@ -25,7 +25,7 @@ if (tier !== "unit" && tier !== "e2e") {
 }
 
 if (tier === "unit") {
-  const { HARNESSES } = await import("../../src/harnesses/contract/registry.ts");
+  const { HARNESSES } = await import("../../../src/harnesses/contract/registry.ts");
   for (const plugin of HARNESSES) {
     if (plugin.name === "example") continue;
     const reached = await plugin.launch

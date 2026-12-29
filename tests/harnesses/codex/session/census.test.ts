@@ -4,7 +4,7 @@
 // in the holder's name. Apart from differential.test.ts, which holds the differential, so that each file stays
 // readable at its size.
 import { expect, test } from "bun:test";
-import { atifFieldsBullets, ownNameOf } from "../../../helpers/gaps_rows.ts";
+import { atifFieldsBullets, ownNameOf } from "../../../helpers/repo/gaps_rows.ts";
 import { ATIF_SHAPES, atifFields, censusOf, placementFaults } from "../../contract/atif-schema.ts";
 import { ATIF_FIELDS } from "./expected.ts";
 

@@ -21,7 +21,7 @@ import {
   latestRelease,
   launch,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
-import { tarballOf } from "../../../shared/registry.ts";
+import { tarballOf } from "../../../helpers/host/npm.ts";
 import { withScratch } from "../harness/shared.ts";
 
 interface Release extends AsyncDisposable {

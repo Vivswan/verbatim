@@ -21,9 +21,9 @@ import {
 } from "../../../src/api/index.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
-import { BUILD_CAP } from "../../helpers/constants.ts";
-import { exampleProfile } from "../../helpers/profiles.ts";
-import { withVariable } from "../../shared/env.ts";
+import { withVariable } from "../../helpers/host/env.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import { exampleProfile } from "../../helpers/profile/example.ts";
 import { profileCheckVerdict, publishSummary, renderSummary } from "./report.ts";
 
 test("the summary's timing table aggregates each step's own runs and shows no slowest for a step that did not run", () => {

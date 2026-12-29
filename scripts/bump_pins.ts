@@ -4,9 +4,9 @@
 // the step's output; nothing is printed when nothing moved. The shell this replaces may nest no construct in another.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseHarnessRef, printHarnessRef } from "../src/harnesses/contract/records.ts";
+import { printHarnessRef } from "../src/harnesses/contract/records.ts";
 import { messageOf } from "../src/shared/error.ts";
-import { isJsonObject } from "../src/shared/json.ts";
+import { pinOf, pinsOf } from "../tests/helpers/repo/pins.ts";
 
 const USAGE = "usage: bun run pins:bump <artifact directory> <pins file>";
 
@@ -15,20 +15,15 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-// The pins file at the boundary: an object of harness name to version string.
-function pinsOf(path: string): Record<string, string> {
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (!isJsonObject(parsed)) fail(`${path} must hold an object of harness name to version`);
-
-  return Object.fromEntries(
-    Object.entries(parsed).map(([name, version]) => {
-      if (typeof version !== "string") {
-        fail(`${path} pins ${name} to ${JSON.stringify(version)}, not a version`);
-      }
-
-      return [name, version];
-    }),
-  );
+// The pins file as the tiers read it, by harness name; one outside its grammar is refused under its path.
+function pinned(path: string): Record<string, string> {
+  try {
+    return Object.fromEntries(
+      pinsOf(readFileSync(path, "utf8")).map(([plugin, version]) => [plugin.name, version]),
+    );
+  } catch (error) {
+    fail(`${path}: ${messageOf(error)}`);
+  }
 }
 
 // The versions the artifacts carry: a file per harness, its content the version, in name order so the pins file and
@@ -47,11 +42,11 @@ function resolvedIn(directory: string): [string, string][] {
     .filter(([, version]) => version !== "");
 }
 
-// Each pair is held to the CLI's reference grammar before it is written.
+// Each pair is held to the pins file's own rule before it is written: the reference grammar, and a plug-in's name.
 function checked(resolved: readonly [string, string][]): void {
   for (const [name, version] of resolved) {
     try {
-      parseHarnessRef(`${name}@${version}`);
+      pinOf(name, version);
     } catch (error) {
       fail(messageOf(error));
     }
@@ -61,7 +56,7 @@ function checked(resolved: readonly [string, string][]): void {
 const [directory, file, ...extra] = process.argv.slice(2);
 if (directory === undefined || file === undefined || extra.length > 0) fail(USAGE);
 
-const before = pinsOf(file);
+const before = pinned(file);
 const resolved = resolvedIn(directory);
 checked(resolved);
 

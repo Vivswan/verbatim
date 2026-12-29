@@ -18,8 +18,8 @@ import { writeAtifV2 } from "../../src/atif/v2/write.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot, type Profile } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
-import { BUILD_CAP } from "../helpers/constants.ts";
-import { builtExample, type SuiteFixture } from "../helpers/profiles.ts";
+import { BUILD_CAP } from "../helpers/profile/constants.ts";
+import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 
 // The codex fixture profile, planted in the launcher's cache so codex@0.179.0 needs no binary: the one plug-in among
 // the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for FRESH.

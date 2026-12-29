@@ -123,6 +123,31 @@
           "complexity": { "noExcessiveLinesPerFunction": "off" }
         }
       }
+    },
+    // The unit tier never runs tests/e2e/ (bunfig.toml ignores it), so a test outside it importing from it runs a
+    // module of a tier it never runs. A helper both tiers read lives under tests/helpers/. noCommonJs stands beside
+    // the rule as under src/, since the installed biome reads a require() for the rule's paths option and not for its
+    // patterns. tests/lint/e2e_imports.test.ts plants each form.
+    {
+      "includes": ["tests/**", "!tests/e2e/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noCommonJs": "error",
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**/e2e/**"],
+                    "message": "The unit tier never runs tests/e2e/: a helper both tiers read lives under tests/helpers/, and only the tier's own files import from tests/e2e/."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

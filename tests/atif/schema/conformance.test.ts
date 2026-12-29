@@ -17,7 +17,7 @@ import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
-import { refusal } from "../../helpers/refusal.ts";
+import { refusal } from "../../helpers/atif/refusal.ts";
 
 if (!existsSync(ATIF_SPEC_CACHE)) {
   throw new Error(

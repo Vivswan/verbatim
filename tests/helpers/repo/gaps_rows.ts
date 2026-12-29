@@ -15,7 +15,7 @@
 // row, and per bullet, read back in the page's order.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fieldKeys } from "../../src/harnesses/contract/records.ts";
+import { fieldKeys } from "../../../src/harnesses/contract/records.ts";
 
 /**
  * The character a bullet's text wraps each code span in, a private-use character no page spells, so a reader of
@@ -73,7 +73,7 @@ interface Cursor {
   bullets: Bullet[] | undefined;
 }
 
-const GAPS = resolve(import.meta.dir, "../../GAPS.md");
+const GAPS = resolve(import.meta.dir, "../../../GAPS.md");
 
 // The heading level a harness's section opens at.
 const HARNESS_LEVEL = 2;
@@ -115,10 +115,15 @@ const ROOTS: Readonly<Record<string, readonly string[]>> = {
   agent: ["trajectory", "agent"],
   action: ["step", "action"],
 };
-const KINDS: Readonly<Record<string, string>> = {
+
+// The record kind the own bullets name a list's element by, from the list's key, the one spelling the field census,
+// the read-back walk, and the cross-harness summary share; a list the bullets keep by its key (`environments`,
+// `extensions`) is not here.
+const RECORD_KINDS: Readonly<Record<string, string>> = {
+  steps: "step",
+  actions: "action",
   content: "part",
   output: "part",
-  actions: "action",
 };
 
 function kindOpening(item: string): string | undefined {
@@ -305,11 +310,17 @@ export function atifFieldsBullets(harness: string): Map<string, string[]> {
   return new Map(atifFieldsRow(harness).map((bullet) => [bullet.opening, [...bullet.names]]));
 }
 
-/** The own-bullet spelling of a classification key: the record kinds down to the field, dotted. */
+/**
+ * The own-bullet spelling of a key, a classification key (`action.output.text`) or a document path's keys without
+ * their indices (`steps.actions.output.text`), both `step.action.part.text`: the record kinds down to the field,
+ * dotted. The field keeps its key, a list named whole included, as the cross-harness summary spells it.
+ */
 export function ownNameOf(key: string): string {
   const [first = "", ...rest] = key.split(".");
+  const segments = [...(ROOTS[first] ?? [first]), ...rest];
+  const holders = segments.slice(0, -1).map((holder) => RECORD_KINDS[holder] ?? holder);
 
-  return [...(ROOTS[first] ?? [first]), ...rest.map((part) => KINDS[part] ?? part)].join(".");
+  return [...holders, segments.at(-1) ?? ""].join(".");
 }
 
 /** What a bullet's names and a computed list hold apart from each other, both ways; empty lists when they agree. */
@@ -358,11 +369,10 @@ export function ownFieldsOf(harness: string): ReadonlySet<string> {
 const EXTENSIONS = "extensions";
 const TRAJECTORIES = "trajectories";
 const STEPS = "steps";
-// The record kinds the own bullets name a list by, with the two a drop's shape spells its own way: a step, and an
-// output element as an output's part.
+// The record kinds the own bullets name a list by, with the one a drop's shape spells its own way: an output
+// element as an output's part.
 const STEP_KINDS: Readonly<Record<string, string>> = {
-  ...KINDS,
-  steps: "step",
+  ...RECORD_KINDS,
   output: "output.part",
 };
 const LIST_SEPARATOR = ", ";

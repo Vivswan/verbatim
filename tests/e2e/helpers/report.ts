@@ -6,7 +6,8 @@ import { appendFileSync } from "node:fs";
 import { fenced } from "../../../scripts/markdown.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import type { Drift } from "../../../src/profile/build/check.ts";
-import type { Gap, Profile } from "../../../src/profile/store/records.ts";
+import type { Profile } from "../../../src/profile/store/records.ts";
+import { kinds, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 
 // The timing table's rows, in its order, every one shown even at 0 runs.
 const STEPS = [
@@ -40,13 +41,6 @@ export interface Timing {
   readonly seconds: number;
 }
 
-/** One check's outcome; `detail` is why it failed, or what a passing check still has to show (a remainder). */
-export interface Verdict {
-  readonly label: string;
-  readonly ok: boolean;
-  readonly detail?: string;
-}
-
 /** What `profile check` came to: the drift between the stored profile and one rebuilt, or why none was rebuilt. */
 export type Checked =
   | { readonly drift: Drift; readonly failure?: never }
@@ -56,11 +50,6 @@ export type Checked =
 interface CheckOutcome {
   readonly text: string;
   readonly detail?: string;
-}
-
-/** A verdict from a check: ok with no failure, failed with the failure as its detail. */
-export function verdict(label: string, failure?: string): Verdict {
-  return failure === undefined ? { label, ok: true } : { label, ok: false, detail: failure };
 }
 
 function checkOutcome(checked: Checked): CheckOutcome {
@@ -83,18 +72,6 @@ export function profileCheckVerdict(ref: string, checked: Checked): Verdict {
   process.stderr.write(`${label}\n`);
 
   return verdict(label, outcome.detail);
-}
-
-/** The verdicts that failed. */
-export function failed(verdicts: readonly Verdict[]): Verdict[] {
-  return verdicts.filter((entry) => !entry.ok);
-}
-
-/** The distinct kinds of `gaps`, in their order, as one line; `none` for an empty list. */
-export function kinds(gaps: readonly Gap[]): string {
-  const names = [...new Set(gaps.map((gap) => gap.kind))];
-
-  return names.length === 0 ? "none" : names.join(", ");
 }
 
 // What the build measured, one line: the profile's reference, its fence and os, and whether derived is exact.

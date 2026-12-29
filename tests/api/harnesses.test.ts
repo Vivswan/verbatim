@@ -20,8 +20,8 @@ import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
 import { cacheRoot, keptDir } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
 import { nonsenseClaude } from "../cli/app/nonsense-claude.ts";
-import { onPath } from "../e2e/helpers/binary.ts";
-import { exampleProfile } from "../helpers/profiles.ts";
+import { onPath } from "../helpers/host/env.ts";
+import { exampleProfile } from "../helpers/profile/example.ts";
 
 let cache: string;
 let previousCache: string | undefined;

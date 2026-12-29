@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { GROUPS } from "../../scripts/run_tests.ts";
-import { pathsUnder } from "../helpers/paths_under.ts";
+import { pathsUnder } from "../helpers/host/fs.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const LAUNCHER = join("scripts", "run_tests.ts");

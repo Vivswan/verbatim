@@ -17,8 +17,8 @@ import {
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
-import { onPath } from "../../../e2e/helpers/binary.ts";
-import { expectFetchedAtTop, platformPackage } from "../../../shared/registry.ts";
+import { onPath } from "../../../helpers/host/env.ts";
+import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
 import { WORKSPACE, withScratch } from "../harness/fixtures.ts";
 
 const PLATFORM = hostPlatform();

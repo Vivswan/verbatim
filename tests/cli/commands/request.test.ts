@@ -29,10 +29,10 @@ import {
   profile as claudeCodeProfile,
   FOREIGN_ATIF,
 } from "../../harnesses/claude-code/harness/fixtures.ts";
-import { BUILD_CAP } from "../../helpers/constants.ts";
-import { droppedPaths, refusedPaths } from "../../helpers/dropped.ts";
-import type { SuiteFixture } from "../../helpers/profiles.ts";
-import { exampleProfile } from "../../helpers/profiles.ts";
+import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import type { SuiteFixture } from "../../helpers/profile/example.ts";
+import { exampleProfile } from "../../helpers/profile/example.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 import { fixture, nestedRootFile } from "./commands.ts";
 

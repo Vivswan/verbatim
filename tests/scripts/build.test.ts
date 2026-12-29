@@ -9,17 +9,18 @@ import {
   mkdirSync,
   mkdtempDisposableSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import manifest from "../../package.json" with { type: "json" };
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../src/harnesses/example/harness/records.ts";
 import { parseNetworkCheck } from "../../src/sandbox/fence/control/network.ts";
 import { SANDBOX_SCRIPTS } from "../../src/sandbox/process/util.ts";
-import { pathsUnder } from "../helpers/paths_under.ts";
+import { pathsUnder } from "../helpers/host/fs.ts";
 import { BUILD, buildPackage } from "./fixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
@@ -81,17 +82,39 @@ test("the build emits the cli and every script the sandbox resolves, each runnin
   expect(parseNetworkCheck(JSON.parse(check.stdout))).toBeDefined();
 });
 
-// A checkout holding only what the build script loads, so the repository's own dist/ never stands in for a test's.
-function scratchCheckout(root: string): string {
-  for (const file of [
-    join("scripts", "build.ts"),
-    join("scripts", "bundle_entries.ts"),
-    join("src", "harnesses", "example", "harness", "records.ts"),
-    join("src", "sandbox", "process", "util.ts"),
-    join("src", "shared", "fs.ts"),
-    join("src", "shared", "temp.ts"),
-    join("tests", "helpers", "paths_under.ts"),
-  ]) {
+/**
+ * The files under `root` that `entry` loads, relative to it and sorted: the script and its transitive imports as bun
+ * resolves them. A package stays out (the scratch checkout links node_modules), and a type-only import, which bun
+ * drops, is not loaded.
+ *
+ * @throws {Error} an import does not resolve
+ */
+async function loadedBy(entry: string, root: string): Promise<string[]> {
+  const result = await Bun.build({
+    entrypoints: [entry],
+    target: "bun",
+    packages: "external",
+    metafile: true,
+    absPaths: ["metafile"],
+    throw: false,
+  });
+  if (!result.success || result.metafile === undefined) {
+    throw new Error(
+      `${entry} does not load:\n${result.logs.map((log) => Bun.inspect(log)).join("\n")}`,
+    );
+  }
+
+  const base = realpathSync(root);
+
+  return Object.keys(result.metafile.inputs)
+    .map((input) => relative(base, realpathSync(input)))
+    .sort();
+}
+
+// A checkout holding what the build script loads and nothing else, so the repository's own dist/ never stands in
+// for a test's; the list is derived, since a hand list missed each new source file until a run went red.
+async function scratchCheckout(root: string): Promise<string> {
+  for (const file of await loadedBy(BUILD, REPO_ROOT)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(REPO_ROOT, file), join(root, file));
   }
@@ -100,12 +123,37 @@ function scratchCheckout(root: string): string {
   return join(root, "scripts", "build.ts");
 }
 
+test("the files a script loads are its transitive imports as bun resolves them, a package and a type-only import left out; an import that resolves to nothing is refused, never left out", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
+  const planted = {
+    "a.ts": [
+      'import { readFileSync } from "node:fs";',
+      'import which from "which";',
+      'import type { T } from "./typed.ts";',
+      'import { b } from "./b.ts";',
+      "console.log(readFileSync, which, b);",
+      "export type { T };",
+      "",
+    ].join("\n"),
+    "b.ts": 'export { c as b } from "./c.ts";\n',
+    "c.ts": "export const c = 1;\n",
+    "typed.ts": "export type T = number;\n",
+  };
+  for (const [file, text] of Object.entries(planted)) writeFileSync(join(scratch.path, file), text);
+  const entry = join(scratch.path, "a.ts");
+
+  expect(await loadedBy(entry, scratch.path)).toEqual(["a.ts", "b.ts", "c.ts"]);
+
+  writeFileSync(join(scratch.path, "c.ts"), 'export { c } from "./missing.ts";\n');
+  await expect(loadedBy(entry, scratch.path)).rejects.toThrow("missing.ts");
+});
+
 // Nothing but dist/ is ever removed, and dist/ only as a real directory: a file in its place is refused, and dist/
 // named on the command line is a named directory like any other, refused unless absent or empty. The main test
 // above is the control: an absent scratch directory builds.
-test("a file named dist is refused and kept", () => {
+test("a file named dist is refused and kept", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
-  const build = scratchCheckout(scratch.path);
+  const build = await scratchCheckout(scratch.path);
   const dist = join(scratch.path, "dist");
   writeFileSync(dist, "");
 
@@ -116,9 +164,9 @@ test("a file named dist is refused and kept", () => {
   expect(statSync(dist).isFile()).toBe(true);
 });
 
-test("dist/ named on the command line is refused while it holds anything, and what it holds stays", () => {
+test("dist/ named on the command line is refused while it holds anything, and what it holds stays", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
-  const build = scratchCheckout(scratch.path);
+  const build = await scratchCheckout(scratch.path);
   const kept = join(scratch.path, "dist", "kept.txt");
   mkdirSync(dirname(kept));
   writeFileSync(kept, "");

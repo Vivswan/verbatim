@@ -5,7 +5,7 @@
 // its key in a code span inside a clause whose head names the field's record ("on a step:"), a record dropped whole
 // by a clause saying its kind and "whole" ("every trajectory record but the root, whole"); prose never counts. A
 // path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
-// tests/helpers/gaps_rows.ts.
+// tests/helpers/repo/gaps_rows.ts.
 import { fieldKeys } from "../../../src/harnesses/contract/records.ts";
 import {
   type Gap,
@@ -13,9 +13,9 @@ import {
   printUnstableRow,
   type UnstableRow,
 } from "../../../src/profile/store/records.ts";
-import { isPath } from "../../helpers/dropped.ts";
-import { LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "../../helpers/gaps_rows.ts";
-import { type Verdict, verdict } from "./report.ts";
+import { isPath } from "../atif/dropped.ts";
+import { LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "./gaps_rows.ts";
+import { type Verdict, verdict } from "./verdict.ts";
 
 // The kind the build settles a member's dropped paths under, and its note: the member, then the paths, one at least.
 const ATIF_FIELDS = "atif-fields";
@@ -31,8 +31,8 @@ const OPENING = /(?<=^|; |\band )on (?:a|an|the) /g;
 const ROOT_RECORD = "trajectories";
 
 // What a bullet's opening ("on a step:") or its prose calls the record a key holds; a content element is a part, or
-// a marker when it names a call. The own bullets' dotted spelling (tests/helpers/gaps_rows.ts) is another vocabulary,
-// which keeps `environments` and `extensions` as keys, so the two agree on three lists and stay apart.
+// a marker when it names a call. The prose singularizes every list, where the dotted spelling (RECORD_KINDS, beside
+// the parser) keeps `environments` and `extensions` as keys, so the two are read apart.
 const RECORD_WORDS: Readonly<Record<string, readonly string[]>> = {
   trajectories: ["trajectory", "trajectory record"],
   steps: ["step"],

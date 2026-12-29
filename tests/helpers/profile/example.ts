@@ -6,15 +6,20 @@ import { mkdirSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { prefetch } from "../../src/api/index.ts";
-import { writeAtifFile } from "../../src/atif/v2/write.ts";
-import type { Binary, Harness } from "../../src/harnesses/contract/records.ts";
-import { harness as example } from "../../src/harnesses/example/harness/harness.ts";
-import type { BuildInput } from "../../src/profile/build/build.ts";
-import type { SuiteTrajectory } from "../../src/profile/probe/suite/records.ts";
-import { SUITE_TRAJECTORIES } from "../../src/profile/probe/suite/trajectories.ts";
-import type { Gap, Profile, ProfileFields, UnstableRow } from "../../src/profile/store/records.ts";
-import { profileOf } from "../../src/profile/store/records.ts";
+import { prefetch } from "../../../src/api/index.ts";
+import { writeAtifFile } from "../../../src/atif/v2/write.ts";
+import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
+import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import type { BuildInput } from "../../../src/profile/build/build.ts";
+import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
+import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
+import type {
+  Gap,
+  Profile,
+  ProfileFields,
+  UnstableRow,
+} from "../../../src/profile/store/records.ts";
+import { profileOf } from "../../../src/profile/store/records.ts";
 
 /** One suite trajectory written as an ATIF file. */
 export interface SuiteFile {

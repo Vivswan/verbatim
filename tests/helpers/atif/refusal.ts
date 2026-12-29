@@ -1,5 +1,5 @@
 // The one shape every refusal test asserts: the AtifError a call throws, and a failure when it does not throw.
-import { AtifError } from "../../src/atif/document/records.ts";
+import { AtifError } from "../../../src/atif/document/records.ts";
 
 /**
  * Runs `run` and returns the AtifError it throws.

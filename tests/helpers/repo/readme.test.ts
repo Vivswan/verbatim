@@ -4,9 +4,9 @@
 // code span still names its row.
 import { expect, test } from "bun:test";
 import type { Profile } from "../../../src/profile/store/records.ts";
-import { exampleProfile } from "../../helpers/profiles.ts";
+import { exampleProfile } from "../profile/example.ts";
 import { harnessTable, requestCellVerdict } from "./readme.ts";
-import type { Verdict } from "./report.ts";
+import type { Verdict } from "./verdict.ts";
 
 const PAGE = [
   "# A tool",

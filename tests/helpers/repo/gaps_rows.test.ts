@@ -7,10 +7,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
-import { repeatedKinds, sectionsOf, strayRows } from "./gaps_rows.ts";
+import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
+import { ownNameOf, repeatedKinds, sectionsOf, strayRows } from "./gaps_rows.ts";
 
-const GAPS = readFileSync(resolve(import.meta.dir, "../../GAPS.md"), "utf8");
+const GAPS = readFileSync(resolve(import.meta.dir, "../../../GAPS.md"), "utf8");
 
 // The planted page: one of each fault above, each row saying which.
 const PLANTED = [
@@ -78,4 +78,20 @@ test("no list of GAPS.md holds a kind twice, which rowKindsUnder would fold into
 test("the `##` headings of GAPS.md are the registry's harnesses, once each and nothing else, since a section the registry does not name is read by no test and two sections under one name merge into one; the planted page's name heads two", () => {
   expect(sectionsOf(GAPS).toSorted()).toEqual(HARNESSES.map((plugin) => plugin.name).toSorted());
   expect(sectionsOf(PLANTED)).toEqual(["alpha", "alpha"]);
+});
+
+// The one spelling of a field across the page's readers: the field census hands a classification key, the read-back
+// walk a document path's keys, and both must match the own bullets as the page writes them (an environment's field
+// under `trajectory.environments`, never a singular), or the walk flags as a defect what the census passes as own.
+test.each([
+  ["action.output.text", "step.action.part.text", "a classification key, its root expanded"],
+  ["steps.actions.output.text", "step.action.part.text", "a document path's keys, the same name"],
+  [
+    "trajectory.environments.cwd",
+    "trajectory.environments.cwd",
+    "an environment's field, the list by its key",
+  ],
+  ["step.content", "step.content", "a list named whole keeps its key"],
+])("ownNameOf(%s) is %s: %s", (key, name) => {
+  expect(ownNameOf(key)).toBe(name);
 });

@@ -3,12 +3,12 @@
 // one slot, "[`--live`; derived served|off](GAPS.md#<name>)", the link to the harness's section of GAPS.md.
 //
 // The table is the first under `## Harnesses`, read as bun's markdown parser reads the page, and both tiers read it:
-// the registry test for the names, this tier for the cells. A cell comes back as inline markdown rendered from what
+// the registry test for the names, the end-to-end gate for the cells. A cell comes back as inline markdown rendered from what
 // the parser saw, with a backslash, a backtick, or an opening bracket in literal text escaped, so literal text
 // spells no span and no link.
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
-import { kinds, type Verdict, verdict } from "./report.ts";
+import { kinds, type Verdict, verdict } from "./verdict.ts";
 
 /** The table: the header's cells, and each row's cells by the harness its first cell names, in the page's order; every cell as inline markdown. */
 export interface HarnessTable {

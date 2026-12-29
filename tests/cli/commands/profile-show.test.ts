@@ -8,7 +8,7 @@ import { renderProfile } from "../../../src/cli/commands/profile-show.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
-import { exampleProfile } from "../../helpers/profiles.ts";
+import { exampleProfile } from "../../helpers/profile/example.ts";
 import { verbatimWith } from "../app/run.ts";
 
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [

@@ -20,7 +20,7 @@ import {
   storedVersions,
   writeProfile,
 } from "../../../src/profile/store/store.ts";
-import { exampleProfile } from "../../helpers/profiles.ts";
+import { exampleProfile } from "../../helpers/profile/example.ts";
 
 const HARNESS = { name: "example", version: "1.0.0" };
 const OTHER = { name: "example", version: "2.0.0" };

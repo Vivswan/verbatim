@@ -3,7 +3,7 @@
 // would bury the one changed field.
 import { expect, test } from "bun:test";
 import { renderDiff, structuralDiff } from "../../../src/profile/measure/diff.ts";
-import { exampleProfile } from "../../helpers/profiles.ts";
+import { exampleProfile } from "../../helpers/profile/example.ts";
 
 const LABELS = { labels: { before: "stored", after: "rebuilt" } };
 const LEAVES: readonly [name: string, before: unknown, after: unknown, paths: string[]][] = [

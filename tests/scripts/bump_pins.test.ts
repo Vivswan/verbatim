@@ -91,3 +91,29 @@ test("a version outside the reference grammar is refused by name, and the file i
   expect(outcome.stderr).toMatch(/malformed harness reference "opencode@2.6 beta"/);
   expect(readFileSync(file, "utf8")).toBe(PINNED);
 });
+
+test("an artifact naming no plug-in is refused by name on the way in, and the file is left as it was", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-bump-pins-"));
+  const [directory, file] = laid(scratch.path, { nope: "1.0.0" });
+
+  const outcome = bump(directory, file);
+
+  expect(outcome.code).toBe(1);
+  expect(outcome.stderr).toMatch(/unknown harness "nope"/);
+  expect(readFileSync(file, "utf8")).toBe(PINNED);
+});
+
+test("a pins file naming no plug-in is refused under its path by the tiers' own parser, and left as it was", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-bump-pins-"));
+  const [directory, file] = laid(scratch.path, { opencode: "2.6.8" });
+  const unknown = '{\n  "nope": "1.0.0"\n}\n';
+  writeFileSync(file, unknown);
+
+  const outcome = bump(directory, file);
+
+  expect(outcome.code).toBe(1);
+  expect(outcome.stderr).toBe(
+    `bump_pins: ${file}: unknown harness "nope"; \`verbatim harnesses\` lists them\n`,
+  );
+  expect(readFileSync(file, "utf8")).toBe(unknown);
+});

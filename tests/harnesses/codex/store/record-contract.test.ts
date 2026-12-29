@@ -16,8 +16,8 @@ import type { JsonObject } from "../../../../src/shared/json.ts";
 import {
   at,
   expectOwned,
+  keysTo,
   type Owned,
-  pathsUnder,
   planted,
   without,
 } from "../../census/record-contract.ts";
@@ -34,7 +34,7 @@ import {
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 
-const { step: stepKeys } = pathsUnder(["extensions", NS]);
+const { step: stepKeys } = keysTo(["extensions", NS]);
 
 const TEXT_TURN = "text-turn.jsonl";
 const TOOL_CALLS = "tool-calls.jsonl";

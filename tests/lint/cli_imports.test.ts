@@ -7,7 +7,14 @@
 // dot-normalized paths, and the depths beside the CLI's own, one shallower and one deeper, from which the entry
 // and the shared modules are out of reach.
 import { expect, test } from "bun:test";
-import { lintPlanted } from "./biome.ts";
+import {
+  byLine,
+  expectedNamed,
+  lintPlanted,
+  namedErrors,
+  type PlantedRow,
+  plantedSource,
+} from "./biome.ts";
 
 const RESTRICTED = "lint/style/noRestrictedImports";
 const COMMONJS = "lint/style/noCommonJs";
@@ -36,7 +43,7 @@ const DEPTHS: readonly Depth[] = [
 // a package, a package subpath, a scoped package, and bun. Named by noCommonJs: require(), whatever it names, since
 // the src/** message says why. Not imports at all: a commented-out import, a string spelling `from`, and an
 // export list with no module.
-function rows({ up, reaches }: Depth): readonly [line: string, named: string | undefined][] {
+function rows({ up, reaches }: Depth): readonly PlantedRow[] {
   const library = reaches ? undefined : RESTRICTED;
 
   return [
@@ -81,35 +88,14 @@ function rows({ up, reaches }: Depth): readonly [line: string, named: string | u
   ];
 }
 
-function byLine(a: string, b: string): number {
-  const [pathA = "", lineA = "0"] = a.split("@");
-  const [pathB = "", lineB = "0"] = b.split("@");
-
-  return pathA.localeCompare(pathB) || Number(lineA) - Number(lineB);
-}
-
-function planted(depth: Depth): string {
-  return `${rows(depth)
-    .map(([line]) => line)
-    .join("\n")}\n`;
-}
-
-function expected(depth: Depth): string[] {
-  return rows(depth).flatMap(([, rule], index) =>
-    rule === undefined ? [] : [`${depth.module}:${rule}@${index + 1}`],
-  );
-}
-
 test("biome names every import past the library in a CLI module at each of three depths, and require(), and none of the forms it allows", () => {
-  const files = Object.fromEntries(DEPTHS.map((depth) => [depth.module, planted(depth)]));
+  const files = Object.fromEntries(
+    DEPTHS.map((depth) => [depth.module, plantedSource(rows(depth))]),
+  );
 
-  const named = lintPlanted(files, "verbatim-cli-imports-")
-    .filter((diagnostic) => diagnostic.category === RESTRICTED || diagnostic.category === COMMONJS)
-    .map(
-      (diagnostic) =>
-        `${diagnostic.location.path}:${diagnostic.category}@${diagnostic.location.start.line}`,
-    )
-    .sort(byLine);
+  const named = namedErrors(lintPlanted(files, "verbatim-cli-imports-"), [RESTRICTED, COMMONJS]);
 
-  expect(named).toEqual(DEPTHS.flatMap(expected).sort(byLine));
+  expect(named).toEqual(
+    DEPTHS.flatMap((depth) => expectedNamed(depth.module, rows(depth))).sort(byLine),
+  );
 });

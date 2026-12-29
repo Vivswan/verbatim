@@ -22,7 +22,7 @@ import {
   lineageDefects,
   readBackDefects,
   withoutIdentity,
-} from "./atif.ts";
+} from "./read_back.ts";
 
 // A namespace that is not verbatim's, whose payloads stay.
 const OTHER = "com.example.other";
@@ -355,17 +355,24 @@ test("a reading contains the given document: an addition passes under an own key
     [],
   );
   expect(
-    paths(withHeader({}), withHeader({ environments }), ["trajectory.environment.cwd"]),
+    paths(withHeader({}), withHeader({ environments }), ["trajectory.environments.cwd"]),
   ).toEqual(["trajectories[0].trajectory.environments"]);
   expect(
     paths(withHeader({ environments }), withHeader({ environments: [{ cwd: "/work", os: "x" }] }), [
       "trajectory.environments",
     ]),
   ).toEqual(["trajectories[0].trajectory.environments[0].os"]);
+  // A field added under an environment passes under the page's own spelling of it, the list kept by its key, as
+  // the field census spells it.
+  expect(
+    paths(withHeader({ environments }), withHeader({ environments: [{ cwd: "/work", os: "x" }] }), [
+      "trajectory.environments.os",
+    ]),
+  ).toEqual([]);
   expect(
     paths(withHeader({ environments }), withHeader({ environments: [{ cwd: "/elsewhere" }] }), [
       "trajectory.environments",
-      "trajectory.environment.cwd",
+      "trajectory.environments.cwd",
     ]),
   ).toEqual(["trajectories[0].trajectory.environments[0].cwd"]);
   // An own name is scoped to its record: a step's model is the store's, an action's is not; a map by name takes

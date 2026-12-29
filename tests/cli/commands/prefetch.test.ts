@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BUILD_CAP } from "../../helpers/constants.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { nonsenseClaude } from "../app/nonsense-claude.ts";
 import { verbatimWith } from "../app/run.ts";
 

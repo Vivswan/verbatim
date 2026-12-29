@@ -17,8 +17,8 @@ import {
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
-import { BUILD_CAP } from "../../helpers/constants.ts";
-import { exampleProfile } from "../../helpers/profiles.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import { exampleProfile } from "../../helpers/profile/example.ts";
 
 // The name a linking plug-in gives the relative link beside its launcher.
 const LINK = "link";
