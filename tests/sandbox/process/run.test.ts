@@ -1,11 +1,26 @@
 // The sandbox is the probe's and `request --live`'s whole path: the example harness through the temp tree, the
-// fence, the inner program, and the recorder. A request that never reached requests.jsonl, a session the harness
-// did not grow, an exit code that hid a failed plug-in, a placement file the script did not see or the derivation
-// did not fold, a fence that broke loopback, a result accepted without the control its fence needs, or a derived
-// request that drifted from the live one would each pass a probe that still ran.
+// fence, the inner program, and the recorder.
+//
+// A request that never reached requests.jsonl, a session the harness did not grow, an exit code that hid a failed
+// plug-in, a placement file the script did not see or the derivation did not fold, a fence that broke loopback, a
+// result accepted without the control its fence needs, or a derived request that drifted from the live one would
+// each pass a probe that still ran.
+//
+// A fence that mounted a fetched codex's bin/ alone would leave the ripgrep and the resources it reads beside
+// itself outside the container.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { packageDirectorySync } from "package-directory";
 import type {
   Harness,
   Placement,
@@ -28,9 +43,16 @@ import {
 } from "../../../src/harnesses/example/request/request.ts";
 import { locate } from "../../../src/harnesses/example/session/locate.ts";
 import type { Fence } from "../../../src/profile/store/records.ts";
+import { cacheRoot } from "../../../src/profile/store/records.ts";
 import type { FenceChoice } from "../../../src/sandbox/fence/select/records.ts";
 import type { SandboxOptions } from "../../../src/sandbox/process/records.ts";
-import { insideResultOf, openSandbox, type Sandbox } from "../../../src/sandbox/process/run.ts";
+import {
+  insideResultOf,
+  mountsFor,
+  openSandbox,
+  type Sandbox,
+} from "../../../src/sandbox/process/run.ts";
+import { packageRoot } from "../../../src/sandbox/process/util.ts";
 import {
   documentWith,
   exampleProfile,
@@ -41,6 +63,7 @@ import {
   textTurn,
 } from "../../harnesses/example/harness/fixtures.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
+import { withVariable } from "../../shared/registry.ts";
 import { type TmpdirScope, tmpdirScope } from "./fixtures.ts";
 
 const HELLO: Turn = { type: "user", text: "--hello: say hello." };
@@ -323,3 +346,58 @@ test("a result that fits its fence is accepted: a passing control under a fence,
   expect(insideResultOf(RAN_FENCED, "unshare").outcome).toBe("ran");
   expect(insideResultOf(RAN_BARE, "none").outcome).toBe("ran");
 });
+
+// A temp dir inside an npm project, through a link too, would hand every lookup below that project instead of the
+// tree laid out here; the mount logic resolves the real path first, so the condition does the same.
+const ENCLOSED = packageDirectorySync({ cwd: realpathSync(tmpdir()) }) !== undefined;
+
+test.skipIf(ENCLOSED)(
+  "a fenced run mounts the binary's whole npm package read-only, through the top link too, a writable cache inside it staying writable; a binary in no package brings its directory, one under a mount already there nothing (skipped inside an npm project)",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-mounts-test-"));
+    const root = join(scratch.path, "root");
+    const into = join(scratch.path, "into");
+    const bin = join(into, "package", "vendor", "t", "bin");
+    const alone = join(scratch.path, "alone");
+    const work = join(scratch.path, "work");
+    mkdirSync(join(root, "inside"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(alone);
+    mkdirSync(join(work, "tools"), { recursive: true });
+    writeFileSync(join(into, "package", "package.json"), "{}\n");
+    writeFileSync(join(bin, "codex"), "");
+    symlinkSync(join("package", "vendor", "t", "bin", "codex"), join(into, "codex"));
+    writeFileSync(join(alone, "claude"), "");
+    writeFileSync(join(root, "inside", "tool"), "");
+    writeFileSync(join(work, "package.json"), "{}\n");
+    writeFileSync(join(work, "tools", "claude"), "");
+    const real = realpathSync(scratch.path);
+
+    await withVariable("XDG_CACHE_HOME", join(scratch.path, "cache-home"), async () => {
+      expect(mountsFor(root, join(into, "codex"))).toEqual({
+        writable: [join(real, "root")],
+        readOnly: [packageRoot(), join(real, "into", "package")],
+      });
+      expect(mountsFor(root, join(bin, "codex")).readOnly).toEqual([
+        packageRoot(),
+        join(real, "into", "package"),
+      ]);
+      expect(mountsFor(root, join(alone, "claude")).readOnly).toEqual([
+        packageRoot(),
+        join(real, "alone"),
+      ]);
+      expect(mountsFor(root, BINARY.path).readOnly).toEqual([packageRoot()]);
+      expect(mountsFor(root, join(root, "inside", "tool")).readOnly).toEqual([packageRoot()]);
+    });
+
+    // The cache under the binary's package: both mounted, the package read-only and the cache writable inside it.
+    await withVariable("XDG_CACHE_HOME", join(work, ".cache"), async () => {
+      mkdirSync(cacheRoot(process.env), { recursive: true });
+
+      expect(mountsFor(root, join(work, "tools", "claude"))).toEqual({
+        writable: [join(real, "root"), realpathSync(cacheRoot(process.env))],
+        readOnly: [packageRoot(), join(real, "work")],
+      });
+    });
+  },
+);

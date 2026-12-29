@@ -1,9 +1,11 @@
 // How the binary is pointed and driven, without running it: the environment that reaches the recorder and keeps
 // the binary quiet, and the headless arguments that resume an existing session or start one under its id. A
 // missing quiet switch would let a probe reach the network; the real binary is the end-to-end tier's business.
-import { expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+//
+// The fetch runs for real against a registry on loopback: `latest` is this platform package's tag, and its
+// tarball at that version leaves the binary alone at the folder's top. The pipeline's own test holds the rest.
+import { expect, test } from "bun:test";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   binary,
@@ -14,7 +16,14 @@ import {
   turnArgs,
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { onPath } from "../../../e2e/helpers/binary.ts";
+import { expectFetchedAtTop, platformPackage } from "../../../shared/registry.ts";
 import { WORKSPACE, withScratch } from "../harness/fixtures.ts";
+
+const PLATFORM = `${process.platform}-${process.arch}`;
+const FETCHED = "9.9.9";
+const LATEST_PATH = `/@anthropic-ai%2Fclaude-code-${PLATFORM}/latest`;
+const TARBALL_PATH = `/@anthropic-ai/claude-code-${PLATFORM}/-/claude-code-${PLATFORM}-${FETCHED}.tgz`;
 
 test("the binary's environment drops an inherited CLAUDE_CONFIG_DIR in the default layout and sets the harness home apart from it; a shell spawned with it sees the same", () => {
   const previous = process.env.CLAUDE_CONFIG_DIR;
@@ -122,13 +131,8 @@ async function withStubOnPath<T>(script: string, body: () => Promise<T>): Promis
     const stub = join(dir, "claude");
     writeFileSync(stub, `#!/bin/sh\n${script}\n`);
     chmodSync(stub, 0o755);
-    const path = process.env.PATH;
-    process.env.PATH = dir;
-    try {
-      return await body();
-    } finally {
-      process.env.PATH = path;
-    }
+
+    return onPath(dir, body);
   });
 }
 
@@ -148,24 +152,22 @@ test("a claude on PATH that fails or garbles --version is reported with the reas
   });
 });
 
-// The external fact: the version lookup and the download name one platform package, the wrapper publishing one
-// per target; the stubbed registry answers the tag, then refuses the tarball.
-test("latest asks npm's tag at the scoped route for the platform package fetchBinary then downloads", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-code-latest-"));
-  using fetched = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ version: "9.9.9" }))
-    .mockResolvedValue(new Response("not found", { status: 404 }));
-
-  expect(await latest()).toBe("9.9.9");
-  await expect(fetchBinary("9.9.9", scratch.path)).rejects.toThrow("answered 404");
-
-  const [tag, tarball] = fetched.mock.calls.map(([input]) => String(input));
-  const scoped =
-    /^https:\/\/registry\.npmjs\.org\/(@anthropic-ai%2F(claude-code-[a-z0-9-]+))\/latest$/.exec(
-      tag ?? "",
+test("latest is npm's tag for this platform's package, whose tarball at that version fetch unpacks: the binary alone at the folder's top, verified, and found by binary with the folder on PATH", async () => {
+  await withScratch(async (dir) => {
+    const tarball = await platformPackage(dir, {
+      at: "claude",
+      script: `echo "${FETCHED} (Claude Code)"`,
+    });
+    await expectFetchedAtTop(
+      { binary, latest, fetch: fetchBinary },
+      {
+        latestPath: LATEST_PATH,
+        tarballPath: TARBALL_PATH,
+        tarball,
+        version: FETCHED,
+        binary: "claude",
+      },
+      join(dir, "into"),
     );
-  expect(scoped).not.toBeNull();
-  expect(tarball).toBe(
-    `https://registry.npmjs.org/${scoped?.[1]?.replace("%2F", "/")}/-/${scoped?.[2]}-9.9.9.tgz`,
-  );
+  });
 });

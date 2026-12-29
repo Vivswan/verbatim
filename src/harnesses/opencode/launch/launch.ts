@@ -1,32 +1,21 @@
 // How OpenCode is started: found on PATH or fetched from the npm registry the vendor's installer pulls from
 // (`latest` is its tag for this platform's package), its config written into the OS home's XDG config directory
 // and its store kept under the harness home's XDG data directory, then run headless for one more turn, or asked
-// over its own HTTP API for a compaction. Nothing is seeded: the harness starts offline on its bundled model
-// catalog, and the probe's fenced request equalled the unfenced one byte for byte. The context limit sits above
-// the input tokens the plug-in has the recorder report on the reply before a compaction, plus the output limit,
-// so only the probe's own compaction runs.
+// over its own HTTP API for a compaction.
+//
+// Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced request
+// equalled the unfenced one byte for byte. The context limit sits above the input tokens the plug-in has the
+// recorder report on the reply before a compaction, plus the output limit, so only the probe's own compaction runs.
+//
 // A new session is started with `--title`, which keeps the harness from naming it through a model call; the
 // writer titles every session it writes for the same reason.
 
-import { execFile, spawn } from "node:child_process";
-import {
-  chmodSync,
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
-import type { ReadableStream as WebStream } from "node:stream/web";
-import { promisify } from "node:util";
-import { extract } from "tar";
-import which from "which";
-import { latestVersion } from "../../../shared/npm.ts";
+import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
+import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
 import type {
   Binary,
   CompactInput,
@@ -46,15 +35,15 @@ import { holds } from "../session/locate.ts";
 
 const BINARY_NAME = "opencode";
 const VERSION_LINE = /^opencode v?(\S+)/;
-const REGISTRY = "https://registry.npmjs.org";
 const PACKAGE_SCOPE = "@opencode";
-const ARCHIVE_BINARY = "package/bin/opencode";
-const TARGETS: Readonly<Record<string, string>> = {
-  "linux-x64": "linux-x64",
-  "linux-arm64": "linux-arm64",
-  "darwin-x64": "darwin-x64",
-  "darwin-arm64": "darwin-arm64",
-};
+const TARGETS: ReadonlySet<string> = new Set([
+  "linux-x64",
+  "linux-arm64",
+  "linux-x64-musl",
+  "linux-arm64-musl",
+  "darwin-x64",
+  "darwin-arm64",
+]);
 const API_KEY = "sk-none";
 const CONFIG_DIR = [".config", "opencode"] as const;
 const CONFIG_FILE = "opencode.json";
@@ -63,14 +52,6 @@ const SERVER_PASSWORD = /server password (\S+)/;
 const SERVER_USER = "opencode";
 const SERVER_START_MS = 30000;
 const RUN_MS = 300000;
-
-const execFileAsync = promisify(execFile);
-
-interface Run {
-  readonly status: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-}
 
 interface Server {
   readonly url: string;
@@ -119,30 +100,21 @@ function config(recorderUrl: string, model: string): Record<string, unknown> {
   };
 }
 
-function run(binary: Binary, args: readonly string[], placement: Placement): Promise<Run> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(binary.path, args, {
-      cwd: placement.workspace,
-      env: { ...process.env, ...homeEnv(placement) },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    const timer = setTimeout(() => child.kill("SIGTERM"), RUN_MS);
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on("close", (status) => {
-      clearTimeout(timer);
-      resolve({ status, stdout, stderr });
-    });
+// One package per platform, the musl build on a Linux without glibc as the installer picks it, the binary at its
+// one place in the package; the layout was seen for linux-x64 alone.
+function platformPackage(): PlatformPackage {
+  const target = hostPlatform();
+  if (!TARGETS.has(target)) throw new Error(`no opencode build is published for ${target}`);
+
+  return { name: `${PACKAGE_SCOPE}/cli-${target}`, entry: join("bin", BINARY_NAME) };
+}
+
+// A turn that outlives RUN_MS is killed, so a harness that hangs on a reply ends as a failed turn.
+function run(binary: Binary, args: readonly string[], placement: Placement): Promise<Collected> {
+  return runCollected([binary.path, ...args], {
+    cwd: placement.workspace,
+    env: { ...process.env, ...homeEnv(placement) },
+    timeout: RUN_MS,
   });
 }
 
@@ -208,16 +180,6 @@ function startServer(binary: Binary, placement: Placement): Promise<Server> {
   });
 }
 
-// The platform package's target suffix, for this platform.
-function targetOf(): string {
-  const target = TARGETS[`${process.platform}-${process.arch}`];
-  if (target === undefined) {
-    throw new Error(`no opencode build is published for ${process.platform}-${process.arch}`);
-  }
-
-  return target;
-}
-
 async function post(server: Server, path: string): Promise<void> {
   const response = await fetch(`${server.url}${path}`, {
     method: "POST",
@@ -236,60 +198,7 @@ async function post(server: Server, path: string): Promise<void> {
 
 /** This harness's launch: `run --standalone` for a turn, `serve` plus its compact route for a compaction. */
 export const launch: Launch = {
-  async binary(): Promise<Binary | undefined> {
-    const path = which.sync(BINARY_NAME, { nothrow: true });
-    if (path === null) return undefined;
-
-    const { stdout } = await execFileAsync(path, ["--version"]);
-    const version = VERSION_LINE.exec(stdout.trim())?.[1];
-    if (version === undefined) {
-      throw new Error(
-        `${path} --version printed ${JSON.stringify(stdout.trim())}, not an opencode version line`,
-      );
-    }
-
-    return { path, version };
-  },
-
-  latest(): Promise<string> {
-    return latestVersion(REGISTRY, `${PACKAGE_SCOPE}/cli-${targetOf()}`);
-  },
-
-  async fetch(version: string, into: string): Promise<Binary> {
-    const target = targetOf();
-    const url = `${REGISTRY}/${PACKAGE_SCOPE}/cli-${target}/-/cli-${target}-${version}.tgz`;
-    const response = await fetch(url);
-    if (!response.ok || response.body === null) {
-      throw new Error(`fetching ${url} answered ${response.status}`);
-    }
-
-    mkdirSync(into, { recursive: true });
-    const archive = join(into, `cli-${target}-${version}.tgz`);
-    const unpacked = join(into, ARCHIVE_BINARY);
-    const path = join(into, BINARY_NAME);
-    try {
-      await pipeline(
-        Readable.fromWeb(response.body as unknown as WebStream),
-        createWriteStream(archive),
-      );
-      await extract({
-        file: archive,
-        cwd: into,
-        filter: (entry) => entry.replace(/^\.\//, "") === ARCHIVE_BINARY,
-      });
-      if (!existsSync(unpacked)) {
-        throw new Error(`${url} holds no ${ARCHIVE_BINARY}`);
-      }
-
-      renameSync(unpacked, path);
-      chmodSync(path, 0o755);
-    } finally {
-      rmSync(archive, { force: true });
-      rmSync(join(into, ARCHIVE_BINARY.split("/")[0] ?? ""), { recursive: true, force: true });
-    }
-
-    return { path, version };
-  },
+  ...npmLaunch({ binary: BINARY_NAME, versionLine: VERSION_LINE, platform: platformPackage }),
 
   // The store and the config both hang from HOME through the XDG directories, so the harness home is the OS home.
   homeUnder(osHome: string): string {
@@ -322,9 +231,9 @@ export const launch: Launch = {
     if (!holds(input.home, input.sessionId)) args.push("--title", SESSION_TITLE);
 
     const result = await run(input.binary, [...args, input.text], input);
-    if (result.status !== 0) {
+    if (result.code !== 0) {
       throw new Error(
-        `opencode run exited ${result.status}:\n${result.stdout.slice(-1000)}\n${result.stderr.slice(-1000)}`,
+        `opencode run exited ${result.code}:\n${result.stdout.slice(-1000)}\n${result.stderr.slice(-1000)}`,
       );
     }
   },

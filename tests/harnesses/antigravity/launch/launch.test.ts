@@ -15,27 +15,26 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
-import { create } from "tar";
 import {
   binaryOn,
   fetchRelease,
   latestRelease,
   launch,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
+import { tarballOf } from "../../../shared/registry.ts";
 import { withScratch } from "../harness/shared.ts";
 
 interface Release extends AsyncDisposable {
   readonly url: string;
 }
 
-// A loopback release server: the manifest at /manifest.json and a tarball holding one `antigravity` script.
+// A loopback release server: the manifest at /manifest.json and a tarball holding one `antigravity` script,
+// without the executable bit, which the fetch is to set.
 async function serveRelease(dir: string, sha512?: string): Promise<Release> {
   const source = join(dir, "source");
   mkdirSync(source);
-  writeFileSync(join(source, "antigravity"), "#!/bin/sh\necho example\n", { mode: 0o755 });
-  const archive = join(dir, "cli.tar.gz");
-  await create({ file: archive, cwd: source, gzip: true }, ["antigravity"]);
-  const bytes = readFileSync(archive);
+  writeFileSync(join(source, "antigravity"), "#!/bin/sh\necho example\n", { mode: 0o644 });
+  const bytes = await (await tarballOf(source, ["antigravity"])).bytes();
   const digest = sha512 ?? createHash("sha512").update(bytes).digest("hex");
 
   const server: Server = createServer((request, response) => {
@@ -136,7 +135,7 @@ test("a resume whose harness home is not its OS home is refused by name before t
   });
 });
 
-test("agy output that is not one JSON result refuses by name without echoing it", async () => {
+test("agy output that is not one JSON result refuses by name without echoing it, and a failed exit by its code and stderr's first line", async () => {
   await withScratch(async (dir) => {
     const fake = join(dir, "agy");
     writeFileSync(fake, "#!/bin/sh\necho 'Updating...'\necho 'not json'\n", { mode: 0o755 });
@@ -155,5 +154,24 @@ test("agy output that is not one JSON result refuses by name without echoing it"
 
     await expect(run).rejects.toThrow("printed no JSON result");
     await expect(run).rejects.not.toThrow("Updating");
+
+    // stderr's first non-blank line alone is the diagnostic: the rest of stderr and all of stdout stay out of it.
+    writeFileSync(
+      fake,
+      "#!/bin/sh\necho 'not json'\necho 'gateway down' >&2\necho 'token secret' >&2\nexit 3\n",
+      { mode: 0o755 },
+    );
+    await expect(
+      launch.resume({
+        home,
+        osHome: home,
+        workspace,
+        sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+        text: "Hi.",
+        binary: { path: fake, version: "0.0.0" },
+      }),
+    ).rejects.toThrow(
+      /^agy --conversation e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0 exited 3: gateway down$/,
+    );
   });
 });

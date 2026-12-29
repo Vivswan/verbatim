@@ -10,6 +10,8 @@ bun run conformance   # the ATIF conformance suite the tests read, fetched once 
 bun run check       # lint, typecheck, unit tests, build, knip: what CI runs on a pull request and a push to main, there as jobs side by side
 ```
 
+Where registry.npmjs.org is unreachable, `BUN_CONFIG_REGISTRY` points `bun install` at a mirror and `VERBATIM_NPM_REGISTRY` points every npm-backed harness fetch at one, the end-to-end tier's included.
+
 Bun develops the code and Node 24 runs it: code under `src/` uses `node:` APIs only (biome refuses a `bun` import there, and `tsconfig.node-floor.json` typechecks it against Node's types alone), while scripts and tests may use bun.
 
 The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/index.ts`, the shared modules its list names under `src/shared/` (error, fs, json, version), and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/cli_imports.test.ts`); `src/api/index.ts` is the surface the package exports.

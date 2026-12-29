@@ -64,6 +64,7 @@
     "ajv": "8.21.0",
     "ajv-formats": "3.0.1",
     "commander": "15.1.0",
+    "detect-libc": "2.1.2",
     "diff": "10.0.1",
     "execa": "10.2.1",
     "munkres": "2.1.1",

@@ -1,25 +1,19 @@
-// How agy is started: found on PATH or fetched from the vendor's release manifest into the directory given, its
-// home left empty, pointed at the recorder through its gateway variables with its updater off and HOME at its one
-// home, resumed headless,
-// and compacted by the `/compact` turn. agy refuses to resume an id it never saw, so a session the home lacks is
-// first written empty under that id. The installer takes no version pin, so `latest` is the version the manifest
-// names and `fetch` serves only that one, refusing any other by name.
+// How agy is started: found on PATH or fetched from the vendor's release manifest into the directory given (the
+// download's digest checked, then its archive unpacked from memory), its home left empty, pointed at the recorder
+// through its gateway variables with its updater off and HOME at its one home, resumed headless, and compacted by
+// the `/compact` turn.
+//
+// agy refuses to resume an id it never saw, so a session the home lacks is first written empty under that id. The
+// installer takes no version pin, so `latest` is the version the manifest names and `fetch` serves only that one,
+// refusing any other by name.
 
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { extract } from "tar";
 import which from "which";
+import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type {
   Binary,
@@ -44,9 +38,7 @@ const GATEWAY_API_KEY = "verbatim";
 const PRINT_ARGS = ["--output-format", "json", "--dangerously-skip-permissions"];
 const COMPACT_COMMAND = "/compact";
 const TOKENS_BEFORE_COMPACT = unlimited(95_000);
-const OUTPUT_LIMIT = 64 * 1024 * 1024;
-
-const run = promisify(execFile);
+const EXECUTABLE_MODE = 0o755;
 
 interface Manifest {
   readonly version: string;
@@ -91,35 +83,43 @@ function isManifest(value: unknown): value is Manifest {
   return typeof version === "string" && typeof url === "string" && typeof sha512 === "string";
 }
 
-// The archive unpacks in a folder of its own under `into`, removed on every path, and only the binary moves out.
+// The archive unpacks from memory in a folder of its own under `into`, removed on every path, and only the binary
+// moves out; a bare download is the binary itself.
 async function unpack(bytes: Buffer, url: string, into: string): Promise<string> {
   const path = join(into, BINARY_NAME);
   if (!url.endsWith(".tar.gz")) {
-    writeFileSync(path, bytes);
-    chmodSync(path, 0o755);
+    await writeFile(path, bytes);
+    await chmod(path, EXECUTABLE_MODE);
+
     return path;
   }
 
-  const staging = mkdtempSync(join(into, "unpack-"));
+  const staging = await mkdtemp(join(into, "unpack-"));
   try {
-    const archive = join(staging, "agy.tar.gz");
-    writeFileSync(archive, bytes);
-    await extract({ file: archive, cwd: staging });
-    renameSync(join(staging, ARCHIVE_BINARY_NAME), path);
+    await extract({ input: bytes, cwd: staging, strict: true });
+    await rename(join(staging, ARCHIVE_BINARY_NAME), path);
   } finally {
-    rmSync(staging, { recursive: true, force: true });
+    await rm(staging, { recursive: true, force: true });
   }
-  chmodSync(path, 0o755);
+  await chmod(path, EXECUTABLE_MODE);
 
   return path;
 }
 
-/** The agy on a PATH-shaped search string, with the version it reports; undefined when none is there. */
+/**
+ * The agy on a PATH-shaped search string, with the version it reports; undefined when none is there.
+ *
+ * @throws {Error} an agy is there but its --version exits non-zero
+ */
 export async function binaryOn(searchPath: string): Promise<Binary | undefined> {
   const path = which.sync(BINARY_NAME, { nothrow: true, path: searchPath }) ?? undefined;
   if (path === undefined) return undefined;
 
-  const { stdout } = await run(path, ["--version"]);
+  const { code, stdout, stderr } = await runCollected([path, "--version"], {
+    cwd: process.cwd(),
+    env: process.env,
+  });
+  if (code !== 0) throw new Error(`${path} --version exited ${code}: ${stderr.trim()}`);
 
   return { path, version: stdout.trim() };
 }
@@ -165,7 +165,7 @@ export async function fetchRelease(
     );
   }
 
-  mkdirSync(into, { recursive: true });
+  await mkdir(into, { recursive: true });
   const path = await unpack(await fetchBytes(manifest.url, manifest.sha512), manifest.url, into);
 
   return { path, version };
@@ -202,7 +202,8 @@ async function env(input: EnvInput): Promise<Record<string, string>> {
   };
 }
 
-// One headless turn on a conversation: agy prints one JSON result; anything else is refused without echoing it.
+// One headless turn on a conversation: agy prints one JSON result; anything else is refused without echoing it,
+// a failed exit by its code and stderr's first line.
 async function printTurn(
   binary: Binary,
   home: string,
@@ -211,11 +212,14 @@ async function printTurn(
   text: string,
 ): Promise<void> {
   const args = [...PRINT_ARGS, "--conversation", sessionId, "-p", text];
-  const { stdout } = await run(binary.path, args, {
+  const { code, stdout, stderr } = await runCollected([binary.path, ...args], {
     cwd: workspace,
     env: { ...process.env, HOME: home },
-    maxBuffer: OUTPUT_LIMIT,
   });
+  if (code !== 0) {
+    throw new Error(`agy --conversation ${sessionId} exited ${code}: ${firstLine(stderr)}`);
+  }
+
   let result: unknown;
   try {
     result = JSON.parse(stdout);

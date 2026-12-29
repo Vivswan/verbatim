@@ -1,6 +1,7 @@
 // What absence is on the file system: ENOENT alone. A parent that is a file, a permission refused, or any other
 // failure is not a missing path and never reads as one, so a broken store never passes as an unwritten session.
 import { existsSync, statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 
 // The directory that marks a repository's root.
@@ -47,5 +48,20 @@ export function repositoryDirectories(workspace: string): string[] {
     directories.unshift(directory);
     if (existsSync(join(directory, REPOSITORY_MARKER))) return directories;
     if (dirname(directory) === directory) return [start];
+  }
+}
+
+/**
+ * Whether a regular file is at `path`; a missing one, or a directory, is not.
+ *
+ * @throws {Error} the lookup failed for any reason but absence
+ */
+export async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch (error) {
+    if (isMissing(error)) return false;
+
+    throw error;
   }
 }

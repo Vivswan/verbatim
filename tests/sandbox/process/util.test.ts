@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
-import { realInside, SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
+import { realInside, runCollected, SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
 import { within } from "../../../src/shared/fs.ts";
 
 // The checkout, whose src/sandbox/process/util.ts is copied into each scratch tree and whose node_modules it imports from.
@@ -194,4 +194,21 @@ test("a checkout holding both trees resolves a shipped script from the tree this
 
     expect(SCRIPTS.map((name) => module.findShippedScript(name))).toEqual(expected);
   }
+});
+
+test("a command the timeout ends reads as -1, even one that exits 0 on the signal; one that ends in time keeps its code and streams", async () => {
+  // Builtins alone: the tier's PATH holds no sleep.
+  const trapped = await runCollected(["sh", "-c", 'trap "exit 0" TERM; while :; do :; done'], {
+    cwd: tmpdir(),
+    env: process.env,
+    timeout: 200,
+  });
+  const quick = await runCollected(["sh", "-c", "echo out; echo err >&2; exit 3"], {
+    cwd: tmpdir(),
+    env: process.env,
+    timeout: 5000,
+  });
+
+  expect(trapped.code).toBe(-1);
+  expect(quick).toEqual({ code: 3, stdout: "out\n", stderr: "err\n" });
 });

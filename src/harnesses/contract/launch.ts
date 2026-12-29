@@ -1,0 +1,187 @@
+// One launch for a harness whose binary npm publishes as a platform package: `binary` finds it on PATH and reads
+// the version it prints, `latest` is the version npm's tag names for the package, and `fetch` unpacks the package
+// the registry serves, puts the binary at the folder's top, and holds it to the version fetched. The plug-in says
+// only what differs between harnesses, in `NpmLaunchSpec`.
+
+import { spawnSync } from "node:child_process";
+import { chmod, glob, rename, rm, symlink } from "node:fs/promises";
+import { basename, join, relative } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import { isNonGlibcLinuxSync } from "detect-libc";
+import which from "which";
+import { runCollected } from "../../sandbox/process/util.ts";
+import { isFile } from "../../shared/fs.ts";
+import { extractTarball, latestVersion, npmRegistry } from "../../shared/npm.ts";
+import type { Binary, Launch } from "./records.ts";
+
+const PACKAGE_DIR = "package";
+const VERSION_FLAG = "--version";
+const EXECUTABLE_MODE = 0o755;
+const MUSL_SUFFIX = "-musl";
+
+/** The npm package serving this platform, and where the binary sits in its tarball. */
+export interface PlatformPackage {
+  /** The package's npm name, scoped or not. */
+  readonly name: string;
+
+  /** The version part of the tarball's file name, `<bare name>-<this>.tgz`; the version itself when absent. */
+  readonly tarballVersion?: (version: string) => string;
+
+  /** The binary's path under the tarball's `package/`; absent, the binary is found by its name anywhere under it. */
+  readonly entry?: string;
+}
+
+/** What a plug-in says about its npm-published binary. */
+export interface NpmLaunchSpec {
+  /** The binary's file name: what `binary` looks for on PATH, and what `fetch` names at the folder's top. */
+  readonly binary: string;
+
+  /** The version in the line `--version` prints, as its first group. */
+  readonly versionLine: RegExp;
+
+  /** The package for this platform; throws for a platform the harness has no package for. */
+  readonly platform: () => PlatformPackage;
+
+  /** True for a binary that reads files beside itself: the package stays whole, behind a link at the folder's top. */
+  readonly keepPackage?: boolean;
+
+  /** Variables the version run needs over this process's, given the folder a fetched binary sits in, or nothing for an installed one. */
+  readonly versionEnv?: (into: string | undefined) => Readonly<Record<string, string>>;
+}
+
+/** The launch methods an npm-published binary shares. */
+export type NpmLaunch = Pick<Launch, "binary" | "latest" | "fetch">;
+
+// An x64 node under Rosetta 2 runs on arm64 hardware, which the arm64 build is for; the x64 one needs AVX.
+function cpu(): string {
+  if (process.platform !== "darwin" || process.arch !== "x64") return process.arch;
+
+  const translated = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" });
+
+  return translated.stdout?.trim() === "1" ? "arm64" : process.arch;
+}
+
+/** This machine as npm's platform packages name it: `<os>-<arch>`, `-musl` added on a Linux without glibc. */
+export function hostPlatform(): string {
+  return `${process.platform}-${cpu()}${isNonGlibcLinuxSync() ? MUSL_SUFFIX : ""}`;
+}
+
+// The version the binary prints, read without the colour a harness adds under FORCE_COLOR, piped or not. A binary
+// that is there but answers badly is named, never mistaken for none.
+async function versionOf(
+  spec: NpmLaunchSpec,
+  path: string,
+  into: string | undefined,
+): Promise<string> {
+  const { code, stdout, stderr } = await runCollected([path, VERSION_FLAG], {
+    cwd: process.cwd(),
+    env: { ...process.env, ...spec.versionEnv?.(into) },
+  });
+  if (code !== 0) throw new Error(`${path} ${VERSION_FLAG} exited ${code}: ${stderr.trim()}`);
+
+  const line = stripVTControlCharacters(stdout).trim();
+  const version = spec.versionLine.exec(line)?.[1];
+  if (version === undefined) {
+    throw new Error(`${path} ${VERSION_FLAG} printed ${JSON.stringify(line)}, not a version`);
+  }
+
+  return version;
+}
+
+function tarballUrl(platform: PlatformPackage, version: string): string {
+  const bare = basename(platform.name);
+  const named = platform.tarballVersion?.(version) ?? version;
+
+  return `${npmRegistry()}/${platform.name}/-/${bare}-${named}.tgz`;
+}
+
+// Where the binary sits in the unpacked package, a regular file: at the entry the plug-in names, else wherever its
+// name is found.
+async function locate(
+  spec: NpmLaunchSpec,
+  platform: PlatformPackage,
+  unpacked: string,
+  label: string,
+): Promise<string> {
+  if (platform.entry !== undefined) {
+    const path = join(unpacked, platform.entry);
+    if (!(await isFile(path))) throw new Error(`${label} holds no ${platform.entry}`);
+
+    return path;
+  }
+
+  for await (const match of glob(`**/{${spec.binary},${spec.binary}.exe}`, { cwd: unpacked })) {
+    const path = join(unpacked, match);
+    if (await isFile(path)) return path;
+  }
+
+  throw new Error(`${label} holds no ${spec.binary}`);
+}
+
+// The binary at the folder's top, under its own file name: moved out of the unpacked package, or left in it
+// behind a relative link when the binary reads files beside itself.
+async function placed(
+  spec: NpmLaunchSpec,
+  platform: PlatformPackage,
+  unpacked: string,
+  into: string,
+  label: string,
+): Promise<string> {
+  const found = await locate(spec, platform, unpacked, label);
+  const top = join(into, basename(found));
+  if (spec.keepPackage) {
+    await rm(top, { force: true });
+    await symlink(relative(into, found), top);
+  } else {
+    await rename(found, top);
+  }
+
+  return top;
+}
+
+// Nothing of a fetch that failed stays under the caller's folder: not the package, not the binary or link at the
+// top, known from the moment it is placed, each removal tried whatever the other does; the folder itself is the
+// caller's.
+async function fetchBinary(spec: NpmLaunchSpec, version: string, into: string): Promise<Binary> {
+  const platform = spec.platform();
+  const unpacked = join(into, PACKAGE_DIR);
+  let path: string | undefined;
+  try {
+    await extractTarball(tarballUrl(platform, version), into);
+    path = await placed(spec, platform, unpacked, into, `${platform.name}@${version}`);
+    if (!spec.keepPackage) await rm(unpacked, { recursive: true, force: true });
+    await chmod(path, EXECUTABLE_MODE);
+    const reported = await versionOf(spec, path, into);
+    if (reported !== version) {
+      throw new Error(`${path} reports ${reported}, not the ${version} that was fetched`);
+    }
+
+    return { path, version };
+  } catch (error) {
+    await Promise.all([
+      rm(unpacked, { recursive: true, force: true }),
+      path === undefined ? undefined : rm(path, { force: true }),
+    ]);
+    throw error;
+  }
+}
+
+/** The `binary`, `latest`, and `fetch` of a harness npm publishes, from what `spec` says about it. */
+export function npmLaunch(spec: NpmLaunchSpec): NpmLaunch {
+  return {
+    async binary(): Promise<Binary | undefined> {
+      const path = await which(spec.binary, { nothrow: true });
+      if (path === null) return undefined;
+
+      return { path, version: await versionOf(spec, path, undefined) };
+    },
+
+    async latest(): Promise<string> {
+      return latestVersion(spec.platform().name);
+    },
+
+    fetch(version: string, into: string): Promise<Binary> {
+      return fetchBinary(spec, version, into);
+    },
+  };
+}

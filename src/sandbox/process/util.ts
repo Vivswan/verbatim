@@ -21,17 +21,23 @@ export const SANDBOX_SCRIPTS = {
   check: "sandbox/fence/control/check",
 } as const;
 
-/** What a collected spawn ends with; `code` is -1 when a signal ended the process. */
+/** What a collected spawn ends with; `code` is -1 when a signal or the timeout ended the process. */
 export interface Collected {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
 }
 
-/** Where a collected spawn runs. */
+/** Where a collected spawn runs, and how long it may. */
 export interface CollectOptions {
+  /** The working directory. */
   readonly cwd: string;
+
+  /** The whole environment the command sees. */
   readonly env: Readonly<Record<string, string | undefined>>;
+
+  /** Milliseconds the command may run before it is killed; unbounded when absent. */
+  readonly timeout?: number;
 }
 
 /**
@@ -187,7 +193,8 @@ export function firstLine(text: string): string {
 }
 
 /**
- * Run `argv` to its end and collect what it wrote; a command that cannot start rejects.
+ * Run `argv` to its end, or to `options.timeout` when it has one, and collect what it wrote; a command that cannot
+ * start rejects.
  *
  * @throws {Error} the command could not be spawned
  */
@@ -208,10 +215,14 @@ export async function runCollected(
     stripFinalNewline: false,
     maxBuffer: Number.POSITIVE_INFINITY,
     reject: false,
+    timeout: options.timeout,
   });
 
   // Neither an exit code nor a signal: the command never ran, and the result is execa's error saying why.
   if (result.exitCode === undefined && result.signal === undefined) throw result;
 
-  return { code: result.exitCode ?? -1, stdout: result.stdout, stderr: result.stderr };
+  // A command the timeout ended is no success, whatever it exits with on the signal.
+  const code = result.timedOut ? -1 : (result.exitCode ?? -1);
+
+  return { code, stdout: result.stdout, stderr: result.stderr };
 }

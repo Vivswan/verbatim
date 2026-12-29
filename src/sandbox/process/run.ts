@@ -5,6 +5,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { packageDirectorySync } from "package-directory";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isMissing, within } from "../../shared/fs.ts";
@@ -48,19 +49,27 @@ export interface Sandbox extends SandboxPaths, AsyncDisposable {
   run(input: RunInput): Promise<SandboxRun>;
 }
 
-function nested(a: string, b: string): boolean {
-  return within(a, b) || within(b, a);
+// What a fenced run reads the binary from, read-only: the npm package it sits in, whole, since a harness may find
+// its tools and resources by its own path beside its executable, else its directory; nothing when a mount already
+// covers it. A writable mount inside it (the cache, say) stays writable: docker and podman mount a parent before
+// its children.
+function binaryMount(binaryPath: string, mounted: readonly string[]): string | undefined {
+  const dir = dirname(realpathSync(binaryPath));
+  const root = packageDirectorySync({ cwd: dir }) ?? dir;
+
+  return mounted.some((mount) => within(mount, root)) ? undefined : root;
 }
 
-// The mounts a container needs, every path canonical; a directory under or above another mount is not mounted
-// twice. Asked for only by a backend that mounts, so the cache root is read only then.
-function mountsFor(root: string, binaryPath: string): FenceMounts {
+/**
+ * The mounts a container needs for a run of the binary at `binaryPath` over the sandbox `root`, every path
+ * canonical and none mounted twice. Asked for only by a backend that mounts, so the cache root is read only then.
+ */
+export function mountsFor(root: string, binaryPath: string): FenceMounts {
   const cache = cacheRoot(process.env);
   const writable = (existsSync(cache) ? [root, cache] : [root]).map((path) => realpathSync(path));
   const readOnly = [packageRoot()];
-  const binaryDir = realpathSync(dirname(binaryPath));
-  if (![...writable, ...readOnly].some((mount) => nested(binaryDir, mount)))
-    readOnly.push(binaryDir);
+  const binary = binaryMount(binaryPath, [...writable, ...readOnly]);
+  if (binary !== undefined) readOnly.push(binary);
 
   return { writable, readOnly };
 }

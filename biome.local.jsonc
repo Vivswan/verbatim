@@ -71,10 +71,14 @@
     },
     // A command parses its arguments and calls the library: a module under src/cli/ imports node's builtins,
     // commander and its companion typings, its own two folders (src/cli/app/ and src/cli/commands/), the library's
-    // entry, and the four shared modules the list names under src/shared/, nothing else. The rule matches specifiers,
-    // so the list allows exactly those spellings from the CLI's one depth and denies every other, a new top-level
-    // folder, a shallower or deeper CLI module, an api module behind the entry, and a dot-normalized path included;
-    // the bun ban above is folded in, and noCommonJs holds beside it for the reason the src/** message gives.
+    // entry, and the four shared modules the list names under src/shared/, nothing else; src/shared/npm.ts is the
+    // plug-ins' fetch route and stays out on purpose.
+    //
+    // The rule matches specifiers, so the list allows exactly those spellings from the CLI's one depth and denies every
+    // other, a new top-level folder, a shallower or deeper CLI module, an api module behind the entry, and a
+    // dot-normalized path included.
+    //
+    // The bun ban above is folded in, and noCommonJs holds beside it for the reason the src/** message gives.
     // tests/lint/cli_imports.test.ts plants each form.
     {
       "includes": ["src/cli/**"],

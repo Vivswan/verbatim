@@ -1,16 +1,28 @@
 // The launch's environment and binary lookup: the config file env() writes points every provider call at the
 // recorder, pins the one model for the turn and the three side agents, keeps the context limit above the output
-// limit so a reported usage can cross it, and the variables confine the harness to the temp home; the tokens the
-// probe reports before a compaction stay between the answer measured not to compact and the window, so the harness
-// compacts at the compact turn and not inside the one before; binary() reports the version from PATH or nothing. A
-// pin that stopped reaching the harness would pass the unit tier and only show in a real run.
-import { expect, spyOn, test } from "bun:test";
+// limit so a reported usage can cross it, and the variables confine the harness to the temp home.
+//
+// A pin that stopped reaching the harness would pass the unit tier and only show in a real run.
+//
+// The tokens the probe reports before a compaction stay between the answer measured not to compact and the window,
+// so the harness compacts at the compact turn and not inside the one before; binary() reports the version from
+// PATH or nothing.
+//
+// The fetch runs for real against a registry on loopback: `latest` is this platform package's tag, and its tarball
+// at that version leaves the binary alone at the folder's top. The pipeline's own test holds the rest.
+import { expect, test } from "bun:test";
 import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
+import { onPath } from "../../../e2e/helpers/binary.ts";
+import { expectFetchedAtTop, platformPackage } from "../../../shared/registry.ts";
 
 const BINARY = "opencode";
+const PLATFORM = `${process.platform}-${process.arch}`;
+const FETCHED = "9.9.9";
+const LATEST_PATH = `/@opencode%2Fcli-${PLATFORM}/latest`;
+const TARBALL_PATH = `/@opencode/cli-${PLATFORM}/-/cli-${PLATFORM}-${FETCHED}.tgz`;
 // The input tokens an answer reported that the harness did not compact at the next turn (GAPS.md's compaction row).
 const MEASURED_NOT_COMPACTED = 2000;
 
@@ -66,30 +78,30 @@ test("env writes the config into the OS home's config directory, points the harn
 });
 
 test("binary reports nothing when PATH has no opencode, and the version line otherwise", async () => {
-  const saved = process.env.PATH;
-  const dir = mkdtempSync(join(tmpdir(), "verbatim-opencode-bin-"));
-  try {
-    process.env.PATH = dir;
+  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-launch-"));
+  await onPath(dir.path, async () => {
     expect(await launch.binary()).toBeUndefined();
-    writeFileSync(join(dir, BINARY), "#!/bin/sh\necho 'opencode v9.9.9'\n", { mode: 0o755 });
-    expect(await launch.binary()).toEqual({ path: join(dir, BINARY), version: "9.9.9" });
-  } finally {
-    process.env.PATH = saved;
-    rmSync(dir, { recursive: true, force: true });
-  }
+
+    writeFileSync(join(dir.path, BINARY), "#!/bin/sh\necho 'opencode v9.9.9'\n", { mode: 0o755 });
+    expect(await launch.binary()).toEqual({ path: join(dir.path, BINARY), version: "9.9.9" });
+  });
 });
 
-test("latest asks the registry's tag for this platform's package and names the version it answers; fetch asks for the tarball of the version given, nothing first", async () => {
-  const target = `${process.platform}-${process.arch}`;
-  using fetched = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ version: "9.9.9" }))
-    .mockResolvedValue(new Response(null, { status: 500 }));
-  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-fetch-"));
-
-  expect(await launch.latest()).toBe("9.9.9");
-  await expect(launch.fetch("9.9.9", dir.path)).rejects.toThrow("answered 500");
-  expect(fetched.mock.calls.map(([input]) => String(input))).toEqual([
-    `https://registry.npmjs.org/@opencode%2Fcli-${target}/latest`,
-    `https://registry.npmjs.org/@opencode/cli-${target}/-/cli-${target}-9.9.9.tgz`,
-  ]);
+test("latest is npm's tag for this platform's package, whose tarball at that version fetch unpacks: the binary alone at the folder's top, verified, and found by binary with the folder on PATH", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-launch-"));
+  const tarball = await platformPackage(dir.path, {
+    at: join("bin", BINARY),
+    script: `echo "opencode v${FETCHED}"`,
+  });
+  await expectFetchedAtTop(
+    launch,
+    {
+      latestPath: LATEST_PATH,
+      tarballPath: TARBALL_PATH,
+      tarball,
+      version: FETCHED,
+      binary: BINARY,
+    },
+    join(dir.path, "into"),
+  );
 });
