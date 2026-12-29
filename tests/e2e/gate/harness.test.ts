@@ -3,8 +3,9 @@
 // `to --drop-unsupported` then `from` round-trips each probe suite
 // trajectory less the fields the store named (the suite is one set for every harness, so a store meets fields it
 // has no home for; tests/harnesses/contract/suite-fields.test.ts pins which, per harness, each named in GAPS.md), and `to`
-// then `from` a session the harness itself wrote; `request` runs derived, `--live`, and `--check` over the suite as
-// the store carries it, the last comparing the first two, a live request carrying the session's own text; each
+// then `from` a session the harness itself wrote; `request` runs derived, `--live`, and `--check` over each member
+// as given, every mode dropping on the way in what the store refuses and the check listing the paths `to` listed,
+// the last comparing the first two, a live request carrying the session's own text; each
 // other pinned harness's probe session, written by its real binary in a sandbox, is converted into this one (`from`
 // it, `to --drop-unsupported`, `from` again, the reading held to the same law) and resumed by `request --live`, the
 // cross member; every gap kind the profile reports must have a row under that harness in GAPS.md, and every path it
@@ -26,10 +27,8 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCommand } from "commander";
 import { sessionOf } from "../../../src/api/atif.ts";
-import { modelOf } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { isolateOption } from "../../../src/cli/app/util.ts";
 import {
   type Binary,
@@ -79,7 +78,13 @@ import {
   type Step,
   type Timing,
 } from "../helpers/report.ts";
-import { neutralRequest } from "../helpers/request.ts";
+import {
+  type Command,
+  checkVerdict,
+  neutralRequest,
+  refusal,
+  undroppedSuite,
+} from "../helpers/request.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const PINS_FILE = join(import.meta.dir, "pins.json");
@@ -132,25 +137,26 @@ interface Ready extends Pinned {
 /** A pinned harness: ready with its binary, or why the tier could not have one. */
 type Subject = Ready | (Pinned & Unfetched);
 
-/** The commands the tier runs; `request` is one step per mode flag in the timing table. */
-type Command = "prefetch" | "to" | "from" | "request";
-
 /**
  * `verbatim <command> <flags>` in the harness's environment: its binary folder first on PATH, the private cache;
  * each call is timed under its step.
  */
 type Cli = (command: Command, ...flags: string[]) => Promise<Collected>;
 
-/** A suite member as the store carries it: its file, and the document read from it once. */
-interface Member {
+/**
+ * A suite member as given, with what `to --drop-unsupported` made of it: the paths it dropped, and the document
+ * less them, the one the store carries, which the request checks read the session's texts from.
+ */
+interface Carried {
   readonly file: SuiteFile;
-  readonly document: AtifTrajectory;
+  readonly dropped: readonly string[];
+  readonly reduced: AtifTrajectory;
 }
 
-/** The probe round trips' verdicts, and each member as the store carries it, for the request checks. */
+/** The probe round trips' verdicts, and each member with what the store made of it, for the request checks. */
 interface ProbeOutcome {
   readonly verdicts: Verdict[];
-  readonly carried: SuiteFile[];
+  readonly carried: Carried[];
 }
 
 /** What prefetch came to: the profile it built, or why there is none. */
@@ -199,13 +205,6 @@ async function timed<T>(step: Step, timings: Timing[], run: () => Promise<T>): P
 function timedCli(env: Readonly<Record<string, string>>, timings: Timing[], step?: Step): Cli {
   return (command, ...flags) =>
     timed(step ?? stepOf(command, flags), timings, () => verbatimWith(env, command, ...flags));
-}
-
-/** The refusal a call's exit is, or nothing when it exited 0. */
-function refusal(command: Command, outcome: Collected): string | undefined {
-  if (outcome.code === 0) return undefined;
-
-  return `verbatim ${command} exited ${outcome.code}:\n${outcome.stderr}`;
 }
 
 /** Runs the commands in order; the first refusal, or nothing when every one exited 0. */
@@ -283,8 +282,7 @@ function readBackDiffers(
 }
 
 // Each member through `to --drop-unsupported` and `from`: the reading must equal the member less the paths the
-// store named, which a passing verdict lists; the request checks then derive from that reduced member, written as
-// a file, since the live turn runs on what the store carries.
+// store named, which a passing verdict lists and the request checks hold `request`'s own drop to.
 async function probeRoundTrips(
   cli: Cli,
   ref: string,
@@ -293,39 +291,35 @@ async function probeRoundTrips(
   work: string,
 ): Promise<ProbeOutcome> {
   const verdicts: Verdict[] = [];
-  const carried: SuiteFile[] = [];
-  for (const { entry, path } of files) {
+  const carried: Carried[] = [];
+  for (const file of files) {
+    const { entry, path } = file;
     const home = join(work, entry.name, "home");
     const back = join(work, entry.name, "back.atif.jsonl");
     mkdirSync(join(work, entry.name), { recursive: true });
 
+    // What `to` dropped is read before its exit is judged: a write that failed after the drop lists the paths first,
+    // and the request checks then hold the request's own drop to what `to` reported either way.
     const to = await cli("to", ref, "--atif", path, "--home", home, "--drop-unsupported");
+    const dropped = droppedPaths(to.stderr);
+    const reduced = withoutFields(readAtifFile(path).document, dropped);
+    carried.push({ file, dropped, reduced });
     const refusedTo = refusal("to", to);
     if (refusedTo !== undefined) {
       verdicts.push(verdict(`from(to(${entry.name})) reads back equal`, refusedTo));
-      carried.push({ entry, path });
       continue;
     }
 
-    const dropped = droppedPaths(to.stderr);
-    const given = withoutFields(readAtifFile(path).document, dropped);
     const less = dropped.length === 0 ? "" : `, less the ${dropped.length} fields the store named`;
     const label = `from(to(${entry.name})) reads back equal${less}`;
     const from = await cli("from", ref, "--home", home, "--out", back);
     const differs =
       refusal("from", from) ??
-      readBackDiffers(given, readAtifFile(back).document, READ_BACK_LABELS, own);
+      readBackDiffers(reduced, readAtifFile(back).document, READ_BACK_LABELS, own);
     const outcome = verdict(label, differs);
     verdicts.push(
       outcome.ok && dropped.length > 0 ? { ...outcome, detail: dropped.join("\n") } : outcome,
     );
-
-    let reduced = path;
-    if (dropped.length > 0) {
-      reduced = join(work, entry.name, "carried.atif.jsonl");
-      writeAtifFile(reduced, given);
-    }
-    carried.push({ entry, path: reduced });
   }
 
   return { verdicts, carried };
@@ -379,21 +373,6 @@ async function sessionRoundTrip(
   );
 }
 
-// `--check` prints the wire remainder between the derived request and the live one and exits 1 on any. An exact
-// profile allows none; an inexact one shows its remainder in the summary, and GAPS.md must have rows for its kinds.
-function checkVerdict(label: string, check: Collected, exact: boolean): Verdict {
-  if (check.code === 0) return verdict(label);
-  if (check.code !== 1 || check.stdout === "") return verdict(label, refusal("request", check));
-  if (exact)
-    return verdict(label, `the profile is exact, yet derived and live differ:\n${check.stdout}`);
-
-  return {
-    label: `${label}: a remainder, the profile being inexact`,
-    ok: true,
-    detail: check.stdout,
-  };
-}
-
 /** What a `request` call printed: the neutral request the CLI prints with no `--as`, or the failure. */
 type Printed =
   | { readonly request: JsonObject; readonly failure?: never }
@@ -413,18 +392,17 @@ function printedRequest(outcome: Collected): Printed {
 }
 
 // The derived request is made only from an exact profile, since the CLI refuses it otherwise, and needs no fence;
-// the live one and the check run the binary either way, inside the profile's fence.
+// the live one and the check run the binary either way, inside the profile's fence. Every mode takes the member as
+// given and drops on the way in what the store refuses, as `to` did above; the model is read from the member before
+// the drop, so a store with no home for it still runs on the member's own.
 async function requestModes(
   cli: Cli,
   ref: string,
   profile: Profile,
-  { file, document }: Member,
+  { file, dropped, reduced }: Carried,
   turn: readonly string[],
 ): Promise<Verdict[]> {
-  // A member whose model went with its drops (a store with no home for the agent's model) runs on the suite's.
-  const model = modelOf(document) === undefined ? ["--model", MODEL] : [];
-  // Every mode takes the member as the store writes it, so each drops what the writer refuses, as `to` did above.
-  const flags = [ref, "--atif", file.path, ...turn, ...model, "--drop-unsupported"];
+  const flags = [ref, "--atif", file.path, ...turn, "--drop-unsupported"];
   const fenced = [...flags, "--isolate", profile.fence];
   const name = `${file.entry.name} ${turn[0]}`;
   const verdicts: Verdict[] = [];
@@ -442,29 +420,30 @@ async function requestModes(
   verdicts.push(
     verdict(
       `request --live ${name} prints the live request${resumes ? " carrying the session's text" : ""}`,
-      live.failure ?? (resumes ? carriesTexts(live.request, sessionTexts(document)) : undefined),
+      live.failure ?? (resumes ? carriesTexts(live.request, sessionTexts(reduced)) : undefined),
     ),
   );
 
   const check = await cli("request", ...fenced, "--check");
-  verdicts.push(checkVerdict(`request --check ${name}`, check, profile.derived_exact));
+  verdicts.push(checkVerdict(name, dropped, check, profile.derived_exact));
 
   return verdicts;
 }
 
+// A suite `to` dropped nothing of gets the one line saying so, since no member then exercises the drop on the way in.
 async function requestRuns(
   cli: Cli,
   ref: string,
   profile: Profile,
-  files: readonly SuiteFile[],
+  members: readonly Carried[],
 ): Promise<Verdict[]> {
   const verdicts: Verdict[] = [];
-  for (const file of files) {
-    const member = { file, document: readAtifFile(file.path).document };
-    for (const turn of [["--turn", file.entry.turn.text], ["--compact"]]) {
+  for (const member of members) {
+    for (const turn of [["--turn", member.file.entry.turn.text], ["--compact"]]) {
       verdicts.push(...(await requestModes(cli, ref, profile, member, turn)));
     }
   }
+  verdicts.push(...undroppedSuite(members.map((member) => member.dropped)));
 
   return verdicts;
 }
@@ -706,7 +685,7 @@ for (const subject of RUNS) {
   }
 
   test(
-    `${title}: prefetch under a fence and a second build that agrees, the round trips, request in its three modes, each other pinned harness's session converted into it, and its rows in GAPS.md`,
+    `${title}: prefetch under a fence and a second build that agrees, the round trips, request in its three modes on each member as given, dropping what the store refuses, each other pinned harness's session converted into it, and its rows in GAPS.md`,
     async () => {
       const timings: Timing[] = [];
       const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
