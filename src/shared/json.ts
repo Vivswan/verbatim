@@ -13,3 +13,14 @@ export interface JsonObject {
 export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/** The JSON object a text encodes, or nothing when it encodes anything else; each caller picks its own fallback. */
+export function parsedObject(text: string): JsonObject | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+
+    return isJsonObject(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}

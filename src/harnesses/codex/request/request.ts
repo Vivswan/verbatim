@@ -43,7 +43,7 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import { type InjectedKind, PASSTHROUGH_KEY, type PartExtension } from "../harness/records.ts";
 import {
@@ -51,7 +51,6 @@ import {
   extensionOf,
   injectedOpening,
   keptExtension,
-  parsedObject,
   threadIdOf,
 } from "../session/util.ts";
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
@@ -922,20 +921,6 @@ function isBaseStep(step: Step): boolean {
   return base;
 }
 
-// The neutral request holds a call's arguments as an object; text that encodes anything else has no place in it.
-function checkArguments(items: readonly JsonObject[]): void {
-  for (const item of items) {
-    if (item.type !== "function_call") continue;
-
-    const text = String(item.arguments);
-    if (parsedObject(text) === undefined) {
-      throw new Error(
-        `call "${String(item.call_id)}" carries arguments that are not a JSON object (${text}); the neutral request cannot carry them, so use --live`,
-      );
-    }
-  }
-}
-
 // The base item is the live one with the trajectory's text when it has one, under the id Codex derives for the
 // thread: the v5 UUID of the text under the v5 UUID of the thread id in the OID namespace (`thread-context-ids`).
 function baseItem(
@@ -1160,7 +1145,6 @@ export function deriveRequest(
     context: keptExtension(document, trajectory.trajectory_id)?.rollout.lines ?? [],
   });
   const history = historyItems(trajectory, builder);
-  checkArguments(history.map((entry) => entry.item));
   const delta = deltaBlocks(document, trajectory, profile, placement);
   const developer = injectedItem(profile, "developer", delta.developer);
   const user = injectedItem(profile, "user", delta.user);

@@ -1,8 +1,7 @@
 // What the session modules share: the verbatim extension of any holder, the thread id a trajectory id becomes,
 // the one rule that tells a harness block from a person's text (the reader applies it to a line, the writer and
-// the derivation to a step's parts), the one source of a trajectory's base instructions, the one reading of a
-// call's arguments text, the one reading of an image URL, the one reading of a command output's exit line, and
-// where a thread's rollout goes.
+// the derivation to a step's parts), the one source of a trajectory's base instructions, the one reading of an
+// image URL, the one reading of a command output's exit line, and where a thread's rollout goes.
 
 import { join } from "node:path";
 import { v5, validate } from "uuid";
@@ -14,8 +13,6 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
 import { parseTimestamp, utcMs } from "../../../atif/document/util.ts";
-import type { JsonObject } from "../../../shared/json.ts";
-import { isJsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import {
   type InjectedKind,
@@ -83,17 +80,6 @@ export function injectedOpening(kind: Exclude<InjectedKind, "base_instructions">
   if (found === undefined) throw new Error(`no opening is known for the ${kind} block`);
 
   return found[0];
-}
-
-/** The JSON object a text encodes, or nothing when it encodes anything else; each caller picks its own fallback. */
-export function parsedObject(text: string): JsonObject | undefined {
-  try {
-    const value: unknown = JSON.parse(text);
-
-    return isJsonObject(value) ? (value as JsonObject) : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** What decides whether a part is a harness block: whose item it is, whether its line retains a source, its text. */

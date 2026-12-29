@@ -3,8 +3,16 @@
 // kept for fidelity, the content and arguments spellings every provider shares, and the data URL form two
 // providers use for an inline image.
 import { isDeepStrictEqual } from "node:util";
-import { isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts";
-import type { Extras, ImageSource, Metrics, Part, ResultPart, Role } from "./records.ts";
+import { isJsonObject, type JsonObject, type JsonValue, parsedObject } from "../shared/json.ts";
+import type {
+  Extras,
+  ImageSource,
+  Metrics,
+  Part,
+  ResultPart,
+  Role,
+  ToolCallArguments,
+} from "./records.ts";
 
 const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
 
@@ -272,34 +280,42 @@ export function optionalContent<T>(
   return read.optionalList(key)?.map(parseBlock);
 }
 
-/** A tool call's arguments as the object their JSON text encodes; the text itself stays with the extras. */
-export function parseArguments(text: JsonValue | undefined, context: string): JsonObject {
-  if (typeof text !== "string") throw new Error(`${context}: arguments must be JSON text`);
+/**
+ * A call's arguments off its reader, in the form the text takes: the object it encodes, the text left in the
+ * extras for render to write back as it was; else the text itself as the model wrote it, taken off the reader.
+ */
+export function readArguments(read: WireReader, id: string): ToolCallArguments {
+  const text = read.peek("arguments");
+  if (typeof text !== "string") throw new Error(`call "${id}": arguments must be a string`);
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error(`${context}: arguments are not JSON`);
-  }
+  const parsed = parsedObject(text);
+  if (parsed !== undefined) return { arguments: parsed };
 
-  if (!isJsonObject(parsed)) throw new Error(`${context}: arguments must encode an object`);
+  read.skip("arguments");
 
-  return parsed;
+  return { arguments_text: text };
 }
 
+/** The refusal of a dialect that carries arguments as an object alone, naming the call whose arguments are text. */
+export function argumentsTextRefusal(dialect: string, id: string): Error {
+  return new Error(
+    `${dialect}: call "${id}" carries arguments that are not a JSON object; only the Responses dialect carries the text`,
+  );
+}
+
+// A nesting past the comparison's stack renders afresh rather than failing the request.
 function encodes(text: string, arguments_: JsonObject): boolean {
   try {
-    return isDeepStrictEqual(JSON.parse(text), arguments_);
+    return isDeepStrictEqual(parsedObject(text), arguments_);
   } catch {
     return false;
   }
 }
 
 /**
- * The arguments as JSON text, and the extras without the kept text: the provider's own text while it still encodes
- * the arguments, since a fresh encoding would lose its spacing and any integer past 2^53; a fresh encoding when the
- * part was built or changed.
+ * An object's arguments as JSON text, and the extras without the kept text: the provider's own text while it still
+ * encodes the object, since a fresh encoding would lose its spacing and the precision of an integer outside the
+ * safe range; a fresh encoding when the part was built or changed.
  */
 export function argumentsText(
   arguments_: JsonObject,

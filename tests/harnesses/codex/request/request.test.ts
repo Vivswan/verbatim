@@ -911,8 +911,25 @@ test("the caller's model slot sets the request's model; without one the trajecto
   expect(derive(RECORDED)).toBe("example-model");
 });
 
-test("a call whose arguments are not an object, and a base instructions step carrying any other part, are refused by name", async () => {
+test("a call whose arguments the model wrote as something other than an object is sent as Codex sent it: the kept text, byte for byte", async () => {
   const raw = await read(join(FIXTURES, "raw-arguments.jsonl"));
+  const request = deriveRequest(raw, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+  const call = request.messages
+    ?.flatMap((message) => message.parts)
+    .find((part) => part.type === "tool_call");
+
+  expect(call).toMatchObject({ id: "call_1", arguments_text: "not json" });
+  expect(inputOf(request).find((item) => item.call_id === "call_1")).toStrictEqual({
+    type: "function_call",
+    status: "completed",
+    id: "fc_0001",
+    name: "exec_command",
+    arguments: "not json",
+    call_id: "call_1",
+  });
+});
+
+test("a base instructions step carrying any other part is refused by name", async () => {
   const widened = withSteps(await read(join(FIXTURES, "text-turn.jsonl")), (steps) =>
     steps.map((step, index) =>
       index === 0
@@ -921,9 +938,6 @@ test("a call whose arguments are not an object, and a base instructions step car
     ),
   );
 
-  expect(() =>
-    deriveRequest(raw, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
-  ).toThrow('call "call_1" carries arguments that are not a JSON object ([1, 2])');
   expect(() =>
     deriveRequest(widened, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
   ).toThrow("the base instructions step carries parts past the base text");

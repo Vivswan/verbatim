@@ -27,15 +27,16 @@ import {
 } from "./records.ts";
 import {
   argumentsText,
+  argumentsTextRefusal,
   bareText,
   compact,
   imageSourceFromUrl,
   nestedRest,
   neutralRole,
-  parseArguments,
   parseOpenaiUsage,
   partGroups,
   partRuns,
+  readArguments,
   renderOpenaiUsage,
   requiredContent,
   splitExtras,
@@ -141,10 +142,11 @@ function parseToolCall(value: JsonValue): ToolCallPart | OpaquePart {
   read.skip("type");
   const call = new WireReader(read.object("function"), `tool call ${id}`);
   const name = call.string("name");
-  const arguments_ = parseArguments(call.peek("arguments"), `tool call ${id}`);
+  const arguments_ = readArguments(call, id);
+  if (arguments_.arguments_text !== undefined) throw argumentsTextRefusal("chat", id);
 
   return withExtras(
-    { type: "tool_call", id, name, arguments: arguments_ },
+    { type: "tool_call", id, name, ...arguments_ },
     nestedRest(read, "function", call),
   );
 }
@@ -286,6 +288,8 @@ function renderContent(parts: readonly ContentPart[]): JsonValue {
 
 function renderToolCall(part: ToolCallPart | OpaquePart): JsonObject {
   if (part.type === "opaque") return part.body;
+
+  if (part.arguments_text !== undefined) throw argumentsTextRefusal("chat", part.id);
 
   const [fnExtras, extras] = splitExtras(part.extras, "function");
   const [arguments_, fnRest] = argumentsText(part.arguments, fnExtras);

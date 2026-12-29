@@ -110,13 +110,6 @@ const SUITE_BODIES: { readonly [N in DialectName]: Omit<Suite, "dialect"> } = {
       input_tokens_details: { cached_tokens: "10" },
     },
     refusals: [
-      [
-        "a function call whose arguments are not JSON",
-        {
-          model: "m",
-          input: [{ type: "function_call", call_id: "c", name: "n", arguments: "{" }],
-        },
-      ],
       ["a null model", { model: null, input: [] }],
       ["a null input, which is optional but not nullable", { model: "m", input: null }],
       [
@@ -453,7 +446,9 @@ test("tool call arguments render as the provider's own text, and freshly once a 
   const parsed = openaiResponses.parse(wire, HARNESS);
   const [message] = parsed.messages ?? [];
   const [call] = message?.parts ?? [];
-  if (call?.type !== "tool_call") throw new Error("expected a tool call part");
+  if (call?.type !== "tool_call" || call.arguments === undefined) {
+    throw new Error("expected a tool call part in the object form");
+  }
 
   const changed: Request = {
     ...parsed,
@@ -465,6 +460,28 @@ test("tool call arguments render as the provider's own text, and freshly once a 
     { type: "function_call", call_id: "c", name: "n", arguments: '{"id":1}' },
   ]);
 });
+
+test.each(["not json", "[1, 2]"])(
+  "arguments the model wrote as %j, which encode no object, ride as that text: the Responses shape sends it as written, the other two refuse the call by its id",
+  (text) => {
+    const wire = {
+      model: "m",
+      input: [{ type: "function_call", call_id: "c", name: "n", arguments: text }],
+    };
+    const parsed = openaiResponses.parse(wire, HARNESS);
+
+    expect(parsed.messages?.[0]?.parts).toStrictEqual([
+      { type: "tool_call", id: "c", name: "n", arguments_text: text },
+    ]);
+    expect(openaiResponses.render(parsed)).toStrictEqual(wire);
+    expect(() => anthropic.render(parsed)).toThrow(
+      'anthropic: call "c" carries arguments that are not a JSON object',
+    );
+    expect(() => openaiChat.render(parsed)).toThrow(
+      'chat: call "c" carries arguments that are not a JSON object',
+    );
+  },
+);
 
 test("an own __proto__ key on the wire survives as an extra instead of setting a prototype", () => {
   const wire = JSON.parse('{"model":"m","input":[],"__proto__":{"polluted":true}}');

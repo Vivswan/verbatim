@@ -61,7 +61,13 @@ function barePart(part: Part): unknown {
     case "image":
       return { type: "image", source: part.source };
     case "tool_call":
-      return { type: "tool_call", id: part.id, name: part.name, arguments: part.arguments };
+      return compact({
+        type: "tool_call",
+        id: part.id,
+        name: part.name,
+        arguments: part.arguments,
+        arguments_text: part.arguments_text,
+      });
     case "tool_result":
       return compact({
         type: "tool_result",

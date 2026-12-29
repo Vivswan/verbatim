@@ -132,6 +132,7 @@ export type {
   SystemOrigin,
   TextPart,
   Tool,
+  ToolCallArguments,
   ToolCallPart,
   ToolResultPart,
 } from "../request/records.ts";

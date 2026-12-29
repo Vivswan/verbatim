@@ -335,7 +335,7 @@ test("arguments the model wrote as something other than an object read as none, 
   const [action] = steps[4]?.actions ?? [];
 
   expect(action?.arguments).toBeUndefined();
-  expect(ext<StepExtension>(steps[4])?.items[0]?.item).toMatchObject({ arguments: "[1, 2]" });
+  expect(ext<StepExtension>(steps[4])?.items[0]?.item).toMatchObject({ arguments: "not json" });
   // An output part keeps nothing of its own, so it carries no record: a namespace holds a record or nothing.
   expect(action?.output).toEqual([{ type: "text", text: "done" }]);
 });

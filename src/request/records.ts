@@ -54,15 +54,24 @@ export interface TextPart {
   readonly extras?: Extras;
 }
 
-/** The model's call of a tool, with its arguments as the object they encode. */
-export interface ToolCallPart {
+/**
+ * A call's arguments in one of two forms, never both: `arguments`, the object the model's text encodes; or
+ * `arguments_text`, that text itself where it encodes no object (a text that encodes one is the object form on
+ * parse). The Responses dialect sends the text as the model wrote it; the other two take the object form alone
+ * and refuse such a call by its id.
+ */
+export type ToolCallArguments =
+  | { readonly arguments: JsonObject; readonly arguments_text?: never }
+  | { readonly arguments?: never; readonly arguments_text: string };
+
+/** The model's call of a tool: its id, its tool's name, and its arguments in one of the two forms. */
+export type ToolCallPart = {
   readonly type: "tool_call";
   readonly id: string;
   readonly name: string;
-  readonly arguments: JsonObject;
   readonly origin?: Origin;
   readonly extras?: Extras;
-}
+} & ToolCallArguments;
 
 /** The result handed back for one tool call; `parts` is absent where the provider's result carried no content. */
 export interface ToolResultPart {

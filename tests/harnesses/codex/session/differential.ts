@@ -38,7 +38,6 @@ import { expectedUnsupported } from "./expected.ts";
 const KNOWN_REFUSALS = [
   /^base instructions differ/,
   /^the base instructions step carries parts past the base text/,
-  /carries arguments that are not a JSON object/,
 ];
 // The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
 // string, and the installation id of a home Codex has not written one into (the fixture placement has none).

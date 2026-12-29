@@ -26,7 +26,7 @@ import {
 } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { isPresent } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject, parsedObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import type {
   Conversation,
@@ -76,19 +76,6 @@ function textPart(text: string): TextPart {
   return { type: "text", text };
 }
 
-// agy keeps the arguments as JSON text; `{}` stays an empty object, and a call without the text carries none.
-function parseArguments(call: StoredToolCall): JsonObject | undefined {
-  if (call.arguments_json === undefined || call.arguments_json === "") return undefined;
-
-  try {
-    const parsed: unknown = JSON.parse(call.arguments_json);
-
-    return isJsonObject(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function errorOf(payload: StepPayload): ErrorDetails | undefined {
   return payload.error ?? payload.error_message?.error;
 }
@@ -107,7 +94,8 @@ function errorInfo(payload: StepPayload): ErrorInfo | undefined {
 
 function actionOf(call: StoredToolCall, result: StoredStep | undefined): Action {
   const action: Mutable<Action> = { action_id: call.id, name: call.name };
-  const parsed = parseArguments(call);
+  // agy keeps the arguments as JSON text; `{}` stays an empty object, and a call without the text carries none.
+  const parsed = call.arguments_json === undefined ? undefined : parsedObject(call.arguments_json);
   if (parsed !== undefined) action.arguments = parsed;
   if (result === undefined) return action;
 

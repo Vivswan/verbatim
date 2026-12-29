@@ -13,7 +13,12 @@ import { v5 } from "uuid";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type { Action, MediaPart, ReasoningPart, Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import {
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+  parsedObject,
+} from "../../../shared/json.ts";
 import {
   type ActionExtension,
   type CompactionExtension,
@@ -26,7 +31,7 @@ import {
   type ResponseItem,
   type StepExtension,
 } from "../harness/records.ts";
-import { blobDataUrl, extensionOf, imageCarriage, parsedObject } from "../session/util.ts";
+import { blobDataUrl, extensionOf, imageCarriage } from "../session/util.ts";
 import {
   boundElements,
   type ItemSlot,

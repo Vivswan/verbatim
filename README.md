@@ -139,6 +139,8 @@ System blocks pair by sequence by their texts alone: the same, else the closest 
 +++ messages[2].content[0].content (step 2, action call_1)	live
 ```
 
+A call carries `arguments`, the object the model's text encodes, or `arguments_text`, that text itself where it encodes no object (`not json`), never both; the Responses dialect sends the text as the model wrote it, and the Anthropic and chat dialects take the object form alone and refuse such a call by its id.
+
 `params` holds what the dialects share: `max_tokens`, `stream`, `reasoning`, and `temperature`, which the two OpenAI dialects take; any other provider key rides in the nearest record's `extras`, so a rendered body differs from the parsed one only in key order.
 
 The Anthropic Messages API (version 2026-10-21) takes no sampling parameters: a `temperature`, `top_k`, or `top_p` on an Anthropic body stays in `params.extras` and renders back unchanged, and a neutral `temperature` renders only in the OpenAI shapes.

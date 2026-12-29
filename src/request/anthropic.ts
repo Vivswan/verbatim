@@ -23,6 +23,7 @@ import {
   withExtras,
 } from "./records.ts";
 import {
+  argumentsTextRefusal,
   bareText,
   compact,
   hasExtras,
@@ -273,6 +274,8 @@ function renderPart(part: Part): JsonObject {
     case "image":
       return renderImage(part);
     case "tool_call":
+      if (part.arguments_text !== undefined) throw argumentsTextRefusal("anthropic", part.id);
+
       return wire(
         { type: "tool_use", id: part.id, name: part.name, input: part.arguments },
         part.extras,

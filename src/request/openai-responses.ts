@@ -34,10 +34,10 @@ import {
   hasExtras,
   imageSourceFromUrl,
   neutralRole,
-  parseArguments,
   parseOpenaiUsage,
   partGroups,
   partRuns,
+  readArguments,
   renderOpenaiUsage,
   requiredContent,
   takeRetained,
@@ -105,9 +105,8 @@ function parseFunctionCall(read: WireReader): Message {
   read.skip("type");
   const id = read.string("call_id");
   const name = read.string("name");
-  const arguments_ = parseArguments(read.peek("arguments"), `function_call ${id}`);
   const call: ToolCallPart = withExtras(
-    { type: "tool_call", id, name, arguments: arguments_ },
+    { type: "tool_call", id, name, ...readArguments(read, id) },
     read.rest(),
   );
 
@@ -298,7 +297,10 @@ function renderToolResult(part: ToolResultPart): JsonObject {
 }
 
 function renderToolCall(part: ToolCallPart): JsonObject {
-  const [arguments_, extras] = argumentsText(part.arguments, part.extras);
+  const [arguments_, extras] =
+    part.arguments_text === undefined
+      ? argumentsText(part.arguments, part.extras)
+      : [part.arguments_text, part.extras ?? {}];
 
   return wire(
     { type: "function_call", call_id: part.id, name: part.name, arguments: arguments_ },
