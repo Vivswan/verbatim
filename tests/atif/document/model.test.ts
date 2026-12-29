@@ -43,12 +43,16 @@ function documentOf(...trajectories: TrajectoryWithSteps[]): AtifTrajectory {
   };
 }
 
-test("the root is the trajectory with no parent, wherever it sits; the first when every one has a parent", () => {
+test("the root is the first trajectory whose parent is absent or not in the document, wherever it sits", () => {
   const child = trajectory("child", "child-model", [], "root");
   const root = trajectory("root", "root-model", []);
+  // A continuation whose parent sits in another document, and its own subagent before it.
+  const continuation = trajectory("continuation", "continuation-model", [], "elsewhere");
+  const subagent = trajectory("subagent", "subagent-model", [], "continuation");
 
   expect(rootTrajectory(documentOf(child, root)).trajectory_id).toBe("root");
   expect(rootTrajectory(documentOf(child)).trajectory_id).toBe("child");
+  expect(rootTrajectory(documentOf(subagent, continuation)).trajectory_id).toBe("continuation");
   expect(() => rootTrajectory(documentOf())).toThrow(UnwritableDocumentError);
   expect(() => rootTrajectory(documentOf())).toThrow(
     "verbatim cannot write the document: the document holds no trajectory",

@@ -85,6 +85,10 @@ const NO_MESSAGE =
 const NEITHER_SUMMARY_NOR_ERROR =
   "a compaction row holds a summary, or an error when it failed; this step has neither";
 
+/** Why the root trajectory's parent link has no row. */
+export const ROOT_WITH_PARENT =
+  "the session the writer opens for the root names no parent, and this root names one outside the document; without the field the root writes as a session of its own";
+
 /** Why an action no part of its step names has no row. */
 export const UNNAMED_ACTION =
   "it has no part in the step's content; the store places a call by its part, so an unnamed call has no position";

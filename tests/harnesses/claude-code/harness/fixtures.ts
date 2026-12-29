@@ -5,6 +5,7 @@ import { expect } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
@@ -136,10 +137,16 @@ export function writeChecked(
     expect(violationsOf(path, written.paths[0])).toEqual([]);
   }
 
-  document.trajectory.trajectories.forEach((trajectory, index) => {
+  // The writer puts the session's file first and each sidechain's after it in document order, wherever the
+  // session sits in the document.
+  const main = rootTrajectory(document.trajectory);
+  const sidechains = files.slice(1);
+  for (const trajectory of document.trajectory.trajectories) {
     const one = { ...document.trajectory, trajectories: [trajectory] };
-    expect(contentViolationsOf(one, files[index] ?? "")).toEqual([]);
-  });
+    const file = trajectory === main ? files[0] : sidechains.shift();
+    expect(contentViolationsOf(one, file ?? "")).toEqual([]);
+  }
+  expect(sidechains).toEqual([]);
 
   return written;
 }

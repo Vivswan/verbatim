@@ -974,7 +974,7 @@ test("a child trajectory whose id is not well formed goes whole with the session
   };
   const own = (): unknown => unsupportedFields(rootUnspelled.trajectory, rootUnspelled.blobs);
   expect(own).toThrow(
-    "opencode cannot write trajectories[0].trajectory_id: the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session",
+    "opencode cannot write trajectory_id: the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session",
   );
   await inScratch("root-unspelled", async (root) => {
     const thrown = await write(rootUnspelled, PROFILE, { home: root, workspace: WORKSPACE }).then(

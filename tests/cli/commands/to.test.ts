@@ -327,7 +327,7 @@ test("a document no drop makes writable exits 1 with the writer's message, nothi
   expect(outcome.code).toBe(1);
   expect(outcome.stdout).toBe("");
   expect(outcome.stderr).toBe(
-    "verbatim to: opencode cannot write trajectories[0].trajectory_id: the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session\n",
+    "verbatim to: opencode cannot write trajectory_id: the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session\n",
   );
   expect(existsSync(home)).toBe(false);
 });

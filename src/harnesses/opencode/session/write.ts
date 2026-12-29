@@ -26,7 +26,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Blobs } from "../../../atif/document/blobs.ts";
-import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -85,7 +85,7 @@ import {
   unfinishedAs,
   usageAsRead,
 } from "../harness/records.ts";
-import { isRoot, unsupportedFields } from "./unsupported.ts";
+import { unsupportedFields } from "./unsupported.ts";
 import { checkSchema, databasePath } from "./util.ts";
 
 const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -1241,7 +1241,7 @@ function writeSession(
  *
  * @returns the root session's id and the database file
  * @throws {UnsupportedFieldsError} every field the store has no home for, by its path, before anything is created
- * @throws {UnwritableDocumentError} a document no drop makes writable (no root, an unspelled root id), before anything is created
+ * @throws {UnwritableDocumentError} a document no drop makes writable (no trajectory, an unspelled root id), before anything is created
  * @throws {Error} after the open: a session id already in the store, or a missing exemplar; a store this write created is removed
  */
 export async function write(
@@ -1250,17 +1250,7 @@ export async function write(
   target: SessionTarget,
 ): Promise<SessionFiles> {
   const { trajectory, blobs } = document;
-  // An empty document is the shared unwritable error, the one the CLI's workspace default raises too; a document
-  // of trajectories with no root among them is the writer's own.
-  rootTrajectory(trajectory);
-  const root = trajectory.trajectories.find(isRoot);
-  if (root === undefined) {
-    throw new UnwritableDocumentError(
-      "an OpenCode session is one root trajectory; the document has none",
-      { harness: HARNESS_NAME },
-    );
-  }
-
+  const root = rootTrajectory(trajectory);
   const refused = refusalOf(HARNESS_NAME, trajectory, (reduced) =>
     unsupportedFields(reduced, blobs),
   );

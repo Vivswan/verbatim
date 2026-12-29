@@ -2,7 +2,8 @@
 // the derivation refuse it by. One table, exercised on both paths, so a shape that slips past one of them while the
 // other refuses it shows up. The edited step is the second of the root trajectory: one action, named by its second
 // part. The writer names the path in the one grammar (the root bare); the derivation spells the step's path itself.
-import type { Action, Step } from "../../../../src/atif/document/records.ts";
+import { setIn } from "@thi.ng/paths";
+import type { Action, AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 
 /**
  * One refusal: how to derive the offending step from a sound agent step, the path under it, and why; where the
@@ -83,3 +84,21 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
     why: "it names action call_absent, which the step does not carry",
   },
 ];
+
+/**
+ * The root naming a parent, refused on write at its bare path and on derive under the root's own spelling, by one
+ * reason: the edit of the document, the field, and why.
+ */
+export const PARENTED_ROOT = {
+  edit: (trajectory: AtifTrajectory): AtifTrajectory => {
+    if (trajectory.trajectories.length === 0) throw new Error("the document has no trajectory");
+
+    return setIn(
+      trajectory,
+      ["trajectories", 0, "trajectory", "parent_trajectory_id"],
+      "ses_elsewhere",
+    );
+  },
+  path: "parent_trajectory_id",
+  why: "the session the writer opens for the root names no parent, and this root names one outside the document; without the field the root writes as a session of its own",
+};

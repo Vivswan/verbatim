@@ -30,7 +30,7 @@ import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { ACTION_REFUSALS } from "../harness/refusals.ts";
+import { ACTION_REFUSALS, PARENTED_ROOT } from "../harness/refusals.ts";
 import {
   buildStore,
   fixture,
@@ -507,29 +507,6 @@ test("a session already in the store is refused, and so is a document with two r
       "verbatim cannot write the document: the document holds no trajectory",
     );
     expect(existsSync(join(home, "rootless"))).toBe(false);
-    // A document of trajectories none of which is a root is the writer's own unwritable document.
-    const childrenOnly = await write(
-      {
-        ...FRESH,
-        trajectory: {
-          ...FRESH_TRAJECTORY,
-          trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({
-            ...entry,
-            trajectory: { ...entry.trajectory, parent_trajectory_id: "ses_elsewhere" },
-          })),
-        },
-      },
-      PROFILE,
-      { home: join(home, "children"), workspace: WORKSPACE },
-    ).then(
-      () => undefined,
-      (thrown: unknown) => thrown,
-    );
-    expect(childrenOnly).toBeInstanceOf(UnwritableDocumentError);
-    expect((childrenOnly as Error).message).toBe(
-      `${HARNESS_NAME} cannot write the document: an OpenCode session is one root trajectory; the document has none`,
-    );
-    expect(existsSync(join(home, "children"))).toBe(false);
     const twoRoots: SessionDocument = {
       blobs: FRESH.blobs,
       trajectory: {
@@ -542,6 +519,29 @@ test("a session already in the store is refused, and so is a document with two r
     };
     expect(refusedPaths(await refusalOf(twoRoots, join(home, "two")))).toEqual(["trajectories[1]"]);
     expect(existsSync(join(home, "two"))).toBe(false);
+    // A root naming a parent is refused at the field, as the other three harnesses refuse it, and a parentless
+    // trajectory after it goes whole as unreachable, the first candidate staying the session; dropped, the root
+    // is parentless and writes as the session.
+    const parentedCases: readonly (readonly [string, AtifTrajectory, string[]])[] = [
+      ["parented", PARENTED_ROOT.edit(FRESH_TRAJECTORY), [PARENTED_ROOT.path]],
+      ["mixed", PARENTED_ROOT.edit(twoRoots.trajectory), [PARENTED_ROOT.path, "trajectories[1]"]],
+    ];
+    for (const [name, trajectory, paths] of parentedCases) {
+      const refused = await refusalOf({ blobs: FRESH.blobs, trajectory }, join(home, name));
+      expect(refusedPaths(refused).toSorted()).toEqual(paths);
+      expect(
+        (refused as UnsupportedFieldsError).fields.find(
+          (field) => field.path === PARENTED_ROOT.path,
+        )?.why,
+      ).toBe(PARENTED_ROOT.why);
+      expect(existsSync(join(home, name))).toBe(false);
+      const less = await write(
+        { blobs: FRESH.blobs, trajectory: withoutFields(trajectory, paths) },
+        PROFILE,
+        { home: join(home, `${name}-less`), workspace: WORKSPACE },
+      );
+      expect(less.sessionId).toBe("ses_fresh00000000000000000000001");
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

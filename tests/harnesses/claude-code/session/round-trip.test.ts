@@ -4,17 +4,21 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { deleteIn, setIn, updateIn } from "@thi.ng/paths";
 import permutations from "just-permutations";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
+  ContentPart,
+  MediaPart,
   Step,
   TrajectoryWithSteps,
 } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import {
-  CHAIN_KINDS,
+  isChainRow,
+  type Row,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
@@ -27,6 +31,7 @@ import {
 } from "../../../../src/harnesses/contract/records.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
+  AGENT_ID,
   chained,
   derivedSession,
   FOREIGN_ATIF,
@@ -640,15 +645,22 @@ test("a response left with no model, its own or its trajectory's, is the unwrita
   });
 });
 
-// The session is the document's root, the one the shared grammar spells bare (the first trajectory with no
-// parent, else the first), so the walk and the writer never hold two notions of the main: a continuation and its
-// subagent, whatever else the document carries, write the subagent as the session, its parent links refused by
-// path and the continuation whole as no sidechain of it, in one pass, read back as reduced.
-/** The fixture as a continuation (a parent elsewhere) and its subagent, in that order. */
+// The session is the document's root as the shared rule spells it bare, so the walk and the writer hold one notion
+// of the main. The old rule promoted a subagent to the session when its continuation's parent was missing; now the
+// continuation is the session and the subagent its sidechain, the continuation's parent links by path and any
+// other trajectory whole, in one pass, read back as reduced.
+/** The fixture as a continuation (a parent elsewhere) and its subagent, the subagent first. */
 interface Parented {
   readonly document: SessionDocument;
   readonly subagent: TrajectoryWithSteps;
   readonly continuation: TrajectoryWithSteps;
+}
+
+function withTrajectoryList(
+  document: SessionDocument,
+  trajectories: readonly TrajectoryWithSteps[],
+): SessionDocument {
+  return setIn(document, ["trajectory", "trajectories"], trajectories);
 }
 
 function parented(): Parented {
@@ -656,130 +668,119 @@ function parented(): Parented {
   const [main, sidechain] = read.trajectory.trajectories;
   if (main === undefined || sidechain === undefined) throw new Error("no sidechain");
 
-  const continuation = {
-    ...main,
-    trajectory: {
-      ...main.trajectory,
-      parent_trajectory_id: "other-missing",
-      parent_reason: "continuation",
-    },
-  };
+  const continuation = updateIn(main, ["trajectory"], (trajectory) => ({
+    ...trajectory,
+    parent_trajectory_id: "other-missing",
+    parent_reason: "continuation",
+  }));
 
   return {
-    document: {
-      ...read,
-      trajectory: { ...read.trajectory, trajectories: [sidechain, continuation] },
-    },
+    document: withTrajectoryList(read, [sidechain, continuation]),
     subagent: sidechain,
     continuation,
   };
 }
 
-function withTrajectoryList(
-  document: SessionDocument,
-  trajectories: readonly TrajectoryWithSteps[],
-): SessionDocument {
-  return { ...document, trajectory: { ...document.trajectory, trajectories } };
+// The identities a file's chain rows carry, as `[isSidechain, agentId]` pairs: a session file's rows carry the
+// session's alone, whatever trajectory they were rendered from, and a sidechain file's its own.
+function chainIdentities(path: string): Set<string> {
+  return new Set(
+    rowsOf<Row>(path)
+      .filter(isChainRow)
+      .map((row) => JSON.stringify([row.isSidechain, row.agentId])),
+  );
 }
 
-const AUDIO = {
+// A second trajectory whose parent is not in the document, after the continuation: the rule's first candidate
+// stays the session, and this one is no sidechain of it.
+function secondRoot(subagent: TrajectoryWithSteps): TrajectoryWithSteps {
+  return {
+    ...setIn(subagent, ["trajectory", "parent_trajectory_id"], "other-missing"),
+    trajectory_id: "aaaa000000000002",
+  };
+}
+
+// The subagent with a text part appended to its first response, so that step renders fresh while the rest restore.
+function withAppendedText(subagent: TrajectoryWithSteps): TrajectoryWithSteps {
+  return updateIn(subagent, ["steps", 2, "content"], (content): ContentPart[] => [
+    ...(content ?? []),
+    { type: "text", text: "Appended." },
+  ]);
+}
+
+// The trajectory with its agent naming no model, so each response stands on its own model or none.
+function withoutAgentModel(entry: TrajectoryWithSteps): TrajectoryWithSteps {
+  return deleteIn(entry, ["trajectory", "agent", "model"]);
+}
+
+const AUDIO: MediaPart = {
   type: "audio",
   source: { uri: "https://example.com/a.wav", media_type: "audio/wav" },
 };
-// The session has no meta file, so the promoted subagent's retained meta goes by its path.
-const MAIN_META = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`;
 const PARENTED_CASES: readonly (readonly [
   string,
   (given: Parented) => SessionDocument,
   string[],
 ])[] = [
-  ["as given", ({ document }) => document, [MAIN_META]],
+  ["as given", ({ document }) => document, []],
   [
-    "with a second subagent of the continuation",
+    "with a second root after the continuation",
     ({ document, subagent }) =>
-      withTrajectoryList(document, [
-        ...document.trajectory.trajectories,
-        { ...subagent, trajectory_id: "aaaa000000000002" },
-      ]),
-    [MAIN_META, "trajectories[2]"],
+      withTrajectoryList(document, [...document.trajectory.trajectories, secondRoot(subagent)]),
+    ["trajectories[2]"],
   ],
   [
     "with a text part appended to the subagent's first response",
     ({ document, subagent, continuation }) =>
-      withTrajectoryList(document, [
-        {
-          ...subagent,
-          steps: subagent.steps.map((step, index) =>
-            index === 2
-              ? { ...step, content: [...(step.content ?? []), { type: "text", text: "Appended." }] }
-              : step,
-          ),
-        },
-        continuation,
-      ]),
-    [MAIN_META],
+      withTrajectoryList(document, [withAppendedText(subagent), continuation]),
+    [],
   ],
   [
     "with a record out of shape on the subagent",
     ({ document, subagent, continuation }) =>
       withTrajectoryList(document, [
-        {
-          ...subagent,
-          trajectory: {
-            ...subagent.trajectory,
-            extensions: {
-              [VERBATIM_EXTENSION_NAMESPACE]: {
-                ...subagent.trajectory.extensions?.[VERBATIM_EXTENSION_NAMESPACE],
-                record: { after: [] },
-              },
-            },
-          },
-        },
+        setIn(subagent, ["trajectory", "extensions", VERBATIM_EXTENSION_NAMESPACE, "record"], {
+          after: [],
+        }),
         continuation,
       ]),
-    [`extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`],
+    [`trajectories[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`],
   ],
   [
-    "with a response of no surviving block and no model at the continuation's first step",
+    "with a response of no surviving block and no model at the subagent's last response, neither agent naming one",
     ({ document, subagent, continuation }) =>
       withTrajectoryList(document, [
-        subagent,
-        {
-          ...continuation,
-          trajectory: { ...continuation.trajectory, agent: { name: "example-agent" } },
-          steps: [
-            { source: "agent", start_time: "2026-03-04T09:00:00.000Z", content: [AUDIO] },
-            ...continuation.steps.slice(1).map(({ model: _model, ...step }) => step),
-          ] as unknown as Step[],
-        },
+        updateIn(
+          withoutAgentModel(subagent),
+          ["steps", 4],
+          (step): Step => ({ source: "agent", start_time: step.start_time, content: [AUDIO] }),
+        ),
+        withoutAgentModel(continuation),
       ]),
-    [MAIN_META],
+    ["trajectories[0].steps[4]"],
   ],
   [
     "with a step refused whole carrying the response id of the step before it",
     ({ document, subagent, continuation }) =>
       withTrajectoryList(document, [
         subagent,
-        {
-          ...continuation,
-          steps: continuation.steps.map((step, index) =>
-            index === 4
-              ? ({
-                  ...step,
-                  source: "agent",
-                  content: [{ type: "reasoning", reasoning: { signature: "c2ln" } }],
-                  metrics: { input_tokens: 1, output_tokens: 1, response_id: "msg_001" },
-                } as unknown as Step)
-              : step,
-          ),
-        },
+        updateIn(
+          continuation,
+          ["steps", 13],
+          (step): Step => ({
+            ...step,
+            source: "agent",
+            content: [{ type: "reasoning", reasoning: { signature: "c2ln" } }],
+            metrics: { input_tokens: 1, output_tokens: 1, response_id: "msg_005" },
+          }),
+        ),
       ]),
-    [MAIN_META],
+    ["steps[13]"],
   ],
 ];
 
 test.each(PARENTED_CASES)(
-  "a continuation and its subagent write the subagent as the session in one pass, %s",
+  "a continuation and its subagent write the continuation as the session and the subagent as its sidechain in one pass, %s",
   async (name, edit, also) => {
     const given = edit(parented());
     const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
@@ -788,14 +789,7 @@ test.each(PARENTED_CASES)(
         writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
       ).map((field) => field.path);
       expect(refused.toSorted()).toEqual(
-        [
-          "parent_trajectory_id",
-          "parent_reason",
-          "parent_action_id",
-          "parent_step_id",
-          "trajectories[1]",
-          ...also,
-        ].toSorted(),
+        ["parent_trajectory_id", "parent_reason", ...also].toSorted(),
       );
 
       const { reduced } = expectOnePass(walk, given.trajectory, name);
@@ -803,20 +797,52 @@ test.each(PARENTED_CASES)(
         home: join(home, "reduced"),
         workspace: WORKSPACE,
       });
-      const back = readSession(written.paths[0] ?? "").trajectory;
-      expect(back.trajectories.map((entry) => entry.steps.length)).toEqual(
-        reduced.trajectories.map((entry) => entry.steps.length),
-      );
-      // The session's rows carry the session's identity alone, whatever file they were rendered from.
-      const sides = rowsOf<StoreRow>(written.paths[0] ?? "")
-        .filter((row) => (CHAIN_KINDS as readonly string[]).includes(String(row.type)))
-        .map((row) => [row.isSidechain, row.agentId]);
-      expect(new Set(sides.map((side) => JSON.stringify(side)))).toEqual(
+      const stepsById = (document: AtifTrajectory) =>
+        new Map(document.trajectories.map((entry) => [entry.trajectory_id, entry.steps.length]));
+      expect(stepsById(readSession(written.paths[0] ?? "").trajectory)).toEqual(stepsById(reduced));
+      expect(chainIdentities(written.paths[0] ?? "")).toEqual(
         new Set([JSON.stringify([false, undefined])]),
+      );
+      expect(chainIdentities(sidechainPathOf(written.paths))).toEqual(
+        new Set([JSON.stringify([true, AGENT_ID])]),
       );
     });
   },
 );
+
+// A subagent alone is the session, by the same rule: its four parent links go by their bare paths, and so does
+// its retained meta, since the session has no meta file to hold it; its rows, restored or rendered fresh (the
+// appended text), shed the agent id they were read with.
+test("a subagent alone is the session, its parent links and its retained meta refused by their bare paths", async () => {
+  const { document, subagent } = parented();
+  const alone = withTrajectoryList(document, [withAppendedText(subagent)]);
+  const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, alone.blobs);
+  await withScratch((home) => {
+    const refused = refusedFields(() =>
+      writeSession(alone, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+    ).map((field) => field.path);
+    expect(refused.toSorted()).toEqual(
+      [
+        "parent_trajectory_id",
+        "parent_reason",
+        "parent_action_id",
+        "parent_step_id",
+        `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.meta`,
+      ].toSorted(),
+    );
+
+    const { reduced } = expectOnePass(walk, alone.trajectory, "a subagent alone");
+    const written = writeChecked({ ...alone, trajectory: reduced }, profile(), {
+      home: join(home, "reduced"),
+      workspace: WORKSPACE,
+    });
+    expect(written.paths).toHaveLength(1);
+    expect(readSession(written.paths[0] ?? "").trajectory.trajectories).toHaveLength(1);
+    expect(chainIdentities(written.paths[0] ?? "")).toEqual(
+      new Set([JSON.stringify([false, undefined])]),
+    );
+  });
+});
 
 // A document with no trajectory has nothing the store could write; the shared error, as the CLI reports a refusal.
 test("a document with no trajectory is the unwritable-document error", async () => {

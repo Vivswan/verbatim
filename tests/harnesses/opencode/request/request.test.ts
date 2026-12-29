@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
-import { modelOf } from "../../../../src/atif/document/model.ts";
+import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
@@ -39,7 +39,7 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { gapRows } from "../../../helpers/gaps_rows.ts";
 import { vary } from "../../../helpers/variation.ts";
-import { ACTION_REFUSALS } from "../harness/refusals.ts";
+import { ACTION_REFUSALS, PARENTED_ROOT } from "../harness/refusals.ts";
 import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
 
 const PROFILE = fixture<Profile>("profile.json");
@@ -713,7 +713,7 @@ test("an action without a result gets no tool_result, and a non-image attachment
   );
 });
 
-test("the derivation refuses what the writer refuses: a forged blob key, a bare system step, a user step with a compaction", async () => {
+test("the derivation refuses what the writer refuses: a forged blob key, a bare system step, a user step with a compaction, a root naming a parent", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
@@ -764,6 +764,16 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
   expect(() =>
     wire(withSteps(place.document, [userCompaction]), { type: "compact" }, place),
   ).toThrow(refused);
+
+  const parented: SessionDocument = {
+    blobs: place.document.blobs,
+    trajectory: PARENTED_ROOT.edit(place.document.trajectory),
+  };
+  const parentedWire = () => wire(parented, { type: "user", text: "x" }, place);
+  expect(parentedWire).toThrow(UnwritableDocumentError);
+  expect(parentedWire).toThrow(
+    `${HARNESS_NAME} cannot write trajectories[0].trajectory.${PARENTED_ROOT.path}: ${PARENTED_ROOT.why}`,
+  );
 });
 
 // An unstable span is named by the token the store's grammar owns around it on both sides, with the kind of its

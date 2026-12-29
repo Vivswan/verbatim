@@ -1,6 +1,7 @@
 // Which trajectory a document is about, which model it names, and what a step is numbered, by one rule for every
-// reader: the root is the trajectory with no parent, the model is the one its agent names, else the one its last
-// step that names a model does, and a step's id is the trajectory's first step id plus the step's index.
+// reader: the root is the first trajectory whose parent is absent or not in the document, the model is the one its
+// agent names, else the one its last step that names a model does, and a step's id is the trajectory's first step
+// id plus the step's index.
 import type { AtifTrajectory, TrajectoryWithSteps } from "./records.ts";
 
 /**
@@ -31,17 +32,26 @@ export class UnwritableDocumentError extends Error {
 }
 
 /**
- * The document's root trajectory: the one with no parent, else the first.
+ * The document's root trajectory: the first whose parent is absent or names no trajectory of the document (a
+ * continuation whose parent sits elsewhere is the root, its subagents not), else the first, since every parent
+ * present is a cycle no reader produces.
  *
  * @throws {UnwritableDocumentError} the document holds no trajectory
  */
 export function rootTrajectory(document: AtifTrajectory): TrajectoryWithSteps {
-  const root =
-    document.trajectories.find((entry) => entry.trajectory.parent_trajectory_id === undefined) ??
-    document.trajectories[0];
-  if (root === undefined) throw new UnwritableDocumentError("the document holds no trajectory");
+  const [first] = document.trajectories;
+  if (first === undefined) throw new UnwritableDocumentError("the document holds no trajectory");
 
-  return root;
+  if (first.trajectory.parent_trajectory_id === undefined) return first;
+
+  const ids = new Set(document.trajectories.map((entry) => entry.trajectory_id));
+  const root = document.trajectories.find((entry) => {
+    const parent = entry.trajectory.parent_trajectory_id;
+
+    return parent === undefined || !ids.has(parent);
+  });
+
+  return root ?? first;
 }
 
 /**

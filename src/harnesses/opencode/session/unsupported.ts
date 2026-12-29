@@ -9,6 +9,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -63,6 +64,7 @@ import {
   modelSpelling,
   OPENCODE_VERSION,
   partIdentityOf,
+  ROOT_WITH_PARENT,
   recordedFileDigest,
   recordedMessageIds,
   refusal,
@@ -138,7 +140,7 @@ export const KNOWN = {
 const NO_FIELD = "the store has no field for it";
 const ALL_REFUSED = "none of its keys has a field, so the record goes whole";
 const UNREACHABLE =
-  "an OpenCode session is the first root trajectory and the sessions under it; this one hangs on nothing the reader walks";
+  "an OpenCode session is the root trajectory and the sessions under it; this one hangs on nothing the reader walks";
 const DUPLICATE_ID =
   "the store keys a session by its id, and a record the reader walks already carries this one";
 const MESSAGE_ID_FORM = `the store brands a message id with ${MESSAGE_ID_PREFIX} (2.6.7); this one opens otherwise`;
@@ -1032,11 +1034,6 @@ function refuseRecords(out: Out, document: AtifTrajectory, walked: ReadonlySet<n
   }
 }
 
-/** Whether a trajectory record is a root: it names no parent. */
-export function isRoot(entry: TrajectoryWithSteps): boolean {
-  return entry.trajectory.parent_trajectory_id === undefined;
-}
-
 // Whether the store keeps a session id as given: well formed, since the id column gives a lone surrogate back
 // replaced and every child names its parent by it; a child whose id is not goes whole with its descendants, and
 // a root whose id is not leaves nothing to write, which no path names, so it is the writer's own error.
@@ -1044,16 +1041,21 @@ function spelledId(entry: TrajectoryWithSteps): boolean {
   return uncarriedValue(entry.trajectory_id) === undefined;
 }
 
-// The records the reader walks, by position: the first root and every session under it through their parent
-// ids, each id once, since the store keys a session by it, and none under an id the store would not keep.
-function reachable(document: AtifTrajectory): Set<number> {
+/** The root's position and the positions the reader walks from it. */
+interface Reach {
+  readonly root: number;
+  readonly walked: ReadonlySet<number>;
+}
+
+// The records the reader walks, by position: the root and every session under it through their parent ids, each
+// id once, since the store keys a session by it, and none under an id the store would not keep.
+function reachable(document: AtifTrajectory): Reach {
   const walked = new Set<number>();
   const ids = new Set<string>();
-  const root = document.trajectories.findIndex(isRoot);
-  const first = document.trajectories[root];
-  if (first === undefined) return walked;
+  const first = rootTrajectory(document);
+  const root = document.trajectories.indexOf(first);
   if (!spelledId(first)) {
-    throw refusal(fieldPath("trajectories", root, "trajectory_id"), UNSPELLED_ROOT);
+    throw refusal(fieldPath(...trajectoryKeys(document, root), "trajectory_id"), UNSPELLED_ROOT);
   }
 
   walked.add(root);
@@ -1072,7 +1074,7 @@ function reachable(document: AtifTrajectory): Set<number> {
     }
   }
 
-  return walked;
+  return { root, walked };
 }
 
 // The store keys a message row by its id and brands it with msg_ (2.6.7); the ids a trajectory's records name
@@ -1109,16 +1111,16 @@ function unwalkedWhy(entry: TrajectoryWithSteps, walkedIds: ReadonlySet<string>)
 /**
  * Every field of the document the store has no home for, in document order: every retained record not of the
  * reader's shape, whole; the document's own records; each trajectory's header and steps, judged with the refused
- * records set aside; every record the reader would not walk from the first root, whole; and every leaf the
- * store's JSON would give back changed, by its path.
+ * records set aside; every record the reader would not walk from the root, whole; and every leaf the store's
+ * JSON would give back changed, by its path.
  *
- * @throws {UnwritableDocumentError} an agent step names no model and the trajectory names none, an attachment's
- *   blob does not hash to its digest, or the root's id is not well formed: the writer's own errors, which no path
- *   names
+ * @throws {UnwritableDocumentError} the document holds no trajectory (the shared error); an agent step names no
+ *   model and the trajectory names none, an attachment's blob does not hash to its digest, or the root's id is not
+ *   well formed: the writer's own errors, which no path names
  */
 export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): UnsupportedField[] {
   const out: Out = [];
-  const walked = reachable(given);
+  const { root, walked } = reachable(given);
   refuseRecords(out, given, walked);
   // A record refused whole is no record for the rest of the walk: it is set aside as named, so its owner renders
   // from the ATIF as one from elsewhere and what else sits under the namespace is walked on this pass; a record
@@ -1140,6 +1142,9 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
     }
 
     knownHeader(out, entry.trajectory, at);
+    if (index === root && entry.trajectory.parent_trajectory_id !== undefined) {
+      refuseField(out, [...at, "parent_trajectory_id"], ROOT_WITH_PARENT);
+    }
     for (const [position, step] of entry.steps.entries()) {
       knownStep(out, step, [...at, "steps", position], blobs, entry.trajectory.agent.model);
     }
