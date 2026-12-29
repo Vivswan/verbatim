@@ -161,7 +161,8 @@ test("a trajectory from another harness is written from the exemplars and keeps 
     const conversation = readConversation(written.paths[0] as string);
     const [user, planner, tool, reply] = conversation.steps;
 
-    expect(written.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+    // The document's session id is one plain path segment, which agy resumes as a conversation id, so it is kept.
+    expect(written.sessionId).toBe("sess-tool-action");
     expect(conversation.trajectory).toMatchObject({
       cascade_id: written.sessionId,
       trajectory_type: 4,
@@ -359,6 +360,123 @@ test("a header unchanged since read keeps its further workspace URIs, its trajec
       { workspace_folder_absolute_uri: `file://${WORKSPACE}`, repository: {} },
       { workspace_folder_absolute_uri: "file:///home/user/two", repository: {} },
     ]);
+  });
+});
+
+// agy 1.6.5 stamps a checkpoint with its ordinal, the previous checkpoint's row, and its own row (the zeros dropped),
+// measured on two compactions; a rendered checkpoint cloned the probe's start row and sections instead.
+test("rendered checkpoints carry their place by position: the row they end at, their ordinal, and the previous checkpoint's row", async () => {
+  const profile = await profileFixture();
+  const exchange = (text: string): Step[] => [
+    { source: "user", content: [{ type: "text", text }] },
+    {
+      source: "agent",
+      content: [{ type: "text", text: `Ok ${text}` }],
+      model: { name: "MODEL_PLACEHOLDER_M341" },
+    },
+  ];
+  const compaction = (summary: string): Step => ({ source: "system", compaction: { summary } });
+  const replaced = withSteps(reduced(fromAtifFixture("text-turn.atif.jsonl")), () => [
+    ...exchange("One."),
+    compaction("<summary>one</summary>"),
+    ...exchange("Two."),
+    compaction("<summary>two</summary>"),
+  ]);
+  // The fixture's totals were derived from its own steps, which are gone.
+  const document = withoutFields(replaced.trajectory, ["final_metrics"]);
+  await withScratch(async (dir) => {
+    const written = await writeTrajectory({ trajectory: document, blobs: new Map() }, profile, {
+      home: dir,
+      workspace: WORKSPACE,
+    });
+    const checkpoints = readConversation(written.paths[0] as string).steps.filter(
+      (step) => step.payload.type === "CORTEX_STEP_TYPE_CHECKPOINT",
+    );
+
+    expect(checkpoints.map((step) => step.columns.idx)).toEqual([2, 5]);
+    expect(checkpoints.map((step) => step.payload.checkpoint as Record<string, unknown>)).toEqual([
+      {
+        session_summary: "<summary>one</summary>",
+        captured_user_requests: [{ text: "One." }],
+        included_step_index_end: 2,
+        render_latest_checkpoint: true,
+      },
+      {
+        session_summary: "<summary>two</summary>",
+        captured_user_requests: [{ text: "One." }, { text: "Two." }],
+        checkpoint_index: 1,
+        included_step_index_start: 2,
+        included_step_index_end: 5,
+        render_latest_checkpoint: true,
+      },
+    ]);
+  });
+});
+
+// agy renders a user step's settings change from its `user_config` against its `last_user_config`, `from None` where
+// the last is absent (measured on 1.6.5: a written step after a checkpoint rendered the block); the exemplar is a
+// first step with no last, so every rendered user step after the first gets the exemplar's config as its last.
+test("a rendered user step after the first carries the exemplar's user_config as its last_user_config; the first carries none", async () => {
+  const profile = await profileFixture();
+  await withScratch(async (dir) => {
+    const document = await readTrajectory(fixtureDb(dir));
+    const fresh = { ...document, trajectory: withoutRecords(document.trajectory) };
+
+    const written = await writeTrajectory(fresh, profile, { home: dir, workspace: WORKSPACE });
+    const conversation = readConversation(written.paths[0] as string);
+    const users = conversation.steps
+      .filter((step) => step.payload.type === "CORTEX_STEP_TYPE_USER_INPUT")
+      .map((step) => step.payload.user_input);
+    const config = { planner_config: { plan_model: "MODEL_PLACEHOLDER_M341" } };
+
+    expect(users.map((input) => [input?.user_config, input?.last_user_config])).toEqual([
+      [config, undefined],
+      [config, config],
+    ]);
+  });
+});
+
+// agy stamps a `metadata_index` beside the three ids on some of its own steps; a restamp that rebuilt the identity
+// from the three ids alone dropped it.
+test("a kept step's identity keeps the metadata_index agy stamped, under the written conversation's ids and row", async () => {
+  const profile = await profileFixture();
+  await withScratch(async (dir) => {
+    const fixture = readFixture(CONVERSATION);
+    const source = join(dir, "indexed.db");
+    writeConversation(source, {
+      ...fixture,
+      steps: fixture.steps.map((step, idx) =>
+        idx === 1
+          ? {
+              ...step,
+              payload: {
+                ...step.payload,
+                metadata: {
+                  ...step.payload.metadata,
+                  source_trajectory_step_info: {
+                    trajectory_id: fixture.trajectory.trajectory_id,
+                    step_index: 1,
+                    cascade_id: fixture.trajectory.cascade_id,
+                    metadata_index: 7,
+                  },
+                },
+              },
+            }
+          : step,
+      ),
+    });
+    const document = await readTrajectory(source);
+
+    const written = await writeTrajectory(document, profile, { home: dir, workspace: WORKSPACE });
+    const conversation = readConversation(written.paths[0] as string);
+    const info = conversation.steps[1]?.payload.metadata?.source_trajectory_step_info;
+
+    expect(info).toEqual({
+      trajectory_id: conversation.trajectory.trajectory_id,
+      step_index: 1,
+      cascade_id: conversation.trajectory.cascade_id,
+      metadata_index: 7,
+    });
   });
 });
 
@@ -1078,7 +1196,7 @@ test("a step of a kind the reader never renders writes back unchanged, and refus
 
 // The id the derive writes into the prompt is the one the writer names the conversation by, so the two share one
 // rule: the session id, else the trajectory id, whichever is a UUID, else a minted one.
-test("a document with no session id is written under its trajectory id when that is a UUID, else under a minted one", async () => {
+test("a document with no session id is written under its trajectory id when that is one plain path segment, else under a minted one", async () => {
   const profile = await profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
@@ -1099,8 +1217,18 @@ test("a document with no session id is written under its trajectory id when that
       trajectory.trajectory_id,
     );
 
-    const minted = await writeTrajectory(
+    const plain = await writeTrajectory(
       withTrajectory({ ...unsessioned, trajectory_id: "fresh" }),
+      profile,
+      { home: join(dir, "plain"), workspace: WORKSPACE },
+    );
+    expect(plain.sessionId).toBe("fresh");
+    expect(readConversation(plain.paths[0] as string).trajectory.trajectory_id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+
+    const minted = await writeTrajectory(
+      withTrajectory({ ...unsessioned, trajectory_id: "not one/segment" }),
       profile,
       { home: join(dir, "minted"), workspace: WORKSPACE },
     );

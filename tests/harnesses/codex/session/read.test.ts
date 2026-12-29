@@ -162,7 +162,9 @@ test("a text turn: the harness's blocks are system steps marked by kind, the per
     system_instructions: "You are an example coding agent.",
   });
   expect(trajectory.trajectory.start_time).toBe("2026-03-04T09:00:00.000Z");
-  expect(trajectory.trajectory.end_time).toBe("2026-03-04T09:00:01.300Z");
+  // The end is the file's to derive from the steps (hydrate, as `from` runs it), never the trailing event lines'
+  // time: a declared end the steps do not reach would fail the rollup check on the way back in.
+  expect(trajectory.trajectory.end_time).toBeUndefined();
 });
 
 test("every line that is no item or usage record rides on the trajectory's extension in file order, with the file's name", async () => {

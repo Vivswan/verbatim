@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { v5, validate } from "uuid";
 import { sha256Urn } from "../../../atif/document/blobs.ts";
 import { dataUrlOf, isMediaType } from "../../../atif/document/data-url.ts";
-import type { Sha256Urn, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { Sha256Urn, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import {
   type ExtensionRecord,
   VERBATIM_EXTENSION_NAMESPACE,
@@ -19,6 +19,7 @@ import {
   type PartExtension,
   ROLLOUT_FILE_NAME,
   SESSIONS_DIR,
+  type TokenUsage,
   type TrajectoryExtension,
 } from "../harness/records.ts";
 
@@ -301,4 +302,18 @@ export function keptExtension(
   const record = document.trajectory.extensions.find((entry) => isKeptRecord(entry, id));
 
   return record?.extension.data as TrajectoryExtension | undefined;
+}
+
+/** A step's metrics as a usage record's counts; `total_tokens` is the input and output counts summed, as Codex sums them. */
+export function usageOf(step: Step): TokenUsage {
+  const metrics = step.metrics ?? {};
+
+  return {
+    input_tokens: metrics.input_tokens ?? 0,
+    cached_input_tokens: metrics.cache_read_tokens ?? 0,
+    cache_write_input_tokens: metrics.cache_write_tokens ?? 0,
+    output_tokens: metrics.output_tokens ?? 0,
+    reasoning_output_tokens: metrics.reasoning_tokens ?? 0,
+    total_tokens: (metrics.input_tokens ?? 0) + (metrics.output_tokens ?? 0),
+  };
 }

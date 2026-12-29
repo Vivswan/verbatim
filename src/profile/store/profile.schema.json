@@ -17,6 +17,7 @@
     "request",
     "exemplars",
     "side_calls",
+    "unstable_leaves",
     "derived_exact",
     "gaps"
   ],
@@ -146,6 +147,13 @@
         }
       }
     },
+    "unstable_leaves": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
     "derived_exact": {
       "type": "boolean"
     },
@@ -174,7 +182,18 @@
   },
   "$defs": {
     "slotName": {
-      "enum": ["cwd", "date", "model", "os", "home", "shell", "git", "token-budget", "timezone"]
+      "enum": [
+        "cwd",
+        "date",
+        "model",
+        "os",
+        "os-version",
+        "home",
+        "shell",
+        "git",
+        "token-budget",
+        "timezone"
+      ]
     },
     "span": {
       "type": "object",

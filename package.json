@@ -69,6 +69,7 @@
     "munkres": "2.1.1",
     "package-directory": "8.2.0",
     "protobufjs": "8.8.1",
+    "smol-toml": "1.9.1",
     "sort-keys": "6.0.1",
     "tar": "8.2.2",
     "uuid": "14.0.3",

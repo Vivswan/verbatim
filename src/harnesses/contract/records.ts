@@ -342,23 +342,24 @@ export interface Harness {
   /**
    * Where and how this harness prints a slot's canonical value: the text as it spells it (a date as
    * `Sun Dec 27 2026`, a git state as `yes`) and what it prints just before it (`Is directory a git repo: `),
-   * empty for a path it prints in many places; `undefined` for a slot this harness never prints, which the finder
-   * then never searches for, so a word of its prose that spells the value (`bash` in a tool's description) stays a
-   * word. The finder marks the spelling at its site alone and the derive fills with it; with no `slotSite`, the
-   * value itself is searched for and filled wherever it stands as a whole word.
+   * empty for a path it prints in many places; a second spelling (a workspace as its folder slug) is one more site
+   * under a `form`; none for a slot this harness never prints, which the finder then never searches for, so a word
+   * of its prose that spells the value (`bash` in a tool's description) stays a word. The finder marks each spelling
+   * at its site alone and the derive fills with it; with no `slotSite`, the value itself is searched for and filled
+   * wherever it stands as a whole word.
    */
-  slotSite?(name: SlotName, value: string): SlotSite | undefined;
+  slotSite?(name: SlotName, value: string): readonly SlotSite[];
 
   /**
    * What varies in a prompt or message text where the two probe runs disagreed: the span of the first run's text
    * the harness's own grammar owns around the variation (the whole timestamp or id, where the word diff cut out a
    * fragment such as the seconds of a clock) and its kind in the words of this harness's GAPS.md unstable rows
    * (`session-id`, `message-id`, `timestamp`). Both runs' texts come with their spans, so text that grew inside a
-   * token is told from text inserted beside one. `spanNamer` builds this from a rule list. The plug-in throws by
-   * name for a variation no grammar holds on both sides, which fails the build, since a variation no one can name
-   * is a finding and not a profile row.
+   * token is told from text inserted beside one. `spanNamer` builds this from a rule list. Nothing for a variation
+   * no grammar holds on both sides: in the cloned prompt that fails the build, since a variation no one can name is
+   * a finding and not a profile row; in a wire leaf the derivation recomputes it is left to the comparison.
    */
-  unstableSpan(variation: Variation): NamedSpan;
+  unstableSpan(variation: Variation): NamedSpan | undefined;
 
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)

@@ -120,6 +120,7 @@ test.skipIf(installed() === undefined)(
         directory: join(root, "log"),
         harness: { name: BINARY, version },
         turns: [turn("Noted."), turn(SUMMARY)],
+        callsBefore: 0,
       });
       const env = await launch.env({
         home,

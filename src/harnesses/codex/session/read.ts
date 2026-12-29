@@ -456,7 +456,6 @@ export async function read(path: string): Promise<SessionDocument> {
         system_instructions: meta.base_instructions?.text,
       }),
       start_time: meta.timestamp,
-      end_time: (rollout.lines.at(-1) ?? rollout.meta).timestamp,
     }),
     steps,
   };

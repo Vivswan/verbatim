@@ -12,7 +12,7 @@ import {
   tokensBeforeCompact,
 } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
-import { deriveRequest, placementPaths } from "../request/derive.ts";
+import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
 import { exemplarsOf } from "../session/exemplars.ts";
 import { files, mint, pick } from "../session/locate.ts";
@@ -45,6 +45,7 @@ export const harness: Harness = {
   },
   probe,
   placementPaths,
+  slotSite,
   unstableSpan,
   deriveRequest,
 };

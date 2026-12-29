@@ -23,6 +23,7 @@ import type { Sandbox } from "../../../../src/sandbox/process/run.ts";
 const NOTES = { root: "workspace", path: "notes.txt", text: "Milk, eggs, bread.\n" } as const;
 // One scripted call as requests.jsonl keeps it, hand-written.
 const CALL: Answered = {
+  serial: 1,
   time: "2026-01-02T00:00:00.000Z",
   method: "POST",
   path: "/v1/messages",

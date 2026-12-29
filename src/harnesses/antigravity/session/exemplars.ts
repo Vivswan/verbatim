@@ -43,8 +43,11 @@ const BLANKED_BODY: Readonly<Record<string, readonly string[]>> = {
   error_message: ["error", "effect"],
   checkpoint: [
     "session_summary",
+    "checkpoint_index",
+    "included_step_index_start",
     "included_step_index_end",
     "captured_user_requests",
+    "accumulated_sections",
     "summary_prompt_content_id",
     "summary_content_id",
   ],

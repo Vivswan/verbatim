@@ -76,6 +76,7 @@ test("env points every model variable at the probe model, the endpoint at the re
     ANTHROPIC_DEFAULT_OPUS_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_SONNET_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-model",
+    ANTHROPIC_SMALL_FAST_MODEL: "probe-model",
     CLAUDE_CODE_SUBAGENT_MODEL: "probe-model",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_TELEMETRY: "1",

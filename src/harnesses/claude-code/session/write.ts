@@ -41,7 +41,6 @@ import {
   type RowRecord,
   referencesOf,
   SESSION_FILE_SUFFIX,
-  SESSION_ID_GRAMMAR,
   type StoreRow,
   SUBAGENT_META_KIND,
   SUBAGENT_META_SUFFIX,
@@ -60,7 +59,7 @@ import {
   responseBlocks,
 } from "../store/parts.ts";
 import { isSidechainOf } from "./identities.ts";
-import { sessionPath } from "./locate.ts";
+import { sessionIdOf, sessionPath } from "./locate.ts";
 import { rowKindOf, sidechainDestination, type TurnRowKind, turnRowOf } from "./retained.ts";
 import { unsupportedFields } from "./unsupported.ts";
 
@@ -480,9 +479,8 @@ function synthesizedAssistantRows(step: Step, context: Context, chain: Chain): S
   }));
 }
 
-// The template is the harness's own block minus its content; `is_error` always says what the action says, present
-// where the harness wrote it or where the action errored.
-function resultBlock(action: Action, template: Block | undefined, blobs: Blobs): Block {
+/** The tool_result block of `action`: the harness's own block minus its content as `template` where it kept one, `is_error` saying what the action says, present where the harness wrote it or where the action errored. */
+export function resultBlock(action: Action, template: Block | undefined, blobs: Blobs): Block {
   const content = contentOfParts(action.output ?? [], [], blobs);
   const base: Record<string, unknown> = template ?? {
     tool_use_id: action.action_id,
@@ -1102,7 +1100,7 @@ export function writeSession(
   );
   if (refusal !== undefined) throw refusal;
 
-  const sessionId = SESSION_ID_GRAMMAR.test(main.trajectory_id) ? main.trajectory_id : randomUUID();
+  const sessionId = sessionIdOf(main.trajectory_id);
   const context: Context = {
     sessionId,
     cwd: target.workspace,

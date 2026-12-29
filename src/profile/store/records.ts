@@ -20,7 +20,16 @@ export type Fence = "bwrap" | "unshare" | "container" | "none";
 
 /** A value the probe chose and later found in the prompt; each has a rule that fills it at request time. */
 export type SlotName =
-  "cwd" | "date" | "model" | "os" | "home" | "shell" | "git" | "token-budget" | "timezone";
+  | "cwd"
+  | "date"
+  | "model"
+  | "os"
+  | "os-version"
+  | "home"
+  | "shell"
+  | "git"
+  | "token-budget"
+  | "timezone";
 
 /**
  * The slot values the caller fixes: the CLI's `--date` and `--model`; the sandbox's cwd and home come through the
@@ -34,8 +43,14 @@ export type SlotValues = Partial<Record<SlotName, string>>;
  * for a value the harness prints wherever it refers to it, a path.
  */
 export interface SlotSite {
+  /** What the harness prints just before the value; empty where it prints the value on its own. */
   readonly before: string;
+
+  /** The value as the harness spells it here. */
   readonly text: string;
+
+  /** The name of a spelling other than the canonical one (a path as its folder slug), which its marker carries as `{name:form}`; absent on the canonical spelling. */
+  readonly form?: string;
 }
 
 /** A half-open character range in `Prompt.text`: start inclusive, end exclusive. */
@@ -136,6 +151,12 @@ export interface ProfileFields {
   readonly request: LiveRequests;
   readonly exemplars: Exemplars;
   readonly side_calls: readonly SideCall[];
+
+  /**
+   * The wire paths of the string leaves the two probe runs disagreed in outside the prompt, an index as `*`
+   * (`input[*].id`, `messages[*].content`): where the comparison lets the plug-in's grammar settle a difference.
+   */
+  readonly unstable_leaves: readonly string[];
 }
 
 /** A profile whose derived request matched the live one byte for byte after slots; `open` is empty by type. */

@@ -14,6 +14,12 @@ export const CODEX_VERSION = "0.179.0";
 /** The provider name the launcher writes into config.toml and the writer into a fresh session_meta. */
 export const MODEL_PROVIDER = "verbatim";
 
+/** The text of the resumed turn that stands for a compaction: Codex compacts only at the start of a turn, so `compact` is one more turn under this text. */
+export const COMPACTION_TURN_TEXT = "Continue.";
+
+/** The auto-compact limit the launcher's config.toml sets; a home with no config.toml of its own derives at it. */
+export const AUTO_COMPACT_TOKEN_LIMIT = 20000;
+
 /** The directory under `CODEX_HOME` that holds the rollouts, one subtree per day. */
 export const SESSIONS_DIR = "sessions";
 

@@ -17,6 +17,13 @@ test.each([
     second: "at 2026-03-04T09:00:12.000Z the run",
     named: { start: 3, end: 27, kind: "timestamp" },
   },
+  {
+    first:
+      '<system-reminder>\nNote: the file "/w/notes.txt" was read or changed before this conversation was summarized. Its contents',
+    second:
+      '<system-reminder>\nNote: the file "/w/hello.sh" was read or changed before this conversation was summarized. Its contents',
+    named: { start: 18, end: 107, kind: "file-reference" },
+  },
 ])(
   "$first against $second is the token $named.start..$named.end, a $named.kind",
   ({ first, second, named }) => {
@@ -31,9 +38,6 @@ test.each([
     first: "key ff11111111-1111-4111-8111-111111111111 here",
     second: "key ff11111111-1111-4111-8111-222222222222 here",
   },
-])(
-  "$first against $second is refused with both slices, the control for the naming",
-  ({ first, second }) => {
-    expect(() => unstableSpan(vary(first, second))).toThrow("which no rule names");
-  },
-);
+])("$first against $second names nothing, the control for the naming", ({ first, second }) => {
+  expect(unstableSpan(vary(first, second))).toBeUndefined();
+});

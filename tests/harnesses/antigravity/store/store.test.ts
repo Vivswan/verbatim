@@ -58,7 +58,7 @@ test("a SQLite file with other tables refuses and names the agy version this plu
     const path = join(dir, "other.db");
     alter(path, "CREATE TABLE notes (id integer primary key, body text)");
 
-    expect(() => readConversation(path)).toThrow("agy 1.6.4");
+    expect(() => readConversation(path)).toThrow("agy 1.6.5");
   });
 });
 

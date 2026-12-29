@@ -194,7 +194,12 @@ async function withRecorder<T>(
 ): Promise<T> {
   const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
   try {
-    await using recorder = await startRecorder({ directory, harness: HARNESS, turns });
+    await using recorder = await startRecorder({
+      directory,
+      harness: HARNESS,
+      turns,
+      callsBefore: 0,
+    });
 
     return await run(recorder);
   } finally {
@@ -220,11 +225,11 @@ async function recordedLines(recorder: Recorder): Promise<Recorded[]> {
     .map((line) => JSON.parse(line));
 }
 
-// The server stamps each call with its arrival time, so the expected answer is built from the recorded line.
+// The server stamps each call with its serial and arrival time, so the expected answer is built from the recorded line.
 async function stamps(recorder: Recorder): Promise<Stamp[]> {
   const lines = await recordedLines(recorder);
 
-  return lines.map((line, index) => ({ serial: index + 1, time: new Date(line.time) }));
+  return lines.map((line) => ({ serial: line.serial, time: new Date(line.time) }));
 }
 
 // The parser dispatches an event only on its blank line, so a stream missing its last one comes back short. A
@@ -385,7 +390,12 @@ test("a write to requests.jsonl that fails still lets the call be answered, and 
   const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
   const failure = new Error("the disk is full");
   try {
-    const recorder = await startRecorder({ directory, harness: HARNESS, turns: [FIRST] });
+    const recorder = await startRecorder({
+      directory,
+      harness: HARNESS,
+      turns: [FIRST],
+      callsBefore: 0,
+    });
     try {
       failNextAppend = failure;
       const response = await post(recorder, "/v1/messages", BUFFERED);
@@ -427,6 +437,7 @@ test("requests.jsonl keeps every call: raw body, kept headers, credential presen
     for (const line of lines) expect(new Date(line.time).toISOString()).toBe(line.time);
     expect(lines.map(({ time: _time, ...rest }) => rest)).toStrictEqual([
       {
+        serial: 1,
         method: "POST",
         path: "/v1/messages",
         dialect: "anthropic",
@@ -438,6 +449,7 @@ test("requests.jsonl keeps every call: raw body, kept headers, credential presen
         streamed: true,
       },
       {
+        serial: 2,
         method: "POST",
         path: "/v1/messages",
         dialect: "anthropic",
@@ -486,10 +498,33 @@ test("overlapping calls settle in the order their bodies arrived, so the log ord
   });
 });
 
+test("a recorder started past earlier calls numbers from the next, so a later run of one session repeats no answer id", async () => {
+  const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
+  try {
+    await using recorder = await startRecorder({
+      directory,
+      harness: HARNESS,
+      turns: [FIRST],
+      callsBefore: 3,
+    });
+    const response = await post(recorder, "/v1/messages", BUFFERED);
+
+    expect(((await response.json()) as { id: string }).id).toBe("msg_000004");
+    expect((await recordedLines(recorder)).map((line) => line.serial)).toEqual([4]);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("stopping a recorder twice resolves both times, so an explicit stop beside dispose cannot hang", async () => {
   const directory = await fs.mkdtemp(join(tmpdir(), "verbatim-recorder-"));
   try {
-    const recorder = await startRecorder({ directory, harness: HARNESS, turns: [] });
+    const recorder = await startRecorder({
+      directory,
+      harness: HARNESS,
+      turns: [],
+      callsBefore: 0,
+    });
     await recorder.stop();
 
     await expect(recorder.stop()).resolves.toBeUndefined();

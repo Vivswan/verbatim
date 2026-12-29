@@ -62,6 +62,7 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   },
   exemplars: { user: { type: "user", id: "", text: "" } },
   side_calls: [],
+  unstable_leaves: [],
 };
 
 /** A profile from the example fields, exact unless an open gap is given, with the settled gaps given. */

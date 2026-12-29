@@ -54,6 +54,8 @@ export function renderProfile(profile: Profile): string {
     row("derived_exact", String(profile.derived_exact)),
     `\nprompt (slots: ${prompt.slots.join(", ") || "none"}; unstable spans: ${prompt.unstable.length})\n`,
     `${prompt.text}\n`,
+    `\nunstable_leaves (${profile.unstable_leaves.length})\n`,
+    ...profile.unstable_leaves.map((leaf) => `  ${leaf}\n`),
     `\ntools (${profile.tools.length})\n`,
     ...profile.tools.map(toolLine),
     "\nwrapping\n",

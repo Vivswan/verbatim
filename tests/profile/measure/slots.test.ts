@@ -4,7 +4,7 @@
 // two-run diff to show it.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync } from "node:fs";
-import { platform, tmpdir } from "node:os";
+import { platform, release, tmpdir, type } from "node:os";
 import { join, resolve } from "node:path";
 import {
   fillProfile,
@@ -17,6 +17,7 @@ import {
   type SlotInputs,
   type SlotRenderer,
   type SlotValues,
+  slotsMarkedIn,
   slotValues,
 } from "../../../src/profile/measure/slots.ts";
 import type { Profile, SlotName, SlotSite } from "../../../src/profile/store/records.ts";
@@ -36,6 +37,7 @@ const VALUES: SlotValues = {
   model: "probe-model-7",
   date: "2026-01-02",
   os: "linux",
+  "os-version": "Linux 6.6.0-example",
   shell: "zsh",
   git: "false",
   "token-budget": "190000",
@@ -87,6 +89,7 @@ const FOUND: readonly [name: string, text: string, marked: string, slots: SlotNa
   ["model", "You are powered by probe-model-7.", "You are powered by {model}.", ["model"]],
   ["date", "Today's date is 2026-01-02.", "Today's date is {date}.", ["date"]],
   ["os", "Platform: linux", "Platform: {os}", ["os"]],
+  ["os-version", "OS Version: Linux 6.6.0-example", "OS Version: {os-version}", ["os-version"]],
   ["shell", "Shell: zsh", "Shell: {shell}", ["shell"]],
   ["git", "Is a git repository: false", "Is a git repository: {git}", ["git"]],
   [
@@ -125,6 +128,7 @@ test("the rules name the values from the inputs, and a slot with no value is abs
   expect(slotValues(INPUTS)).toEqual({
     ...VALUES,
     os: platform(),
+    "os-version": `${type()} ${release()}`,
     timezone: expect.any(String),
   });
   expect(
@@ -135,6 +139,7 @@ test("the rules name the values from the inputs, and a slot with no value is abs
     model: "probe-model-7",
     date: "2026-01-02",
     os: platform(),
+    "os-version": `${type()} ${release()}`,
     git: "true",
     timezone: expect.any(String),
   });
@@ -160,14 +165,47 @@ test("a value equal to another slot's marker name is not read inside that marker
 // A stand-in for a harness's sites: the date as a calendar day, the git state as yes or no after the label
 // `before`, the shell never printed, everything else as the value wherever it stands.
 function sitesWith(before: string): SlotRenderer {
-  return (name: SlotName, value: string): SlotSite | undefined => {
-    if (name === "date") return { before: "", text: "Sun Dec 27 2026" };
-    if (name === "shell") return undefined;
-    if (name !== "git") return { before: "", text: value };
+  return (name: SlotName, value: string): readonly SlotSite[] => {
+    if (name === "date") return [{ before: "", text: "Sun Dec 27 2026" }];
+    if (name === "shell") return [];
+    if (name !== "git") return [{ before: "", text: value }];
 
-    return { before, text: value === "true" ? "yes" : "no" };
+    return [{ before, text: value === "true" ? "yes" : "no" }];
   };
 }
+
+// A harness that prints the workspace twice: as the path, and as the folder name it derives from the path.
+const twoSpellings: SlotRenderer = (name, value) =>
+  name === "cwd"
+    ? [
+        { before: "", text: value },
+        { before: "projects/", text: value.replaceAll("/", "-"), form: "slug" },
+      ]
+    : [{ before: "", text: value }];
+
+test("a second spelling of one slot is marked under its form and filled back as that spelling", () => {
+  const text = "cwd /tmp/probe/work; memory under /tmp/probe/home/projects/-tmp-probe-work/memory/";
+  const values = { cwd: "/tmp/probe/work", home: "/tmp/probe/home" };
+
+  const found = findSlots(text, values, twoSpellings);
+
+  expect(found).toEqual({
+    text: "cwd {cwd}; memory under {home}/projects/{cwd:slug}/memory/",
+    slots: ["cwd", "home"],
+  });
+  expect(fillSlots(found, values, twoSpellings)).toBe(text);
+  expect(fillSlots(found, { cwd: "/srv/app", home: "/tmp/probe/home" }, twoSpellings)).toBe(
+    "cwd /srv/app; memory under /tmp/probe/home/projects/-srv-app/memory/",
+  );
+  expect(() => findSlots("a literal {cwd:slug} here", values, twoSpellings)).toThrow(
+    "the prompt contains the literal marker {cwd:slug}",
+  );
+  expect(slotsMarkedIn(found.text)).toEqual(["cwd", "home"]);
+  // A renderer with no site for the form leaves nothing to fill the marker with, and the marker names the refusal.
+  expect(() => fillSlots(found, values)).toThrow(
+    "the prompt marks {cwd:slug}, a spelling of the cwd slot this harness never prints",
+  );
+});
 
 test("a plug-in's spelling of a value is what the finder searches for and the filler writes", () => {
   const render = sitesWith("");
@@ -268,10 +306,9 @@ test("an empty slot value, raw or rendered, is refused at fill as well as at fin
     "the cwd slot has an empty value",
   );
   expect(() =>
-    fillSlots({ text: "{date}", slots: ["date"] }, { date: "2026-12-27" }, () => ({
-      before: "",
-      text: "",
-    })),
+    fillSlots({ text: "{date}", slots: ["date"] }, { date: "2026-12-27" }, () => [
+      { before: "", text: "" },
+    ]),
   ).toThrow("the date slot has an empty value");
 });
 

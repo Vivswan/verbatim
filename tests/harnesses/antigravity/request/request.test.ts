@@ -6,18 +6,31 @@ import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import type { Action } from "../../../../src/atif/document/records.ts";
+import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import {
   deriveRequest,
   unstableSpan,
   withSkills,
 } from "../../../../src/harnesses/antigravity/request/request.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
+import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
+import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { gapRows } from "../../../helpers/gaps_rows.ts";
 import { vary } from "../../../helpers/variation.ts";
-import { FIXTURES, filledFor, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
+import {
+  CONVERSATION,
+  FIXTURES,
+  filledFor,
+  fixtureDb,
+  profileFixture,
+  withScratch,
+} from "../harness/shared.ts";
 
 /** The rule file the placement lays, when it lays one. */
 const RULES = "# AGENTS.md\n\nAnswer in one short line.\n";
@@ -77,13 +90,16 @@ function normalized(request: Request, placement: Placement): Request {
   return JSON.parse(text) as Request;
 }
 
+// The fixture's generator rows name the gateway model `probe-model` while its steps keep agy's placeholder, so the
+// turn asks for the gateway name, as the CLI's --model does for a conversation read from the store.
 test("the fixture conversation plus one user turn derives the expected request", async () => {
   const fixture = await profileFixture();
   const expected = (await Bun.file(join(FIXTURES, "request.json")).json()) as Request;
+  const gateway = { model: "probe-model" };
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const { profile, values } = filledFor(fixture, document, placement);
+    const { profile, values } = filledFor(fixture, document, placement, gateway);
 
     const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
     const { tools, ...rest } = normalized(request, placement);
@@ -98,7 +114,7 @@ test("the fixture conversation plus one user turn derives the expected request",
       osHome: `${placement.osHome}/`,
       workspace: `${placement.workspace}/`,
     };
-    const slashedFill = filledFor(fixture, document, slashed);
+    const slashedFill = filledFor(fixture, document, slashed, gateway);
     expect(
       deriveRequest(document, slashedFill.profile, SAY_HELLO, slashed, slashedFill.values),
     ).toEqual(request);
@@ -106,10 +122,11 @@ test("the fixture conversation plus one user turn derives the expected request",
 });
 
 // At the filesystem root a filled skill path opens with a double slash; the skills rebuild must still tell the
-// workspace's own line apart and spell a kept built-in line from the root. The rebuild is pure, so it is exercised
-// on the lines a root placement fills and the skills a placement would hand it, and no host path is read: the
-// filesystem spies see the derive read a real placement first (the control) and nothing afterwards.
-test("the skills rebuild at the filesystem root drops the workspace's own line and spells a kept line from the root, reading no host path", async () => {
+// placement's own line apart from a built-in one and spell the kept line from the root. The rebuild is pure, so it
+// is exercised on the lines a root placement fills, the roots and the skills a placement would hand it, and no
+// host path is read: the filesystem spies see the derive read a real placement first (the control) and nothing
+// afterwards.
+test("the skills rebuild at the filesystem root drops the placement's own line and spells a kept line from the root, reading no host path", async () => {
   const fixture = await profileFixture();
   const reads = [spyOn(fs, "existsSync"), spyOn(fs, "readdirSync"), spyOn(fs, "readFileSync")];
   try {
@@ -128,12 +145,12 @@ test("the skills rebuild at the filesystem root drops the workspace's own line a
       description: "A skill that sorts last by name.",
     };
     const atRootWorkspace = `<skills>\nAvailable skills:\n${GUIDE_SPELLED}\n${PROBE_AT_ROOT}\n</skills>\n`;
-    expect(withSkills(atRootWorkspace, "/", [zeta])).toBe(
+    expect(withSkills(atRootWorkspace, ["//.agents/skills"], [zeta])).toBe(
       `<skills>\nAvailable skills:\n${GUIDE_SPELLED}\n- zeta-skill (/.agents/skills/zeta-skill/SKILL.md): A skill that sorts last by name.\n</skills>\n`,
     );
 
     const atRootHome = `<skills>\nAvailable skills:\n${GUIDE_AT_ROOT}\n- probe-skill (/repo/example/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n</skills>\n`;
-    expect(withSkills(atRootHome, "/repo/example", [])).toBe(
+    expect(withSkills(atRootHome, ["/repo/example/.agents/skills"], [])).toBe(
       `<skills>\nAvailable skills:\n${GUIDE_SPELLED}\n</skills>\n`,
     );
 
@@ -327,7 +344,77 @@ test("an action with no output and no error gets no tool result message, as the 
   });
 });
 
-test("a compaction turn sends the history behind the compaction body's opening, the /compact turn, the notice, and agy's summary instruction", async () => {
+// Measured on 1.6.5 with a written conversation: agy spelled a three-key call's arguments with the keys sorted, and
+// sent the assistant message of a call with no result step without the call.
+test("a call's arguments spell with the top-level keys sorted, and a call the store holds no result step for is not sent", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const document = await readTrajectory(fixtureDb(dir));
+    const [trajectory] = document.trajectory.trajectories;
+    const steps = [...(trajectory?.steps ?? [])];
+    const reading = steps[1];
+    const failing = steps[2];
+    const [read] = reading?.actions ?? [];
+    const [missing] = failing?.actions ?? [];
+    if (
+      trajectory === undefined ||
+      reading === undefined ||
+      failing === undefined ||
+      read === undefined ||
+      missing === undefined
+    ) {
+      throw new Error("the fixture changed shape");
+    }
+
+    const {
+      errored: _flag,
+      error: _error,
+      start_time: _start,
+      extensions: _record,
+      ...bare
+    } = missing;
+    steps[1] = {
+      ...reading,
+      actions: [{ ...read, arguments: { path: "notes.txt", old: "beta", new: "beta\ngamma" } }],
+    };
+    steps[2] = { ...failing, actions: [bare] };
+    const edited = {
+      ...document,
+      trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
+    };
+    const { profile, values } = filledFor(await profileFixture(), edited, placement);
+
+    const request = deriveRequest(
+      edited,
+      profile,
+      { type: "user", text: "Go on." },
+      placement,
+      values,
+    );
+    const call = request.messages?.[1]?.parts.find((part) => part.type === "tool_call");
+    const kinds = (request.messages ?? []).map((message) => message.parts.map((part) => part.type));
+    const results = (request.messages ?? [])
+      .flatMap((message) => message.parts)
+      .flatMap((part) => (part.type === "tool_result" ? [part.call_id] : []));
+
+    expect(call?.type === "tool_call" ? Object.keys(call.arguments ?? {}) : []).toEqual([
+      "new",
+      "old",
+      "path",
+    ]);
+    expect(JSON.stringify(openaiChat.render(request))).toContain(
+      JSON.stringify('{"new":"beta\\ngamma","old":"beta","path":"notes.txt"}'),
+    );
+    expect(kinds[3]).toEqual(["text"]);
+    expect(results).toEqual(["call_1", "call_5", "call_6"]);
+    expect(request.messages?.[3]?.origin).toEqual({ from: "step", step: 3 });
+  });
+});
+
+// Measured on 1.6.5: under the bound a compaction request carries the whole history; past it the first user message
+// goes, a tool-calling assistant message left first gets the compaction body's `Continue` before it, and a plain
+// turn is agy's own compaction first, the turn's text where `/compact` would stand.
+test("a compaction turn under the context bound sends the whole history, the /compact turn, the notice, and agy's summary instruction", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
@@ -336,7 +423,12 @@ test("a compaction turn sends the history behind the compaction body's opening, 
     const request = deriveRequest(document, profile, { type: "compact" }, placement, values);
     const texts = (request.messages ?? []).map((message) => message.parts[0]);
 
-    expect(texts[0]).toMatchObject({ type: "text", text: "Continue" });
+    expect(texts[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining(
+        "<USER_REQUEST>\nRead notes.txt, then the missing one.\n</USER_REQUEST>",
+      ),
+    });
     expect(texts[1]).toMatchObject({ type: "text", text: "Reading it." });
     expect(texts.at(-3)).toMatchObject({
       type: "text",
@@ -351,14 +443,171 @@ test("a compaction turn sends the history behind the compaction body's opening, 
       text: expect.stringContaining("ON-DEMAND COMPACTION:"),
     });
     expect(texts.at(-1)).not.toMatchObject({ text: expect.stringContaining("{date}") });
-    // The compaction body's opening stands in for the history's first user message; the notice and the
-    // instruction close the turn, each naming its kind.
+    // Under the bound the history's first message is the first user step's own; the notice and the instruction
+    // close the turn, each naming its kind.
     const origins = (request.messages ?? []).map((message) => message.origin);
-    expect(origins[0]).toEqual({ from: "injected", kind: "compaction-opening" });
+    expect(origins[0]).toEqual({ from: "step", step: 1 });
     expect(origins.slice(-2)).toEqual([
       { from: "injected", kind: "resume-notice" },
       { from: "injected", kind: "compaction-instruction" },
     ]);
+  });
+});
+
+// agy measures its context by the usage it recorded itself (the last gen_metadata row's), never by a written step's
+// metrics: a seeded document with 50,000 written tokens moved nothing live, a live reply reporting 50,000 trimmed.
+function withLastUsage(fixture: Conversation, inputTokens: number): Conversation {
+  const rows = fixture.tables.gen_metadata;
+  const last = rows.at(-1);
+  if (last?.data === undefined) throw new Error("the fixture has no generator row");
+
+  const decoded = GENERATOR_METADATA.decode(Buffer.from(last.data, "base64"));
+  const bytes = GENERATOR_METADATA.encode({
+    ...decoded,
+    chat_model: {
+      ...decoded.chat_model,
+      usage: { ...decoded.chat_model?.usage, input_tokens: String(inputTokens) },
+    },
+  });
+
+  return {
+    ...fixture,
+    tables: {
+      ...fixture.tables,
+      gen_metadata: [
+        ...rows.slice(0, -1),
+        { ...last, data: blobToBase64(bytes), size: bytes.length },
+      ],
+    },
+  };
+}
+
+test("past the context bound the first user message goes, Continue stands before a tool-calling assistant message, and a plain turn derives as agy's own compaction", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const profileFixtureValue = await profileFixture();
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const derive = async (
+      conversation: Conversation,
+      name: string,
+      turn: Parameters<typeof deriveRequest>[2],
+    ) => {
+      const path = join(dir, `${name}.db`);
+      writeConversation(path, conversation);
+      const document = await readTrajectory(path);
+      const { profile, values } = filledFor(profileFixtureValue, document, placement);
+
+      return (deriveRequest(document, profile, turn, placement, values).messages ?? []).map(
+        (message) => message.parts[0],
+      );
+    };
+
+    // The fixture's first assistant message carries a tool call, so Continue stands in for the dropped request.
+    const compactPast = await derive(withLastUsage(fixture, 27_051), "past", { type: "compact" });
+    expect(compactPast[0]).toMatchObject({ type: "text", text: "Continue" });
+    expect(compactPast[1]).toMatchObject({ type: "text", text: "Reading it." });
+    const compactAt = await derive(withLastUsage(fixture, 27_050), "at", { type: "compact" });
+    expect(compactAt[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<USER_REQUEST>\nRead notes.txt"),
+    });
+
+    const turnPast = await derive(withLastUsage(fixture, 27_051), "turn-past", SAY_HELLO);
+    expect(turnPast[0]).toMatchObject({ type: "text", text: "Continue" });
+    expect(turnPast.at(-3)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<USER_REQUEST>\nSay hello.\n</USER_REQUEST>"),
+    });
+    expect(turnPast.at(-1)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("ON-DEMAND COMPACTION:"),
+    });
+    const turnAt = await derive(withLastUsage(fixture, 27_050), "turn-at", SAY_HELLO);
+    expect(turnAt.at(-1)).toMatchObject({ text: expect.stringContaining("<SYSTEM_MESSAGE>") });
+
+    // A text-only assistant message left first stands as it is: the fixture less its calls.
+    const textOnly: Conversation = {
+      ...withLastUsage(fixture, 27_051),
+      steps: fixture.steps
+        .filter(
+          (step) =>
+            step.payload.type !== "CORTEX_STEP_TYPE_GENERIC" &&
+            (step.payload.planner_response?.tool_calls ?? []).length === 0,
+        )
+        .map((step, idx) => ({ ...step, columns: { ...step.columns, idx } })),
+    };
+    const bare = await derive(textOnly, "bare", { type: "compact" });
+    expect(bare[0]).toMatchObject({ type: "text", text: expect.not.stringContaining("Continue") });
+    expect(bare[0]).toMatchObject({
+      type: "text",
+      text: expect.stringMatching(/^(?!<USER_REQUEST>)/),
+    });
+
+    // A checkpoint after the heavy reply resets the measure to its own call's usage: no trim, no compaction.
+    const heavy = withLastUsage(fixture, 95_000);
+    const row = heavy.steps.length;
+    const checkpointed: Conversation = {
+      ...heavy,
+      steps: [
+        ...heavy.steps,
+        {
+          columns: { idx: row, step_format: 0, has_subtrajectory: 0 },
+          payload: {
+            type: "CORTEX_STEP_TYPE_CHECKPOINT",
+            status: "CORTEX_STEP_STATUS_DONE",
+            metadata: {
+              source: "CORTEX_STEP_SOURCE_SYSTEM",
+              model_usage: {
+                model: "MODEL_PLACEHOLDER_M341",
+                input_tokens: "1200",
+                output_tokens: "40",
+              },
+            },
+            checkpoint: {
+              session_summary: "<summary>Nothing is left.</summary>",
+              included_step_index_end: row,
+              render_latest_checkpoint: true,
+            },
+          },
+        } as unknown as Conversation["steps"][number],
+      ],
+    };
+    const afterCheckpoint = await derive(checkpointed, "checkpointed", SAY_HELLO);
+    expect(afterCheckpoint[0]).toMatchObject({
+      type: "text",
+      text: expect.stringMatching(/^<CONTEXT_SUMMARY>\n/),
+    });
+    expect(afterCheckpoint.at(-1)).toMatchObject({
+      text: expect.stringContaining("<SYSTEM_MESSAGE>"),
+    });
+    expect(JSON.stringify(afterCheckpoint)).not.toContain("ON-DEMAND COMPACTION");
+  });
+});
+
+// Measured on 1.6.5: /compact on a seeded document agy had generated no step in went as a plain turn (a user step
+// `/compact`, the notice, a reply; no checkpoint), and only after one live reply did /compact compact.
+test("a compaction turn on a document agy generated no step in derives as a plain turn, the notice last and no summary instruction", async () => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const path = join(dir, "ungenerated.db");
+    writeConversation(path, { ...fixture, tables: { ...fixture.tables, gen_metadata: [] } });
+    const document = await readTrajectory(path);
+    const { profile, values } = filledFor(await profileFixture(), document, placement);
+
+    const texts = (
+      deriveRequest(document, profile, { type: "compact" }, placement, values).messages ?? []
+    ).map((message) => message.parts[0]);
+
+    expect(texts.at(-2)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<USER_REQUEST>\n/compact\n</USER_REQUEST>"),
+    });
+    expect(texts.at(-1)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<SYSTEM_MESSAGE>"),
+    });
+    expect(JSON.stringify(texts)).not.toContain("ON-DEMAND COMPACTION");
   });
 });
 
@@ -469,6 +718,236 @@ test("the skills block keeps its shape with one newline before its close, with n
     expect(request.system?.[0]?.text).toBe(sorted);
     const wire = openaiChat.render(request) as { readonly messages: readonly unknown[] };
     expect(wire.messages[0]).toEqual({ role: "system", content: [{ type: "text", text: sorted }] });
+  });
+});
+
+// agy's checkpoint captured ten of thirteen user requests when measured, the oldest dropped; the derive lists what
+// agy would list, numbered from one.
+test("a context summary lists the last ten user requests before the compaction, the earlier ones dropped", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const document = await readTrajectory(fixtureDb(dir));
+    const [trajectory] = document.trajectory.trajectories;
+    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+
+    const exchanges = Array.from({ length: 12 }, (_, index) => [
+      {
+        source: "user" as const,
+        content: [{ type: "text" as const, text: `Request ${index + 1}.` }],
+      },
+      { source: "agent" as const, content: [{ type: "text" as const, text: `Ok ${index + 1}.` }] },
+    ]).flat();
+    const compacted = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: [
+          {
+            ...trajectory,
+            steps: [
+              ...exchanges,
+              { source: "system" as const, compaction: { summary: "<summary>Twelve.</summary>" } },
+            ],
+          },
+        ],
+      },
+    };
+    const { profile, values } = filledFor(await profileFixture(), compacted, placement, {
+      model: "probe-model",
+    });
+
+    const request = deriveRequest(compacted, profile, SAY_HELLO, placement, values);
+    const summary = request.messages?.[0]?.parts[0];
+
+    expect(summary).toMatchObject({
+      type: "text",
+      text: expect.stringContaining(
+        `chronological order:\n${Array.from({ length: 10 }, (_, index) => `${index + 1}. Request ${index + 3}.`).join("\n")}\n\n# Previous Session Summary:`,
+      ),
+    });
+    expect(summary).toMatchObject({ text: expect.not.stringContaining("Request 2.") });
+  });
+});
+
+// agy replayed one tool call and one tool message for two stored calls under one id; the reader names the repeat
+// by its ordinal, so without this rule the derive would send a second call agy never sends.
+test("a step whose store holds two calls under one id derives one tool call and one tool result, the first", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const planner = fixture.steps[1] as Conversation["steps"][number];
+  const call = planner.payload.planner_response?.tool_calls?.[0];
+  if (call === undefined) throw new Error("the fixture's second step has no call");
+
+  const twin = { ...call, arguments_json: '{"Path":"/home/user/project/other.txt"}' };
+  const shared: Conversation = {
+    ...fixture,
+    steps: fixture.steps.map((step, idx) =>
+      idx === 1
+        ? {
+            ...step,
+            payload: {
+              ...step.payload,
+              planner_response: { ...step.payload.planner_response, tool_calls: [call, twin] },
+            },
+          }
+        : step,
+    ),
+  };
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const path = join(dir, "shared.db");
+    writeConversation(path, shared);
+    const document = await readTrajectory(path);
+    const { profile, values } = filledFor(await profileFixture(), document, placement);
+
+    const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+    const assistant = request.messages?.find((message) => message.role === "assistant");
+    const calls = (assistant?.parts ?? []).flatMap((part) =>
+      part.type === "tool_call" ? [part.id] : [],
+    );
+    const results = (request.messages ?? []).flatMap((message) =>
+      message.parts.flatMap((part) => (part.type === "tool_result" ? [part.call_id] : [])),
+    );
+
+    expect(document.trajectory.trajectories[0]?.steps[1]?.actions).toHaveLength(2);
+    expect(calls).toEqual(["call_1"]);
+    expect(results.filter((id) => id.startsWith("call_1"))).toEqual(["call_1"]);
+
+    // The step changed since read is written with the ids its actions carry, so each call is sent under its own:
+    // the repeat alone once the first is removed, and all three once another call stands before the pair.
+    const [trajectory] = document.trajectory.trajectories;
+    const planner = trajectory?.steps[1];
+    const [first, second] = planner?.actions ?? [];
+    if (
+      trajectory === undefined ||
+      planner === undefined ||
+      first === undefined ||
+      second === undefined
+    ) {
+      throw new Error("the fixture changed shape");
+    }
+    // The repeat gets the result the store never held, so that it has a result step to be sent with.
+    const repeat: Action = { ...second, output: first.output };
+    const other: Action = { ...first, action_id: "call_other" };
+    const sentOf = (actions: readonly Action[]): string[] => {
+      const steps = trajectory.steps.map((step, idx) => (idx === 1 ? { ...step, actions } : step));
+      const changed = {
+        ...document,
+        trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
+      };
+      const sent = deriveRequest(changed, profile, SAY_HELLO, placement, values);
+
+      return (sent.messages?.find((message) => message.role === "assistant")?.parts ?? []).flatMap(
+        (part) => (part.type === "tool_call" ? [part.id] : []),
+      );
+    };
+
+    expect(sentOf([repeat])).toEqual(["call_1#2"]);
+    expect(sentOf([other, first, repeat])).toEqual(["call_other", "call_1", "call_1#2"]);
+  });
+});
+
+// agy prints a user step's local time from the step's creation time; a written step with none replays without the
+// line (the live check on a two-step document showed it), while the new turn always carries the clock.
+test("a user step with no start time derives without the local time line, one with a start time carries it", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const document = await readTrajectory(fixtureDb(dir));
+    const [trajectory] = document.trajectory.trajectories;
+    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+
+    const timed = { ...document };
+    const timeless = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: [
+          {
+            ...trajectory,
+            steps: trajectory.steps.map(({ start_time: _start, end_time: _end, ...step }) => step),
+          },
+        ],
+      },
+    };
+    const fixture = await profileFixture();
+    const firstText = (session: SessionDocument): string => {
+      const { profile, values } = filledFor(fixture, session, placement);
+      const part = deriveRequest(session, profile, SAY_HELLO, placement, values).messages?.[0]
+        ?.parts[0];
+
+      return part?.type === "text" ? part.text : "";
+    };
+
+    expect(firstText(timed)).toContain("<ADDITIONAL_METADATA>\nThe current local time is: ");
+    expect(firstText(timeless)).not.toContain("<ADDITIONAL_METADATA>");
+    expect(firstText(timeless)).toContain("</USER_REQUEST>\n<USER_SETTINGS_CHANGE>");
+  });
+});
+
+// Measured with two gateway models in one conversation: the settings-change block names a model only while the
+// gateway serves it, so under the second model the first turn reads `from None to .` and the switched turn
+// `from  to model-b`; the names come from gen_metadata, the steps keeping agy's placeholders.
+test("a conversation that switched gateway models renders each user step's settings change from the stored placeholders, named only for the current model", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const placeholders = { first: "MODEL_PLACEHOLDER_M341", second: "MODEL_PLACEHOLDER_M357" };
+  const row = (idx: number, placeholder: string, name: string, step: number) => {
+    const bytes = GENERATOR_METADATA.encode({
+      step_indices: [step],
+      chat_model: { model: placeholder, response_model: name, model_display_name: name },
+    });
+
+    return { idx, data: blobToBase64(bytes), size: bytes.length };
+  };
+  const switched: Conversation = {
+    ...fixture,
+    tables: {
+      ...fixture.tables,
+      gen_metadata: [
+        row(0, placeholders.first, "probe-model", 1),
+        row(1, placeholders.second, "model-b", 9),
+      ],
+    },
+    steps: fixture.steps.map((step) => {
+      const input = step.payload.user_input;
+      if (step.columns.idx !== 6 || input === undefined) return step;
+
+      return {
+        ...step,
+        payload: {
+          ...step.payload,
+          user_input: {
+            ...input,
+            user_config: { planner_config: { plan_model: placeholders.second } },
+          },
+        },
+      };
+    }),
+  };
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const path = join(dir, "switched.db");
+    writeConversation(path, switched);
+    const document = await readTrajectory(path);
+    const fixtureProfile = await profileFixture();
+    const changes = (model: string): string[] => {
+      const { profile, values } = filledFor(fixtureProfile, document, placement, { model });
+      const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+
+      return (request.messages ?? []).flatMap((message) =>
+        message.parts.flatMap((part) => {
+          const match =
+            part.type === "text" ? /from (.*?) to (.*?)\. No need/.exec(part.text) : null;
+
+          return match === null ? [] : [`${match[1]} -> ${match[2]}`];
+        }),
+      );
+    };
+
+    expect(changes("model-b")).toEqual(["None -> ", " -> model-b"]);
+    expect(changes("probe-model")).toEqual([
+      "None -> probe-model",
+      "probe-model -> ",
+      " -> probe-model",
+    ]);
   });
 });
 
@@ -583,16 +1062,18 @@ test("the prompt names the conversation the session is written under, in place o
     expect(bySession).toContain(`${placement.home}/brain/c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/`);
     expect(bySession).not.toContain(probeId);
 
-    // With no UUID to name the conversation by, the writer mints one the derive cannot know; the probe's stays.
+    // A plain trajectory id names the conversation as the writer would file it; with no id in the store's grammar
+    // the writer mints one the derive cannot know, and the probe's stays.
     const { session_id: _session, ...unsessioned } = trajectory;
-    const unnamed = {
+    const withTrajectoryId = (trajectoryId: string): SessionDocument => ({
       ...document,
       trajectory: {
         ...document.trajectory,
-        trajectories: [{ ...unsessioned, trajectory_id: "fresh" }],
+        trajectories: [{ ...unsessioned, trajectory_id: trajectoryId }],
       },
-    };
-    expect(systemFor(unnamed)).toContain(`Conversation ID: ${probeId}`);
+    });
+    expect(systemFor(withTrajectoryId("fresh"))).toContain("Conversation ID: fresh");
+    expect(systemFor(withTrajectoryId("not one/segment"))).toContain(`Conversation ID: ${probeId}`);
   });
 });
 
@@ -622,9 +1103,6 @@ test.each([
 test.each([
   { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
   { first: "at 12026-03-04T09:00:07.000Z the run", second: "at 12026-03-04T09:00:12.000Z the run" },
-])(
-  "$first against $second is refused with both slices, the control for the naming",
-  ({ first, second }) => {
-    expect(() => unstableSpan(vary(first, second))).toThrow("which no rule names");
-  },
-);
+])("$first against $second names no slice, the control for the naming", ({ first, second }) => {
+  expect(unstableSpan(vary(first, second))).toBeUndefined();
+});

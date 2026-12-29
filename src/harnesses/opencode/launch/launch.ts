@@ -332,9 +332,8 @@ export const launch: Launch = {
   async compact(input: CompactInput): Promise<void> {
     const server = await startServer(input.binary, input);
     try {
-      const directory = `?location[directory]=${encodeURIComponent(input.workspace)}`;
-      await post(server, `/api/session/${input.sessionId}/compact${directory}`);
-      await post(server, `/api/experimental/session/${input.sessionId}/wait${directory}`);
+      await post(server, `/api/session/${input.sessionId}/compact`);
+      await post(server, `/api/experimental/session/${input.sessionId}/wait`);
     } finally {
       await server.stop();
     }

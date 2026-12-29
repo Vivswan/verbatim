@@ -1,9 +1,9 @@
 // The probe suites for agy: the files each needs in the workspace and the turns it walks, with agy's own tool
 // names and argument shapes. agy's file tools take absolute paths only, so the paths carry `{workspace}`, which the
 // runner fills from the sandbox before scripting the recorder. agy keeps no memory file, so no suite has one; its
-// compaction is the `/compact` turn, which the first suite takes before its last user turn. The second suite places
-// different rule and skill files, so a derived request that cloned the first suite's placement text instead of
-// reading the placement would differ there.
+// compaction is the `/compact` turn, which each suite takes before its last user turn, so the build measures a
+// compaction under both placements. The second suite places different rule and skill files, so a derived request
+// that cloned the first suite's placement text instead of reading the placement would differ there.
 
 import type { ProbeFile, ProbeSuite, ToolCall } from "../../../profile/probe/runner/records.ts";
 
@@ -121,6 +121,10 @@ const OTHER_PLACEMENT: ProbeSuite = {
     { type: "model", text: "Read both.", tool_calls: [] },
     { type: "user", text: "One more turn." },
     { type: "model", text: "Still here.", tool_calls: [] },
+    { type: "compact" },
+    { type: "model", text: "<summary>Read both and stopped.</summary>", tool_calls: [] },
+    { type: "user", text: "After the compaction." },
+    { type: "model", text: "Still here after it.", tool_calls: [] },
   ],
 };
 

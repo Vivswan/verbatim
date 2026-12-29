@@ -27,8 +27,9 @@ import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
-import { isJsonObject, type JsonObject } from "../../shared/json.ts";
-import { alignRequest, compareRequests, type UnstablePart } from "../measure/compare.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
+import { alignRequest, compareRequests, leafPattern } from "../measure/compare.ts";
+import { pathOf } from "../measure/diff.ts";
 import {
   fillProfile,
   fillPrompt,
@@ -63,6 +64,8 @@ import {
   profileOf,
   type SideCall,
   type Span,
+  type Variation,
+  type VariedText,
 } from "../store/records.ts";
 
 // The model id every probe asks for.
@@ -80,8 +83,11 @@ const RUNS = [1, 2] as const;
 // How much of a span's text a gap's note quotes.
 const EXCERPT_CHARS = 40;
 
-// The delimiter around a slot's name where a message's slot values are masked; no text spells it.
+// The delimiter around a placement value's label where a wire text's values are masked; no text spells it.
 const MASK = "\u0000";
+
+// The label the two runs' session ids are masked under, beside the slot names.
+const SESSION_LABEL = "session";
 
 // The gap kinds the build names itself, beside the wire keys the comparison names.
 const COMPACTION_KIND = "compaction";
@@ -110,18 +116,34 @@ interface Run {
   readonly base: ProbeCapture;
 }
 
-/** A message text part the two runs disagreed on: the spans the comparison honors, and what the plug-in named. */
-export interface VariedPart extends UnstablePart {
+/** One run's live wire body, with what reads as placement in it, not variation: its slot values and its session id. */
+export interface RunBody {
+  readonly body: JsonValue;
+  readonly values: SlotValues;
+  readonly sessionId: string;
+}
+
+/** A string leaf of the wire the two runs disagreed on: its printed path, the first run's text, and the tokens the plug-in named in it. */
+export interface VariedLeaf {
+  readonly path: string;
+  readonly text: string;
   readonly named: readonly NamedSpan[];
 }
 
-/** One run's live request with the slot values of the placement it ran in. */
-export interface RunRequest {
-  readonly request: Request;
-  readonly values: SlotValues;
+/** What the plug-in makes of the places two texts disagree: the tokens its grammar owns, and the places it does not. */
+export interface NamedPlaces {
+  readonly named: readonly NamedSpan[];
+  readonly unnamed: readonly Variation[];
 }
 
-/** A text with its slot values masked, and the live span a span of the masked text stands for. */
+/** A stretch of a live text that spells a placement value, by its label. */
+interface PlacementPiece {
+  readonly label: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** A text with its placement values masked, and the live span a span of the masked text stands for. */
 interface MaskedText {
   readonly text: string;
   liveSpan(span: Span): Span;
@@ -134,12 +156,12 @@ interface MaskedPiece {
   readonly liveEnd: number;
 }
 
-/** A captured turn of the first run, labelled, with the message parts the second run showed vary. */
+/** A captured turn of the first run, labelled, with the wire leaves the second run showed vary. */
 interface PairedTurn {
   readonly capture: ProbeCapture;
   readonly turn: CapturedTurn;
   readonly label: string;
-  readonly parts: readonly VariedPart[];
+  readonly leaves: readonly VariedLeaf[];
 }
 
 /** What one suite member leaves in the profile: its open gaps, and the paths dropped from it, settled. */
@@ -160,25 +182,61 @@ function spanNote(text: string, span: Span, where: string): string {
 }
 
 /**
- * What the plug-in makes of the places two runs' texts disagree: each widened to the token of the first text its
- * grammar owns and named by kind, the same token once, in text order.
+ * What the plug-in makes of the places two texts disagree: each place its grammar owns, widened to the token of
+ * the first text and named by kind, the same token once, in text order; and the places no rule holds, as given.
  */
-export function namedSpans(
+export function namePlaces(
   plugin: Pick<Plugin, "unstableSpan">,
   first: string,
   second: string,
   pairs: readonly SpanPair[],
-): NamedSpan[] {
+): NamedPlaces {
   const seen = new Map<string, NamedSpan>();
+  const unnamed: Variation[] = [];
   for (const pair of pairs) {
-    const named = plugin.unstableSpan({
+    const variation: Variation = {
       first: { text: first, span: pair.first },
       second: { text: second, span: pair.second },
-    });
+    };
+    const named = plugin.unstableSpan(variation);
+    if (named === undefined) {
+      unnamed.push(variation);
+      continue;
+    }
+
     seen.set(`${named.start}:${named.end}:${named.kind}`, named);
   }
 
-  return [...seen.values()].sort((a, b) => a.start - b.start || a.end - b.end);
+  return {
+    named: [...seen.values()].sort((a, b) => a.start - b.start || a.end - b.end),
+    unnamed,
+  };
+}
+
+function sliceOf(varied: VariedText): string {
+  return JSON.stringify(varied.text.slice(varied.span.start, varied.span.end));
+}
+
+/**
+ * The tokens the plug-in names where two runs' prompts disagree. The prompt is cloned, so a variation in it no
+ * grammar names would be served as the probe's own text: a finding that fails the build, not a profile row.
+ *
+ * @throws {Error} a variation no rule names, quoting both runs' slices
+ */
+export function promptSpans(
+  plugin: Pick<Plugin, "unstableSpan">,
+  first: string,
+  second: string,
+): readonly NamedSpan[] {
+  const places = namePlaces(plugin, first, second, variations(first, second));
+  const [unnamed] = places.unnamed;
+  if (unnamed !== undefined) {
+    throw new Error(
+      `the text varied between two runs: ${sliceOf(unnamed.first)} became ${sliceOf(unnamed.second)}, which no rule names`,
+    );
+  }
+
+  return places.named;
 }
 
 // One gap per named span, placed by `where`.
@@ -186,24 +244,44 @@ function spanGaps(text: string, named: readonly NamedSpan[], where: string): Gap
   return named.map((span) => ({ kind: span.kind, note: spanNote(text, span, where) }));
 }
 
-// Each slot value becomes a stand-in of its name alone, the same in both runs whatever the value, so the diff never
-// reads a placement as variation; a brace word the text itself spells stays as it is, since nothing is filled back.
-// A span edge inside a stand-in (two runs printing different slots at one place) opens to the whole value.
-function masked(text: string, values: SlotValues, render: SlotRenderer): MaskedText {
+// The placement values a live text spells, in text order and disjoint: the slot values where the harness prints
+// them, and the run's session id wherever it stands; an id inside a slot value is the slot's.
+function placementPieces(text: string, run: RunBody, render: SlotRenderer): PlacementPiece[] {
+  const pieces: PlacementPiece[] = slotMatches(text, run.values, render).map((match) => ({
+    label: match.name,
+    start: match.start,
+    end: match.end,
+  }));
+  const id = run.sessionId;
+  for (let at = id === "" ? -1 : text.indexOf(id); at !== -1; at = text.indexOf(id, at + 1)) {
+    const end = at + id.length;
+    if (pieces.some((piece) => piece.start < end && at < piece.end)) continue;
+
+    pieces.push({ label: SESSION_LABEL, start: at, end });
+  }
+
+  return pieces.sort((a, b) => a.start - b.start);
+}
+
+// Each placement value becomes a stand-in of its label alone, the same in both runs whatever the value, so the
+// diff never reads a placement as variation; a brace word the text itself spells stays as it is, since nothing is
+// filled back. A span edge inside a stand-in (two runs printing different values at one place) opens to the whole
+// value.
+function masked(text: string, run: RunBody, render: SlotRenderer): MaskedText {
   const pieces: MaskedPiece[] = [];
   let out = "";
   let from = 0;
-  for (const match of slotMatches(text, values, render)) {
-    out += text.slice(from, match.start);
-    const standIn = `${MASK}${match.name}${MASK}`;
+  for (const piece of placementPieces(text, run, render)) {
+    out += text.slice(from, piece.start);
+    const standIn = `${MASK}${piece.label}${MASK}`;
     pieces.push({
       maskedStart: out.length,
       maskedEnd: out.length + standIn.length,
-      liveStart: match.start,
-      liveEnd: match.end,
+      liveStart: piece.start,
+      liveEnd: piece.end,
     });
     out += standIn;
-    from = match.end;
+    from = piece.end;
   }
   out += text.slice(from);
 
@@ -224,13 +302,14 @@ function masked(text: string, values: SlotValues, render: SlotRenderer): MaskedT
   };
 }
 
-// Where the two runs' texts disagree once each run's slot values are masked, as spans of both live texts: the two
-// sandboxes sit under different roots, and a path a message carries is a slot, not variation.
+// Where the two runs' texts disagree once each run's placement values are masked, as spans of both live texts:
+// the two sandboxes sit under different roots and their sessions under different ids, and a path or an id a
+// text carries is a placement, not variation.
 function textVariation(
   mine: string,
   theirs: string,
-  first: SlotValues,
-  second: SlotValues,
+  first: RunBody,
+  second: RunBody,
   render: SlotRenderer,
 ): SpanPair[] {
   const ours = masked(mine, first, render);
@@ -243,42 +322,66 @@ function textVariation(
   }));
 }
 
-/**
- * The message text parts of `first` that `second`, the same turn of the other run, did not reproduce once each
- * run's slot values are marked, each with the spans of the first's live text the plug-in owns around what varied;
- * a part that is not text on both sides is left alone.
- */
-export function variedParts(
-  plugin: Pick<Plugin, "unstableSpan" | "slotSite">,
-  first: RunRequest,
-  second: RunRequest,
-): VariedPart[] {
-  const render = rendererOf(plugin);
-  const varied: VariedPart[] = [];
-  for (const [message, entry] of (first.request.messages ?? []).entries()) {
-    for (const [part, piece] of entry.parts.entries()) {
-      const other = second.request.messages?.[message]?.parts[part];
-      if (piece.type !== "text" || other?.type !== "text" || piece.text === other.text) continue;
-
-      const pairs = textVariation(piece.text, other.text, first.values, second.values, render);
-      if (pairs.length === 0) continue;
-
-      const named = namedSpans(plugin, piece.text, other.text, pairs);
-      varied.push({ message, part, unstable: mergedSpans(named), named });
-    }
+// Every string leaf the two wire values share a path to, in the first's key order: arrays of one length and
+// objects are walked, anything else is no leaf of both.
+function eachSharedLeaf(
+  mine: JsonValue | undefined,
+  theirs: JsonValue | undefined,
+  keys: readonly (string | number)[],
+  visit: (mine: string, theirs: string, keys: readonly (string | number)[]) => void,
+): void {
+  if (typeof mine === "string" && typeof theirs === "string") {
+    visit(mine, theirs, keys);
+    return;
   }
+
+  if (Array.isArray(mine) && Array.isArray(theirs) && mine.length === theirs.length) {
+    for (const [index, item] of mine.entries()) {
+      eachSharedLeaf(item, theirs[index], [...keys, index], visit);
+    }
+    return;
+  }
+
+  if (isJsonObject(mine) && isJsonObject(theirs)) {
+    for (const key of Object.keys(mine))
+      eachSharedLeaf(mine[key], theirs[key], [...keys, key], visit);
+  }
+}
+
+/**
+ * The string leaves of `first`'s wire body that `second`, the same turn of the other run, did not reproduce once
+ * each run's placement values are masked, each with the tokens the plug-in's grammar owns in it; a leaf whose every
+ * variation no rule holds is left to the derivation's own comparison, as is any difference of shape.
+ */
+export function variedLeaves(
+  plugin: Pick<Plugin, "unstableSpan" | "slotSite">,
+  first: RunBody,
+  second: RunBody,
+): VariedLeaf[] {
+  const render = rendererOf(plugin);
+  const varied: VariedLeaf[] = [];
+  eachSharedLeaf(first.body, second.body, [], (mine, theirs, keys) => {
+    if (mine === theirs) return;
+
+    const pairs = textVariation(mine, theirs, first, second, render);
+    const { named } = namePlaces(plugin, mine, theirs, pairs);
+    if (named.length > 0) varied.push({ path: pathOf(keys), text: mine, named });
+  });
 
   return varied;
 }
 
-// One gap per named span of a turn's message texts, placed by message and part.
-function messageGaps(request: Request, parts: readonly VariedPart[], label: string): Gap[] {
-  return parts.flatMap((entry) => {
-    const piece = request.messages?.[entry.message]?.parts[entry.part];
-    const text = piece?.type === "text" ? piece.text : "";
+// One gap per named span of a turn's varying leaves, placed by path.
+function leafGaps(leaves: readonly VariedLeaf[], label: string): Gap[] {
+  return leaves.flatMap((leaf) => spanGaps(leaf.text, leaf.named, `${label}: ${leaf.path}`));
+}
 
-    return spanGaps(text, entry.named, `${label}: messages[${entry.message}].parts[${entry.part}]`);
-  });
+// The varying leaves' paths with their indices opened, so a turn of another length is covered: what the profile
+// keeps and `request --check` honors.
+function leafPatterns(paired: readonly PairedTurn[]): string[] {
+  const patterns = paired.flatMap(({ leaves }) => leaves.map((leaf) => leafPattern(leaf.path)));
+
+  return [...new Set(patterns)].sort();
 }
 
 function inputsOf(placement: Placement, model: string, env: BuildInput["env"]): SlotInputs {
@@ -450,17 +553,17 @@ function unique(gaps: readonly Gap[]): Gap[] {
   return [...seen.values()];
 }
 
-// One derived request per captured turn, against the capture, in the placement the turn ran in, with the message
-// texts the other run showed vary honored. A throw from the derive is the plug-in refusing a turn its rules cannot
-// derive: this member's gap, as a writer's refusal is, not the build's failure; the profile is filled before the
-// derive is asked, so a fill that fails keeps its own failure.
+// One derived request per captured turn, against the capture, in the placement the turn ran in, with the wire
+// leaves the two runs showed vary honored as the draft keeps them (the same patterns `request --check` reads), so
+// the writer's suite, which runs once, is judged by what the probe suites measured. A throw from the derive is the
+// plug-in refusing a turn its rules cannot derive: this member's gap, as a writer's refusal is, not the build's
+// failure; the profile is filled before the derive is asked, so a fill that fails keeps its own failure.
 function turnGaps(
   input: BuildInput,
   draft: Profile,
   placement: Placement,
   turn: CapturedTurn,
   label: string,
-  parts: readonly UnstablePart[],
 ): Gap[] {
   if (turn.first === undefined) return [];
   const values = slotValues(inputsOf(placement, turn.first.request.model, input.env));
@@ -478,62 +581,67 @@ function turnGaps(
     turn.first,
     fillPrompt(draft.prompt, values, render),
     DIALECTS[input.plugin.dialect],
-    parts,
+    { paths: draft.unstable_leaves, namer: input.plugin },
     alignRequest(derived, rootTrajectory(turn.before.trajectory)),
   );
 
   return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}` }));
 }
 
-// The same turn of the same suite in the other run, with its placement's slot values, when it drew a call.
-function otherRequest(
+// One turn's live body as the harness sent it, with the placement's slot values and the session it continued.
+function runBody(
+  first: Answered,
+  before: SessionDocument,
+  capture: ProbeCapture,
+  env: BuildInput["env"],
+): RunBody {
+  return {
+    body: JSON.parse(first.body) as JsonValue,
+    values: slotValues(inputsOf(capture, first.request.model, env)),
+    sessionId: rootTrajectory(before.trajectory).trajectory_id,
+  };
+}
+
+// The same turn of the same suite in the other run, when it drew a call.
+function otherBody(
   other: Run,
   suite: string,
   index: number,
   env: BuildInput["env"],
-): RunRequest | undefined {
+): RunBody | undefined {
   const capture = other.captures.find((candidate) => candidate.suite === suite);
-  const request = capture?.turns[index]?.first?.request;
-  if (capture === undefined || request === undefined) return undefined;
+  const turn = capture?.turns[index];
+  if (capture === undefined || turn?.first === undefined) return undefined;
 
-  return { request, values: slotValues(inputsOf(capture, request.model, env)) };
+  return runBody(turn.first, turn.before, capture, env);
 }
 
 // Every captured turn of the first run paired with the second run's same turn.
 function pairedTurns(input: BuildInput, first: Run, second: Run): PairedTurn[] {
   return first.captures.flatMap((capture) =>
     capture.turns.map((turn, index) => {
-      const other = otherRequest(second, capture.suite, index, input.env);
-      const request = turn.first?.request;
-      const parts =
-        request === undefined || other === undefined
+      const other = otherBody(second, capture.suite, index, input.env);
+      const leaves =
+        turn.first === undefined || other === undefined
           ? []
-          : variedParts(
-              input.plugin,
-              { request, values: slotValues(inputsOf(capture, request.model, input.env)) },
-              other,
-            );
+          : variedLeaves(input.plugin, runBody(turn.first, turn.before, capture, input.env), other);
 
       return {
         capture,
         turn,
         label: `${capture.suite} ${turn.turn.type} turn ${index + 1}`,
-        parts,
+        leaves,
       };
     }),
   );
 }
 
 function probeGaps(input: BuildInput, draft: Profile, paired: readonly PairedTurn[]): Gap[] {
-  return paired.flatMap(({ capture, turn, label, parts }) =>
-    turnGaps(input, draft, capture, turn, label, parts),
-  );
+  return paired.flatMap(({ capture, turn, label }) => turnGaps(input, draft, capture, turn, label));
 }
 
-function messageVariation(paired: readonly PairedTurn[]): Gap[] {
-  return paired.flatMap(({ turn, label, parts }) =>
-    turn.first === undefined ? [] : messageGaps(turn.first.request, parts, label),
-  );
+function leafVariation(paired: readonly PairedTurn[]): Gap[] {
+  return paired.flatMap(({ label, leaves }) => leafGaps(leaves, label));
 }
 
 // Where a walk of the document meets a field: at each key its index in the list or its place among the holder's
@@ -659,14 +767,7 @@ async function writerGaps(
     }
 
     open.push(
-      ...turnGaps(
-        input,
-        draft,
-        placement,
-        { turn, before, first, calls: outcome.calls },
-        label,
-        [],
-      ),
+      ...turnGaps(input, draft, placement, { turn, before, first, calls: outcome.calls }, label),
     );
   }
 
@@ -711,6 +812,7 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     all: allCalls(first.captures).map((call) => call.request),
     compaction: compaction?.call.request,
   });
+  const paired = pairedTurns(input, first, second);
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
     binary: input.binary.path,
@@ -724,6 +826,7 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     request: { turn: liveTurn(first.base), compact: null },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
+    unstable_leaves: leafPatterns(paired),
   };
   const marked = markMeasured(
     unmarked,
@@ -731,12 +834,7 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     render,
   );
   const secondText = secondPromptText(second, input, render);
-  const promptNamed = namedSpans(
-    input.plugin,
-    marked.prompt.text,
-    secondText,
-    variations(marked.prompt.text, secondText),
-  );
+  const promptNamed = promptSpans(input.plugin, marked.prompt.text, secondText);
   const prompt: Prompt = {
     text: marked.prompt.text,
     slots: slotsMarkedIn(marked.prompt.text),
@@ -747,10 +845,9 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     prompt,
     request: { ...marked.request, compact: markedCompaction(compaction, input.env, render) },
   };
-  const paired = pairedTurns(input, first, second);
   const known: Gaps = {
     slots: profileSlots(fields).map((name) => ({ kind: name, note: SLOT_RULES[name].note })),
-    unstable: [...spanGaps(prompt.text, promptNamed, "prompt"), ...messageVariation(paired)],
+    unstable: [...spanGaps(prompt.text, promptNamed, "prompt"), ...leafVariation(paired)],
     open: [],
     unverified: [...reading.unverified, ...compactionGaps(first.captures)],
     settled: [],

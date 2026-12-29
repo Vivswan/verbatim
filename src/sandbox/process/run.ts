@@ -7,6 +7,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
 import { messageOf } from "../../shared/error.ts";
+import { isMissing, within } from "../../shared/fs.ts";
 import { isJsonObject } from "../../shared/json.ts";
 import { fenceHolds, parseNetworkCheck } from "../fence/control/network.ts";
 import { pickFence } from "../fence/select/pick.ts";
@@ -28,7 +29,6 @@ import {
   runCollected,
   SANDBOX_SCRIPTS,
   shippedScript,
-  within,
 } from "./util.ts";
 
 const RUNS_DIR = "runs";
@@ -134,12 +134,28 @@ async function readResult(path: string, collected: Collected, fence: Fence): Pro
   }
 }
 
+// The recorder writes one line per call it numbers, so a log's lines are what the next run's recorder continues from;
+// a run that drew no call left no file.
+async function callsLogged(log: string): Promise<number> {
+  let text: string;
+  try {
+    text = await readFile(log, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return 0;
+
+    throw error;
+  }
+
+  return text.split("\n").filter((line) => line !== "").length;
+}
+
 async function runOnce(
   options: SandboxOptions,
   backend: FenceBackend,
   home: SandboxHome,
   runDir: string,
   input: RunInput,
+  callsBefore: number,
 ): Promise<SandboxRun> {
   const paths: SandboxPaths = {
     root: home.root,
@@ -157,6 +173,7 @@ async function runOnce(
     logDirectory: join(runDir, LOG_DIR),
     env: options.env,
     run: input,
+    callsBefore,
   };
   await mkdir(runDir, { recursive: true });
   const inputPath = join(runDir, INPUT_FILE);
@@ -204,6 +221,7 @@ export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
 
   const kept = stack.move();
   let runs = 0;
+  let calls = 0;
 
   return {
     root: home.root,
@@ -213,15 +231,19 @@ export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
     workspace: home.workspace,
     fence: picked.backend.name,
     probes: picked.probes,
-    run: (input) => {
+    run: async (input) => {
       runs += 1;
-      return runOnce(
+      const run = await runOnce(
         canonical,
         picked.backend,
         home,
         join(home.root, RUNS_DIR, String(runs)),
         input,
+        calls,
       );
+      calls += await callsLogged(run.requestsLog);
+
+      return run;
     },
     [Symbol.asyncDispose]: () => kept.disposeAsync(),
   };

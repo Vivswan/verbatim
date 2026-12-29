@@ -4,7 +4,7 @@
 // did not fold, a fence that broke loopback, a result accepted without the control its fence needs, or a derived
 // request that drifted from the live one would each pass a probe that still ran.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type {
   Harness,
@@ -150,6 +150,29 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
     ),
     requestOf(midway, framing, undefined, MODEL),
   ]);
+});
+
+// The serials the run's recorder gave its calls, off the log's lines.
+function serialsLogged(log: string): number[] {
+  return readFileSync(log, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => (JSON.parse(line) as { serial: number }).serial);
+}
+
+test("a second run in one sandbox numbers its calls past the first's, so no answer id repeats within a session", async () => {
+  await using sandbox = await openSandbox(options("none", []));
+  const sessionId = await seeded(sandbox);
+
+  const first = await sandbox.run({
+    turn: NOTES_QUESTION,
+    sessionId,
+    turns: [readFileTurn("notes.txt"), textTurn("It lists milk, eggs, and bread.")],
+  });
+  const second = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
+
+  expect(serialsLogged(first.requestsLog)).toEqual([1, 2]);
+  expect(serialsLogged(second.requestsLog)).toEqual([3]);
 });
 
 test("a compaction turn: the request ends in the compaction prompt and the reply becomes a compaction step", async () => {

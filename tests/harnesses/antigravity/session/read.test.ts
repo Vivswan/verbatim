@@ -8,6 +8,7 @@ import type {
   VerbatimTrajectoryExtension,
 } from "../../../../src/atif/document/records.ts";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
+import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
@@ -50,7 +51,7 @@ test("every stored step is carried by the step or action it became, nothing drop
 
   expect(recordsInOrder(document)).toEqual([...fixture.steps]);
   expect(verbatimExtension("trajectory", document.trajectories[0]?.trajectory ?? {})).toEqual({
-    harness: { name: "antigravity", version: "1.6.4" },
+    harness: { name: "antigravity", version: "1.6.5" },
     record: {
       trajectory: { ...fixture.trajectory },
       metadata: fixture.metadata,
@@ -154,7 +155,7 @@ test("a second result for the same call stays a step of its own with its record,
   expect(verbatimExtension("step", steps[2] ?? {})?.record).toMatchObject({ columns: { idx: 3 } });
 });
 
-test("two calls sharing an id take their results by position, and a call beyond the results stays unanswered", async () => {
+test("two calls sharing an id take their results by position, the repeat named by its ordinal so ATIF accepts the document, and a call beyond the results stays unanswered", async () => {
   const fixture = readFixture(CONVERSATION);
   const planner = fixture.steps[1] as Conversation["steps"][number];
   const result = fixture.steps[2] as Conversation["steps"][number];
@@ -183,9 +184,11 @@ test("two calls sharing an id take their results by position, and a call beyond 
 
     return readTrajectory(path);
   });
-  const actions = trajectory.trajectories[0]?.steps[1]?.actions ?? [];
+  const step = trajectory.trajectories[0]?.steps[1];
+  const actions = step?.actions ?? [];
 
-  expect(actions).toHaveLength(2);
+  expect(actions.map((action) => action.action_id)).toEqual(["call_1", "call_1#2"]);
+  expect(step?.content).toContainEqual({ type: "action", action_id: "call_1#2" });
   expect(actions[0]?.output).toEqual([
     { type: "text", text: "Showing lines 1-1 of 1\nalpha line" },
   ]);
@@ -193,6 +196,7 @@ test("two calls sharing an id take their results by position, and a call beyond 
   expect(actions[1]?.arguments).toEqual({ Path: "/home/user/project/other.txt" });
   expect(actions[1]?.output).toBeUndefined();
   expect(trajectory.trajectories[0]?.steps).toHaveLength(9);
+  expect(() => writeAtifV2(trajectory)).not.toThrow();
 });
 
 test("a checkpoint reads as a compaction step with its summary, model, and usage", async () => {

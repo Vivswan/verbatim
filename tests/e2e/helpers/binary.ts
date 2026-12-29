@@ -8,8 +8,8 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { delimiter } from "node:path";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
-import { within } from "../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../src/shared/error.ts";
+import { within } from "../../../src/shared/fs.ts";
 
 /** The pin that names the release a harness's distribution calls its latest, settled through the plug-in and never by an installed binary. */
 export const LATEST = "latest";

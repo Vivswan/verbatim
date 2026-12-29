@@ -366,19 +366,141 @@ test.each([
   },
 );
 
-test("a compaction turn: the live compaction body with the prompt item as it is, no tools, no parallel calls", async () => {
+// The fixture's last token_count event counts 128 tokens of context; Codex compacts at the start of the resumed turn
+// only once that count reaches config.toml's limit, else the turn runs plain under the compaction turn's text. The
+// home is laid for its config.toml, which moves the system skills root: a compacting turn still carries no block,
+// since the compaction runs before the context updates are recorded; the workspace stays the recorded one.
+test("a compaction turn past the limit: the live compaction body with the prompt item as it is, no tools, no parallel calls", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 128\n" }, (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+    const request = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
+    const input = inputOf(request);
+
+    expect(input).toHaveLength(6);
+    expect(input.at(-1)).toEqual({
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text: PROFILE.wrapping.compaction_prompt }],
+    });
+    expect(request.tools).toEqual([]);
+    expect(request.params.extras).toMatchObject({ parallel_tool_calls: false });
+  });
+});
+
+test("a compaction turn under the limit runs plain: the turn body with the tools, parallel calls, and the compaction turn's text under a fresh id", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 129\n" }, (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+    const request = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
+    const input = inputOf(request);
+
+    expect(input.at(-1)).toMatchObject({
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text: "Continue." }],
+    });
+    expect(isUuid(input.at(-1)?.id, 7, "msg_")).toBe(true);
+    expect(request.tools).toHaveLength(2);
+    expect(request.params.extras).toMatchObject({ parallel_tool_calls: true });
+  });
+});
+
+// A trajectory from elsewhere writes its last response's count into the token_count event Codex reads on resume,
+// so that count decides the compact turn on both sides.
+test("a fresh last response decides the compact turn by its own count: the compaction body past the limit, the plain turn under it", async () => {
+  const exchange = (input: number): SessionDocument =>
+    withSteps(fresh(), () => [
+      { source: "user", content: [{ type: "text", text: "Hi." }] },
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Hello." }],
+        metrics: { input_tokens: input, output_tokens: 40 },
+      },
+    ]);
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 20000\n" },
+    (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      const over = deriveRequest(
+        exchange(95000),
+        PROFILE,
+        { type: "compact" },
+        placement,
+        RECORDED,
+      );
+      const under = deriveRequest(exchange(100), PROFILE, { type: "compact" }, placement, RECORDED);
+
+      expect(over.tools).toEqual([]);
+      expect(firstText(inputOf(over).at(-1))).toBe(PROFILE.wrapping.compaction_prompt);
+      expect(under.tools).toHaveLength(2);
+      expect(firstText(inputOf(under).at(-1))).toBe("Continue.");
+    },
+  );
+});
+
+// A home with no config.toml has run Codex only under the launcher, whose config sets the limit every live run
+// compacts at, so a compact turn there is judged at that limit, the fixture's 128 counted tokens under it; a
+// config.toml the home holds without the key leaves the limit to the model, whose catalog the derivation has no
+// copy of.
+test("a compaction turn in a home with no config.toml is judged at the launcher's limit: the plain turn under it", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const request = deriveRequest(document, PROFILE, { type: "compact" }, PLACEMENT, RECORDED);
-  const input = inputOf(request);
 
-  expect(input).toHaveLength(6);
-  expect(input.at(-1)).toEqual({
-    type: "message",
-    role: "user",
-    content: [{ type: "input_text", text: PROFILE.wrapping.compaction_prompt }],
+  expect(firstText(inputOf(request).at(-1))).toBe("Continue.");
+  expect(request.tools).toHaveLength(2);
+});
+
+test("a compaction turn in a home whose config.toml sets no limit is refused by name: Codex's limit is the model's, from a catalog the derivation has no copy of", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  await withPlacement({ "home/config.toml": 'model = "example"\n' }, (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+
+    expect(() =>
+      deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED),
+    ).toThrow("sets no model_auto_compact_token_limit");
   });
-  expect(request.tools).toEqual([]);
-  expect(request.params.extras).toMatchObject({ parallel_tool_calls: false });
+});
+
+// The home's config.toml is the user's own TOML, not the launcher's layout; the fixture's last count is 128.
+test("config.toml is read as TOML: an indented, underscored count with an inline comment is the limit, a key under a table is not, a value that is no integer and a file that is not TOML are refused by name", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const compact = (home: string) =>
+    deriveRequest(document, PROFILE, { type: "compact" }, { ...PLACEMENT, home }, RECORDED);
+  const cases: [string, (home: string) => void][] = [
+    [
+      '# by hand\n  model_auto_compact_token_limit = 1_28 # the count\n\n[model_providers.verbatim]\nname = "verbatim"\n',
+      (home) => expect(compact(home).tools).toEqual([]),
+    ],
+    [
+      "[model_providers.verbatim]\nmodel_auto_compact_token_limit = 1\n",
+      (home) => expect(() => compact(home)).toThrow("sets no model_auto_compact_token_limit"),
+    ],
+    [
+      'model_auto_compact_token_limit = "many"\n',
+      (home) => expect(() => compact(home)).toThrow("Codex reads a positive integer there"),
+    ],
+    [
+      "model_auto_compact_token_limit = 0\n",
+      (home) => expect(() => compact(home)).toThrow("Codex reads a positive integer there"),
+    ],
+    [
+      'model_auto_compact_token_limit =\napi_key = "sk-private-value"\n',
+      (home) => {
+        let thrown = "";
+        try {
+          compact(home);
+        } catch (error) {
+          thrown = error instanceof Error ? error.message : String(error);
+        }
+        expect(thrown).toMatch(/config\.toml:\d+:\d+ is not TOML$/);
+        expect(thrown).not.toContain("sk-private-value");
+      },
+    ],
+  ];
+  for (const [config, check] of cases) {
+    await withPlacement({ "home/config.toml": config }, (laid) => check(laid.home));
+  }
 });
 
 test("a trajectory no Codex session wrote gets every block Codex injects at the turn: one developer item with the skills and permissions blocks, one user item with the environment block, between the history and the turn", () => {
@@ -427,7 +549,7 @@ test("a trajectory no Codex session wrote gets every block Codex injects at the 
   });
 });
 
-test("a moved home re-injects the skills block alone, a moved workspace nothing at this version, another day the environment block alone", async () => {
+test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const derive = (placement: Placement, profile: Profile = PROFILE) =>
     inputOf(deriveRequest(document, profile, { type: "user", text: "x" }, placement, RECORDED));
@@ -444,7 +566,12 @@ test("a moved home re-injects the skills block alone, a moved workspace nothing 
   const elsewhere = JSON.parse(
     JSON.stringify(PROFILE).replaceAll("/home/example/project", "/elsewhere"),
   ) as Profile;
-  expect(injected(derive({ ...PLACEMENT, workspace: "/elsewhere" }, elsewhere))).toEqual([]);
+  expect(injected(derive({ ...PLACEMENT, workspace: "/elsewhere" }, elsewhere))).toEqual([
+    ["user", "<environment_context>"],
+  ]);
+  expect(derive({ ...PLACEMENT, workspace: "/elsewhere" }, elsewhere)[5]).toMatchObject({
+    content: [{ text: expect.stringContaining("<cwd>/elsewhere</cwd>") }],
+  });
 
   const tomorrow = JSON.parse(
     JSON.stringify(PROFILE).replaceAll("<current_date>2026-03-04", "<current_date>2026-03-05"),
@@ -453,6 +580,49 @@ test("a moved home re-injects the skills block alone, a moved workspace nothing 
   expect(derive(PLACEMENT, tomorrow)[5]).toMatchObject({
     content: [{ text: expect.stringContaining("<current_date>2026-03-05</current_date>") }],
   });
+});
+
+// Measured on a session moved to another workspace with its AGENTS.md left behind: the removal notice opened the
+// injected items as a user item of its own, and the environment block followed in another.
+test("a stored AGENTS.md text gone from the disk is announced first, in a user item of its own, and a moved environment follows in another", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const [record] = document.trajectory.extensions;
+  if (record === undefined) throw new Error("the fixture keeps no record");
+
+  const rollout = (
+    record.extension.data as { rollout: { lines: { type: string; payload: JsonObject }[] } }
+  ).rollout;
+  const world = rollout.lines.find((line) => line.type === "world_state");
+  if (world === undefined) throw new Error("the fixture keeps no world state");
+
+  (world.payload.state as Record<string, unknown>).agents_md = {
+    text: "Be brief.",
+    directory: PLACEMENT.workspace,
+  };
+  const elsewhere = JSON.parse(
+    JSON.stringify(PROFILE).replaceAll("/home/example/project", "/elsewhere"),
+  ) as Profile;
+  const input = inputOf(
+    deriveRequest(
+      document,
+      elsewhere,
+      { type: "user", text: "x" },
+      { ...PLACEMENT, workspace: "/elsewhere" },
+      RECORDED,
+    ),
+  );
+
+  expect(
+    input
+      .slice(5, -1)
+      .map((item) => [item.role, ...texts(item).map((text) => text.split("\n")[0])]),
+  ).toEqual([
+    ["user", "# AGENTS.md instructions"],
+    ["user", "<environment_context>"],
+  ]);
+  expect(texts(input[5])[0]).toContain(
+    "The previously provided AGENTS.md instructions no longer apply.",
+  );
 });
 
 // Measured on the binary with HOME and CODEX_HOME apart: the `.agents/skills` host root is HOME's, and a skill
@@ -494,7 +664,7 @@ test("a real placement: the `.agents/skills` root and its skill come from the OS
       );
       expect(texts(developer)[0]).not.toContain("decoy");
       expect(texts(user)[0]).toBe(
-        `# AGENTS.md instructions for ${placement.workspace}\n\n<INSTRUCTIONS>\n# Home\n\nBe brief.\n</INSTRUCTIONS>`,
+        "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Home\n\nBe brief.\n</INSTRUCTIONS>",
       );
       expect(metadataOf(request)).toMatchObject({
         "x-codex-installation-id": "00000000-0000-4000-8000-0000000000bb",
@@ -690,6 +860,23 @@ function instructionsAt(placement: Placement): string {
 
   return block.slice(block.indexOf(open) + open.length, block.lastIndexOf("\n</INSTRUCTIONS>"));
 }
+
+test("the home's AGENTS.override.md is read before its AGENTS.md, a blank override passed over, and the home's text alone heads the block with no directory", async () => {
+  const block = (files: Readonly<Record<string, string>>) =>
+    withPlacement(files, (placement) => {
+      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+      const [, , user] = inputOf(request);
+
+      return texts(user)[0];
+    });
+
+  expect(
+    await block({ "home/AGENTS.override.md": "# Over\n", "home/AGENTS.md": "# Plain\n" }),
+  ).toBe("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Over\n</INSTRUCTIONS>");
+  expect(await block({ "home/AGENTS.override.md": " \n", "home/AGENTS.md": "# Plain\n" })).toBe(
+    "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Plain\n</INSTRUCTIONS>",
+  );
+});
 
 test("a project document is the first candidate that is a regular file: a directory named AGENTS.override.md falls through to AGENTS.md, and an override beside a directory named AGENTS.md is read", async () => {
   await withPlacement(
@@ -1021,13 +1208,16 @@ test("an edited retained message reaches the derived request through the rebuilt
   expect(firstText(input.at(-1))).toBe("Next.");
 });
 
-test("a profile whose probe saw no compaction refuses a compaction turn and points at the live path", async () => {
+test("a profile whose probe saw no compaction refuses a compaction turn past the limit and points at the live path", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const profile = { ...PROFILE, request: { ...PROFILE.request, compact: null } };
 
-  expect(() => deriveRequest(document, profile, { type: "compact" }, PLACEMENT, RECORDED)).toThrow(
-    "no live compaction request; use --live",
-  );
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 100\n" }, (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+    expect(() =>
+      deriveRequest(document, profile, { type: "compact" }, placement, RECORDED),
+    ).toThrow("no live compaction request; use --live");
+  });
 });
 
 test("a second compaction carries forward what the first retained, and the blocks follow the history", async () => {
@@ -1058,20 +1248,38 @@ test("a second compaction carries forward what the first retained, and the block
   expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:2");
 });
 
-// Nothing measured varies in codex's text (it sends no system prompt, and its per-turn ids ride outside the message
-// texts), so every variation is refused naming both runs' slices until one is measured and named; the ids and
-// clocks another store would name are refused too, since no row under codex's unstable list names them.
+// What Codex mints at the turn is what varies between two runs: a UUIDv7 is named whole, and the millisecond start
+// inside the turn metadata string; a date, a v4 or v5 id, or an ISO clock is nobody's, the control.
+test.each([
+  {
+    first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
+    second: "msg_019b5c2e-7c1a-7a2b-9f3e-ffffffffffff",
+    named: { start: 4, end: 40, kind: "minted-id" },
+  },
+  {
+    first: '{"turn_started_at_unix_ms":1798529927199,"model":"m"}',
+    second: '{"turn_started_at_unix_ms":1798529999999,"model":"m"}',
+    named: { start: 27, end: 40, kind: "turn-start" },
+  },
+])("$first against $second is named $named.kind", ({ first, second, named }) => {
+  expect(unstableSpan(vary(first, second))).toEqual(named);
+});
+
 test.each([
   { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
   {
     first: "thread 019b5c2e-7c1a-4a2b-9f3e-0a1b2c3d4e5f started",
     second: "thread 019b5c2e-7c1a-4a2b-9f3e-ffffffffffff started",
   },
+  {
+    first: "msg_019b5c2e-7c1a-5a2b-9f3e-0a1b2c3d4e5f",
+    second: "msg_019b5c2e-7c1a-5a2b-9f3e-ffffffffffff",
+  },
   { first: "at 2026-03-04T09:00:07.000Z the run", second: "at 2026-03-04T09:00:12.000Z the run" },
-])("$first against $second is refused with both slices", ({ first, second }) => {
-  expect(() => unstableSpan(vary(first, second))).toThrow("which no rule names");
+])("$first against $second is nobody's", ({ first, second }) => {
+  expect(unstableSpan(vary(first, second))).toBeUndefined();
 });
 
-test("GAPS.md lists no unstable kind for codex, as the empty rule list says", () => {
-  expect(gapRows("codex", "unstable").size).toBe(0);
+test("GAPS.md's unstable rows for codex are the kinds the rules name", () => {
+  expect([...gapRows("codex", "unstable")].sort()).toEqual(["minted-id", "turn-start"]);
 });

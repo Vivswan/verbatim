@@ -145,19 +145,18 @@ test("every message and system block names what it renders: a written session's 
     mkdirSync(workspace, { recursive: true });
     writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
     const request = derive(foreign, { type: "compact" }, { home, osHome: home, workspace }, {});
-    const [first, systemTurn] = request.messages ?? [];
-    // The foreign document compacts at its fifth step, so the history opens with that summary.
+    const [first, date] = request.messages ?? [];
+    // The foreign document compacts at its fifth step, so the history opens with that summary, the user step after
+    // it merged in as the harness merges adjacent user rows, and the compaction prompt as the turn's block of the
+    // same message; a compaction on a session the harness opens carries no reminder but the date, after the prompt.
+    expect(request.messages).toHaveLength(2);
     expect(first?.origin).toEqual({ from: "step", step: 5 });
     expect(first?.parts.map((part) => (part.type === "text" ? part.origin : undefined))).toEqual([
-      { from: "injected", kind: "instructions" },
-      { from: "injected", kind: "reminder" },
       undefined,
+      { from: "step", step: 6 },
+      { from: "turn" },
     ]);
-    expect(systemTurn?.origin).toEqual({ from: "injected", kind: "system-turn" });
-    // The document ends on a user step, so the compaction prompt joins that step's message as the turn's block.
-    const last = request.messages?.at(-1);
-    expect(last?.origin).toEqual({ from: "step", step: 6 });
-    expect(last?.parts.at(-1)).toMatchObject({ origin: { from: "turn" } });
+    expect(date?.origin).toEqual({ from: "injected", kind: "system-turn" });
   });
 });
 
@@ -198,11 +197,9 @@ test("a compaction turn opens a user message with the profile's compaction promp
     );
     const [before, last] = (request.messages ?? []).slice(-2);
     expect(before?.role).toBe("assistant");
-    expect(last).toEqual({
-      role: "user",
-      parts: [{ type: "text", text: COMPACTION_PROMPT, extras: { type: "text" } }],
-      origin: { from: "turn" },
-    });
+    expect(last?.role).toBe("user");
+    expect(last?.origin).toEqual({ from: "turn" });
+    expect(texts(last)).toEqual([COMPACTION_PROMPT]);
   });
   const foreign = foreignDocument();
   await withScratch((home) => {
@@ -212,8 +209,10 @@ test("a compaction turn opens a user message with the profile's compaction promp
       { home, osHome: home, workspace: WORKSPACE },
       {},
     );
-    const last = request.messages?.at(-1);
-    expect(texts(last)).toEqual(["Thanks.", COMPACTION_PROMPT]);
+    const [waiting, date] = (request.messages ?? []).slice(-2);
+    expect(texts(waiting).slice(-2)).toEqual(["Thanks.\n", COMPACTION_PROMPT]);
+    expect(texts(date)).toEqual([`Today's date is ${localDate()}.`]);
+    expect(JSON.stringify(request.messages)).not.toContain("No response requested.");
   });
 });
 
@@ -253,7 +252,8 @@ test("a real placement: the skills, the memory reminder, and the device id come 
       { home, osHome, workspace },
       {},
     );
-    const [first, systemTurn] = request.messages ?? [];
+    const first = request.messages?.at(-2);
+    const systemTurn = request.messages?.at(-1);
     const memory = texts(first).find((text) => text.includes("Auto-memory")) ?? "";
     const listing = texts(systemTurn)[0] ?? "";
     const rendered = JSON.stringify(anthropic.render(request));
@@ -298,7 +298,7 @@ test("a default install's placement, the config directory at its place under the
   });
 });
 
-test("a document from elsewhere opens with the harness's reminders regenerated from the placement, then the system turn", async () => {
+test("a document from elsewhere opens on the new turn: the reminders regenerated from the placement before its text, then the system turn, the unanswered prompt before it answered by the harness's own response", async () => {
   const foreign = foreignDocument();
   await withScratch((scratch) => {
     const workspace = join(scratch, "work");
@@ -315,7 +315,10 @@ test("a document from elsewhere opens with the harness's reminders regenerated f
       { home, osHome: home, workspace },
       {},
     );
-    const [first, systemTurn, ...rest] = request.messages ?? [];
+    const messages = request.messages ?? [];
+    const first = messages.at(-2);
+    const systemTurn = messages.at(-1);
+    const rest = messages.slice(0, -2);
     const opening = texts(first);
     expect(opening).toHaveLength(4);
     expect(opening[0]).toBe(
@@ -341,7 +344,7 @@ test("a document from elsewhere opens with the harness's reminders regenerated f
         `Each line's leading "> " was added here: leave it out of edits to the file.`,
         "",
         "> # Memory",
-        ">",
+        "> ",
         "> - likes tests",
         "</system-reminder>",
       ].join("\n"),
@@ -354,8 +357,14 @@ test("a document from elsewhere opens with the harness's reminders regenerated f
     );
     expect(turn).toContain("You are powered by the model example-model.");
     expect(turn).toEndWith(`Today's date is ${localDate()}.`);
-    expect(texts(first).at(-1)).toBe("The notes have one line; missing.txt does not exist.");
-    expect(rest.map((message) => message.role)).toEqual(["user", "user"]);
+    expect(opening[2]).toEndWith("</system-reminder>\n");
+    expect(texts(first).at(-1)).toBe("Next.");
+    expect(rest.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(texts(rest[0])).toEqual([
+      "The notes have one line; missing.txt does not exist.\n",
+      "Thanks.",
+    ]);
+    expect(texts(rest[1])).toEqual(["No response requested."]);
     expect(request.tools?.length).toBe(2);
   });
 });
@@ -369,9 +378,9 @@ test("a reminder for a file the placement lacks is left out rather than quoted e
       { home: scratch, osHome: scratch, workspace: scratch },
       {},
     );
-    expect(texts(request.messages?.[0]).map((text) => text.slice(0, 29))).toEqual([
+    expect(texts(request.messages?.at(-2)).map((text) => text.slice(0, 29))).toEqual([
       "<system-reminder>\nAttribution",
-      "The notes have one line; miss",
+      "Next.",
     ]);
   });
 });
@@ -387,7 +396,7 @@ test("a slot the caller fixes wins over the rule: the date and the model as give
       slots,
     );
     expect(request.model).toBe("other-model");
-    const turn = texts(request.messages?.[1])[0] ?? "";
+    const turn = texts(request.messages?.at(-1))[0] ?? "";
     expect(turn).toContain("You are powered by the model other-model.");
     expect(turn).toEndWith("Today's date is 2026-03-04.");
   });
@@ -438,13 +447,64 @@ test("a document written here and read back still opens with the reminders and t
       { home, osHome: home, workspace },
       {},
     );
-    const [first, second] = request.messages ?? [];
+    const [first, second] = (request.messages ?? []).slice(-2);
     expect(texts(first)[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(second).toMatchObject({ extras: { role: "system" } });
   });
 });
 
-test("after a compaction the conversation restarts with the summary, then the rows the boundary preserved; the rest is gone", async () => {
+test("a system step from elsewhere is the meta row the writer gives it, which the harness never answers: the request derived before the round trip and after it are one", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const home = join(scratch, "home");
+    const workspace = join(scratch, "work");
+    mkdirSync(workspace, { recursive: true });
+    // The notice closes the document after the response, where a prompt of the person's own would be answered with
+    // "No response requested." before the next turn.
+    const notice: Step = {
+      source: "system",
+      start_time: "2026-03-04T10:00:06Z",
+      content: [{ type: "text", text: "The build finished while you were away." }],
+    };
+    const noticed = {
+      ...foreign,
+      trajectory: {
+        ...foreign.trajectory,
+        trajectories: foreign.trajectory.trajectories.map((trajectory) => ({
+          ...trajectory,
+          trajectory: { ...trajectory.trajectory, environments: [{ cwd: workspace }] },
+          steps: [...trajectory.steps.slice(0, 4), notice],
+        })),
+      },
+    };
+    const turn: Turn = { type: "user", text: "Next." };
+    const placement = { home, osHome: home, workspace };
+
+    const before = derive(noticed, turn, placement, {});
+    const written = writeChecked(noticed, profile(), { home, workspace });
+    const after = derive(readSession(written.paths[0] ?? ""), turn, placement, {});
+
+    expect(after).toEqual(before);
+    const messages = before.messages ?? [];
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "user",
+    ]);
+    expect(texts(messages[6]).slice(1)).toEqual([
+      "The build finished while you were away.\n",
+      "Next.",
+    ]);
+    expect(messages[7]).toMatchObject({ extras: { role: "system" } });
+  });
+});
+
+test("after a compaction the conversation restarts with the summary, then the rows the boundary preserved; the harness's command rows and the new turn go as one message behind the turn's reminders, the date after", async () => {
   const document = readSession(FULL_SESSION);
   await withScratch((home) => {
     const request = derive(
@@ -457,14 +517,19 @@ test("after a compaction the conversation restarts with the summary, then the ro
     expect(texts(messages[0])[0]).toStartWith("This session is being continued");
     expect(
       messages.slice(1).map((message) => message.parts.map((part) => part.type).join("+")),
-    ).toEqual(["tool_call", "tool_result", "text", "text", "text"]);
+    ).toEqual(["tool_call", "tool_result", "text", "text+text+text", "text"]);
     expect(texts(messages[3])).toEqual(["The folder is missing; the count is delegated."]);
-    expect(texts(messages[4])[0]).toStartWith("<local-command-caveat>");
-    expect(texts(messages[5])).toEqual(["And now?"]);
+    expect(texts(messages[4])[0]).toStartWith("<system-reminder>\nAttribution");
+    expect(texts(messages[4])[1]).toStartWith("<local-command-caveat>");
+    expect(texts(messages[4])[1]).toEndWith("\n");
+    expect(texts(messages[4])[2]).toBe("And now?");
+    expect(texts(messages[5])).toEqual([`Today's date is ${localDate()}.`]);
   });
 });
 
-test("a compact turn on a session the harness never opened still opens it with the turn exemplar's reminders", async () => {
+// The e2e's written members showed it: a compaction on a session the harness opens carries the date alone, after
+// the prompt, none of the reminders a user turn opens with.
+test("a compact turn on a session the harness never opened carries the date alone, after the prompt", async () => {
   const foreign = foreignDocument();
   await withScratch((scratch) => {
     const home = join(scratch, "home");
@@ -472,10 +537,11 @@ test("a compact turn on a session the harness never opened still opens it with t
     mkdirSync(workspace, { recursive: true });
     writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
     const request = derive(foreign, { type: "compact" }, { home, osHome: home, workspace }, {});
-    const [first, second] = request.messages ?? [];
-    expect(texts(first)[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
-    expect(second).toMatchObject({ extras: { role: "system" } });
-    expect(texts(request.messages?.at(-1)).at(-1)).toBe(COMPACTION_PROMPT);
+    const [prompt, date] = (request.messages ?? []).slice(-2);
+    expect(texts(prompt).at(-1)).toBe(COMPACTION_PROMPT);
+    expect(date).toMatchObject({ extras: { role: "system" } });
+    expect(texts(date)).toEqual([`Today's date is ${localDate()}.`]);
+    expect(JSON.stringify(request.messages)).not.toContain("Codebase and user instructions");
   });
 });
 
@@ -518,7 +584,7 @@ test("an action no content part names still sends its tool_use, as the writer st
       { home, osHome: home, workspace: WORKSPACE },
       {},
     );
-    const [, , response, result] = request.messages ?? [];
+    const [, response, result] = request.messages ?? [];
     expect(response?.parts.map((part) => part.type)).toEqual(["text", "tool_call"]);
     expect(result?.parts[0]).toMatchObject({ type: "tool_result", call_id: "call_bare" });
   });
@@ -579,35 +645,44 @@ test("a read session edited before its last request is derived from the edit, no
     const placement = { home, osHome: home, workspace: WORKSPACE };
     const whole = derive(read, turn, placement).messages ?? [];
     const grown = derive(inserted, turn, placement).messages ?? [];
-    expect(grown.length).toBe(whole.length + 1);
-    expect(grown.some((message) => texts(message).includes("Inserted."))).toBe(true);
+    // The inserted prompt and the user step after it go as one message, as the harness merges adjacent user rows.
+    expect(grown.length).toBe(whole.length);
+    expect(grown.some((message) => texts(message).includes("Inserted.\n"))).toBe(true);
     const last = main.steps.length - 1;
     const retitled = derive(edit(last, "An edited last reply."), turn, placement).messages ?? [];
     expect(retitled.length).toBe(whole.length);
   });
 });
 
-test("the memory reminder quotes the first 200 lines of the memory file, as the harness loads them", async () => {
+test("the memory reminder quotes the first 200 lines of the memory file, frontmatter and block comments gone, and says what it cut", async () => {
   await withScratch((home) => {
     const memoryDir = join(home, "projects", projectSlug(WORKSPACE), "memory");
     mkdirSync(memoryDir, { recursive: true });
     const lines = Array.from({ length: 250 }, (_line, index) => `- note ${index + 1}`);
-    writeFileSync(join(memoryDir, "MEMORY.md"), `${lines.join("\n")}\n`);
+    writeFileSync(
+      join(memoryDir, "MEMORY.md"),
+      `---\ntitle: memory\n---\n<!-- a note to the maintainer -->\n# Memory\n\n${lines.join("\n")}\n`,
+    );
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
       { home, osHome: home, workspace: WORKSPACE },
     );
-    const memory = texts(request.messages?.[0]).find((text) =>
+    const memory = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Auto-memory is shown below."),
     );
     const quoted = (memory ?? "").split("\n").filter((line) => line.startsWith("> "));
-    expect(quoted).toHaveLength(200);
-    expect(quoted.at(-1)).toBe("> - note 200");
+    expect(quoted.slice(0, 2)).toEqual(["> # Memory", "> "]);
+    expect(quoted.slice(-3)).toEqual([
+      "> - note 198",
+      "> ",
+      '> WARNING: MEMORY.md is 252 lines (limit: 200). Only part of it was loaded: 52 of 252 lines were cut off, starting at line 201 ("- note 199"). Keep index entries to one line under ~200 chars; move detail into topic files.',
+    ]);
+    expect(quoted).toHaveLength(202);
   });
 });
 
-test("a block-level HTML comment leaves the instruction reminder, closing wherever its closer falls with the text after it kept; one inside a code fence stays", async () => {
+test("a block-level HTML comment leaves the instruction reminder with the blank line after it, the text after its closer kept as it is; one in a code fence, one indented, one inside a line, and one never closed stay", async () => {
   await withScratch((home) => {
     const workspace = join(home, "work");
     mkdirSync(workspace, { recursive: true });
@@ -615,6 +690,7 @@ test("a block-level HTML comment leaves the instruction reminder, closing wherev
       join(workspace, "CLAUDE.md"),
       [
         "<!-- hidden -->",
+        "",
         "# Mine",
         "```",
         "<!-- kept -->",
@@ -622,6 +698,12 @@ test("a block-level HTML comment leaves the instruction reminder, closing wherev
         "<!-- hidden",
         "--> Follow this rule.",
         "Keep this too.",
+        "   <!-- hidden, three spaces in -->",
+        "Right after it.",
+        "    <!-- kept as code -->",
+        "- a list item <!-- kept inline --> stays",
+        "<!-- never closed",
+        "stays as well",
         "",
       ].join("\n"),
     );
@@ -630,11 +712,11 @@ test("a block-level HTML comment leaves the instruction reminder, closing wherev
       { type: "user", text: "Next." },
       { home, osHome: home, workspace },
     );
-    const instructions = texts(request.messages?.[0]).find((text) =>
+    const instructions = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Codebase and user instructions"),
     );
     expect(instructions).toContain(
-      "# Mine\n```\n<!-- kept -->\n```\nFollow this rule.\nKeep this too.\n</system-reminder>",
+      "codebase):\n\n# Mine\n```\n<!-- kept -->\n```\n Follow this rule.\nKeep this too.\nRight after it.\n    <!-- kept as code -->\n- a list item <!-- kept inline --> stays\n<!-- never closed\nstays as well\n</system-reminder>",
     );
     expect(instructions).not.toContain("hidden");
   });
@@ -664,7 +746,7 @@ test("a code fence closes only on its own character, at least its length, with n
       { type: "user", text: "Next." },
       { home, osHome: home, workspace },
     );
-    const instructions = texts(request.messages?.[0]).find((text) =>
+    const instructions = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Codebase and user instructions"),
     );
     expect(instructions).toContain("<!-- kept one -->");
@@ -674,23 +756,37 @@ test("a code fence closes only on its own character, at least its length, with n
   });
 });
 
-test("the memory reminder stops at 25 KB before the 200th line, the newlines between the lines counted", async () => {
+test("the memory reminder stops at 25,000 characters before the 200th line, cut at a line end, and previews the first line it dropped", async () => {
   await withScratch((home) => {
     const memoryDir = join(home, "projects", projectSlug(WORKSPACE), "memory");
     mkdirSync(memoryDir, { recursive: true });
-    // 301-byte lines: 85 fit without their newlines, 84 with them.
-    const lines = Array.from({ length: 100 }, () => `- ${"x".repeat(299)}`);
-    writeFileSync(join(memoryDir, "MEMORY.md"), `${lines.join("\n")}\n`);
+    // 177-character lines (178 bytes: one two-byte letter), 141 of them under the cap with their newlines, as
+    // the binary kept them; a byte count would have stopped at 140.
+    const lines = Array.from(
+      { length: 150 },
+      (_line, index) =>
+        `- line ${String(index + 1).padStart(3, "0")} ${"abcdefghij".repeat(16)} cab\u00e9`,
+    );
+    writeFileSync(
+      join(memoryDir, "MEMORY.md"),
+      `# Memory\n- The probe likes short answers.\n${lines.join("\n")}\n- the final line\n`,
+    );
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
       { home, osHome: home, workspace: WORKSPACE },
     );
-    const memory = texts(request.messages?.[0]).find((text) =>
+    const memory = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Auto-memory is shown below."),
     );
     const quoted = (memory ?? "").split("\n").filter((line) => line.startsWith("> "));
-    expect(quoted).toHaveLength(84);
+    expect(quoted).toHaveLength(145);
+    expect(quoted[142]).toBe(`> ${lines[140]}`);
+    expect(quoted.slice(-2)).toEqual([
+      "> ",
+      `> WARNING: MEMORY.md is 26KB (limit: 24.4KB) \u2014 index entries are too long. Only part of it was loaded: ` +
+        `10 of 153 lines were cut off, starting at line 144 ("${lines[141]?.slice(0, 80)}\u2026"). Keep index entries to one line under ~200 chars; move detail into topic files.`,
+    ]);
   });
 });
 
@@ -746,11 +842,11 @@ test("two user turns of one text share a hash in the harness's request index, an
 
     expect(request.messages?.map((message) => message.origin)).toEqual([
       { from: "step", step: 1 },
-      { from: "injected", kind: "system-turn" },
       { from: "step", step: 2 },
       { from: "step", step: 3 },
       { from: "step", step: 4 },
       { from: "turn" },
+      { from: "injected", kind: "system-turn" },
     ]);
   });
 });
@@ -794,11 +890,14 @@ test("the merged system turn names the first step that gives it a text: a system
       { home: scratch, osHome: scratch, workspace: scratch },
     );
 
+    // The system turn follows the user message, as every measured turn showed; the unanswered prompt draws the
+    // harness's own response before the new turn.
     expect(
       request.messages?.map((message) => [message.extras?.role ?? message.role, message.origin]),
     ).toEqual([
-      ["system", { from: "step", step: 2 }],
       ["user", { from: "step", step: 3 }],
+      ["system", { from: "step", step: 2 }],
+      ["assistant", { from: "injected", kind: "response" }],
       ["user", { from: "turn" }],
     ]);
   });

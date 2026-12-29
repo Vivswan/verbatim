@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import Ajv from "ajv";
 import { PROBE } from "../../../../src/harnesses/antigravity/launch/probe.ts";
-import { RULE_FILES } from "../../../../src/harnesses/antigravity/request/request.ts";
+import { RULE_FILES } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { ModelStep, ProbeSuite } from "../../../../src/profile/probe/runner/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { profileFixture } from "../harness/shared.ts";

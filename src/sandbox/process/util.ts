@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { packageDirectorySync } from "package-directory";
+import { within } from "../../shared/fs.ts";
 
 // The kernel's limit on symlink hops in one path walk, 40 on Linux, which the walk below mirrors.
 const MAX_LINK_HOPS = 40;
@@ -43,13 +44,6 @@ export function packageRoot(): string {
   if (root === undefined) throw new Error(`no package.json above ${HERE}`);
 
   return realpathSync(root);
-}
-
-/** True when `path` is `ancestor` or sits under it; the root is the ancestor of every absolute path. */
-export function within(ancestor: string, path: string): boolean {
-  if (ancestor === sep) return path.startsWith(sep);
-
-  return path === ancestor || path.startsWith(ancestor + sep);
 }
 
 // The copy in the tree this module runs in: the bundle under dist/ reads dist/, and a checkout reads src/, so a

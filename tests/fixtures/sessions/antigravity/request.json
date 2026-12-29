@@ -1,9 +1,9 @@
 {
   "harness": {
     "name": "antigravity",
-    "version": "1.6.4"
+    "version": "1.6.5"
   },
-  "model": "MODEL_PLACEHOLDER_M341",
+  "model": "probe-model",
   "system": [
     {
       "text": "<identity>\nYou are an example assistant working with a USER in {workspace}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({workspace}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n- zeta-skill ({workspace}/.agents/skills/zeta-skill/SKILL.md): The last skill by name.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{workspace}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{workspace}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n",
@@ -18,7 +18,7 @@
       "parts": [
         {
           "type": "text",
-          "text": "<USER_REQUEST>\nRead notes.txt, then the missing one.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to MODEL_PLACEHOLDER_M341. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          "text": "<USER_REQUEST>\nRead notes.txt, then the missing one.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to probe-model. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
         }
       ],
       "origin": {

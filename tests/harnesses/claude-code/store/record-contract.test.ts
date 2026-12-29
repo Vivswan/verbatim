@@ -70,9 +70,6 @@ const LAST_RESPONSE_TEXT = "The folder is missing; the count is delegated.";
 // The third request row of the fixture, one an edit of the second prompt prunes.
 const THIRD_REQUEST = "rrrrrrrr-0000-4000-8000-000000000003";
 
-// The response the harness's resume writes for a session left on a user turn (GAPS dangling-user-turn).
-const NO_RESPONSE = "No response requested.";
-
 // A leaf the writer owns on read back: a valid value planted there conflicts with what the writer derives, passes
 // the walk unnamed, and comes back as the writer's own (the fixture's value, or `back`). `rowKeys` and `actionRowKeys` are function
 // declarations below, hoisted.
@@ -336,52 +333,30 @@ test("an edited compaction summary rewrites the summary row's content under the 
 });
 
 residueOf("claude-code", (residue) => {
-  // The harness's resume closes a session left on a user turn with a response of its own before the new turn.
-  residue.failing(
-    "dangling-user-turn",
-    "a session left on a user turn composes a closing response before the new turn",
-    () => {
-      const main = rootTrajectory(fixture().trajectory);
-      const left = { ...main, steps: main.steps.slice(0, PROMPT + 1) };
-
-      expect(left.steps.at(-1)?.source).toBe("user");
-      const { messages } = composeMessages(left, new Map());
-      const closing = messages.at(-1);
-      expect({ role: closing?.role, content: closing?.content }).toEqual({
-        role: "assistant",
-        content: [{ type: "text", text: NO_RESPONSE }],
-      });
-    },
-  );
-
   // The harness sends a compaction summary and the user row after it as one user message of two text blocks, the
   // summary with a trailing newline; with nothing preserved between them, the composition would too.
-  residue.failing(
-    "adjacent-user-rows",
-    "a summary and the user row after it compose as one user message of two text blocks",
-    () => {
-      const document = without(
-        fixture(),
-        rowKeys(COMPACTION, 0, "compactMetadata", "preservedMessages"),
-      );
-      const main = rootTrajectory(document.trajectory);
-      const summary = main.steps[COMPACTION]?.compaction?.summary ?? "";
-      const caveat = textOf(main.steps[CAVEAT]?.content?.[0]);
+  test("a summary and the user row after it compose as one user message of two text blocks", () => {
+    const document = without(
+      fixture(),
+      rowKeys(COMPACTION, 0, "compactMetadata", "preservedMessages"),
+    );
+    const main = rootTrajectory(document.trajectory);
+    const summary = main.steps[COMPACTION]?.compaction?.summary ?? "";
+    const caveat = textOf(main.steps[CAVEAT]?.content?.[0]);
 
-      const { messages } = composeMessages(main, document.blobs);
-      const from = messages.findIndex((message) => message.content[0]?.text === `${summary}\n`);
-      expect(from).toBeGreaterThan(-1);
-      expect(messages.slice(from).map(({ role, content }) => ({ role, content }))).toEqual([
-        {
-          role: "user",
-          content: [
-            { type: "text", text: `${summary}\n` },
-            { type: "text", text: caveat },
-          ],
-        },
-      ]);
-    },
-  );
+    const { messages } = composeMessages(main, document.blobs);
+    const from = messages.findIndex((message) => message.content[0]?.text === `${summary}\n`);
+    expect(from).toBeGreaterThan(-1);
+    expect(messages.slice(from).map(({ role, content }) => ({ role, content }))).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `${summary}\n` },
+          { type: "text", text: caveat },
+        ],
+      },
+    ]);
+  });
 
   // The harness's manual compaction request leaves out the last response, which it preserves verbatim after the
   // summary; the derived compaction request would too.
@@ -414,42 +389,36 @@ residueOf("claude-code", (residue) => {
   // The system turn's agent listing is cloned from the probe; a placement with agents of its own under
   // .claude/agents would list them beside the bundled ones, as the skill listing is computed from the placement's
   // SKILL.md files.
-  residue.failing(
-    "listings",
-    "an agent under the workspace's .claude/agents is listed in the derived system turn beside the bundled one",
-    async () => {
-      const foreign: SessionDocument = {
-        trajectory: readAtifFile(FOREIGN_ATIF).document,
-        blobs: new Map(),
-      };
-      await withScratch((scratch) => {
-        const home = join(scratch, "home");
-        const workspace = join(scratch, "work");
-        mkdirSync(join(workspace, ".claude", "agents"), { recursive: true });
-        writeFileSync(
-          join(workspace, ".claude", "agents", "example-agent.md"),
-          "---\nname: example-agent\ndescription: Counts the notes.\n---\n\nCount them.\n",
-        );
-        const placement = { home, osHome: home, workspace };
-        const request = deriveRequest(
-          foreign,
-          filledProfile(placement),
-          { type: "user", text: "Next." },
-          placement,
-          {},
-        );
-        const system = (request.messages ?? []).find(
-          (message) => message.extras?.role === "system",
-        );
-        const text = (system?.parts ?? [])
-          .flatMap((part) => (part.type === "text" ? [part.text] : []))
-          .join("\n");
+  test("an agent under the workspace's .claude/agents is listed in the derived system turn beside the bundled one", async () => {
+    const foreign: SessionDocument = {
+      trajectory: readAtifFile(FOREIGN_ATIF).document,
+      blobs: new Map(),
+    };
+    await withScratch((scratch) => {
+      const home = join(scratch, "home");
+      const workspace = join(scratch, "work");
+      mkdirSync(join(workspace, ".claude", "agents"), { recursive: true });
+      writeFileSync(
+        join(workspace, ".claude", "agents", "example-agent.md"),
+        "---\nname: example-agent\ndescription: Counts the notes.\n---\n\nCount them.\n",
+      );
+      const placement = { home, osHome: home, workspace };
+      const request = deriveRequest(
+        foreign,
+        filledProfile(placement),
+        { type: "user", text: "Next." },
+        placement,
+        {},
+      );
+      const system = (request.messages ?? []).find((message) => message.extras?.role === "system");
+      const text = (system?.parts ?? [])
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
 
-        expect(text).toContain("- example-agent: Counts the notes.");
-        expect(text).toContain("- general-purpose: General-purpose agent.");
-      });
-    },
-  );
+      expect(text).toContain("- example-agent: Counts the notes.");
+      expect(text).toContain("- general-purpose: General-purpose agent.");
+    });
+  });
 
   // The session file is named by the session id, so the main record's `file` is never read; the sidechain's is
   // held (retained-shape).

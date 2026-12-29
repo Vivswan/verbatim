@@ -143,25 +143,11 @@ export function spanAround(
   return undefined;
 }
 
-function sliceOf(varied: Variation["first"]): string {
-  return JSON.stringify(varied.text.slice(varied.span.start, varied.span.end));
-}
-
-/**
- * A plug-in's `unstableSpan` from its rule list: the span and kind `spanAround` finds, or a refusal quoting both
- * runs' slices, since a variation no grammar holds is a finding and not a profile row.
- */
-export function spanNamer(rules: readonly UnstableRule[]): (variation: Variation) => NamedSpan {
-  return (variation) => {
-    const named = spanAround(variation, rules);
-    if (named === undefined) {
-      throw new Error(
-        `the text varied between two runs: ${sliceOf(variation.first)} became ${sliceOf(variation.second)}, which no rule names`,
-      );
-    }
-
-    return named;
-  };
+/** A plug-in's `unstableSpan` from its rule list: the span and kind `spanAround` finds, nothing for a variation no rule holds. */
+export function spanNamer(
+  rules: readonly UnstableRule[],
+): (variation: Variation) => NamedSpan | undefined {
+  return (variation) => spanAround(variation, rules);
 }
 
 /** The prompt's text between its unstable spans. */

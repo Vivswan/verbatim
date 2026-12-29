@@ -25,6 +25,9 @@ export interface ScriptedTurn {
 
 /** What every recorded call carries, whatever answered it. */
 interface CallRecord {
+  /** The call's position among every call the recorder numbered, which its answer id carries. */
+  readonly serial: number;
+
   /** When the call arrived, ISO 8601. */
   readonly time: string;
 
@@ -123,4 +126,7 @@ export interface RecorderOptions {
 
   /** The turns to answer with, in order. */
   readonly turns: readonly ScriptedTurn[];
+
+  /** The calls numbered before this recorder: a later run of one sandbox continues past them, as a provider repeats no answer id. */
+  readonly callsBefore: number;
 }

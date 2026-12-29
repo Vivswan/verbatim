@@ -6,7 +6,7 @@
 
 import type { Action, Step } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type {
   Conversation,
   ModelUsage,
@@ -34,6 +34,9 @@ const USAGE_FIELDS = [
   ["cache_write_tokens", "cache_write_tokens"],
   ["reasoning_tokens", "thinking_output_tokens"],
 ] as const;
+
+// agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
+const CAPTURED_REQUESTS = 10;
 
 /** Decoded protobuf fields under construction. */
 type Fields = Record<string, unknown>;
@@ -135,12 +138,16 @@ function stepError(step: Step): { readonly error?: Fields } {
 }
 
 // Each text part is one of agy's text items; the response text is their join.
-function userBuilt(step: Step): Built {
+// agy renders a user step's settings change from its `user_config` against its `last_user_config`, `from None`
+// where the last is absent (measured on 1.6.5: a written step after a checkpoint rendered the block); the exemplar is
+// a first step with no last, so every user step after the first gets the exemplar's config as its last.
+function userBuilt(step: Step, lastConfig: JsonObject | undefined): Built {
   const items = (step.content ?? []).flatMap((part) =>
     part.type === "text" ? [{ text: part.text }] : [],
   );
   const body: Fields = { user_response: textOf(step.content) };
   if (items.length > 0) body.items = items;
+  if (lastConfig !== undefined) body.last_user_config = lastConfig;
 
   return {
     type: STEP_TYPE.userInput,
@@ -199,17 +206,30 @@ function resultBuilt(action: Action): Built {
   return { ...built, error: errorFields(action.error ?? {}) };
 }
 
-// A compaction step is agy's checkpoint: the summary, and the user requests before it that it stood for.
-function checkpointBuilt(step: Step, requests: readonly string[]): Built {
+/** Where a checkpoint sits: its row, its ordinal among the checkpoints, and the row of the one before it. */
+interface CheckpointPlace {
+  readonly row: number;
+  readonly ordinal: number;
+  readonly previousRow: number;
+}
+
+// A compaction step is agy's checkpoint: the summary, the last ten user requests it stood for, and its place as
+// agy 1.6.5 stamps it (the ordinal and the previous checkpoint's row, a zero dropped as the wire drops it).
+function checkpointBuilt(step: Step, requests: readonly string[], place: CheckpointPlace): Built {
+  const body: Fields = {
+    session_summary: step.compaction?.summary ?? "",
+    captured_user_requests: requests.slice(-CAPTURED_REQUESTS).map((text) => ({ text })),
+    included_step_index_end: place.row,
+    render_latest_checkpoint: true,
+  };
+  if (place.ordinal > 0) body.checkpoint_index = place.ordinal;
+  if (place.previousRow > 0) body.included_step_index_start = place.previousRow;
+
   return {
     type: STEP_TYPE.checkpoint,
     status: STEP_STATUS.done,
     metadata: modelMetadata(step, STEP_SOURCE.system),
-    body: {
-      session_summary: step.compaction?.summary ?? "",
-      captured_user_requests: requests.map((text) => ({ text })),
-      render_latest_checkpoint: true,
-    },
+    body,
     ...stepError(step),
   };
 }
@@ -233,10 +253,15 @@ function systemBuilt(step: Step): Built {
   };
 }
 
-function builtOf(step: Step, requests: readonly string[]): Built {
-  if (step.source === "user") return userBuilt(step);
+function builtOf(
+  step: Step,
+  requests: readonly string[],
+  place: CheckpointPlace,
+  lastConfig: JsonObject | undefined,
+): Built {
+  if (step.source === "user") return userBuilt(step, lastConfig);
   if (step.source === "agent") return plannerBuilt(step);
-  if (step.compaction !== undefined) return checkpointBuilt(step, requests);
+  if (step.compaction !== undefined) return checkpointBuilt(step, requests, place);
 
   return systemBuilt(step);
 }
@@ -244,11 +269,16 @@ function builtOf(step: Step, requests: readonly string[]): Built {
 // A changed step is rendered from the ATIF, whole: a model step with the results of the actions that ran, so a
 // tool step read as a step of its own and then edited becomes a model step and its result; a changed step of a
 // kind the reader never renders was refused by the walk.
-function renderedBuilt(step: Step, requests: readonly string[]): Built[] {
+function renderedBuilt(
+  step: Step,
+  requests: readonly string[],
+  place: CheckpointPlace,
+  lastConfig: JsonObject | undefined,
+): Built[] {
   const actions = step.source === "agent" ? (step.actions ?? []) : [];
   const results = actions.flatMap((action) => (ran(action) ? [resultBuilt(action)] : []));
 
-  return [builtOf(step, requests), ...results];
+  return [builtOf(step, requests, place, lastConfig), ...results];
 }
 
 // The exemplar of the kind supplies what the step does not say, one level deep in each of the three sections;
@@ -272,12 +302,15 @@ function rendered(built: Built, exemplarOf: ExemplarOf): StoredStep {
   return { columns: base.columns, payload: payload as unknown as StepPayload };
 }
 
+// The identity keeps what agy stamped beside the three ids (a `metadata_index` on some of its own steps).
 function stamped(step: StoredStep, idx: number, identity: Identity): StoredStep {
+  const info = step.payload.metadata?.source_trajectory_step_info;
   const payload: Fields = {
     ...step.payload,
     metadata: {
       ...step.payload.metadata,
       source_trajectory_step_info: {
+        ...(isJsonObject(info) ? info : {}),
         trajectory_id: identity.trajectoryId,
         step_index: idx,
         cascade_id: identity.conversationId,
@@ -323,14 +356,23 @@ export function storedStepsOf(
 ): StoredStep[] {
   const stored: StoredStep[] = [];
   const requests: string[] = [];
+  const userConfig = exemplarOf(KIND_OF_TYPE[STEP_TYPE.userInput])?.payload.user_input?.user_config;
+  let checkpoints = 0;
+  let lastCheckpointRow = 0;
   for (const step of steps) {
+    const place = { row: stored.length, ordinal: checkpoints, previousRow: lastCheckpointRow };
+    const lastConfig = step.source === "user" && requests.length > 0 ? userConfig : undefined;
     const records =
       unchangedSinceRead(step) ??
-      renderedBuilt(step, requests).map((built) => rendered(built, exemplarOf));
+      renderedBuilt(step, requests, place, lastConfig).map((built) => rendered(built, exemplarOf));
     stored.push(
       ...records.map((record, offset) => stamped(record, stored.length + offset, identity)),
     );
     if (step.source === "user") requests.push(textOf(step.content));
+    if (step.compaction !== undefined) {
+      checkpoints += 1;
+      lastCheckpointRow = place.row;
+    }
   }
 
   return stored;

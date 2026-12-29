@@ -1,6 +1,10 @@
 // What absence is on the file system: ENOENT alone. A parent that is a file, a permission refused, or any other
 // failure is not a missing path and never reads as one, so a broken store never passes as an unwritten session.
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+
+// The directory that marks a repository's root.
+const REPOSITORY_MARKER = ".git";
 
 /** Whether an error says the path is not there, and nothing else. */
 export function isMissing(error: unknown): boolean {
@@ -21,5 +25,27 @@ export function isPresent(path: string): boolean {
     if (isMissing(error)) return false;
 
     throw error;
+  }
+}
+
+/** True when `path` is `ancestor` or sits under it; the root is the ancestor of every absolute path. */
+export function within(ancestor: string, path: string): boolean {
+  if (ancestor === sep) return path.startsWith(sep);
+
+  return path === ancestor || path.startsWith(ancestor + sep);
+}
+
+/**
+ * The directories from the repository root down to `workspace`, the root being the nearest of `workspace` and its
+ * ancestors holding `.git`; `workspace` alone when none does. `existsSync` looks for the marker: a `.git` a
+ * permission hides is no root, not a failure.
+ */
+export function repositoryDirectories(workspace: string): string[] {
+  const start = resolve(workspace);
+  const directories: string[] = [];
+  for (let directory = start; ; directory = dirname(directory)) {
+    directories.unshift(directory);
+    if (existsSync(join(directory, REPOSITORY_MARKER))) return directories;
+    if (dirname(directory) === directory) return [start];
   }
 }

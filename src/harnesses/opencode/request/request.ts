@@ -2,30 +2,39 @@
 // arrives with its slots filled, with only what varies by the placement's files and the trajectory recomputed by
 // rule. The skill listing and the instruction sections take the placement's files, the messages come from the
 // trajectory the way the store renders them, and the last block carries the cache mark the harness puts there.
+// A compaction, asked for or due at the turn, follows 2.6.7's own rules (compaction.ts, recent-text.ts): the prompt
+// measured by the last counted response, the ceiling, the fit beside the summary prompt, and the kept tail.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type {
   Action,
+  ContentPart,
   MediaPart,
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
 import type { Profile, SlotName, SlotSite, SlotValues } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
-import { callsOrigin, type Origin, type Request, withOrigins } from "../../../request/records.ts";
+import {
+  callsOrigin,
+  type Origin,
+  type Request,
+  type SystemBlock,
+  withOrigins,
+} from "../../../request/records.ts";
+import { within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   type FieldKey,
   fieldPath,
   type HomePath,
   type Placement,
-  type PlacementPath,
   type SessionDocument,
   type Turn,
 } from "../../contract/records.ts";
@@ -34,8 +43,11 @@ import {
   CONTEXT_LIMIT,
   compactionOutcome,
   HARNESS_NAME,
+  isAttachment,
+  MESSAGE_FINISHES,
   namedActions,
   OUTPUT_LIMIT,
+  PROVIDER_ID,
   ROOT_WITH_PARENT,
   refusal,
   stepKind,
@@ -50,31 +62,64 @@ const UNSTABLE_RULES: readonly UnstableRule[] = [
 ];
 const SKILLS_OPEN = "<available_skills>";
 const SKILLS_CLOSE = "</available_skills>";
+// A listed name or description is interpolated raw (skill/instructions.ts), so an entry's fields run to their closing tag.
 const SKILL_ENTRY =
-  /<skill>\s*<id>([^<]*)<\/id>\s*<name>([^<]*)<\/name>\s*<description>([^<]*)<\/description>\s*<\/skill>/g;
+  /<skill>\s*<id>([\s\S]*?)<\/id>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>\s*<\/skill>/g;
 const SKILL_FILE = "SKILL.md";
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/;
 const INSTRUCTIONS_PREFIX = "Instructions from: ";
 const DATE_PREFIX = "Today's date: ";
+// Where 2.6.7 looks under the OS home and up from the workspace (config/discovery.ts, config/plugin/skill.ts,
+// config/plugin/instruction.ts): the XDG config directory, the two compatibility trees, and the project folder; the
+// harness home holds the store alone.
+const CONFIG_DIR = join(".config", "opencode");
+const CLAUDE_DIR = ".claude";
+const AGENTS_DIR = ".agents";
+const OPENCODE_DIR = ".opencode";
+const COMPATIBILITY_SKILLS = "skills";
+const SKILL_FOLDERS = ["skill", "skills"] as const;
+const INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
+const GLOBAL_INSTRUCTIONS = [join(CONFIG_DIR, "AGENTS.md"), join(CLAUDE_DIR, "CLAUDE.md")] as const;
+const INSTRUCTION_MAX_BYTES = 512 * 1024;
+const PROJECT_MARKER = ".git";
+// The skill scan (config/plugin/skill-scan.ts): six levels deep, dot entries and these folders skipped.
+const SCAN_DEPTH = 6;
+const SCAN_SKIPPED: ReadonlySet<string> = new Set([
+  "node_modules",
+  ".git",
+  ".venv",
+  "venv",
+  "__pycache__",
+]);
+const MARKDOWN = ".md";
+const AUTOINVOKE_KEY = "opencode/autoinvoke";
+const OPT_OUT_KEY = "disable-model-invocation";
+const FLAG_WORDS: ReadonlyMap<string, boolean> = new Map([
+  ["true", true],
+  ["yes", true],
+  ["on", true],
+  ["1", true],
+  ["false", false],
+  ["no", false],
+  ["off", false],
+  ["0", false],
+]);
+const FLAG_NUMBERS: ReadonlyMap<number, boolean> = new Map([
+  [1, true],
+  [0, false],
+]);
+// A person's attachment the pinned model cannot take renders as the harness's own error text (session/model-request.ts
+// unsupportedMedia), named by the file, else by its modality; the model declares none of these three inputs.
+const UNSUPPORTED_MODALITIES: ReadonlyMap<MediaPart["type"], string> = new Map([
+  ["document", "pdf"],
+  ["audio", "audio"],
+  ["video", "video"],
+]);
+const PDF_MIME = "application/pdf";
 
-// The config directory is the OS home's XDG one.
-
-const HOME_INSTRUCTION_FILES: readonly HomePath[] = [
-  { root: "osHome", path: ".config/opencode/AGENTS.md" },
-];
-const INSTRUCTION_FILES: readonly PlacementPath[] = [
-  ...HOME_INSTRUCTION_FILES,
-  { root: "workspace", path: "AGENTS.md" },
-];
-const HOME_SKILL_DIRS: readonly HomePath[] = [
-  { root: "osHome", path: ".config/opencode/skill" },
-  { root: "osHome", path: ".config/opencode/skills" },
-];
-const SKILL_DIRS: readonly PlacementPath[] = [
-  ...HOME_SKILL_DIRS,
-  { root: "workspace", path: ".opencode/skill" },
-  { root: "workspace", path: ".opencode/skills" },
-];
+// A cut response keeps a call whose error names its input, and loses nothing after an abort (runner/to-llm-message.ts).
+const INPUT_ERROR_PREFIX = "tool.input";
+const ABORTED = "aborted";
 
 const CACHE_MARK: JsonObject = { type: "ephemeral" };
 const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -112,7 +157,19 @@ const UPDATE_PREAMBLE = [
 ]
   .map((sentences) => sentences.join(" "))
   .join(PARAGRAPH_BREAK);
-const CHECKPOINT_ROLES: Readonly<Record<string, string>> = { user: "User", agent: "Assistant" };
+// The compaction rules of 2.6.7 (compaction.ts, recent-text.ts, util/token.ts): a token every four UTF-16 units,
+// the tail kept beside a summary, the window's reserve, the reply's floor, the recent part's cut, an image's flat
+// count, and the nudge the harness holds room for.
+const CHARS_PER_TOKEN = 4;
+const KEEP_TOKENS = 15_000;
+const RESERVE_MIN = 16_000;
+const RESERVE_SHARE = 0.15;
+const OUTPUT_TOKEN_MIN = 1_024;
+const RECENT_TOOL_OUTPUT_CHARS = 1_250;
+const IMAGE_TOKENS = 1_500;
+const TRUNCATED_MARK = "\n[truncated]";
+const NUDGE =
+  "The previous response did not fill in the required summary template. Do not call tools. Return the summary as text using the exact section headings from the template.";
 
 /** One skill as the listing names it; `advertised` is whether the harness lists it (built-in ones always are). */
 interface Skill {
@@ -127,6 +184,46 @@ interface WireMessage {
   role: "user" | "assistant";
   content: JsonObject[];
   origin: Origin;
+}
+
+/** The system blocks' texts and the live body's tools: what the harness's character estimate counts beyond the messages. */
+interface Frame {
+  readonly system: readonly string[];
+  readonly tools: readonly JsonObject[];
+}
+
+/** One wire message with the step it renders; `reply` marks a response's own message, the one its usage counted. */
+interface Rendered {
+  readonly step: number;
+  readonly message: WireMessage;
+  readonly reply: boolean;
+}
+
+/** The response the harness measures the prompt by, and whether it ran as this request would. */
+interface Anchor {
+  readonly index: number;
+  readonly matching: boolean;
+}
+
+/** The prompt's size as the harness takes it; `matching` says the usage stands for this request's own size. */
+interface PromptSize {
+  readonly measured: number;
+  readonly estimated: number;
+  readonly matching: boolean;
+}
+
+/** One step's recent text, and whether it is a person's turn, where the kept tail starts when all fits. */
+interface Entry {
+  readonly step: number;
+  readonly text: string;
+  readonly input: boolean;
+}
+
+/** A live body cloned for a turn kind: as sent, parsed, and its system blocks regenerated for the placement. */
+interface Cloned {
+  readonly body: JsonObject;
+  readonly request: Request;
+  readonly system: readonly SystemBlock[];
 }
 
 // Date.toUTCString() spells the weekday, the month, and the padded day and year as toDateString() does, from the
@@ -154,78 +251,193 @@ function dateText(value: string): string {
  *
  * @throws {Error} the date value is not `YYYY-MM-DD`, or the git value is not `true` or `false`
  */
-export function slotSite(name: SlotName, value: string): SlotSite {
-  if (name === "date") return { before: DATE_PREFIX, text: dateText(value) };
-  if (name === "os") return { before: OS_PREFIX, text: value };
-  if (name === "shell") return { before: SHELL_PREFIX, text: value };
-  if (name !== "git") return { before: "", text: value };
+export function slotSite(name: SlotName, value: string): readonly SlotSite[] {
+  if (name === "date") return [{ before: DATE_PREFIX, text: dateText(value) }];
+  if (name === "os") return [{ before: OS_PREFIX, text: value }];
+  if (name === "shell") return [{ before: SHELL_PREFIX, text: value }];
+  if (name !== "git") return [{ before: "", text: value }];
 
   const git = GIT_TEXT.get(value);
   if (git === undefined) {
     throw new Error(`the git slot takes true or false, not ${JSON.stringify(value)}`);
   }
 
-  return { before: GIT_PREFIX, text: git };
+  return [{ before: GIT_PREFIX, text: git }];
 }
 
-function liveRequest(profile: Profile, turn: Turn): JsonObject {
-  const body = turn.type === "user" ? profile.request.turn : profile.request.compact;
+function liveRequest(profile: Profile, kind: Turn["type"]): JsonObject {
+  const body = kind === "user" ? profile.request.turn : profile.request.compact;
   if (body === null) {
     throw new Error(
-      `profile ${profile.harness.name}@${profile.harness.version} holds no live ${turn.type} request to clone`,
+      `profile ${profile.harness.name}@${profile.harness.version} holds no live ${kind} request to clone`,
     );
   }
 
   return structuredClone(body);
 }
 
-function frontmatter(text: string): Record<string, unknown> {
+// The frontmatter as gray-matter reads it, or nothing where it does not parse, which skips the file.
+function frontmatter(text: string): Record<string, unknown> | undefined {
   const block = FRONTMATTER.exec(text)?.[1];
   if (block === undefined) return {};
 
-  const parsed: unknown = parseYaml(block);
+  try {
+    const parsed: unknown = parseYaml(block);
 
-  return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return undefined;
+  }
 }
 
-function skillField(fields: Record<string, unknown>, field: string, fallback: string): string {
-  const value = fields[field];
+// A flag's value as the harness reads it (skill-file.ts booleanValue): a boolean, 1 or 0, or one of the words.
+function flagOf(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return FLAG_NUMBERS.get(value);
+  if (typeof value !== "string") return undefined;
 
-  return typeof value === "string" ? value : fallback;
+  return FLAG_WORDS.get(value.trim().toLowerCase());
+}
+
+/** Every directory from `start` upward, nearest first, through `stop` when given (session/instructions.ts ancestors). */
+function ancestorsOf(start: string, stop?: string): string[] {
+  const dirs: string[] = [];
+  let current = resolve(start);
+  for (;;) {
+    dirs.push(current);
+    if (stop !== undefined && current === resolve(stop)) break;
+
+    const parent = dirname(current);
+    if (parent === current) break;
+
+    current = parent;
+  }
+
+  return dirs;
+}
+
+// The project the harness places the workspace in: the nearest directory up from it holding a repository, else itself.
+function projectRootOf(workspace: string): string {
+  return ancestorsOf(workspace).find((dir) => existsSync(join(dir, PROJECT_MARKER))) ?? workspace;
+}
+
+type EntryKind = "file" | "directory" | "other";
+
+function kindOf(stat: { isFile(): boolean; isDirectory(): boolean }): EntryKind {
+  if (stat.isFile()) return "file";
+
+  return stat.isDirectory() ? "directory" : "other";
+}
+
+// A symbolic link counts as what it points at (skill-scan.ts stats it); a dangling one as nothing.
+function entryKind(dir: string, entry: Dirent): EntryKind {
+  if (!entry.isSymbolicLink()) return kindOf(entry);
+
+  try {
+    return kindOf(statSync(join(dir, entry.name)));
+  } catch {
+    return "other";
+  }
+}
+
+// The skill files under a root as the harness scans it (skill-scan.ts): a folder holding a SKILL.md is one skill and
+// is not entered, the root's own markdown files are skills, and the walk goes six levels through non-dot folders.
+function scanSkills(root: string): string[] {
+  const files: string[] = [];
+  const queue = [{ dir: root, depth: 0 }];
+  for (const item of queue) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(item.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    const children = entries
+      .filter((entry) => !entry.name.startsWith(".") && !SCAN_SKIPPED.has(entry.name))
+      .map((entry) => ({
+        name: entry.name,
+        path: join(item.dir, entry.name),
+        kind: entryKind(item.dir, entry),
+      }));
+    const skill = children.find((child) => child.kind === "file" && child.name === SKILL_FILE);
+    if (skill !== undefined) {
+      files.push(skill.path);
+      continue;
+    }
+
+    if (item.depth === 0) {
+      files.push(
+        ...children
+          .filter((child) => child.kind === "file" && child.name.endsWith(MARKDOWN))
+          .map((child) => child.path),
+      );
+    }
+    if (item.depth < SCAN_DEPTH) {
+      queue.push(
+        ...children
+          .filter((child) => child.kind === "directory")
+          .map((child) => ({ dir: child.path, depth: item.depth + 1 })),
+      );
+    }
+  }
+
+  return files.sort();
+}
+
+// A skill file as the harness parses it (skill-file.ts): the id from the folder, or from the file's own name at the
+// root; a name and description that are not strings skip the file; the autoinvoke flag over the opt-out.
+function skillOf(root: string, file: string): Skill | undefined {
+  const fields = frontmatter(readFileSync(file, "utf8"));
+  if (fields === undefined) return undefined;
+
+  const { name, description } = fields;
+  if (name !== undefined && typeof name !== "string") return undefined;
+  if (description !== undefined && typeof description !== "string") return undefined;
+
+  const id =
+    dirname(file) === root && basename(file) !== SKILL_FILE
+      ? basename(file, MARKDOWN)
+      : basename(dirname(file));
+  const metadata = isJsonObject(fields.metadata) ? fields.metadata : {};
+  const autoinvoke =
+    flagOf(metadata[AUTOINVOKE_KEY]) ?? (flagOf(fields[OPT_OUT_KEY]) === true ? false : undefined);
+
+  return {
+    id,
+    name: name ?? id,
+    description: description ?? "",
+    advertised: description !== undefined && autoinvoke !== false,
+  };
 }
 
 /**
- * Whether the harness lists a skill: it needs a description, `metadata.opencode/autoinvoke` decides when present,
- * else `disable-model-invocation: true` hides it.
+ * The roots skills are read from, in the order a later root's skill replaces an earlier one's of the same id: the
+ * compatibility trees' `skills` under the OS home and up from the workspace, farthest first, then the config
+ * directory's and each project folder's `skill` and `skills` (config/discovery.ts, config/plugin/skill.ts).
  */
-function advertised(fields: Record<string, unknown>): boolean {
-  if (typeof fields.description !== "string" || fields.description === "") return false;
+function skillRoots(placement: Placement): string[] {
+  const home = resolve(placement.osHome);
+  const far = ancestorsOf(placement.workspace).reverse();
+  const compatibility = [CLAUDE_DIR, AGENTS_DIR].flatMap((tree) =>
+    [join(home, tree), ...far.map((dir) => join(dir, tree))].map((dir) =>
+      join(dir, COMPATIBILITY_SKILLS),
+    ),
+  );
+  const config = [join(home, CONFIG_DIR), ...far.map((dir) => join(dir, OPENCODE_DIR))].flatMap(
+    (dir) => SKILL_FOLDERS.map((folder) => join(dir, folder)),
+  );
 
-  const metadata = (fields.metadata ?? {}) as Record<string, unknown>;
-  const autoinvoke = metadata["opencode/autoinvoke"];
-  if (typeof autoinvoke === "boolean") return autoinvoke;
-
-  return fields["disable-model-invocation"] !== true;
+  return [...new Set([...compatibility, ...config])];
 }
 
-/** The placement's skills over the built-in ones, each directory in turn replacing an earlier skill of the same id, opted-out ones included. */
+/** The placement's skills over the built-in ones, each root in turn replacing an earlier skill of the same id, opted-out ones included. */
 function placedSkills(placement: Placement, builtIn: readonly Skill[]): Map<string, Skill> {
   const skills = new Map(builtIn.map((skill) => [skill.id, skill]));
-  for (const dir of SKILL_DIRS) {
-    const root = join(placement[dir.root], dir.path);
-    if (!existsSync(root)) continue;
-
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      const file = join(root, entry.name, SKILL_FILE);
-      if (!entry.isDirectory() || !existsSync(file)) continue;
-
-      const fields = frontmatter(readFileSync(file, "utf8"));
-      skills.set(entry.name, {
-        id: entry.name,
-        name: skillField(fields, "name", entry.name),
-        description: skillField(fields, "description", ""),
-        advertised: advertised(fields),
-      });
+  for (const root of skillRoots(placement)) {
+    for (const file of scanSkills(root)) {
+      const skill = skillOf(root, file);
+      if (skill !== undefined) skills.set(skill.id, skill);
     }
   }
 
@@ -263,15 +475,51 @@ function renderSkills(listing: string, placement: Placement): string {
   return `${SKILLS_OPEN}\n${entries.join("\n")}\n${SKILLS_CLOSE}`;
 }
 
-function renderInstructions(placement: Placement): string {
-  const sections: string[] = [];
-  for (const file of INSTRUCTION_FILES) {
-    const path = join(placement[file.root], file.path);
-    if (existsSync(path))
-      sections.push(`${INSTRUCTIONS_PREFIX}${path}\n${readFileSync(path, "utf8")}`);
+// An instruction file the harness reads: a file of at most 512 KiB (session/instructions.ts readFile).
+function instructionText(file: string): string | undefined {
+  try {
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size > INSTRUCTION_MAX_BYTES) return undefined;
+
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The instruction files as the harness lists them (config/plugin/instruction.ts): the global one, the config
+ * directory's AGENTS.md or else the home's .claude/CLAUDE.md; then one per directory from the workspace up, nearest
+ * first, AGENTS.md before CLAUDE.md, through the OS home when the workspace is under it and the project root otherwise.
+ */
+function instructionFiles(
+  placement: Placement,
+): { readonly path: string; readonly text: string }[] {
+  const home = resolve(placement.osHome);
+  const workspace = resolve(placement.workspace);
+  const stop = within(home, workspace) ? home : projectRootOf(workspace);
+  const candidates = [
+    GLOBAL_INSTRUCTIONS.map((name) => join(home, name)),
+    ...ancestorsOf(workspace, stop).map((dir) => INSTRUCTION_NAMES.map((name) => join(dir, name))),
+  ];
+  const files: { readonly path: string; readonly text: string }[] = [];
+  for (const names of candidates) {
+    for (const path of names) {
+      const text = instructionText(path);
+      if (text === undefined) continue;
+
+      files.push({ path, text });
+      break;
+    }
   }
 
-  return sections.map((section) => `${section}\n\n`).join("");
+  return files;
+}
+
+function renderInstructions(placement: Placement): string {
+  return instructionFiles(placement)
+    .map((file) => `${INSTRUCTIONS_PREFIX}${file.path}\n${file.text}\n\n`)
+    .join("");
 }
 
 /** The injected block kinds, each regenerated from the placement by its rule: the skill listing, then the instruction files. */
@@ -302,19 +550,35 @@ function imageBlock(part: MediaPart, blobs: Blobs, where: string): JsonObject {
   };
 }
 
-/** A user turn's blocks: its text and its image attachments; another attachment kind is refused by its path. */
+function unsupportedText(part: MediaPart): string {
+  const modality = UNSUPPORTED_MODALITIES.get(part.type) ?? "";
+  const label = part.source.filename === undefined ? modality : `"${part.source.filename}"`;
+
+  return `ERROR: Cannot read ${label} (this model does not support ${modality} input). Inform the user.`;
+}
+
+// A document that is no pdf renders as its text or not at all (runner/to-llm-message.ts attachmentContent), neither
+// measured, so it is refused by its path.
+function attachmentBlock(part: MediaPart, blobs: Blobs, where: string): JsonObject {
+  if (part.type === "image") return imageBlock(part, blobs, where);
+  if (part.type !== "document" || part.source.media_type === PDF_MIME) {
+    return { type: "text", text: unsupportedText(part) };
+  }
+
+  throw refusal(
+    `${where}.source.media_type`,
+    `the harness renders a ${JSON.stringify(part.source.media_type)} attachment as its text or drops it, and the derivation has measured neither; it renders images, pdf, audio, and video`,
+  );
+}
+
+/** A user turn's blocks: its text, its images, and the error text the harness sends for a pdf, an audio, or a video. */
 function userBlocks(step: Step, blobs: Blobs, where: string): JsonObject[] {
   const blocks: JsonObject[] = [];
   for (const [index, part] of (step.content ?? []).entries()) {
     if (part.type === "text") {
       blocks.push({ type: "text", text: part.text });
-    } else if (part.type === "image") {
-      blocks.push(imageBlock(part, blobs, `${where}.content[${index}]`));
-    } else if (part.type === "audio" || part.type === "video" || part.type === "document") {
-      throw refusal(
-        `${where}.content[${index}].type`,
-        `the derivation sends no ${JSON.stringify(part.type)} attachment; it renders image attachments alone, though the store holds any`,
-      );
+    } else if (isAttachment(part)) {
+      blocks.push(attachmentBlock(part, blobs, `${where}.content[${index}]`));
     }
   }
 
@@ -359,13 +623,69 @@ function toolResult(action: Action, where: string): JsonObject | undefined {
   };
 }
 
-/** The assistant's blocks in content order, each call's result following in a user message. */
-function agentMessages(step: Step, stepId: number, where: string): WireMessage[] {
+/** A response's messages: its blocks in content order, and its calls' results as one user message. */
+interface AgentMessages {
+  readonly reply?: WireMessage;
+  readonly results?: WireMessage;
+}
+
+// A call the harness counts as run (runner/to-llm-message.ts ranTool): one with a start, or completed.
+function ranCall(action: Action): boolean {
+  return action.start_time !== undefined || toolOutcome(action, "").kind === "completed";
+}
+
+// A call the harness replays on a response it cut (runner/to-llm-message.ts assistant): one that ran, or one
+// whose error is the call's own input, which the model may reissue.
+function replayedOnCut(action: Action): boolean {
+  if (ranCall(action)) return true;
+
+  const outcome = toolOutcome(action, "");
+
+  return outcome.kind === "failed" && outcome.error.type.startsWith(INPUT_ERROR_PREFIX);
+}
+
+function isLocalRun(action: Action): boolean {
+  const record = verbatimExtension("action", action)?.record;
+  const executed = isJsonObject(record) ? record.executed : undefined;
+
+  return executed !== true && ranCall(action);
+}
+
+/**
+ * The parts a response replays (runner/to-llm-message.ts assistant). One with an error or no finish word ended
+ * early: a call it holds that never ran goes, unless its error is the call's input; after an error that is no
+ * abort, everything past the last local call that ran goes too.
+ */
+function replayedParts(step: Step, actions: ReadonlyMap<string, Action>): readonly ContentPart[] {
+  const parts = step.content ?? [];
+  const finished =
+    step.stop_reason !== undefined &&
+    (MESSAGE_FINISHES as readonly string[]).includes(step.stop_reason);
+  if (step.error === undefined && finished) return parts;
+
+  let kept = parts;
+  if (step.error !== undefined && step.error.code !== ABORTED) {
+    const last = parts.findLastIndex((part) => {
+      const action = part.type === "action" ? actions.get(part.action_id) : undefined;
+
+      return action !== undefined && isLocalRun(action);
+    });
+    kept = parts.slice(0, last + 1);
+  }
+
+  return kept.filter((part) => {
+    const action = part.type === "action" ? actions.get(part.action_id) : undefined;
+
+    return action === undefined || replayedOnCut(action);
+  });
+}
+
+function agentMessages(step: Step, stepId: number, where: string): AgentMessages {
   const actions = new Map(namedActions(step, where).map((action) => [action.action_id, action]));
   const positions = new Map((step.actions ?? []).map((action, index) => [action.action_id, index]));
   const content: JsonObject[] = [];
   const results: JsonObject[] = [];
-  for (const part of step.content ?? []) {
+  for (const part of replayedParts(step, actions)) {
     if (part.type === "text") content.push({ type: "text", text: part.text });
     if (part.type !== "action") continue;
 
@@ -382,34 +702,208 @@ function agentMessages(step: Step, stepId: number, where: string): WireMessage[]
     if (result !== undefined) results.push(result);
   }
 
-  const messages: WireMessage[] = [];
-  if (content.length > 0) {
-    const calls = content.flatMap((block) => (block.type === "tool_use" ? [String(block.id)] : []));
-    const origin = callsOrigin(stepId, calls, content.length - calls.length);
-    messages.push({ role: "assistant", content, origin });
+  const calls = content.flatMap((block) => (block.type === "tool_use" ? [String(block.id)] : []));
+  const reply: WireMessage = {
+    role: "assistant",
+    content,
+    origin: callsOrigin(stepId, calls, content.length - calls.length),
+  };
+  const answered = results.map((result) => String(result.tool_use_id));
+  const answers: WireMessage = {
+    role: "user",
+    content: results,
+    origin: callsOrigin(stepId, answered, 0),
+  };
+
+  return {
+    ...(content.length === 0 ? {} : { reply }),
+    ...(results.length === 0 ? {} : { results: answers }),
+  };
+}
+
+// The harness counts four UTF-16 units a token, rounded (util/token.ts).
+function estimateTokens(text: string): number {
+  return Math.max(0, Math.round(text.length / CHARS_PER_TOKEN));
+}
+
+// A block the provider has not counted, as the harness estimates it (compaction.ts estimatePart): an image at a
+// flat rate, a call by its name and arguments, a result by its items, an error result by the JSON string it is sent as.
+function estimateBlock(block: JsonObject): number {
+  if (block.type === "image") return IMAGE_TOKENS;
+  if (block.type === "tool_use") {
+    return estimateTokens(`${block.name}${JSON.stringify(block.input)}`);
   }
-  if (results.length > 0) {
-    const origin = callsOrigin(
-      stepId,
-      results.map((result) => String(result.tool_use_id)),
-      0,
-    );
-    messages.push({ role: "user", content: results, origin });
+  if (block.type !== "tool_result") return estimateTokens(String(block.text ?? ""));
+  if (typeof block.content === "string") return estimateTokens(block.content);
+
+  return (block.content as JsonObject[]).reduce(
+    (sum, item) => sum + estimateTokens(String(item.text ?? "")),
+    0,
+  );
+}
+
+function estimateMessages(messages: readonly WireMessage[]): number {
+  return messages.reduce(
+    (sum, message) =>
+      sum + message.content.reduce((inner, block) => inner + estimateBlock(block), 0),
+    0,
+  );
+}
+
+// The system blocks and the tools as the harness counts them (compaction.ts estimateRequest). The schema counted is
+// the one the live body carries, which may differ from the harness's own by a few characters.
+function estimateFrame(frame: Frame): number {
+  const system = frame.system.reduce((sum, text) => sum + estimateTokens(text), 0);
+  const tools = frame.tools.reduce(
+    (sum, tool) =>
+      sum +
+      estimateTokens(
+        `${tool.name}${String(tool.description ?? "")}${JSON.stringify(tool.input_schema)}`,
+      ),
+    0,
+  );
+
+  return system + tools;
+}
+
+// What the harness keeps free of the window before it compacts (compaction.ts calculateCeiling): fifteen percent,
+// or 16000 once the window is at least twice that.
+function ceilingOf(window: number): number {
+  return (
+    window -
+    Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0)
+  );
+}
+
+// The largest summary request that leaves the reply its room (compaction.ts summaryRoom), the reply sized as the
+// compaction request asks: the output limit, within the room the ceiling leaves (model-request.ts outputLimit).
+function summaryRoomOf(window: number, cap: number): number {
+  const output = Math.min(OUTPUT_LIMIT, Math.max(OUTPUT_TOKEN_MIN, window - cap));
+
+  return Math.max(0, window - Math.min(RESERVE_MIN, output));
+}
+
+// A result in the recent part is cut at 1250 code points, never inside a surrogate pair (recent-text.ts).
+function truncateToolOutput(value: string): string {
+  if (value.length <= RECENT_TOOL_OUTPUT_CHARS) return value;
+
+  let end = 0;
+  let kept = 0;
+  for (const char of value) {
+    if (kept === RECENT_TOOL_OUTPUT_CHARS) break;
+
+    end += char.length;
+    kept += 1;
   }
 
-  return messages;
+  return end === value.length ? value : `${value.slice(0, end)}${TRUNCATED_MARK}`;
+}
+
+function recordOf(step: Step | undefined): JsonObject {
+  const record = step === undefined ? undefined : verbatimExtension("step", step)?.record;
+
+  return isJsonObject(record) ? record : {};
+}
+
+// The call's arguments as the store spells them: the text a call still streaming holds, else its input as JSON.
+function callInput(action: Action): string {
+  const record = verbatimExtension("action", action)?.record;
+  const state = isJsonObject(record) && isJsonObject(record.state) ? record.state : {};
+
+  return typeof state.input === "string" ? state.input : JSON.stringify(action.arguments ?? {});
+}
+
+function callLines(action: Action, where: string): string[] {
+  const lines = [`[Assistant tool call]: ${action.name}(${callInput(action)})`];
+  const outcome = toolOutcome(action, where);
+  if (outcome.kind === "completed") {
+    const joined = outcome.output.map((part) => part.text).join("\n");
+    lines.push(`[Tool result]: ${truncateToolOutput(joined)}`);
+  } else if (outcome.kind === "failed") {
+    lines.push(`[Tool error]: ${outcome.error.message}`);
+  }
+
+  return lines;
+}
+
+// An attachment is named by its file name, else by the uri its row came from, else as inline (recent-text.ts).
+function attachmentLine(part: MediaPart, kept: unknown): string {
+  const source = isJsonObject(kept) && isJsonObject(kept.source) ? kept.source : {};
+  const uri = source.type === "uri" && typeof source.uri === "string" ? source.uri : undefined;
+  const name = part.source.filename ?? uri ?? "inline attachment";
+
+  return `[Attached ${part.source.media_type}: ${name}]`;
+}
+
+function userText(step: Step): string {
+  const record = recordOf(step);
+  const skills = (Array.isArray(record.skills) ? record.skills : []).flatMap((skill) =>
+    isJsonObject(skill) && typeof skill.text === "string"
+      ? [`[Skill activated: ${skill.name}]\n${skill.text}`]
+      : [],
+  );
+  const files = Array.isArray(record.files) ? record.files : [];
+  const attachments = (step.content ?? [])
+    .filter(isAttachment)
+    .map((part, index) => attachmentLine(part, files[index]));
+
+  return [...skills, `[User]: ${textOf(step)}`, ...attachments].join("\n");
+}
+
+function assistantText(step: Step, where: string): string {
+  const actions = new Map(namedActions(step, where).map((action) => [action.action_id, action]));
+  const positions = new Map((step.actions ?? []).map((action, index) => [action.action_id, index]));
+  const lines: string[] = [];
+  for (const part of step.content ?? []) {
+    if (part.type === "text") lines.push(`[Assistant]: ${part.text}`);
+    if (part.type !== "action") continue;
+
+    const action = actions.get(part.action_id);
+    if (action !== undefined) {
+      lines.push(...callLines(action, `${where}.actions[${positions.get(action.action_id)}]`));
+    }
+  }
+
+  return lines.join("\n");
 }
 
 /**
- * The checkpoint block: the summary, then each kept step as `[User]: text` or `[Assistant]: text` in a recent
- * context block the harness leaves out when it kept nothing.
+ * One step as the recent part of a checkpoint shows it (recent-text.ts messageToText): a person's text under
+ * `[User]:`, the skills before it and the attachments after; a response's texts and calls line by line, its
+ * reasoning left out; nothing for a compaction.
  */
-function checkpoint(summary: string, kept: readonly Step[], stepId: number): WireMessage {
-  const recent = kept
-    .map((step) => `[${CHECKPOINT_ROLES[step.source] ?? step.source}]: ${textOf(step)}`)
+function recentText(step: Step, where: string): string {
+  const kind = stepKind(step, where);
+  if (kind === "user") return userText(step);
+  if (kind === "agent") return assistantText(step, where);
+
+  return "";
+}
+
+/**
+ * The text a compaction keeps verbatim: every step from the one its `keepID` names up to the compaction, each as
+ * the recent part shows it, the empty ones left out (history.ts withRecentText); nothing when the record names
+ * none, as a compaction written from elsewhere keeps nothing, or names no step before it, as the harness finds
+ * no row to start from.
+ */
+function keptText(steps: readonly Step[], index: number): string {
+  const keepId = (recordOf(steps[index]).metadata as { keepID?: unknown } | undefined)?.keepID;
+  if (typeof keepId !== "string") return "";
+
+  const start = steps.slice(0, index).findIndex((step) => recordOf(step).id === keepId);
+  if (start === -1) return "";
+
+  return steps
+    .slice(start, index)
+    .map((step, offset) => recentText(step, stepPath(start + offset)))
+    .filter((text) => text !== "")
     .join(CHECKPOINT_ENTRY_SEPARATOR);
+}
+
+/** The checkpoint block: the summary, then the kept text in a recent context block the harness leaves out when it kept nothing. */
+function checkpoint(summary: string, recent: string, stepId: number): WireMessage {
   const context =
-    kept.length === 0 ? "" : `${CHECKPOINT_CONTEXT_OPEN}${recent}${CHECKPOINT_CONTEXT_CLOSE}`;
+    recent === "" ? "" : `${CHECKPOINT_CONTEXT_OPEN}${recent}${CHECKPOINT_CONTEXT_CLOSE}`;
 
   return {
     role: "user",
@@ -423,149 +917,267 @@ function checkpoint(summary: string, kept: readonly Step[], stepId: number): Wir
   };
 }
 
-function isFailedCompaction(step: Step, where: string): boolean {
-  return stepKind(step, where) === "compaction" && compactionOutcome(step, where) === "failed";
-}
-
 function isCompletedCompaction(step: Step, where: string): boolean {
   return stepKind(step, where) === "compaction" && compactionOutcome(step, where) === "completed";
 }
 
-function isTextOnly(step: Step): boolean {
-  return (
-    (step.content ?? []).every((part) => part.type === "text") && (step.actions ?? []).length === 0
-  );
-}
-
-/**
- * The steps a compaction keeps as recent context: from the step its record names by `keepID` up to the
- * compaction, failed compactions between them skipped; none when the record names no step, as the harness kept
- * nothing of a compaction written from elsewhere. The probe showed the harness rendering a kept user text and a
- * kept assistant text; a kept tool call or attachment is unmeasured and refused.
- */
-function keptSpan(steps: readonly Step[], index: number): Step[] {
-  const recordOf = (step: Step | undefined): JsonObject => {
-    const record = step === undefined ? undefined : verbatimExtension("step", step)?.record;
-
-    return isJsonObject(record) ? record : {};
-  };
-  const keepId = (recordOf(steps[index]).metadata as { keepID?: unknown } | undefined)?.keepID;
-  if (typeof keepId !== "string") return [];
-
-  const before = steps.slice(0, index);
-  const start = before.findIndex((step) => recordOf(step).id === keepId);
-  if (start === -1) {
-    throw refusal(
-      stepPath(index, "extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "metadata", "keepID"),
-      `it names message ${keepId}, which is not before the compaction; the harness's rendering of that is unmeasured`,
-    );
-  }
-
-  const kept = before.flatMap((step, i) =>
-    i >= start && !isFailedCompaction(step, stepPath(i)) ? [{ step, i }] : [],
-  );
-  const offending = kept.find(({ step }) => step.source === "system" || !isTextOnly(step));
-  if (offending !== undefined) {
-    throw refusal(
-      stepPath(offending.i),
-      `the compaction at ${stepPath(index)} keeps it, and it holds a tool call, an attachment, or a compaction; the harness's rendering of that is unmeasured`,
-    );
-  }
-
-  return kept.map(({ step }) => step);
-}
-
-/**
- * The messages as the store renders them, each naming its step: a completed compaction folds everything before its
- * kept user turn into one checkpoint block, the compaction step's.
- */
-function renderMessages(
+/** The messages as the store sends them, each with its step and what it renders: a completed compaction folds everything before it into one checkpoint. */
+function renderHistory(
   trajectory: TrajectoryWithSteps,
   steps: readonly Step[],
   blobs: Blobs,
-): WireMessage[] {
-  let messages: WireMessage[] = [];
+): Rendered[] {
+  let rendered: Rendered[] = [];
   steps.forEach((step, index) => {
     const where = stepPath(index);
     const kind = stepKind(step, where);
     const stepId = stepIdAt(trajectory, index);
     if (kind === "user") {
       const origin: Origin = { from: "step", step: stepId };
-      messages.push({ role: "user", content: userBlocks(step, blobs, where), origin });
+      const message: WireMessage = {
+        role: "user",
+        content: userBlocks(step, blobs, where),
+        origin,
+      };
+      rendered.push({ step: index, message, reply: false });
     } else if (kind === "compaction") {
       const summary = step.compaction?.summary;
       if (compactionOutcome(step, where) === "completed" && summary !== undefined) {
-        messages = [checkpoint(summary, keptSpan(steps, index), stepId)];
+        const message = checkpoint(summary, keptText(steps, index), stepId);
+        rendered = [{ step: index, message, reply: false }];
       }
     } else {
-      messages.push(...agentMessages(step, stepId, where));
+      const { reply, results } = agentMessages(step, stepId, where);
+      if (reply !== undefined) rendered.push({ step: index, message: reply, reply: true });
+      if (results !== undefined) rendered.push({ step: index, message: results, reply: false });
     }
   });
 
-  return messages;
+  return rendered;
+}
+
+function usageOf(step: Step | undefined): number {
+  const metrics = step?.metrics ?? {};
+
+  return (
+    (metrics.input_tokens ?? 0) +
+    (metrics.cache_read_tokens ?? 0) +
+    (metrics.cache_write_tokens ?? 0) +
+    (metrics.output_tokens ?? 0) +
+    (metrics.reasoning_tokens ?? 0)
+  );
+}
+
+/** What a response's row names where the step names none: the trajectory's model, and the agent the probe ran as. */
+interface RowDefaults {
+  readonly model: string | undefined;
+  readonly provider: string | undefined;
+  readonly agent: string | undefined;
+}
+
+// A response the provider counted (compaction.ts hasMeasuredPrompt): the pinned provider's, without an error,
+// with prompt tokens. A step without its own model carries the row's defaults.
+function isCounted(step: Step, defaults: RowDefaults): boolean {
+  if (step.source !== "agent" || step.error !== undefined || step.metrics === undefined)
+    return false;
+
+  const { metrics } = step;
+  const prompt =
+    (metrics.input_tokens ?? 0) +
+    (metrics.cache_read_tokens ?? 0) +
+    (metrics.cache_write_tokens ?? 0);
+  const provider = step.model?.provider ?? defaults.provider ?? PROVIDER_ID;
+
+  return prompt > 0 && provider === PROVIDER_ID;
+}
+
+// A counted response stands for the request's own size only while its model, variant, and agent are this
+// request's (compaction.ts measuredPrompt).
+function isMatching(step: Step, model: string, defaults: RowDefaults): boolean {
+  const recorded = recordOf(step).model;
+  const variant = isJsonObject(recorded) ? recorded.variant : undefined;
+  const agent = step.agent_name ?? defaults.agent;
+
+  return (
+    (step.model?.name ?? defaults.model) === model &&
+    variant === undefined &&
+    (defaults.agent === undefined || agent === defaults.agent)
+  );
+}
+
+/** The last counted response after `from`, and whether it ran as this request would. */
+function anchorOf(
+  steps: readonly Step[],
+  from: number,
+  model: string,
+  defaults: RowDefaults,
+): Anchor | undefined {
+  for (let index = steps.length - 1; index > from; index -= 1) {
+    const step = steps[index];
+    if (step === undefined || !isCounted(step, defaults)) continue;
+
+    return { index, matching: isMatching(step, model, defaults) };
+  }
+
+  return undefined;
+}
+
+// The prompt's size as the harness takes it (compaction.ts estimatePrompt): the anchor's usage, plus an estimate
+// of what the provider has not counted since, its own results included; with no anchor, the whole request estimated.
+function promptSize(
+  rendered: readonly Rendered[],
+  steps: readonly Step[],
+  anchor: Anchor | undefined,
+  frame: Frame,
+): PromptSize {
+  const messages = rendered.map((entry) => entry.message);
+  if (anchor === undefined) {
+    return {
+      measured: 0,
+      estimated: estimateFrame(frame) + estimateMessages(messages),
+      matching: false,
+    };
+  }
+
+  const after = rendered
+    .filter((entry) => entry.step > anchor.index || (entry.step === anchor.index && !entry.reply))
+    .map((entry) => entry.message);
+
+  return {
+    measured: usageOf(steps[anchor.index]),
+    estimated: estimateMessages(after),
+    matching: anchor.matching,
+  };
+}
+
+// The steps since the latest completed compaction with a recent text, and the new turn after them.
+function entriesSince(steps: readonly Step[], from: number, turnText: string | undefined): Entry[] {
+  const entries: Entry[] = [];
+  steps.forEach((step, index) => {
+    if (index <= from) return;
+
+    const text = recentText(step, stepPath(index));
+    if (text !== "") entries.push({ step: index, text, input: step.source === "user" });
+  });
+  if (turnText !== undefined) {
+    entries.push({ step: steps.length, text: `[User]: ${turnText}`, input: true });
+  }
+
+  return entries;
+}
+
+// The newest entries within the keep budget, one token more each for the separator (compaction.ts oldestToDrop).
+function oldestKept(entries: readonly Entry[]): number {
+  let total = 0;
+  let start = entries.length;
+  while (start > 0) {
+    const next = total + estimateTokens(entries[start - 1]?.text ?? "") + 1;
+    if (next > KEEP_TOKENS) break;
+
+    total = next;
+    start -= 1;
+  }
+
+  return start;
+}
+
+// Where the kept tail starts (compaction.ts recentStart): the newest entries within the budget; when all fit, the
+// latest person's turn; one exchange alone, everything when the previous checkpoint kept text, else nothing.
+function keptStart(entries: readonly Entry[], previousKept: boolean): number {
+  const start = oldestKept(entries);
+  if (start > 0) return start;
+
+  const latestInput = entries.findLastIndex((entry) => entry.input);
+  if (latestInput > 0) return latestInput;
+
+  return previousKept ? 0 : entries.length;
+}
+
+/** What a compaction request is built from: the rendered context, the steps behind it, and the turn's text when the turn itself is compacting. */
+interface CompactionInput {
+  readonly rendered: readonly Rendered[];
+  readonly steps: readonly Step[];
+  readonly from: number;
+  readonly size: PromptSize;
+  readonly frame: Frame;
+  readonly turnText: string | undefined;
 }
 
 /**
- * The index of the last reply when it overflowed the context, its input tokens past the limit less the output
- * budget, the bound the probe measured (GAPS.md `overflow-bound`), not the docs' window less buffer; -1 otherwise.
- */
-function overflowedReply(steps: readonly Step[]): number {
-  const last = steps.findLastIndex((step) => step.source === "agent");
-
-  return (steps[last]?.metrics?.input_tokens ?? 0) > CONTEXT_LIMIT - OUTPUT_LIMIT ? last : -1;
-}
-
-/**
- * The steps a compaction request carries: the whole history, or, once the last reply overflowed the context,
- * everything before the last user step, which the harness then keeps as recent context with what follows it. The
- * probe measured both, the overflow with a last user step after any earlier compaction, and saw no call at all
- * for a history that ends on a compaction.
+ * The compaction request's history (compaction.ts deliver): the whole, while its size fits beside the prompt
+ * and one nudge; else the part before the kept tail, while its estimate fits the ceiling; the harness sends
+ * anything larger as text, which no probe measured.
  *
- * @throws {Error} the history ends on a completed compaction, or the last reply overflowed and no user step
- *   follows the last completed compaction
+ * @throws {Error} the history before the tail estimates past the ceiling
  */
-function summarizedSteps(steps: readonly Step[]): readonly Step[] {
-  const lastIndex = steps.findLastIndex((step, i) => !isFailedCompaction(step, stepPath(i)));
-  const last = steps[lastIndex];
-  if (last !== undefined && isCompletedCompaction(last, stepPath(lastIndex))) {
+function compactionHistory(input: CompactionInput, prompt: string): WireMessage[] {
+  const { rendered, steps, from, size, frame, turnText } = input;
+  const window = CONTEXT_LIMIT;
+  const cap = ceilingOf(window);
+  const overhead = estimateTokens(prompt) + estimateTokens(NUDGE);
+  const messages = rendered.map((entry) => entry.message);
+  const whole = size.matching
+    ? size.measured + size.estimated
+    : estimateFrame(frame) + estimateMessages(messages);
+  if (whole <= Math.max(cap, summaryRoomOf(window, cap)) - overhead) return messages;
+
+  const entries = entriesSince(steps, from, turnText);
+  const previousKept = from >= 0 && keptText(steps, from) !== "";
+  const keep = entries[keptStart(entries, previousKept)];
+  const history =
+    keep === undefined
+      ? messages
+      : rendered.filter((entry) => entry.step < keep.step).map((entry) => entry.message);
+  if (estimateFrame(frame) + estimateMessages(history) <= cap - overhead) return history;
+
+  throw refusal(
+    fieldPath("steps"),
+    "the history before the kept tail estimates past the compaction's ceiling, so the harness sends it as text; that rendering is unmeasured",
+  );
+}
+
+/**
+ * The compaction request's messages: the history by the harness's fit, then the prompt, which asks for an update
+ * over a checkpoint.
+ *
+ * @throws {Error} nothing since the latest checkpoint has a text to summarize, so the harness makes no call
+ */
+function compactionMessages(input: CompactionInput, profile: Profile): WireMessage[] {
+  const { steps, from, turnText } = input;
+  if (entriesSince(steps, from, turnText).length === 0) {
     throw refusal(
-      stepPath(lastIndex),
-      "the history ends on this completed compaction; the harness makes no compaction call for it",
+      from >= 0 ? stepPath(from) : fieldPath("steps"),
+      from >= 0
+        ? "the history ends on this completed compaction; the harness makes no compaction call for it"
+        : "the history holds nothing to summarize; the harness makes no compaction call for it",
     );
   }
 
-  const reply = overflowedReply(steps);
-  if (reply === -1) return steps;
+  const prompt = compactionPrompt(profile, from >= 0);
 
-  const lastUser = steps.findLastIndex((step) => step.source === "user");
-  const lastCompaction = steps.findLastIndex((step, i) => isCompletedCompaction(step, stepPath(i)));
-  if (lastUser === -1 || lastUser < lastCompaction) {
-    throw refusal(
-      stepPath(reply, "metrics", "input_tokens"),
-      "the reply overflowed the context, so the compaction keeps the last user turn, and the history has none after its last compaction; the harness's compaction of that is unmeasured",
-    );
-  }
-
-  return steps.slice(0, lastUser);
+  return [
+    ...compactionHistory(input, prompt),
+    { role: "user", content: [{ type: "text", text: prompt }], origin: { from: "turn" } },
+  ];
 }
 
 /**
  * The compaction prompt: the profile's, or, once the history holds a checkpoint, the harness's update preamble in
  * place of the profile prompt's first paragraph, as the probe saw it sent over a written checkpoint.
  */
-function compactionPrompt(profile: Profile, history: readonly Step[]): string {
+function compactionPrompt(profile: Profile, overCheckpoint: boolean): string {
   const prompt = profile.wrapping.compaction_prompt;
-  if (!history.some((step, i) => isCompletedCompaction(step, stepPath(i)))) return prompt;
+  if (!overCheckpoint) return prompt;
 
   const tail = prompt.indexOf(PARAGRAPH_BREAK);
 
   return `${UPDATE_PREAMBLE}${tail === -1 ? "" : prompt.slice(tail)}`;
 }
 
-function turnMessage(turn: Turn, profile: Profile, history: readonly Step[]): WireMessage {
-  const text = turn.type === "user" ? turn.text : compactionPrompt(profile, history);
+function agentOf(profile: Profile): string | undefined {
+  const agent = profile.exemplars["message.assistant"]?.agent;
 
-  return { role: "user", content: [{ type: "text", text }], origin: { from: "turn" } };
+  return typeof agent === "string" ? agent : undefined;
 }
 
 function markLast(messages: WireMessage[]): JsonObject[] {
@@ -576,6 +1188,25 @@ function markLast(messages: WireMessage[]): JsonObject[] {
   }
 
   return messages.map((message) => ({ role: message.role, content: message.content }));
+}
+
+// A live body for a turn kind: as sent, parsed, and its system blocks regenerated for the placement.
+function cloneLive(
+  profile: Profile,
+  kind: Turn["type"],
+  placement: Placement,
+  harness: { readonly name: string; readonly version: string },
+): Cloned {
+  const body = liveRequest(profile, kind);
+  const request = anthropic.parse(body, harness);
+  // Every block is the profile's prompt, its skill listing and instruction sections regenerated in place.
+  const system = (request.system ?? []).map((block) => ({
+    ...block,
+    text: fillInjected(block.text, placement),
+    origin: { from: "prompt" } as const,
+  }));
+
+  return { body, request, system };
 }
 
 /**
@@ -611,37 +1242,63 @@ export function deriveRequest(
   }
 
   const harness = { name: HARNESS_NAME, version: profile.harness.version };
-  const body = liveRequest(profile, turn);
-  const cloned = anthropic.parse(body, harness);
-  // Every block is the profile's prompt, its skill listing and instruction sections regenerated in place.
-  const system = (cloned.system ?? []).map((block) => ({
-    ...block,
-    text: fillInjected(block.text, placement),
-    origin: { from: "prompt" } as const,
-  }));
-  const history = turn.type === "compact" ? summarizedSteps(root.steps) : root.steps;
-  const rendered = [...renderMessages(root, history, blobs), turnMessage(turn, profile, history)];
-  const carried = anthropic.parse({ ...body, messages: markLast(rendered) }, harness);
+  const { steps } = root;
+  const rendered = renderHistory(root, steps, blobs);
+  const from = steps.findLastIndex((step, index) => isCompletedCompaction(step, stepPath(index)));
+  const turnMessage: WireMessage | undefined =
+    turn.type === "user"
+      ? { role: "user", content: [{ type: "text", text: turn.text }], origin: { from: "turn" } }
+      : undefined;
+  const context =
+    turnMessage === undefined
+      ? rendered
+      : [...rendered, { step: steps.length, message: turnMessage, reply: false }];
+  const live = cloneLive(profile, turn.type, placement, harness);
+  const frame: Frame = {
+    system: live.system.map((block) => block.text),
+    tools: Array.isArray(live.body.tools) ? live.body.tools.filter(isJsonObject) : [],
+  };
+  const defaults: RowDefaults = {
+    model: modelOf(trajectory),
+    provider: root.trajectory.agent.model?.provider,
+    agent: agentOf(profile),
+  };
+  const size = promptSize(context, steps, anchorOf(steps, from, model, defaults), frame);
+  // A turn whose prompt reached the ceiling opens with the harness's own compaction (runner/llm.ts runStep).
+  const due = size.measured + size.estimated >= ceilingOf(CONTEXT_LIMIT);
+  const compacting = turnMessage === undefined || due;
+  const chosen =
+    due && turnMessage !== undefined ? cloneLive(profile, "compact", placement, harness) : live;
+  const turnText = turn.type === "user" ? turn.text : undefined;
+  const messages = compacting
+    ? compactionMessages({ rendered: context, steps, from, size, frame, turnText }, profile)
+    : [...rendered.map((entry) => entry.message), turnMessage];
+  const carried = anthropic.parse({ ...chosen.body, messages: markLast(messages) }, harness);
 
   return withOrigins(
-    { ...cloned, model, system, messages: carried.messages },
+    { ...chosen.request, model, system: chosen.system, messages: carried.messages },
     {
-      system: system.map((block) => block.origin),
-      messages: rendered.map((message) => message.origin),
+      system: chosen.system.map((block) => block.origin ?? { from: "prompt" }),
+      messages: messages.map((message) => message.origin),
       parts: [],
     },
   );
 }
 
-/** What OpenCode reads under the homes for a request: the instruction file and the skill directories of the OS home's config directory. */
+/** What OpenCode reads under the homes for a request: the OS home's global instruction files and its skill roots. */
 export function placementPaths(): readonly HomePath[] {
-  return [...HOME_INSTRUCTION_FILES, ...HOME_SKILL_DIRS];
+  const roots = [
+    ...[CLAUDE_DIR, AGENTS_DIR].map((tree) => join(tree, COMPATIBILITY_SKILLS)),
+    ...SKILL_FOLDERS.map((folder) => join(CONFIG_DIR, folder)),
+  ];
+
+  return [...GLOBAL_INSTRUCTIONS, ...roots].map((path) => ({ root: "osHome", path }));
 }
 
 /**
  * What varies where the two probe runs disagreed, by the token around the span and the store's own grammars: a
  * `ses_` id is `session-id`, a `msg_` or `prt_` id is `message-id`, a millisecond epoch is `timestamp`.
  *
- * @throws {Error} no rule's match holds the span on both sides, naming the slices
+ * Nothing comes back for a variation no rule holds on both sides.
  */
 export const unstableSpan = spanNamer(UNSTABLE_RULES);

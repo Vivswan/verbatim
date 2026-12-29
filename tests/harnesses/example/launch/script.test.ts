@@ -67,6 +67,7 @@ async function takeTurn(
       directory: log,
       harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
       turns,
+      callsBefore: 0,
     });
     await runScript({
       session,

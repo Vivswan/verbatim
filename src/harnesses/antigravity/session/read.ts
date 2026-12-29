@@ -38,6 +38,7 @@ import type {
 import {
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,
+  repeatedCallId,
   STEP_SOURCE,
   STEP_STATUS,
   STEP_TYPE,
@@ -172,7 +173,8 @@ function agentStep(step: StoredStep, content: ContentPart[], actions: readonly A
   return atif;
 }
 
-// Results answer calls by position among the calls sharing an id, so two calls with one id take them in order.
+// agy 1.6.5 stores two calls the model sent under one id as given and replays the first alone; ATIF holds one
+// action per id, so the repeat is named by its ordinal, its result taken by position among the calls sharing the id.
 function plannerStep(step: StoredStep, results: ReadonlyMap<string, StoredStep[]>): Step {
   const response = step.payload.planner_response ?? {};
   const content: ContentPart[] = [];
@@ -188,9 +190,14 @@ function plannerStep(step: StoredStep, results: ReadonlyMap<string, StoredStep[]
     content.push(textPart(response.response));
   }
   const queues = new Map([...results].map(([id, list]) => [id, [...list]]));
-  const actions = (response.tool_calls ?? []).map((call) =>
-    actionOf(call, queues.get(call.id)?.shift()),
-  );
+  const seen = new Map<string, number>();
+  const actions = (response.tool_calls ?? []).map((call) => {
+    const ordinal = (seen.get(call.id) ?? 0) + 1;
+    seen.set(call.id, ordinal);
+    const action = actionOf(call, queues.get(call.id)?.shift());
+
+    return ordinal === 1 ? action : { ...action, action_id: repeatedCallId(call.id, ordinal) };
+  });
 
   return agentStep(step, content, actions);
 }

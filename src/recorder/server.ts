@@ -157,6 +157,7 @@ function parse(body: string, route: Route, harness: HarnessId): Request | Error 
 
 function recordedBase(call: Call): Omit<Recorded, "dialect" | "request" | "answer" | "streamed"> {
   return {
+    serial: call.serial,
     time: call.time.toISOString(),
     method: call.method,
     path: call.path,
@@ -268,7 +269,7 @@ export async function startRecorder(options: RecorderOptions): Promise<Recorder>
   await mkdir(options.directory, { recursive: true });
   const log = join(options.directory, LOG_FILE);
   const script = new Script(options.turns);
-  let serial = 0;
+  let serial = options.callsBefore;
   let settling: Promise<unknown> = Promise.resolve();
   let failure: Error | undefined;
 

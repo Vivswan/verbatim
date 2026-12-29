@@ -36,10 +36,7 @@ export const OPENCODE_VERSION = "2.6.7";
 /** The provider entry the plug-in's config pins every model under; a trajectory naming no provider gets it. */
 export const PROVIDER_ID = "anthropic";
 
-/**
- * The context limit the launch's config gives the model. The derivation counts a reply past the limit less the
- * output budget as overflowing: a bound the probe measured, not the docs' window less buffer (GAPS.md `overflow-bound`).
- */
+/** The context limit the launch's config gives the model: the window the derivation's compaction rules measure against. */
 export const CONTEXT_LIMIT = 100000;
 
 /** The output limit the launch's config gives the model, and the `max_tokens` the harness asks for. */

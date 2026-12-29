@@ -5,21 +5,18 @@
 // its replacement history in place of all before it), then what Codex injects at the turn because the world
 // differs from the rollout's last `world_state` (the skills listing and the permissions as one developer item,
 // the AGENTS.md text and the environment as one user item, each block only where its state changed, every block
-// where the rollout kept no state), then the turn item with this turn's text. The ids Codex mints at the turn
-// (the injected items', the turn item's, the turn's own in `client_metadata`) are random on its side too, so they
-// stay the open remainder; everything else follows a rule here.
+// where the rollout kept no state), then the turn item with this turn's text. A compact turn is one more resumed
+// turn under a fixed text, the compaction request only once the context Codex last counted reached its limit,
+// else the plain turn. The ids Codex mints at the turn
+// (the injected items', the turn item's, the turn's own in `client_metadata`) are UUIDv7, random on its side too:
+// the build names them as the harness's own variation and the comparison lets the grammar below settle them;
+// everything else follows a rule here.
 
 import { randomUUID } from "node:crypto";
-import {
-  type Dirent,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { type Dirent, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { parse as parseToml, TomlError } from "smol-toml";
 import { v5, v7 } from "uuid";
 import {
   type Document,
@@ -34,7 +31,7 @@ import {
 import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotValues } from "../../../profile/store/records.ts";
+import type { Profile, SlotName, SlotSite, SlotValues } from "../../../profile/store/records.ts";
 import { openaiResponses } from "../../../request/openai-responses.ts";
 import {
   type Origin,
@@ -42,23 +39,41 @@ import {
   type Request,
   withOrigins,
 } from "../../../request/records.ts";
+import { repositoryDirectories } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
-import { type InjectedKind, PASSTHROUGH_KEY, type PartExtension } from "../harness/records.ts";
+import {
+  AUTO_COMPACT_TOKEN_LIMIT,
+  COMPACTION_TURN_TEXT,
+  type CompactionExtension,
+  type InjectedKind,
+  PASSTHROUGH_KEY,
+  type PartExtension,
+  type StepExtension,
+} from "../harness/records.ts";
 import {
   baseInstructionsOf,
   extensionOf,
   injectedOpening,
   keptExtension,
   threadIdOf,
+  usageOf,
 } from "../session/util.ts";
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { injectedKinds } from "../store/plan.ts";
 
-// Codex sends no system prompt, and no message text of its varied between the two builds (its per-turn ids ride in
-// item fields and client metadata, the open rows); a span that does vary is refused until it is measured and named.
-const UNSTABLE_RULES: readonly UnstableRule[] = [];
+// What Codex mints anew at every turn, told from what it derives: the turn's id, the injected items' ids, and a new
+// context window's id are UUIDv7 (`thread-context-ids`), where the base item's and the thread's are v5; the turn's
+// start rides as a millisecond count inside the turn metadata string.
+const UNSTABLE_RULES: readonly UnstableRule[] = [
+  {
+    pattern:
+      /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![0-9a-f])/g,
+    kind: "minted-id",
+  },
+  { pattern: /(?<="turn_started_at_unix_ms":)\d+/g, kind: "turn-start" },
+];
 const BASE: InjectedKind = "base_instructions";
 const MESSAGE_ID = "msg";
 
@@ -91,9 +106,9 @@ const SYSTEM_RANK = 0;
 const REPO_RANK = 2;
 const USER_RANK = 3;
 
-const HOME_AGENTS = "AGENTS.md";
-const PROJECT_AGENTS = ["AGENTS.override.md", "AGENTS.md"];
-const PROJECT_ROOT_MARKER = ".git";
+// Both the home and a project directory are read for the override before the plain file (`codex-home/src/instructions`,
+// `agents_md.rs`).
+const AGENTS_FILES = ["AGENTS.override.md", "AGENTS.md"];
 
 // Codex's default `project_doc_max_bytes`, shared root first and cut at the byte (`agents_md.rs`).
 const PROJECT_DOC_BUDGET = 32_768;
@@ -104,6 +119,11 @@ const AGENTS_REPLACED =
   "These AGENTS.md instructions replace all previously provided AGENTS.md instructions.";
 const AGENTS_REMOVED = "The previously provided AGENTS.md instructions no longer apply.";
 const INSTALLATION_FILE = "installation_id";
+const CONFIG_FILE = "config.toml";
+const TOKEN_COUNT = "token_count";
+
+// The key at the top level of config.toml, as the launcher writes it; a profile's or a project's layer is not read.
+const AUTO_COMPACT_KEY = "model_auto_compact_token_limit";
 const SKILLS_HEADING = "## Skills";
 const ROOTS_HEADING = "### Skill roots";
 const LIST_HEADING = "### Available skills";
@@ -112,8 +132,9 @@ const SKILLS_CLOSE = "</skills_instructions>";
 const SKILL_ENTRY = /^- (?<name>.+?): \(file: (?<root>r\d+)\/(?<directory>.+)\/SKILL\.md\)$/;
 const SKILL_ROOT = /^- `(?<alias>r\d+)` = `(?<path>.*)`$/;
 
-// What re-sends the environment block; a moved cwd alone drew none when measured (GAPS `resume-cwd`).
-const ENVIRONMENT_TRIGGERS = ["current_date", "timezone", "shell"];
+// What re-sends the environment block (`environment.rs`): the cwd and the shell under the local environment, the
+// date and the zone at the top.
+const ENVIRONMENT_TRIGGERS = ["cwd", "shell", "current_date", "timezone"];
 
 const TURN_METADATA = "x-codex-turn-metadata";
 const WINDOW_KEY = "x-codex-window-id";
@@ -155,10 +176,12 @@ interface Block {
   readonly text: string;
 }
 
-/** The blocks Codex injects at a turn, by the item each rides in, and whether the rollout kept no world at all. */
+/** The blocks Codex injects at a turn: the developer sections, the AGENTS.md block and whether it is the removal notice, the environment block, and whether the rollout kept no world at all. */
 interface Delta {
   readonly developer: readonly Block[];
-  readonly user: readonly Block[];
+  readonly agents: Block | undefined;
+  readonly removal: boolean;
+  readonly environment: Block | undefined;
   readonly initial: boolean;
 }
 
@@ -251,17 +274,6 @@ function exemplarBlock(profile: Profile, kind: Exclude<InjectedKind, "base_instr
   }
 
   return found;
-}
-
-// The directories from the project root down to the workspace: the nearest ancestor holding the marker, else the
-// workspace alone, as Codex walks them for AGENTS.md files and `.agents/skills` roots.
-function projectDirectories(workspace: string): string[] {
-  const directories: string[] = [];
-  for (let directory = workspace; ; directory = dirname(directory)) {
-    directories.unshift(directory);
-    if (existsSync(join(directory, PROJECT_ROOT_MARKER))) return directories;
-    if (dirname(directory) === directory) return [workspace];
-  }
 }
 
 // The frontmatter is the lines between a first line `---` and the next; a file without both has none
@@ -625,7 +637,7 @@ function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
       rank: SYSTEM_RANK,
       skills: skillsUnder(system, SYSTEM_WALK) ?? exemplarSystemSkills(exemplar),
     },
-    ...projectDirectories(placement.workspace).map((directory) =>
+    ...repositoryDirectories(placement.workspace).map((directory) =>
       host(join(directory, AGENTS_SKILLS), REPO_RANK),
     ),
   ];
@@ -707,10 +719,10 @@ function regularFile(directory: string, names: readonly string[]): string | unde
 function projectDocuments(workspace: string): string[] {
   const documents: string[] = [];
   let remaining = PROJECT_DOC_BUDGET;
-  for (const directory of projectDirectories(workspace)) {
+  for (const directory of repositoryDirectories(workspace)) {
     if (remaining === 0) break;
 
-    const path = regularFile(directory, PROJECT_AGENTS);
+    const path = regularFile(directory, AGENTS_FILES);
     const bytes = path === undefined ? undefined : fileBytes(path);
     if (bytes === undefined) continue;
 
@@ -725,12 +737,29 @@ function projectDocuments(workspace: string): string[] {
   return documents;
 }
 
-// The home's AGENTS.md, trimmed, then the project documents, the first of which the project-doc marker
-// introduces; nothing for a placement without any.
-function agentsText(placement: Placement): string | undefined {
-  const user = fileText(join(placement.home, HOME_AGENTS))?.trim();
-  let text = user === undefined || user === "" ? undefined : user;
-  for (const [index, document] of projectDocuments(placement.workspace).entries()) {
+/** The AGENTS.md text a placement gives, and whether a project document is in it, which decides the block's heading. */
+interface AgentsText {
+  readonly text: string;
+  readonly project: boolean;
+}
+
+// The home's instructions: the first of the override and the plain file that is a regular file with text left
+// after a trim (`CodexHomeUserInstructionsProvider`); a blank one is passed over for the next.
+function homeInstructions(home: string): string | undefined {
+  for (const name of AGENTS_FILES) {
+    const trimmed = fileText(join(home, name))?.trim();
+    if (trimmed !== undefined && trimmed !== "") return trimmed;
+  }
+
+  return undefined;
+}
+
+// The home's instructions, then the project documents, the first of which the project-doc marker introduces;
+// nothing for a placement without any.
+function agentsText(placement: Placement): AgentsText | undefined {
+  const documents = projectDocuments(placement.workspace);
+  let text = homeInstructions(placement.home);
+  for (const [index, document] of documents.entries()) {
     if (text === undefined) {
       text = document;
       continue;
@@ -739,7 +768,7 @@ function agentsText(placement: Placement): string | undefined {
     text += (index === 0 ? PROJECT_DOC_SEPARATOR : DOC_SEPARATOR) + document;
   }
 
-  return text;
+  return text === undefined ? undefined : { text, project: documents.length > 0 };
 }
 
 // The block names the workspace while it carries instructions; the removal notice names none.
@@ -772,21 +801,36 @@ function previousAgents(
   return { kind: inHistory ? "unknown" : "absent" };
 }
 
+/** The AGENTS.md block a turn carries, if any, and whether it is the removal notice, which rides apart. */
+interface AgentsDelta {
+  readonly block: string | undefined;
+  readonly removal: boolean;
+}
+
 // The AGENTS.md block Codex sends (`world_state/agents_md.rs`): none while the text and its directory stand; the
 // text, announced as a replacement when the model had seen another; the removal notice when it had seen text and
-// there is none.
-function agentsDelta(previous: PreviousAgents, placement: Placement): string | undefined {
-  const text = agentsText(placement);
-  const directory = text === undefined ? undefined : placement.workspace;
-  if (previous.kind === "known" && previous.text === text && previous.directory === directory) {
-    return undefined;
+// there is none. The heading names the workspace only when a project document is in the text
+// (`single_project_cwd`); the home's instructions alone name none.
+function agentsDelta(previous: PreviousAgents, placement: Placement): AgentsDelta {
+  const agents = agentsText(placement);
+  const directory = agents?.project === true ? placement.workspace : undefined;
+  if (
+    previous.kind === "known" &&
+    previous.text === agents?.text &&
+    previous.directory === directory
+  ) {
+    return { block: undefined, removal: false };
   }
 
   const sawText =
     previous.kind === "unknown" || (previous.kind === "known" && previous.text !== undefined);
-  if (text === undefined) return sawText ? agentsBlock(undefined, AGENTS_REMOVED) : undefined;
+  if (agents === undefined) {
+    return { block: sawText ? agentsBlock(undefined, AGENTS_REMOVED) : undefined, removal: true };
+  }
 
-  return agentsBlock(directory, sawText ? `${AGENTS_REPLACED}\n\n${text}` : text);
+  const text = sawText ? `${AGENTS_REPLACED}\n\n${agents.text}` : agents.text;
+
+  return { block: agentsBlock(directory, text), removal: false };
 }
 
 // The environment block Codex sends: the filled exemplar, when the rollout kept no environment or one of the
@@ -800,7 +844,7 @@ function environmentDelta(stored: JsonObject | undefined, block: string): string
       ? was.environments.local
       : {};
   const same = ENVIRONMENT_TRIGGERS.every(
-    (tag) => (tag === "shell" ? local[tag] : was[tag]) === tagValue(block, tag),
+    (tag) => (tag === "shell" || tag === "cwd" ? local[tag] : was[tag]) === tagValue(block, tag),
   );
 
   return same ? undefined : block;
@@ -827,11 +871,7 @@ function storedWorld(document: SessionDocument, trajectoryId: string): JsonObjec
   return world;
 }
 
-/**
- * What Codex injects at this turn: each block whose state differs from the stored world, every block without one.
- * The two items follow the history in Codex's order: the developer item first when the rollout kept no world
- * (its first context), the user item first when it did.
- */
+/** What Codex injects at this turn: each block whose state differs from the stored world, every block without one. */
 function deltaBlocks(
   document: SessionDocument,
   trajectory: TrajectoryWithSteps,
@@ -862,14 +902,35 @@ function deltaBlocks(
   ];
   const agents = agentsDelta(previousAgents(trajectory, stored), placement);
   const environment = environmentDelta(stored, exemplarBlock(profile, "environment_context"));
-  const user: Block[] = [
-    ...(agents === undefined ? [] : [{ kind: "agents_md" as const, text: agents }]),
-    ...(environment === undefined
-      ? []
-      : [{ kind: "environment_context" as const, text: environment }]),
-  ];
 
-  return { developer, user, initial: stored === undefined };
+  return {
+    developer,
+    agents: agents.block === undefined ? undefined : { kind: "agents_md", text: agents.block },
+    removal: agents.block !== undefined && agents.removal,
+    environment:
+      environment === undefined ? undefined : { kind: "environment_context", text: environment },
+    initial: stored === undefined,
+  };
+}
+
+// The items the blocks ride in (`world_state/mod.rs`): the first context groups the developer sections before the
+// user ones, and a later turn that loads AGENTS.md text defers it and the environment behind the developer
+// sections the same way, so one user item follows the developer item. A removal notice, as the probe measured it
+// on a session moved to another workspace, comes first as a user item of its own, then the developer item, then
+// the environment in another user item.
+function injectedItems(profile: Profile, delta: Delta): OriginatedItem[] {
+  const developer = injectedItem(profile, "developer", delta.developer);
+  const agents = delta.agents === undefined ? [] : [delta.agents];
+  const environment = delta.environment === undefined ? [] : [delta.environment];
+  if (delta.removal && !delta.initial) {
+    return [
+      ...injectedItem(profile, "user", agents),
+      ...developer,
+      ...injectedItem(profile, "user", environment),
+    ];
+  }
+
+  return [...developer, ...injectedItem(profile, "user", [...agents, ...environment])];
 }
 
 function withoutPassthrough(item: object): JsonObject {
@@ -1081,6 +1142,103 @@ function replacing(object: JsonObject, values: Readonly<Record<string, JsonValue
   ) as JsonObject;
 }
 
+// The count of the last kept token_count event, which the kept lines hold after the last kept record; nothing
+// where the rollout kept none.
+function keptCount(document: SessionDocument, trajectoryId: string): number | undefined {
+  const lines = keptExtension(document, trajectoryId)?.rollout.lines ?? [];
+  const last = lines.findLast(
+    (line) => line.type === "event_msg" && line.payload.type === TOKEN_COUNT,
+  );
+  const payload = last === undefined ? {} : (last.payload as unknown as JsonObject);
+  const usage =
+    isJsonObject(payload.info) && isJsonObject(payload.info.last_token_usage)
+      ? payload.info.last_token_usage
+      : {};
+
+  return typeof usage.total_tokens === "number" ? usage.total_tokens : undefined;
+}
+
+// The context Codex counts at the turn: the last token_count event the written rollout holds, which the resume
+// seeds its token info from (`last_token_info_from_rollout`). A fresh last response writes its own event, so its
+// usage decides; a kept one leaves the kept event after it standing (after Codex's own compaction, the summary
+// call's); a trajectory with no response counts zero.
+function countedContext(document: SessionDocument, trajectory: TrajectoryWithSteps): number {
+  const last = trajectory.steps.findLast(
+    (step) => step.source === "agent" && step.metrics !== undefined,
+  );
+  if (last === undefined) return keptCount(document, trajectory.trajectory_id) ?? 0;
+
+  const kept = extensionOf<StepExtension>(last)?.usage !== undefined;
+
+  return (
+    (kept ? keptCount(document, trajectory.trajectory_id) : undefined) ?? usageOf(last).total_tokens
+  );
+}
+
+// config.toml as TOML; a file Codex itself could not load is refused by its path and the parse position alone,
+// since the parser quotes the file's lines in its message and a config.toml can hold private values.
+function configOf(path: string, text: string): Record<string, unknown> {
+  try {
+    return parseToml(text);
+  } catch (error) {
+    const position = error instanceof TomlError ? `:${error.line}:${error.column}` : "";
+    throw new Error(`${path}${position} is not TOML`);
+  }
+}
+
+// config.toml's own `model_auto_compact_token_limit`; the launcher's where the home has no config.toml, since the
+// only Codex such a home has run is the launcher's, whose config sets it; a config.toml without the key leaves the
+// limit to the model's, from a catalog the derivation has no copy of.
+function autoCompactLimit(home: string): number | undefined {
+  const path = join(home, CONFIG_FILE);
+  const text = fileText(path);
+  if (text === undefined) return AUTO_COMPACT_TOKEN_LIMIT;
+
+  const limit = configOf(path, text)[AUTO_COMPACT_KEY];
+  if (limit === undefined) return undefined;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
+    throw new Error(
+      `${path} sets ${AUTO_COMPACT_KEY} to ${JSON.stringify(limit)}; Codex reads a positive integer there`,
+    );
+  }
+
+  return limit;
+}
+
+// Whether a compact turn compacts: Codex compacts at the start of a resumed turn once the context it last counted
+// reaches the limit (`run_pre_sampling_compact`, `context_window_token_status`), else the turn runs plain.
+function compactsNow(
+  document: SessionDocument,
+  trajectory: TrajectoryWithSteps,
+  home: string,
+): boolean {
+  const limit = autoCompactLimit(home);
+  if (limit === undefined) {
+    throw new Error(
+      `${join(home, CONFIG_FILE)} sets no model_auto_compact_token_limit; Codex takes the model's own limit from its catalog, which the derivation cannot read, so set the key or use --live`,
+    );
+  }
+
+  return countedContext(document, trajectory) >= limit;
+}
+
+// The context window Codex is in: the newest compaction's, else the thread's first from session_meta, else one
+// minted here as Codex mints one for a thread with neither (`restore_auto_compact_window`).
+function contextWindowId(document: SessionDocument, trajectory: TrajectoryWithSteps): string {
+  const compactions = trajectory.steps.flatMap(
+    (step) => extensionOf<CompactionExtension>(step)?.compacted?.payload.window_id ?? [],
+  );
+  const newest = compactions.at(-1);
+  if (newest !== undefined && newest !== "") return newest;
+
+  const meta = keptExtension(document, trajectory.trajectory_id)?.rollout.meta.payload as
+    | JsonObject
+    | undefined;
+  const first = isJsonObject(meta?.context_window) ? meta.context_window.window_id : undefined;
+
+  return typeof first === "string" && first !== "" ? first : v7();
+}
+
 // The thread's own keys follow the thread, the window key the compactions so far, the installation key the id
 // Codex wrote into the home (a fresh one where it has not run yet); the turn's own ids are minted here as Codex
 // mints them there, and the turn metadata string is the live one with the same keys replaced.
@@ -1090,6 +1248,7 @@ function clientMetadata(
   home: string,
   model: string,
   windows: number,
+  contextWindow: string,
 ): JsonObject {
   const installation = fileText(join(home, INSTALLATION_FILE))?.trim() || randomUUID();
   const turnId = v7();
@@ -1111,7 +1270,7 @@ function clientMetadata(
     installation_id: installation,
     window_id: window,
     window_number: windows,
-    context_window_id: v7(),
+    context_window_id: contextWindow,
     turn_started_at_unix_ms: Date.now(),
     model,
   };
@@ -1126,7 +1285,8 @@ function clientMetadata(
  * @param slots - the caller's fixed slot values; `model` defaults to the trajectory's, then the last kept turn
  * context's (the model in effect when the trajectory names none), then the live request's
  * @throws {Error} the profile holds no live request of the turn's kind, lacks a block or an exemplar a step
- * needs, a step has no Codex form, or a placement file cannot be read for a reason other than its absence
+ * needs, a step has no Codex form, a compact turn finds no auto-compaction limit in the home's config.toml, or a
+ * placement file cannot be read for a reason other than its absence
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -1136,7 +1296,11 @@ export function deriveRequest(
   slots: SlotValues,
 ): Request {
   const trajectory = rootTrajectory(document.trajectory);
-  const wire = structuredClone(liveBody(profile, turn));
+  const asked: Turn =
+    turn.type === "compact" && !compactsNow(document, trajectory, placement.home)
+      ? { type: "user", text: COMPACTION_TURN_TEXT }
+      : turn;
+  const wire = structuredClone(liveBody(profile, asked));
   const liveInput = Array.isArray(wire.input) ? wire.input : [];
   const threadId = threadIdOf(trajectory.trajectory_id);
   const builder = new ItemBuilder(profile, document.blobs, {
@@ -1145,9 +1309,12 @@ export function deriveRequest(
     context: keptExtension(document, trajectory.trajectory_id)?.rollout.lines ?? [],
   });
   const history = historyItems(trajectory, builder);
-  const delta = deltaBlocks(document, trajectory, profile, placement);
-  const developer = injectedItem(profile, "developer", delta.developer);
-  const user = injectedItem(profile, "user", delta.user);
+  // A compaction that fires before the turn runs before the context updates are recorded (`run_pre_sampling_compact`
+  // in `turn.rs`), so its request carries the history and the prompt alone.
+  const injected =
+    asked.type === "compact"
+      ? []
+      : injectedItems(profile, deltaBlocks(document, trajectory, profile, placement));
   const windows = trajectory.steps.filter((step) => step.compaction !== undefined).length;
   const readModel = keptExtension(document, trajectory.trajectory_id)?.rollout.lines.findLast(
     (entry) => entry.type === "turn_context",
@@ -1161,8 +1328,8 @@ export function deriveRequest(
       parts: [],
     },
     ...history,
-    ...(delta.initial ? [...developer, ...user] : [...user, ...developer]),
-    { item: turnItem(turn, liveInput), origin: { from: "turn" }, parts: [] },
+    ...injected,
+    { item: turnItem(asked, liveInput), origin: { from: "turn" }, parts: [] },
   ];
   const body: Record<string, JsonValue> = {
     ...wire,
@@ -1177,6 +1344,7 @@ export function deriveRequest(
       placement.home,
       model,
       windows,
+      contextWindowId(document, trajectory),
     );
   }
 
@@ -1191,23 +1359,26 @@ export function deriveRequest(
   });
 }
 
+/** Where Codex prints a slot: nowhere for git state and a token budget at this version (`environment.rs` writes neither), so a literal `false` or a count in its prose is never marked as one; every other value wherever it stands. */
+export function slotSite(name: SlotName, value: string): readonly SlotSite[] {
+  if (name === "git" || name === "token-budget") return [];
+
+  return [{ before: "", text: value }];
+}
+
 /**
- * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, and
- * its installation id under the harness home, and the `.agents/skills` host root under the OS home.
+ * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, its
+ * installation id, and its config.toml under the harness home, and the `.agents/skills` host root under the OS home.
  */
 export function placementPaths(): readonly HomePath[] {
   return [
     { root: "home", path: USER_SKILLS },
-    { root: "home", path: HOME_AGENTS },
+    ...AGENTS_FILES.map((path) => ({ root: "home", path }) as const),
     { root: "home", path: INSTALLATION_FILE },
+    { root: "home", path: CONFIG_FILE },
     { root: "osHome", path: AGENTS_SKILLS },
   ];
 }
 
-/**
- * What varies where the two probe runs disagreed: nothing measured yet, so every variation is refused naming both
- * runs' slices.
- *
- * @throws {Error} always, naming the slices
- */
+/** What varies where the two probe runs disagreed, by the token around the span: a UUIDv7 is `minted-id`, the turn's millisecond start `turn-start`; anything else is nobody's. */
 export const unstableSpan = spanNamer(UNSTABLE_RULES);

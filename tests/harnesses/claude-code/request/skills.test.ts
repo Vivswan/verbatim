@@ -1,6 +1,7 @@
 // The skill listing is computed from the placement, never cloned: the config directory's skills come first, then the
 // workspace's, each named by its frontmatter or its folder; the probe's own skill leaves the cloned listing and the
-// bundled entries stay. A listing cloned whole would be right only for a placement with the probe's skills.
+// bundled entries stay. A listing cloned whole would be right only for a placement with the probe's skills. The
+// rules pinned here are what 2.1.353 printed for a placement authored to show each one.
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,7 +24,7 @@ function skill(root: string, folder: string, frontmatter: string): void {
   writeFileSync(join(root, folder, "SKILL.md"), `---\n${frontmatter}\n---\n\nBody.\n`);
 }
 
-test("frontmatter names and describes a skill as the skills page says: yaml scalars, the body's first line when it is absent, nothing when it is malformed", () => {
+test("frontmatter names and describes a skill as the binary reads it: yaml scalars, the body's first line when it is absent, a refused value read again quoted", () => {
   expect(
     skillOfText('---\nname: tally\ndescription: "Counts: every line, twice"\n---\n\nCount.\n', "x"),
   ).toEqual({
@@ -43,9 +44,22 @@ test("frontmatter names and describes a skill as the skills page says: yaml scal
   });
   expect(skillOfText("---\ndescription: [unterminated\n---\n\nBody line.\n", "broken")).toEqual({
     name: "broken",
+    description: "[unterminated",
+    listed: true,
+  });
+  expect(skillOfText("---\nname: : :\n: [\n---\n\nBody line.\n", "twice")).toEqual({
+    name: "twice",
     description: "",
     listed: true,
   });
+  expect(
+    skillOfText("---\nname: block\ndescription: |\n  First line\n  second line\n---\n", "x")
+      .description,
+  ).toBe("First line second line");
+  const heading = `# ${"word ".repeat(30).trim()}`;
+  expect(skillOfText(`---\nname: h\n---\n\n${heading}\n`, "x").description).toBe(
+    `${heading.slice(2, 99)}...`,
+  );
   expect(skillOfText("---\nname: named\n---\n\nFirst body line.\n", "x")).toEqual({
     name: "named",
     description: "First body line.",
@@ -53,7 +67,7 @@ test("frontmatter names and describes a skill as the skills page says: yaml scal
   });
 });
 
-test("the placement's skills come config directory first, then workspace, in folder order", async () => {
+test("the placement's skills come config directory first, then workspace, each by name with letter case aside, a name listed once", async () => {
   await withScratch((scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -63,11 +77,14 @@ test("the placement's skills come config directory first, then workspace, in fol
       "name: tally\ndescription: Counts the notes",
     );
     skill(join(workspace, ".claude", "skills"), "alpha", "name: alpha\ndescription: First by name");
+    skill(join(workspace, ".claude", "skills"), "Beta", "name: Beta\ndescription: Second by name");
+    skill(join(workspace, ".claude", "skills"), "nod", "name: nod\ndescription: The workspace nod");
     skill(join(home, "skills"), "nod", "name: nod\ndescription: Nods");
-    expect(placementSkills({ home, osHome: home, workspace }).map((item) => item.name)).toEqual([
-      "nod",
-      "alpha",
-      "tally",
+    expect(placementSkills({ home, osHome: home, workspace })).toEqual([
+      { name: "nod", description: "Nods", listed: true },
+      { name: "alpha", description: "First by name", listed: true },
+      { name: "Beta", description: "Second by name", listed: true },
+      { name: "tally", description: "Counts the notes", listed: true },
     ]);
   });
 });
@@ -121,7 +138,7 @@ test("a listing left with no skill drops its section; a description over two lin
   });
 });
 
-test("a skill the model may not invoke, and folders the skills page reserves, stay out of the listing", async () => {
+test("a skill the model may not invoke, one with a paths glob, and folders the skills page reserves, stay out of the listing", async () => {
   await withScratch((scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -134,6 +151,21 @@ test("a skill the model may not invoke, and folders the skills page reserves, st
     skill(join(workspace, ".claude", "skills"), "Synced", "name: synced-one\ndescription: Synced");
     skill(
       join(workspace, ".claude", "skills"),
+      "scoped",
+      'name: scoped\ndescription: Scoped\npaths: ["src/**/*.ts"]',
+    );
+    skill(
+      join(workspace, ".claude", "skills"),
+      "scoped-string",
+      "name: scoped-string\ndescription: Scoped\npaths: docs/**, README.md",
+    );
+    skill(
+      join(workspace, ".claude", "skills"),
+      "everywhere",
+      'name: everywhere\ndescription: Everywhere\npaths: ["**", "*/**"]',
+    );
+    skill(
+      join(workspace, ".claude", "skills"),
       "anthropic-skills",
       "name: reserved\ndescription: Reserved",
     );
@@ -143,12 +175,13 @@ test("a skill the model may not invoke, and folders the skills page reserves, st
       "name: reserved-too\ndescription: Reserved",
     );
     expect(placementSkills({ home, osHome: home, workspace }).map((item) => item.name)).toEqual([
+      "everywhere",
       "listed",
     ]);
   });
 });
 
-test("the listing cuts a long description at 1,536 characters and shows angle brackets as entities", async () => {
+test("the listing shows angle brackets as entities, then cuts the text at 1,536 characters with an ellipsis last", async () => {
   await withScratch((scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -162,17 +195,25 @@ test("the listing cuts a long description at 1,536 characters and shows angle br
       "angles",
       "name: angles\ndescription: Use <branch> or <tag>",
     );
+    skill(
+      join(workspace, ".claude", "skills"),
+      "split",
+      `name: split\ndescription: ${"x".repeat(1528)}<b>and more</b>`,
+    );
     const listing = withSkillListing(
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe",
       { home, osHome: home, workspace },
     );
     const lines = listing.split("\n");
-    expect(lines.find((line) => line.startsWith("- long:"))?.length).toBe("- long: ".length + 1536);
+    const long = lines.find((line) => line.startsWith("- long:")) ?? "";
+    expect(long.length).toBe("- long: ".length + 1536);
+    expect(long.endsWith("x\u2026")).toBe(true);
     expect(lines).toContain("- angles: Use &lt;branch&gt; or &lt;tag&gt;");
+    expect(lines).toContain(`- split: ${"x".repeat(1528)}&lt;b&g\u2026`);
   });
 });
 
-test("the page's boolean forms unlist a skill, and when_to_use joins the description without a stray space", () => {
+test("the page's boolean forms unlist a skill, and when_to_use joins the description after a dash", () => {
   for (const form of ["true", "yes", "On", "1", "YES"]) {
     expect(
       skillOfText(`---\nname: s\ndescription: d\ndisable-model-invocation: ${form}\n---\n`, "x")
@@ -188,7 +229,7 @@ test("the page's boolean forms unlist a skill, and when_to_use joins the descrip
   expect(
     skillOfText("---\nname: s\ndescription: Does it.\nwhen_to_use: When asked.\n---\n", "x")
       .description,
-  ).toBe("Does it. When asked.");
+  ).toBe("Does it. - When asked.");
   expect(skillOfText("---\nname: s\nwhen_to_use: When asked.\n---\n", "x").description).toBe(
     "When asked.",
   );

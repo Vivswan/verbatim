@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { v5 } from "uuid";
 import { isMissing, isPresent } from "../../../shared/fs.ts";
 import { PROJECTS_DIR, SESSION_ID_GRAMMAR, SESSION_SUFFIX } from "../harness/records.ts";
 
@@ -16,6 +17,8 @@ const NOT_ALPHANUMERIC = /[^A-Za-z0-9]/g;
 const SLUG_LIMIT = 200;
 const HASH_RADIX = 36;
 const HASH_MULTIPLIER = 31;
+// The namespace a trajectory id that is no UUID becomes a session id under, so the writer and the derive agree.
+const SESSION_NAMESPACE = "6ba7b812-9dad-11d1-80b4-00c04fd430c8";
 
 function pathHash(path: string): string {
   let hash = 0;
@@ -62,27 +65,32 @@ function sessionFiles(home: string): string[] {
 }
 
 /**
- * The session file for `id` under `home`, or the only session there when `id` is not given. A session the harness
- * has not written yet has no folder, since the folder is its workspace's: the path returned then sits directly
- * under projects/ and does not exist, which is what a caller asking before the first turn reads.
+ * The session file for `id` under `home`, or nothing when the harness has not written it yet: its folder is the
+ * workspace's, which an id alone does not name.
  *
- * @throws {Error} the id is not a UUID, or no id was given and the home holds no session or more than one
+ * @throws {Error} the id is not a UUID
  * @throws {Error} the projects directory or a project folder cannot be read
  */
-export function locateSession(home: string, id?: string): string {
-  if (id !== undefined && !SESSION_ID_GRAMMAR.test(id)) {
+export function sessionFile(home: string, id: string): string | undefined {
+  if (!SESSION_ID_GRAMMAR.test(id)) {
     throw new Error(
       `session id ${JSON.stringify(id)} is not a UUID, the one name the harness gives a session`,
     );
   }
 
+  const wanted = `${id}${SESSION_SUFFIX}`;
+
+  return sessionFiles(home).find((file) => basename(file) === wanted);
+}
+
+/**
+ * The one session file under `home`.
+ *
+ * @throws {Error} the home holds no session or more than one
+ * @throws {Error} the projects directory or a project folder cannot be read
+ */
+export function onlySession(home: string): string {
   const files = sessionFiles(home);
-  if (id !== undefined) {
-    const wanted = `${id}${SESSION_SUFFIX}`;
-
-    return files.find((file) => basename(file) === wanted) ?? join(home, PROJECTS_DIR, wanted);
-  }
-
   const [only, ...more] = files;
   if (only === undefined) throw new Error(`no session under ${home}`);
   if (more.length > 0) {
@@ -97,6 +105,11 @@ export function mint(): string {
   return randomUUID();
 }
 
+/** The session id a trajectory is written under: its own id when that is a UUID, else the v5 UUID of it, the same on every write. */
+export function sessionIdOf(trajectoryId: string): string {
+  return SESSION_ID_GRAMMAR.test(trajectoryId) ? trajectoryId : v5(trajectoryId, SESSION_NAMESPACE);
+}
+
 /**
  * The id of the one session a home holds.
  *
@@ -104,7 +117,7 @@ export function mint(): string {
  * @throws {Error} the projects directory or a project folder cannot be read
  */
 export function pick(home: string): string {
-  return basename(locateSession(home), SESSION_SUFFIX);
+  return basename(onlySession(home), SESSION_SUFFIX);
 }
 
 // Whether a directory is there; absence alone is false.
@@ -126,8 +139,8 @@ function isDirectory(path: string): boolean {
  * @throws {Error} the projects directory, a project folder, or the folder of the session's name cannot be read
  */
 export function files(home: string, id: string): readonly string[] {
-  const path = locateSession(home, id);
-  if (!isPresent(path)) return [];
+  const path = sessionFile(home, id);
+  if (path === undefined) return [];
 
   const own = join(dirname(path), id);
   const beside = isDirectory(own)

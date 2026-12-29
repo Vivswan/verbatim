@@ -37,6 +37,7 @@ const FIELDS: ProfileFields = {
   request: { turn: { model: "example-model", messages: [] }, compact: null },
   exemplars: {},
   side_calls: [],
+  unstable_leaves: [],
 };
 const CLOSED: Gaps<readonly []> = {
   slots: [],

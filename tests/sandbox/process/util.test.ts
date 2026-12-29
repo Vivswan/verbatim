@@ -16,13 +16,16 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
-import { realInside, SANDBOX_SCRIPTS, within } from "../../../src/sandbox/process/util.ts";
+import { realInside, SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
+import { within } from "../../../src/shared/fs.ts";
 
 // The checkout, whose src/sandbox/process/util.ts is copied into each scratch tree and whose node_modules it imports from.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 
 // The resolver's path under either tree.
 const UTIL = join("sandbox", "process", "util.ts");
+// The one module util.ts imports from outside its folder, copied beside it so a scratch tree resolves it.
+const PATH_HELPERS = join("shared", "fs.ts");
 
 // Each tree a shipped script may be read from, with the extension its copy carries there.
 const TREES: readonly [tree: string, extension: string][] = [
@@ -169,7 +172,9 @@ test.each(CHAINS)("a chain of %i links resolves exactly when the kernel resolves
 test("a checkout holding both trees resolves a shipped script from the tree this module runs in", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-shipped-test-"));
   const root = realpathSync(scratch.path);
-  const util = readFileSync(join(REPO_ROOT, "src", UTIL));
+  const modules = [UTIL, PATH_HELPERS].map(
+    (name) => [name, readFileSync(join(REPO_ROOT, "src", name))] as const,
+  );
   writeFileSync(join(root, "package.json"), "{}\n");
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
   for (const [tree, extension] of TREES) {
@@ -177,7 +182,10 @@ test("a checkout holding both trees resolves a shipped script from the tree this
       mkdirSync(dirname(join(root, tree, name)), { recursive: true });
       writeFileSync(join(root, tree, `${name}${extension}`), "");
     }
-    writeFileSync(join(root, tree, UTIL), util);
+    for (const [name, text] of modules) {
+      mkdirSync(dirname(join(root, tree, name)), { recursive: true });
+      writeFileSync(join(root, tree, name), text);
+    }
   }
 
   for (const [tree, extension] of TREES) {

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
+  type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -81,10 +82,13 @@ async function scratch(): Promise<Scratch> {
 }
 
 /** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile filled with them. */
+/** The three roots a derivation is placed in. */
+type Roots = Pick<Scratch, "home" | "osHome" | "workspace">;
+
 function derive(
   document: SessionDocument,
   turn: Parameters<typeof deriveRequest>[2],
-  place: Scratch,
+  place: Roots,
   slots: SlotValues = {},
   profile: Profile = PROFILE,
 ): ReturnType<typeof deriveRequest> {
@@ -106,7 +110,7 @@ function derive(
 function wire(
   document: SessionDocument,
   turn: Parameters<typeof deriveRequest>[2],
-  place: Scratch,
+  place: Roots,
   slots: SlotValues = {},
 ): JsonObject {
   return anthropic.render(derive(document, turn, place, slots));
@@ -137,14 +141,34 @@ function withSteps(
   return { blobs, trajectory: { ...document.trajectory, trajectories: [{ ...root, steps }] } };
 }
 
-/** The document with the last agent step reporting an input count past the context limit less the output budget. */
-function overflowed(document: SessionDocument, steps: readonly Step[]): SessionDocument {
+/** The document with the last agent step as the pinned model's own row counts it: its input tokens set, the row's variant gone. */
+function counted(
+  document: SessionDocument,
+  steps: readonly Step[],
+  input: number,
+): SessionDocument {
   const last = steps.findLastIndex((step) => step.source === "agent");
-  const bumped = steps.map((step, index) =>
-    index === last ? { ...step, metrics: { ...step.metrics, input_tokens: 99000 } } : step,
-  );
+  const bumped = steps.map((step, index) => {
+    if (index !== last) return step;
+
+    const record = verbatimExtension("step", step)?.record ?? {};
+    const { variant: _variant, ...model } = (record.model ?? {}) as JsonObject;
+
+    return {
+      ...step,
+      metrics: { ...step.metrics, input_tokens: input },
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { ...record, model } } },
+    };
+  });
 
   return withSteps(document, bumped);
+}
+
+function shapes(messages: readonly JsonObject[]): string[] {
+  return messages.map(
+    (message) =>
+      `${message.role}:${(message.content as JsonObject[]).map((block) => block.type).join("+")}`,
+  );
 }
 
 test("the slots take the placement's values in the harness's own spelling, and the model block names the trajectory's model", async () => {
@@ -373,19 +397,21 @@ test("a compaction turn appends the compaction prompt to the whole history and t
   expect(prompt).not.toContain("You MUST summarize");
 });
 
-test("once the last reply overflowed the context, a compaction turn carries the history before the last user turn, then the prompt", async () => {
+test("a compaction turn sends the whole history while the last counted usage fits beside the prompt and the nudge, else the history before the kept tail; a row stamped with a variant the pinned model lacks counts by characters", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
-  const body = wire(overflowed(place.document, root.steps.slice(0, 6)), { type: "compact" }, place);
-  const messages = body.messages as JsonObject[];
-  expect(
-    messages.map(
-      (message) =>
-        `${message.role}:${(message.content as JsonObject[]).map((block) => block.type).join("+")}`,
-    ),
-  ).toEqual([
+  // The fit is the window less the reply's room, 96000, less the fixture prompt's 95 tokens and the nudge's 42;
+  // the response's own 10 output tokens count with its input.
+  const history = root.steps.slice(0, 6);
+  const whole = wire(counted(place.document, history, 95853), { type: "compact" }, place)
+    .messages as JsonObject[];
+  expect(whole).toHaveLength(9);
+
+  const over = wire(counted(place.document, history, 95854), { type: "compact" }, place)
+    .messages as JsonObject[];
+  expect(shapes(over)).toEqual([
     "user:text",
     "assistant:text+tool_use",
     "user:tool_result",
@@ -394,22 +420,35 @@ test("once the last reply overflowed the context, a compaction turn carries the 
     "assistant:text",
     "user:text",
   ]);
-  expect(messages.at(-1)?.content).toEqual([
+  expect(over.at(-1)?.content).toEqual([
     {
       type: "text",
       text: PROFILE.wrapping.compaction_prompt,
       cache_control: { type: "ephemeral" },
     },
   ]);
+
+  // The fixture's rows carry variant "default", which the pinned model lacks (GAPS.md `variant`), so no usage
+  // stands for the request and this short history's character count fits.
+  const stamped = withSteps(
+    place.document,
+    history.map((step, index) =>
+      index === 5 ? { ...step, metrics: { ...step.metrics, input_tokens: 99000 } } : step,
+    ),
+  );
+  expect(wire(stamped, { type: "compact" }, place).messages).toHaveLength(9);
 });
 
-test("an overflowed compaction with no user turn after the last compaction is refused as unmeasured, and a history ending on a compaction draws no call", async () => {
+test("past the fit, one exchange after a checkpoint that kept text keeps everything, so the request is the checkpoint and the prompt; a history ending on a compaction draws no call", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
-  expect(() => wire(overflowed(place.document, root.steps), { type: "compact" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write steps[9].metrics.input_tokens: the reply overflowed the context, so the compaction keeps the last user turn, and the history has none after its last compaction`,
+  const messages = wire(counted(place.document, root.steps, 99000), { type: "compact" }, place)
+    .messages as JsonObject[];
+  expect(shapes(messages)).toEqual(["user:text", "user:text"]);
+  expect(String(blocks(messages, 0)[0]?.text)).toContain(
+    "<recent-context>\n[User]: Thanks, one more thing.\n</recent-context>",
   );
 
   expect(() =>
@@ -425,50 +464,120 @@ test("an overflowed compaction with no user turn after the last compaction is re
   expect(() => wire(withSteps(place.document, failedLast), { type: "compact" }, place)).toThrow(
     `${HARNESS_NAME} cannot write steps[2]: the history ends on this completed compaction; the harness makes no compaction call for it`,
   );
+
+  expect(() => wire(withSteps(place.document, []), { type: "compact" }, place)).toThrow(
+    `${HARNESS_NAME} cannot write steps: the history holds nothing to summarize; the harness makes no compaction call for it`,
+  );
 });
 
-test("the checkpoint's recent context carries every kept step from the one keepID names, an assistant text included, and refuses a kept tool call", async () => {
+test("the checkpoint's recent context shows each kept step as the harness serializes it: a person's text with its attachment, a response's text, its calls with their results or errors, a result cut at 1250 code points", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
-  const [first, agent, , , , , user, , compaction, sure] = root.steps;
+  const [first, agent, second, , picture, pixel, , , compaction] = root.steps;
   if (
     first === undefined ||
     agent === undefined ||
-    user === undefined ||
-    compaction === undefined ||
-    sure === undefined
+    second === undefined ||
+    picture === undefined ||
+    pixel === undefined ||
+    compaction === undefined
   ) {
     throw new Error("the fixture is short");
   }
 
-  const messages = wire(
-    withSteps(place.document, [user, sure, compaction]),
-    { type: "user", text: "x" },
-    place,
-  ).messages as JsonObject[];
-  expect(String(blocks(messages, 0)[0]?.text)).toContain(
-    "<recent-context>\n[User]: Thanks, one more thing.\n\n[Assistant]: Sure.\n</recent-context>",
-  );
-
   const record = verbatimExtension("step", compaction)?.record ?? {};
-  const keepsFirst: Step = {
+  const keeping = (step: Step): Step => ({
     ...compaction,
     extensions: {
       [VERBATIM_EXTENSION_NAMESPACE]: {
         record: {
           ...record,
-          metadata: { keepID: String(verbatimExtension("step", first)?.record.id) },
+          metadata: { keepID: String(verbatimExtension("step", step)?.record.id) },
         },
       },
     },
+  });
+  const recent = (steps: Step[]): string => {
+    const messages = wire(withSteps(place.document, steps), { type: "user", text: "x" }, place)
+      .messages as JsonObject[];
+
+    return String(blocks(messages, 0)[0]?.text);
   };
-  expect(() =>
-    wire(withSteps(place.document, [first, agent, keepsFirst]), { type: "user", text: "x" }, place),
-  ).toThrow(
-    `${HARNESS_NAME} cannot write steps[1]: the compaction at steps[2] keeps it, and it holds a tool call, an attachment, or a compaction`,
+
+  expect(recent([first, agent, second, keeping(first)])).toContain(
+    [
+      "<recent-context>",
+      "[User]: Read notes.txt and fix the typo.",
+      "",
+      "[Assistant]: Reading it.",
+      '[Assistant tool call]: read({"path":"/home/example/project/notes.txt"})',
+      "[Tool result]: Read file /home/example/project/notes.txt, lines 1-1",
+      "1: teh note",
+      "",
+      '[Assistant tool call]: edit({"path":"/home/example/project/notes.txt","oldString":"teh note","newString":"the note"})',
+      "[Tool result]: Edited notes.txt (1 replacement)",
+      '[Assistant tool call]: read({"path":"/home/example/project/missing.txt"})',
+      "[Tool error]: File not found: /home/example/project/missing.txt",
+      "</recent-context>",
+    ].join("\n"),
   );
+
+  expect(recent([picture, pixel, keeping(picture)])).toContain(
+    "<recent-context>\n[User]: What is in this picture?\n[Attached image/png: dot.png]\n\n[Assistant]: A single dark pixel.\n</recent-context>",
+  );
+
+  const long: Step = {
+    source: "agent",
+    content: [{ type: "action", action_id: "call_long" }],
+    actions: [
+      {
+        action_id: "call_long",
+        name: "read",
+        arguments: { path: "big.txt" },
+        output: [{ type: "text", text: "x".repeat(1251) }],
+      },
+    ],
+  };
+  expect(recent([first, long, keeping(first)])).toContain(
+    `[Assistant tool call]: read({"path":"big.txt"})\n[Tool result]: ${"x".repeat(1250)}\n[truncated]\n</recent-context>`,
+  );
+});
+
+test("a user turn whose prompt reached the ceiling opens with the harness's own compaction: the compaction body, the history with the new turn, then the prompt; one token under the ceiling is the plain turn", async () => {
+  using place = await scratch();
+  const [root] = place.document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+
+  // The ceiling is 84000, the window less 16000; the response's 10 output tokens and the turn's 2 count with its input.
+  const history = root.steps.slice(0, 6);
+  const due = wire(
+    counted(place.document, history, 83988),
+    { type: "user", text: "And now?" },
+    place,
+  );
+  expect(due.max_tokens).toBe(3000);
+  const messages = due.messages as JsonObject[];
+  expect(messages).toHaveLength(10);
+  expect(messages[8]?.content).toEqual([{ type: "text", text: "And now?" }]);
+  expect(messages[9]?.content).toEqual([
+    {
+      type: "text",
+      text: PROFILE.wrapping.compaction_prompt,
+      cache_control: { type: "ephemeral" },
+    },
+  ]);
+
+  const plain = wire(
+    counted(place.document, history, 83987),
+    { type: "user", text: "And now?" },
+    place,
+  );
+  expect(plain.max_tokens).toBe(4000);
+  expect((plain.messages as JsonObject[]).at(-1)?.content).toEqual([
+    { type: "text", text: "And now?", cache_control: { type: "ephemeral" } },
+  ]);
 });
 
 test("a profile without a compaction body refuses a compaction turn by name", async () => {
@@ -479,18 +588,18 @@ test("a profile without a compaction body refuses a compaction turn by name", as
   );
 });
 
-test("a compaction whose keepID names no step before it is refused as unmeasured, and one naming none renders no recent context", async () => {
+test("a compaction whose keepID names no step before it renders no recent context, as the harness finds no row to start from, and so does one naming none", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
+  const summaryAlone = "- The typo is fixed.\n</summary>\n</conversation-checkpoint>";
   const moved = withSteps(
     place.document,
     root.steps.filter((_step, index) => index !== 6),
   );
-  expect(() => wire(moved, { type: "user", text: "x" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write steps[7].extensions[${JSON.stringify(VERBATIM_EXTENSION_NAMESPACE)}].record.metadata.keepID: it names message `,
-  );
+  const movedMessages = wire(moved, { type: "user", text: "x" }, place).messages as JsonObject[];
+  expect(String(blocks(movedMessages, 0)[0]?.text)).toEndWith(summaryAlone);
 
   const compaction = root.steps[8];
   if (compaction === undefined) throw new Error("the fixture has no compaction");
@@ -505,9 +614,7 @@ test("a compaction whose keepID names no step before it is refused as unmeasured
     root.steps.map((step, i) => (i === 8 ? unkept : step)),
   );
   const messages = wire(foreign, { type: "user", text: "x" }, place).messages as JsonObject[];
-  expect(String(blocks(messages, 0)[0]?.text)).toEndWith(
-    "- The typo is fixed.\n</summary>\n</conversation-checkpoint>",
-  );
+  expect(String(blocks(messages, 0)[0]?.text)).toEndWith(summaryAlone);
   expect(messages).toHaveLength(3);
 });
 
@@ -544,6 +651,99 @@ test("a later skill source replaces an earlier one of the same id before the lis
   expect(listing).not.toContain("Global Shadowed");
 });
 
+function listedIds(long: string): string[] {
+  const listing = long.slice(
+    long.indexOf("<available_skills>"),
+    long.indexOf("</available_skills>"),
+  );
+
+  return [...listing.matchAll(/<id>([^<]*)<\/id>/g)].map((match) => match[1] ?? "");
+}
+
+function skillFile(dir: string, body: string): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "SKILL.md"), body);
+}
+
+test("skills come from every root the harness scans, the home's and the workspace's .claude and .agents trees among them; a nested folder, a loose markdown, a dot folder, and the flags read as the harness reads them", async () => {
+  using place = await scratch();
+  const plural = join(place.workspace, ".opencode", "skills");
+  skillFile(
+    join(place.osHome, ".claude", "skills", "home-claude"),
+    "---\ndescription: home\n---\n",
+  );
+  skillFile(
+    join(place.osHome, ".agents", "skills", "home-agents"),
+    "---\ndescription: home\n---\n",
+  );
+  skillFile(join(place.workspace, ".claude", "skills", "ws-claude"), "---\ndescription: ws\n---\n");
+  skillFile(join(place.workspace, ".agents", "skills", "ws-agents"), "---\ndescription: ws\n---\n");
+  skillFile(join(plural, "group", "nested"), "---\ndescription: nested\n---\n");
+  skillFile(join(plural, ".hidden"), "---\ndescription: never\n---\n");
+  skillFile(join(plural, "node_modules", "pkg"), "---\ndescription: never\n---\n");
+  skillFile(join(plural, "empty-desc"), '---\ndescription: ""\n---\n');
+  skillFile(join(plural, "no-desc"), "---\nname: No Description\n---\n\nBody.\n");
+  skillFile(
+    join(plural, "opt-out-word"),
+    '---\ndescription: x\ndisable-model-invocation: "yes"\n---\n',
+  );
+  skillFile(
+    join(plural, "autoinvoke-off"),
+    '---\ndescription: x\nmetadata:\n  opencode/autoinvoke: "off"\n---\n',
+  );
+  skillFile(
+    join(plural, "autoinvoke-one"),
+    "---\ndescription: x\ndisable-model-invocation: true\nmetadata:\n  opencode/autoinvoke: 1\n---\n",
+  );
+  skillFile(join(plural, "bad-yaml"), "---\ndescription: [unclosed\n---\n");
+  skillFile(join(plural, "list-name"), "---\nname: [a, b]\ndescription: x\n---\n");
+  writeFileSync(join(plural, "loose.md"), "---\ndescription: loose\n---\n\nBody.\n");
+  writeFileSync(join(plural, "group", "stray.md"), "---\ndescription: never\n---\n");
+
+  const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+  expect(listedIds(long)).toEqual([
+    "autoinvoke-one",
+    "empty-desc",
+    "example-skill",
+    "home-agents",
+    "home-claude",
+    "loose",
+    "nested",
+    "opencode",
+    "report",
+    "ws-agents",
+    "ws-claude",
+  ]);
+  expect(long).toContain(
+    "<id>empty-desc</id>\n    <name>empty-desc</name>\n    <description></description>",
+  );
+  expect(long).not.toContain("never");
+});
+
+test("the instruction files: the config directory's AGENTS.md, else the home's .claude/CLAUDE.md; one per directory from the workspace up to the project root, AGENTS.md before CLAUDE.md, nearest first; a file past 512 KiB is passed over", async () => {
+  using place = await scratch();
+  const sub = join(place.workspace, "sub");
+  mkdirSync(join(place.workspace, ".git"), { recursive: true });
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(join(sub, "CLAUDE.md"), "# Sub\n\nNearest first.\n");
+  const nested = { home: place.home, osHome: place.osHome, workspace: sub };
+
+  const long = systemText(wire(place.document, { type: "user", text: "x" }, nested), 2);
+  expect(long).toContain(
+    `Instructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${sub}/CLAUDE.md\n# Sub\n\nNearest first.\n\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
+  );
+
+  rmSync(join(place.osHome, ".config", "opencode", "AGENTS.md"));
+  mkdirSync(join(place.osHome, ".claude"), { recursive: true });
+  writeFileSync(join(place.osHome, ".claude", "CLAUDE.md"), "# Home\n\nThe global fallback.\n");
+  writeFileSync(join(sub, "CLAUDE.md"), "x".repeat(512 * 1024 + 1));
+  const fallen = systemText(wire(place.document, { type: "user", text: "x" }, nested), 2);
+  expect(fallen).toContain(
+    `Instructions from: ${place.osHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
+  );
+  expect(fallen).not.toContain(`${sub}/CLAUDE.md`);
+});
+
 test("a caller's fixed slot values win over the rules, and today's date is the default", async () => {
   using place = await scratch();
   const body = wire(place.document, { type: "user", text: "x" }, place, {
@@ -557,17 +757,16 @@ test("a caller's fixed slot values win over the rules, and today's date is the d
 });
 
 test("the date slot keeps a year under 100 and a day the zone skipped, which the local clock would move; the git slot takes true or false alone", () => {
-  expect(slotSite("date", "2026-12-27")).toEqual({
-    before: "Today's date: ",
-    text: "Sun Dec 27 2026",
-  });
-  expect(slotSite("date", "0099-01-02").text).toBe("Fri Jan 02 0099");
+  expect(slotSite("date", "2026-12-27")).toEqual([
+    { before: "Today's date: ", text: "Sun Dec 27 2026" },
+  ]);
+  expect(slotSite("date", "0099-01-02")[0]?.text).toBe("Fri Jan 02 0099");
   const zone = process.env.TZ;
   process.env.TZ = "Pacific/Apia";
   try {
     expect(new Date(2011, 11, 30).toDateString()).toBe("Sat Dec 31 2011");
-    expect(slotSite("date", "2011-12-30").text).toBe("Fri Dec 30 2011");
-    expect(slotSite("date", "2011-12-29").text).toBe("Thu Dec 29 2011");
+    expect(slotSite("date", "2011-12-30")[0]?.text).toBe("Fri Dec 30 2011");
+    expect(slotSite("date", "2011-12-29")[0]?.text).toBe("Thu Dec 29 2011");
   } finally {
     if (zone === undefined) delete process.env.TZ;
     else process.env.TZ = zone;
@@ -576,12 +775,11 @@ test("the date slot keeps a year under 100 and a day the zone skipped, which the
   expect(() => slotSite("date", "yesterday")).toThrow(
     'the date slot takes YYYY-MM-DD, not "yesterday"',
   );
-  expect(slotSite("git", "true")).toEqual({ before: "Is directory a git repo: ", text: "yes" });
-  expect(slotSite("os", "linux")).toEqual({ before: "Platform: ", text: "linux" });
-  expect(slotSite("shell", "bash")).toEqual({
-    before: "Commands run on Linux using ",
-    text: "bash",
-  });
+  expect(slotSite("git", "true")).toEqual([{ before: "Is directory a git repo: ", text: "yes" }]);
+  expect(slotSite("os", "linux")).toEqual([{ before: "Platform: ", text: "linux" }]);
+  expect(slotSite("shell", "bash")).toEqual([
+    { before: "Commands run on Linux using ", text: "bash" },
+  ]);
   expect(() => slotSite("git", "maybe")).toThrow('the git slot takes true or false, not "maybe"');
 });
 
@@ -599,7 +797,7 @@ test("the shell slot is marked where the shell tool's description names the logi
   );
 });
 
-test("the env block says no for a workspace without a .git entry and yes with one; the harness's own line for a git workspace is unmeasured", async () => {
+test("the env block says no for a workspace without a .git entry and yes with one, as the harness printed for a laid repository", async () => {
   using place = await scratch();
   const plain = wire(place.document, { type: "user", text: "x" }, place);
   expect(systemText(plain, 2)).toContain("Is directory a git repo: no\n");
@@ -647,6 +845,94 @@ for (const { name, edit, path, why } of ACTION_REFUSALS) {
   });
 }
 
+test("a response with no finish word or with an error is replayed cut: a call that never ran goes with its result unless its error is the call's input, and after a non-abort error everything past the last local call that ran goes", async () => {
+  using place = await scratch();
+  const [root] = place.document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+
+  const [first] = root.steps;
+  if (first === undefined) throw new Error("the fixture is short");
+
+  const failed = (error: { code: string; message: string }, start?: string) => ({
+    action_id: "call-x",
+    name: "read",
+    arguments: { path: "draft.txt" },
+    output: [{ type: "text" as const, text: "No such file" }],
+    errored: true,
+    error,
+    ...(start === undefined ? {} : { start_time: start }),
+  });
+  const reply = (
+    stop: string | undefined,
+    action: ReturnType<typeof failed>,
+    error?: { code: string; message: string },
+  ): Step => ({
+    source: "agent",
+    content: [
+      { type: "text", text: "Checking." },
+      { type: "action", action_id: "call-x" },
+      { type: "text", text: "After." },
+    ],
+    actions: [action],
+    ...(stop === undefined ? {} : { stop_reason: stop }),
+    ...(error === undefined ? {} : { error }),
+  });
+  const shape = (step: Step): string[] => {
+    const messages = wire(
+      withSteps(place.document, [first, step]),
+      { type: "user", text: "x" },
+      place,
+    ).messages as JsonObject[];
+
+    return shapes(messages);
+  };
+
+  const enoent = { code: "ENOENT", message: "No such file" };
+  expect(shape(reply(undefined, failed(enoent)))).toEqual([
+    "user:text",
+    "assistant:text+text",
+    "user:text",
+  ]);
+  expect(shape(reply("stop", failed(enoent)))).toEqual([
+    "user:text",
+    "assistant:text+tool_use+text",
+    "user:tool_result",
+    "user:text",
+  ]);
+  expect(shape(reply(undefined, failed(enoent, "2026-01-02T10:00:01.000Z")))).toEqual([
+    "user:text",
+    "assistant:text+tool_use+text",
+    "user:tool_result",
+    "user:text",
+  ]);
+  expect(shape(reply(undefined, failed({ code: "tool.input.invalid", message: "bad" })))).toEqual([
+    "user:text",
+    "assistant:text+tool_use+text",
+    "user:tool_result",
+    "user:text",
+  ]);
+  const cutOff = reply("stop", failed(enoent, "2026-01-02T10:00:01.000Z"), {
+    code: "provider.overloaded",
+    message: "busy",
+  });
+  expect(shape(cutOff)).toEqual([
+    "user:text",
+    "assistant:text+tool_use",
+    "user:tool_result",
+    "user:text",
+  ]);
+  const aborted = reply("stop", failed(enoent, "2026-01-02T10:00:01.000Z"), {
+    code: "aborted",
+    message: "stopped",
+  });
+  expect(shape(aborted)).toEqual([
+    "user:text",
+    "assistant:text+tool_use+text",
+    "user:tool_result",
+    "user:text",
+  ]);
+});
+
 test("a failed call's result carries the text it produced inside the error JSON", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
@@ -680,7 +966,7 @@ test("a failed call's result carries the text it produced inside the error JSON"
   });
 });
 
-test("an action without a result gets no tool_result, and a non-image attachment is refused by name", async () => {
+test("an action without a result gets no tool_result; a pdf, an audio, or a video attachment renders as the harness's error text, named by the file or its modality, and a document of another mime is refused by its path", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
@@ -698,16 +984,37 @@ test("an action without a result gets no tool_result, and a non-image attachment
   expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
   expect(blocks(messages, 2).map((block) => block.type)).toEqual(["text"]);
 
-  const audio = root.steps.slice(0, 1).map((step) => ({
-    ...step,
-    content: [
-      ...(step.content ?? []),
-      { type: "audio" as const, source: { media_type: "audio/wav", uri: "x" } },
-    ],
-  }));
-  const withAudio = withSteps(place.document, audio);
-  expect(() => wire(withAudio, { type: "user", text: "x" }, place)).toThrow(
-    `${HARNESS_NAME} cannot write steps[0].content[1].type: the derivation sends no "audio" attachment`,
+  const [first] = root.steps;
+  if (first === undefined) throw new Error("the fixture is short");
+
+  const attached = (parts: readonly ContentPart[]): SessionDocument =>
+    withSteps(place.document, [{ ...first, content: [...(first.content ?? []), ...parts] }]);
+  const media = attached([
+    { type: "document", source: { media_type: "application/pdf", uri: "x", filename: "note.pdf" } },
+    { type: "audio", source: { media_type: "audio/wav", uri: "x" } },
+    { type: "video", source: { media_type: "video/mp4", uri: "x", filename: "clip.mp4" } },
+  ]);
+  expect(
+    blocks(wire(media, { type: "user", text: "x" }, place).messages as JsonObject[], 0),
+  ).toEqual([
+    { type: "text", text: "Read notes.txt and fix the typo." },
+    {
+      type: "text",
+      text: 'ERROR: Cannot read "note.pdf" (this model does not support pdf input). Inform the user.',
+    },
+    {
+      type: "text",
+      text: "ERROR: Cannot read audio (this model does not support audio input). Inform the user.",
+    },
+    {
+      type: "text",
+      text: 'ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.',
+    },
+  ]);
+
+  const plain = attached([{ type: "document", source: { media_type: "text/plain", uri: "x" } }]);
+  expect(() => wire(plain, { type: "user", text: "x" }, place)).toThrow(
+    `${HARNESS_NAME} cannot write steps[0].content[1].source.media_type: the harness renders a "text/plain" attachment as its text or drops it`,
   );
 });
 
@@ -811,9 +1118,6 @@ test.each([
   { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
   { first: "id 12345678901234", second: "id 99999998901234" },
   { first: "id 12345678901234", second: "id 12345678901299" },
-])(
-  "$first against $second is refused with both slices, the control for the naming",
-  ({ first, second }) => {
-    expect(() => unstableSpan(vary(first, second))).toThrow("which no rule names");
-  },
-);
+])("$first against $second names no token, the control for the naming", ({ first, second }) => {
+  expect(unstableSpan(vary(first, second))).toBeUndefined();
+});

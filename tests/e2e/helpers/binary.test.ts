@@ -13,7 +13,8 @@ import { join } from "node:path";
 import type { Binary, Harness, Launch } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.ts";
-import { runCollected, within } from "../../../src/sandbox/process/util.ts";
+import { runCollected } from "../../../src/sandbox/process/util.ts";
+import { within } from "../../../src/shared/fs.ts";
 import { resolveBinary } from "./binary.ts";
 
 async function reportedBy(binary: Binary): Promise<Binary> {

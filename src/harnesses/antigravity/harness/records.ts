@@ -9,8 +9,8 @@ import type { Placement } from "../../contract/records.ts";
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "antigravity";
 
-/** The agy version whose store this plug-in reads and writes, and whose `.proto` closure it carries. */
-export const STORE_VERSION = "1.6.4";
+/** The agy version whose store this plug-in reads and writes; its `.proto` closure, recovered from 1.6.4, 1.6.5 kept unchanged. */
+export const STORE_VERSION = "1.6.5";
 
 /** The conversation directory under a home, as agy lays it out; `HOME` is the only knob that moves it. */
 export const STORE_DIR = ".gemini/antigravity-cli";
@@ -51,6 +51,11 @@ export const EXEMPLAR = {
 
 /** The text agy injected as a system message, not typed by the user. */
 export const INJECTED_SYSTEM_MESSAGE = "system_message";
+
+/** The ATIF action id of the `ordinal`-th call stored under one id, the first keeping the id itself. */
+export function repeatedCallId(id: string, ordinal: number): string {
+  return `${id}#${ordinal}`;
+}
 
 /** The id grammar a conversation database is named by: one path segment of plain characters. */
 export const CONVERSATION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -127,6 +132,7 @@ export interface SourceStepInfo {
   readonly trajectory_id?: string;
   readonly step_index?: number;
   readonly cascade_id?: string;
+  readonly metadata_index?: number;
 }
 
 /** The step's envelope: when, by whom, which tool call it answers, and what the model call cost. */
@@ -145,6 +151,7 @@ export interface UserInput {
   readonly user_response?: string;
   readonly items?: readonly JsonObject[];
   readonly user_config?: JsonObject;
+  readonly last_user_config?: JsonObject;
 }
 
 /** The model's reply: its text, its thinking with the provider's signature over it, and the tool calls it made. */
@@ -254,7 +261,18 @@ export interface SideRow {
   readonly size?: number;
 }
 
-/** The four tables beside the steps, kept whole as read: agy's own, never decoded. */
+/** A `gen_metadata` row decoded: the rows of the steps one model call produced, the model it ran on, its usage. */
+export interface GeneratorMetadata {
+  readonly step_indices?: readonly number[];
+  readonly chat_model?: {
+    readonly model?: string;
+    readonly response_model?: string;
+    readonly model_display_name?: string;
+    readonly usage?: ModelUsage;
+  };
+}
+
+/** The four tables beside the steps, kept whole as read; the derive decodes `gen_metadata` for the model names. */
 export interface SideTables {
   readonly gen_metadata: readonly SideRow[];
   readonly executor_metadata: readonly SideRow[];

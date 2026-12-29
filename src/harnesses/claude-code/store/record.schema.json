@@ -486,7 +486,7 @@
               "type": "string"
             },
             "content": {
-              "$ref": "#/$defs/blocks"
+              "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/blocks" }]
             }
           }
         }

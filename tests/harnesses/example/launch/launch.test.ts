@@ -36,6 +36,7 @@ test("the fetched copy runs on its own, under a CommonJS package.json too: it re
       directory: log,
       harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
       turns: [textTurn("Hello.")],
+      callsBefore: 0,
     });
     outcome = await runCollected(
       [process.execPath, fetched.path, `--session=${session}`, "--text=Say hello."],

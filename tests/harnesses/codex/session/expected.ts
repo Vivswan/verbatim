@@ -1508,9 +1508,10 @@ function expectedAgentModelPaths(model: object | undefined, modelLine: boolean):
   ];
 }
 
-// The file is named by the start's UTC day with a four-digit year: the trajectory's, else the first step's on the
-// document the drops leave (`first`, the first surviving step); a start the name cannot spell, a text that is no
-// date-time included, goes by its path.
+// The thread's start is the trajectory's, else the first step's on the document the drops leave (`first`, the
+// first surviving step): the file is named by its UTC day with a four-digit year, and Codex reads it back on
+// resume, which fails before 1969-09-26T12:49:58.772Z (a count before 2020 read as seconds); a start that fails
+// either, a text that is no date-time included, goes by its path.
 function unnameableStart(root: TrajectoryWithSteps, first: number | undefined): string[] {
   const named = (text: string): boolean => {
     const parsed = parseTimestamp(text);
@@ -1518,7 +1519,7 @@ function unnameableStart(root: TrajectoryWithSteps, first: number | undefined): 
 
     const year = new Date(parsed.seconds * 1000).getUTCFullYear();
 
-    return year >= 0 && year <= 9999;
+    return year >= 0 && year <= 9999 && Date.parse(text) >= -8334601228;
   };
   const own = root.trajectory.start_time;
   const ownGoes = own !== undefined && !named(own);

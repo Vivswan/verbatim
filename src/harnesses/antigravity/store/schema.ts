@@ -1,4 +1,4 @@
-// The protobuf side of the conversation store: the `.proto` closure of agy 1.6.4 as one protobufjs root, loaded
+// The protobuf side of the conversation store: the `.proto` closure recovered from agy 1.6.4, which 1.6.5 kept, as one protobufjs root, loaded
 // from the JSON descriptor beside this file (built by scripts/build_antigravity_descriptor.ts from the recovered
 // sources), and the codec of each message the store keeps. Decoding renders enums by name and 64-bit counts as
 // decimal strings, so a decoded record is JSON and loses nothing; encoding takes that same JSON back.
@@ -6,6 +6,7 @@
 import protobuf from "protobufjs";
 import type {
   DecodedStep,
+  GeneratorMetadata,
   StepMetadata,
   StepPayload,
   TrajectoryMetadata,
@@ -59,6 +60,11 @@ export const STEP_METADATA: Codec<StepMetadata> = codec("exa.cortex_pb.CortexSte
 /** The `exa.cortex_pb.CortexTrajectoryMetadata` the `trajectory_metadata_blob` row holds. */
 export const TRAJECTORY_METADATA: Codec<TrajectoryMetadata> = codec(
   "exa.cortex_pb.CortexTrajectoryMetadata",
+);
+
+/** The `exa.cortex_pb.CortexStepGeneratorMetadata` a `gen_metadata` row holds. */
+export const GENERATOR_METADATA: Codec<GeneratorMetadata> = codec(
+  "exa.cortex_pb.CortexStepGeneratorMetadata",
 );
 
 /**

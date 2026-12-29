@@ -9,19 +9,16 @@ import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
-import type { StoredToolCall } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/antigravity/request/request.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
-import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { FieldKey, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { variedParts } from "../../../../src/profile/build/build.ts";
+import { variedLeaves } from "../../../../src/profile/build/build.ts";
 import { alignRequest, compareRequests } from "../../../../src/profile/measure/compare.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
-import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import {
   at,
   edited,
@@ -30,15 +27,8 @@ import {
   type Owned,
   pathsUnder,
   planted,
-  residueOf,
 } from "../../census/record-contract.ts";
-import {
-  CONVERSATION,
-  filledFor,
-  fixtureDb,
-  profileFixture,
-  withScratch,
-} from "../harness/shared.ts";
+import { filledFor, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 
@@ -168,107 +158,75 @@ test("a step's record rides whole while the step is unchanged since read, its fo
   });
 });
 
-residueOf("antigravity", (residue) => {
-  // Two calls under one id in a planner step read by position to a document ATIF rejects, so the refusal lands
-  // after the read; the reader would refuse the step by name at the boundary. Closing supersedes the positive case
-  // in session/read.test.ts (the same doubled call, two actions by position), which then needs distinct ids.
-  residue.failing(
-    "duplicate-call-ids",
-    "a planner step making two calls under one id is refused by the reader, naming the id",
-    async () => {
-      await withScratch(async (dir) => {
-        const conversation = structuredClone(readFixture(CONVERSATION));
-        const response = conversation.steps[PLANNER]?.payload.planner_response as
-          | { tool_calls: StoredToolCall[] }
-          | undefined;
-        const [call] = response?.tool_calls ?? [];
-        if (response === undefined || call === undefined) {
-          throw new Error("the fixture's planner step makes no call");
-        }
-        response.tool_calls = [
-          call,
-          { ...call, arguments_json: '{"Path":"/home/user/project/other.txt"}' },
-        ];
-        const path = join(dir, "doubled.db");
-        writeConversation(path, conversation);
+// The check compares one live run with the derived request and passes no message spans, so the clock agy stamps
+// into a turn is a remainder there; the spans the build names between two runs settle the same pair. The closure
+// is the check's wiring, which the end-to-end tier measures; the mechanism it reuses is held here.
+test("a live turn that differs from the derived one inside its clock stamp alone remains under the check's empty spans, and compares clean under the spans the plug-in's grammar names for the pair", async () => {
+  const fixture = await profileFixture();
+  const dialect = DIALECTS["openai-chat"];
+  await withScratch(async (dir) => {
+    const home = join(dir, "home");
+    const workspace = join(dir, "workspace");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    const placement = { home, osHome: home, workspace };
+    const document = await readTrajectory(fixtureDb(dir));
+    const { profile, values } = filledFor(fixture, document, placement);
+    const derived = deriveRequest(
+      document,
+      profile,
+      { type: "user", text: "Say hello." },
+      placement,
+      values,
+    );
+    // The clock is stamped into the first turn's wrapping and the resume notices too; the new turn's is the last.
+    const stamped = (derived.messages ?? []).flatMap((message, m) =>
+      message.parts.flatMap((part, p) =>
+        part.type === "text" && LOCAL_TIME.test(part.text) ? [{ m, p, text: part.text }] : [],
+      ),
+    );
+    const [last] = stamped.slice(-1);
+    if (last === undefined) throw new Error("the derived request stamps no clock");
+    const later = last.text.replace(
+      LOCAL_TIME,
+      (_, head: string, seconds: string) =>
+        `The current local time is: ${head}${seconds === "59" ? "58" : "59"}`,
+    );
+    expect(later).not.toBe(last.text);
+    const live = setInUnsafe(
+      derived,
+      ["messages", last.m, "parts", last.p, "text"],
+      later,
+    ) as Request;
+    const captured = { request: live, body: JSON.stringify(dialect.render(live)) };
 
-        await expect(readTrajectory(path)).rejects.toThrow(call.id);
-      });
-    },
-  );
+    const alignment = alignRequest(derived, rootTrajectory(document.trajectory));
+    const none = { paths: [], namer: harness };
+    const unnamed = compareRequests(derived, captured, profile.prompt, dialect, none, alignment);
+    expect(unnamed.entries.length).toBeGreaterThan(0);
 
-  // The check compares one live run with the derived request and passes no message spans, so the clock agy stamps
-  // into a turn is a remainder there; the spans the build names between two runs settle the same pair. The closure
-  // is the check's wiring, which the end-to-end tier measures; the mechanism it reuses is held here.
-  residue.test(
-    "messages",
-    "a live turn that differs from the derived one inside its clock stamp alone remains under the check's empty spans, and compares clean under the spans the plug-in's grammar names for the pair",
-    async () => {
-      const fixture = await profileFixture();
-      const dialect = DIALECTS["openai-chat"];
-      await withScratch(async (dir) => {
-        const home = join(dir, "home");
-        const workspace = join(dir, "workspace");
-        mkdirSync(home, { recursive: true });
-        mkdirSync(workspace, { recursive: true });
-        const placement = { home, osHome: home, workspace };
-        const document = await readTrajectory(fixtureDb(dir));
-        const { profile, values } = filledFor(fixture, document, placement);
-        const derived = deriveRequest(
-          document,
-          profile,
-          { type: "user", text: "Say hello." },
-          placement,
-          values,
-        );
-        // The clock is stamped into the first turn's wrapping and the resume notices too; the new turn's is the last.
-        const stamped = (derived.messages ?? []).flatMap((message, m) =>
-          message.parts.flatMap((part, p) =>
-            part.type === "text" && LOCAL_TIME.test(part.text) ? [{ m, p, text: part.text }] : [],
-          ),
-        );
-        const [last] = stamped.slice(-1);
-        if (last === undefined) throw new Error("the derived request stamps no clock");
-        const later = last.text.replace(
-          LOCAL_TIME,
-          (_, head: string, seconds: string) =>
-            `The current local time is: ${head}${seconds === "59" ? "58" : "59"}`,
-        );
-        expect(later).not.toBe(last.text);
-        const live = setInUnsafe(
-          derived,
-          ["messages", last.m, "parts", last.p, "text"],
-          later,
-        ) as Request;
-        const captured = { request: live, body: JSON.stringify(dialect.render(live)) };
+    const leaves = variedLeaves(
+      harness,
+      { body: dialect.render(derived), values, sessionId: "" },
+      { body: dialect.render(live), values, sessionId: "" },
+    );
+    expect(leaves.map((leaf) => leaf.named.map((span) => span.kind))).toEqual([["timestamp"]]);
+    const known = { paths: leaves.map((leaf) => leaf.path), namer: harness };
+    const named = compareRequests(derived, captured, profile.prompt, dialect, known, alignment);
+    expect(named.entries).toEqual([]);
+  });
+});
 
-        const alignment = alignRequest(derived, rootTrajectory(document.trajectory));
-        const unnamed = compareRequests(derived, captured, profile.prompt, dialect, [], alignment);
-        expect(unnamed.entries.length).toBeGreaterThan(0);
+// The writer restamps a record's source_trajectory_step_info with the three stamp keys alone, so any other key
+// agy stored there is lost on every write; a kept step would carry it back.
+test("a metadata_index under a kept step's stamp rides through a write", async () => {
+  const profile = await profileFixture();
+  const keys = infoKeys(PLANNER, "metadata_index");
+  await withScratch(async (dir) => {
+    const document = planted(await readTrajectory(fixtureDb(dir)), keys, 3);
+    expect(walkPaths(document)).toEqual([]);
 
-        const parts = variedParts(harness, { request: derived, values }, { request: live, values });
-        expect(parts.map((part) => part.named.map((span) => span.kind))).toEqual([["timestamp"]]);
-        const named = compareRequests(derived, captured, profile.prompt, dialect, parts, alignment);
-        expect(named.entries).toEqual([]);
-      });
-    },
-  );
-
-  // The writer restamps a record's source_trajectory_step_info with the three stamp keys alone, so any other key
-  // agy stored there is lost on every write; a kept step would carry it back.
-  residue.failing(
-    "metadata-index",
-    "a metadata_index under a kept step's stamp rides through a write",
-    async () => {
-      const profile = await profileFixture();
-      const keys = infoKeys(PLANNER, "metadata_index");
-      await withScratch(async (dir) => {
-        const document = planted(await readTrajectory(fixtureDb(dir)), keys, 3);
-        expect(walkPaths(document)).toEqual([]);
-
-        const back = await roundTrip(document, profile, dir);
-        expect(at(back, keys)).toBe(3);
-      });
-    },
-  );
+    const back = await roundTrip(document, profile, dir);
+    expect(at(back, keys)).toBe(3);
+  });
 });

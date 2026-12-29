@@ -2,11 +2,14 @@
 // list are each refused by name, and the one session in a home is found with or without its id. A boundary that
 // let one of these through would surface as a wrong document far from its cause.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import {
-  locateSession,
+  files,
+  onlySession,
   projectSlug,
+  sessionFile,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { FULL_HOME, FULL_SESSION, SESSION_ID, withScratch } from "../harness/fixtures.ts";
@@ -97,10 +100,32 @@ test("an attachment fragment with a key beside its content is refused", async ()
   });
 });
 
-test("the one session in a home is located with or without its id; an id not written yet has a path; two need the id; none is an error", async () => {
-  expect(locateSession(FULL_HOME)).toBe(FULL_SESSION);
-  expect(locateSession(FULL_HOME, SESSION_ID)).toBe(FULL_SESSION);
-  expect(locateSession(FULL_HOME, OTHER_ID)).toBe(join(FULL_HOME, "projects", `${OTHER_ID}.jsonl`));
+// The harness sends its compaction summary as a message whose content is a plain string, and stores that message as
+// a blob row; a reader that took blocks alone refused the whole session after the first compaction.
+test("a blob row whose wire message is a plain string reads, and rides on the trajectory as it is", async () => {
+  const blob = JSON.stringify({
+    type: "api-request-blob",
+    sessionId: OTHER_ID,
+    hash: "0000000000000000000000000000000000000000000000000000000000000000",
+    message: { role: "user", content: "Summary of the session so far." },
+  });
+  await withSession([row({}), blob], (path) => {
+    const main = readSession(path).trajectory.trajectories[0];
+    const record = verbatimExtension(
+      "trajectory",
+      main?.trajectory ?? { agent: { name: "" } },
+    ) as unknown as { record: { after: { type: string; message?: { content: unknown } }[] } };
+
+    expect(record.record.after.map((row) => [row.type, row.message?.content])).toEqual([
+      ["api-request-blob", "Summary of the session so far."],
+    ]);
+  });
+});
+
+test("the one session in a home is located with or without its id; an id not written yet is none; two need the id; none is an error", async () => {
+  expect(onlySession(FULL_HOME)).toBe(FULL_SESSION);
+  expect(sessionFile(FULL_HOME, SESSION_ID)).toBe(FULL_SESSION);
+  expect(sessionFile(FULL_HOME, OTHER_ID)).toBeUndefined();
   await withSession([row({})], (path) => {
     const home = join(path, "..", "..", "..");
     mkdirSync(join(home, "projects", "-other-work"), { recursive: true });
@@ -108,11 +133,11 @@ test("the one session in a home is located with or without its id; an id not wri
       join(home, "projects", "-other-work", `${SESSION_ID}.jsonl`),
       `${row({ sessionId: SESSION_ID })}\n`,
     );
-    expect(() => locateSession(home)).toThrow(/2 sessions.*--id/);
-    expect(locateSession(home, SESSION_ID)).toEndWith(`-other-work/${SESSION_ID}.jsonl`);
+    expect(() => onlySession(home)).toThrow(/2 sessions.*--id/);
+    expect(sessionFile(home, SESSION_ID)).toEndWith(`-other-work/${SESSION_ID}.jsonl`);
   });
   await withScratch((empty) => {
-    expect(() => locateSession(empty)).toThrow(/no session under/);
+    expect(() => onlySession(empty)).toThrow(/no session under/);
   });
 });
 
@@ -126,12 +151,12 @@ test("two workspaces alike in their first 200 converted characters get the same 
   expect(projectSlug("/home/example/project")).toBe("-home-example-project");
 });
 
-test("a session asked for before the harness wrote it has a path under projects/ that does not exist", async () => {
+// The probe runner and `from` ask for a session by id before the harness has written it; a path that does not exist
+// stood in for none and left the two readings apart.
+test("a session asked for before the harness wrote it is none, and so are its files", async () => {
   await withScratch((home) => {
-    const path = locateSession(home, OTHER_ID);
-    expect(path.startsWith(join(home, "projects"))).toBe(true);
-    expect(path.endsWith(`${OTHER_ID}.jsonl`)).toBe(true);
-    expect(existsSync(path)).toBe(false);
+    expect(sessionFile(home, OTHER_ID)).toBeUndefined();
+    expect(files(home, OTHER_ID)).toEqual([]);
   });
 });
 

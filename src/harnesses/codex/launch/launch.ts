@@ -27,7 +27,11 @@ import type {
   ResumeInput,
 } from "../../contract/records.ts";
 import { pastLimit } from "../../contract/records.ts";
-import { MODEL_PROVIDER } from "../harness/records.ts";
+import {
+  AUTO_COMPACT_TOKEN_LIMIT,
+  COMPACTION_TURN_TEXT,
+  MODEL_PROVIDER,
+} from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
 
@@ -44,9 +48,7 @@ const API_KEY_VARIABLE = "OPENAI_API_KEY";
 const API_KEY = "verbatim";
 const CONFIG_FILE = "config.toml";
 const DEFAULT_HOME_DIR = ".codex";
-const AUTO_COMPACT_TOKEN_LIMIT = 20000;
 const TOKENS_BEFORE_COMPACT = pastLimit(95_000, AUTO_COMPACT_TOKEN_LIMIT);
-const COMPACTION_TURN_TEXT = "Continue.";
 const RESUME_FLAGS = [
   "--skip-git-repo-check",
   "--dangerously-bypass-approvals-and-sandbox",

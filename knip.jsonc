@@ -6,6 +6,7 @@
     "src/sandbox/process/inside.ts",
     "src/sandbox/fence/control/check.ts",
     "src/harnesses/example/launch/script.ts",
+    "tests/profile/build/minting_example.ts",
     "scripts/*.ts",
     "tests/**/*.test.ts"
   ],

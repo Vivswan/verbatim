@@ -145,6 +145,12 @@ const NO_TURN_LINE =
 const BASE_INSTRUCTIONS = "base_instructions";
 const UNNAMEABLE_START =
   "the rollout file is named by the start's UTC day and clock with a four-digit year, which this text names none of";
+const UNRESUMABLE_START =
+  "Codex reads a thread's start back in milliseconds and takes a count before 2020 as seconds (epoch_millis_to_datetime in its state crate), so a start before 1969-09-26T12:49:58.772Z falls outside its calendar on resume and the thread fails to read";
+
+// The earliest start Codex resumes, in milliseconds since the epoch: the smallest count whose thousandfold its
+// calendar still holds (measured: 1969-09-26T12:49:58.772Z resumes, one millisecond earlier fails).
+const EARLIEST_RESUMED_START_MS = -8334601228;
 const UNLISTABLE_NAME =
   "Codex parses a rollout file's stamp as a calendar time and lists no file named otherwise; this retained name has a 60th second, an impossible day, or an hour past 23";
 const COUNTS_MISSING =
@@ -1246,8 +1252,16 @@ function checkMirror(
   }
 }
 
-// The file is named by the start's UTC day and clock: the trajectory's, else the first step's on the document the
-// drops leave (`first`, the first surviving step); a start the name cannot spell goes by its path.
+// Why a start cannot be the thread's: the file's name cannot spell it, or Codex's resume cannot read it back.
+function startRefusal(start: string): string | undefined {
+  if (rolloutStamp(start) === undefined) return UNNAMEABLE_START;
+
+  return Date.parse(start) < EARLIEST_RESUMED_START_MS ? UNRESUMABLE_START : undefined;
+}
+
+// The thread's start is the trajectory's, else the first step's on the document the drops leave (`first`, the
+// first surviving step): the file is named by its UTC day and clock, and Codex reads it back on resume; a start
+// that fails either goes by its path.
 function checkStart(
   out: Out,
   root: TrajectoryWithSteps,
@@ -1255,14 +1269,13 @@ function checkStart(
   first: number | undefined,
 ): void {
   const own = root.trajectory.start_time;
-  const ownGoes = own !== undefined && rolloutStamp(own) === undefined;
-  if (ownGoes) refuseField(out, [...at, "start_time"], UNNAMEABLE_START);
-  if ((own !== undefined && !ownGoes) || first === undefined) return;
+  const ownRefusal = own === undefined ? undefined : startRefusal(own);
+  if (ownRefusal !== undefined) refuseField(out, [...at, "start_time"], ownRefusal);
+  if ((own !== undefined && ownRefusal === undefined) || first === undefined) return;
 
   const start = root.steps[first]?.start_time;
-  if (start !== undefined && rolloutStamp(start) === undefined) {
-    refuseField(out, [...at, "steps", first, "start_time"], UNNAMEABLE_START);
-  }
+  const refusal = start === undefined ? undefined : startRefusal(start);
+  if (refusal !== undefined) refuseField(out, [...at, "steps", first, "start_time"], refusal);
 }
 
 /** The root's kept rollout record, when the document has one the reader wrote. */

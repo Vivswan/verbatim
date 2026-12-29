@@ -1,6 +1,7 @@
 // The two reminders that quote files, the project's CLAUDE.md and the auto-memory file, regenerated in the
 // harness's own wording so a user's own files read as the harness would quote them. The slots of the profile's
-// live request are the profile module's: it fills them before the derive sees the profile.
+// live request are the profile module's: it fills them before the derive sees the profile. The comment and memory
+// rules are what 2.1.353 printed for files authored to show each one; the memory page states fewer of them.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -15,13 +16,21 @@ const MEMORY_FILE = join("memory", "MEMORY.md");
 const QUOTE = "> ";
 const QUOTE_NOTE = `Each line's leading "${QUOTE.trim()} " was added here: leave it out of edits to the file.`;
 
-// The harness loads the first 200 lines of the memory file or its first 25 KB, whichever comes first.
+// The harness loads the memory file's first 200 lines, then at most 25,000 characters of them, cut at a line end;
+// what it dropped it says in a warning after the loaded part, the first dropped line previewed to 80 characters.
 const MEMORY_LINE_CAP = 200;
-const MEMORY_BYTE_CAP = 25 * 1024;
+const MEMORY_UNIT_CAP = 25_000;
+const PREVIEW_CAP = 80;
+const ELLIPSIS = "\u2026";
+const KIB = 1024;
+const WARNING_TAIL =
+  "Keep index entries to one line under ~200 chars; move detail into topic files.";
+const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 
 const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
-const COMMENT_OPEN = /^\s*<!--/;
-const COMMENT_START = "<!--";
+// A block-level comment opens where a line starts with `<!--` after at most three spaces, as a CommonMark HTML block.
+const COMMENT_OPEN = /^ {0,3}<!--/;
+const COMMENT = /<!--[\s\S]*?-->/g;
 const COMMENT_END = "-->";
 
 /** What the request varies with beyond the slots: where the session runs, the model, and who the harness bills as. */
@@ -69,62 +78,93 @@ function closesFence(line: string, open: Fence): boolean {
   );
 }
 
-// Whether the comment closes on `line` at or after `from`; the text after the closer is kept when there is any.
-function closesComment(line: string, from: number, kept: string[]): boolean {
-  const at = line.indexOf(COMMENT_END, from);
-  if (at === -1) return false;
+// The block a comment opens at `lines[from]` runs to the first line holding `-->`; none before the end leaves the
+// block as it stands, which is what the harness keeps of an unclosed comment.
+function commentBlockEnd(lines: readonly string[], from: number): number | undefined {
+  for (let at = from; at < lines.length; at += 1) {
+    if (lines[at]?.includes(COMMENT_END)) return at;
+  }
 
-  const after = line.slice(at + COMMENT_END.length).trimStart();
-  if (after !== "") kept.push(after);
-
-  return true;
+  return undefined;
 }
 
-// Block-level HTML comments go, as the memory page says; a comment inside a fenced code block stays. A comment
-// opens where a line starts with `<!--` and closes wherever `-->` falls, the text after the closer kept.
+// The fence state after a line: closed by its closer, opened by a fence line, else as it was.
+function fenceAfter(line: string, open: Fence | undefined): Fence | undefined {
+  if (open !== undefined) return closesFence(line, open) ? undefined : open;
+
+  return fenceOf(line);
+}
+
+// Block-level HTML comments go, as the memory page says; a comment inside a fenced code block, one indented as
+// code, and one inside a line stay. A block's comments go wherever their closers fall and what is left of it stays
+// as it is, a blank block gone with the blank line after it.
 function withoutBlockComments(text: string): string {
+  const lines = text.split("\n");
   const kept: string[] = [];
   let fence: Fence | undefined;
-  let open = false;
-  for (const line of text.split("\n")) {
-    if (open) {
-      open = !closesComment(line, 0, kept);
-      continue;
-    }
-
-    if (fence !== undefined) {
-      if (closesFence(line, fence)) fence = undefined;
+  for (let at = 0; at < lines.length; at += 1) {
+    const line = lines[at] ?? "";
+    const inside = fence !== undefined;
+    fence = fenceAfter(line, fence);
+    const opensComment = !inside && fence === undefined && COMMENT_OPEN.test(line);
+    const end = opensComment ? commentBlockEnd(lines, at) : undefined;
+    if (end === undefined) {
       kept.push(line);
       continue;
     }
 
-    fence = fenceOf(line);
-    if (fence !== undefined || !COMMENT_OPEN.test(line)) {
-      kept.push(line);
+    const left = lines
+      .slice(at, end + 1)
+      .join("\n")
+      .replace(COMMENT, "");
+    at = end;
+    if (left.trim() !== "") {
+      kept.push(left);
       continue;
     }
 
-    open = !closesComment(line, line.indexOf(COMMENT_START) + COMMENT_START.length, kept);
+    if (lines[at + 1] === "") at += 1;
   }
 
   return kept.join("\n");
 }
 
-// The lines the harness loads: up to the line cap, and up to the byte cap counting the newlines between them.
-function loadedMemory(text: string): string[] {
-  const kept: string[] = [];
-  let bytes = 0;
-  for (const line of text.split("\n")) {
-    if (kept.length === MEMORY_LINE_CAP) break;
+/** The memory text the harness loads, and what it says of the rest. */
+interface LoadedMemory {
+  readonly lines: readonly string[];
+  readonly warning: string | undefined;
+}
 
-    const next = bytes + Buffer.byteLength(line) + (kept.length === 0 ? 0 : 1);
-    if (next > MEMORY_BYTE_CAP) break;
+function kib(units: number): string {
+  return `${Number((units / KIB).toFixed(1))}KB`;
+}
 
-    kept.push(line);
-    bytes = next;
+// The loaded part: the first 200 lines, then at most 25,000 characters of them, cut before the line that crosses.
+// The warning names the cut by its cause, the dropped lines, and the first of them. Unmeasured, so a guess here:
+// a first line alone past the cap is cut inside with no warning, and a file past both caps is named by its lines.
+function loadedMemory(text: string): LoadedMemory {
+  const all = text.split("\n");
+  const byLines = all.slice(0, MEMORY_LINE_CAP);
+  const joined = byLines.join("\n");
+  let kept = joined;
+  if (joined.length > MEMORY_UNIT_CAP) {
+    const cut = joined.lastIndexOf("\n", MEMORY_UNIT_CAP);
+    kept = joined.slice(0, cut > 0 ? cut : MEMORY_UNIT_CAP);
   }
 
-  return kept;
+  const lines = kept.split("\n");
+  if (lines.length === all.length) return { lines, warning: undefined };
+
+  const first = all[lines.length] ?? "";
+  const preview = first.length > PREVIEW_CAP ? `${first.slice(0, PREVIEW_CAP)}${ELLIPSIS}` : first;
+  const head =
+    joined.length > MEMORY_UNIT_CAP
+      ? `${kib(text.length)} (limit: ${kib(MEMORY_UNIT_CAP)}) \u2014 index entries are too long.`
+      : `${all.length} lines (limit: ${MEMORY_LINE_CAP}).`;
+  const dropped = all.length - lines.length;
+  const warning = `WARNING: MEMORY.md is ${head} Only part of it was loaded: ${dropped} of ${all.length} lines were cut off, starting at line ${lines.length + 1} ("${preview}"). ${WARNING_TAIL}`;
+
+  return { lines, warning };
 }
 
 /** The instruction-file reminder the first user message opens with, when the workspace has a CLAUDE.md. */
@@ -153,9 +193,9 @@ export function memoryText(placement: Placement): string | undefined {
   const file = join(placement.home, memoryPath(placement.workspace));
   if (!existsSync(file)) return undefined;
 
-  const quoted = loadedMemory(readFileSync(file, "utf8").trimEnd()).map((line) =>
-    `${QUOTE}${line}`.trimEnd(),
-  );
+  const content = withoutBlockComments(readFileSync(file, "utf8").replace(FRONTMATTER, "")).trim();
+  const loaded = loadedMemory(content);
+  const quoted = [...loaded.lines, ...(loaded.warning === undefined ? [] : ["", loaded.warning])];
 
   return reminder(
     [
@@ -165,7 +205,7 @@ export function memoryText(placement: Placement): string | undefined {
       "",
       QUOTE_NOTE,
       "",
-      ...quoted,
+      ...quoted.map((line) => `${QUOTE}${line}`),
     ].join("\n"),
   );
 }

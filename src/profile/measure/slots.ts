@@ -3,7 +3,7 @@
 // match of its spelling right after the text that precedes it, and marks it; the same rule fills the mark at
 // request time, so the derived-vs-live diff is taken after the rule has spoken.
 import { existsSync } from "node:fs";
-import { platform } from "node:os";
+import { platform, release, type, version } from "node:os";
 import { basename, join } from "node:path";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import type { ProfileFields, Prompt, SlotName, SlotSite, Span } from "../store/records.ts";
@@ -15,6 +15,10 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
   model: { note: "the model id the harness asks for", value: (inputs) => inputs.model },
   date: { note: "the day as YYYY-MM-DD", value: (inputs) => inputs.date },
   os: { note: "the platform name node reports", value: () => platform() },
+  "os-version": {
+    note: "the kernel name and release node reports, as uname -sr; on Windows its version and release",
+    value: () => (platform() === "win32" ? `${version()} ${release()}` : `${type()} ${release()}`),
+  },
   shell: {
     note: "the login shell's name, from SHELL",
     value: (inputs) => {
@@ -54,11 +58,14 @@ const FIELD_KINDS = {
   request: "measured",
   exemplars: "identity",
   side_calls: "identity",
+  unstable_leaves: "identity",
 } as const satisfies Record<keyof ProfileFields, "measured" | "identity">;
 const MEASURED_KEYS = Object.keys(FIELD_KINDS).filter(
   (key) => FIELD_KINDS[key as keyof ProfileFields] === "measured",
 ) as MeasuredKey[];
-const sameText: SlotRenderer = (_name, value) => ({ before: "", text: value });
+const sameText: SlotRenderer = (_name, value) => [{ before: "", text: value }];
+// A marker: the slot's name in braces, with the spelling's form after a colon where the site has one.
+const MARKER = new RegExp(`\\{(${SLOT_NAMES.join("|")})(?::([a-z][a-z-]*))?\\}`, "g");
 
 /** What the rules read: the session's workspace and harness home, the model, the day, the budget the harness reports, and the environment. */
 export interface SlotInputs {
@@ -85,10 +92,10 @@ export interface SlotRule {
 export type SlotValues = Readonly<Partial<Record<SlotName, string>>>;
 
 /**
- * Where and how a harness prints a slot's canonical value, or `undefined` for one it never prints: the plug-in's
+ * Where and how a harness prints a slot's value, every spelling, or none for one it never prints: the plug-in's
  * `slotSite`, or the value itself anywhere.
  */
-export type SlotRenderer = (name: SlotName, value: string) => SlotSite | undefined;
+export type SlotRenderer = (name: SlotName, value: string) => readonly SlotSite[];
 
 /** A prompt with its slot values marked: what the probe records before the two-run diff adds the unstable spans. */
 export type MarkedPrompt = Pick<Prompt, "text" | "slots">;
@@ -107,29 +114,36 @@ export interface FilledPrompt {
   readonly unstable: readonly Span[];
 }
 
-/** One slot value found in a text: the slot and the half-open range its spelling occupies. */
+/** One slot value found in a text: the slot, the form of the spelling found, and the half-open range it occupies. */
 export interface SlotMatch {
   readonly name: SlotName;
+  readonly form?: string;
   readonly start: number;
   readonly end: number;
 }
 
-function marker(name: SlotName): string {
-  return `{${name}}`;
+function marker(name: SlotName, form?: string): string {
+  return form === undefined ? `{${name}}` : `{${name}:${form}}`;
+}
+
+// The first marker a text spells literally, which a marked text could not tell from a slot.
+function literalMarker(text: string): string | undefined {
+  return text.match(MARKER)?.[0];
 }
 
 /** The renderer of a plug-in: its `slotSite` when it has one, else the value itself anywhere. */
 export function rendererOf(plugin: {
-  slotSite?(name: SlotName, value: string): SlotSite | undefined;
+  slotSite?(name: SlotName, value: string): readonly SlotSite[];
 }): SlotRenderer {
-  if (plugin.slotSite === undefined) return sameText;
+  const { slotSite } = plugin;
+  if (slotSite === undefined) return sameText;
 
-  return (name, value) => plugin.slotSite?.(name, value);
+  return (name, value) => slotSite(name, value);
 }
 
-// The markers of the slots a prompt lists, as one pattern; a literal brace word for any other name is text.
+// The markers of the slots a prompt lists, in any form, as one pattern; a literal brace word for any other name is text.
 function markerPattern(slots: readonly SlotName[]): RegExp {
-  return new RegExp(`\\{(${slots.join("|")})\\}`, "g");
+  return new RegExp(`\\{(${slots.join("|")})(?::[a-z][a-z-]*)?\\}`, "g");
 }
 
 // A Partial record may carry a key with no value; only the string values are slot values.
@@ -149,7 +163,12 @@ function occurrences(text: string, name: SlotName, site: SlotSite): SlotMatch[] 
     const end = at + site.text.length;
     const placed = text.endsWith(site.before, at);
     if (placed && !WORD.test(text[at - 1] ?? "") && !WORD.test(text[end] ?? ""))
-      matches.push({ name, start: at, end });
+      matches.push({
+        name,
+        ...(site.form === undefined ? {} : { form: site.form }),
+        start: at,
+        end,
+      });
   }
 
   return matches;
@@ -189,15 +208,15 @@ export function slotValues(inputs: SlotInputs): SlotValues {
   return Object.fromEntries(entries);
 }
 
-// The sites of the slots a request has values for, the empty and the never-printed ones left out.
+// The sites of the slots a request has values for, every spelling, the empty and the never-printed ones left out.
 function sitesOf(values: SlotValues, render: SlotRenderer): [SlotName, SlotSite][] {
-  return slotEntries(values).flatMap(([name, value]): [SlotName, SlotSite][] => {
-    const site = render(name, value);
-    if (site === undefined) return [];
-    if (value === "" || site.text === "") throw new Error(`the ${name} slot has an empty value`);
+  return slotEntries(values).flatMap(([name, value]): [SlotName, SlotSite][] =>
+    render(name, value).map((site) => {
+      if (value === "" || site.text === "") throw new Error(`the ${name} slot has an empty value`);
 
-    return [[name, site]];
-  });
+      return [name, site];
+    }),
+  );
 }
 
 /**
@@ -227,16 +246,16 @@ export function findSlots(
   values: SlotValues,
   render: SlotRenderer = sameText,
 ): MarkedPrompt {
-  const present = SLOT_NAMES.find((name) => text.includes(marker(name)));
+  const present = literalMarker(text);
   if (present !== undefined) {
-    throw new Error(`the prompt contains the literal marker ${marker(present)}`);
+    throw new Error(`the prompt contains the literal marker ${present}`);
   }
 
   const matches = slotMatches(text, values, render);
   let marked = "";
   let from = 0;
   for (const match of matches) {
-    marked += text.slice(from, match.start) + marker(match.name);
+    marked += text.slice(from, match.start) + marker(match.name, match.form);
     from = match.end;
   }
   marked += text.slice(from);
@@ -250,7 +269,8 @@ export function findSlots(
  * Fill a marked prompt's slots from the values a request has, in one pass, so a value that contains a marker is
  * left as it is.
  *
- * @throws {Error} a slot the prompt lists has no value here, or an empty one, or is one the harness never prints
+ * @throws {Error} a slot the prompt lists has no value here, or an empty one, or is one the harness never prints,
+ *   or the prompt marks a spelling of it the harness has no site for
  */
 export function fillSlots(
   prompt: MarkedPrompt,
@@ -259,28 +279,34 @@ export function fillSlots(
 ): string {
   if (prompt.slots.length === 0) return prompt.text;
 
-  const filled: Partial<Record<SlotName, string>> = Object.fromEntries(
-    prompt.slots.map((name): [SlotName, string] => {
-      const value = values[name];
-      if (value === undefined) {
-        throw new Error(`no value for the ${name} slot: ${SLOT_RULES[name].note}`);
-      }
+  const filled = new Map<string, string>();
+  for (const name of prompt.slots) {
+    const value = values[name];
+    if (value === undefined) {
+      throw new Error(`no value for the ${name} slot: ${SLOT_RULES[name].note}`);
+    }
 
-      const site = render(name, value);
-      if (site === undefined) {
-        throw new Error(`the prompt marks the ${name} slot, which this harness never prints`);
-      }
+    const sites = render(name, value);
+    if (sites.length === 0) {
+      throw new Error(`the prompt marks the ${name} slot, which this harness never prints`);
+    }
 
+    for (const site of sites) {
       if (value === "" || site.text === "") throw new Error(`the ${name} slot has an empty value`);
+      filled.set(marker(name, site.form), site.text);
+    }
+  }
 
-      return [name, site.text];
-    }),
-  );
+  return prompt.text.replace(markerPattern(prompt.slots), (whole, name: string) => {
+    const text = filled.get(whole);
+    if (text === undefined) {
+      throw new Error(
+        `the prompt marks ${whole}, a spelling of the ${name} slot this harness never prints`,
+      );
+    }
 
-  return prompt.text.replace(
-    markerPattern(prompt.slots),
-    (whole, name: SlotName) => filled[name] ?? whole,
-  );
+    return text;
+  });
 }
 
 function fillLeaf(
@@ -328,9 +354,8 @@ function markLeaf(
   path: string,
 ): JsonValue {
   if (typeof value === "string") {
-    const present = SLOT_NAMES.find((name) => value.includes(marker(name)));
-    if (present !== undefined)
-      throw new Error(`${path} contains the literal marker ${marker(present)}`);
+    const present = literalMarker(value);
+    if (present !== undefined) throw new Error(`${path} contains the literal marker ${present}`);
 
     return findSlots(value, values, render).text;
   }
@@ -385,7 +410,7 @@ export function fillPrompt(
 
 function markersIn(value: JsonValue, out: Set<SlotName>): Set<SlotName> {
   if (typeof value === "string") {
-    for (const name of SLOT_NAMES) if (value.includes(marker(name))) out.add(name);
+    for (const match of value.matchAll(MARKER)) out.add(match[1] as SlotName);
   }
   if (Array.isArray(value)) for (const item of value) markersIn(item, out);
   if (isJsonObject(value))
@@ -442,7 +467,9 @@ export function markBody(
 
 /** The slots whose markers a text carries, in rule order. */
 export function slotsMarkedIn(text: string): SlotName[] {
-  return SLOT_NAMES.filter((name) => text.includes(marker(name)));
+  const found = new Set([...text.matchAll(MARKER)].map((match) => match[1] as SlotName));
+
+  return SLOT_NAMES.filter((name) => found.has(name));
 }
 
 /**

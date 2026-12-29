@@ -4,7 +4,7 @@
 // holds a launcher, so the fetch takes the platform package directly, and `latest` is the version its `latest`
 // tag names.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { chmod, glob, mkdir, rename, rm, stat } from "node:fs/promises";
 import { arch, platform } from "node:os";
@@ -38,6 +38,7 @@ const PROBE_MODEL_VARIABLES = [
   "ANTHROPIC_DEFAULT_OPUS_MODEL",
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
   "CLAUDE_CODE_SUBAGENT_MODEL",
 ];
 const QUIET_VARIABLES: Readonly<Record<string, string>> = {
@@ -145,18 +146,32 @@ export async function binary(): Promise<Binary | undefined> {
   return { path, version: await versionOf(path) };
 }
 
-// A Linux without glibc runs the musl build; node reports the glibc version only where it has one.
+// The wrapper package's own rules (install.cjs, cli-wrapper.cjs): a Linux whose node report names no glibc runs the
+// musl build, and a node with no report the glibc one; an x64 node under Rosetta 2 gets the arm64 build, since the
+// x64 one needs AVX.
 function libcSuffix(): string {
   if (platform() !== "linux") return "";
 
-  const header = (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } })
-    ?.header;
+  const report =
+    typeof process.report?.getReport === "function"
+      ? (process.report.getReport() as { header?: { glibcVersionRuntime?: string } })
+      : undefined;
 
-  return header?.glibcVersionRuntime === undefined ? MUSL_SUFFIX : "";
+  return report !== undefined && report.header?.glibcVersionRuntime === undefined
+    ? MUSL_SUFFIX
+    : "";
+}
+
+function cpu(): string {
+  if (platform() !== "darwin" || arch() !== "x64") return arch();
+
+  const translated = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" });
+
+  return translated.stdout?.trim() === "1" ? "arm64" : arch();
 }
 
 function platformPackage(): string {
-  const key = `${platform()}-${arch()}${libcSuffix()}`;
+  const key = `${platform()}-${cpu()}${libcSuffix()}`;
   const suffix = PLATFORM_SUFFIXES[key];
   if (suffix === undefined) throw new Error(`${HARNESS_NAME}: no npm platform package for ${key}`);
 

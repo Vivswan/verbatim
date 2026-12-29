@@ -442,7 +442,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
       live,
       fillPrompt(run.profile.prompt, valuesIn(placement, run.settings), rendererOf(run.plugin)),
       DIALECTS[run.plugin.dialect],
-      [],
+      { paths: run.profile.unstable_leaves, namer: run.plugin },
       alignRequest(derived, rootTrajectory(run.settings.session.trajectory)),
     );
   });

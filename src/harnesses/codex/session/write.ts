@@ -34,10 +34,22 @@ import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../stor
 import { compareKeys, type Key } from "../store/ordinals.ts";
 import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "../store/plan.ts";
 import { type Admission, admission } from "./unsupported.ts";
-import { baseInstructionsOf, extensionOf, keptExtension, rolloutPath, threadIdOf } from "./util.ts";
+import {
+  baseInstructionsOf,
+  extensionOf,
+  keptExtension,
+  rolloutPath,
+  threadIdOf,
+  usageOf,
+} from "./util.ts";
 
 const TURN_CONTEXT = "turn_context";
 const TOKEN_USAGE = "token_usage_record";
+const EVENT_MSG = "event_msg";
+const TOKEN_COUNT = "token_count";
+const TOKEN_COUNT_EXEMPLAR = "event_msg.token_count";
+const THREAD_SETTINGS_APPLIED = "thread_settings_applied";
+const THREAD_ID = "thread_id";
 const COMPACTED = "compacted";
 const SESSION_META = "session_meta";
 const RESPONSE_ITEM = "response_item";
@@ -69,7 +81,7 @@ export const CONTENT_FIELDS: Readonly<
   turn_context: "trajectory",
   world_state: "kept",
   response_item: "trajectory",
-  event_msg: "kept",
+  event_msg: "trajectory",
   token_usage_record: "trajectory",
   compacted: "trajectory",
   "line.timestamp": "trajectory",
@@ -133,19 +145,18 @@ export const CONTENT_FIELDS: Readonly<
   "response_item.metadata.retained_source.id.role": "kept",
   "response_item.metadata.retained_source.revision": "kept",
   "response_item.metadata.retained_source.complete": "kept",
-  "event_msg.type": "kept",
-  "event_msg.info": "kept",
-  "event_msg.info.total_token_usage.input_tokens": "kept",
-  "event_msg.info.total_token_usage.cached_input_tokens": "kept",
-  "event_msg.info.total_token_usage.cache_write_input_tokens": "kept",
-  "event_msg.info.total_token_usage.output_tokens": "kept",
-  "event_msg.info.total_token_usage.reasoning_output_tokens": "kept",
-  "event_msg.info.last_token_usage.input_tokens": "kept",
-  "event_msg.info.last_token_usage.cached_input_tokens": "kept",
-  "event_msg.info.last_token_usage.cache_write_input_tokens": "kept",
-  "event_msg.info.last_token_usage.output_tokens": "kept",
-  "event_msg.info.last_token_usage.reasoning_output_tokens": "kept",
-  "event_msg.rate_limits": "kept",
+  "event_msg.type": "exemplar",
+  "event_msg.info": "exemplar",
+  "event_msg.info.model_context_window": "exemplar",
+  "event_msg.info.last_usage_includes_reasoning": "exemplar",
+  "event_msg.info.last_token_usage": "trajectory",
+  "event_msg.info.last_token_usage.input_tokens": "trajectory",
+  "event_msg.info.last_token_usage.cached_input_tokens": "trajectory",
+  "event_msg.info.last_token_usage.cache_write_input_tokens": "trajectory",
+  "event_msg.info.last_token_usage.output_tokens": "trajectory",
+  "event_msg.info.last_token_usage.reasoning_output_tokens": "trajectory",
+  "event_msg.info.last_token_usage.total_tokens": "trajectory",
+  "event_msg.rate_limits": "exemplar",
   "token_usage_record.model": "trajectory",
   "token_usage_record.usage.input_tokens": "trajectory",
   "token_usage_record.usage.cached_input_tokens": "trajectory",
@@ -181,7 +192,6 @@ export const CONTENT_FIELDS: Readonly<
   "compacted.replacement_history.summary.type": "trajectory",
   "compacted.replacement_history.summary.text": "trajectory",
   "compacted.replacement_history.encrypted_content": "trajectory",
-  "compacted.retained_context": "kept",
 };
 
 /** The order-dependent fields and the identities the final pass leaves as read, each with why. */
@@ -221,14 +231,6 @@ export const VERBATIM_FIELDS: Readonly<Record<string, string>> = {
     "the sum of the response's own counts, written with them",
   "token_usage_record.turn_token_usage.total_tokens": "written whole with the turn total",
   "token_usage_record.thread_token_usage.total_tokens": "written whole with the thread total",
-  "event_msg.info.total_token_usage":
-    "a token_count UI event: kept as read, never derived, not read on resume",
-  "event_msg.info.last_token_usage": "a token_count UI event, as above",
-  "event_msg.info.model_context_window": "a token_count UI event, as above",
-  "event_msg.info.total_token_usage.total_tokens": "a token_count UI event, as above",
-  "event_msg.info.last_token_usage.total_tokens": "a token_count UI event, as above",
-  "event_msg.info.last_usage_includes_reasoning": "a token_count UI event, as above",
-  "compacted.resume_metadata": "opaque at this version, null in every record seen",
 };
 
 /** How a line is placed: fresh lines, and a rebuilt compaction history, get their numbers in the final pass. */
@@ -553,7 +555,8 @@ function numberHistory(sorted: readonly Placed[], _pass: FinalPass): void {
 
 // A usage record belongs to the turn active where it sits and carries that turn's ids, kept or fresh. Its turn
 // total is the sum of the records in that turn so far and its thread total the sum of every record so far,
-// whatever the record said when read. Every compaction names the usage record before it.
+// whatever the record said when read. Every compaction names the usage record before it, and a fresh token_count
+// event carries the thread total as of the record before it.
 function settleUsage(sorted: readonly Placed[], _pass: FinalPass): void {
   const turns = new Map<string, TokenUsage>();
   let thread = NO_USAGE;
@@ -564,6 +567,12 @@ function settleUsage(sorted: readonly Placed[], _pass: FinalPass): void {
     if (placed.line.type === TURN_CONTEXT) activeTurn = String(payload.turn_id);
 
     if (placed.line.type === COMPACTED) payload.latest_token_usage_record = latest;
+
+    const freshCount =
+      placed.fresh && placed.line.type === EVENT_MSG && payload.type === TOKEN_COUNT;
+    if (freshCount && isJsonObject(payload.info)) {
+      payload.info = { ...payload.info, total_token_usage: { ...thread } };
+    }
 
     if (placed.line.type !== TOKEN_USAGE) continue;
 
@@ -580,6 +589,22 @@ function settleUsage(sorted: readonly Placed[], _pass: FinalPass): void {
   }
 }
 
+// Every `thread_id` under a value that names `from`, renamed to `to`, however deep: a compaction's resume metadata
+// and retained context name the thread in typed fields Codex refuses when they do not parse.
+function renameThreadIds(value: JsonValue | undefined, from: string, to: string): void {
+  if (Array.isArray(value)) {
+    for (const entry of value) renameThreadIds(entry, from, to);
+    return;
+  }
+  if (!isJsonObject(value)) return;
+
+  const record = value as Record<string, JsonValue>;
+  if (record[THREAD_ID] === from) record[THREAD_ID] = to;
+  for (const [key, entry] of Object.entries(record)) {
+    if (key !== THREAD_ID) renameThreadIds(entry, from, to);
+  }
+}
+
 // The thread's id reaches every line that names it, kept lines included, when the trajectory's id is not the
 // one the rollout was recorded under.
 function settleIdentity(sorted: readonly Placed[], pass: FinalPass): void {
@@ -587,7 +612,7 @@ function settleIdentity(sorted: readonly Placed[], pass: FinalPass): void {
   if (oldId === undefined || oldId === id) return;
 
   const rename = (record: Record<string, JsonValue>): void => {
-    for (const key of ["thread_id", "session_id"]) {
+    for (const key of [THREAD_ID, "session_id"]) {
       if (record[key] === oldId) record[key] = id;
     }
   };
@@ -597,7 +622,58 @@ function settleIdentity(sorted: readonly Placed[], pass: FinalPass): void {
     if (isJsonObject(payload.latest_token_usage_record))
       rename(payload.latest_token_usage_record as Record<string, JsonValue>);
     if (isJsonObject(payload.item)) rename(payload.item as Record<string, JsonValue>);
+    renameThreadIds(payload.resume_metadata, oldId, id);
+    renameThreadIds(payload.retained_context, oldId, id);
   }
+}
+
+// What a fresh compaction tells the resume (`compaction_resume_metadata` in Codex's session): the exemplar's shape
+// with this thread's id, the turn context after it as the turn that was running, and the model of the turn before
+// it; a blank ThreadId sinks the line, since Codex's loaders skip a line they cannot read. It carries no retained
+// context: Codex's own is its message retention state, which no trajectory holds. A kept line's is carried as read.
+function settleResume(sorted: readonly Placed[], pass: FinalPass): void {
+  for (const [index, placed] of sorted.entries()) {
+    if (placed.line.type !== COMPACTED || !placed.fresh) continue;
+
+    const payload = payloadOf(placed);
+    const next = sorted.slice(index + 1).find((later) => later.line.type === TURN_CONTEXT);
+    const previous = sorted
+      .slice(0, index)
+      .findLast((earlier) => earlier.line.type === TURN_CONTEXT);
+    const turnId: JsonValue = next === undefined ? null : (payloadOf(next).turn_id ?? null);
+    const model: JsonValue =
+      previous === undefined ? (pass.model ?? null) : (payloadOf(previous).model ?? null);
+    payload.resume_metadata = resumeMetadata(
+      payload.resume_metadata,
+      pass.identity.to,
+      turnId,
+      model,
+    );
+    payload.retained_context = null;
+  }
+}
+
+// The exemplar's resume metadata with this thread's id, the turn that was running, and the model before it.
+function resumeMetadata(
+  exemplar: JsonValue | undefined,
+  threadId: string,
+  turnId: JsonValue,
+  model: JsonValue,
+): JsonObject {
+  const resume: Record<string, JsonValue> = isJsonObject(exemplar) ? { ...exemplar } : {};
+  if (isJsonObject(resume.dynamic_tools)) {
+    resume.dynamic_tools = { ...resume.dynamic_tools, thread_id: threadId };
+  }
+  resume.last_started_turn_id = turnId;
+  resume.turn_attribution =
+    isJsonObject(resume.turn_attribution) && turnId !== null
+      ? { ...resume.turn_attribution, turn_id: turnId, root_turn_id: turnId }
+      : null;
+  if (isJsonObject(resume.previous_turn_settings)) {
+    resume.previous_turn_settings = { ...resume.previous_turn_settings, model };
+  }
+
+  return resume;
 }
 
 // The window chain follows the final order: each compaction's number is its place in the chain and its previous
@@ -699,6 +775,7 @@ export const FINAL_PASS: readonly FinalSettler[] = [
   settleUsage,
   settleIdentity,
   settleModel,
+  settleResume,
 ];
 
 /** What writes a derived field: a settler of the final pass, the session_meta builder, or the history builder. */
@@ -723,6 +800,8 @@ export const DERIVED_FIELDS: Readonly<Record<string, Deriver>> = {
   "compacted.window_number": settleWindows,
   "compacted.first_window_id": settleWindows,
   "compacted.previous_window_id": settleWindows,
+  "compacted.resume_metadata": settleResume,
+  "compacted.retained_context": settleResume,
   "compacted.latest_token_usage_record": settleUsage,
   "compacted.latest_token_usage_record.thread_id": settleUsage,
   "compacted.latest_token_usage_record.turn_id": settleUsage,
@@ -751,6 +830,13 @@ export const DERIVED_FIELDS: Readonly<Record<string, Deriver>> = {
   "compacted.latest_token_usage_record.thread_token_usage.output_tokens": settleUsage,
   "compacted.latest_token_usage_record.thread_token_usage.reasoning_output_tokens": settleUsage,
   "compacted.latest_token_usage_record.thread_token_usage.total_tokens": settleUsage,
+  "event_msg.info.total_token_usage": settleUsage,
+  "event_msg.info.total_token_usage.input_tokens": settleUsage,
+  "event_msg.info.total_token_usage.cached_input_tokens": settleUsage,
+  "event_msg.info.total_token_usage.cache_write_input_tokens": settleUsage,
+  "event_msg.info.total_token_usage.output_tokens": settleUsage,
+  "event_msg.info.total_token_usage.reasoning_output_tokens": settleUsage,
+  "event_msg.info.total_token_usage.total_tokens": settleUsage,
   "token_usage_record.turn_id": settleUsage,
   "token_usage_record.root_turn_id": settleUsage,
   "token_usage_record.turn_token_usage": settleUsage,
@@ -802,20 +888,6 @@ function line(
   if (metadata !== undefined) built.metadata = { ...metadata };
 
   return built;
-}
-
-/** A step's token counts as a usage object; a count the step lacks is zero, as the store has no absent count. */
-function usageOf(step: Step): TokenUsage {
-  const metrics = step.metrics ?? {};
-
-  return {
-    input_tokens: metrics.input_tokens ?? 0,
-    cached_input_tokens: metrics.cache_read_tokens ?? 0,
-    cache_write_input_tokens: metrics.cache_write_tokens ?? 0,
-    output_tokens: metrics.output_tokens ?? 0,
-    reasoning_output_tokens: metrics.reasoning_tokens ?? 0,
-    total_tokens: (metrics.input_tokens ?? 0) + (metrics.output_tokens ?? 0),
-  };
 }
 
 // One timestamp per line of a step (its items and its usage record, as planned), the time of what the line
@@ -975,6 +1047,18 @@ class Body {
       thread_token_usage: usage,
     });
     this.#lines.put(line(TOKEN_USAGE, timestamp, payload), planned, { fresh: kept === undefined });
+    if (kept === undefined) this.#placeTokenCount(usage, planned, timestamp);
+  }
+
+  // Codex seeds its token info on resume from the last token_count event (`last_token_info_from_rollout`) and its
+  // compaction predicate reads that count, so a fresh response carries the event after its usage record, the
+  // response's usage as the last; the thread total is settled in the final pass. A kept response's event is a kept
+  // context line, carried as read.
+  #placeTokenCount(usage: TokenUsage, planned: PlannedLine, timestamp: string): void {
+    const payload = exemplarPayload(this.#profile, TOKEN_COUNT_EXEMPLAR);
+    const info = isJsonObject(payload.info) ? payload.info : {};
+    payload.info = { ...info, total_token_usage: { ...usage }, last_token_usage: { ...usage } };
+    this.#lines.put(line(EVENT_MSG, timestamp, payload), planned, { fresh: true });
   }
 
   // The window chain and the history numbers are placeholders until the final pass.
@@ -1066,6 +1150,22 @@ function admitted(document: SessionDocument): string | undefined {
   return last.model;
 }
 
+// A settings event's cwd and workspace roots under the target workspace, the roots that named the old cwd moved
+// with it as session_meta's are.
+function movedSettings(settings: JsonObject, from: JsonValue | undefined, to: string): JsonObject {
+  const roots = Array.isArray(settings.runtime_workspace_roots)
+    ? settings.runtime_workspace_roots
+    : [];
+
+  return {
+    ...settings,
+    cwd: to,
+    runtime_workspace_roots: roots.map((root) =>
+      root === settings.cwd || root === from ? to : root,
+    ),
+  };
+}
+
 // The lines before the body, as planned: session_meta, and the kept context lines the plan keeps, each turn
 // context under the target's workspace and, where it carried the model the trajectory was read with, the model
 // as edited (an edit of the trajectory's model reaches every turn context that carried it).
@@ -1088,6 +1188,15 @@ function placeHead(
     if (entry.type === TURN_CONTEXT) {
       payload.cwd = settled.workspace;
       if (payload.model === readModel && settled.model !== undefined) payload.model = settled.model;
+    }
+    // Codex resumes in the cwd of the last settings event it finds, before session_meta's, so a moved session
+    // moves it too (`resumed_thread_settings` in the history crate).
+    if (
+      entry.type === EVENT_MSG &&
+      payload.type === THREAD_SETTINGS_APPLIED &&
+      isJsonObject(payload.thread_settings)
+    ) {
+      payload.thread_settings = movedSettings(payload.thread_settings, meta.cwd, settled.workspace);
     }
 
     lines.put({ ...jsonOf(entry), payload }, planned, KEPT);

@@ -13,14 +13,51 @@ import { startRecorder } from "../../recorder/server.ts";
 import { messageOf } from "../../shared/error.ts";
 import { checkNetwork, describeCheck, fenceHolds } from "../fence/control/network.ts";
 import type { NetworkCheck } from "../fence/select/records.ts";
-import type { InsideInput, InsideRecorder, InsideResult } from "./records.ts";
+import type { InsideInput, InsideRecorder, InsideResult, SandboxPaths } from "./records.ts";
 import { SANDBOX_SCRIPTS } from "./util.ts";
+
+// The harness starts from the sandbox's environment, never the caller's, so a profile reads the same whoever built it:
+// a variable of the caller's once reached a request's billing header. PATH and the temp directory alone are the machine's.
+const LOCALE = "C.UTF-8";
+const TERMINAL = "dumb";
+// The caller's temp directory stays, one place for both runs of a build: a harness may print a temp path, and one
+// under the sandbox's own root would differ between the two runs with no rule to name it.
+const TEMP_VARIABLES = ["TMPDIR", "TMP", "TEMP"] as const;
 
 function harnessNamed(name: string): Harness {
   const harness = HARNESSES.find((candidate) => candidate.name === name);
   if (harness === undefined) throw new Error(`no harness named ${name}`);
 
   return harness;
+}
+
+/** The environment the harness process starts from: the machine's PATH and temp directory, the sandbox's paths with a fixed locale and terminal, then the plug-in's own variables and the run's switches over them. */
+export function harnessEnvironment(
+  machine: Readonly<Record<string, string | undefined>>,
+  paths: SandboxPaths,
+  own: Readonly<Record<string, string>>,
+  switches: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const temp = TEMP_VARIABLES.flatMap((name) =>
+    machine[name] === undefined ? [] : [[name, machine[name]]],
+  );
+
+  return {
+    PATH: machine.PATH ?? "",
+    ...Object.fromEntries(temp),
+    HOME: paths.osHome,
+    XDG_CONFIG_HOME: paths.configDir,
+    LANG: LOCALE,
+    TERM: TERMINAL,
+    ...own,
+    ...switches,
+  };
+}
+
+// The launchers spawn with process.env, so it is replaced whole rather than handed to each.
+function replaceEnvironment(environment: Readonly<Record<string, string>>): void {
+  for (const key of Object.keys(process.env)) delete process.env[key];
+  Object.assign(process.env, environment);
 }
 
 // The recorder is on record from the moment it starts, so a plug-in that throws after it leaves its log readable.
@@ -30,11 +67,12 @@ async function drive(
   check: NetworkCheck | undefined,
 ): Promise<InsideResult> {
   const harness = harnessNamed(input.harness);
-  const { home, osHome, workspace, configDir } = input.paths;
+  const { home, osHome, workspace } = input.paths;
   await using recorder = await startRecorder({
     directory: input.logDirectory,
     harness: { name: input.harness, version: input.binary.version },
     turns: input.run.turns,
+    callsBefore: input.callsBefore,
   });
   const started: InsideRecorder = { url: recorder.url, log: recorder.log, check };
 
@@ -46,7 +84,7 @@ async function drive(
       workspace,
       model: input.model,
     });
-    Object.assign(process.env, { HOME: osHome, XDG_CONFIG_HOME: configDir }, env, input.env);
+    replaceEnvironment(harnessEnvironment(process.env, input.paths, env, input.env));
 
     const { turn, sessionId } = input.run;
     const binary = input.binary;

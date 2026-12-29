@@ -285,13 +285,13 @@ export interface ApiRequestShapeRow extends StoreRow {
   };
 }
 
-/** A sent message no chain row holds verbatim, stored once by its hash. */
+/** A sent message no chain row holds verbatim, stored once by its hash; its content a string or blocks, as the API takes either. */
 export interface ApiRequestBlobRow extends StoreRow {
   readonly type: "api-request-blob";
   readonly hash: string;
   readonly message: {
     readonly role: string;
-    readonly content: readonly Block[];
+    readonly content: string | readonly Block[];
   };
 }
 

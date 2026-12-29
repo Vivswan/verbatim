@@ -98,6 +98,7 @@ export interface InsideInput {
   readonly logDirectory: string;
   readonly env: Readonly<Record<string, string>>;
   readonly run: RunInput;
+  readonly callsBefore: number;
 }
 
 /** The recorder as it ran inside: its origin, its log, and the control passed before it started. */

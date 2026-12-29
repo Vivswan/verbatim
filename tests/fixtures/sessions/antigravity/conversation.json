@@ -14,7 +14,33 @@
     "project_id": "default-cli-project"
   },
   "tables": {
-    "gen_metadata": [],
+    "gen_metadata": [
+      {
+        "idx": 0,
+        "data": "CikYvQoiCAi9ChCwCRgomgELcHJvYmUtbW9kZWyqAQtwcm9iZS1tb2RlbBIBAQ==",
+        "size": 46
+      },
+      {
+        "idx": 1,
+        "data": "CikYvQoiCAi9ChCwCRgomgELcHJvYmUtbW9kZWyqAQtwcm9iZS1tb2RlbBIBAw==",
+        "size": 46
+      },
+      {
+        "idx": 2,
+        "data": "CikYvQoiCAi9ChCwCRgomgELcHJvYmUtbW9kZWyqAQtwcm9iZS1tb2RlbBIBBQ==",
+        "size": 46
+      },
+      {
+        "idx": 3,
+        "data": "CikYvQoiCAi9ChCwCRgomgELcHJvYmUtbW9kZWyqAQtwcm9iZS1tb2RlbBIBCQ==",
+        "size": 46
+      },
+      {
+        "idx": 4,
+        "data": "CikYvQoiCAi9ChCwCRgomgELcHJvYmUtbW9kZWyqAQtwcm9iZS1tb2RlbBIBCg==",
+        "size": 46
+      }
+    ],
     "executor_metadata": [],
     "parent_references": [],
     "battle_mode_infos": []

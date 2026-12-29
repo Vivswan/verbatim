@@ -21,7 +21,8 @@ export interface DiffOptions {
   readonly placeOf?: (entry: DiffEntry) => string | undefined;
 }
 
-function pathOf(keys: readonly (string | number)[]): string {
+/** A key path as the report prints it: `input[3].id`, `client_metadata.turn_id`. */
+export function pathOf(keys: readonly (string | number)[]): string {
   return keys
     .map((key, index) => {
       if (typeof key === "number") return `[${key}]`;

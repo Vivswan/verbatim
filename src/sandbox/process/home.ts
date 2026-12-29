@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Placement } from "../../harnesses/contract/records.ts";
 import type { ProbeFile } from "../../profile/probe/runner/records.ts";
+import { within } from "../../shared/fs.ts";
 import type { HomeLayout, SandboxPaths } from "./records.ts";
-import { resolveInside, within } from "./util.ts";
+import { resolveInside } from "./util.ts";
 
 const ROOT_PREFIX = "verbatim-sandbox-";
 const OS_HOME_DIR = "home";

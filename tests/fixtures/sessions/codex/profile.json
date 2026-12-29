@@ -365,7 +365,26 @@
         "window_id": "",
         "compaction_response_id": "",
         "latest_token_usage_record": null,
-        "resume_metadata": null
+        "resume_metadata": {
+          "dynamic_tools": {
+            "thread_id": "",
+            "tools": []
+          },
+          "multi_agent_version": "v1",
+          "last_started_turn_id": "",
+          "turn_attribution": {
+            "turn_id": "",
+            "turn_trigger": "exec",
+            "parent_turn_id": null,
+            "initiating_agent_path": null,
+            "root_turn_id": ""
+          },
+          "previous_turn_settings": {
+            "model": "example-model",
+            "comp_hash": null,
+            "realtime_active": false
+          }
+        }
       }
     },
     "response_item.message.developer": {
@@ -516,6 +535,45 @@
           }
         }
       }
+    },
+    "event_msg.token_count": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "event_msg",
+      "payload": {
+        "type": "token_count",
+        "info": {
+          "total_token_usage": {
+            "input_tokens": 120,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 8,
+            "reasoning_output_tokens": 0,
+            "total_tokens": 128
+          },
+          "last_token_usage": {
+            "input_tokens": 120,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 8,
+            "reasoning_output_tokens": 0,
+            "total_tokens": 128
+          },
+          "last_usage_includes_reasoning": false,
+          "model_context_window": 258400
+        },
+        "rate_limits": {
+          "limit_id": "",
+          "limit_name": null,
+          "primary": null,
+          "secondary": null,
+          "credits": null,
+          "individual_limit": null,
+          "spend_control_reached": null,
+          "plan_type": null,
+          "rate_limit_reached_type": null
+        }
+      }
     }
   },
   "side_calls": [],
@@ -526,5 +584,6 @@
     "open": [],
     "unverified": [],
     "settled": []
-  }
+  },
+  "unstable_leaves": []
 }

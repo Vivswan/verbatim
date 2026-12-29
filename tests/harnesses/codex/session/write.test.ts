@@ -51,6 +51,7 @@ import {
   INSTRUCTIONS_TAG,
   inserting,
   items,
+  type Line,
   linesOf,
   NEXT_TURN,
   PLACEMENT,
@@ -130,6 +131,12 @@ test("a start with an offset across midnight names the file by its UTC day and c
     );
     await runCase(join(home, "past"), withStart("9999-12-31T23:59:59-02:00"), ["start_time"]);
     await runCase(join(home, "text"), withStart("not-a-timestamp"), ["start_time"]);
+    // Codex reads the start back in milliseconds and takes a count before 2020 as seconds, so one millisecond
+    // before 1969-09-26T12:49:58.772Z leaves its calendar on resume (measured on the binary); the edge resumes.
+    const edge = await writeInto(join(home, "edge"), withStart("1969-09-26T12:49:58.772Z"));
+
+    expect(relative(join(home, "edge"), edge.path)).toMatch(/^sessions\/1969\/09\/26\//);
+    await runCase(join(home, "early"), withStart("1969-09-26T12:49:58.771Z"), ["start_time"]);
   });
 });
 
@@ -183,6 +190,43 @@ test("a rollout written for another workspace changes the cwd of session_meta, t
   });
 });
 
+// Codex resumes in the cwd of the last settings event before session_meta's, so a kept one moves with the session.
+test("a kept thread_settings_applied event moves its cwd and the root that was it to the other workspace", async () => {
+  const document = await read(join(FIXTURES, "second-turn.jsonl"));
+  const [record] = document.trajectory.extensions;
+  if (record === undefined) throw new Error("the fixture keeps no record");
+
+  const rollout = (record.extension.data as unknown as { rollout: { lines: Line[] } }).rollout;
+  const context = rollout.lines.find((line) => line.type === "turn_context");
+  if (context === undefined) throw new Error("the fixture keeps no turn context");
+
+  rollout.lines.push({
+    ...context,
+    type: "event_msg",
+    payload: {
+      type: "thread_settings_applied",
+      thread_id: "00000000-0000-4000-8000-000000000002",
+      thread_settings: {
+        model: "example-model",
+        cwd: "/home/example/project",
+        runtime_workspace_roots: ["/home/example/project", "/home/example/shared"],
+      },
+    },
+  } as Line);
+  await withHome(async (home) => {
+    const { lines } = await writeInto(home, document, "/home/example/elsewhere");
+    const settings = lines.find(
+      (line) => line.type === "event_msg" && line.payload.type === "thread_settings_applied",
+    );
+
+    expect(settings?.payload.thread_settings).toEqual({
+      model: "example-model",
+      cwd: "/home/example/elsewhere",
+      runtime_workspace_roots: ["/home/example/elsewhere", "/home/example/shared"],
+    });
+  });
+});
+
 test.each(["text-turn.atif.jsonl", "tool-action.atif.jsonl", "compaction-step.atif.jsonl"])(
   "from(to(%s)) keeps every step of a trajectory from elsewhere, built from the profile's exemplars",
   async (name) => {
@@ -220,11 +264,13 @@ test("a fresh file has the lines resume reads, in the order the harness writes t
       "response_item.message.assistant",
       "response_item.function_call",
       "token_usage_record",
+      "event_msg.token_count",
       "response_item.function_call_output",
       "response_item.message.assistant",
       "token_usage_record",
+      "event_msg.token_count",
     ]);
-    expect(lines.map((line) => line.ordinal)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(lines.map((line) => line.ordinal)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(lines[0]?.payload).toMatchObject({
       id: sessionId,
       session_id: sessionId,
@@ -240,7 +286,14 @@ test("a fresh file has the lines resume reads, in the order the harness writes t
       arguments: '{"command":"ls"}',
       call_id: "call-1",
     });
-    expect(lines[6]?.payload).toMatchObject({ call_id: "call-1", output: "README.md\n" });
+    expect(lines[6]?.payload).toMatchObject({
+      type: "token_count",
+      info: { last_token_usage: { total_tokens: 49 }, total_token_usage: { total_tokens: 49 } },
+    });
+    expect(lines[7]?.payload).toMatchObject({ call_id: "call-1", output: "README.md\n" });
+    expect(lines[10]?.payload).toMatchObject({
+      info: { last_token_usage: { total_tokens: 68 }, total_token_usage: { total_tokens: 117 } },
+    });
     expect(usage[0]).toMatchObject({
       thread_id: sessionId,
       session_id: sessionId,
@@ -435,12 +488,12 @@ test("fresh steps appended to a read rollout land after its trailing context lin
     const back = await read(path);
 
     expect(tail).toEqual([
-      "event_msg.token_count",
       "event_msg.task_complete",
       "turn_context",
       "response_item.message",
       "response_item.message",
       "token_usage_record",
+      "event_msg.token_count",
     ]);
     expect(back.trajectory.trajectories[0]?.steps[4]?.metrics?.response_id).toBe("resp_0001");
     expect(back.trajectory.trajectories[0]?.steps[6]?.metrics?.input_tokens).toBe(5);
@@ -531,6 +584,58 @@ test("a fresh compaction carries the thread's first window and its last usage re
       first_window_id: "00000000-0000-4000-8000-0000000000a5",
       latest_token_usage_record: { response_id: "resp_0003" },
     });
+    // Codex replays a compaction only with resume metadata it can read: the thread's id in its typed field, no
+    // running turn when nothing follows, the model of the turn before; and no retained context of the probe's.
+    expect(fresh).toMatchObject({
+      resume_metadata: {
+        dynamic_tools: { thread_id: "00000000-0000-4000-8000-000000000005", tools: [] },
+        last_started_turn_id: null,
+        turn_attribution: null,
+        previous_turn_settings: { model: "example-model" },
+      },
+      retained_context: null,
+    });
+  });
+  // With a turn after it, the turn that was running is the one the turn context after the line opens.
+  const continued = withSteps(extended, (steps) => [
+    ...steps,
+    { source: "user", content: [{ type: "text", text: "Go on." }] },
+  ]);
+  await withHome(async (home) => {
+    const { lines } = await writeInto(home, continued);
+    const at = lines.findLastIndex((line) => line.type === "compacted");
+    const turn = lines.slice(at + 1).find((line) => line.type === "turn_context")?.payload.turn_id;
+
+    expect(typeof turn).toBe("string");
+    expect(lines[at]?.payload.resume_metadata).toMatchObject({
+      last_started_turn_id: turn,
+      turn_attribution: { turn_id: turn, root_turn_id: turn, turn_trigger: "exec" },
+    });
+  });
+});
+
+// Codex seeds its token info on resume from the last token_count event and compacts past its count, so each fresh
+// response's usage record is followed by one carrying that usage as the last and the thread total so far.
+test("a fresh response's usage record is followed by a token_count event with its usage, the thread total, and the exemplar's window", async () => {
+  const document = withModel(foreign("compaction-step.atif.jsonl"), "example-model");
+  await withHome(async (home) => {
+    const { lines } = await writeInto(home, document);
+    const pairs = lines.flatMap((line, index) =>
+      line.type === "token_usage_record" ? [[line, lines[index + 1]] as const] : [],
+    );
+
+    expect(pairs.length).toBeGreaterThan(0);
+    for (const [record, next] of pairs) {
+      expect(next?.type).toBe("event_msg");
+      expect(next?.payload).toMatchObject({
+        type: "token_count",
+        info: {
+          last_token_usage: record.payload.usage,
+          total_token_usage: record.payload.thread_token_usage,
+          model_context_window: 258400,
+        },
+      });
+    }
   });
 });
 
@@ -678,7 +783,7 @@ test("a fresh turn prepended to a kept rollout lands whole before the first kept
   ]);
   await withHome(async (home) => {
     const { lines } = await writeInto(home, prepended);
-    const head = lines.slice(0, 5);
+    const head = lines.slice(0, 6);
     const turnId = head[1]?.payload.turn_id;
 
     expect(head.map((line) => line.type)).toEqual([
@@ -687,9 +792,10 @@ test("a fresh turn prepended to a kept rollout lands whole before the first kept
       "response_item",
       "response_item",
       "token_usage_record",
+      "event_msg",
     ]);
     expect(head[4]?.payload).toMatchObject({ turn_id: turnId, root_turn_id: turnId });
-    expect(lines[5]?.payload.type).toBe("task_started");
+    expect(lines[6]?.payload.type).toBe("task_started");
   });
 });
 

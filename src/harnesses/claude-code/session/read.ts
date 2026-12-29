@@ -25,7 +25,6 @@ import {
 } from "../../../atif/document/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { messageOf } from "../../../shared/error.ts";
-import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import {
@@ -56,7 +55,7 @@ import {
 import { resultDigest } from "../store/hash.ts";
 import { fragmentFormsOf, identityOf, partsOfContent, type ReadPart } from "../store/parts.ts";
 import { type Line, readRows, StoreError } from "../store/rows.ts";
-import { locateSession } from "./locate.ts";
+import { sessionFile } from "./locate.ts";
 
 const SUBAGENT_REASON = "subagent";
 
@@ -707,7 +706,7 @@ export function readSession(path: string): SessionDocument {
  * @throws {Error} the id is not a UUID, or the file is there and is not a session this version writes
  */
 export async function readById(home: string, id: string): Promise<SessionDocument | undefined> {
-  const path = locateSession(home, id);
+  const path = sessionFile(home, id);
 
-  return isPresent(path) ? readSession(path) : undefined;
+  return path === undefined ? undefined : readSession(path);
 }

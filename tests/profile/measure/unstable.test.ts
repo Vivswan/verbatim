@@ -151,10 +151,8 @@ test("the earlier rule wins where two hold the place", () => {
   });
 });
 
-test("the namer refuses a place no rule owns, quoting both runs' slices, the inserted text included", () => {
+test("the namer answers nothing for a place no rule owns, the inserted text included", () => {
   const name = spanNamer(RULES);
 
-  expect(() => name(vary(STAMPED, "at 2026-03-04T09:00:07.000Z extra the run"))).toThrow(
-    'the text varied between two runs: "" became "extra ", which no rule names',
-  );
+  expect(name(vary(STAMPED, "at 2026-03-04T09:00:07.000Z extra the run"))).toBeUndefined();
 });

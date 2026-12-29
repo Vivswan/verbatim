@@ -2,9 +2,10 @@
 // sent, and the two bodies are diffed as JSON values, so a provider's spelling kept in an extra counts as much as a
 // word of the prompt. The harness's own run-to-run variation is honored first, by where each piece sits: a system
 // block, or a part of its content list, that differs from the live one only inside the prompt's unstable spans
-// takes the live text before the render, and so does a message text part that differs only inside the spans the
-// two probe runs showed vary in it (a wall clock stamped into the turn). What remains is the open gaps that turn
-// derived off, and the diff a check prints, each leaf headed by the step it came from.
+// takes the live text before the render; a string leaf of the wire at a path the two probe runs showed vary (an id
+// the harness mints at the turn, a wall clock stamped into a message) takes the live text when the two differ only
+// in tokens the plug-in's grammar owns on both sides. What remains is the open gaps that turn derived off, and the
+// diff a check prints, each leaf headed by the step it came from.
 //
 // The step is the alignment's: every message and system block of a request placed in the trajectory, by the origin
 // a derive wrote on it, for a request read off the wire by the origin of the derived request's message it pairs
@@ -18,6 +19,7 @@
 
 import { stepIdAt } from "../../atif/document/model.ts";
 import type { CompactionInfo, Step, TrajectoryWithSteps } from "../../atif/document/records.ts";
+import type { Harness as Plugin } from "../../harnesses/contract/records.ts";
 import {
   callsOrigin,
   type Dialect,
@@ -30,8 +32,8 @@ import {
 } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
-import type { Gap, Span } from "../store/records.ts";
-import { type DiffEntry, renderDiff, structuralDiff } from "./diff.ts";
+import type { Gap } from "../store/records.ts";
+import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "./diff.ts";
 import { type Pair, pairBySequence, type Score } from "./pair.ts";
 import {
   agrees,
@@ -46,7 +48,7 @@ import {
   sameSignature,
 } from "./signature.ts";
 import type { FilledPrompt } from "./slots.ts";
-import { matchesShape, type StableShape, stableShape } from "./unstable.ts";
+import { matchesShape, type StableShape, stableShape, variations } from "./unstable.ts";
 
 // What the two sides of the report are called.
 const LABELS = { before: "derived", after: "live" } as const;
@@ -76,6 +78,10 @@ const BODY_KIND = "body";
 // The key a dialect's refusal names, as its message spells it.
 const REFUSED_KEY = /^request body: ([A-Za-z_][A-Za-z0-9_]*)\b/;
 
+// An index in a printed path, which a leaf pattern spells as `*`; a pattern may open some indices and fix others.
+const INDEX = /\[\d+\]/g;
+const ANY_INDEX = "[*]";
+
 // The Chat dialect joins a content list's texts into the block's text with this; the block is recognized by it.
 const CONTENT_SEPARATOR = "\n\n";
 
@@ -97,14 +103,13 @@ export interface Alignment {
   readonly parts: readonly (readonly (Origin | undefined)[])[];
 }
 
-/**
- * The spans of one live message text part that vary run to run, by the message's and the part's index in the
- * live request; the spans are offsets in the live text.
- */
-export interface UnstablePart {
-  readonly message: number;
-  readonly part: number;
-  readonly unstable: readonly Span[];
+/** The plug-in's grammar of what varies run to run, the one judge of a difference inside an unstable leaf. */
+export type SpanNamer = Pick<Plugin, "unstableSpan">;
+
+/** The wire paths the two probe runs showed vary, exact or with `*` for an index, and the grammar that settles a difference inside one. */
+export interface UnstableLeaves {
+  readonly paths: readonly string[];
+  readonly namer: SpanNamer;
 }
 
 /** A text part of a block's content list, as a dialect keeps it in the block's extras. */
@@ -226,39 +231,62 @@ function alignedSystem(derived: Request, live: Request, prompt: FilledPrompt): R
   return { ...derived, system: exact ?? first };
 }
 
-// The live text stands in for the derived part when the derived text is the live one with anything inside the
-// spans the runs showed vary; a part that is not text on both sides, or a message the derived request lacks, is
-// left as derived and the wire shows the difference.
-function alignedPart(message: Message, live: Message, entry: UnstablePart): Message {
-  const part = message.parts[entry.part];
-  const livePart = live.parts[entry.part];
-  if (part?.type !== "text" || livePart?.type !== "text" || part.text === livePart.text) {
-    return message;
-  }
-
-  const shape = stableShape({ text: livePart.text, unstable: entry.unstable });
-  if (!matchesShape(part.text, shape)) return message;
-
-  const parts = message.parts.map((each, index) =>
-    index === entry.part ? { ...each, text: livePart.text } : each,
-  );
-
-  return { ...message, parts };
+/** A printed path with every index opened to `*`: the pattern a profile keeps for a varying leaf. */
+export function leafPattern(path: string): string {
+  return path.replaceAll(INDEX, ANY_INDEX);
 }
 
-function alignedMessages(derived: Request, live: Request, parts: readonly UnstablePart[]): Request {
-  if (parts.length === 0) return derived;
+/** Whether a printed path is the pattern, each index of the path its own or under a `*`. */
+export function leafMatches(path: string, pattern: string): boolean {
+  const source = RegExp.escape(pattern).replaceAll("\\[\\*\\]", "\\[\\d+\\]");
 
-  const messages = [...(derived.messages ?? [])];
-  for (const entry of parts) {
-    const message = messages[entry.message];
-    const liveMessage = live.messages?.[entry.message];
-    if (message === undefined || liveMessage === undefined) continue;
+  return new RegExp(`^${source}$`).test(path);
+}
 
-    messages[entry.message] = alignedPart(message, liveMessage, entry);
+// Whether every place the two texts disagree is a token the grammar owns on both sides.
+function ownedThroughout(derived: string, live: string, namer: SpanNamer): boolean {
+  return variations(derived, live).every(
+    (pair) =>
+      namer.unstableSpan({
+        first: { text: derived, span: pair.first },
+        second: { text: live, span: pair.second },
+      }) !== undefined,
+  );
+}
+
+// The live text stands in for a derived string leaf at a path the runs showed vary, when the two differ only in
+// tokens the grammar owns on both sides; any other leaf, and any difference of shape, is left as derived and the
+// wire shows it.
+function alignedLeaves(
+  derived: JsonValue,
+  live: JsonValue | undefined,
+  keys: readonly (string | number)[],
+  leaves: readonly string[],
+  namer: SpanNamer,
+): JsonValue {
+  if (typeof derived === "string" && typeof live === "string") {
+    const path = pathOf(keys);
+    if (derived === live || !leaves.some((pattern) => leafMatches(path, pattern))) return derived;
+
+    return ownedThroughout(derived, live, namer) ? live : derived;
   }
 
-  return { ...derived, messages };
+  if (Array.isArray(derived) && Array.isArray(live)) {
+    return derived.map((item, index) =>
+      alignedLeaves(item, live[index], [...keys, index], leaves, namer),
+    );
+  }
+
+  if (isJsonObject(derived) && isJsonObject(live)) {
+    return Object.fromEntries(
+      Object.entries(derived).map(([key, value]) => [
+        key,
+        alignedLeaves(value, live[key], [...keys, key], leaves, namer),
+      ]),
+    );
+  }
+
+  return derived;
 }
 
 // The dialect's two directions, each a refusal instead of a throw: this comparison decides derived_exact and prints
@@ -726,7 +754,7 @@ function placeAt(alignment: Alignment, site: WireSite): string | undefined {
  * Compare a filled derived request with the bytes the harness sent, on the wire.
  *
  * @param live - the live request as the recorder parsed it, and the body it parsed
- * @param parts - the message text parts the two probe runs showed vary, with their spans; none for one run alone
+ * @param unstable - the leaves the two runs showed vary, none where one run is all there is, and the grammar settling a difference inside one
  * @param alignment - where the derived request's blocks and messages came from, which heads each leaf of the report
  * @returns empty everywhere when they agree; a derived request the dialect refuses to render or to read back is one
  *   entry and one gap on the key the refusal names, else on the body
@@ -737,7 +765,7 @@ export function compareRequests(
   live: { readonly request: Request; readonly body: string },
   prompt: FilledPrompt,
   dialect: Dialect,
-  parts: readonly UnstablePart[],
+  unstable: UnstableLeaves,
   alignment: Alignment,
 ): Remainder {
   const liveWire = JSON.parse(live.body) as JsonValue;
@@ -747,12 +775,10 @@ export function compareRequests(
   const seen = parsed(wire, dialect, derived.harness);
   if (typeof seen === "string") return refused(seen, wire, liveWire);
 
-  const aligned = rendered(
-    alignedMessages(alignedSystem(seen, live.request, prompt), live.request, parts),
-    dialect,
-  );
-  if (typeof aligned === "string") return refused(aligned, wire, liveWire);
+  const system = rendered(alignedSystem(seen, live.request, prompt), dialect);
+  if (typeof system === "string") return refused(system, wire, liveWire);
 
+  const aligned = alignedLeaves(system, liveWire, [], unstable.paths, unstable.namer);
   const entries = structuralDiff(aligned, liveWire);
   const siteOf = dialect.sites(derived);
   const placeOf = (entry: DiffEntry): string | undefined => {

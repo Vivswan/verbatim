@@ -29,7 +29,13 @@ import type {
   TrajectoryMetadata,
   TrajectoryRow,
 } from "../harness/records.ts";
-import { EXEMPLAR, HARNESS_NAME, TRAJECTORY_META, UUID_SOURCE } from "../harness/records.ts";
+import {
+  CONVERSATION_ID_GRAMMAR,
+  EXEMPLAR,
+  HARNESS_NAME,
+  TRAJECTORY_META,
+  UUID_SOURCE,
+} from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { writeConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
@@ -42,7 +48,7 @@ import { isoToTimestamp } from "./util.ts";
 /** The project agy files a CLI conversation under when the metadata names none. */
 const DEFAULT_PROJECT = "default-cli-project";
 
-/** A whole string that is a UUID, the only id the writer keeps as given. */
+/** A whole string that is a UUID, the grammar of agy's own trajectory ids, the one kind the writer keeps as given. */
 const UUID = new RegExp(`^${UUID_SOURCE}$`, "i");
 
 /** Decoded protobuf fields under construction. */
@@ -88,13 +94,16 @@ function verified(trajectory: TrajectoryWithSteps, conversation: Conversation): 
 
 /**
  * The conversation id a document's session goes by, as the writer names it: its session id, else its trajectory id,
- * whichever is a UUID; none when neither is, and the writer mints one.
+ * whichever is one plain path segment, the grammar agy 1.6.5 resumes whether or not it is a UUID; none when neither
+ * is, and the writer mints one.
  */
 export function conversationIdOf(trajectory: TrajectoryWithSteps): string | undefined {
   const session = trajectory.session_id ?? "";
-  if (UUID.test(session)) return session;
+  if (CONVERSATION_ID_GRAMMAR.test(session)) return session;
 
-  return UUID.test(trajectory.trajectory_id) ? trajectory.trajectory_id : undefined;
+  return CONVERSATION_ID_GRAMMAR.test(trajectory.trajectory_id)
+    ? trajectory.trajectory_id
+    : undefined;
 }
 
 function identityOf(trajectory: TrajectoryWithSteps): Identity {

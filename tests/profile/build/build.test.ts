@@ -6,6 +6,8 @@
 // it, and an unstable span named by a kind of the build's own instead of the plug-in's would have no row in
 // GAPS.md to match.
 import { beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import {
   type Binary,
@@ -26,16 +28,17 @@ import {
   type BuildInput,
   buildProfile,
   inDocumentOrder,
-  namedSpans,
-  variedParts,
+  namePlaces,
+  promptSpans,
+  type RunBody,
+  variedLeaves,
 } from "../../../src/profile/build/build.ts";
-import type { SlotValues } from "../../../src/profile/measure/slots.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
 import type { Gap, NamedSpan, Profile, Variation } from "../../../src/profile/store/records.ts";
-import type { Request } from "../../../src/request/records.ts";
+import type { JsonObject } from "../../../src/shared/json.ts";
 import { settledFieldVerdicts } from "../../e2e/helpers/gaps.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
 import { gapRows, refusedBullets } from "../../helpers/gaps_rows.ts";
@@ -68,6 +71,16 @@ const ASKED = [
 // A plug-in whose one grammar is a clock, built from the production classifier.
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 const clockNaming = { unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]) };
+// The example's script minting a `metadata.user_id` at every call, and the grammar that owns such an id.
+const MINTING_SCRIPT = resolve(import.meta.dir, "minting_example.ts");
+const MINTED_LEAF = "metadata.user_id";
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+// Every probe turn, labelled as the build labels it; each of the example's draws a call.
+const PROBE_TURNS = example.probe.flatMap((suite) =>
+  suite.steps
+    .filter((step) => step.type !== "model")
+    .map((turn, at) => `${suite.name} ${turn.type} turn ${at + 1}`),
+);
 // Every compact turn the build derives, in build order: each probe suite's, by its place among the suite's turns,
 // then the writer's suite's, one per member.
 const COMPACT_TURNS = [
@@ -167,11 +180,26 @@ function failingFill(): Harness {
 
   return {
     ...example,
-    slotSite: (_name, value) => (derived ? undefined : { before: "", text: value }),
+    slotSite: (_name, value) => (derived ? [] : [{ before: "", text: value }]),
     deriveRequest: (document, profile, turn, placement, slots) => {
       derived = true;
 
       return example.deriveRequest(document, profile, turn, placement, slots);
+    },
+  };
+}
+
+// The example as a harness that mints a wire id at the turn: its binary is the minting script, its grammar owns
+// the id, and its derive mints one of its own where the script's stands, as a derive of such a harness must.
+function mintingExample(): Harness {
+  return {
+    ...example,
+    unstableSpan: spanNamer([{ pattern: UUID, kind: "minted-id" }]),
+    deriveRequest: (document, profile, turn, placement, slots) => {
+      const derived = example.deriveRequest(document, profile, turn, placement, slots);
+      const extras = { ...derived.params.extras, metadata: { user_id: randomUUID() } };
+
+      return { ...derived, params: { ...derived.params, extras } };
     },
   };
 }
@@ -190,6 +218,7 @@ test.concurrent(
     expect(profile.derived_exact).toBe(true);
     expect(profile.harness).toEqual({ name: "example", version: binary.version });
     expect(profile.prompt).toEqual({ text: EXAMPLE_PROMPT, slots: [], unstable: [] });
+    expect(profile.unstable_leaves).toEqual([]);
     expect(profile.tools).toEqual(EXAMPLE_TOOLS);
     expect(profile.wrapping.compaction_prompt).toBe(EXAMPLE_COMPACTION_PROMPT);
     expect(profile.request.turn).toMatchObject({ model: "{model}", system: EXAMPLE_PROMPT });
@@ -265,6 +294,33 @@ test.concurrent(
 
     expect(profile.derived_exact).toBe(false);
     expect([...new Set(profile.gaps.open.map((gap) => gap.kind))]).toEqual(["max_tokens"]);
+  },
+  BUILD_CAP,
+);
+
+// The two probe runs vary in the minted leaf alone, so the profile keeps its pattern and names each probe turn's
+// variation by the grammar's kind; the writer's suite runs once, so its turns differ from the derive in that leaf
+// with no second run to measure against, and are judged by the pattern the probe runs left, as `request --check`
+// judges a turn after the build. A path of the build's own that read the leaf as a difference would open every
+// writer member on the wire key.
+test.concurrent(
+  "a wire id the harness mints at every call is the grammar's kind under unstable, once per probe turn, and nothing under open: the writer's suite is judged by the leaves the two probe runs measured, as the probe suites are",
+  async () => {
+    const profile = await buildProfile({
+      ...input(mintingExample()),
+      binary: { path: MINTING_SCRIPT, version: binary.version },
+    });
+
+    expect(profile.derived_exact).toBe(true);
+    expect(profile.unstable_leaves).toEqual([MINTED_LEAF]);
+    expect(profile.gaps.open).toEqual([]);
+    expect(profile.gaps.settled).toEqual([SETTLED]);
+    expect(profile.gaps.unstable.map((gap) => gap.kind)).toEqual(
+      PROBE_TURNS.map(() => "minted-id"),
+    );
+    expect(profile.gaps.unstable.map((gap) => gap.note.split("[0:36] ")[0])).toEqual(
+      PROBE_TURNS.map((label) => `${label}: ${MINTED_LEAF}`),
+    );
   },
   BUILD_CAP,
 );
@@ -466,7 +522,7 @@ test.concurrent.each([
 );
 
 // A plug-in whose one grammar is a clock: the token around a span is the run of digits and colons holding it.
-test("the places two texts disagree come back as the tokens the plug-in owns, one token once; the example owns none and refuses quoting both runs", () => {
+test("the places two texts disagree come back as the tokens the plug-in owns, one token once, the rest as given; a prompt varying where no rule names it refuses quoting both runs", () => {
   const first = "at 10:00:07 the run began at 10:00:07";
   const second = "at 10:00:12 the run began at 10:00:59";
   const pairs = [
@@ -475,52 +531,83 @@ test("the places two texts disagree come back as the tokens the plug-in owns, on
     { first: { start: 35, end: 37 }, second: { start: 35, end: 37 } },
   ];
 
-  expect(namedSpans(clockNaming, first, second, pairs)).toEqual([
-    { start: 3, end: 11, kind: "stamp" },
-    { start: 29, end: 37, kind: "stamp" },
-  ]);
-  expect(() => namedSpans(example, first, second, pairs)).toThrow(
+  expect(namePlaces(clockNaming, first, second, pairs)).toEqual({
+    named: [
+      { start: 3, end: 11, kind: "stamp" },
+      { start: 29, end: 37, kind: "stamp" },
+    ],
+    unnamed: [],
+  });
+  expect(namePlaces(example, first, second, pairs).unnamed).toHaveLength(3);
+  expect(() => promptSpans(example, first, second)).toThrow(
     'the text varied between two runs: "07" became "12", which no rule names',
   );
 });
 
-test("two runs' message parts carry the token the plug-in owns around what varied, in the first live text's offsets; a path and a brace word are no variation, two slots at one place open to the whole value; equal and non-text parts carry none", () => {
-  const request = (text: string): Request => ({
-    harness: { name: "example", version: "1.0.0" },
-    model: "probe-model",
+test("two runs' wire leaves name the owned token around what varied, in the first live text's offsets; a path, a session id, and a brace word are no variation; two slots at one place open to the whole value; other leaves carry none", () => {
+  const body = (text: string): JsonObject => ({
     messages: [
-      { role: "user", parts: [{ type: "text", text: "Say hello." }] },
+      { role: "user", content: "Say hello." },
       {
         role: "user",
-        parts: [
-          { type: "tool_result", call_id: "call_1", parts: [{ type: "text", text }] },
+        content: [
+          { type: "tool_result", content: text },
           { type: "text", text },
         ],
       },
     ],
-    params: {},
   });
-
-  const run = (text: string, workspace: string): { request: Request; values: SlotValues } => ({
-    request: request(text),
+  const run = (text: string, workspace: string, sessionId = ""): RunBody => ({
+    body: body(text),
     values: { cwd: workspace },
+    sessionId,
   });
   const one = "/tmp/verbatim-sandbox-a1/workspace";
   const two = "/tmp/verbatim-sandbox-b22/workspace";
   const first = `Working in ${one}. The current local time is 10:00:07.`;
   const clock = { start: first.indexOf("10:00:07"), end: first.indexOf("10:00:07") + 8 };
+  const stamp = { ...clock, kind: "stamp" };
 
   expect(
-    variedParts(
+    variedLeaves(
       clockNaming,
       run(first, one),
       run(`Working in ${two}. The current local time is 10:00:12.`, two),
     ),
-  ).toEqual([{ message: 1, part: 1, unstable: [clock], named: [{ ...clock, kind: "stamp" }] }]);
+  ).toEqual([
+    { path: "messages[1].content[0].content", text: first, named: [stamp] },
+    { path: "messages[1].content[1].text", text: first, named: [stamp] },
+  ]);
   expect(
-    variedParts(clockNaming, run(`Working in ${one}.`, one), run(`Working in ${two}.`, two)),
+    variedLeaves(clockNaming, run(`Working in ${one}.`, one), run(`Working in ${two}.`, two)),
   ).toEqual([]);
-  expect(variedParts(clockNaming, run("same", one), run("same", two))).toEqual([]);
+  expect(variedLeaves(clockNaming, run("same", one), run("same", two))).toEqual([]);
+  expect(
+    variedLeaves(
+      clockNaming,
+      run("thread s1 at 10:00:07", one, "s1"),
+      run("thread s22 at 10:00:12", two, "s22"),
+    ),
+  ).toEqual([
+    {
+      path: "messages[1].content[0].content",
+      text: "thread s1 at 10:00:07",
+      named: [{ start: 13, end: 21, kind: "stamp" }],
+    },
+    {
+      path: "messages[1].content[1].text",
+      text: "thread s1 at 10:00:07",
+      named: [{ start: 13, end: 21, kind: "stamp" }],
+    },
+  ]);
+  expect(variedLeaves(clockNaming, run("id-abc", one), run("id-xyz", two))).toEqual([]);
+  expect(
+    variedLeaves(
+      clockNaming,
+      { ...run("at 10:00:07", one), body: { messages: [] } },
+      run("at 10:00:12", two),
+    ),
+  ).toEqual([]);
 
   const asIs = {
     unstableSpan: ({ first, second }: Variation): NamedSpan => ({
@@ -530,15 +617,20 @@ test("two runs' message parts carry the token the plug-in owns around what varie
   };
 
   expect(
-    variedParts(asIs, run("id-abc /tmp/run1 end", "/tmp/run1"), {
-      request: request("id-abc /tmp/run22 end"),
+    variedLeaves(asIs, run("id-abc /tmp/run1 end", "/tmp/run1"), {
+      body: body("id-abc /tmp/run22 end"),
       values: { home: "/tmp/run22" },
+      sessionId: "",
     }),
   ).toEqual([
     {
-      message: 1,
-      part: 1,
-      unstable: [{ start: 7, end: 16 }],
+      path: "messages[1].content[0].content",
+      text: "id-abc /tmp/run1 end",
+      named: [{ start: 7, end: 16, kind: "second at 7-17" }],
+    },
+    {
+      path: "messages[1].content[1].text",
+      text: "id-abc /tmp/run1 end",
       named: [{ start: 7, end: 16, kind: "second at 7-17" }],
     },
   ]);
@@ -547,16 +639,20 @@ test("two runs' message parts carry the token the plug-in owns around what varie
   const at = spelled.indexOf("10:00:07");
 
   expect(
-    variedParts(
+    variedLeaves(
       clockNaming,
       run(spelled, one),
       run("Fill {cwd} yourself. The current local time is 10:00:12.", two),
     ),
   ).toEqual([
     {
-      message: 1,
-      part: 1,
-      unstable: [{ start: at, end: at + 8 }],
+      path: "messages[1].content[0].content",
+      text: spelled,
+      named: [{ start: at, end: at + 8, kind: "stamp" }],
+    },
+    {
+      path: "messages[1].content[1].text",
+      text: spelled,
       named: [{ start: at, end: at + 8, kind: "stamp" }],
     },
   ]);

@@ -377,7 +377,7 @@ test("a document with no trajectory exits 1 before a missing profile is reported
   const outcome = await verbatimWith(
     { XDG_CACHE_HOME: cache },
     "to",
-    "antigravity@1.6.4",
+    "antigravity@1.6.5",
     "--atif",
     path,
     "--home",
@@ -400,13 +400,13 @@ const PROFILES: Readonly<Record<string, string>> = {
     import.meta.dir,
     "../../fixtures/sessions/claude-code/profile.json",
   ),
-  "antigravity@1.6.4": resolve(import.meta.dir, "../../fixtures/sessions/antigravity/profile.json"),
+  "antigravity@1.6.5": resolve(import.meta.dir, "../../fixtures/sessions/antigravity/profile.json"),
 };
 const SESSION_ONLY = [{ type: "session", session_id: "sess-only", session: {} }];
 const UNWRITABLE =
   "verbatim to: verbatim cannot write the document: the document holds no trajectory\n";
 
-test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.4"])(
+test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.5"])(
   "a document with no trajectory, with or without a session record, exits 1 with the same message with and without --workspace: %s",
   async (harness) => {
     const profile = PROFILES[harness];

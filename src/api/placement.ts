@@ -13,8 +13,7 @@ import {
 } from "../harnesses/contract/records.ts";
 import type { ProbeFile } from "../profile/probe/runner/records.ts";
 import type { HomeLayout } from "../sandbox/process/records.ts";
-import { within } from "../sandbox/process/util.ts";
-import { isMissing } from "../shared/fs.ts";
+import { isMissing, within } from "../shared/fs.ts";
 
 const ROOT_NAMES: Readonly<Record<keyof Placement, string>> = {
   home: "harness home",
