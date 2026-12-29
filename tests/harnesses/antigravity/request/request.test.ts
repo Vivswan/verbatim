@@ -272,7 +272,7 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
       "verbatim cannot write the document: the document holds no trajectory",
     );
     expect(unwritable(() => deriveRequest(doubled, profile, turn, placement, values))).toBe(
-      "verbatim cannot write the document: antigravity derives one trajectory per conversation; the document has 2",
+      "antigravity cannot write the document: antigravity derives one trajectory per conversation; the document has 2",
     );
     expect(() =>
       deriveRequest(document, uncompacted, { type: "compact" }, placement, values),
