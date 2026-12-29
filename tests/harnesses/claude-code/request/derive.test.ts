@@ -13,7 +13,6 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import type { Block, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
@@ -26,7 +25,6 @@ import { projectSlug } from "../../../../src/harnesses/claude-code/session/locat
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
-import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type {
   Placement,
   SessionDocument,
@@ -46,9 +44,9 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import {
-  FOREIGN_ATIF,
   FULL_SESSION,
   filledProfile,
+  foreignDocument,
   profile,
   SESSION_ID,
   WORKSPACE,
@@ -65,17 +63,6 @@ function derive(
   slots: SlotValues = {},
 ): Request {
   return deriveRequest(document, filledProfile(placement, slots), turn, placement, slots);
-}
-
-// The foreign fixture names no image, so its document travels with no blobs.
-function foreignDocument(): SessionDocument {
-  // The foreign session record's title has no row of this plug-in's (refused by its path, session/round-trip.test.ts);
-  // less it, the document writes.
-  const document = withoutFields(readAtifFile(FOREIGN_ATIF).document, [
-    "sessions[0].session.title",
-  ]);
-
-  return { trajectory: document, blobs: new Map() };
 }
 
 // The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:

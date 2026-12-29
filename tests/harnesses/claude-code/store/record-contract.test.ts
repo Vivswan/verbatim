@@ -6,7 +6,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
-import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import {
@@ -31,9 +30,9 @@ import {
 } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
-  FOREIGN_ATIF,
   FULL_SESSION,
   filledProfile,
+  foreignDocument,
   profile,
   rowsOf,
   SESSION_ID,
@@ -331,10 +330,7 @@ test("an edited compaction summary rewrites the summary row's content under the 
 // The system turn's agent listing is recomputed from the placement's `.claude/agents` and the config directory's
 // beside the bundled entries (GAPS `agents`), as the skill listing is from its SKILL.md files.
 test("an agent under the workspace's .claude/agents is listed in the derived system turn beside the bundled one", async () => {
-  const foreign: SessionDocument = {
-    trajectory: readAtifFile(FOREIGN_ATIF).document,
-    blobs: new Map(),
-  };
+  const foreign = foreignDocument();
   await withScratch((scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");

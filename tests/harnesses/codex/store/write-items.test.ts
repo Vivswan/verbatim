@@ -19,11 +19,12 @@ import { keptAcrossCompaction } from "../../../../src/harnesses/codex/store/item
 import { injectedKinds } from "../../../../src/harnesses/codex/store/plan.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import {
+  SESSION_DERIVED,
   type SessionDocument,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { type JsonObject, withoutKeys } from "../../../../src/shared/json.ts";
 import { without } from "../../census/record-contract.ts";
 import {
   baseStep,
@@ -64,10 +65,23 @@ function idsOf(lines: readonly Line[], type: string, key: string): string[] {
     });
 }
 
+// The foreign fixture less its session record's start, end, and rollup, which the file derives from the steps.
+// The cases below reshape the steps, so a declared record would move off its derivation.
+// That refusal is the session suites' fact, not these cases', which are about ids and rendering.
+function foreignToReshape(): SessionDocument {
+  const given = foreign("text-turn.atif.jsonl");
+  const sessions = given.trajectory.sessions.map((record) => ({
+    ...record,
+    session: withoutKeys(record.session, SESSION_DERIVED),
+  }));
+
+  return { ...given, trajectory: { ...given.trajectory, sessions } };
+}
+
 // The writer's ids are a function of a step's place, so a step inserted before a retained one would mint the id
 // that retained one took at the earlier write; the retained ids are reserved first, and the minted one moves on.
 test("a fresh step inserted before a retained one takes an id of its own, and the retained ids stand in their order", async () => {
-  const given = foreign("text-turn.atif.jsonl");
+  const given = foreignToReshape();
   await withHome(async (home) => {
     const first = await writeInto(join(home, "1"), given);
     const readBack = await read(first.path);
@@ -87,7 +101,7 @@ test("a fresh step inserted before a retained one takes an id of its own, and th
 // The writer mints a usage record's response id and a compaction's response id by the step's place too, so a
 // step inserted before a retained one would mint the id that retained one took; those ids are reserved as well.
 test("a usage record or a compaction inserted before a retained one takes a response id of its own, and the retained one keeps its id at its new place", async () => {
-  const given = foreign("text-turn.atif.jsonl");
+  const given = foreignToReshape();
   const counted = (text: string): Step => ({
     source: "agent",
     content: [{ type: "text", text }],
@@ -127,7 +141,7 @@ test("a usage record or a compaction inserted before a retained one takes a resp
 // A step's own `metrics.response_id` is written as given, so a fresh counted step before it would mint that very
 // id; the given ids are reserved like the ones read from a rollout.
 test("a fresh counted step before a step that names the response id the fresh one would mint takes another id, and the named one stands", async () => {
-  const given = foreign("text-turn.atif.jsonl");
+  const given = foreignToReshape();
   const user = withSteps(given, (steps) =>
     steps.filter((step) => step.source === "user").slice(0, 1),
   );
@@ -162,7 +176,7 @@ test("a fresh counted step before a step that names the response id the fresh on
 // A usage record no response claimed stays a context line the writer writes back as read; it may carry the very
 // id a fresh counted step at its place would mint, so the context lines' ids are reserved like the steps'.
 test("a kept usage record no response claimed keeps its response id, and a fresh counted step at its place takes another", async () => {
-  const given = foreign("text-turn.atif.jsonl");
+  const given = foreignToReshape();
   const user = withSteps(given, (steps) =>
     steps.filter((step) => step.source === "user").slice(0, 1),
   );
@@ -341,7 +355,7 @@ test("a base step a trajectory carries writes as a developer item and is the hea
 });
 
 test("a reasoning part that says nothing about being a summary is the full text: written as content, read back as such", async () => {
-  const document = withSteps(foreign("text-turn.atif.jsonl"), (steps) => [
+  const document = withSteps(foreignToReshape(), (steps) => [
     ...steps,
     {
       source: "agent",
@@ -423,7 +437,7 @@ test("metrics removed from the last response write no usage record; removed from
 });
 
 test("a part the store has no form for is refused by its path, and a profile without the exemplar a step needs by name", async () => {
-  const document = foreign("text-turn.atif.jsonl");
+  const document = foreignToReshape();
   const { exemplars: _exemplars, ...rest } = PROFILE;
   const withoutExemplars = { ...rest, exemplars: {} } as Profile;
   const withData = withSteps(document, (steps) => [

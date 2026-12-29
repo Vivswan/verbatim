@@ -15,7 +15,6 @@ import type {
   TrajectoryWithSteps,
 } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
-import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import {
   isChainRow,
   type Row,
@@ -31,10 +30,10 @@ import {
   AGENT_ID,
   chained,
   derivedSession,
-  FOREIGN_ATIF,
   FULL_HOME,
   FULL_SESSION,
   FULL_SIDECHAIN,
+  foreignDocument,
   profile,
   rowsOf,
   SESSION_ID,
@@ -55,44 +54,13 @@ const LAYOUT =
 const RENDERED_UNFILLED =
   "the fragments render parts the step leaves none for, so the row writes unrendered";
 
-// The session record's title of the foreign fixture, which this plug-in's rows do not carry: refused by its path
-// (shown once below), never dropped in silence.
-const FOREIGN_TITLE = "sessions[0].session.title";
-
-// The foreign fixture names no image, so its document travels with no blobs.
-function foreignAsGiven(): SessionDocument {
-  return { trajectory: readAtifFile(FOREIGN_ATIF).document, blobs: new Map() };
-}
-
-// The foreign document less the session title, so the cases write.
-function foreignDocument(): SessionDocument {
-  const given = foreignAsGiven();
-
-  return { ...given, trajectory: withoutFields(given.trajectory, [FOREIGN_TITLE]) };
-}
-
-// What the store cannot keep of a foreign document: the agent's identity becomes this harness's, and the session
-// record carries nothing: its times and rollup are the file's to derive, and its title has no row of this plug-in's.
+// What the store cannot keep of a foreign document: the agent's identity becomes this harness's.
 function asThisStoreKeepsIt(document: AtifTrajectory): AtifTrajectory {
-  const [trajectory] = document.trajectories;
-  if (trajectory === undefined) throw new Error("no trajectory");
-
-  return {
-    ...document,
-    sessions: document.sessions.map((session) => ({
-      ...session,
-      session: {},
-    })),
-    trajectories: [
-      {
-        ...trajectory,
-        trajectory: {
-          ...trajectory.trajectory,
-          agent: { ...trajectory.trajectory.agent, name: "claude-code", version: "2.1.353" },
-        },
-      },
-    ],
-  };
+  return updateIn(document, ["trajectories", 0, "trajectory", "agent"], (agent) => ({
+    ...agent,
+    name: "claude-code",
+    version: "2.1.353",
+  }));
 }
 
 // The value as read with every agentId its rows carry set to `id`, as the rows of a sidechain of that id carry it.
@@ -140,11 +108,13 @@ test("to(from(s)) writes the session, its sidechain, and the sidechain's meta by
   });
 });
 
-test("from(to(x)) for a document from another harness refuses the session title no row holds by its path, and less it gives the whole document back, plus the namespace", async () => {
+test("from(to(x)) for a document from another harness refuses a session title planted on it by its path, no row holding one, and as given comes back whole under this harness's identity, plus the namespace", async () => {
   const foreign = foreignDocument();
+  // A session record's title has no row of this plug-in's: refused by its path, never dropped in silence.
+  const titled = setIn(foreign, ["trajectory", "sessions", 0, "session", "title"], "A title");
   await withScratch((home) => {
-    expect(() => writeChecked(foreignAsGiven(), profile(), { home, workspace: WORKSPACE })).toThrow(
-      `${FOREIGN_TITLE}: a session record's field the writer carries nowhere in the store`,
+    expect(() => writeChecked(titled, profile(), { home, workspace: WORKSPACE })).toThrow(
+      "sessions[0].session.title: a session record's field the writer carries nowhere in the store",
     );
     const written = writeChecked(foreign, profile(), { home, workspace: WORKSPACE });
     const back = readSession(written.paths[0] ?? "").trajectory;

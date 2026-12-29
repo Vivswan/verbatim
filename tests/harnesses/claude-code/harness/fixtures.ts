@@ -6,8 +6,10 @@ import { copyFileSync, readFileSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { sessionOf } from "../../../../src/api/atif.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   isChainKind,
@@ -68,6 +70,11 @@ export const FULL_SIDECHAIN = join(
 
 /** A hand-authored ATIF document from another harness. */
 export const FOREIGN_ATIF = join(ROOT, "foreign.atif.jsonl");
+
+/** The foreign fixture's document as given, with no blobs, since it names no image. */
+export function foreignDocument(): SessionDocument {
+  return sessionOf(readAtifFile(FOREIGN_ATIF));
+}
 
 /** The hand-authored profile for the fixture's store version. */
 export function profile(): Profile {
