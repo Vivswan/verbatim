@@ -14,7 +14,8 @@ import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts"
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
-import { withoutFields, writeLessRefused } from "../../../../src/harnesses/contract/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
+import { writeLessRefused } from "../../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
 import { locate } from "../../../../src/harnesses/example/session/locate.ts";
 import { parseSessionFile, read } from "../../../../src/harnesses/example/session/read.ts";

@@ -15,10 +15,10 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import {
-  type SessionDocument,
-  type UnsupportedFieldsError,
-  withoutFields,
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
+import type {
+  SessionDocument,
+  UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
 import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";

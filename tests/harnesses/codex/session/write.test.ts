@@ -16,10 +16,8 @@ import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts"
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
-import {
-  UnsupportedFieldsError,
-  withoutFields,
-} from "../../../../src/harnesses/contract/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/records.ts";
 import {
   expectReadsBackAs,
   FIXTURES,

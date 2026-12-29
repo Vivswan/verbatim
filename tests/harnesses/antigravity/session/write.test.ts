@@ -22,10 +22,10 @@ import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   type SessionDocument,
   UnsupportedFieldsError,
-  withoutFields,
 } from "../../../../src/harnesses/contract/records.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";

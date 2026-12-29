@@ -19,7 +19,8 @@ import type {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
-import { type SessionDocument, withoutFields } from "../../../../src/harnesses/contract/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {

@@ -5,14 +5,8 @@
 
 import { munkres } from "munkres";
 import type { AtifTrajectory, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import {
-  type FieldKey,
-  fieldPath,
-  refuseField,
-  refuseWhole,
-  trajectoryKeys,
-  type UnsupportedField,
-} from "../../contract/records.ts";
+import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
+import { refuseField, refuseWhole, type UnsupportedField } from "../../contract/records.ts";
 import { type RowRecord, SESSION_FILE_SUFFIX } from "../harness/records.ts";
 import { recordKeys, recordOfTrajectory, sidechainDestination } from "../store/retained.ts";
 

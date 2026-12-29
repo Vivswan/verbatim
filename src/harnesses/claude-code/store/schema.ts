@@ -6,7 +6,7 @@
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import { pointerSegments } from "../../../atif/schema/validate.ts";
-import { fieldPath } from "../../contract/records.ts";
+import { fieldPath } from "../../contract/paths.ts";
 import schema from "./record.schema.json" with { type: "json" };
 
 const INDEX = /^\d+$/;

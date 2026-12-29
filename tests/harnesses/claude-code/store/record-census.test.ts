@@ -15,12 +15,8 @@ import { unsupportedFields } from "../../../../src/harnesses/claude-code/session
 import schema from "../../../../src/harnesses/claude-code/store/record.schema.json" with {
   type: "json",
 };
-import {
-  type FieldKey,
-  fieldKeys,
-  fieldPath,
-  type SessionDocument,
-} from "../../../../src/harnesses/contract/records.ts";
+import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";

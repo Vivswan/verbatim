@@ -12,15 +12,14 @@ import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
 import { writeAtifV2 } from "../../../atif/v2/write.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
-  fieldPath,
   refusalOf,
   refuseField,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
   type SessionWalk,
-  trajectoryKeys,
   type UnsupportedField,
 } from "../../contract/records.ts";
 import {

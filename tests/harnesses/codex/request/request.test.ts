@@ -27,11 +27,8 @@ import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import { deriveRequest, unstableSpan } from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import {
-  type Placement,
-  type SessionDocument,
-  withoutFields,
-} from "../../../../src/harnesses/contract/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
+import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";

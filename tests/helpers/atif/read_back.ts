@@ -30,11 +30,10 @@ import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import {
   type FieldKey,
   fieldPath,
-  type SessionDocument,
   schemaAt,
-  verbatimHolders,
   withoutFields,
-} from "../../../src/harnesses/contract/records.ts";
+} from "../../../src/harnesses/contract/paths.ts";
+import { type SessionDocument, verbatimHolders } from "../../../src/harnesses/contract/records.ts";
 import { type DiffEntry, renderDiff, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import { compact } from "../../../src/request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";

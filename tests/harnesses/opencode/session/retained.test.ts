@@ -16,10 +16,8 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
+import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import {
-  type FieldKey,
-  fieldKeys,
-  fieldPath,
   type SessionDocument,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";

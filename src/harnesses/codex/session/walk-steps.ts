@@ -14,10 +14,9 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
+import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
   allRefused,
-  type FieldKey,
-  fieldPath,
   refuseField,
   refuseKeys,
   refuseNamespaces,

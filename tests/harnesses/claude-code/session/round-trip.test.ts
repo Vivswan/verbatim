@@ -24,7 +24,8 @@ import {
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
-import { type SessionDocument, withoutFields } from "../../../../src/harnesses/contract/records.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,

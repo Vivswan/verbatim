@@ -31,17 +31,22 @@ import { compareTimestamps } from "../../../atif/document/util.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
-  allRefused,
-  checkMark,
-  DERIVED_HEADER,
   documentKeys,
   type FieldKey,
   fieldPath,
-  foldEmptied,
   keysBefore,
+  pathUnder,
+  rootIndex,
+  trajectoryKeys,
+  withoutFields,
+} from "../../contract/paths.ts";
+import {
+  allRefused,
+  checkMark,
+  DERIVED_HEADER,
+  foldEmptied,
   NON_RECORD_NAMESPACE,
   OWN_HEADER,
-  pathUnder,
   RECORD_KEYS,
   refuseDerived,
   refuseDocumentRecords,
@@ -51,12 +56,9 @@ import {
   refuseLeaves,
   refuseNamespaceKeys,
   refuseNamespaces,
-  rootIndex,
   type SessionWalk,
-  trajectoryKeys,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
-  withoutFields,
 } from "../../contract/records.ts";
 import {
   type Conversation,

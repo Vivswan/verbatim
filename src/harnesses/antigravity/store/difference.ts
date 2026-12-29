@@ -10,7 +10,7 @@
 
 import { compareTimestamps } from "../../../atif/document/util.ts";
 import { isJsonObject, ownValue } from "../../../shared/json.ts";
-import { type FieldKey, schemaAt } from "../../contract/records.ts";
+import { type FieldKey, schemaAt } from "../../contract/paths.ts";
 
 /** The fields a time lives in, compared by instant. */
 const TIME_KEYS = new Set(["start_time", "end_time"]);

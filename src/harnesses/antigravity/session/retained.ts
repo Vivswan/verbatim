@@ -6,7 +6,8 @@
 import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { DERIVED_HEADER, type FieldKey, OWN_HEADER } from "../../contract/records.ts";
+import type { FieldKey } from "../../contract/paths.ts";
+import { DERIVED_HEADER, OWN_HEADER } from "../../contract/records.ts";
 import { type Conversation, STEP_TYPE, type StoredStep } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { stepsOf, trajectoryHeader } from "./read.ts";

@@ -16,11 +16,8 @@ import {
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
-import {
-  type FieldKey,
-  fieldPath,
-  type SessionDocument,
-} from "../../../../src/harnesses/contract/records.ts";
+import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import {
   at,

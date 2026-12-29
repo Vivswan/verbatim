@@ -27,10 +27,10 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf, isKeptRecord } from "../../../../src/harnesses/codex/store/util.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   DERIVED_HEADER,
   type SessionDocument,
-  withoutFields,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";

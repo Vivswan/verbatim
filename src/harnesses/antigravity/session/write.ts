@@ -14,9 +14,8 @@ import type { Trajectory, TrajectoryWithSteps } from "../../../atif/document/rec
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
-  type FieldKey,
-  fieldPath,
   refusalOf,
   type SessionDocument,
   type SessionFiles,

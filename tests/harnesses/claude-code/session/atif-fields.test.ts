@@ -5,11 +5,8 @@
 // store fills where the document names none: carried fields, and a sidechain's two links.
 import { expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
-import {
-  type FieldKey,
-  fieldPath,
-  type SessionDocument,
-} from "../../../../src/harnesses/contract/records.ts";
+import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { atifFieldsBullets, nameDifferences, ownNameOf } from "../../../helpers/repo/gaps_rows.ts";
 import { atifFields, censusOf, placementFaults } from "../../contract/atif-schema.ts";
 import {

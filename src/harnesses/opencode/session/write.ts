@@ -41,14 +41,12 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
-  type FieldKey,
-  fieldPath,
   refusalOf,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
-  trajectoryKeys,
 } from "../../contract/records.ts";
 import {
   attachmentBytes,

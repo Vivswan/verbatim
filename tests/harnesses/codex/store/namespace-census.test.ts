@@ -12,13 +12,8 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import {
-  type FieldKey,
-  fieldKeys,
-  fieldPath,
-  foldEmptied,
-  type SessionDocument,
-} from "../../../../src/harnesses/contract/records.ts";
+import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
+import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import {
   expectCoveredByPosition,

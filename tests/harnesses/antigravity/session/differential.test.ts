@@ -20,8 +20,8 @@ import {
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
+import { fieldKeys } from "../../../../src/harnesses/contract/paths.ts";
 import {
-  fieldKeys,
   type SessionDocument,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";

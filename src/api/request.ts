@@ -9,23 +9,17 @@ import addFormats from "ajv-formats";
 import { modelOf, rootTrajectory, stepIdAt } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
 import { readAtifFile } from "../atif/v2/read.ts";
+import type { FieldKey, Removed } from "../harnesses/contract/paths.ts";
+import { documentKeys, keysBeforeRemoval } from "../harnesses/contract/paths.ts";
 import type {
   DroppedWrite,
-  FieldKey,
   Placement,
   Harness as Plugin,
-  Removed,
   SessionDocument,
   Turn,
   UnsupportedField,
 } from "../harnesses/contract/records.ts";
-import {
-  documentKeys,
-  keysBeforeRemoval,
-  printHarnessRef,
-  withDropped,
-  writeSession,
-} from "../harnesses/contract/records.ts";
+import { printHarnessRef, withDropped, writeSession } from "../harnesses/contract/records.ts";
 import { fetchForFence } from "../profile/build/build.ts";
 import {
   type Alignment,

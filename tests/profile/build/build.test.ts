@@ -8,6 +8,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
+import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
   type Binary,
   type Harness,
@@ -15,7 +16,6 @@ import {
   type SessionDocument,
   type Turn,
   UnsupportedFieldsError,
-  withoutFields,
 } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import {

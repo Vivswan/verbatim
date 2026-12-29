@@ -30,14 +30,8 @@ import {
 } from "../../../request/records.ts";
 import { within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import {
-  type FieldKey,
-  fieldPath,
-  type HomePath,
-  type Placement,
-  type SessionDocument,
-  type Turn,
-} from "../../contract/records.ts";
+import { type FieldKey, fieldPath } from "../../contract/paths.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import {
   attachmentBytes,
   CONTEXT_LIMIT,

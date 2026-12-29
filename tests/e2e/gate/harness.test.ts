@@ -30,12 +30,12 @@ import { sessionOf } from "../../../src/api/atif.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { isolateOption } from "../../../src/cli/app/util.ts";
+import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
   type Binary,
   type Harness,
   printHarnessRef,
   type SessionDocument,
-  withoutFields,
 } from "../../../src/harnesses/contract/records.ts";
 import { fetchForFence } from "../../../src/profile/build/build.ts";
 import { checkProfile } from "../../../src/profile/build/check.ts";

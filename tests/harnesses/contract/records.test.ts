@@ -11,17 +11,22 @@ import type {
 } from "../../../src/atif/document/records.ts";
 import type { SchemaKind } from "../../../src/atif/schema/position.ts";
 import {
-  allRefused,
   documentKeys,
-  droppedBefore,
-  EMPTY_EXTENSIONS,
-  EMPTY_NAMESPACE,
   type FieldKey,
   fieldKeys,
   fieldPath,
+  keysBefore,
+  schemaAt,
+  trajectoryKeys,
+  withoutFields,
+} from "../../../src/harnesses/contract/paths.ts";
+import {
+  allRefused,
+  droppedBefore,
+  EMPTY_EXTENSIONS,
+  EMPTY_NAMESPACE,
   foldEmptied,
   isDefaultLayout,
-  keysBefore,
   NON_RECORD_NAMESPACE,
   parseHarnessRef,
   pastLimit,
@@ -32,8 +37,6 @@ import {
   refuseEncoding,
   refuseLeaves,
   refuseUnwrittenNamespace,
-  schemaAt,
-  trajectoryKeys,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   UnsupportedFieldsError,
@@ -41,7 +44,6 @@ import {
   unlimited,
   WriteAfterDropError,
   withDropped,
-  withoutFields,
   writeLessRefused,
 } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";

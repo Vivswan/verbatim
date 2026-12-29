@@ -22,9 +22,9 @@ import {
 import {
   type FieldKey,
   fieldPath,
-  type SessionDocument,
   trajectoryKeys,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";

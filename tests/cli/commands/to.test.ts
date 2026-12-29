@@ -10,7 +10,7 @@ import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
-import { withoutFields } from "../../../src/harnesses/contract/records.ts";
+import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";

@@ -21,13 +21,8 @@ import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
-import {
-  type FieldKey,
-  fieldKeys,
-  refusalOf,
-  type SessionDocument,
-  schemaAt,
-} from "../../../../src/harnesses/contract/records.ts";
+import { type FieldKey, fieldKeys, schemaAt } from "../../../../src/harnesses/contract/paths.ts";
+import { refusalOf, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import {

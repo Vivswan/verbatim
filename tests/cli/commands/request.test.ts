@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { printHarnessRef } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
-import { withoutFields } from "../../../src/harnesses/contract/records.ts";
+import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { LONG_STEPS } from "../../../src/profile/probe/suite/long.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";

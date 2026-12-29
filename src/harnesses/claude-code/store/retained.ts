@@ -11,7 +11,8 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import { type FieldKey, RECORD_KEYS } from "../../contract/records.ts";
+import type { FieldKey } from "../../contract/paths.ts";
+import { RECORD_KEYS } from "../../contract/records.ts";
 import {
   COMPACT_SUMMARY_KIND,
   META_KIND,

@@ -15,7 +15,7 @@
 // row, and per bullet, read back in the page's order.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fieldKeys } from "../../../src/harnesses/contract/records.ts";
+import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
 
 /**
  * The character a bullet's text wraps each code span in, a private-use character no page spells, so a reader of

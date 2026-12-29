@@ -23,9 +23,14 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import {
-  checkMark,
   type FieldKey,
   fieldPath,
+  rootIndex,
+  trajectoryKeys,
+  withoutFields,
+} from "../../contract/paths.ts";
+import {
+  checkMark,
   foldEmptied,
   refuseDerived,
   refuseDocumentRecords,
@@ -36,11 +41,8 @@ import {
   refuseNamespaces,
   refuseUnwrittenNamespace,
   refuseWhole,
-  rootIndex,
   type SessionWalk,
-  trajectoryKeys,
   type UnsupportedField,
-  withoutFields,
 } from "../../contract/records.ts";
 import {
   type ApiRequestShapeRow,

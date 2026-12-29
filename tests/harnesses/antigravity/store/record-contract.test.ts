@@ -13,7 +13,8 @@ import { deriveRequest } from "../../../../src/harnesses/antigravity/request/req
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
-import type { FieldKey, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { FieldKey } from "../../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { variedLeaves } from "../../../../src/profile/build/build.ts";
 import { alignRequest, compareRequests } from "../../../../src/profile/measure/compare.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";

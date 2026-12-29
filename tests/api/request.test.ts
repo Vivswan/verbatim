@@ -24,7 +24,7 @@ import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../src/atif/v2/write.ts";
-import { stripFields, withoutFields } from "../../src/harnesses/contract/records.ts";
+import { stripFields, withoutFields } from "../../src/harnesses/contract/paths.ts";
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
 import { agentStep, document, toolAction, userStep } from "../../src/profile/probe/suite/util.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";

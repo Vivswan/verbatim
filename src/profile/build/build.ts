@@ -10,10 +10,10 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { modelOf, rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
+import { documentKeys } from "../../harnesses/contract/paths.ts";
 import {
   type Binary,
   type DroppedWrite,
-  documentKeys,
   type Placement,
   type Harness as Plugin,
   type SessionDocument,

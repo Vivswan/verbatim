@@ -21,10 +21,16 @@ import type {
 } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import {
-  allRefused,
   atOrUnder,
   type FieldKey,
   fieldKeys,
+  rootIndex,
+  strictlyUnder,
+  trajectoryKeys,
+  withoutFields,
+} from "../../contract/paths.ts";
+import {
+  allRefused,
   foldEmptied,
   refuseDerived,
   refuseDocumentRecords,
@@ -34,12 +40,8 @@ import {
   refuseNamespaces,
   refuseUnwrittenNamespace,
   refuseWhole,
-  rootIndex,
   type SessionWalk,
-  strictlyUnder,
-  trajectoryKeys,
   type UnsupportedField,
-  withoutFields,
 } from "../../contract/records.ts";
 import type {
   ActionExtension,

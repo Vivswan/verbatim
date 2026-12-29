@@ -45,11 +45,10 @@ import {
   type FieldKey,
   fieldKeys,
   fieldPath,
-  foldEmptied,
-  type SessionDocument,
   schemaAt,
   withoutFields,
-} from "../../../../src/harnesses/contract/records.ts";
+} from "../../../../src/harnesses/contract/paths.ts";
+import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { derivedMismatches, derivedOf } from "../../contract/derived.ts";
 import { keptRecordIndex, outputFailed } from "../harness/fixtures.ts";

@@ -3,11 +3,8 @@
 import { expect } from "bun:test";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
-import {
-  type FieldKey,
-  fieldPath,
-  type SessionDocument,
-} from "../../../src/harnesses/contract/records.ts";
+import { type FieldKey, fieldPath } from "../../../src/harnesses/contract/paths.ts";
+import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../src/shared/json.ts";
 
 /** The keys from a document's trajectory root to a leaf or a holder. */

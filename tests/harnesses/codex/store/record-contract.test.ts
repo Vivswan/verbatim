@@ -7,10 +7,10 @@ import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/reco
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
-import {
-  fieldPath,
-  type SessionDocument,
-  type UnsupportedField,
+import { fieldPath } from "../../../../src/harnesses/contract/paths.ts";
+import type {
+  SessionDocument,
+  UnsupportedField,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import {

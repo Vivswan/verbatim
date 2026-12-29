@@ -6,7 +6,7 @@
 // by a clause saying its kind and "whole" ("every trajectory record but the root, whole"); prose never counts. A
 // path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
 // tests/helpers/repo/gaps_rows.ts.
-import { fieldKeys } from "../../../src/harnesses/contract/records.ts";
+import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
 import {
   type Gap,
   type Profile,

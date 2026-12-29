@@ -15,17 +15,19 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
-  allRefused,
   type FieldKey,
   fieldKeys,
   fieldPath,
   pathUnder,
+  strictlyUnder,
+} from "../../contract/paths.ts";
+import {
+  allRefused,
   refuseField,
   refuseKeys,
   refuseNamespaceKeys,
   refuseNamespaces,
   refuseWhole,
-  strictlyUnder,
   type UnsupportedField,
 } from "../../contract/records.ts";
 import {

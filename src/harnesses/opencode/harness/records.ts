@@ -19,9 +19,9 @@ import {
   verbatimExtension,
 } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import type { FieldKey } from "../../contract/paths.ts";
 import {
   type EncodingLimits,
-  type FieldKey,
   RECORD_KEYS,
   refuseLeaves,
   type UnsupportedField,

@@ -27,12 +27,17 @@ import {
 } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
+  type FieldKey,
+  fieldPath,
+  rootIndex,
+  trajectoryKeys,
+  withoutFields,
+} from "../../contract/paths.ts";
+import {
   allRefused,
   checkMark,
   DERIVED_HEADER,
   EMPTY_EXTENSIONS,
-  type FieldKey,
-  fieldPath,
   OTHER_NAMESPACE,
   OWN_HEADER,
   RECORD_KEYS,
@@ -44,13 +49,10 @@ import {
   refuseLeaves,
   refuseNamespaceKeys,
   refuseNamespaces,
-  rootIndex,
   type SessionWalk,
-  trajectoryKeys,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   withoutDescendants,
-  withoutFields,
 } from "../../contract/records.ts";
 import {
   absentAction,

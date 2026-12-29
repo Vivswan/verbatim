@@ -6,11 +6,10 @@ import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import {
   documentKeys,
   type FieldKey,
-  foldEmptied,
   strictlyUnder,
-  type Walk,
   withoutFields,
-} from "../../../src/harnesses/contract/records.ts";
+} from "../../../src/harnesses/contract/paths.ts";
+import { foldEmptied, type Walk } from "../../../src/harnesses/contract/records.ts";
 
 /**
  * The walk's own paths on `document` and the document less them, after asserting none is under another and the
