@@ -15,7 +15,7 @@ import type { Profile, SlotName, SlotSite, SlotValues } from "../../profile/reco
 import { spanNamer, type UnstableRule } from "../../profile/unstable.ts";
 import { anthropic } from "../../request/dialects/anthropic.ts";
 import type { Request } from "../../request/records.ts";
-import type { Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
+import type { HomePath, Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
 import { PROBE } from "./probe.ts";
 import {
   attachmentBytes,
@@ -42,17 +42,26 @@ const SKILL_FILE = "SKILL.md";
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/;
 const INSTRUCTIONS_PREFIX = "Instructions from: ";
 const DATE_PREFIX = "Today's date: ";
-// The config directory is the OS home's XDG one; the harness home holds the store alone.
-const INSTRUCTION_FILES: readonly { readonly root: keyof Placement; readonly path: string }[] = [
+
+// The config directory is the OS home's XDG one.
+
+const HOME_INSTRUCTION_FILES: readonly HomePath[] = [
   { root: "osHome", path: ".config/opencode/AGENTS.md" },
+];
+const INSTRUCTION_FILES: readonly PlacementPath[] = [
+  ...HOME_INSTRUCTION_FILES,
   { root: "workspace", path: "AGENTS.md" },
 ];
-const SKILL_DIRS: readonly { readonly root: keyof Placement; readonly path: string }[] = [
+const HOME_SKILL_DIRS: readonly HomePath[] = [
   { root: "osHome", path: ".config/opencode/skill" },
   { root: "osHome", path: ".config/opencode/skills" },
+];
+const SKILL_DIRS: readonly PlacementPath[] = [
+  ...HOME_SKILL_DIRS,
   { root: "workspace", path: ".opencode/skill" },
   { root: "workspace", path: ".opencode/skills" },
 ];
+
 const CACHE_MARK: JsonObject = { type: "ephemeral" };
 const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const UTC_DATE = /^(\w{3}), (\d{2}) (\w{3}) (\d{4,}) /;
@@ -585,8 +594,8 @@ export function deriveRequest(
 }
 
 /** What OpenCode reads under the homes for a request: the instruction file and the skill directories of the OS home's config directory. */
-export function placementPaths(): readonly PlacementPath[] {
-  return [...INSTRUCTION_FILES, ...SKILL_DIRS].filter((entry) => entry.root !== "workspace");
+export function placementPaths(): readonly HomePath[] {
+  return [...HOME_INSTRUCTION_FILES, ...HOME_SKILL_DIRS];
 }
 
 /**

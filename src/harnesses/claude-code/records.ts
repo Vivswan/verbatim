@@ -4,7 +4,7 @@
 
 import { join } from "node:path";
 import type { JsonObject, JsonValue } from "../../json.ts";
-import { isDefaultLayout, type Placement, type PlacementPath } from "../records.ts";
+import { type HomePath, isDefaultLayout, type Placement } from "../records.ts";
 
 /** The harness's name in the CLI and the registry. */
 export const HARNESS_NAME = "claude-code";
@@ -365,7 +365,7 @@ export function homeUnder(osHome: string): string {
  * Where the config file sits: beside the default config directory, under the OS home, or inside a config directory
  * the variable names, as measured with HOME apart.
  */
-export function configFileOf(placement: Placement): PlacementPath {
+export function configFileOf(placement: Placement): HomePath {
   return isDefaultLayout(placement, homeUnder)
     ? { root: "osHome", path: CONFIG_FILE }
     : { root: "home", path: CONFIG_FILE };

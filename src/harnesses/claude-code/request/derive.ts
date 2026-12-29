@@ -10,12 +10,7 @@ import { rootTrajectory } from "../../../atif/model.ts";
 import type { TrajectoryWithSteps } from "../../../atif/records.ts";
 import { verbatimExtension } from "../../../atif/records.ts";
 import { messageOf } from "../../../error.ts";
-import type {
-  Placement,
-  PlacementPath,
-  SessionDocument,
-  Turn,
-} from "../../../harnesses/records.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../../harnesses/records.ts";
 import type { JsonObject } from "../../../json.ts";
 import { isJsonObject } from "../../../json.ts";
 import type { LiveRequests, Profile, SlotValues } from "../../../profile/records.ts";
@@ -229,7 +224,7 @@ function metadataOf(values: Values, sessionId: string): JsonObject {
 }
 
 /** What the harness reads under the homes for a request: the config directory's skills and memory file for the workspace, and the config file where the layout keeps it. */
-export function placementPaths(placement: Placement): readonly PlacementPath[] {
+export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
     { root: "home", path: CONFIG_SKILLS_DIR },
     { root: "home", path: memoryPath(placement.workspace) },

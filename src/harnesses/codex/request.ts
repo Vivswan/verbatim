@@ -39,7 +39,7 @@ import type { Profile, SlotValues } from "../../profile/records.ts";
 import { spanNamer, type UnstableRule } from "../../profile/unstable.ts";
 import { openaiResponses } from "../../request/dialects/openai-responses.ts";
 import type { Request } from "../../request/records.ts";
-import type { Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../records.ts";
 import { type InjectedKind, PASSTHROUGH_KEY, type PartExtension } from "./records.ts";
 import { exemplarOf, ItemBuilder, retainedAcross } from "./session/items.ts";
 import { injectedKinds } from "./session/plan.ts";
@@ -1068,7 +1068,7 @@ export function deriveRequest(
  * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, and
  * its installation id under the harness home, and the `.agents/skills` host root under the OS home.
  */
-export function placementPaths(): readonly PlacementPath[] {
+export function placementPaths(): readonly HomePath[] {
   return [
     { root: "home", path: USER_SKILLS },
     { root: "home", path: HOME_AGENTS },

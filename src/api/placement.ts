@@ -6,7 +6,12 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { isMissing } from "../fs.ts";
-import { isDefaultLayout, type Placement, type Harness as Plugin } from "../harnesses/records.ts";
+import {
+  type HomeRoot,
+  isDefaultLayout,
+  type Placement,
+  type Harness as Plugin,
+} from "../harnesses/records.ts";
 import type { ProbeFile } from "../profile/probe/records.ts";
 import type { HomeLayout } from "../sandbox/records.ts";
 import { within } from "../sandbox/util.ts";
@@ -57,7 +62,7 @@ async function statOrNothing(path: string): Promise<Awaited<ReturnType<typeof st
 
 async function readEntry(
   index: number,
-  root: keyof Placement,
+  root: HomeRoot,
   base: string,
   path: string,
 ): Promise<ReadEntry[]> {

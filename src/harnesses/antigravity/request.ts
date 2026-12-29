@@ -24,7 +24,7 @@ import {
 } from "../../profile/unstable.ts";
 import { openaiChat } from "../../request/dialects/openai-chat.ts";
 import type { Message, Request, SystemBlock } from "../../request/records.ts";
-import type { Placement, PlacementPath, SessionDocument, Turn } from "../records.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../records.ts";
 import { homeOf, INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "./records.ts";
 import { answered, instantOf, textOf } from "./session/util.ts";
 import { conversationIdOf } from "./session/write.ts";
@@ -515,7 +515,7 @@ export function deriveRequest(
 }
 
 /** agy reads nothing under its home for a request: the rule files and the skills it prints are the workspace's. */
-export function placementPaths(): readonly PlacementPath[] {
+export function placementPaths(): readonly HomePath[] {
   return [];
 }
 

@@ -212,6 +212,14 @@ export interface PlacementPath {
   readonly path: string;
 }
 
+/** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which is laid whole. */
+export type HomeRoot = "home" | "osHome";
+
+/** A path under one of the placement's homes, relative to it: a file, or a directory read whole; what a plug-in lists. */
+export interface HomePath extends PlacementPath {
+  readonly root: HomeRoot;
+}
+
 /** What the harness's environment must point at: the recorder's URL and the model id to ask for. */
 export interface EnvInput extends Placement {
   readonly recorderUrl: string;
@@ -327,7 +335,7 @@ export interface Harness {
    * whole: what a live run lays into the sandbox from a caller's homes and what `deriveRequest` reads, so nothing
    * else under a home is ever opened. The workspace is the session's cwd and is laid whole.
    */
-  placementPaths(placement: Placement): readonly PlacementPath[];
+  placementPaths(placement: Placement): readonly HomePath[];
 
   /**
    * Where and how this harness prints a slot's canonical value: the text as it spells it (a date as

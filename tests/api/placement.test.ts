@@ -9,7 +9,7 @@ import { accessSync, chmodSync, constants, mkdirSync, readdirSync, writeFileSync
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { layoutOf, placementLayout, placementOf } from "../../src/api/placement.ts";
 import { harness as example } from "../../src/harnesses/example/harness.ts";
-import type { Placement, PlacementPath } from "../../src/harnesses/records.ts";
+import type { HomePath, Placement } from "../../src/harnesses/records.ts";
 import { tmpRoot } from "../cli/tmp-root.ts";
 
 test("a scratch placement makes its directories, the harness home where the plug-in lays it under the OS home, and removes the root when disposed", async () => {
@@ -50,7 +50,7 @@ test("the live placement lays the workspace whole and, under a home, only the pa
   put(join(placement.home, "AGENTS.md"), "home rules");
   put(join(placement.home, "sessions", "old.jsonl"), "never read");
   put(join(placement.workspace, "src", "a.ts"), "a");
-  const reads = (paths: PlacementPath[]) => ({ ...example, placementPaths: () => paths });
+  const reads = (paths: HomePath[]) => ({ ...example, placementPaths: () => paths });
 
   const lay = await placementLayout(
     reads([
@@ -117,7 +117,7 @@ test("a placement path derived from the workspace is laid at the sandbox placeme
   };
   const slugged = {
     ...example,
-    placementPaths: (placement: Placement): PlacementPath[] => [
+    placementPaths: (placement: Placement): HomePath[] => [
       { root: "home", path: `projects/${basename(placement.workspace)}/MEMORY.md` },
       { root: "home", path: `projects/${basename(placement.workspace)}/skills` },
     ],
