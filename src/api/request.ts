@@ -4,9 +4,6 @@
 // runs the real binary in the sandbox on the written session; `requestCheck` runs both and returns what remains
 // between them; `requestMap` returns where every block and message of the derived or the live request came from.
 // The derive numbers steps and parts on the document as written; every coordinate a caller reads is mapped back.
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { modelOf, rootTrajectory, stepIdAt } from "../atif/document/model.ts";
@@ -60,6 +57,7 @@ import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
+import { tempRoot } from "../shared/temp.ts";
 import { sessionOf } from "./atif.ts";
 import {
   harnessId,
@@ -457,8 +455,7 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
 // placement's own home.
 async function reducedDocument(run: Prepared, workspace: string): Promise<Reduced> {
   await using stack = new AsyncDisposableStack();
-  const scratch = await mkdtemp(join(tmpdir(), "verbatim-request-write-"));
-  stack.defer(() => rm(scratch, { recursive: true, force: true }));
+  const scratch = stack.use(tempRoot("verbatim-request-write-")).path;
   const { written: _files, ...reduced } = await writeSession(
     run.plugin,
     run.settings.session,
