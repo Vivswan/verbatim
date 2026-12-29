@@ -7,6 +7,7 @@ import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../reques
 import { exemplars } from "../session/exemplars.ts";
 import { files, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
+import { walk } from "../session/unsupported.ts";
 import { mint, writeTrajectory } from "../session/write.ts";
 import { HARNESS_NAME } from "./records.ts";
 
@@ -15,7 +16,7 @@ export const harness: Harness = {
   name: HARNESS_NAME,
   dialect: "openai-chat",
   launch,
-  session: { mint, pick, read: readSession, files, write: writeTrajectory, exemplars },
+  session: { mint, pick, read: readSession, files, walk, write: writeTrajectory, exemplars },
   probe: PROBE,
   placementPaths,
   slotSite,

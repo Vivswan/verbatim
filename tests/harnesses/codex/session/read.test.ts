@@ -538,7 +538,7 @@ const REFUSALS: readonly {
     name: "a usage record whose usage is not an object",
     lines: [
       META_LINE,
-      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"response_id":"r","model":"m","usage":null,"turn_token_usage":{},"thread_token_usage":{}}}',
+      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":null,"turn_token_usage":{},"thread_token_usage":{}}}',
     ],
     why: "payload.usage must be object",
   },
@@ -546,9 +546,36 @@ const REFUSALS: readonly {
     name: "a usage record without the thread's running total",
     lines: [
       META_LINE,
-      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"response_id":"r","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}',
+      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}',
     ],
     why: 'payload lacks "thread_token_usage"',
+  },
+  {
+    name: "a session source carrying a key too many, named as the record it is and not as a word off the enum",
+    lines: [
+      META_LINE.replace(
+        '"model_provider":"verbatim"',
+        '"model_provider":"verbatim","source":{"custom":"example","extra":1}',
+      ),
+      USER_LINE,
+    ],
+    why: "payload.source must NOT have additional properties",
+  },
+  {
+    name: "a compaction's latest usage record carrying a key too many, named as the record it is and not as a null",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"s","replacement_history":[],"compaction_response_id":"resp_c","window_id":"00000000-0000-4000-8000-0000000000c1","previous_window_id":"00000000-0000-4000-8000-0000000000c0","first_window_id":"00000000-0000-4000-8000-0000000000c0","window_number":1,"latest_token_usage_record":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"extra":1}}}',
+    ],
+    why: "payload.latest_token_usage_record must NOT have additional properties",
+  },
+  {
+    name: "a usage record without its thread id, which the pinned TokenUsageRecord requires",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}',
+    ],
+    why: 'payload lacks "thread_id"',
   },
   {
     name: "another version's rollout, named before anything past its header is read",

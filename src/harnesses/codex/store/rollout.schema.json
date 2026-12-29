@@ -172,8 +172,7 @@
                               "required": ["parent_thread_id", "depth"],
                               "properties": {
                                 "parent_thread_id": {
-                                  "type": "string",
-                                  "pattern": "^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{32}|urn:uuid:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|\\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\})$"
+                                  "$ref": "#/$defs/uuid"
                                 },
                                 "depth": {
                                   "type": "integer",
@@ -313,35 +312,173 @@
           "type": "boolean"
         },
         "retained_source": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "object",
-              "properties": {
-                "message_id": {
-                  "type": "string"
-                },
-                "turn_id": {
-                  "type": "string"
-                },
-                "role": {
-                  "type": "string"
-                }
-              }
-            },
-            "revision": {
-              "type": "string"
-            },
-            "complete": {
-              "type": "boolean"
-            }
-          }
+          "$ref": "#/$defs/retainedSource"
         },
         "user_input_order": {
           "type": "integer",
           "minimum": 0
+        },
+        "realtime_handoff": {
+          "type": "object"
+        },
+        "realtime_session_input": {
+          "type": "object"
+        },
+        "realtime_session_end_input": {
+          "type": "boolean"
+        },
+        "image_replay_sources": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "file_audio_transcripts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "inline_audio_transcripts": {
+          "type": "array",
+          "items": {
+            "type": ["string", "null"]
+          }
+        },
+        "omitted_tool_audio_transcripts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "guardian_sources": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "guardian_review_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/responseItemId"
+          }
+        },
+        "guardian_mcp_handoff": {
+          "type": "object"
+        },
+        "guardian_source_order_guidance": {
+          "type": "boolean"
+        },
+        "guardian_retained_omissions": {
+          "type": "object"
+        },
+        "additional_context_tool_output": {
+          "type": "boolean"
+        },
+        "retain_across_windows": {
+          "type": "boolean"
+        },
+        "retain_in_children": {
+          "type": "boolean"
+        },
+        "fallback_token_limit_override": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tool_audio_budget_applied": {
+          "type": "boolean"
+        },
+        "delivered_assistant_message": {
+          "type": "string"
+        },
+        "delivered_assistant_message_incomplete": {
+          "type": "boolean"
+        },
+        "harness_authored_configuration": {
+          "type": "boolean"
+        },
+        "compaction_without_file_error_sources": {
+          "type": "boolean"
+        },
+        "compaction_model_hash": {
+          "type": "string"
+        },
+        "compaction_output": {
+          "type": "boolean"
+        },
+        "inherited_user_message": {
+          "type": "boolean"
+        },
+        "sender_user_messages": {
+          "type": "object"
         }
       }
+    },
+    "retainedSource": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "object",
+          "properties": {
+            "message_id": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            },
+            "role": {
+              "enum": ["user", "assistant"]
+            }
+          },
+          "required": ["message_id", "turn_id", "role"]
+        },
+        "revision": {
+          "$ref": "#/$defs/responseItemId"
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": ["id", "revision", "complete"]
+    },
+    "responseItemId": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "id_allocation": {
+              "type": "object",
+              "properties": {
+                "prefix": {
+                  "type": "string"
+                },
+                "salt": {
+                  "type": "string"
+                },
+                "ordinal": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "suffix": {
+                  "type": "string"
+                }
+              },
+              "required": ["salt", "ordinal", "value"]
+            }
+          },
+          "required": ["id", "id_allocation"]
+        }
+      ]
     },
     "responseItemLine": {
       "type": "object",
@@ -394,8 +531,7 @@
         },
         "payload": {
           "type": "object",
-          "$ref": "#/$defs/usageRecord",
-          "required": ["response_id", "usage", "turn_token_usage", "thread_token_usage"]
+          "$ref": "#/$defs/usageRecord"
         },
         "metadata": false
       }
@@ -447,8 +583,7 @@
                 },
                 {
                   "type": "object",
-                  "$ref": "#/$defs/usageRecord",
-                  "required": ["usage", "turn_token_usage", "thread_token_usage"]
+                  "$ref": "#/$defs/usageRecord"
                 }
               ]
             },
@@ -482,19 +617,29 @@
           "$ref": "#/$defs/usage"
         },
         "thread_id": {
-          "type": "string"
+          "$ref": "#/$defs/uuid"
         },
         "turn_id": {
           "type": "string"
         },
         "session_id": {
-          "type": "string"
+          "$ref": "#/$defs/uuid"
         },
         "root_turn_id": {
           "type": "string"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "required": [
+        "thread_id",
+        "turn_id",
+        "session_id",
+        "root_turn_id",
+        "response_id",
+        "usage",
+        "turn_token_usage",
+        "thread_token_usage"
+      ]
     },
     "usage": {
       "type": "object",
@@ -527,6 +672,10 @@
         }
       },
       "additionalProperties": false
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{32}|urn:uuid:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|\\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\})$"
     },
     "messageItem": {
       "type": "object",

@@ -4,7 +4,9 @@
 // planted for each node named uncovered here. Written against the constructs these schemas use (properties,
 // additionalProperties, items, prefixItems, allOf, oneOf, anyOf, if/then/else, $ref by JSON pointer into a
 // document); a construct past them throws with its pointer named.
+import { getInUnsafe } from "@thi.ng/paths";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
+import { pointerSegments } from "../../../src/atif/schema/validate.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../src/shared/json.ts";
 
 // The constructs that could hide an object node, which no retained-record schema uses; each is refused by name.
@@ -63,19 +65,13 @@ function escaped(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-function unescaped(segment: string): string {
-  return segment.replaceAll("~1", "/").replaceAll("~0", "~");
-}
-
 // The schema a `key#/pointer` reference names: an object node, or a boolean schema.
 function nodeAt(documents: Documents, ref: string): JsonObject | boolean {
   const hash = ref.indexOf("#");
-  let node: JsonValue | undefined = documents[ref.slice(0, hash)];
-  for (const segment of ref.slice(hash + 2).split("/")) {
-    if (Array.isArray(node)) node = node[Number(segment)];
-    else if (isJsonObject(node)) node = node[unescaped(segment)];
-    else node = undefined;
-  }
+  const node: unknown = getInUnsafe(
+    documents[ref.slice(0, hash)],
+    pointerSegments(ref.slice(hash + 1)),
+  );
 
   if (!isJsonObject(node) && typeof node !== "boolean") {
     throw new Error(`${ref} names no schema node`);

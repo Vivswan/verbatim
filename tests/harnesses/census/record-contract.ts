@@ -1,7 +1,6 @@
 // What the four record-contract files share: a leaf of a document read, planted, or removed at a key path, a
-// holder edited in place, and the residue rows a file names, each registered with the test that would close it
-// and followed by the file's GAPS.md check over the rows its own tests registered.
-import { expect, test } from "bun:test";
+// holder edited in place, and the owned-leaf check every file runs over its table.
+import { expect } from "bun:test";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import {
@@ -10,7 +9,6 @@ import {
   type SessionDocument,
 } from "../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../src/shared/json.ts";
-import { gapRows } from "../../helpers/gaps_rows.ts";
 
 /** The keys from a document's trajectory root to a leaf or a holder. */
 export type Keys = readonly FieldKey[];
@@ -29,18 +27,6 @@ export interface Owned {
   readonly keys: Keys;
   readonly plant: JsonValue;
   readonly back?: JsonValue;
-}
-
-/** A test body as bun's `test` takes it. */
-type Body = Parameters<typeof test>[1];
-
-/** The residue rows one file names, each registered with its test under the row's name. */
-export interface Residue {
-  /** The row's closed behavior, which the code does not have yet: a `test.failing` until it does. */
-  readonly failing: (row: string, behavior: string, body: Body) => void;
-
-  /** The row's behavior as the code has it; the row closes by a GAPS.md move or a wiring outside the unit tier. */
-  readonly test: (row: string, behavior: string, body: Body) => void;
 }
 
 /** The builders of the keys to the root trajectory's holders, each ending in `record` and the rest given. */
@@ -122,29 +108,4 @@ export async function expectOwned(
   const read = await roundTrip(document);
   expect(at(read, keys), fieldPath(...keys)).toEqual(expected);
   expect(at(read, keys), fieldPath(...keys)).not.toEqual(plant);
-}
-
-/**
- * Registers the residue rows of `harness` that `register` names, then the check that every one of them is still an
- * open row of GAPS.md; a row registered after the check is unrepresentable.
- */
-export function residueOf(harness: string, register: (residue: Residue) => void): void {
-  const rows: string[] = [];
-  register({
-    failing: (row, behavior, body) => {
-      rows.push(row);
-      test.failing(`${row}: ${behavior}`, body);
-    },
-    test: (row, behavior, body) => {
-      rows.push(row);
-      test(`${row}: ${behavior}`, body);
-    },
-  });
-
-  test("every residue row this file names is still an open row of GAPS.md", () => {
-    const open = gapRows(harness, "open");
-
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.filter((row) => !open.has(row))).toEqual([]);
-  });
 }

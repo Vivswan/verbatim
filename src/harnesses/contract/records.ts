@@ -33,7 +33,7 @@ import type {
 } from "../../profile/store/records.ts";
 import type { DialectName, Request } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
-import { isJsonObject } from "../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../shared/json.ts";
 
 const REF_GRAMMAR =
   /^(?<name>[a-z][a-z0-9-]*)(?:@(?<version>[A-Za-z0-9]+(?:[.+-][A-Za-z0-9]+)*))?$/;
@@ -111,6 +111,13 @@ export type FieldKey = string | number;
 
 /** A plug-in's walk: every field of the document its store has no place for, each by its path. */
 export type Walk = (document: AtifTrajectory) => UnsupportedField[];
+
+/**
+ * A plug-in's walk over the document bound for `target`, with the blobs and the placement its rules read: one
+ * raw pass, its paths as the walk spells them; `refusalOf` folds each pass (foldEmptied) and repeats it on the
+ * document less what it named, so the writer's refusal is the passes' fixed point.
+ */
+export type SessionWalk = (document: SessionDocument, target: SessionTarget) => UnsupportedField[];
 
 /**
  * What a store's encoding keeps of a string: JSON read back by a JavaScript parser keeps a lone surrogate as its
@@ -313,6 +320,9 @@ export interface SessionStore {
 
   /** The files under `home` that hold the session with `id`, as they are now; none when it is not written yet. */
   files(home: string, id: string): readonly string[];
+
+  /** One pass of this store's walk: every field of the document it has no place for, by path, from which `write` builds its refusal. */
+  walk: SessionWalk;
 
   /** Writes the document as a session under `target.home` claiming `target.workspace`, cloning the profile's exemplars. */
   write(document: SessionDocument, profile: Profile, target: SessionTarget): Promise<SessionFiles>;
@@ -575,6 +585,87 @@ export function refuseKeys(
   for (const key of Object.keys(record)) {
     if (!kept.includes(key)) refuseField(out, [...at, key], why);
   }
+}
+
+/** A record that may carry an `extensions` map: every ATIF record, and a plug-in's own view of one. */
+export interface NamespaceOwner {
+  readonly extensions?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * A plug-in's words for verbatim's namespace on a record: why a key past what the reader wrote there goes, and,
+ * where the plug-in names them, why the payload goes whole where the reader writes nothing there (`unwritten`)
+ * and where it is no record (`shapeless`); a case without a word is another rule's.
+ */
+export interface NamespaceWords {
+  readonly key: string;
+  readonly unwritten?: string;
+  readonly shapeless?: string;
+}
+
+/**
+ * Verbatim's namespace on a record holds what the reader wrote there and nothing else, since the writer reads the
+ * written keys alone and the rest would vanish without a word: a key past `written` goes by its path; where the
+ * reader writes nothing there the payload goes whole, and so does a payload that is no record, each by the
+ * plug-in's word for it where it gives one.
+ */
+export function refuseNamespaceKeys(
+  out: UnsupportedField[],
+  owner: NamespaceOwner,
+  at: readonly FieldKey[],
+  written: readonly string[],
+  words: NamespaceWords,
+): void {
+  const extensions = owner.extensions;
+  if (!isJsonObject(extensions) || !Object.hasOwn(extensions, VERBATIM_EXTENSION_NAMESPACE)) return;
+
+  const payload = extensions[VERBATIM_EXTENSION_NAMESPACE];
+  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE];
+  if (words.unwritten !== undefined && written.length === 0) {
+    refuseField(out, here, words.unwritten);
+    return;
+  }
+  if (!isJsonObject(payload)) {
+    if (words.shapeless !== undefined) refuseField(out, here, words.shapeless);
+    return;
+  }
+  refuseKeys(out, payload, written, here, words.key);
+}
+
+/** A plug-in's words for a mark the reader writes with a value of its own: the mark off that value (`shape` for one that is no record, `value` otherwise) goes whole, a key past the value's by its path. */
+export interface MarkWords {
+  readonly value: string;
+  readonly shape?: string;
+  readonly key: string;
+}
+
+/**
+ * A mark under verbatim's namespace that the reader writes with a value of its own (a header's harness, a block's
+ * injected kind): the reader gives its own back either way, so a value naming the reader's keys with a key beside
+ * goes by that key, and any other value whole.
+ */
+export function checkMark(
+  out: UnsupportedField[],
+  owner: NamespaceOwner,
+  at: readonly FieldKey[],
+  name: string,
+  own: JsonObject,
+  words: MarkWords,
+): void {
+  const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  if (!isJsonObject(payload) || !Object.hasOwn(payload, name)) return;
+
+  const value = payload[name];
+  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, name];
+  if (!isJsonObject(value)) {
+    refuseField(out, here, words.shape ?? words.value);
+    return;
+  }
+  if (Object.keys(own).some((key) => !isDeepStrictEqual(value[key], own[key]))) {
+    refuseField(out, here, words.value);
+    return;
+  }
+  refuseKeys(out, value, Object.keys(own), here, words.key);
 }
 
 /**
@@ -1177,8 +1268,8 @@ function pathOfKeys(document: AtifTrajectory, keys: readonly FieldKey[]): string
   return section === HEADER ? fieldPath(...at, ...rest) : fieldPath(...at, section, ...rest);
 }
 
-// Whether keys are at or under a path `out` already names, so a later rule names nothing twice or beneath.
-function skipNamed(out: readonly UnsupportedField[], document: AtifTrajectory): Skip {
+/** Whether keys (the document's own, `trajectories[k]` first) are at or under a path `out` already names, so a later rule names nothing twice or beneath. */
+export function skipNamed(out: readonly UnsupportedField[], document: AtifTrajectory): Skip {
   const named = out.map((field) => documentKeys(document, field.path));
 
   return (keys) =>

@@ -47,6 +47,7 @@ import {
   type UserFile,
   type UserMessageData,
 } from "../harness/records.ts";
+import { inlineItemFault } from "../store/record-schema.ts";
 import { databasePath, openStoreCopy, parseLocation } from "./util.ts";
 
 const BLOBS_DIR = "blobs";
@@ -297,10 +298,37 @@ function stepError(error: JsonObject): { code?: string; message: string } {
   return typeof error.type === "string" ? { code: error.type, message } : { message };
 }
 
+// A message's inline items, each a part 2.6.7 writes (InlineItem) before the reader takes it by its type; the
+// list, an item off the union, and inline items beside part rows (2.6.7 appends an older store's after the rows)
+// are each refused naming the message, never read as a data part or crashed on.
+function inlineItems(row: MessageRow, content: unknown, rows: number): readonly JsonObject[] {
+  if (!Array.isArray(content)) {
+    throw new Error(
+      `message ${row.id} holds no list of inline items under content (2.6.7 writes one, empty where the parts are rows)`,
+    );
+  }
+  if (rows > 0 && content.length > 0) {
+    throw new Error(
+      `message ${row.id} holds ${content.length} inline items beside its ${rows} part rows; this plug-in reads a message's parts from its rows or inline, never both`,
+    );
+  }
+  for (const [index, item] of content.entries()) {
+    const fault = inlineItemFault(item);
+    if (fault !== undefined) {
+      throw new Error(
+        `message ${row.id} holds an inline item at content[${index}] that is no 2.6.7 part (${fault}); this plug-in reads a text, a reasoning, or a tool with its state and time`,
+      );
+    }
+  }
+
+  return content as JsonObject[];
+}
+
 function assistantStep(row: MessageRow, parts: readonly PartRow[]): Step {
   const data = JSON.parse(row.data) as AssistantMessageData;
   const { time, agent, model, tokens, cost, finish, error } = data;
-  const { content, actions } = assistantParts(parts, data.content ?? []);
+  const inline = inlineItems(row, data.content, parts.length);
+  const { content, actions } = assistantParts(parts, inline);
   const usage = metricsOf(tokens, cost);
   // A message with no parts has no content and no calls, not empty lists of them, so none is given back.
   const step: Step = {

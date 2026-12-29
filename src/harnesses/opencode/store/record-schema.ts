@@ -13,6 +13,20 @@ export type RecordKind =
   "session" | "user" | "assistant" | "compaction" | "text" | "reasoning" | "tool";
 
 const NUMBER = { type: "number" } as const;
+/** The furthest instant in milliseconds a Date represents, either way; 2.6.7 decodes a message's, a part's, and a session's times into one. */
+export const INSTANT_LIMIT = 8640000000000000;
+// Such an instant: whole milliseconds within that range, so the reader's ISO spelling never throws past the
+// message's name. A project's times are plain counts (2.6.7 project.ts Project.Time, non-negative integers).
+const TIME = { type: "integer", minimum: -INSTANT_LIMIT, maximum: INSTANT_LIMIT } as const;
+const NULLABLE_TIME = {
+  type: ["integer", "null"],
+  minimum: -INSTANT_LIMIT,
+  maximum: INSTANT_LIMIT,
+} as const;
+const COUNT = { type: "integer", minimum: 0 } as const;
+const NULLABLE_COUNT = { type: ["integer", "null"], minimum: 0 } as const;
+// An integer column 2.6.7 declares without a bound this reader could establish.
+const NULLABLE_INTEGER = { type: ["integer", "null"] } as const;
 const STRING = { type: "string" } as const;
 // The one open shape: the objects 2.6.7 leaves free (a row's metadata, native replay data, a durable call's
 // data, a call's input), which the writer gives back as read; every other object is closed to its 2.6.7 keys.
@@ -25,12 +39,12 @@ const NULLABLE_NUMBER = { type: ["number", "null"] } as const;
 // message id is named by its path when it is empty, another row's, or outside the brand, and the writer mints one
 // in its place, so the id is no requirement. Every root is closed to the keys the reader writes.
 const MESSAGE_IDENTITY = {
-  properties: { id: STRING, seq: NUMBER, time_created: NUMBER, time_updated: NUMBER },
+  properties: { id: STRING, seq: NUMBER, time_created: TIME, time_updated: TIME },
   required: ["seq", "time_created", "time_updated"],
 } as const;
 const ROW_IDENTITY = ["ordinal", "time_created", "time_updated"] as const;
 const PART_IDENTITY = {
-  properties: { ordinal: NUMBER, time_created: NUMBER, time_updated: NUMBER, inline: NUMBER },
+  properties: { ordinal: NUMBER, time_created: TIME, time_updated: TIME, inline: NUMBER },
   // All three of a row's fields, or the inline index alone: the reader writes one form or the other, never a
   // part of both, and the writer places a part by whichever it finds.
   oneOf: [
@@ -110,25 +124,25 @@ export const RECORD_SCHEMA = {
     },
     Created: {
       type: "object",
-      properties: { created: NUMBER },
+      properties: { created: TIME },
       required: ["created"],
       additionalProperties: false,
     },
     AssistantTime: {
       type: "object",
-      properties: { created: NUMBER, firstToken: NUMBER, streamed: NUMBER, completed: NUMBER },
+      properties: { created: TIME, firstToken: TIME, streamed: TIME, completed: TIME },
       required: ["created"],
       additionalProperties: false,
     },
     ToolTime: {
       type: "object",
-      properties: { created: NUMBER, ran: NUMBER, completed: NUMBER },
+      properties: { created: TIME, ran: TIME, completed: TIME },
       required: ["created"],
       additionalProperties: false,
     },
     ReasoningTime: {
       type: "object",
-      properties: { created: NUMBER, completed: NUMBER },
+      properties: { created: TIME, completed: TIME },
       required: ["created"],
       additionalProperties: false,
     },
@@ -191,12 +205,13 @@ export const RECORD_SCHEMA = {
       required: [...MESSAGE_IDENTITY.required, "time", "outcome"],
       additionalProperties: false,
     },
+    // A result's text declares type and text alone (2.6.7 tool.ts TextContent), unlike an assistant text's native.
     ToolResultItem: {
       type: "object",
       discriminator: { propertyName: "type" },
       oneOf: [
         {
-          properties: { type: { const: "text" }, text: STRING, native: OBJECT },
+          properties: { type: { const: "text" }, text: STRING },
           required: ["type", "text"],
           additionalProperties: false,
         },
@@ -311,11 +326,11 @@ export const RECORD_SCHEMA = {
         icon_url: NULLABLE_STRING,
         icon_url_override: NULLABLE_STRING,
         icon_color: NULLABLE_STRING,
-        time_created: NUMBER,
-        time_updated: NUMBER,
-        time_initialized: NULLABLE_NUMBER,
-        time_active: NUMBER,
-        time_archived: NULLABLE_NUMBER,
+        time_created: COUNT,
+        time_updated: COUNT,
+        time_initialized: NULLABLE_INTEGER,
+        time_active: COUNT,
+        time_archived: NULLABLE_COUNT,
         sandboxes: STRING,
         commands: NULLABLE_STRING,
       },
@@ -349,14 +364,14 @@ export const RECORD_SCHEMA = {
         revert: NULLABLE_STRING,
         permission: NULLABLE_STRING,
         agent: NULLABLE_STRING,
-        time_updated: NUMBER,
-        time_busy: NULLABLE_NUMBER,
-        time_idle: NULLABLE_NUMBER,
-        time_viewed: NULLABLE_NUMBER,
+        time_updated: TIME,
+        time_busy: NULLABLE_TIME,
+        time_idle: NULLABLE_TIME,
+        time_viewed: NULLABLE_TIME,
         idle_outcome: NULLABLE_STRING,
-        time_compacting: NULLABLE_NUMBER,
-        time_archived: NULLABLE_NUMBER,
-        time_suspended: NULLABLE_NUMBER,
+        time_compacting: NULLABLE_INTEGER,
+        time_archived: NULLABLE_TIME,
+        time_suspended: NULLABLE_INTEGER,
         resume_attempts: NUMBER,
         doorbell: NUMBER,
         model: { $ref: "#/$defs/MessageModel" },
@@ -449,7 +464,7 @@ export const RECORD_SCHEMA = {
           type: "object",
           properties: {
             attempt: { type: "integer", minimum: 1 },
-            at: NUMBER,
+            at: TIME,
             error: { $ref: "#/$defs/SessionError" },
           },
           required: ["attempt", "at", "error"],
@@ -528,17 +543,30 @@ const ajv = new Ajv2020({
   discriminator: true,
 });
 ajv.addSchema(RECORD_SCHEMA as unknown as JsonObject);
-const validators = new Map<RecordKind, ReturnType<typeof ajv.getSchema>>();
 
-function validatorOf(kind: RecordKind): NonNullable<ReturnType<typeof ajv.getSchema>> {
-  const cached = validators.get(kind);
-  if (cached !== undefined) return cached;
-
+// Ajv compiles a definition on its first lookup and keeps the validator by its reference, so no cache stands here.
+function validatorOf(
+  kind: RecordKind | "InlineItem" | "ReasoningTime",
+): NonNullable<ReturnType<typeof ajv.getSchema>> {
   const validate = ajv.getSchema(`${RECORD_SCHEMA.$id}#/$defs/${kind}`);
   if (validate === undefined) throw new Error(`no record schema for ${kind}`);
-  validators.set(kind, validate);
 
   return validate;
+}
+
+/** Whether a reasoning row's time is one the store holds (ReasoningTime): a created instant, a completed one or none. */
+export function isReasoningTime(time: unknown): boolean {
+  return validatorOf("ReasoningTime")(time) === true;
+}
+
+/**
+ * Why an assistant row's inline item is no part 2.6.7 writes (`InlineItem`: a text, a reasoning, or a tool with its
+ * state and time), or nothing when it is one; the reader refuses such an item naming its message.
+ */
+export function inlineItemFault(item: unknown): string | undefined {
+  const validate = validatorOf("InlineItem");
+
+  return validate(item) ? undefined : firstError(validate.errors);
 }
 
 function firstError(errors: readonly ErrorObject[] | null | undefined): string {

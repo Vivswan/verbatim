@@ -17,6 +17,7 @@ import { unstableSpan } from "../request/unstable.ts";
 import { exemplarsOf } from "../session/exemplars.ts";
 import { files, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
+import { walk } from "../session/unsupported.ts";
 import { writeSession } from "../session/write.ts";
 import { HARNESS_NAME, homeUnder } from "./records.ts";
 
@@ -40,6 +41,7 @@ export const harness: Harness = {
     pick,
     read: readById,
     files,
+    walk,
     write: async (document, profile, target) => writeSession(document, profile, target),
     exemplars: exemplarsOf,
   },

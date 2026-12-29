@@ -1,71 +1,53 @@
 // The fidelity suite is one set of trajectories for every harness, so each store meets fields it has no home for.
-// What `to` refuses per member and per plug-in is pinned here, as the file `to` reads it (hydrated), since the
-// end-to-end tier drops exactly these paths and round-trips the rest (each harness's GAPS `atif-fields` row names
-// them under the record they sit on); the build, writing the in-memory members, settles the same paths less the
-// derived header fields (`status`, `final_metrics`) the file alone declares; and the member less those paths must
-// pass the walk and write, since a second refusal after dropping what the writer named is a defect of that writer.
-// The table is a snapshot of the suite's members against the writers' tables: a change to either moves it.
+// What each plug-in the registry ships refuses per member is pinned here through the store's walk slot, as the
+// file `to` reads it (hydrated); the end-to-end tier drops these paths and round-trips the rest, and the member
+// less them must write. The table is a snapshot against the writers' tables: a change to either moves it.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { unsupportedFields as antigravityFields } from "../../../src/harnesses/antigravity/session/unsupported.ts";
-import { writeTrajectory as writeAntigravity } from "../../../src/harnesses/antigravity/session/write.ts";
-import { unsupportedFields as claudeCodeFields } from "../../../src/harnesses/claude-code/session/unsupported.ts";
-import { writeSession as writeClaudeCode } from "../../../src/harnesses/claude-code/session/write.ts";
-import { unsupportedFields as codexFields } from "../../../src/harnesses/codex/session/unsupported.ts";
-import { write as writeCodex } from "../../../src/harnesses/codex/session/write.ts";
-import {
-  type SessionDocument,
-  type SessionTarget,
-  type UnsupportedField,
-  withoutFields,
-} from "../../../src/harnesses/contract/records.ts";
-import { unsupportedFields as opencodeFields } from "../../../src/harnesses/opencode/session/unsupported.ts";
-import { write as writeOpencode } from "../../../src/harnesses/opencode/session/write.ts";
+import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { profileFixture as antigravityProfile } from "../antigravity/harness/shared.ts";
 import { profile as claudeCodeProfile } from "../claude-code/harness/fixtures.ts";
+import { exampleProfile } from "../example/harness/fixtures.ts";
 import { fixture as opencodeFixture } from "../opencode/harness/store.ts";
 import { asWritten } from "./derived.ts";
+import { expectOnePass } from "./one-pass.ts";
 
 const WORKSPACE = "/home/example/project";
 const CODEX_PROFILE = JSON.parse(
   readFileSync(join(import.meta.dir, "../../fixtures/sessions/codex/profile.json"), "utf8"),
 ) as Profile;
 
-/** A plug-in's walk, as its writer runs it before anything is created, and its writer with the fixture profile. */
-interface Plugin {
-  readonly validate: (document: AtifTrajectory) => UnsupportedField[];
-  readonly write: (document: SessionDocument, target: SessionTarget) => Promise<unknown>;
-}
+/** The placement a walk is given where nothing is written: the walks read the workspace alone. */
+const PLACEMENT = { home: "/home/example/.harness", workspace: WORKSPACE };
 
-const PLUGINS: Readonly<Record<string, Plugin>> = {
-  codex: {
-    validate: (document) => codexFields(document, new Map()),
-    write: (document, placement) => writeCodex(document, CODEX_PROFILE, placement),
-  },
-  "claude-code": {
-    validate: (document) => claudeCodeFields(document, WORKSPACE, new Map()),
-    write: async (document, placement) => writeClaudeCode(document, claudeCodeProfile(), placement),
-  },
-  antigravity: {
-    validate: antigravityFields,
-    write: async (document, placement) =>
-      writeAntigravity(document, await antigravityProfile(), placement),
-  },
-  opencode: {
-    validate: (document) => opencodeFields(document, new Map()),
-    write: (document, placement) =>
-      writeOpencode(document, opencodeFixture<Profile>("profile.json"), placement),
-  },
+/** Each plug-in's fixture profile for the write that follows its walk, by the plug-in's name. */
+const PROFILES: Readonly<Record<string, () => Profile | Promise<Profile>>> = {
+  example: () => exampleProfile(),
+  codex: () => CODEX_PROFILE,
+  "claude-code": () => claudeCodeProfile(),
+  antigravity: () => antigravityProfile(),
+  opencode: () => opencodeFixture<Profile>("profile.json"),
 };
+
+/** Every plug-in the registry ships, by name, so one added there is measured here or fails here. */
+const SHIPPED = HARNESSES.map((harness) => [harness.name, harness] as const);
 
 /** What each store cannot carry of each member, by the paths `to` names and the end-to-end tier drops. */
 const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
+  // The example's file holds the document whole but a compaction's count, and every namespace with it.
+  example: {
+    fresh: [],
+    long: [],
+    "after-compaction": ["steps[7].compaction.tokens_before"],
+    "with-image": [],
+    "with-subagent": [],
+  },
   // No line has a field for a stop reason, and without the last one the file derives another status; a failing
   // call's error has no field, and its flag says what the output text does not; a compaction line holds the
   // summary alone; a child thread is another rollout.
@@ -120,7 +102,7 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
       "steps[8].end_time",
       "final_metrics",
     ],
-    "with-image": ["steps[0].end_time", "steps[1].actions[0].output[0]"],
+    "with-image": ["steps[0].end_time", "steps[1].actions[0].output"],
     "with-subagent": [
       "steps[0].end_time",
       "steps[1].actions[0].canonical",
@@ -241,43 +223,52 @@ function fixtureDocument(name: string): AtifTrajectory {
   return readAtifFile(join(FIXTURES, `${name}.atif.jsonl`)).document;
 }
 
-test.each(Object.entries(PLUGINS))(
+test.each(SHIPPED)(
   "%s: each suite member refuses exactly the pinned paths and writes once they are dropped",
-  async (harness, plugin) => {
-    const written = SUITE_TRAJECTORIES.map(
-      (entry) => [entry.name, asWritten(entry.trajectory)] as const,
-    );
-    const measured = Object.fromEntries(
-      written.map(([name, document]) => [
-        name,
-        plugin.validate(document).map((field) => field.path),
-      ]),
+  async (name, harness) => {
+    const dropped = DROPPED[name];
+    const profile = PROFILES[name];
+    expect(dropped, `${name}: no DROPPED table; pin what its walk names`).toBeDefined();
+    expect(profile, `${name}: no fixture profile to write with`).toBeDefined();
+    if (dropped === undefined || profile === undefined) return;
+
+    const { walk, write } = harness.session;
+    // One pass of the slot, folded and reduced as the writer's refusal is (expectOnePass), per member.
+    const passes = SUITE_TRAJECTORIES.map((entry) => {
+      const blobs = new Map();
+      const pass = expectOnePass(
+        (trajectory) => walk({ trajectory, blobs }, PLACEMENT),
+        asWritten(entry.trajectory),
+        `${name} ${entry.name}`,
+      );
+
+      return [entry.name, pass] as const;
+    });
+
+    expect(Object.fromEntries(passes.map(([member, pass]) => [member, pass.paths]))).toEqual(
+      dropped,
     );
 
-    expect(measured).toEqual(DROPPED[harness] ?? {});
-
-    const dir = mkdtempSync(join(tmpdir(), "verbatim-suite-fields-"));
-    try {
-      for (const [name, document] of written) {
-        const reduced = withoutFields(document, measured[name] ?? []);
-        expect(plugin.validate(reduced), `${harness} ${name}: refused again`).toEqual([]);
-        await plugin.write(
-          { trajectory: reduced, blobs: new Map() },
-          { home: join(dir, name), workspace: WORKSPACE },
-        );
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-suite-fields-"));
+    for (const [member, pass] of passes) {
+      const target = { home: join(dir.path, member), workspace: WORKSPACE };
+      await write({ trajectory: pass.reduced, blobs: new Map() }, await profile(), target);
     }
   },
 );
 
-test.each(Object.entries(PLUGINS))(
-  "%s takes the provider step's fixture whole, and refuses the namespace of the one it replaced",
-  (_harness, plugin) => {
-    const refused = plugin.validate(fixtureDocument("text-turn")).map((field) => field.path);
+// The example's file keeps every namespace, the v1 one included, so it alone takes the control whole too.
+test.each(SHIPPED)(
+  "%s takes the provider step's fixture whole; the one it replaced loses its v1 namespace, or nothing in the example's file",
+  (name, harness) => {
+    const paths = (document: AtifTrajectory) =>
+      harness.session
+        .walk({ trajectory: document, blobs: new Map() }, PLACEMENT)
+        .map((field) => field.path);
+    const refused = paths(fixtureDocument("text-turn"));
 
-    expect(plugin.validate(fixtureDocument("say-hello"))).toEqual([]);
-    expect(refused.some((path) => path.includes(V1_EXTENSION_NAMESPACE))).toBe(true);
+    expect(paths(fixtureDocument("say-hello"))).toEqual([]);
+    if (name === "example") expect(refused).toEqual([]);
+    else expect(refused.some((path) => path.includes(V1_EXTENSION_NAMESPACE))).toBe(true);
   },
 );

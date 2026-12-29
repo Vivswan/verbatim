@@ -22,6 +22,7 @@ import {
   type SessionTarget,
 } from "../../contract/records.ts";
 import {
+  type Compacted,
   type CompactionExtension,
   HARNESS_NAME,
   MODEL_PROVIDER,
@@ -67,6 +68,53 @@ const UNNUMBERED: ResponseItemMetadata = {
   client_authored: false,
 };
 const KEPT: Mark = { fresh: false };
+
+// The persisted fields of 0.179.0's CodexHarnessMetadata past the five the tables name (31 less the one serde
+// skips), typed in rollout.schema.json and carried as read on an item line and on a history metadata entry alike.
+const ITEM_METADATA_FIELDS: readonly string[] = [
+  "realtime_handoff",
+  "realtime_session_input",
+  "realtime_session_end_input",
+  "image_replay_sources",
+  "file_audio_transcripts",
+  "inline_audio_transcripts",
+  "omitted_tool_audio_transcripts",
+  "guardian_sources",
+  "guardian_review_ids",
+  "guardian_mcp_handoff",
+  "guardian_source_order_guidance",
+  "guardian_retained_omissions",
+  "additional_context_tool_output",
+  "retain_across_windows",
+  "retain_in_children",
+  "fallback_token_limit_override",
+  "tool_audio_budget_applied",
+  "delivered_assistant_message",
+  "delivered_assistant_message_incomplete",
+  "harness_authored_configuration",
+  "compaction_without_file_error_sources",
+  "compaction_model_hash",
+  "compaction_output",
+  "inherited_user_message",
+  "sender_user_messages",
+];
+
+// The keys of a structured item id (ResponseItemId's generated form): the id, and its allocation with the
+// ModelFacingId fields serde flattens into it beside the optional prefix and suffix.
+const ITEM_ID_KEYS: readonly string[] = [
+  "id",
+  "id_allocation",
+  ...["prefix", "salt", "ordinal", "value", "suffix"].map((key) => `id_allocation.${key}`),
+];
+
+// The paths the schema spells below those fields (a transcript map's values, a review id's and a retained
+// source's revision's structured form), carried as read with the field above them.
+const ITEM_METADATA_LEAVES: readonly string[] = [
+  "file_audio_transcripts.*",
+  ...["guardian_review_ids", "retained_source.revision"].flatMap((field) =>
+    ITEM_ID_KEYS.map((key) => `${field}.${key}`),
+  ),
+];
 
 /**
  * Every other field of the census, each with what fills it: `kept` for a field written as read with its line or
@@ -195,6 +243,12 @@ export const CONTENT_FIELDS: Readonly<
   "compacted.replacement_history.summary.type": "trajectory",
   "compacted.replacement_history.summary.text": "trajectory",
   "compacted.replacement_history.encrypted_content": "trajectory",
+  ...Object.fromEntries(
+    [...ITEM_METADATA_FIELDS, ...ITEM_METADATA_LEAVES].flatMap((field) => [
+      [`response_item.metadata.${field}`, "kept"],
+      [`compacted.replacement_history_metadata.${field}`, "kept"],
+    ]),
+  ),
 };
 
 /** The order-dependent fields and the identities the final pass leaves as read, each with why. */
@@ -236,11 +290,14 @@ export const VERBATIM_FIELDS: Readonly<Record<string, string>> = {
   "token_usage_record.thread_token_usage.total_tokens": "written whole with the thread total",
 };
 
-/** How a line is placed: fresh lines, and a rebuilt compaction history, get their numbers in the final pass. */
+/**
+ * How a line is placed: fresh lines, and a rebuilt compaction history, get their numbers in the final pass; a
+ * history rebuilt here carries the kept entries of the items it retained, by id (none for a fresh compaction).
+ */
 interface Mark {
   readonly fresh: boolean;
   readonly sampledFrom?: Placed;
-  readonly numberHistory?: boolean;
+  readonly rebuilt?: ReadonlyMap<string, JsonObject>;
 }
 
 /**
@@ -254,7 +311,8 @@ interface Placed {
   readonly line: Record<string, JsonValue>;
   readonly fresh: boolean;
   readonly sampledFrom: Placed | undefined;
-  readonly numberHistory: boolean;
+  /** A history rebuilt here: its kept metadata entries by the id of the item each described; none while it stands. */
+  readonly rebuilt: ReadonlyMap<string, JsonObject> | undefined;
 }
 
 /** The settled metadata an entry retaining an item carries: the item's number, sampled point, and authorship. */
@@ -272,14 +330,19 @@ function settled<T extends object>(metadata: T): T {
 }
 
 /**
- * One entry of a compaction's replacement history: its number, and what it retains when it does: an item line of
- * the file, or an entry of an earlier compaction's history (a summary carried forward), by id.
+ * One entry of a compaction's replacement history with its number: fresh (numbered next; its id, where one item
+ * alone carries it, is what a later history may retain by), retaining an item line of the file, or retaining an
+ * entry of an earlier compaction's history (a summary carried forward), each by the id it carries.
  */
-interface HistoryEntry {
-  readonly number: number;
-  readonly retained?: Placed;
-  readonly priorId?: string;
-}
+type HistoryEntry =
+  | { readonly kind: "fresh"; readonly number: number; readonly id?: string }
+  | {
+      readonly kind: "line";
+      readonly number: number;
+      readonly id: string;
+      readonly retained: Placed;
+    }
+  | { readonly kind: "prior"; readonly number: number; readonly id: string };
 
 /**
  * The new history number of every item, of every kept number that still names a kept item, and of each entry
@@ -353,26 +416,70 @@ function sampledNumber(placed: Placed, numbers: ReadonlyMap<Placed, number>): nu
   return placed.sampledFrom === undefined ? 0 : (numbers.get(placed.sampledFrom) ?? 0);
 }
 
-function historyMetadata(placed: Placed): JsonObject[] {
-  const payload = payloadOf(placed);
-  const history = Array.isArray(payload.replacement_history) ? payload.replacement_history : [];
-  const kept = Array.isArray(payload.replacement_history_metadata)
-    ? payload.replacement_history_metadata
-    : [];
+/** A compaction's history as its payload carries it: the items, and the metadata entries where the line has them. */
+interface History {
+  readonly items: readonly JsonValue[];
+  readonly entries: readonly JsonValue[];
+}
 
-  return history.map((_item, index) => {
-    const old = kept[index];
+// The two lists of a compaction payload, read once for every rule over them; a fresh compaction's placeholder has
+// no metadata list yet.
+function historyOf(payload: JsonObject): History {
+  const { replacement_history: items, replacement_history_metadata: entries } = payload;
+
+  return {
+    items: Array.isArray(items) ? items : [],
+    entries: Array.isArray(entries) ? entries : [],
+  };
+}
+
+function historyMetadata(placed: Placed): JsonObject[] {
+  const { items, entries } = historyOf(payloadOf(placed));
+
+  return items.map((_item, index) => {
+    const old = entries[index];
 
     return isJsonObject(old) ? old : {};
   });
 }
 
-function historyItemIds(placed: Placed): (string | undefined)[] {
-  const history = payloadOf(placed).replacement_history;
+// The id an item retains by: a non-empty string; a blank id, or none, retains nothing (keyed on the bare string, a
+// blank summary id would take a blank base item's number; write-items.test.ts plants both).
+function retainingId(item: unknown): string | undefined {
+  const id = isJsonObject(item) ? item.id : undefined;
 
-  return (Array.isArray(history) ? history : []).map((item) =>
-    isJsonObject(item) && typeof item.id === "string" ? item.id : undefined,
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+// The id each item of one history retains by, in order: its retaining id where one item of the history alone
+// carries it; an id two items share is ambiguous, so neither retains by it.
+function retainingIds(items: readonly unknown[]): (string | undefined)[] {
+  const ids = items.map(retainingId);
+  const counts = new Map<string, number>();
+  for (const id of ids) {
+    if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+
+  return ids.map((id) => (id !== undefined && counts.get(id) === 1 ? id : undefined));
+}
+
+// A kept compaction's history metadata entries by the id of the item each described, for a history rebuilt
+// anew: an item still in the history keeps its entry's keys.
+function keptEntriesOf(payload: Compacted): ReadonlyMap<string, JsonObject> {
+  const ids = retainingIds(payload.replacement_history);
+  const entries = payload.replacement_history_metadata ?? [];
+
+  return new Map(
+    ids.flatMap((id, index) => {
+      const entry = entries[index];
+
+      return id !== undefined && entry !== undefined ? [[id, entry] as const] : [];
+    }),
   );
+}
+
+function historyItemIds(placed: Placed): (string | undefined)[] {
+  return retainingIds(historyOf(payloadOf(placed)).items);
 }
 
 // What a history entry retains by its id: an item line of the file, else an entry of an earlier history.
@@ -383,16 +490,17 @@ function knownEntry(
   priorEntries: ReadonlyMap<string, number>,
 ): HistoryEntry | undefined {
   const retained = byId.get(id);
-  if (retained !== undefined) return { number: numbers.get(retained) ?? 0, retained };
+  if (retained !== undefined)
+    return { kind: "line", number: numbers.get(retained) ?? 0, id, retained };
 
   const prior = priorEntries.get(id);
 
-  return prior === undefined ? undefined : { number: prior, priorId: id };
+  return prior === undefined ? undefined : { kind: "prior", number: prior, id };
 }
 
 // History numbers follow the final order, a compaction's replacement items counting as Codex counts them: an
-// entry that retains an item of the file (by a non-empty id) carries that item's number, any other takes the next
-// one.
+// entry that retains an item of the file (by an id it alone carries) carries that item's number, any other takes
+// the next one.
 function numbering(sorted: readonly Placed[]): Numbering {
   const numbers = new Map<Placed, number>();
   const renumbered = new Map<number, number>();
@@ -407,8 +515,8 @@ function numbering(sorted: readonly Placed[]): Numbering {
       const own = metadataOf(placed).history_sequence;
       if (!placed.fresh && own !== undefined) renumbered.set(own, n);
 
-      const id = payloadOf(placed).id;
-      if (typeof id === "string" && id !== "") byId.set(id, placed);
+      const id = retainingId(payloadOf(placed));
+      if (id !== undefined) byId.set(id, placed);
     }
 
     if (placed.line.type !== COMPACTED) continue;
@@ -418,9 +526,9 @@ function numbering(sorted: readonly Placed[]): Numbering {
       if (known !== undefined) return known;
 
       n += 1;
-      if (id !== undefined && id !== "") priorEntries.set(id, n);
+      if (id !== undefined) priorEntries.set(id, n);
 
-      return { number: n };
+      return id === undefined ? { kind: "fresh", number: n } : { kind: "fresh", number: n, id };
     });
     allocated.set(placed, entries);
   }
@@ -450,16 +558,16 @@ function settleModel(sorted: readonly Placed[], pass: FinalPass): void {
 }
 
 // One history entry's metadata: what it retains (an item line's, or an earlier entry's), else its own, which a
-// later history may retain in turn.
+// later history may retain in turn; `base` is the entry this one starts from (baseEntry).
 function settledEntry(
   placed: Placed,
   entry: HistoryEntry | undefined,
-  old: JsonObject,
+  base: JsonObject,
   found: Numbering,
   settledEntries: Map<string, Settled>,
 ): Settled {
-  const prior = entry?.priorId === undefined ? undefined : settledEntries.get(entry.priorId);
-  const retained = entry?.retained === undefined ? prior : metadataOf(entry.retained);
+  const prior = entry?.kind === "prior" ? settledEntries.get(entry.id) : undefined;
+  const retained = entry?.kind === "line" ? metadataOf(entry.retained) : prior;
   if (retained !== undefined) {
     return settled({
       history_sequence: entry?.number ?? 0,
@@ -469,34 +577,41 @@ function settledEntry(
   }
 
   const own = entry?.number ?? 0;
-  // An entry settled anew (a rebuilt history) takes the derivation's numbers and flag; a kept entry follows its
-  // own and carries an absent one as read.
-  if (placed.numberHistory) {
+  // An entry settled anew (a rebuilt history) takes the derivation's numbers, and the flag of the kept entry of
+  // its item, the fresh default without one; a kept entry follows its own and carries an absent one as read.
+  if (placed.rebuilt !== undefined) {
     return {
       history_sequence: own,
       sampled_through_sequence: sampledNumber(placed, found.numbers),
-      client_authored: old.client_authored === true,
+      client_authored: base.client_authored === true,
     };
   }
 
   return settled({
     history_sequence: own,
-    sampled_through_sequence: sampledFrom(found, placed, own, old.sampled_through_sequence),
-    client_authored: old.client_authored === undefined ? undefined : old.client_authored === true,
+    sampled_through_sequence: sampledFrom(found, placed, own, base.sampled_through_sequence),
+    client_authored: base.client_authored === undefined ? undefined : base.client_authored === true,
   });
 }
 
-// One history metadata entry as written: the old entry under the settled keys while the history stands, the
-// settled keys alone when rebuilt; an entry that retains a line, or an earlier history's entry, carries that
-// one's metadata, an absent key of it included, so the absence is not filled from the old entry.
+// The entry a history entry starts from: the old entry at its place while the history stands; once rebuilt, the
+// kept entry of the item this one describes (by its retaining id), else nothing.
+function baseEntry(placed: Placed, old: JsonObject, id: string | undefined): JsonObject {
+  if (placed.rebuilt === undefined) return old;
+
+  return (id === undefined ? undefined : placed.rebuilt.get(id)) ?? {};
+}
+
+// One history metadata entry as written: its base under the settled keys; an entry that retains a line, or an
+// earlier history's entry, carries that one's metadata, an absent key of it included, so the absence is not
+// filled from the base.
 function historyEntry(
-  placed: Placed,
   entry: HistoryEntry | undefined,
-  old: JsonObject,
+  base: JsonObject,
   settled: Settled,
 ): JsonObject {
-  const merged: JsonObject = { ...(placed.numberHistory ? {} : old), ...settled };
-  if (entry?.retained === undefined && entry?.priorId === undefined) return merged;
+  const merged: JsonObject = { ...base, ...settled };
+  if (entry === undefined || entry.kind === "fresh") return merged;
 
   const absent = ["sampled_through_sequence", "client_authored"].filter((key) => !(key in settled));
 
@@ -523,15 +638,14 @@ function numberHistory(sorted: readonly Placed[], _pass: FinalPass): void {
   for (const placed of sorted) {
     if (placed.line.type === COMPACTED) {
       const entries = found.allocated.get(placed) ?? [];
-      const ids = historyItemIds(placed);
       payloadOf(placed).replacement_history_metadata = historyMetadata(placed).map((old, index) => {
         const entry = entries[index];
-        const settled = settledEntry(placed, entry, old, found, settledEntries);
-        const id = ids[index];
-        if (entry?.retained === undefined && id !== undefined && id !== "")
-          settledEntries.set(id, settled);
+        const id = entry?.id;
+        const base = baseEntry(placed, old, id);
+        const settled = settledEntry(placed, entry, base, found, settledEntries);
+        if (entry?.kind !== "line" && id !== undefined) settledEntries.set(id, settled);
 
-        return historyEntry(placed, entry, old, settled);
+        return historyEntry(entry, base, settled);
       });
       continue;
     }
@@ -866,7 +980,7 @@ class Lines {
       line: structuredClone(line),
       fresh: mark.fresh,
       sampledFrom: mark.sampledFrom,
-      numberHistory: mark.numberHistory === true,
+      rebuilt: mark.rebuilt,
     };
     this.#placed.push(placed);
 
@@ -1015,9 +1129,9 @@ class Body {
   }
 
   // A step with metrics writes its usage record: the kept one as read while the step's counts, response id, and
-  // model still read back to it; else a record rendered from the exemplar with the step's, identity only. The
-  // record requires a response id and a model, so a step naming no response id gets one minted (an identity, as a
-  // fresh item's id is) and one naming no model the document's. Turn ids and totals are settled in the final pass.
+  // model still read back to it; else one rendered from the exemplar with the step's. A step naming no response
+  // id gets one minted (an identity); the model is optional (TokenUsageRecord), the document's where it names
+  // one. Turn ids and totals are settled in the final pass.
   #placeUsage(step: Step, planned: PlannedLine, timestamp: string): void {
     const usage = usageOf(step);
     const kept = extensionOf<StepExtension>(step)?.usage;
@@ -1076,7 +1190,7 @@ class Body {
         : { ...jsonOf(kept.payload), message: summary, replacement_history: history.items };
       const mark: Mark = unchanged
         ? KEPT
-        : { fresh: false, numberHistory: true, sampledFrom: this.#lastItem };
+        : { fresh: false, sampledFrom: this.#lastItem, rebuilt: keptEntriesOf(kept.payload) };
       const timestamp = step.start_time ?? step.end_time ?? kept.line.timestamp;
       this.#lines.put(line(COMPACTED, timestamp, payload), planned, mark);
       return;
@@ -1092,8 +1206,8 @@ class Body {
     const timestamp = step.start_time ?? step.end_time ?? new Date().toISOString();
     this.#lines.put(line(COMPACTED, timestamp, payload), planned, {
       fresh: true,
-      numberHistory: true,
       sampledFrom: this.#lastItem,
+      rebuilt: new Map(),
     });
   }
 }

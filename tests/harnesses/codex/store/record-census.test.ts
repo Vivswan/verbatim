@@ -297,7 +297,9 @@ function plantReasoningAndTools(lines: Line[]): Line[] {
   ];
 }
 
-// A compaction's retained context and resume metadata, objects where the fixture has null.
+// A compaction's retained context and resume metadata, objects where the fixture has null, and on its first history
+// entry a review id in each form the pinned ResponseItemId serializes: a string, and a structured id with its
+// allocation.
 function plantCompactionContext(lines: Line[]): Line[] {
   const compacted = lines.find((line) => line.type === "compacted");
   if (compacted === undefined) throw new Error("no compaction");
@@ -308,6 +310,19 @@ function plantCompactionContext(lines: Line[]): Line[] {
   compacted.payload.resume_metadata = {
     compaction_turn_id: "00000000-0000-4000-8000-0000000000b6",
     trigger: { kind: "automatic" },
+  };
+  const entries = compacted.payload.replacement_history_metadata as JsonObject[];
+  const [first] = entries;
+  if (first === undefined) throw new Error("no history metadata");
+  entries[0] = {
+    ...first,
+    guardian_review_ids: [
+      "msg_dev_2",
+      {
+        id: "msg_example042",
+        id_allocation: { prefix: "msg", salt: "example", ordinal: 42, value: 42 },
+      },
+    ],
   };
 
   return lines;
@@ -376,7 +391,7 @@ const PLANTED: readonly (readonly [
     16,
     113,
   ],
-  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext), 16, 146],
+  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext), 16, 148],
   [
     "text-turn.jsonl",
     withSource(

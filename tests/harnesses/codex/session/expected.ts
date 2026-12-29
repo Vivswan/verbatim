@@ -50,7 +50,7 @@ import {
   schemaAt,
   withoutFields,
 } from "../../../../src/harnesses/contract/records.ts";
-import { isJsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { derivedMismatches, derivedOf } from "../../contract/derived.ts";
 import { keptRecordIndex, outputFailed } from "../harness/fixtures.ts";
 
@@ -1680,6 +1680,17 @@ function underAny(path: string, named: readonly string[]): boolean {
   });
 }
 
+// The id of the summary a kept compaction keeps: its history's last item while that item's text is the step's
+// summary (the builder renders a fresh one otherwise, under an id of its own).
+function keptSummaryIdOf(step: Step, compacted: CompactionExtension): string | undefined {
+  const last = compacted.compacted.payload.replacement_history.at(-1) as JsonObject | undefined;
+  const text = Array.isArray(last?.content) ? (last.content[0] as JsonObject)?.text : undefined;
+
+  const id = text === (step.compaction?.summary ?? "") ? last?.id : undefined;
+
+  return typeof id === "string" ? id : undefined;
+}
+
 function duplicateIdPaths(
   steps: readonly Step[],
   kept: readonly number[],
@@ -1689,11 +1700,20 @@ function duplicateIdPaths(
   const out: string[] = [];
   const items = new Set<string>();
   const responses = new Set<string>();
-  const once = (id: unknown, path: string, seen: Set<string>) => {
-    if (typeof id !== "string" || id === "" || underAny(path, named)) return;
-    if (seen.has(id)) out.push(path);
-    seen.add(id);
+  // A holder claims its ids together: the first taken names the holder, which then claims none of them.
+  const claim = (path: string, claims: readonly (readonly [unknown, Set<string>])[]) => {
+    if (underAny(path, named)) return;
+    const spelled = claims.filter(
+      (entry): entry is readonly [string, Set<string>] =>
+        typeof entry[0] === "string" && entry[0] !== "",
+    );
+    if (spelled.some(([id, seen]) => seen.has(id))) {
+      out.push(path);
+      return;
+    }
+    for (const [id, seen] of spelled) seen.add(id);
   };
+  const once = (id: unknown, path: string, seen: Set<string>) => claim(path, [[id, seen]]);
   for (const index of kept) {
     const step = steps[index] as Step;
     const at = `steps[${index}]`;
@@ -1709,7 +1729,10 @@ function duplicateIdPaths(
     once(step.metrics?.response_id, `${at}.metrics.response_id`, responses);
     const compacted = recordOf<CompactionExtension>(step, "step");
     if (compacted !== undefined && "compacted" in compacted) {
-      once(compacted.compacted.payload.compaction_response_id, own, responses);
+      claim(own, [
+        [compacted.compacted.payload.compaction_response_id, responses],
+        [keptSummaryIdOf(step, compacted), items],
+      ]);
     }
   }
   for (const [j, line] of (record?.data.rollout.lines ?? []).entries()) {

@@ -258,6 +258,8 @@ export interface TokenUsageRecord {
 export interface Compacted {
   readonly message: string;
   readonly replacement_history: readonly ResponseItem[];
+  /** One metadata entry per replacement item, where the line has them (a Codex that wrote none has none). */
+  readonly replacement_history_metadata?: readonly JsonObject[];
   readonly compaction_response_id: string;
   readonly window_id: string;
   readonly previous_window_id: string;

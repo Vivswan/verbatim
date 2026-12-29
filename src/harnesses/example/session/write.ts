@@ -19,6 +19,7 @@ import {
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
+  type SessionWalk,
   trajectoryKeys,
   type UnsupportedField,
 } from "../../contract/records.ts";
@@ -46,6 +47,9 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
 
   return out;
 }
+
+/** The store's walk: this plug-in's rules over the document alone. */
+export const walk: SessionWalk = (document) => unsupportedFields(document.trajectory);
 
 /** An id a document spells for its session, and the path of the field that spelled it. */
 interface SpelledId {
@@ -119,7 +123,9 @@ export async function write(
   _profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const refused = refusalOf(EXAMPLE_NAME, document.trajectory, unsupportedFields);
+  const refused = refusalOf(EXAMPLE_NAME, document.trajectory, (reduced) =>
+    walk({ ...document, trajectory: reduced }, target),
+  );
   if (refused !== undefined) throw refused;
 
   const sessionId = sessionIdOf(document.trajectory);

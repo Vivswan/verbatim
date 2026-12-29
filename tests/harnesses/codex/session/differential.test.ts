@@ -19,6 +19,7 @@ import {
 import { definition, RECORD_SCHEMA } from "../../../../src/atif/schema/position.ts";
 import type {
   ActionExtension,
+  CompactionExtension,
   PartExtension,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
@@ -1653,10 +1654,57 @@ function kindCases(document: SessionDocument): Case[] {
 }
 
 /** Every case the vocabulary yields for one fixture, by family. */
+// A kept compaction claims its response id and its kept summary's id together (checkStepIds): a summary id a
+// kept item carries takes the compaction whole, and a compaction so refused claims neither, so a later response
+// carrying its response id stands.
+function compactionCases(document: SessionDocument, steps: readonly Step[]): Case[] {
+  return steps.flatMap((step, at): Case[] => {
+    const kept = extensionOf<CompactionExtension>(step)?.compacted;
+    if (kept === undefined) return [];
+
+    const history = kept.payload.replacement_history;
+    const summaryAt = history.length - 1;
+    const retained = history.find((item, index) => index !== summaryAt && item.id !== "")?.id;
+    const later = steps.slice(at + 1).find((s) => s.metrics?.response_id !== undefined)
+      ?.metrics?.response_id;
+    if (retained === undefined || later === undefined) return [];
+
+    const payload = [
+      "trajectories",
+      0,
+      "steps",
+      at,
+      "extensions",
+      VERBATIM_EXTENSION_NAMESPACE,
+      "compacted",
+      "payload",
+    ];
+    const collided = planted(
+      document,
+      [...payload, "replacement_history", summaryAt, "id"],
+      retained,
+    );
+
+    return [
+      {
+        name: `step ${at}: set the kept summary's id to a kept item's`,
+        document: collided,
+        refused: [`steps[${at}].extensions`],
+      },
+      {
+        name: `step ${at}: set the kept summary's id to a kept item's and the response id to a later response's`,
+        document: planted(collided, [...payload, "compaction_response_id"], later),
+        refused: [`steps[${at}].extensions`],
+      },
+    ];
+  });
+}
+
 function casesOf(document: SessionDocument): Record<string, Case[]> {
   const steps = stepsOf(document);
 
   return {
+    compaction: compactionCases(document, steps),
     scalars: steps.flatMap((step, at) => scalarCases(document, at, step)),
     metrics: steps.flatMap((step, at) => metricsCases(document, at, step)),
     parts: steps.flatMap((step, at) => partCases(document, at, step)),
@@ -1691,6 +1739,12 @@ test("every family yields cases for every fixture that has the shape it edits", 
 
     const steps = stepsOf(document);
     const has = {
+      // A kept compaction followed by a response: the collision cases need both.
+      compaction: steps.some(
+        (step, at) =>
+          extensionOf<CompactionExtension>(step)?.compacted !== undefined &&
+          steps.slice(at + 1).some((later) => later.metrics?.response_id !== undefined),
+      ),
       scalars: steps.length > 0,
       metrics: steps.some((step) => step.source === "agent"),
       parts: steps.some((step) => (step.content?.length ?? 0) > 0),

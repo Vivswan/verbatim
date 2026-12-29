@@ -148,6 +148,18 @@ export function retainedAcross(since: readonly Step[]): Step[] {
   return since.filter(keptAcrossCompaction);
 }
 
+/**
+ * A kept compaction's summary item (its history's last) while its text is still the step's summary: the builder
+ * keeps it then, its id with it, and renders a fresh one otherwise; nothing for a fresh compaction.
+ */
+export function keptSummaryOf(compaction: Step): JsonObject | undefined {
+  const kept = extensionOf<CompactionExtension>(compaction)?.compacted;
+  const last = kept?.payload.replacement_history.at(-1) as JsonObject | undefined;
+  const text = Array.isArray(last?.content) ? (last.content[0] as JsonObject)?.text : undefined;
+
+  return last !== undefined && text === (compaction.compaction?.summary ?? "") ? last : undefined;
+}
+
 // By its blob when it names a digest (the walk refuses a URL beside one), else by the URL as given.
 function imageUrl(part: MediaPart, blobs: Blobs): string {
   const carriage = imageCarriage(part.source);
@@ -509,16 +521,11 @@ export class ItemBuilder {
     const cached = this.#summaries.get(compaction);
     if (cached !== undefined) return cached;
 
-    const kept = extensionOf<CompactionExtension>(compaction)?.compacted;
-    const last = kept?.payload.replacement_history.at(-1) as JsonObject | undefined;
-    const keptText = Array.isArray(last?.content)
-      ? (last.content[0] as JsonObject)?.text
-      : undefined;
-    const id = this.id("msg", compaction);
     const built =
-      last !== undefined && keptText === summary
-        ? last
-        : renderedMessage(this.#profile, "user", id, [{ type: "input_text", text: summary }]);
+      keptSummaryOf(compaction) ??
+      renderedMessage(this.#profile, "user", this.id("msg", compaction), [
+        { type: "input_text", text: summary },
+      ]);
     this.#summaries.set(compaction, built);
 
     return built;

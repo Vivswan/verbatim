@@ -63,7 +63,7 @@ import {
   type TurnRowKind,
   turnRowOf,
 } from "./retained.ts";
-import { unsupportedFields } from "./unsupported.ts";
+import { walk } from "./unsupported.ts";
 
 const RESPONSE_PREFIX = "msg_";
 // References other passes settle: the chain links by the link pass, a result's source by the call pass.
@@ -1081,7 +1081,7 @@ export function writeSession(
 ): SessionFiles {
   const main = rootTrajectory(document.trajectory);
   const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) =>
-    unsupportedFields(reduced, target.workspace, document.blobs),
+    walk({ ...document, trajectory: reduced }, target),
   );
   if (refusal !== undefined) throw refusal;
 

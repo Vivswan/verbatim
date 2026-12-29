@@ -1,6 +1,6 @@
 // The retained-record contract of this plug-in over the hand-authored conversation: the leaves the writer restamps
 // on read back, a step's record riding whole while the step is unchanged since read and giving way to the exemplar's
-// once it changed, and the open GAPS rows the contract leaves, each with the test that would close it.
+// once it changed.
 import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";

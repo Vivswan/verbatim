@@ -14,6 +14,7 @@ import {
   RESULT_SOURCE_FIELD,
   referencesOf,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { isJsonObject } from "../../../../src/shared/json.ts";
 
 // The chain row kind that carries each block kind; a wire message a side row carries is not a row of the chain.
 const BLOCK_ROWS = { tool_use: "assistant", tool_result: "user" } as const;
@@ -63,10 +64,6 @@ function callIdsOf(rows: readonly Row[]): string[] {
   return rows
     .flatMap((row) => chainBlocksOf(row, "tool_use"))
     .flatMap((block) => (block.id === undefined ? [] : [block.id]));
-}
-
-function isObject(value: unknown): value is Json {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 // A boundary starts a new chain off its logical parent; every other row hangs off the row before it.
@@ -280,7 +277,7 @@ function violationsOfRows(rows: readonly Row[], sidechain: boolean): string[] {
 function usageOf(row: Row): Json {
   const usage = row.message?.usage;
 
-  return isObject(usage) ? usage : {};
+  return isJsonObject(usage) ? usage : {};
 }
 
 function number(value: unknown): number {

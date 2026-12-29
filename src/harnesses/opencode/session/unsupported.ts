@@ -8,6 +8,7 @@
 // before anything is named or created.
 
 import { isDeepStrictEqual } from "node:util";
+import { diffArrays } from "diff";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import {
@@ -24,9 +25,10 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../atif/document/records.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   allRefused,
+  checkMark,
   DERIVED_HEADER,
   EMPTY_EXTENSIONS,
   type FieldKey,
@@ -39,7 +41,9 @@ import {
   refuseField,
   refuseKeys,
   refuseLeaves,
+  refuseNamespaceKeys,
   refuseNamespaces,
+  type SessionWalk,
   trajectoryKeys,
   type UnsupportedField,
   withoutDescendants,
@@ -55,6 +59,7 @@ import {
   FLAG_FALSE_WITH_ERROR,
   FLAG_WITHOUT_ERROR,
   HARNESS_NAME,
+  INLINE_PART,
   isAttachment,
   isRefused,
   MESSAGE_FINISHES,
@@ -78,7 +83,7 @@ import {
   unfinishedAs,
   ZERO_AS_ABSENT,
 } from "../harness/records.ts";
-import { type RecordKind, recordFault } from "../store/record-schema.ts";
+import { isReasoningTime, type RecordKind, recordFault } from "../store/record-schema.ts";
 
 type Out = UnsupportedField[];
 
@@ -146,6 +151,8 @@ const DUPLICATE_ID =
 const MESSAGE_ID_FORM = `the store brands a message id with ${MESSAGE_ID_PREFIX} (2.6.7); this one opens otherwise`;
 const DUPLICATE_MESSAGE_ID =
   "the store keys a message row by its id, and a row written before this one already carries it; without it the writer mints one";
+const REPEATED_PART_PLACE =
+  "a part record before this one in content order already names this place (a row's ordinal, or an inline item's index), so the writer would number this one afresh; a record without its place is none the reader wrote";
 const ONE_DIRECTORY = "the store holds one directory";
 const ONE_TEXT = "the store holds a user message as one text, then its attachments";
 const NO_TEXT =
@@ -219,7 +226,6 @@ const HEADER_PAYLOAD = ["harness", "record"] as const;
 // The header payload's harness is the reader's record of the store that wrote the row, its name and this
 // plug-in's one version, which the writer sets again: a key past the two would vanish, and a record that is not
 // the reader's (a key missing, a value of another type or another word) has nothing to stand in.
-const HARNESS_KEYS = ["name", "version"] as const;
 const HARNESS_KEY_GOES =
   "the reader writes the harness as its name and version, which the writer sets from the profile; a key past them would vanish";
 const HARNESS_SHAPE =
@@ -241,24 +247,8 @@ function payloadKeyGoes(written: readonly string[]): string {
   return `the reader writes only ${written.join(" and ")} under verbatim's namespace here, and the writer gives nothing else back`;
 }
 
-// Verbatim's namespace on an owner holds what the reader wrote there and nothing else: where the reader writes
-// none, the payload goes whole by its path; where it writes some keys, each other key goes by its own, since the
-// writer reads the written keys alone and the rest would vanish without a word.
-function knownPayload(out: Out, owner: object, at: FieldKey[], written: readonly string[]): void {
-  const extensions = (owner as { extensions?: unknown }).extensions;
-  if (!isJsonObject(extensions) || !Object.hasOwn(extensions, VERBATIM_EXTENSION_NAMESPACE)) return;
-
-  const payload = extensions[VERBATIM_EXTENSION_NAMESPACE];
-  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE];
-  if (written.length === 0 || !isJsonObject(payload)) {
-    refuseField(out, here, NO_PAYLOAD);
-    return;
-  }
-  for (const key of Object.keys(payload)) {
-    if (!written.includes(key)) refuseField(out, [...here, key], payloadKeyGoes(written));
-  }
-}
-
+// Verbatim's namespace on an owner holds what the reader wrote there and nothing else (the shared rule): where
+// the reader writes none, or the payload is no record, it goes whole by its path.
 function knownRecord(
   out: Out,
   record: object,
@@ -268,7 +258,11 @@ function knownRecord(
 ): void {
   refuseKeys(out, record, kept, at, NO_FIELD);
   refuseNamespaces(out, record, at);
-  knownPayload(out, record, at, written);
+  refuseNamespaceKeys(out, record, at, written, {
+    key: payloadKeyGoes(written),
+    unwritten: NO_PAYLOAD,
+    shapeless: NO_PAYLOAD,
+  });
 }
 
 // An attachment is stored by its bytes, which a digest names, from the document's blob, under its mime alone: no
@@ -319,20 +313,6 @@ function knownAttachment(out: Out, part: MediaPart, at: FieldKey[], blobs: Blobs
   return true;
 }
 
-// An instant as a row's time holds it: whole milliseconds the store's JSON gives back as given (no negative zero).
-function isInstant(value: unknown): boolean {
-  return typeof value === "number" && Number.isSafeInteger(value) && !Object.is(value, -0);
-}
-
-// Whether a reasoning row's time is one the store holds: a created instant in milliseconds, a completed one or none.
-function isReasoningTime(time: unknown): boolean {
-  if (!isJsonObject(time) || !isInstant(time.created)) return false;
-
-  return Object.keys(time).every(
-    (key) => key === "created" || (key === "completed" && isInstant(time.completed)),
-  );
-}
-
 // A data part is the reader's word for a reasoning row, the one row kind of the store's part union (text,
 // reasoning with a text, tool; 2.6.7) the reader has no part for; a payload of any other shape has no row, so the
 // part goes whole, and a key the row lacks goes by its path. The row's native replay data describes the text the
@@ -352,17 +332,34 @@ function knownData(out: Out, part: ContentPart & { type: "data" }, at: FieldKey[
 
   knownRecord(out, part, KNOWN.data, at, RECORD_ONLY);
   refuseKeys(out, data, REASONING_KEYS, [...at, "data"], NO_FIELD);
-  if (data.time !== undefined && !isReasoningTime(data.time)) {
+  // The time as the schema has it, and no negative zero in it (the encoding check would name the leaf alone and
+  // leave a time the schema refuses).
+  if (data.time !== undefined && !(isReasoningTime(data.time) && noNegativeZero(data.time))) {
     refuseField(out, [...at, "data", "time"], REASONING_TIME);
   }
   if (data.native !== undefined && !isJsonObject(data.native)) {
     refuseField(out, [...at, "data", "native"], NATIVE_OBJECT);
   }
+  refuseStaleNative(out, part, at);
+}
+
+// The row's native replay data describes the text the row had, as the record keeps it: beside another text with
+// the data unchanged it would stand in for that text's, so it goes by its path.
+function refuseStaleNative(
+  out: Out,
+  part: ContentPart & { type: "data" },
+  at: readonly FieldKey[],
+): void {
+  const { data } = part;
   const read = partIdentityOf(part);
   const textChanged = typeof read.text === "string" && read.text !== data.text;
   if (textChanged && data.native !== undefined && isDeepStrictEqual(data.native, read.native)) {
     refuseField(out, [...at, "data", "native"], NATIVE_BOUND);
   }
+}
+
+function noNegativeZero(time: unknown): boolean {
+  return !isJsonObject(time) || Object.values(time).every((value) => !Object.is(value, -0));
 }
 
 // A user step holds text and attachment parts, an agent step text, markers, and data parts; a reasoning part is
@@ -609,32 +606,6 @@ function markerGoes(
   return callWhole(action, misordered);
 }
 
-// The indexes of the longest run of `positions` that rises left to right, the earliest run of its length.
-function longestRisingRun(positions: readonly number[]): Set<number> {
-  const length = positions.map(() => 1);
-  const previous = positions.map(() => -1);
-  for (const [index, position] of positions.entries()) {
-    for (let earlier = 0; earlier < index; earlier++) {
-      const candidate = (length[earlier] ?? 0) + 1;
-      if ((positions[earlier] ?? 0) < position && candidate > (length[index] ?? 0)) {
-        length[index] = candidate;
-        previous[index] = earlier;
-      }
-    }
-  }
-  const best = length.reduce((kept, run, index) => (run > (length[kept] ?? 0) ? index : kept), 0);
-  const kept = new Set<number>();
-  for (
-    let index = positions.length === 0 ? -1 : best;
-    index !== -1;
-    index = previous[index] ?? -1
-  ) {
-    kept.add(index);
-  }
-
-  return kept;
-}
-
 // The calls the list places out of their markers' order: the store writes a call where its marker stands and the
 // reader gives the calls back in that order, so the longest run of the list that agrees with the markers stands and
 // every other named call goes with its marker; a call that goes on its own account (callDoomed) is no part of the
@@ -648,10 +619,16 @@ function misorderedCalls(step: Step): Set<string> {
       order.push(part.action_id);
     }
   }
-  const named = standing.filter((action) => order.includes(action.action_id));
-  const kept = longestRisingRun(named.map((action) => order.indexOf(action.action_id)));
+  const named = standing.map((action) => action.action_id).filter((id) => order.includes(id));
+  // The common subsequence of the two orders is the run that stands (the diff's unchanged chunks); any other
+  // named call is out of order.
+  const kept = new Set(
+    diffArrays(order, named).flatMap((change) =>
+      change.added || change.removed ? [] : change.value,
+    ),
+  );
 
-  return new Set(named.flatMap((action, index) => (kept.has(index) ? [] : [action.action_id])));
+  return new Set(named.filter((id) => !kept.has(id)));
 }
 
 // The markers in place, each by its own path where it goes; the actions the markers name.
@@ -937,31 +914,13 @@ function knownStep(
 // The store names the harness itself and the version that wrote the row, and gives a session one directory, which
 // the placement decides.
 // The header payload's harness value: the reader's record of its name and version, both required and the
-// reader's own words, else the harness goes whole (a key dropped alone would leave a record the reader never
-// writes); a key past the two goes by its path, and a harness of another shape whole.
-function knownHarness(out: Out, header: Trajectory, at: FieldKey[]): void {
-  const payload = header.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
-  if (!isJsonObject(payload) || !Object.hasOwn(payload, "harness")) return;
-
-  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, "harness"];
-  const harness = payload.harness;
-  if (!isJsonObject(harness)) {
-    refuseField(out, here, HARNESS_SHAPE);
-    return;
-  }
-  if (harness.name !== HARNESS_NAME || harness.version !== OPENCODE_VERSION) {
-    refuseField(out, here, HARNESS_RECORD);
-    return;
-  }
-  const written: readonly string[] = HARNESS_KEYS;
-  for (const key of Object.keys(harness)) {
-    if (!written.includes(key)) refuseField(out, [...here, key], HARNESS_KEY_GOES);
-  }
-}
+// reader's own words, else the harness goes whole (the shared mark rule).
+const READER = { name: HARNESS_NAME, version: OPENCODE_VERSION };
+const HARNESS_WORDS = { value: HARNESS_RECORD, shape: HARNESS_SHAPE, key: HARNESS_KEY_GOES };
 
 function knownHeader(out: Out, header: Trajectory, at: FieldKey[]): void {
   knownRecord(out, header, KNOWN.trajectory, at, HEADER_PAYLOAD);
-  knownHarness(out, header, at);
+  checkMark(out, header, at, "harness", READER, HARNESS_WORDS);
   knownRecord(out, header.agent, KNOWN.agent, [...at, "agent"]);
   knownModel(out, header.agent.model, [...at, "agent", "model"]);
   for (const [index, environment] of (header.environments ?? []).entries()) {
@@ -1005,7 +964,7 @@ function refuseRecord(
 }
 
 // A step's own record by its kind, and those of its parts and calls (the reader keeps part records on an agent
-// step alone; a payload elsewhere goes whole, knownPayload); a step with no row has nothing to hold.
+// step alone; a payload elsewhere goes whole, refuseNamespaceKeys); a step with no row has nothing to hold.
 function refuseStepRecords(out: Out, step: Step, at: FieldKey[]): void {
   const kind = stepRecordKind(step);
   if (kind === undefined) return;
@@ -1100,6 +1059,76 @@ function knownMessageIds(out: Out, document: AtifTrajectory, walked: ReadonlySet
   }
 }
 
+/** A part's holder in a step, with its keys: the part itself, or the action a marker names. */
+interface PartHolder {
+  readonly holder: ContentPart | Action;
+  readonly at: readonly FieldKey[];
+}
+
+// The holder of each part of a step in content order, with its keys: the part itself, or the action its marker
+// names (once; a second marker naming it is the marker rule's); a marker naming no action holds nothing.
+function partHolders(step: Step, stepAt: readonly FieldKey[]): PartHolder[] {
+  const actions = step.actions ?? [];
+  const calls = new Map(actions.map((action, index) => [action.action_id, index] as const));
+  const named = new Set<number>();
+
+  return (step.content ?? []).flatMap((part, slot): PartHolder[] => {
+    if (part.type !== "action") return [{ holder: part, at: [...stepAt, "content", slot] }];
+
+    const call = calls.get(part.action_id);
+    const action = call === undefined ? undefined : actions[call];
+    if (call === undefined || action === undefined || named.has(call)) return [];
+
+    named.add(call);
+
+    return [{ holder: action, at: [...stepAt, "actions", call] }];
+  });
+}
+
+// The key a part record is placed by: its inline index where the reader read it inline, else its row's ordinal.
+function placementKeyOf(record: JsonObject): string | undefined {
+  if (INLINE_PART in record) return INLINE_PART;
+
+  return "ordinal" in record ? "ordinal" : undefined;
+}
+
+// The holders among `holders` (a step's, in content order) whose record repeats a place an earlier one names.
+function repeatedPlaces(holders: readonly PartHolder[]): PartHolder[] {
+  const seen = new Set<string>();
+  const repeated: PartHolder[] = [];
+  for (const held of holders) {
+    const record = partIdentityOf(held.holder);
+    const key = placementKeyOf(record);
+    if (key === undefined) continue;
+
+    const named = `${key}:${JSON.stringify(record[key])}`;
+    if (seen.has(named)) repeated.push(held);
+    seen.add(named);
+  }
+
+  return repeated;
+}
+
+// Two part records of a response naming one place (a row's ordinal, an inline item's index) would come back
+// renumbered in content order, so the later holder's record goes whole: its place alone would leave a record the
+// reader never wrote. Set aside before the step rules, like a record out of shape, so the holder is judged as one
+// placed afresh (an unfinished call then unanswered, a text's native unbound); a holder the step rules refuse
+// later still reserved its place on this pass. A response's part records are the validated ones.
+function knownPartPlaces(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
+  for (const [index, entry] of document.trajectories.entries()) {
+    if (!walked.has(index)) continue;
+
+    const at = trajectoryKeys(document, index);
+    for (const [position, step] of entry.steps.entries()) {
+      if (step.source !== "agent") continue;
+
+      for (const held of repeatedPlaces(partHolders(step, [...at, "steps", position]))) {
+        refuseField(out, [...held.at, ...RECORD], REPEATED_PART_PLACE);
+      }
+    }
+  }
+}
+
 // Why a record the reader would not walk goes whole: its id is not well formed, repeats a walked one, or hangs on
 // nothing the reader walks (the root's own id is the writer's error before anything is named).
 function unwalkedWhy(entry: TrajectoryWithSteps, walkedIds: ReadonlySet<string>): string {
@@ -1124,10 +1153,18 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
   refuseRecords(out, given, walked);
   // A record refused whole is no record for the rest of the walk: it is set aside as named, so its owner renders
   // from the ATIF as one from elsewhere and what else sits under the namespace is walked on this pass; a record
-  // is a key, never a list element, so every path keeps its place.
-  const document = withoutFields(
+  // is a key, never a list element, so every path keeps its place. A record repeating another's place is set
+  // aside the same way, once the records out of shape (which reserve none) are gone.
+  const shaped = withoutFields(
     given,
     out.map((field) => field.path),
+  );
+  const places: Out = [];
+  knownPartPlaces(places, shaped, walked);
+  out.push(...places);
+  const document = withoutFields(
+    shaped,
+    places.map((field) => field.path),
   );
   const walkedIds = new Set(
     document.trajectories.flatMap((entry, index) =>
@@ -1160,3 +1197,7 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
   // fold), so the walk's one pass names each place once.
   return withoutDescendants(document, out);
 }
+
+/** The store's walk: this plug-in's rules over the document and its blobs. */
+export const walk: SessionWalk = (document) =>
+  unsupportedFields(document.trajectory, document.blobs);

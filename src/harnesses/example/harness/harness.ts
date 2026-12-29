@@ -7,7 +7,7 @@ import { deriveRequest, placementPaths, unstableSpan } from "../request/request.
 import { exemplars } from "../session/exemplars.ts";
 import { files, mint, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
-import { write } from "../session/write.ts";
+import { walk, write } from "../session/write.ts";
 import { EXAMPLE_NAME } from "./records.ts";
 
 /** The example harness. */
@@ -15,7 +15,7 @@ export const harness: Harness = {
   name: EXAMPLE_NAME,
   dialect: "anthropic",
   launch,
-  session: { mint, pick, read: readSession, files, write, exemplars },
+  session: { mint, pick, read: readSession, files, walk, write, exemplars },
   probe,
   placementPaths,
   unstableSpan,

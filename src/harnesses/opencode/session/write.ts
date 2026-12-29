@@ -85,7 +85,7 @@ import {
   unfinishedAs,
   usageAsRead,
 } from "../harness/records.ts";
-import { unsupportedFields } from "./unsupported.ts";
+import { walk } from "./unsupported.ts";
 import { checkSchema, databasePath } from "./util.ts";
 
 const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -497,10 +497,9 @@ function partAsRead(part: ContentPart, action: Action | undefined, where: string
 }
 
 // Whether the row's own content list describes the parts: the reader takes a message's parts from that list
-// where the message has no part rows, so the list is reused only while each part is the item it was read from, in
-// its place, with no item over (a call's input included, the item being the record a changed call is judged by);
-// parts read from rows leave the list as the row had it, since rows win on read; a step whose records mix the two
-// forms is a changed response, so every part takes a row and the list empties.
+// where the message has no part rows, so the list is reused only while each part is the item it was read from,
+// in its place, with no item over; parts read from rows stand whatever the list says (the row then takes an
+// empty one); a step mixing the two forms is a changed response, so every part takes a row.
 function inlineAsRead(record: JsonObject, identities: readonly JsonObject[]): boolean {
   const inline = Array.isArray(record.content) ? record.content : [];
   const isInline = (identity: JsonObject): boolean => typeof identity[INLINE_PART] === "number";
@@ -513,14 +512,37 @@ function inlineAsRead(record: JsonObject, identities: readonly JsonObject[]): bo
   );
 }
 
-// Whether an agent step's parts are the ones its row had, in their order: as many as the record counted, each as
-// read and at the ordinal its row had, and the row's inline list still describing them.
-function partsAsRead(step: Step, record: JsonObject, where: string): boolean {
+// The row identity of each of a step's parts, a marker's being its action's.
+function partIdentities(step: Step): JsonObject[] {
+  const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
+
+  return (step.content ?? []).map((part) =>
+    partIdentityOf(part.type === "action" ? (actions.get(part.action_id) ?? part) : part),
+  );
+}
+
+// Whether parts are the items their row held inline (each placed by an inline index), so the row's own content
+// list is theirs; parts from rows leave it empty, as 2.6.7 writes it beside rows.
+function placedInline(identities: readonly JsonObject[]): boolean {
+  return (
+    identities.length > 0 &&
+    identities.every((identity) => typeof identity[INLINE_PART] === "number")
+  );
+}
+
+// Whether an agent step's parts (their row identities given) are the ones its row had, in their order: as many
+// as the record counted, each as read and at the ordinal its row had, and the row's inline list still describing
+// them.
+function partsAsRead(
+  step: Step,
+  record: JsonObject,
+  identities: readonly JsonObject[],
+  where: string,
+): boolean {
   const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
   const content = step.content ?? [];
   const actionOf = (part: ContentPart): Action | undefined =>
     part.type === "action" ? actions.get(part.action_id) : undefined;
-  const identities = content.map((part) => partIdentityOf(actionOf(part) ?? part));
 
   return (
     record.parts === content.length &&
@@ -798,11 +820,10 @@ function responseAsRead(
   );
 }
 
-// An assistant row's data, in the row's key order where it had one, and whether the row is still the response
-// it read; the keys bound to the response as read go with a response that changed. The finish and the raw finish
-// are each optional on a row (2.6.7): a step still on the finish its row had keeps the raw finish as read, present
-// or not, and an edited finish takes the raw word the harness records beside it. The row's own `content` stands
-// as read (items a row held inline included) while the response is as read, and empties once its parts take rows.
+// An assistant row's data, in the row's key order where it had one, and whether the row is still the response it
+// read; the keys bound to the response as read go with a changed one. A step on the finish its row had keeps the
+// raw finish as read (2.6.7 has both optional); an edited finish takes the raw word. The row's `content` stands
+// while the parts are the items it held inline, and empties once they take rows, as 2.6.7 writes it.
 function assistantData(
   step: Step,
   record: JsonObject,
@@ -819,14 +840,15 @@ function assistantData(
   const errored = errorData(step, error, where);
   const agent = step.agent_name ?? String(exemplar.agent ?? "");
   const model = assistantModel(step, record, session, where);
+  const identities = partIdentities(step);
   const asRead =
     read.agent === agent &&
-    responseAsRead(step, read, model, errored, partsAsRead(step, record, where));
+    responseAsRead(step, read, model, errored, partsAsRead(step, record, identities, where));
   const fresh = {
     time: assistantTime(step, time, created),
     agent,
     model,
-    content: asRead ? (content ?? []) : [],
+    content: asRead && placedInline(identities) ? (content ?? []) : [],
     ...(finish === undefined ? {} : { finish }),
     ...(raw === undefined ? {} : { rawFinish: raw }),
     ...usageData(step, record),
@@ -1252,7 +1274,7 @@ export async function write(
   const { trajectory, blobs } = document;
   const root = rootTrajectory(trajectory);
   const refused = refusalOf(HARNESS_NAME, trajectory, (reduced) =>
-    unsupportedFields(reduced, blobs),
+    walk({ trajectory: reduced, blobs }, target),
   );
   if (refused !== undefined) throw refused;
 

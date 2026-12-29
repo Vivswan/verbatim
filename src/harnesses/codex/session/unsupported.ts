@@ -39,6 +39,7 @@ import {
   refuseKeys,
   refuseNamespaces,
   refuseUnwrittenNamespace,
+  type SessionWalk,
   trajectoryKeys,
   type UnsupportedField,
   withoutFields,
@@ -52,6 +53,7 @@ import type {
   TrajectoryExtension,
 } from "../harness/records.ts";
 import { HARNESS_NAME } from "../harness/records.ts";
+import { keptSummaryOf } from "../store/items.ts";
 import {
   attachedUsageLines,
   inputTexts,
@@ -809,9 +811,7 @@ function checkCheckpoint(out: Out, step: Step, at: readonly FieldKey[]): void {
   if (step.model !== undefined) refuseField(out, [...at, "model"], RESPONSE_ONLY);
   refuseKeys(out, step.compaction ?? {}, KEPT.compaction, [...at, "compaction"], COMPACTED_ONLY);
   refuseNamespaces(out, step.compaction ?? {}, [...at, "compaction"]);
-  const payload = extensionOf<CompactionExtension>(step)?.compacted.payload as
-    | { replacement_history: readonly unknown[]; replacement_history_metadata?: readonly unknown[] }
-    | undefined;
+  const payload = extensionOf<CompactionExtension>(step)?.compacted.payload;
   const entries = payload?.replacement_history_metadata ?? [];
   for (let j = payload?.replacement_history.length ?? 0; j < entries.length; j += 1) {
     const entry = ["extensions", VERBATIM_EXTENSION_NAMESPACE, "compacted", "payload"];
@@ -1430,12 +1430,10 @@ function once(
   set: Set<string>,
   why: string,
 ): void {
-  if (typeof id !== "string" || id === "" || underNamed(keys, seen.named)) return;
-  if (set.has(id)) refuseWhole(out, keys, why);
-  set.add(id);
+  allOnce(out, seen, [[id, set, why]], keys);
 }
 
-// The ids one step holds: its kept items' and outputs', its response's, its compaction's.
+// The ids one step holds: its kept items' and outputs', its response's, its compaction's and its summary's.
 function checkStepIds(out: Out, seen: Seen, step: Step, stepAt: readonly FieldKey[]): void {
   const own = [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE];
   for (const [k, item] of keptItemsOf(step).entries()) {
@@ -1457,9 +1455,36 @@ function checkStepIds(out: Out, seen: Seen, step: Step, stepAt: readonly FieldKe
   once(out, seen, step.metrics?.response_id, response, seen.responses, DUPLICATE_RESPONSE_ID);
   const compacted = extensionOf<StepExtension | CompactionExtension>(step);
   if (compacted !== undefined && "compacted" in compacted) {
-    const id = compacted.compacted.payload.compaction_response_id;
-    once(out, seen, id, own, seen.responses, DUPLICATE_RESPONSE_ID);
+    // A kept compaction claims two ids at once: its response id, and the id of a summary the builder keeps
+    // (keptSummaryOf), since one a kept item carries would put two items under one id in the rebuilt history.
+    // Either taken, the compaction goes whole and is built afresh with ids of its own, claiming neither.
+    const claims: readonly (readonly [unknown, Set<string>, string])[] = [
+      [compacted.compacted.payload.compaction_response_id, seen.responses, DUPLICATE_RESPONSE_ID],
+      [keptSummaryOf(step)?.id, seen.items, DUPLICATE_ITEM_ID],
+    ];
+    allOnce(out, seen, claims, own);
   }
+}
+
+// Register one holder's ids together: the first taken refuses the holder whole and registers none of them.
+function allOnce(
+  out: Out,
+  seen: Seen,
+  claims: readonly (readonly [id: unknown, set: Set<string>, why: string])[],
+  keys: FieldKey[],
+): void {
+  if (underNamed(keys, seen.named)) return;
+
+  const spelled = claims.filter(
+    (claim): claim is readonly [string, Set<string>, string] =>
+      typeof claim[0] === "string" && claim[0] !== "",
+  );
+  const taken = spelled.find(([id, set]) => set.has(id));
+  if (taken !== undefined) {
+    refuseWhole(out, keys, taken[2]);
+    return;
+  }
+  for (const [id, set] of spelled) set.add(id);
 }
 
 function checkUniqueIds(
@@ -1953,3 +1978,7 @@ export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
 export function unsupportedFields(document: AtifTrajectory, blobs: Blobs): UnsupportedField[] {
   return admission(document, blobs).fields;
 }
+
+/** The store's walk: this plug-in's admission over the document and its blobs, its fields alone. */
+export const walk: SessionWalk = (document) =>
+  unsupportedFields(document.trajectory, document.blobs);

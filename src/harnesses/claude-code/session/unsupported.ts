@@ -29,6 +29,7 @@ import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/d
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   allRefused,
+  checkMark,
   DERIVED_HEADER,
   type FieldKey,
   fieldKeys,
@@ -40,8 +41,10 @@ import {
   refuseEncoding,
   refuseField,
   refuseKeys,
+  refuseNamespaceKeys,
   refuseNamespaces,
   refuseUnwrittenNamespace,
+  type SessionWalk,
   trajectoryKeys,
   type UnsupportedField,
   withoutFields,
@@ -376,21 +379,9 @@ function writesNamespace(holder: readonly FieldKey[]): boolean {
   return WRITTEN_HOLDERS.has(shape);
 }
 
-// A key under verbatim's namespace past the ones the reader writes there has no row to go to and would be dropped
-// in silence, so it is refused by its own path; an empty payload is the shared leaf walk's to name.
-function refuseNamespaceKeys(
-  out: Out,
-  owner: { readonly extensions?: Readonly<Record<string, unknown>> },
-  at: readonly FieldKey[],
-  kept: readonly string[],
-): void {
-  const payload = owner.extensions?.[NAMESPACE];
-  if (!isJsonObject(payload)) return;
-
-  for (const key of Object.keys(payload)) {
-    if (!kept.includes(key)) refuseField(out, [...at, "extensions", NAMESPACE, key], NAMESPACE_KEY);
-  }
-}
+// A key under verbatim's namespace past the ones the reader writes there has no row to go to (the shared rule);
+// an empty payload is the shared leaf walk's to name.
+const NAMESPACE_WORDS = { key: NAMESPACE_KEY };
 
 // Why a retained record at `recordAt` goes whole: a fault in its shape, else a leaf of its own the encoding would
 // change, named here so the leaf check never names one under a record that stands.
@@ -818,7 +809,7 @@ function checkAction(
 ): Call {
   refuseKeys(out, action, KEPT.action, at, NO_FIELD);
   refuseNamespaces(out, action, at);
-  refuseNamespaceKeys(out, action, at, NAMESPACE_KEYS.record);
+  refuseNamespaceKeys(out, action, at, NAMESPACE_KEYS.record, NAMESPACE_WORDS);
   if (action.arguments !== undefined && Object.keys(action.arguments).length === 0) {
     refuseField(out, [...at, "arguments"], EMPTY_ARGUMENTS);
   }
@@ -1472,7 +1463,7 @@ function checkStep(out: Out, step: Step, at: readonly FieldKey[], walk: Walk): v
 
   refuseKeys(own, step, KEPT.step, at, NO_FIELD);
   refuseNamespaces(own, step, at);
-  refuseNamespaceKeys(own, step, at, NAMESPACE_KEYS.record);
+  refuseNamespaceKeys(own, step, at, NAMESPACE_KEYS.record, NAMESPACE_WORDS);
   if (step.source !== "agent") {
     checkTurnStep(own, step, at);
     if (step.compaction !== undefined && step.source === "system") {
@@ -1679,22 +1670,8 @@ function stopsSummaryWalk(step: Step): boolean {
   return step.source !== "system" || step.compaction !== undefined;
 }
 
-// The harness the namespace names on a header is the reader's own, name and version both: a value naming them
-// with a key beside goes by that key, any other value whole, since the reader gives its own back either way.
-function checkHarness(out: Out, header: Trajectory, at: readonly FieldKey[]): void {
-  const harness = (header.extensions?.[NAMESPACE] as { harness?: unknown } | undefined)?.harness;
-  if (harness === undefined) return;
-
-  const harnessAt = [...at, "extensions", NAMESPACE, "harness"];
-  const named =
-    isJsonObject(harness) && harness.name === READER.name && harness.version === READER.version;
-  if (!named) {
-    refuseField(out, harnessAt, HARNESS_VALUE);
-    return;
-  }
-
-  refuseKeys(out, harness, Object.keys(READER), harnessAt, HARNESS_KEY);
-}
+// The harness the namespace names on a header is the reader's own, name and version both (the shared mark rule).
+const HARNESS_WORDS = { value: HARNESS_VALUE, key: HARNESS_KEY };
 
 // A trajectory's fields and steps; a sidechain left with no step has no file the reader takes, so it goes whole
 // in place of its steps' paths, as does one no record places whose id names no transcript.
@@ -1710,8 +1687,8 @@ function checkTrajectory(
   const kept = sidechain ? [...KEPT.trajectory, ...KEPT.sidechain] : KEPT.trajectory;
   refuseKeys(own, header, kept, at, NO_FIELD);
   refuseNamespaces(own, header, at);
-  refuseNamespaceKeys(own, header, at, NAMESPACE_KEYS.trajectory);
-  checkHarness(own, header, at);
+  refuseNamespaceKeys(own, header, at, NAMESPACE_KEYS.trajectory, NAMESPACE_WORDS);
+  checkMark(own, header, at, "harness", READER, HARNESS_WORDS);
   const record = retainedOfTrajectory(own, header, at, sidechain, walk.faults);
   if (!sidechain && record?.meta !== undefined) {
     refuseField(own, [...recordKeys(at), "meta"], MAIN_META);
@@ -1948,3 +1925,7 @@ export function unsupportedFields(
 
   return out;
 }
+
+/** The store's walk: this plug-in's rules over the document, its blobs, and the workspace the placement names. */
+export const walk: SessionWalk = (document, target) =>
+  unsupportedFields(document.trajectory, target.workspace, document.blobs);

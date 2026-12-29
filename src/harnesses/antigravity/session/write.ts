@@ -42,7 +42,7 @@ import { locate } from "./locate.ts";
 import { stepsOf, trajectoryHeader } from "./read.ts";
 import { type Identity, storedStepsOf, throughWire } from "./render.ts";
 import { contentOf, isStoredStep, unchangedHeader } from "./retained.ts";
-import { unsupportedFields } from "./unsupported.ts";
+import { walk } from "./unsupported.ts";
 import { isoToTimestamp } from "./util.ts";
 
 /** The project agy files a CLI conversation under when the metadata names none. */
@@ -210,7 +210,9 @@ export async function writeTrajectory(
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const refusal = refusalOf(HARNESS_NAME, document.trajectory, unsupportedFields);
+  const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) =>
+    walk({ ...document, trajectory: reduced }, target),
+  );
   if (refusal !== undefined) throw refusal;
 
   const trajectory = rootTrajectory(document.trajectory);

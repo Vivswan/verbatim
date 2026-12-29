@@ -1,20 +1,20 @@
 // The retained-record contract of this plug-in over the hand-authored store: the leaves the writer owns on read
 // back, two keys bound to a state (carried while the call or the steps' usage stands as read, replaced or moved
-// otherwise), and the open GAPS rows the contract leaves, each with the test that would close it.
+// otherwise), and the GAPS rows this file settles, each test named after its row.
 import { expect, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Step } from "../../../../src/atif/document/records.ts";
+import type { Action, AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { fieldPath, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { partIdentityOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { covered } from "../../census/record-census.ts";
 import {
   at,
   edited,
@@ -23,8 +23,8 @@ import {
   type Owned,
   pathsUnder,
   planted,
-  residueOf,
 } from "../../census/record-contract.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import { WORKSPACE } from "../harness/foreign.ts";
 import { fixture, fixtureDocument, type RowsFixture } from "../harness/store.ts";
 
@@ -177,49 +177,179 @@ test("a session usage column rides as read while the steps' usage is as read, a 
   expect(at(counted, column)).toBe(1004);
 });
 
-residueOf("opencode", (residue) => {
-  // The reader takes an inline item by its type with no check of the 2.6.7 union, so a tool item lacking its
-  // state is a plain error and an item of another type reads as a data part; the reader would refuse each by the
-  // message that holds it.
-  residue.failing(
-    "reader-inline",
-    "an inline tool item without its state, and an inline item of a type outside the union, are refused naming their message",
-    async () => {
-      const outcomes = await Promise.allSettled([
-        fixtureDocument(
-          withInlineChild([
-            { type: "tool", id: "call_x", name: "read", time: { created: 1736935212600 } },
-          ]),
-        ),
-        fixtureDocument(
-          withInlineChild([
-            { type: "file", mime: "image/png", url: "file:///home/example/dot.png" },
-          ]),
-        ),
-      ]);
+// An assistant row's inline items are held to the 2.6.7 union before the reader takes one by its type: a tool
+// item lacking its state, or an item of another type, is refused naming the message that holds it, never a plain
+// error or a data part.
+test("reader-inline: an inline tool item without its state, and an inline item of a type outside the union, are refused naming their message", async () => {
+  const outcomes = await Promise.allSettled([
+    fixtureDocument(
+      withInlineChild([
+        { type: "tool", id: "call_x", name: "read", time: { created: 1736935212600 } },
+      ]),
+    ),
+    fixtureDocument(
+      withInlineChild([{ type: "file", mime: "image/png", url: "file:///home/example/dot.png" }]),
+    ),
+  ]);
 
-      expect(
-        outcomes.map(
-          (outcome) =>
-            outcome.status === "rejected" &&
-            String((outcome.reason as Error).message).includes(CHILD2),
-        ),
-      ).toEqual([true, true]);
-    },
-  );
-
-  // Two part records of one message naming the same ordinal pass the walk and come back renumbered; the walk
-  // would name the repeat by its path.
-  residue.failing(
-    "part-ordinals",
-    "a call's record naming the text part's ordinal is named on the first pass",
-    async () => {
-      const pristine = await fixtureDocument();
-      const keys = actionKeys(RESPONSE, 0, "ordinal");
-      expect(at(pristine, partKeys(RESPONSE, 0, "ordinal"))).toBe(0);
-      const document = planted(pristine, keys, 0);
-
-      expect(covered(walkPaths(document), keys.slice(2), undefined)).toBe(true);
-    },
-  );
+  expect(
+    outcomes.map(
+      (outcome) =>
+        outcome.status === "rejected" && String((outcome.reason as Error).message).includes(CHILD2),
+    ),
+  ).toEqual([true, true]);
 });
+
+// Two part records of one message naming one place (an ordinal, or an inline index) would come back renumbered,
+// so the later holder's record goes whole in one pass, set aside before the step rules; the record is the
+// namespace's only key there, so the shared fold names the emptied extensions. The cells: a later holder that
+// stands; an earlier holder that goes whole anyway, which still reserved its place; a later call its record
+// alone admitted, judged unanswered without it; running calls whose records collide, the completed call marked
+// before them standing once they go; and a reasoning part whose native data the record would have bound, unbound
+// once the record goes.
+const PLACES: readonly {
+  readonly label: string;
+  readonly make: () => Promise<SessionDocument>;
+  readonly paths: readonly string[];
+}[] = [
+  {
+    label: "a call's record naming the text part's ordinal",
+    make: async () => planted(await fixtureDocument(), actionKeys(RESPONSE, 0, "ordinal"), 0),
+    paths: [fieldPath(...actionKeys(RESPONSE, 0).slice(2, -2))],
+  },
+  {
+    label: "an inline item's record naming the first item's index",
+    make: async () => {
+      const withInline = await fixtureDocument(
+        withInlineChild([
+          { type: "text", text: "First." },
+          { type: "text", text: "Second." },
+        ]),
+      );
+      // The child's response is the second trajectory's second step; its inline items are marked by their index.
+      const second: Keys = ["trajectories", 1, "steps", 1, "content", 1, ...RECORD];
+      expect(at(withInline, [...second, "inline"])).toBe(1);
+
+      return planted(withInline, [...second, "inline"], 0);
+    },
+    paths: [fieldPath("trajectories", 1, "steps", 1, "content", 1, "extensions")],
+  },
+  {
+    label: "a text's record naming the ordinal of a call whose empty result takes it whole",
+    make: async () =>
+      planted(
+        editedStep(await fixtureDocument(), RESPONSE, (step) => ({
+          ...step,
+          content: [...(step.content ?? [])].reverse(),
+          actions: (step.actions ?? []).map((action) => ({ ...action, output: [] })),
+        })),
+        partKeys(RESPONSE, 1, "ordinal"),
+        1,
+      ),
+    paths: [
+      `steps[${RESPONSE}].actions`,
+      `steps[${RESPONSE}].content[0]`,
+      `steps[${RESPONSE}].content[1].extensions`,
+    ],
+  },
+  {
+    label:
+      "two running calls' records naming the text part's ordinal, marked after a completed call",
+    make: async () =>
+      editedStep(await fixtureDocument(), RESPONSE, (step) => {
+        const [completed] = step.actions ?? [];
+        if (completed === undefined) throw new Error("the response has a call");
+        const running = (id: string): Action => {
+          const { output: _output, end_time: _end, ...bare } = completed;
+          const record = partIdentityOf(completed);
+          const state = {
+            status: "running",
+            input: (record.state as JsonObject).input ?? {},
+            metadata: {},
+          };
+
+          return {
+            ...bare,
+            action_id: id,
+            extensions: { [NS]: { record: { ...record, id, ordinal: 0, state } } },
+          };
+        };
+
+        return {
+          ...step,
+          content: [
+            ...(step.content ?? []),
+            { type: "action", action_id: "call_run_1" },
+            { type: "action", action_id: "call_run_2" },
+          ],
+          actions: [running("call_run_1"), running("call_run_2"), completed],
+        };
+      }),
+    paths: [
+      `steps[${RESPONSE}].actions[0]`,
+      `steps[${RESPONSE}].actions[1]`,
+      `steps[${RESPONSE}].content[2]`,
+      `steps[${RESPONSE}].content[3]`,
+    ],
+  },
+  {
+    label: "an edited reasoning part's record naming the text part's ordinal",
+    make: async () =>
+      editedStep(await fixtureDocument(), RESPONSE, (step) => ({
+        ...step,
+        content: [
+          ...(step.content ?? []),
+          {
+            type: "data",
+            data: { type: "reasoning", text: "Edited.", native: { signature: "r1" } },
+            extensions: {
+              [NS]: {
+                record: {
+                  ordinal: 0,
+                  time_created: 1736935203100,
+                  time_updated: 1736935203200,
+                  type: "reasoning",
+                  text: "Weighing it.",
+                  native: { signature: "r1" },
+                },
+              },
+            },
+          },
+        ],
+      })),
+    paths: [`steps[${RESPONSE}].content[2].extensions`],
+  },
+  {
+    label: "a running call's record naming the text part's ordinal",
+    make: async () =>
+      edited<JsonObject>(
+        editedStep(await fixtureDocument(), RESPONSE, (step) => ({
+          ...step,
+          actions: (step.actions ?? []).map(({ output: _output, ...action }) => action),
+        })),
+        actionKeys(RESPONSE, 0),
+        (record) => ({
+          ...record,
+          ordinal: 0,
+          state: {
+            status: "running",
+            input: (record.state as JsonObject).input ?? {},
+            metadata: {},
+          },
+        }),
+      ),
+    paths: [`steps[${RESPONSE}].actions`, `steps[${RESPONSE}].content[1]`],
+  },
+];
+
+test.each(PLACES)(
+  "part-ordinals: $label takes the later record whole in one pass",
+  async (cell) => {
+    const document = await cell.make();
+    const walk = (trajectory: AtifTrajectory) => unsupportedFields(trajectory, document.blobs);
+
+    expect(expectOnePass(walk, document.trajectory, cell.label).paths.toSorted()).toEqual(
+      [...cell.paths].toSorted(),
+    );
+  },
+);

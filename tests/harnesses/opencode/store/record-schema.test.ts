@@ -285,7 +285,7 @@ test("a record off the reader's shape fails with the schema's first error as the
         { ...bare, status: "running", summary: "", cost: 3 },
         "/ must NOT have additional properties",
       ],
-      ["session", { ...session, time_busy: { bad: 1 } }, "/time_busy must be number,null"],
+      ["session", { ...session, time_busy: { bad: 1 } }, "/time_busy must be integer,null"],
       [
         "session",
         { ...session, project: { ...(session.project as JsonObject), vcs: { bad: 1 } } },

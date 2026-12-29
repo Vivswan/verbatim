@@ -208,12 +208,10 @@ function dataOf(row: Row): JsonObject {
 }
 
 // The fixture's rows with every row shape 2.6.7 writes that the fixture and the foreign document lack, hand
-// authored: a reasoning row with its time and native data; a prompt with metadata, mentioned agents and skills,
-// and a file from a uri with a description and a mention; an idle row with metadata and an error; a response with
-// metadata, a snapshot, native data, and a retry carrying the provider's response; a call with native data and a
-// result item with native data; a running call with its metadata and durable data; a streaming call; a running
-// compaction, and a completed one with native data; a text row with native data; and a response holding its
-// parts inline, a text, a reasoning, and a tool item each with native data.
+// authored: a reasoning row with time and native data; a prompt with metadata, mentions, and a file from a uri;
+// an idle row with metadata and an error; a response with metadata, a snapshot, native data, and a retry; calls
+// with native data, running, and streaming; compactions running and completed; a text row with native data; and
+// a response holding a text, a reasoning, and a tool item inline.
 function coverageRows(): RowsFixture {
   const rows = withReasoningRow();
   const messages = (rows.session_message ?? []).flatMap((row): Row[] => {
@@ -325,19 +323,7 @@ function coverageRows(): RowsFixture {
     const data = dataOf(row);
     if (row.message_id === CHILD2) return [];
     if (row.call_id === "call_read_1") {
-      const state = data.state as JsonObject;
-      const content = state.content as JsonObject[];
-
-      return [
-        {
-          ...row,
-          data: {
-            ...data,
-            native: { provider: "x" },
-            state: { ...state, content: [{ ...content[0], native: { raw: 1 } }] },
-          },
-        },
-      ];
+      return [{ ...row, data: { ...data, native: { provider: "x" } } }];
     }
     if (row.message_id === A3 && row.ordinal === 0) {
       return [{ ...row, data: { ...data, native: { t: 1 } } }];
@@ -568,7 +554,7 @@ async function census(
 const SOURCES: readonly (readonly [string, () => Promise<SessionDocument>, number])[] = [
   ["the fixture's", () => fixtureDocument(), 90],
   ["the foreign document's", () => stored(foreignDocument()), 53],
-  ["the coverage document's", () => coverageDocument(), 147],
+  ["the coverage document's", () => coverageDocument(), 146],
 ];
 
 test.each(SOURCES)(

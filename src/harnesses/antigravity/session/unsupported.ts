@@ -32,6 +32,7 @@ import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   allRefused,
+  checkMark,
   DERIVED_HEADER,
   documentKeys,
   type FieldKey,
@@ -46,7 +47,9 @@ import {
   refuseField,
   refuseKeys,
   refuseLeaves,
+  refuseNamespaceKeys,
   refuseNamespaces,
+  type SessionWalk,
   trajectoryKeys,
   type UnsupportedField,
   withoutFields,
@@ -131,6 +134,8 @@ const UNMARKED =
 const PAST_MARKS = "agy's reader writes only its own keys here, so this one would not come back";
 const OWN_MARK =
   "agy's reader writes this mark itself, and its value would stand in for the one given";
+const MARK_WORDS = { key: PAST_MARKS, unwritten: UNMARKED, shapeless: NON_RECORD_NAMESPACE };
+const OWN_MARK_WORDS = { value: OWN_MARK, key: PAST_MARKS };
 const EMPTY_PART = "agy's wire drops an empty text, so the part would not come back";
 const EMPTY_LIST = "agy's reader gives no empty list, so it would come back as none";
 const ONE_TEXT =
@@ -437,48 +442,18 @@ function within(path: string, owner: string): boolean {
   return path === owner || path.startsWith(`${owner}.`) || path.startsWith(`${owner}[`);
 }
 
-// Verbatim's own namespace on a record, held to what agy's reader writes there, since the writer carries nothing
-// else of it: on a record the reader never marks the entry goes whole; where it writes keys (`marks`), a key past
-// them goes by its path, a mark with the reader's own keys given another value (or one missing) goes whole, since
-// the reader's would stand in for it, and a key past the mark's own goes by its path, the mark kept. No other rule
-// sees under this namespace, so the writer would otherwise drop it in silence.
+// Verbatim's namespace on a record, held to what agy's reader writes there (the shared rules): on a record the
+// reader never marks the entry goes whole; a key past `marks` goes by its path; a mark with the reader's own
+// value (the header's harness, a system text's injected kind) is held to it.
 function refuseVerbatim(
   out: Out,
   owner: Extensible,
   at: readonly FieldKey[],
   marks: Readonly<Record<string, JsonValue | undefined>>,
 ): void {
-  const own = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
-  if (own === undefined) return;
-
-  const under = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE];
-  if (Object.keys(marks).length === 0) {
-    refuseField(out, under, UNMARKED);
-    return;
-  }
-  if (!isJsonObject(own)) {
-    refuseField(out, under, NON_RECORD_NAMESPACE);
-    return;
-  }
-  for (const [key, value] of Object.entries(own)) {
-    if (!Object.hasOwn(marks, key)) refuseField(out, [...under, key], PAST_MARKS);
-    else if (marks[key] !== undefined) refuseMark(out, [...under, key], value, marks[key]);
-  }
-}
-
-// One mark the reader writes with a value of its own (the header's harness, a system text's injected kind): the
-// reader's keys given another value, or missing, take the mark whole; a key past them goes by its path.
-function refuseMark(out: Out, at: readonly FieldKey[], value: JsonValue, mark: JsonValue): void {
-  if (
-    !isJsonObject(mark) ||
-    !isJsonObject(value) ||
-    Object.keys(mark).some((own) => !isDeepStrictEqual(value[own], mark[own]))
-  ) {
-    refuseField(out, at, OWN_MARK);
-    return;
-  }
-  for (const extra of Object.keys(value)) {
-    if (!Object.hasOwn(mark, extra)) refuseField(out, [...at, extra], PAST_MARKS);
+  refuseNamespaceKeys(out, owner, at, Object.keys(marks), MARK_WORDS);
+  for (const [key, mark] of Object.entries(marks)) {
+    if (isJsonObject(mark)) checkMark(out, owner, at, key, mark, OWN_MARK_WORDS);
   }
 }
 
@@ -1258,3 +1233,6 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
 
   return out;
 }
+
+/** The store's walk: this plug-in's rules over the document (its blobs ride on the parts, its placement is one home). */
+export const walk: SessionWalk = (document) => unsupportedFields(document.trajectory);

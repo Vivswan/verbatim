@@ -3,10 +3,11 @@
 // every leaf against what JSON gives back (the shared leaf walk), since a record is bookkeeping and one value it
 // would spell otherwise voids it. A record that fails names its first fault; the walk refuses it whole.
 
-import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
+import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import { type LeafWalk, refuseLeaves, type UnsupportedField } from "../../contract/records.ts";
 import extension from "../store/extension.schema.json" with { type: "json" };
 import rollout from "../store/rollout.schema.json" with { type: "json" };
+import { deepestError, describeFault, type FaultWords } from "../store/rollout.ts";
 
 // The shared leaf walk over a retained record, under the payload root: every leaf and key held to what JSON gives
 // back as given, each place spelled dotted for the fault.
@@ -20,57 +21,43 @@ const LEAF_WALK: LeafWalk = {
 /** The record kinds the reader keeps, by the holder they sit on. */
 export type RecordKind = "step" | "action" | "part" | "trajectory";
 
-// strictRequired is off as in the ATIF validator.
-// The validators compile on the first record checked, so a command that validates none pays nothing at start.
-let compiled: Readonly<Record<RecordKind, ValidateFunction>> | undefined;
+// strictRequired is off as in the ATIF validator. The schemas load on the first record checked, so a command
+// that validates none pays nothing at start; Ajv compiles a definition on its first lookup and keeps it.
+let loaded: Ajv2020 | undefined;
 
-function validators(): Readonly<Record<RecordKind, ValidateFunction>> {
-  if (compiled !== undefined) return compiled;
-
-  const ajv = new Ajv2020({
+function validatorOf(kind: RecordKind): ValidateFunction {
+  loaded ??= new Ajv2020({
     allErrors: false,
     strict: true,
     strictRequired: false,
     discriminator: true,
-  });
-  ajv.addSchema(rollout, "rollout");
-  ajv.addSchema(extension, "extension");
-  compiled = {
-    step: ajv.compile({ $ref: "extension#/$defs/step" }),
-    action: ajv.compile({ $ref: "extension#/$defs/action" }),
-    part: ajv.compile({ $ref: "extension#/$defs/part" }),
-    trajectory: ajv.compile({ $ref: "extension#/$defs/trajectory" }),
-  };
+  })
+    .addSchema(rollout, "rollout")
+    .addSchema(extension, "extension");
+  const validate = loaded.getSchema(`extension#/$defs/${kind}`);
+  if (validate === undefined) throw new Error(`no record schema for ${kind}`);
 
-  return compiled;
+  return validate;
 }
 
-// ajv's first error, as a place in the record and what is wrong there.
-function describe(error: ErrorObject): string {
-  const at =
-    error.instancePath === "" ? "the record" : error.instancePath.slice(1).replaceAll("/", ".");
-  if (error.keyword === "discriminator") {
-    const tag = error.params as { readonly tagValue?: unknown };
-
-    return `${at} has a type the reader never wrote: ${JSON.stringify(tag.tagValue)}`;
-  }
-  if (error.keyword === "required") {
-    return `${at} lacks "${String((error.params as { readonly missingProperty: string }).missingProperty)}"`;
-  }
-
-  return `${at} ${error.message ?? "is not as the reader wrote it"}`;
-}
+const RECORD_WORDS: FaultWords = {
+  root: "the record",
+  unknownType: "has a type the reader never wrote",
+  fallback: "is not as the reader wrote it",
+};
 
 /**
  * Why a retained record of `kind` is not one the reader wrote, or nothing when it is: the schema's first error,
  * else the first leaf JSON would spell otherwise (a negative zero, an integer past 2^53 - 1, a lone surrogate).
  */
 export function recordFault(kind: RecordKind, record: unknown): string | undefined {
-  const validate = validators()[kind];
+  const validate = validatorOf(kind);
   if (!validate(record)) {
-    const [first] = validate.errors ?? [];
+    const first = deepestError(validate.errors);
 
-    return first === undefined ? "the record is not as the reader wrote it" : describe(first);
+    return first === undefined
+      ? "the record is not as the reader wrote it"
+      : describeFault(first, RECORD_WORDS);
   }
 
   const leaves: UnsupportedField[] = [];

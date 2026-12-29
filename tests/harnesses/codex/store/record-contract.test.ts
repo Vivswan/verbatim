@@ -1,26 +1,30 @@
 // The retained-record contract of this plug-in over the hand-authored rollouts: the leaves the writer owns on read
 // back, what an edit rebuilds while the kept line's other keys ride, where a kept line's timestamp is the record's
-// own, and the open GAPS rows the contract leaves, each with the test that would close it.
+// own, and the GAPS rows this file settles, each test named after its row.
 import { expect, test } from "bun:test";
-import type { Step } from "../../../../src/atif/document/records.ts";
+import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import {
+  fieldPath,
+  type SessionDocument,
+  type UnsupportedField,
+} from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { covered } from "../../census/record-census.ts";
 import {
   at,
   expectOwned,
   type Owned,
   pathsUnder,
   planted,
-  residueOf,
   without,
 } from "../../census/record-contract.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   firstText,
+  inserting,
   readFixtureDocument,
   replacing,
   stepsOf,
@@ -144,6 +148,11 @@ function walkPaths(document: SessionDocument): string[] {
   return unsupportedFields(document.trajectory, document.blobs).map((field) => field.path);
 }
 
+/** The walk over `document`'s blobs as one pass takes it, for the one-pass contract. */
+function walkOf(document: SessionDocument): (trajectory: AtifTrajectory) => UnsupportedField[] {
+  return (trajectory) => unsupportedFields(trajectory, document.blobs);
+}
+
 async function roundTrip(document: SessionDocument, home: string): Promise<SessionDocument> {
   const { path } = await writeInto(home, document);
 
@@ -242,136 +251,141 @@ test("a kept line's timestamp is the step's on the first line and the record's o
   });
 });
 
-residueOf("codex", (residue) => {
-  // A history entry's keys beside the three settled ones ride while the history stands and go once the writer
-  // rebuilds it; an entry still retaining the same item would keep them.
-  residue.failing(
-    "history-metadata-rebuilt",
-    "a history entry's retained source rides through a summary edit that rebuilds the history",
-    async () => {
-      const pristine = await readFixtureDocument(COMPACTION);
-      const entry = stepKeys(
-        COMPACTED,
-        "compacted",
-        "payload",
-        "replacement_history_metadata",
-        1,
-        "retained_source",
-      );
-      const source = { id: { role: "user" }, revision: "r1", complete: true };
-      const document = replacing(planted(pristine, entry, source), COMPACTED, (step) => ({
-        ...step,
-        compaction: { ...step.compaction, summary: "Shorter summary." },
-      }));
-      expect(walkPaths(document)).toEqual([]);
+// A call's record index names a kept call item, not a position, so a kept call behind an inserted item reads
+// back with the position the reader gives it, the walk naming nothing; naming it would take the record and the
+// call's identity with it.
+test("call-index-position: a reasoning part inserted before a kept call leaves the call's record standing, and the call reads back at its new position with its item and its identity", async () => {
+  const pristine = await readFixtureDocument(TOOL_CALLS);
+  const document = replacing(pristine, CALLING, (step) => {
+    const [text, marker] = step.content ?? [];
 
-      await withHome(async (home) => {
-        const back = await roundTrip(document, home);
+    return {
+      ...step,
+      content: [text, { type: "reasoning", reasoning: { text: "Thinking first." } }, marker].filter(
+        (part) => part !== undefined,
+      ),
+    } as Step;
+  });
+  expect(walkPaths(document)).toEqual([]);
 
-        expect(at(back, entry)).toEqual(source);
-      });
-    },
+  await withHome(async (home) => {
+    const back = await roundTrip(document, home);
+    const [was] = stepsOf(pristine)[CALLING]?.actions ?? [];
+    const [now] = stepsOf(back)[CALLING]?.actions ?? [];
+    const itemId = (document: SessionDocument, index: number) =>
+      (at(document, stepKeys(CALLING, "items", index, "item")) as JsonObject).id;
+
+    expect(extensionOf<JsonObject>(was as object)?.item).toBe(1);
+    expect(extensionOf<JsonObject>(now as object)?.item).toBe(2);
+    expect(itemId(back, 2)).toBe(itemId(pristine, 1) as string);
+    expect([now?.action_id, now?.name, now?.arguments]).toEqual([
+      was?.action_id,
+      was?.name,
+      was?.arguments,
+    ]);
+  });
+});
+// A kept element whose part the edit removed goes with its keys, as silently as the part's own deletion, while
+// the elements that stand keep theirs.
+test("element-keys-removed: removing an image part removes its kept element with its annotations, the text element keeps its own, nothing named", async () => {
+  const pristine = await readFixtureDocument(IMAGE_TURN);
+  const elements = stepKeys(WITH_IMAGE, "items", 0, "item", "content");
+  const annotated = [0, 1].reduce(
+    (document, index) => planted(document, [...elements, index, "annotations"], [{ kind: index }]),
+    pristine,
   );
+  const document = replacing(annotated, WITH_IMAGE, (step) => ({
+    ...step,
+    content: (step.content ?? []).filter((part) => part.type !== "image"),
+  }));
+  expect(walkPaths(document)).toEqual([]);
 
-  // Item metadata is open for Codex's fields past the three the writer reads, so a value of another type under
-  // one of them rides; the walk would name it by its path or take the record.
-  residue.failing(
-    "metadata-types",
-    "a string under retain_in_children on a kept line's metadata is named on the first pass",
-    async () => {
-      const pristine = await readFixtureDocument(TEXT_TURN);
-      const keys = stepKeys(PERSON, "items", 0, "line", "metadata", "retain_in_children");
-      const document = planted(pristine, keys, "yes");
+  await withHome(async (home) => {
+    const back = await roundTrip(document, home);
+    const content = at(back, elements) as JsonObject[];
 
-      expect(covered(walkPaths(document), keys.slice(2), undefined)).toBe(true);
-    },
+    expect(content.map((element) => [element.type, element.annotations])).toEqual([
+      ["input_text", [{ kind: 0 }]],
+    ]);
+  });
+});
+
+// A history entry's keys beside the three settled ones ride through a rebuild with the item the entry describes,
+// by the item's id, not the entry's place: an item a new message pushed along keeps its entry, and the new
+// message's entry and the summary's inherit nothing.
+test("history-metadata-rebuilt: a history entry's retained source follows its item through a rebuild that moves it", async () => {
+  const pristine = await readFixtureDocument(COMPACTION);
+  const entry = stepKeys(
+    COMPACTED,
+    "compacted",
+    "payload",
+    "replacement_history_metadata",
+    2,
+    "retained_source",
   );
+  const source = {
+    id: { message_id: "msg_user_1", turn_id: "turn-1", role: "user" },
+    revision: "rev-1",
+    complete: true,
+  };
+  const document = inserting(planted(pristine, entry, source), PERSON, {
+    source: "user",
+    content: [{ type: "text", text: "A question before." }],
+  });
+  expect(walkPaths(document)).toEqual([]);
 
-  // A call's record index names a kept call item, not a position, so a kept call behind an inserted item reads
-  // back with the position the reader gives it, the walk naming nothing; naming it would take the record and the
-  // call's identity with it.
-  residue.test(
-    "call-index-position",
-    "a reasoning part inserted before a kept call leaves the call's record standing, and the call reads back at its new position with its item and its identity",
-    async () => {
-      const pristine = await readFixtureDocument(TOOL_CALLS);
-      const document = replacing(pristine, CALLING, (step) => {
-        const [text, marker] = step.content ?? [];
+  await withHome(async (home) => {
+    const back = await roundTrip(document, home);
+    const compacted = stepKeys(COMPACTED + 1, "compacted", "payload");
+    const history = at(back, [...compacted, "replacement_history"]) as JsonObject[];
+    const metadata = at(back, [...compacted, "replacement_history_metadata"]) as JsonObject[];
 
-        return {
-          ...step,
-          content: [
-            text,
-            { type: "reasoning", reasoning: { text: "Thinking first." } },
-            marker,
-          ].filter((part) => part !== undefined),
-        } as Step;
-      });
-      expect(walkPaths(document)).toEqual([]);
+    expect(history.map((item) => item.id)).toEqual([
+      "msg_dev_2",
+      "msg_ctx_1",
+      expect.any(String),
+      "msg_user_1",
+      "msg_sum_1",
+    ]);
+    expect(metadata.map((item) => item.retained_source)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      source,
+      undefined,
+    ]);
+  });
+});
 
-      await withHome(async (home) => {
-        const back = await roundTrip(document, home);
-        const [was] = stepsOf(pristine)[CALLING]?.actions ?? [];
-        const [now] = stepsOf(back)[CALLING]?.actions ?? [];
-        const itemId = (document: SessionDocument, index: number) =>
-          (at(document, stepKeys(CALLING, "items", index, "item")) as JsonObject).id;
+// Item metadata is held to the types 0.179.0's CodexHarnessMetadata declares past the three the writer reads, so
+// a value of another type under one of them is named by its path on the first pass.
+test("metadata-types: a string under retain_in_children on a kept line's metadata takes the step's record whole in one pass, the step standing", async () => {
+  const pristine = await readFixtureDocument(TEXT_TURN);
+  const keys = stepKeys(PERSON, "items", 0, "line", "metadata", "retain_in_children");
+  const document = planted(pristine, keys, "yes");
 
-        expect(extensionOf<JsonObject>(was as object)?.item).toBe(1);
-        expect(extensionOf<JsonObject>(now as object)?.item).toBe(2);
-        expect(itemId(back, 2)).toBe(itemId(pristine, 1) as string);
-        expect([now?.action_id, now?.name, now?.arguments]).toEqual([
-          was?.action_id,
-          was?.name,
-          was?.arguments,
-        ]);
-      });
-    },
+  const { paths, reduced } = expectOnePass(walkOf(document), document.trajectory, "metadata-types");
+  expect(paths).toEqual([fieldPath(...stepKeys(PERSON).slice(2, -1))]);
+  expect(reduced.trajectories[0]?.steps[PERSON]?.content).toEqual(
+    document.trajectory.trajectories[0]?.steps[PERSON]?.content,
   );
+});
 
-  // The walk holds a retained usage record's counts to their types, not the record to its required keys, so one
-  // lacking thread_id is written as read; the walk would name the record.
-  residue.failing(
+// The walk holds a retained usage record to TokenUsageRecord's required keys beside its counts' types; the record
+// rides in the step's record, which goes whole in one pass, the response and its metrics standing.
+test("usage-record-keys: a retained usage record lacking thread_id takes the step's record whole in one pass, the response standing", async () => {
+  const pristine = await readFixtureDocument(TEXT_TURN);
+  const keys = stepKeys(RESPONSE, "usage", "payload", "thread_id");
+  const document = without(pristine, keys);
+  expect(at(document, keys)).toBeUndefined();
+
+  const { paths, reduced } = expectOnePass(
+    walkOf(document),
+    document.trajectory,
     "usage-record-keys",
-    "a retained usage record lacking thread_id is named on the first pass",
-    async () => {
-      const pristine = await readFixtureDocument(TEXT_TURN);
-      const keys = stepKeys(RESPONSE, "usage", "payload", "thread_id");
-      const document = without(pristine, keys);
-      expect(at(document, keys)).toBeUndefined();
-
-      expect(covered(walkPaths(document), stepKeys(RESPONSE, "usage").slice(2), undefined)).toBe(
-        true,
-      );
-    },
   );
-
-  // A kept element whose part the edit removed goes with its keys, as silently as the part's own deletion, while
-  // the elements that stand keep theirs.
-  residue.test(
-    "element-keys-removed",
-    "removing an image part removes its kept element with its annotations, the text element keeps its own, nothing named",
-    async () => {
-      const pristine = await readFixtureDocument(IMAGE_TURN);
-      const elements = stepKeys(WITH_IMAGE, "items", 0, "item", "content");
-      const annotated = [0, 1].reduce(
-        (document, index) =>
-          planted(document, [...elements, index, "annotations"], [{ kind: index }]),
-        pristine,
-      );
-      const document = replacing(annotated, WITH_IMAGE, (step) => ({
-        ...step,
-        content: (step.content ?? []).filter((part) => part.type !== "image"),
-      }));
-      expect(walkPaths(document)).toEqual([]);
-
-      await withHome(async (home) => {
-        const back = await roundTrip(document, home);
-        const content = at(back, elements) as JsonObject[];
-
-        expect(content.map((element) => [element.type, element.annotations])).toEqual([
-          ["input_text", [{ kind: 0 }]],
-        ]);
-      });
-    },
+  expect(paths).toEqual([fieldPath(...stepKeys(RESPONSE).slice(2, -1))]);
+  expect(reduced.trajectories[0]?.steps[RESPONSE]?.metrics).toEqual(
+    document.trajectory.trajectories[0]?.steps[RESPONSE]?.metrics,
   );
 });

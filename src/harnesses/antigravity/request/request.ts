@@ -36,7 +36,7 @@ import {
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
-import { homeOf, INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "../harness/records.ts";
+import { HARNESS_NAME, homeOf, INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "../harness/records.ts";
 import { unchangedSinceRead } from "../session/retained.ts";
 import { answered, base64ToBlob, instantOf, ran, textOf } from "../session/util.ts";
 import { conversationIdOf } from "../session/write.ts";
@@ -676,6 +676,7 @@ export function deriveRequest(
   if (trajectories.length > 1) {
     throw new UnwritableDocumentError(
       `antigravity derives one trajectory per conversation; the document has ${trajectories.length}`,
+      { harness: HARNESS_NAME },
     );
   }
   // agy has one home, which the home slot already filled; a placement with two is for a run it cannot make.
