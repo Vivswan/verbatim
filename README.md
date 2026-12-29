@@ -164,9 +164,9 @@ verbatim request --live        the real binary, exact by construction
 | Harness       | `to` (ATIF to session)     | `from` (session to ATIF)   | `request` (next turn)                           |
 | ------------- | -------------------------- | -------------------------- | ----------------------------------------------- |
 | `claude-code` | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code) | [`--live`; derived served](GAPS.md#claude-code) |
-| `codex`       | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)       | [`--live`; derived off](GAPS.md#codex)          |
-| `opencode`    | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived off](GAPS.md#opencode)       |
-| `antigravity` | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived off](GAPS.md#antigravity)    |
+| `codex`       | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)       | [`--live`; derived served](GAPS.md#codex)       |
+| `opencode`    | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived served](GAPS.md#opencode)    |
+| `antigravity` | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived served](GAPS.md#antigravity) |
 
 The gate is the profile a build writes: derived `request` is served while that profile's `open` list is empty and refuses naming its kinds otherwise.
 
