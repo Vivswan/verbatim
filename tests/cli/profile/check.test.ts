@@ -50,6 +50,25 @@ test(
   BUILD_CAP,
 );
 
+// Two faults at once: the harness settles before the fence is parsed, and the fence before the profile is read.
+test.each([
+  [
+    "an unknown harness before a wrong --isolate",
+    "nope",
+    /^verbatim profile check: unknown harness "nope"/,
+  ],
+  [
+    "a wrong --isolate before a missing profile",
+    "example@9.9.9",
+    /^verbatim profile check: --isolate takes one of /,
+  ],
+])("two faults at once: %s", async (_name, harness, stderr) => {
+  const outcome = await verbatim("profile", "check", harness, "--isolate", "bad");
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toMatch(stderr);
+});
+
 test("a version with no profile is refused naming the prefetch command", async () => {
   const outcome = await verbatim("profile", "check", "example@4.4.4");
 

@@ -318,11 +318,22 @@ export async function sessionSnapshot(
   return (await plugin.session.read(home, sessionId)) ?? fallback;
 }
 
+/** The harness's turn exited non-zero in the sandbox; `detail` is the failure without the run's label. */
+export class TurnExitError extends Error {
+  readonly detail: string;
+
+  constructor(label: string, detail: string) {
+    super(`${label}: ${detail}`);
+    this.name = "TurnExitError";
+    this.detail = detail;
+  }
+}
+
 /**
  * Take one turn in an open sandbox and read its log. The recorder writes the log at the first call, so a turn
  * the harness answered with no model call has none, and comes back with no calls.
  *
- * @throws {Error} the run exited non-zero; the first line of its stderr is in the message
+ * @throws {TurnExitError} the run exited non-zero; the last line of its stderr is in the detail
  */
 export async function runTurn(
   sandbox: Sandbox,
@@ -333,8 +344,9 @@ export async function runTurn(
 ): Promise<TurnOutcome> {
   const run = await sandbox.run({ turn, sessionId, turns });
   if (run.exitCode !== 0) {
-    throw new Error(
-      `${label}: the ${turn.type} turn exited ${run.exitCode}: ${failureLine(run.stderr)}`,
+    throw new TurnExitError(
+      label,
+      `the ${turn.type} turn exited ${run.exitCode}: ${failureLine(run.stderr)}`,
     );
   }
 

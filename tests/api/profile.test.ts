@@ -1,0 +1,92 @@
+// The profile operations through the library: prefetch's outcome names the version and the path under the cache
+// root it wrote, and reports the profile present the second time; profileShow hands back the stored profile of the
+// settled version and refuses a version with none by type; profileCheck names the version beside the drift.
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  MissingProfileError,
+  prefetch,
+  profileCheck,
+  profileShow,
+  type ResolvedHarness,
+  resolveHarness,
+} from "../../src/api/index.ts";
+import { type Fixture, fixture } from "../cli/commands.ts";
+import { BUILD_CAP } from "../shared/constants.ts";
+
+const EXAMPLE = { name: "example" };
+
+let fx: Fixture;
+let example: ResolvedHarness;
+let cache: string;
+let previousCache: string | undefined;
+
+beforeAll(async () => {
+  fx = await fixture();
+  example = await resolveHarness({ harness: EXAMPLE });
+}, BUILD_CAP);
+
+afterAll(async () => {
+  await fx[Symbol.asyncDispose]();
+});
+
+// A private cache for the prefetch test, pointed at through the one variable the operations read.
+beforeEach(async () => {
+  cache = await mkdtemp(join(tmpdir(), "verbatim-api-profile-"));
+  previousCache = process.env.XDG_CACHE_HOME;
+});
+
+afterEach(async () => {
+  if (previousCache === undefined) delete process.env.XDG_CACHE_HOME;
+  else process.env.XDG_CACHE_HOME = previousCache;
+  await rm(cache, { recursive: true, force: true });
+});
+
+test(
+  "prefetch builds once under the cache root and reports the profile present after",
+  async () => {
+    process.env.XDG_CACHE_HOME = cache;
+
+    const built = await prefetch({ harness: EXAMPLE });
+    const present = await prefetch({ harness: EXAMPLE });
+
+    expect(built).toEqual({
+      harness: { name: "example", version: "1.0.0" },
+      path: join(cache, "verbatim", "profiles", "example@1.0.0.json"),
+      built: true,
+      fetched: false,
+      kept: undefined,
+    });
+    expect(present).toEqual({ ...built, built: false });
+  },
+  BUILD_CAP,
+);
+
+test("profileShow returns the stored profile of the settled version and refuses one with none by type", async () => {
+  const profile = await profileShow({ harness: example });
+  const missing = await profileShow({
+    harness: { name: "example", version: "4.4.4", binary: undefined },
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+
+  expect(profile.harness).toEqual({ name: "example", version: "1.0.0" });
+  expect(missing).toBeInstanceOf(MissingProfileError);
+});
+
+test(
+  "profileCheck names the version beside the drift, none right after a build",
+  async () => {
+    const drift = await profileCheck({ harness: example });
+
+    expect(drift).toMatchObject({
+      harness: { name: "example", version: "1.0.0" },
+      entries: [],
+      report: "",
+    });
+  },
+  BUILD_CAP,
+);

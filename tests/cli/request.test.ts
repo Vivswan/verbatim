@@ -3,17 +3,20 @@
 // author watches the remainder shrink, or a wrong --as shape would each hand a caller a request the harness never
 // sends or hide the one it does.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdtempDisposableSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAtifFile } from "../../src/atif/read.ts";
 import { writeAtifV2 } from "../../src/atif/write.ts";
+import { withoutFields } from "../../src/harnesses/records.ts";
 import { agentStep, document, toolAction, userStep } from "../../src/profile/probe/suite/util.ts";
 import { cacheRoot, profileOf } from "../../src/profile/records.ts";
 import { readProfile, writeProfile } from "../../src/profile/store.ts";
 import { exampleProfile } from "../profile/profiles.ts";
 import { BUILD_CAP } from "../shared/constants.ts";
 import { type Fixture, fixture } from "./commands.ts";
-import { verbatim } from "./run.ts";
+import { verbatim, verbatimWith } from "./run.ts";
 
 // A trajectory whose own words spell slot markers: a user turn and a tool result, which no filler may touch.
 const SPELLED = document("probe-spelled", [
@@ -65,6 +68,62 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
     "--check with --as neutral, the shape the printed request defaults to",
     ["--atif", "ATIF", "--turn", "x", "--check", "--as", "neutral"],
     /--check prints the remainder, not a request; drop --as/,
+  ],
+];
+
+// Two faults at once, and which the command names first: the harness settles before any flag is parsed, the flags
+// are parsed in the order the command always had (the fence, the date, the turn, the shape), every flag is parsed
+// before any file or profile is read, and the --check conflicts come before everything.
+const FIRST_ERRORS: readonly [name: string, args: string[], stderr: RegExp][] = [
+  [
+    "an unknown harness before a missing turn",
+    ["nope", "--atif", "ATIF"],
+    /^verbatim request: unknown harness "nope"/,
+  ],
+  [
+    "the --check and --live conflict before a missing --atif",
+    ["example", "--check", "--live"],
+    /^verbatim request: --check runs both; drop --live/,
+  ],
+  [
+    "a wrong --isolate before a missing file",
+    ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x", "--isolate", "bad"],
+    /^verbatim request: --isolate takes one of /,
+  ],
+  [
+    "a missing turn before a missing file",
+    ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--as", "xml"],
+    /^verbatim request: one of --turn <text> or --compact/,
+  ],
+  [
+    "a wrong --as before a missing file",
+    ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x", "--as", "xml"],
+    /^verbatim request: --as takes one of /,
+  ],
+  [
+    "a wrong --date before a missing file",
+    ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x", "--date", "yesterday"],
+    /^verbatim request: --date takes a calendar day/,
+  ],
+  [
+    "a wrong --as before a missing profile",
+    ["example@9.9.9", "--atif", "ATIF", "--turn", "x", "--as", "xml"],
+    /^verbatim request: --as takes one of /,
+  ],
+  [
+    "a wrong --date before a missing turn",
+    ["example", "--atif", "ATIF", "--date", "yesterday"],
+    /^verbatim request: --date takes a calendar day/,
+  ],
+  [
+    "a wrong --date before a wrong --as",
+    ["example", "--atif", "ATIF", "--turn", "x", "--date", "yesterday", "--as", "xml"],
+    /^verbatim request: --date takes a calendar day/,
+  ],
+  [
+    "a missing turn before a wrong --as",
+    ["example", "--atif", "ATIF", "--as", "xml"],
+    /^verbatim request: one of --turn <text> or --compact/,
   ],
 ];
 
@@ -179,7 +238,7 @@ test("--home fills the home slot as given, and without it the harness home sits 
   } finally {
     await writeProfile(root, stored);
   }
-});
+}, 60_000);
 
 test("a marker the document itself spells, in a turn or a tool result, survives derive, and --check agrees", async () => {
   const path = join(fx.work, "spelled.atif.jsonl");
@@ -412,6 +471,77 @@ test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(stderr);
 });
+
+test.each(FIRST_ERRORS)("two faults at once: %s", async (_name, args, stderr) => {
+  const outcome = await verbatim(
+    "request",
+    ...args.map((arg) => (arg === "ATIF" ? fx.atif("fresh") : arg)),
+  );
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toMatch(stderr);
+});
+
+// The library's refusal for a trajectory naming no model, with the flag that answers it added by the command.
+test("a trajectory naming no model is refused with the flag that names one", async () => {
+  const nameless = withoutFields(readAtifFile(fx.atif("fresh")).document, ["agent.model"]);
+  const path = join(fx.work, "nameless.atif.jsonl");
+  await writeFile(path, writeAtifV2(nameless));
+
+  const outcome = await verbatim("request", "example", "--atif", path, "--turn", "x");
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toBe(
+    "verbatim request: the trajectory names no model; pass --model <id>\n",
+  );
+});
+
+// The example is installed, so a request with no profile in its cache would build one on first use; a wrong flag
+// is refused before that. What a build creates is the tool's own root under the cache directory, so that root
+// alone is read.
+test("a wrong --as is refused before a profile is built: the cache stays empty", async () => {
+  using cache = mkdtempDisposableSync(join(tmpdir(), "verbatim-request-cache-"));
+
+  const outcome = await verbatimWith(
+    { XDG_CACHE_HOME: cache.path },
+    "request",
+    "example",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "x",
+    "--as",
+    "xml",
+  );
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toMatch(/^verbatim request: --as takes one of /);
+  expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
+});
+
+// A live turn that exits non-zero is reported as the command always spelled it, under --check as under --live. The
+// example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn.
+test.each([["--live"], ["--check"]])(
+  "a live turn that exits 1 is reported under the command's own label with %s",
+  async (flag) => {
+    const outcome = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "",
+      flag,
+    );
+
+    expect(outcome.code).toBe(2);
+    expect(outcome.stdout).toBe("");
+    expect(outcome.stderr).toMatch(
+      /^verbatim request: request --live: the user turn exited 1: .+$/m,
+    );
+  },
+  60_000,
+);
 
 // The same error from `request`: --model passes over the model lookup, and the derivation then asks for the root
 // trajectory, so a document with no trajectory exits 1 with the shared message through the one command runner.

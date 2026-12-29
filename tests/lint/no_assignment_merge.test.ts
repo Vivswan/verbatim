@@ -1,12 +1,8 @@
 // A plugin that never fires, or one no longer wired, passes `biome ci` as quietly as a clean tree does, so each shape
 // is linted through the installed biome under a scratch config that extends the repository's own.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { lintPlanted } from "./biome.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
-const BIOME = join(REPO_ROOT, "node_modules", ".bin", "biome");
 const MERGE = "export function merge(source: Record<string, number>): Record<string, number> {";
 const COPY_EACH = "  for (const [key, value] of Object.entries(source)) target[key] = value;";
 const OUTER = "export const target: Record<string, number> = {};";
@@ -262,67 +258,27 @@ const PLANTED: Record<string, { source: string[]; diagnostics: string[] }> = {
   },
 };
 
-interface BiomeReport {
-  diagnostics: {
-    category: string;
-    severity: string;
-    message: string;
-    location: { path: string; start: { line: number } };
-  }[];
-}
-
 function byLine(a: string, b: string): number {
   return Number(a.split("@")[1]) - Number(b.split("@")[1]);
 }
 
-/** Plant the table in a scratch tree that extends the repository's biome.json, lint it once, and return the
- *  plugin diagnostics per path: every planted path, and any other path biome reported one on. */
-function lintPlanted(): Record<string, string[]> {
-  const scratch = mkdtempSync(join(tmpdir(), "verbatim-merge-guard-"));
-  try {
-    for (const [path, { source }] of Object.entries(PLANTED)) {
-      mkdirSync(dirname(join(scratch, path)), { recursive: true });
-      writeFileSync(join(scratch, path), `${source.join("\n")}\n`);
-    }
-    // vcs is off in the scratch layer alone: the tree is no git checkout, and biome would refuse to start without
-    // the ignore file the repository's layer asks for.
-    writeFileSync(
-      join(scratch, "biome.json"),
-      JSON.stringify({ extends: [join(REPO_ROOT, "biome.json")], vcs: { enabled: false } }),
-    );
-
-    const run = Bun.spawnSync(
-      ["bun", BIOME, "lint", "--max-diagnostics=200", "--reporter=json", "."],
-      {
-        cwd: scratch,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    // 1 is biome's "the lint found errors", which is the point; anything else is a broken run.
-    if (run.exitCode !== 0 && run.exitCode !== 1) {
-      throw new Error(
-        `biome lint exited ${run.exitCode}: ${run.stderr.toString()}${run.stdout.toString()}`,
-      );
-    }
-
-    const report = JSON.parse(run.stdout.toString()) as BiomeReport;
-    const found = new Map<string, string[]>(Object.keys(PLANTED).map((path) => [path, []]));
-    for (const diagnostic of report.diagnostics) {
-      if (diagnostic.category !== "plugin") continue;
-      // The message is read by whoever hits the rule: it must point at both repairs, whatever its wording.
-      expect(diagnostic.message).toContain("Object.fromEntries");
-      expect(diagnostic.message).toContain("Object.create(null)");
-      const { path, start } = diagnostic.location;
-      found.set(path, [...(found.get(path) ?? []), `${diagnostic.severity}@${start.line}`]);
-    }
-
-    // biome orders diagnostics by severity; the table reads in source order.
-    return Object.fromEntries([...found].map(([path, list]) => [path, list.sort(byLine)]));
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
+/** The plugin diagnostics per path: every planted path, and any other path biome reported one on. */
+function pluginDiagnostics(): Record<string, string[]> {
+  const files = Object.fromEntries(
+    Object.entries(PLANTED).map(([path, { source }]) => [path, `${source.join("\n")}\n`]),
+  );
+  const found = new Map<string, string[]>(Object.keys(PLANTED).map((path) => [path, []]));
+  for (const diagnostic of lintPlanted(files, "verbatim-merge-guard-")) {
+    if (diagnostic.category !== "plugin") continue;
+    // The message is read by whoever hits the rule: it must point at both repairs, whatever its wording.
+    expect(diagnostic.message).toContain("Object.fromEntries");
+    expect(diagnostic.message).toContain("Object.create(null)");
+    const { path, start } = diagnostic.location;
+    found.set(path, [...(found.get(path) ?? []), `${diagnostic.severity}@${start.line}`]);
   }
+
+  // biome orders diagnostics by severity; the table reads in source order.
+  return Object.fromEntries([...found].map(([path, list]) => [path, list.sort(byLine)]));
 }
 
 test("biome refuses Object.assign and element assignment into a plain object under src/, and nothing else", () => {
@@ -330,5 +286,5 @@ test("biome refuses Object.assign and element assignment into a plain object und
     Object.entries(PLANTED).map(([path, { diagnostics }]) => [path, diagnostics]),
   );
 
-  expect(lintPlanted()).toEqual(expected);
+  expect(pluginDiagnostics()).toEqual(expected);
 });

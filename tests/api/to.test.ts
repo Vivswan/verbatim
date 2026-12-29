@@ -1,0 +1,103 @@
+// `to` through the library: the result names the version it settled on, the session's files, and the workspace with
+// its source (the caller's, else the trajectory's first environment, else the process's cwd); a store that cannot
+// carry a field refuses by type before anything is written, `dropUnsupported` lists what it dropped, and a write that
+// fails after the drop still names it. The command tests pin the printed lines; this pins the records a caller gets
+// and the errors it catches.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import {
+  type ResolvedHarness,
+  resolveHarness,
+  to,
+  UnsupportedFieldsError,
+  WriteAfterDropError,
+} from "../../src/api/index.ts";
+import { writeAtifV2 } from "../../src/atif/write.ts";
+import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
+import { cacheRoot, type Profile } from "../../src/profile/records.ts";
+import { writeProfile } from "../../src/profile/store.ts";
+import { type Fixture, fixture } from "../cli/commands.ts";
+import { BUILD_CAP } from "../shared/constants.ts";
+
+// The codex fixture profile, planted in the launcher's cache so codex@0.179.0 needs no binary: the one plug-in among
+// the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for FRESH.
+const CODEX_PROFILE = resolve(import.meta.dir, "../fixtures/sessions/codex/profile.json");
+const CODEX_ID = { name: "codex", version: "0.179.0" };
+const CODEX: ResolvedHarness = { ...CODEX_ID, binary: undefined };
+const CODEX_REFUSES = ["status", "steps[1].stop_reason"];
+
+let fx: Fixture;
+let example: ResolvedHarness;
+
+beforeAll(async () => {
+  fx = await fixture();
+  example = await resolveHarness({ harness: { name: "example" } });
+}, BUILD_CAP);
+
+afterAll(async () => {
+  await fx[Symbol.asyncDispose]();
+});
+
+test("the result names the settled version, the session's files, and the workspace by its source", async () => {
+  const home = join(fx.work, "home");
+  const [root] = FRESH.trajectory.trajectories;
+  const withCwd = {
+    ...FRESH.trajectory,
+    trajectories: [
+      { ...root, trajectory: { ...root?.trajectory, environments: [{ cwd: "/from/atif" }] } },
+    ],
+  } as typeof FRESH.trajectory;
+  const cwdPath = join(fx.work, "with-cwd.atif.jsonl");
+  await writeFile(cwdPath, writeAtifV2(withCwd));
+
+  const given = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w" });
+  const fromTrajectory = await to({ harness: example, atif: cwdPath, home });
+  const fromProcess = await to({ harness: example, atif: fx.atif("fresh"), home });
+
+  expect(given).toEqual({
+    harness: { name: "example", version: "1.0.0" },
+    sessionId: "probe-fresh",
+    paths: [join(home, ".example", "sessions", "probe-fresh.json")],
+    workspace: { path: "/w", source: "given" },
+    dropped: [],
+  });
+  expect(fromTrajectory.workspace).toEqual({ path: "/from/atif", source: "trajectory" });
+  expect(fromProcess.workspace).toEqual({ path: process.cwd(), source: "process" });
+  expect(existsSync(given.paths[0] ?? "")).toBe(true);
+});
+
+test("a store that cannot carry a field refuses by type with every path and writes nothing; dropUnsupported drops exactly those and lists them", async () => {
+  await writeProfile(
+    cacheRoot(process.env),
+    JSON.parse(readFileSync(CODEX_PROFILE, "utf8")) as Profile,
+  );
+  const home = join(fx.work, "home-codex");
+  const options = { harness: CODEX, atif: fx.atif("fresh"), home };
+
+  const refusal = await to(options).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(refusal).toBeInstanceOf(UnsupportedFieldsError);
+  expect((refusal as UnsupportedFieldsError).paths.toSorted()).toEqual(CODEX_REFUSES);
+  expect(existsSync(home)).toBe(false);
+
+  const dropped = await to({ ...options, dropUnsupported: true });
+  expect(dropped.harness).toEqual(CODEX_ID);
+  expect(dropped.dropped.map((field) => field.path).toSorted()).toEqual(CODEX_REFUSES);
+  expect(dropped.paths.every((path) => existsSync(path))).toBe(true);
+
+  const file = join(fx.work, "home-is-a-file");
+  await writeFile(file, "");
+  const failed = await to({ ...options, home: file, dropUnsupported: true }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failed).toBeInstanceOf(WriteAfterDropError);
+  expect((failed as WriteAfterDropError).dropped.map((field) => field.path).toSorted()).toEqual(
+    CODEX_REFUSES,
+  );
+  expect((failed as WriteAfterDropError).cause).toBeInstanceOf(Error);
+});

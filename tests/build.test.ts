@@ -1,5 +1,6 @@
 // npm ships dist/ alone, and a program running from it resolves a shipped script at dist/<path under src>.js, so a
-// published package whose dist/ lacks a script has no executable to run.
+// published package whose dist/ lacks a script has no executable to run; the library entry and its declarations
+// ship beside them, at the paths package.json's exports map names.
 import { expect, test } from "bun:test";
 import {
   copyFileSync,
@@ -14,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import manifest from "../package.json" with { type: "json" };
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../src/harnesses/example/records.ts";
 import { parseNetworkCheck } from "../src/sandbox/fence/network.ts";
 import { SANDBOX_SCRIPTS } from "../src/sandbox/util.ts";
@@ -55,17 +57,29 @@ function buildPackage(root: string): string {
   return dist;
 }
 
-test("the build emits the cli and every script the sandbox resolves, each running as the package will", () => {
+test("the build emits the cli and every script the sandbox resolves, each running as the package will, and the library with its declarations where the exports map points", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
   const dist = buildPackage(scratch.path);
   const scripts = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
-  const expected = ["cli.js", ...scripts.map((name) => `${name}.js`)].sort();
+  const programs = ["cli.js", ...scripts.map((name) => `${name}.js`)];
+  const built = pathsUnder(dist, (entry) => entry.isFile());
+  const exported = manifest.exports["."];
 
-  expect(pathsUnder(dist, (entry) => entry.isFile())).toEqual(expected);
-  for (const file of expected) {
+  expect(built.filter((file) => !file.startsWith("types/"))).toEqual(
+    [...programs, "index.js"].sort(),
+  );
+  for (const file of programs) {
     const path = join(dist, file);
     expect(statSync(path).mode & EXECUTABLE).toBe(EXECUTABLE);
     expect(readFileSync(path, "utf8").startsWith(SHEBANG)).toBe(true);
+  }
+  expect(readFileSync(join(dist, "index.js"), "utf8").startsWith(SHEBANG)).toBe(false);
+  expect(statSync(join(dist, "index.js")).mode & EXECUTABLE).toBe(0);
+  expect(
+    built.filter((file) => file.startsWith("types/")).every((file) => file.endsWith(".d.ts")),
+  ).toBe(true);
+  for (const path of [exported.types, exported.default]) {
+    expect(existsSync(join(scratch.path, path))).toBe(true);
   }
 
   // An entry guard inlined into another program fires at that program's import, as the driver's once did.

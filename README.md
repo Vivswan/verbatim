@@ -12,6 +12,21 @@ ATIF file + next turn   --request-->  the request the harness sends to the model
 npx -y @vivswan/verbatim --help
 ```
 
+```ts
+import { request, resolveHarness } from "@vivswan/verbatim";
+
+const harness = await resolveHarness({ harness: { name: "claude-code" } });
+const next = await request({
+  harness,
+  atif: "run.atif.jsonl",
+  turn: { type: "user", text: "continue" },
+});
+```
+
+The library offers one function per command and per mode of one (`request --live` is `live: true`), each taking one options record and returning one result record; the two listings, `harnesses` and `inventory`, take none and `harnesses` returns the list itself, `serializeAtif` returns bytes, and `writeAtif` returns nothing.
+
+A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/index.ts` is the whole surface.
+
 | Command                                                         | In                          | Out                                                            |
 | --------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------- |
 | `verbatim to <harness> --atif run.atif.jsonl --home H`          | ATIF                        | the session, in a home the harness resumes                     |

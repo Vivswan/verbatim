@@ -445,7 +445,7 @@ export type CanonicalVariant = keyof CanonicalVariants;
  * What every canonical action carries besides its variant: a reason, and MCP provenance, which is orthogonal
  * to the variant and alone makes an `mcp_tool` action.
  */
-interface CanonicalActionBase extends Extensible {
+export interface CanonicalActionBase extends Extensible {
   readonly reason?: string;
   readonly mcp?: CanonicalMcpProvenance;
 }

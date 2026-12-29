@@ -1,0 +1,14 @@
+{
+  // The library's type declarations: tsc's own emit over the api entry's closure, against Node's types alone as the
+  // node floor is, written under the directory the build names with --declarationDir.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    "rootDir": "src",
+    "types": ["node"]
+  },
+  "files": ["src/api/index.ts"],
+  "include": []
+}

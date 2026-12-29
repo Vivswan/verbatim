@@ -1,0 +1,297 @@
+// The public surface, pinned from outside the repository: the package packed as npm would publish it, its tarball
+// extracted into a scratch consumer where only TypeScript and Node's types sit beside it, imported under node with
+// the expected values, typed and declaration-emitted under tsc (so a result type the entry forgot to export, or a
+// type taken from any other package, fails there), and run on a fixture against the source's own answer.
+import { expect, test } from "bun:test";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { extract } from "tar";
+import * as api from "../../src/api/index.ts";
+
+const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const BUILD = join(REPO_ROOT, "scripts", "build.ts");
+const FIXTURE = join(REPO_ROOT, "tests", "fixtures", "atif", "text-turn.atif.jsonl");
+const PACKED_FILES = [
+  "package.json",
+  "README.md",
+  "LICENSE.md",
+  "GAPS.md",
+  "THIRD_PARTY_NOTICES.md",
+];
+const CONSUMER_DEPENDENCIES = ["typescript", join("@types", "node")];
+const SURFACE = [
+  "AtifError",
+  "CalendarDayError",
+  "InexactProfileError",
+  "MismatchedHarnessError",
+  "MissingModelError",
+  "MissingProfileError",
+  "TurnExitError",
+  "UnsupportedFieldsError",
+  "UnwritableDocumentError",
+  "WriteAfterDropError",
+  "calendarDay",
+  "from",
+  "harnesses",
+  "inventory",
+  "parseHarnessRef",
+  "prefetch",
+  "printHarnessRef",
+  "profileCheck",
+  "profileShow",
+  "renderRequest",
+  "request",
+  "requestCheck",
+  "resolveHarness",
+  "serializeAtif",
+  "to",
+  "writeAtif",
+];
+const TURN = { type: "user", text: "continue" } as const;
+
+// The consumer's one module, typed by tsc with declaration emit and run on the built entry: a wrapper per
+// operation naming its options type, helpers returning nested fields (the profile's prompt, tool-result framing,
+// and live requests; a request's reasoning params and a message's role; a document's meta and a step; a field of
+// each error type), helpers naming every exported result record directly, so a type the entry forgot to export on one
+// of those paths fails the emit, and one request on the fixture and placement named on its command line, the result
+// printed for the comparison. The run is bun's, since the operations use AsyncDisposableStack, a global node
+// has from 24 and the host's node may predate.
+const CONSUMER_MODULE = `
+import {
+  type AtifError,
+  type Binary,
+  type CalendarDayError,
+  type BinaryState,
+  type DiffEntry,
+  type Drift,
+  from,
+  type FromOptions,
+  harnesses,
+  type HarnessStatus,
+  type InexactProfileError,
+  type Inventory,
+  inventory,
+  type MissingModelError,
+  prefetch,
+  type PrefetchOptions,
+  type PrefetchOutcome,
+  profileCheck,
+  type ProfileCheckOptions,
+  profileShow,
+  type ProfileShowOptions,
+  renderRequest,
+  type RenderRequestOptions,
+  request,
+  requestCheck,
+  type Remainder,
+  type RequestCheckOptions,
+  type RequestOptions,
+  type ResolvedHarness,
+  resolveHarness,
+  type ResolveHarnessOptions,
+  serializeAtif,
+  type SerializeAtifOptions,
+  to,
+  type ToOptions,
+  type ToResult,
+  type TurnExitError,
+  type UnsupportedField,
+  type Workspace,
+  writeAtif,
+  type WriteAtifOptions,
+} from "@vivswan/verbatim";
+
+export const wrapped = {
+  to: (options: ToOptions) => to(options),
+  from: (options: FromOptions) => from(options),
+  request: (options: RequestOptions) => request(options),
+  requestCheck: (options: RequestCheckOptions) => requestCheck(options),
+  renderRequest: (options: RenderRequestOptions) => renderRequest(options),
+  prefetch: (options: PrefetchOptions) => prefetch(options),
+  profileCheck: (options: ProfileCheckOptions) => profileCheck(options),
+  profileShow: (options: ProfileShowOptions) => profileShow(options),
+  resolveHarness: (options: ResolveHarnessOptions) => resolveHarness(options),
+  harnesses: () => harnesses(),
+  inventory: () => inventory(),
+  serializeAtif: (options: SerializeAtifOptions) => serializeAtif(options),
+  writeAtif: (options: WriteAtifOptions) => writeAtif(options),
+};
+
+export const nested = {
+  prompt: async (options: ProfileShowOptions) => (await profileShow(options)).prompt,
+  framing: async (options: ProfileShowOptions) => (await profileShow(options)).wrapping.tool_result,
+  live: async (options: ProfileShowOptions) => (await profileShow(options)).request,
+  reasoning: async (options: RequestOptions) => (await request(options)).request.params.reasoning,
+  role: async (options: RequestOptions) => (await request(options)).request.messages?.[0]?.role,
+  meta: async (options: FromOptions) => (await from(options)).trajectory.meta,
+  step: async (options: FromOptions) => (await from(options)).trajectory.trajectories[0]?.steps[0],
+  rule: (error: AtifError) => error.rule,
+  text: (error: CalendarDayError) => error.text,
+  nameless: (error: MissingModelError) => error.name,
+  inexact: (error: InexactProfileError) => error.message,
+  detail: (error: TurnExitError) => error.detail,
+};
+
+export const records = {
+  settled: (options: ResolveHarnessOptions): Promise<ResolvedHarness> => resolveHarness(options),
+  binary: async (options: ResolveHarnessOptions): Promise<Binary | undefined> =>
+    (await resolveHarness(options)).binary,
+  drift: (options: ProfileCheckOptions): Promise<Drift> => profileCheck(options),
+  entry: async (options: ProfileCheckOptions): Promise<DiffEntry | undefined> =>
+    (await profileCheck(options)).entries[0],
+  remainder: (options: RequestCheckOptions): Promise<Remainder> => requestCheck(options),
+  outcome: (options: PrefetchOptions): Promise<PrefetchOutcome> => prefetch(options),
+  statuses: (): Promise<readonly HarnessStatus[]> => harnesses(),
+  state: async (): Promise<BinaryState | undefined> => (await harnesses())[0]?.binary,
+  cache: (): Promise<Inventory> => inventory(),
+  written: (options: ToOptions): Promise<ToResult> => to(options),
+  workspace: async (options: ToOptions): Promise<Workspace> => (await to(options)).workspace,
+  dropped: async (options: ToOptions): Promise<UnsupportedField | undefined> =>
+    (await to(options)).dropped[0],
+};
+
+const [atif, home, workspace] = process.argv.slice(2) as [string, string, string];
+const harness = await resolveHarness({ harness: { name: "example" } });
+const result = await request({ harness, atif, turn: { type: "user", text: "continue" }, home, workspace });
+process.stdout.write(JSON.stringify(result));
+`;
+const CONSUMER_TSCONFIG = {
+  compilerOptions: {
+    module: "nodenext",
+    moduleResolution: "nodenext",
+    target: "esnext",
+    strict: true,
+    declaration: true,
+    emitDeclarationOnly: true,
+    outDir: "out",
+    types: ["node"],
+  },
+  files: ["main.ts"],
+};
+
+interface Run {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** Empty for a clean exit, else the exit code with the child's stderr. */
+function failure(run: Run): string {
+  return run.code === 0 ? "" : `exit ${run.code}: ${run.stderr}`;
+}
+
+function run(argv: readonly string[], cwd: string, env: Readonly<Record<string, string>>): Run {
+  const child = Bun.spawnSync([...argv], {
+    cwd,
+    env: { ...process.env, ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  return {
+    code: child.exitCode ?? -1,
+    stdout: child.stdout.toString(),
+    stderr: child.stderr.toString(),
+  };
+}
+
+// The package as it would be published: the repository's own manifest and shipped pages beside a fresh dist/,
+// packed by bun into the tarball npm would publish.
+function packedTarball(root: string): string {
+  const pkg = join(root, "pkg");
+  mkdirSync(pkg);
+  for (const file of PACKED_FILES) copyFileSync(join(REPO_ROOT, file), join(pkg, file));
+  const build = run([process.execPath, BUILD, join(pkg, "dist")], REPO_ROOT, {});
+  if (build.code !== 0) throw new Error(`build exited ${build.code}: ${build.stderr}`);
+
+  const pack = run([process.execPath, "pm", "pack", "--destination", root], pkg, {});
+  if (pack.code !== 0) throw new Error(`pack exited ${pack.code}: ${pack.stderr}`);
+  const tarball = readdirSync(root).find((entry) => entry.endsWith(".tgz"));
+  if (tarball === undefined) throw new Error(`no tarball under ${root}: ${pack.stdout}`);
+
+  return join(root, tarball);
+}
+
+// A package of its own: the tarball extracted where an install would put it, and the repository's own typescript
+// and @types/node linked beside it (the two a TypeScript consumer adds), nothing else, so the runtime dependencies
+// the bundle inlines are absent and a type the declarations take from any other package fails here.
+async function consumerPackage(root: string, tarball: string): Promise<string> {
+  const consumer = join(root, "consumer");
+  const installed = join(consumer, "node_modules", "@vivswan", "verbatim");
+  mkdirSync(installed, { recursive: true });
+  await extract({ file: tarball, cwd: installed, strip: 1 });
+  for (const dependency of CONSUMER_DEPENDENCIES) {
+    const target = join(consumer, "node_modules", dependency);
+    mkdirSync(join(target, ".."), { recursive: true });
+    symlinkSync(join(REPO_ROOT, "node_modules", dependency), target);
+  }
+  writeFileSync(
+    join(consumer, "package.json"),
+    JSON.stringify({ name: "consumer", type: "module" }),
+  );
+  writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify(CONSUMER_TSCONFIG));
+  writeFileSync(join(consumer, "main.ts"), CONSUMER_MODULE);
+
+  return consumer;
+}
+
+test("from a package outside the repository, the built entry imports under node with the surface, types under tsc, and gives the request the source gives", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-package-test-"));
+  const consumer = await consumerPackage(scratch.path, packedTarball(scratch.path));
+  const tsc = join(consumer, "node_modules", "typescript", "bin", "tsc");
+  const cache = join(scratch.path, "cache");
+  const home = join(scratch.path, "home");
+  const workspace = join(scratch.path, "workspace");
+  mkdirSync(home);
+  mkdirSync(workspace);
+
+  const imported = run(
+    [
+      "node",
+      "-e",
+      'import("@vivswan/verbatim").then((m) => process.stdout.write(JSON.stringify(Object.keys(m).sort())))',
+    ],
+    consumer,
+    {},
+  );
+  const typed = run([process.execPath, tsc, "-p", join(consumer, "tsconfig.json")], consumer, {});
+  const ran = run(
+    [process.execPath, join(consumer, "main.ts"), FIXTURE, home, workspace],
+    consumer,
+    {
+      XDG_CACHE_HOME: cache,
+    },
+  );
+
+  // A failed child names itself by its stderr; a clean one may print warnings there, which are not read.
+  expect(failure(imported)).toBe("");
+  expect(JSON.parse(imported.stdout)).toEqual(SURFACE);
+  expect(`${typed.stdout}${typed.stderr}`).toBe("");
+  expect(typed.code).toBe(0);
+  expect(failure(ran)).toBe("");
+
+  // The source reads the profile the built entry wrote into the scratch cache, so the two answers share one profile.
+  const previous = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = cache;
+  try {
+    const source = await api.request({
+      harness: await api.resolveHarness({ harness: { name: "example" } }),
+      atif: FIXTURE,
+      turn: TURN,
+      home,
+      workspace,
+    });
+    expect(JSON.parse(ran.stdout)).toEqual(JSON.parse(JSON.stringify(source)));
+  } finally {
+    if (previous === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = previous;
+  }
+}, 180_000);

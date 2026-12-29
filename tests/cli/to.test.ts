@@ -30,6 +30,10 @@ let fx: Fixture;
 
 beforeAll(async () => {
   fx = await fixture();
+  await writeProfile(
+    cacheRoot(process.env),
+    JSON.parse(readFileSync(CODEX_PROFILE, "utf8")) as Profile,
+  );
 }, BUILD_CAP);
 
 afterAll(async () => {
@@ -89,6 +93,30 @@ test("the workspace defaults to the trajectory's cwd when it names one, else the
   expect(unnamed.stdout).toContain(`workspace ${process.cwd()} (the process's)`);
 });
 
+// Two faults at once: the harness settles before the fence is parsed, and the fence before the profile is read.
+test.each([
+  ["an unknown harness before a wrong --isolate", "nope", /^verbatim to: unknown harness "nope"/],
+  [
+    "a wrong --isolate before a missing profile",
+    "example@9.9.9",
+    /^verbatim to: --isolate takes one of /,
+  ],
+])("two faults at once: %s", async (_name, harness, stderr) => {
+  const outcome = await verbatim(
+    "to",
+    harness,
+    "--atif",
+    fx.atif("fresh"),
+    "--home",
+    join(fx.work, "home-faults"),
+    "--isolate",
+    "bad",
+  );
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toMatch(stderr);
+});
+
 test("a missing --home or --atif is a usage refusal with exit 2", async () => {
   const outcome = await verbatim("to", "example", "--atif", fx.atif("fresh"));
 
@@ -137,10 +165,6 @@ function contentOf(document: AtifTrajectory): unknown {
 }
 
 test("a field the store cannot carry refuses by path, every one at once, exit 1, nothing written; --drop-unsupported drops exactly those, lists each once, exits 0, and the session reads back as the document minus them", async () => {
-  await writeProfile(
-    cacheRoot(process.env),
-    JSON.parse(readFileSync(CODEX_PROFILE, "utf8")) as Profile,
-  );
   const home = join(fx.work, "home-codex");
   // The file derived its status from the last stop reason; with that stop reason refused, the derivation moves, so
   // the status goes too. The rollup equals its derivation either way and passes.
@@ -219,6 +243,28 @@ test("a path two rules named is listed once and dropped once", async () => {
   expect(parseAtifV2(back.stdout).document.trajectories[0]?.steps.at(-1)?.content).toEqual([
     { type: "text", text: "Also this.", extensions: expect.anything() },
   ]);
+});
+
+// A home that is a regular file fails the write after the drop; the dropped paths are still listed, as they were
+// when the first write's refusal printed them before the retry.
+test("a write that fails after the drop still lists every dropped path before the failure", async () => {
+  const home = join(fx.work, "home-is-a-file");
+  await writeFile(home, "");
+
+  const outcome = await verbatim(
+    "to",
+    CODEX,
+    "--atif",
+    fx.atif("fresh"),
+    "--home",
+    home,
+    "--drop-unsupported",
+  );
+
+  expect(outcome.code).toBe(2);
+  expect(droppedPaths(outcome.stderr).toSorted()).toEqual(["status", "steps[1].stop_reason"]);
+  expect(outcome.stderr.trimEnd().split("\n").at(-1)).toMatch(/^verbatim to: (?!dropped )/);
+  expect(outcome.stdout).toBe("");
 });
 
 test("the flag drops nothing and says nothing when the store carries every field", async () => {

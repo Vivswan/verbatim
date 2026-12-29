@@ -1,6 +1,7 @@
 // `harnesses` is how a user learns what to type after `prefetch`: a plug-in missing from the table, a profile on
 // disk reported absent, or a kept binary not listed would each send them to the wrong command.
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,6 +46,28 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
     );
   },
 );
+
+// A `claude` on PATH whose --version prints no version fails one probe; the rows before and after it still print,
+// its own row says so, and the command refuses after the table naming the failure.
+test("a probe that fails between two that succeed still prints every row, then refuses naming it", async () => {
+  const bin = join(cache, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho nonsense\n");
+  chmodSync(join(bin, "claude"), 0o755);
+
+  const outcome = await verbatimWith(
+    { XDG_CACHE_HOME: cache, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    "harnesses",
+  );
+  const lines = outcome.stdout.split("\n").filter((line) => line !== "");
+
+  expect(outcome.code).toBe(2);
+  expect(lines.map((line) => line.split(/\s+/)[0])).toEqual(HARNESSES.map((plugin) => plugin.name));
+  expect(lines[0]).toMatch(/^example\s+installed 1\.0\.0 /);
+  expect(lines[1]).toMatch(/^claude-code\s+probe failed /);
+  expect(lines[2]).toMatch(/^codex\s+not installed /);
+  expect(outcome.stderr).toMatch(/^verbatim harnesses: claude-code: .*not a version/);
+});
 
 test("an argument is refused with exit 2", async () => {
   const outcome = await verbatimWith({ XDG_CACHE_HOME: cache }, "harnesses", "example");

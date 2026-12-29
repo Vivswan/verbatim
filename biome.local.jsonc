@@ -41,13 +41,60 @@
       "linter": {
         "rules": {
           "style": {
+            "noCommonJs": "error",
             "noRestrictedImports": {
               "level": "error",
               "options": {
                 "patterns": [
                   {
                     "group": ["bun", "bun:*"],
-                    "message": "src/ ships as dist/cli.js and runs under node. A type import counts too: bun-types declares the Bun globals from inside these modules, which would hide them from the node-floor typecheck."
+                    "message": "src/ ships as dist/cli.js and runs under node. A type import counts too: bun-types declares the Bun globals from inside these modules, which would hide them from the node-floor typecheck. noCommonJs stands beside this rule because the installed biome 2.6.11 reads a require() call for its paths option and not for patterns, whatever a later release does."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    // The library entry is the one file package.json's exports map names, so an importer outside the repository
+    // cannot name the defining modules; it re-exports them by name, and nothing else is reached from it.
+    {
+      "includes": ["src/api/index.ts"],
+      "linter": { "rules": { "performance": { "noBarrelFile": "off" } } }
+    },
+    // A command parses its arguments and calls the library: a module under src/cli/ imports node's builtins, its
+    // own folder (src/cli/ and src/cli/profile/), the library's entry, and the shared modules at the root of src/,
+    // nothing else. The rule matches specifiers, so the list allows exactly those spellings from the CLI's two depths
+    // and denies every other, a new top-level folder, a deeper CLI folder, an api module behind the entry, and a
+    // dot-normalized path included; the bun ban above is folded in, and noCommonJs holds beside it because the
+    // installed biome 2.6.11's patterns do not read a require() call, as its paths option does.
+    // tests/lint/cli_imports.test.ts plants each form.
+    {
+      "includes": ["src/cli/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "**",
+                      "!node:*",
+                      "!node:*/**",
+                      "!./*",
+                      "!./profile/*",
+                      "!../*",
+                      "!../api/index.ts",
+                      "!../../api/index.ts",
+                      "!../../error.ts",
+                      "!../../fs.ts",
+                      "!../../json.ts",
+                      "!../../version.ts"
+                    ],
+                    "message": "A command parses its arguments and calls the library: import node's builtins, a sibling, src/api/index.ts, or a shared module at the root of src/, nothing else."
                   }
                 ]
               }

@@ -1,6 +1,6 @@
 // The pins file at the boundary: an object of harness name to version, each pair a reference in the CLI grammar that
 // names a plug-in. Anything else is refused by name before a binary is fetched.
-import { pluginNamed } from "../../../src/cli/util.ts";
+import { pluginNamed } from "../../../src/api/harnesses.ts";
 import { type Harness, parseHarnessRef } from "../../../src/harnesses/records.ts";
 import { isJsonObject } from "../../../src/json.ts";
 

@@ -102,6 +102,21 @@ test("from reads through the plug-in alone: a version with no binary and no prof
   expect(outcome.stdout).toBe(await readFile(fx.atif("fresh"), "utf8"));
 });
 
+// Two faults at once: the usage line comes before the harness is looked up, and the harness before the home is read.
+test.each([
+  ["the usage line before an unknown harness", ["nope"], /^verbatim from: usage: verbatim from /],
+  [
+    "an unknown harness before a missing home",
+    ["nope", "--home", "/nonexistent"],
+    /^verbatim from: unknown harness "nope"/,
+  ],
+])("two faults at once: %s", async (_name, args, stderr) => {
+  const outcome = await verbatim("from", ...args);
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toMatch(stderr);
+});
+
 test("without --id the newest session is read, and a missing --home is a usage refusal", async () => {
   const newest = await verbatim("from", "example", "--home", home);
   const usage = await verbatim("from", "example");

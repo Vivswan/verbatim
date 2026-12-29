@@ -1,11 +1,15 @@
 // `prefetch`: warm the caches for each reference, or for every installed harness when none is named.
 import { parseArgs } from "node:util";
-import { type HarnessRef, parseHarnessRef, printHarnessRef } from "../harnesses/records.ts";
-import { HARNESSES } from "../harnesses/registry.ts";
-import { type PrefetchOutcome, prefetch } from "../profile/prefetch.ts";
-import { cacheRoot } from "../profile/records.ts";
+import {
+  type HarnessRef,
+  harnesses,
+  type PrefetchOutcome,
+  parseHarnessRef,
+  prefetch,
+  printHarnessRef,
+} from "../api/index.ts";
 import { EXIT_OK } from "./records.ts";
-import { fenceChoice, ISOLATE_OPTION, notice, pluginNamed, runCommand } from "./util.ts";
+import { fenceChoice, ISOLATE_OPTION, notice, probeFailures, runCommand } from "./util.ts";
 
 const OPTIONS = {
   keep: { type: "boolean" },
@@ -13,13 +17,15 @@ const OPTIONS = {
   ...ISOLATE_OPTION,
 } as const;
 
+// A probe that failed is refused before anything is prefetched, since that harness may well be installed.
 async function installedRefs(): Promise<HarnessRef[]> {
-  const refs: HarnessRef[] = [];
-  for (const plugin of HARNESSES) {
-    if ((await plugin.launch.binary()) !== undefined) refs.push({ name: plugin.name });
-  }
+  const statuses = await harnesses();
+  const failed = probeFailures(statuses);
+  if (failed.length > 0) throw new Error(failed.join("; "));
 
-  return refs;
+  return statuses.flatMap((status) =>
+    status.binary.state === "installed" ? [{ name: status.name }] : [],
+  );
 }
 
 function describe(outcome: PrefetchOutcome): string {
@@ -46,21 +52,22 @@ export async function runPrefetch(args: readonly string[]): Promise<number> {
       strict: true,
       allowPositionals: true,
     });
-    const refs =
-      positionals.length === 0 ? await installedRefs() : positionals.map(parseHarnessRef);
+    // Every reference's grammar, then the fence's, before the probe a plain prefetch runs.
+    const named = positionals.map(parseHarnessRef);
+    const isolate = fenceChoice(values.isolate);
+    const refs = named.length === 0 ? await installedRefs() : named;
     if (refs.length === 0) {
       notice("no harness is installed; name one as <name>@<version>");
       return EXIT_OK;
     }
 
-    for (const ref of refs) {
-      const outcome = await prefetch(pluginNamed(ref.name), ref, {
-        root: cacheRoot(process.env),
+    for (const harness of refs) {
+      const outcome = await prefetch({
+        harness,
         keep: values.keep === true,
         rebuild: values.rebuild === true,
-        fence: fenceChoice(values.isolate),
+        isolate,
         notice,
-        env: process.env,
       });
       process.stdout.write(describe(outcome));
     }

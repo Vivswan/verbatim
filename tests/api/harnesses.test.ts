@@ -1,0 +1,131 @@
+// `harnesses` lists the registry in its order with the state of each binary here (installed with its version,
+// absent, or a probe that failed), never ending at one broken probe, and reads no cache, so a plain `prefetch` reads
+// none either; `inventory` lists what the cache holds by version; `resolveHarness` settles a reference against this
+// machine, carrying the installed binary when it is of that version, and refuses what only `prefetch` settles; a
+// settled record edited to name another version beside its binary is refused by type before anything runs.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  harnesses,
+  inventory,
+  MismatchedHarnessError,
+  profileShow,
+  request,
+  resolveHarness,
+} from "../../src/api/index.ts";
+import { HARNESSES } from "../../src/harnesses/registry.ts";
+import { cacheRoot, keptDir } from "../../src/profile/records.ts";
+import { writeProfile } from "../../src/profile/store.ts";
+import { exampleProfile } from "../profile/profiles.ts";
+
+let cache: string;
+let previousCache: string | undefined;
+
+beforeEach(async () => {
+  cache = await mkdtemp(join(tmpdir(), "verbatim-api-harnesses-"));
+  previousCache = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = cache;
+});
+
+afterEach(async () => {
+  if (previousCache === undefined) delete process.env.XDG_CACHE_HOME;
+  else process.env.XDG_CACHE_HOME = previousCache;
+  await rm(cache, { recursive: true, force: true });
+});
+
+test("harnesses lists the registry in order with each binary's state: the example installed, the rest absent in the unit tier", async () => {
+  expect(await harnesses()).toEqual(
+    HARNESSES.map((plugin) => ({
+      name: plugin.name,
+      binary:
+        plugin.name === "example" ? { state: "installed", version: "1.0.0" } : { state: "absent" },
+    })),
+  );
+});
+
+// A `claude` on PATH whose --version prints no version fails claude-code's probe; the listing still reports the
+// example before it and codex after it, and the failure is that row's state with the probe's message.
+test("a probe that fails between two that succeed is one row's state, not the listing's end", async () => {
+  const bin = join(cache, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho nonsense\n");
+  chmodSync(join(bin, "claude"), 0o755);
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${bin}:${previousPath ?? ""}`;
+  try {
+    const statuses = await harnesses();
+
+    expect(statuses.map((status) => [status.name, status.binary.state])).toEqual([
+      ["example", "installed"],
+      ["claude-code", "failed"],
+      ["codex", "absent"],
+      ["opencode", "absent"],
+      ["antigravity", "absent"],
+    ]);
+    expect(statuses[1]?.binary).toMatchObject({
+      message: expect.stringContaining("not a version"),
+    });
+  } finally {
+    process.env.PATH = previousPath;
+  }
+});
+
+test("inventory lists the profiles stored and the binaries kept, by plug-in in registry order", async () => {
+  const root = cacheRoot(process.env);
+  for (const plugin of HARNESSES) {
+    await writeProfile(root, exampleProfile({ harness: { name: plugin.name, version: "9.9.9" } }));
+    await mkdir(keptDir(root, { name: plugin.name, version: "9.9.8" }), { recursive: true });
+  }
+
+  expect(await inventory()).toEqual({
+    profiles: HARNESSES.map((plugin) => ({ name: plugin.name, version: "9.9.9" })),
+    kept: HARNESSES.map((plugin) => ({ name: plugin.name, version: "9.9.8" })),
+  });
+});
+
+test("resolveHarness settles no version to the installed binary, a named one with the binary only when it is that version, and refuses latest and an unknown name", async () => {
+  const installed = await resolveHarness({ harness: { name: "example" } });
+
+  expect(installed).toMatchObject({ name: "example", version: "1.0.0" });
+  expect(installed.binary?.version).toBe("1.0.0");
+  expect(await resolveHarness({ harness: { name: "example", version: "9.9.9" } })).toEqual({
+    name: "example",
+    version: "9.9.9",
+    binary: undefined,
+  });
+  await expect(resolveHarness({ harness: { name: "example", version: "latest" } })).rejects.toThrow(
+    "settled by prefetch",
+  );
+  await expect(resolveHarness({ harness: { name: "nope" } })).rejects.toThrow(
+    'unknown harness "nope"',
+  );
+});
+
+test("a settled record whose binary is of another version is refused by type before a profile is read or built", async () => {
+  const example = await resolveHarness({ harness: { name: "example" } });
+  const mismatched = { ...example, version: "9.9.9" };
+
+  const shown = await profileShow({ harness: mismatched }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  const requested = await request({
+    harness: mismatched,
+    atif: "/nonexistent/missing.atif.jsonl",
+    turn: { type: "user", text: "Next." },
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+
+  expect(shown).toBeInstanceOf(MismatchedHarnessError);
+  expect(requested).toBeInstanceOf(MismatchedHarnessError);
+  expect((requested as MismatchedHarnessError).harness).toEqual({
+    name: "example",
+    version: "9.9.9",
+  });
+  expect(existsSync(join(cache, "verbatim"))).toBe(false);
+});

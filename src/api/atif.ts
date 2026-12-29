@@ -1,0 +1,117 @@
+// ATIF files as the operations take and give them: a file read into a document with the blobs it names, and a
+// document written as a file or serialized as one. The blob walk is here because the reader's store holds every
+// blob beside the file, and only the ones the document names by digest travel with it.
+import { type Blobs, writeArchive } from "../atif/blobs.ts";
+import type { AtifFile } from "../atif/read.ts";
+import type {
+  AtifTrajectory,
+  BlobReference,
+  ContentPart,
+  MediaPart,
+  Modifiable,
+  Sha256Urn,
+} from "../atif/records.ts";
+import { writeAtifFile, writeAtifV2 } from "../atif/write.ts";
+import type { SessionDocument } from "../harnesses/records.ts";
+
+/** A document to write at a path: `.atif.tar.zst` holds the blobs inside; any other name gets a `blobs/` tree beside it. */
+export interface WriteAtifOptions {
+  readonly document: SessionDocument;
+  readonly path: string;
+}
+
+/** A document to serialize: the ATIF v2 NDJSON, or with `archive` the `.atif.tar.zst` bytes holding the blobs too. */
+export interface SerializeAtifOptions {
+  readonly document: SessionDocument;
+  readonly archive: boolean;
+}
+
+// Every record of a document that extends Modifiable, in one list: a truncation under any of their modified fields
+// may name a blob. The list is the schema's: trajectory, agent, subagents, steps, their parts, actions, and the
+// actions' output parts.
+function modifiables(document: AtifTrajectory): Modifiable[] {
+  const owners: Modifiable[] = [];
+  for (const { trajectory, steps } of document.trajectories) {
+    owners.push(trajectory, trajectory.agent, ...(trajectory.agent.subagents ?? []));
+    for (const step of steps) {
+      owners.push(step, ...(step.content ?? []));
+      for (const action of step.actions ?? []) owners.push(action, ...(action.output ?? []));
+    }
+  }
+
+  return owners;
+}
+
+function referenced(reference: BlobReference | undefined, out: Set<Sha256Urn>): void {
+  if (reference?.digest !== undefined) out.add(reference.digest);
+}
+
+function isMedia(part: ContentPart): part is MediaPart {
+  return (
+    part.type === "image" ||
+    part.type === "audio" ||
+    part.type === "video" ||
+    part.type === "document"
+  );
+}
+
+// Every content part of a document: the steps' own and the actions' outputs.
+function parts(document: AtifTrajectory): ContentPart[] {
+  return document.trajectories.flatMap(({ steps }) =>
+    steps.flatMap((step) => [
+      ...(step.content ?? []),
+      ...(step.actions ?? []).flatMap((action) => action.output ?? []),
+    ]),
+  );
+}
+
+// The fields of the ATIF records that reference a blob: a truncation's blob under any modified field of any
+// Modifiable, a media part's source, a skill's source, and an environment's VCS diff. Tool arguments and extension
+// payloads are opaque JSON and never read.
+function documentBlobs(document: AtifTrajectory): Set<Sha256Urn> {
+  const out = new Set<Sha256Urn>();
+  for (const owner of modifiables(document)) {
+    for (const field of Object.values(owner.modified_fields ?? {}))
+      referenced(field.truncation?.blob, out);
+  }
+  for (const part of parts(document)) if (isMedia(part)) referenced(part.source, out);
+  for (const { trajectory } of document.trajectories) {
+    for (const skill of trajectory.agent.skills ?? []) referenced(skill.source, out);
+    for (const environment of trajectory.environments ?? []) referenced(environment.vcs?.diff, out);
+  }
+
+  return out;
+}
+
+/** The ATIF file's document with every blob it names by digest that its store holds. */
+export function sessionOf(file: AtifFile): SessionDocument {
+  const blobs = new Map<Sha256Urn, Uint8Array>();
+  for (const digest of documentBlobs(file.document)) {
+    const bytes = file.blobs.get(digest);
+    if (bytes !== undefined) blobs.set(digest, bytes);
+  }
+
+  return { trajectory: file.document, blobs: blobs satisfies Blobs };
+}
+
+/**
+ * Write the document as an ATIF v2 file; nothing is written unless the document and every blob check out.
+ *
+ * @throws {AtifError} the document would not read back as valid ATIF, or a blob does not hash to its digest
+ */
+export function writeAtif({ document, path }: WriteAtifOptions): void {
+  writeAtifFile(path, document.trajectory, document.blobs);
+}
+
+/**
+ * The document as the bytes of an ATIF v2 file.
+ *
+ * @returns the NDJSON text as UTF-8, or the archive bytes
+ * @throws {AtifError} the document would not read back as valid ATIF, or, for the archive, a blob does not hash to
+ * its digest; the text carries no blob and reads none
+ */
+export function serializeAtif({ document, archive }: SerializeAtifOptions): Uint8Array {
+  const text = writeAtifV2(document.trajectory);
+
+  return archive ? writeArchive(text, document.blobs) : new TextEncoder().encode(text);
+}

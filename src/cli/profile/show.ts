@@ -1,11 +1,17 @@
 // `profile show`: the stored profile of one harness version, section by section, as a person reads it.
 import { parseArgs } from "node:util";
-import { printHarnessRef } from "../../harnesses/records.ts";
-import { cacheRoot, type Gap, type Profile } from "../../profile/records.ts";
-import { readProfile } from "../../profile/store.ts";
-import type { TextPart, Tool } from "../../request/records.ts";
+import {
+  type Gap,
+  type Profile,
+  parseHarnessRef,
+  printHarnessRef,
+  profileShow,
+  resolveHarness,
+  type TextPart,
+  type Tool,
+} from "../../api/index.ts";
 import { EXIT_OK } from "../records.ts";
-import { resolveHarness, runCommand } from "../util.ts";
+import { runCommand } from "../util.ts";
 
 const USAGE = "usage: verbatim profile show <harness>[@<version>]";
 const LABEL_WIDTH = 18;
@@ -83,9 +89,8 @@ export async function runProfileShow(args: readonly string[]): Promise<number> {
     const [text, ...extra] = positionals;
     if (text === undefined || extra.length > 0) throw new Error(USAGE);
 
-    const resolved = await resolveHarness(text);
-    const profile = await readProfile(cacheRoot(process.env), resolved.harness);
-    process.stdout.write(renderProfile(profile));
+    const harness = await resolveHarness({ harness: parseHarnessRef(text) });
+    process.stdout.write(renderProfile(await profileShow({ harness })));
 
     return EXIT_OK;
   });

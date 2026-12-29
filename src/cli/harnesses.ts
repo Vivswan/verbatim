@@ -1,24 +1,39 @@
 // `harnesses`: one line per plug-in with the version installed, the versions a profile exists for, and the
-// versions `prefetch --keep` left a binary for.
+// versions `prefetch --keep` left a binary for. A binary that fails its probe is that line's state, every line still
+// prints, and the command then refuses naming the failure.
 import { parseArgs } from "node:util";
-import type { Harness } from "../harnesses/records.ts";
-import { HARNESSES } from "../harnesses/registry.ts";
-import { type CacheRoot, cacheRoot } from "../profile/records.ts";
-import { keptVersions, storedVersions } from "../profile/store.ts";
+import {
+  type BinaryState,
+  type HarnessId,
+  type HarnessStatus,
+  harnesses,
+  type Inventory,
+  inventory,
+} from "../api/index.ts";
 import { EXIT_OK } from "./records.ts";
-import { runCommand } from "./util.ts";
+import { probeFailures, runCommand } from "./util.ts";
 
 function listed(label: string, versions: readonly string[], none: string): string {
   return versions.length === 0 ? none : `${label} ${versions.join(" ")}`;
 }
 
-async function describe(plugin: Harness, root: CacheRoot, width: number): Promise<string> {
-  const installed = await plugin.launch.binary();
+function versionsOf(entries: readonly HarnessId[], name: string): string[] {
+  return entries.filter((entry) => entry.name === name).map((entry) => entry.version);
+}
+
+function installed(binary: BinaryState): string {
+  if (binary.state === "installed") return `installed ${binary.version}`;
+  if (binary.state === "absent") return "not installed";
+
+  return "probe failed";
+}
+
+function describe(status: HarnessStatus, cache: Inventory, width: number): string {
   const columns = [
-    plugin.name.padEnd(width),
-    installed === undefined ? "not installed" : `installed ${installed.version}`,
-    listed("profile", await storedVersions(root, plugin.name), "no profile"),
-    listed("kept", await keptVersions(root, plugin.name), ""),
+    status.name.padEnd(width),
+    installed(status.binary),
+    listed("profile", versionsOf(cache.profiles, status.name), "no profile"),
+    listed("kept", versionsOf(cache.kept, status.name), ""),
   ];
 
   return `${columns.filter((column) => column !== "").join("  ")}\n`;
@@ -28,12 +43,14 @@ async function describe(plugin: Harness, root: CacheRoot, width: number): Promis
 export async function runHarnesses(args: readonly string[]): Promise<number> {
   return runCommand("harnesses", async () => {
     parseArgs({ args: [...args], options: {}, strict: true, allowPositionals: false });
-    const root = cacheRoot(process.env);
-    const width = Math.max(...HARNESSES.map((plugin) => plugin.name.length), 0);
+    const statuses = await harnesses();
+    const cache = await inventory();
+    const width = Math.max(...statuses.map((status) => status.name.length), 0);
 
-    for (const plugin of HARNESSES) {
-      process.stdout.write(await describe(plugin, root, width));
-    }
+    for (const status of statuses) process.stdout.write(describe(status, cache, width));
+
+    const failed = probeFailures(statuses);
+    if (failed.length > 0) throw new Error(failed.join("; "));
 
     return EXIT_OK;
   });

@@ -1,111 +1,19 @@
-// The request's scratch placement is a temp root the command owns, and the ATIF reader's blobs reach the plug-in
-// through sessionOf: a setup that fails after the root exists and leaves it behind is the leak the house rule
-// names, and a tool argument that merely looks like a blob reference must never be read as one.
+// The request's placement through the library: the three roots a caller names are read as given and the rest are
+// made under a temp root that goes when disposed, the harness home where the plug-in lays it under the OS home; a
+// live run lays the workspace whole and, under the homes, only the paths the plug-in reads, each at the sandbox
+// placement's entry; the sandbox's layout is default exactly for a harness home at the plug-in's place. A setup that
+// fails after the temp root exists and leaves it behind is the leak the house rule names, and a stray unreadable
+// file under a real home must never be opened.
 import { expect, test } from "bun:test";
 import { accessSync, chmodSync, constants, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { AtifFile } from "../../src/atif/read.ts";
-import {
-  ATIF_SCHEMA_VERSION,
-  type AtifTrajectory,
-  type Sha256Urn,
-} from "../../src/atif/records.ts";
-import { layoutOf, placementLayout, placementOf, sessionOf } from "../../src/cli/util.ts";
+import { layoutOf, placementLayout, placementOf } from "../../src/api/placement.ts";
 import { harness as example } from "../../src/harnesses/example/harness.ts";
 import type { Placement, PlacementPath } from "../../src/harnesses/records.ts";
-import { tmpRoot } from "./tmp-root.ts";
-
-const MEDIA =
-  "urn:sha256:1111111111111111111111111111111111111111111111111111111111111111" as Sha256Urn;
-const ARGUMENT =
-  "urn:sha256:2222222222222222222222222222222222222222222222222222222222222222" as Sha256Urn;
-// One truncation blob per Modifiable owner the schema has, each with its own digest, so the walk that forgets an
-// owner drops a known digest.
-const OWNERS = ["trajectory", "agent", "subagent", "step", "part", "action", "output"] as const;
-
-function digestFor(owner: (typeof OWNERS)[number]): Sha256Urn {
-  const index = OWNERS.indexOf(owner) + 3;
-  return `urn:sha256:${String(index).repeat(64)}` as Sha256Urn;
-}
-
-function truncated(owner: (typeof OWNERS)[number]) {
-  return {
-    modified_fields: {
-      text: { truncation: { blob: { digest: digestFor(owner), media_type: "text/plain" } } },
-    },
-  };
-}
-
-function documentWithEveryOwner(): AtifTrajectory {
-  return {
-    meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
-    sessions: [],
-    trajectories: [
-      {
-        type: "trajectory",
-        trajectory_id: "t",
-        trajectory: {
-          ...truncated("trajectory"),
-          agent: {
-            name: "a",
-            ...truncated("agent"),
-            subagents: [{ name: "s", ...truncated("subagent") }],
-          },
-        },
-        steps: [
-          {
-            source: "agent",
-            ...truncated("step"),
-            content: [{ type: "text", text: "x", ...truncated("part") }],
-            actions: [
-              {
-                action_id: "c",
-                name: "tool",
-                ...truncated("action"),
-                output: [{ type: "text", text: "y", ...truncated("output") }],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-    extensions: [],
-  };
-}
-
-function fileOf(document: AtifTrajectory, has: (digest: Sha256Urn) => boolean): AtifFile {
-  return {
-    document,
-    warnings: [],
-    format: "atif-v2",
-    blobs: { get: (digest: Sha256Urn) => (has(digest) ? new Uint8Array([1]) : undefined) },
-  } as unknown as AtifFile;
-}
-
-function documentWith(): AtifTrajectory {
-  return {
-    meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
-    sessions: [],
-    trajectories: [
-      {
-        type: "trajectory",
-        trajectory_id: "t",
-        trajectory: { agent: { name: "a" } },
-        steps: [
-          {
-            source: "agent",
-            content: [{ type: "image", source: { digest: MEDIA, media_type: "image/png" } }],
-            actions: [{ action_id: "c", name: "tool", arguments: { digest: ARGUMENT } }],
-          },
-        ],
-      },
-    ],
-    extensions: [],
-  };
-}
+import { tmpRoot } from "../cli/tmp-root.ts";
 
 test("a scratch placement makes its directories, the harness home where the plug-in lays it under the OS home, and removes the root when disposed", async () => {
-  using root = tmpRoot("verbatim-util-");
+  using root = tmpRoot("verbatim-placement-");
   const configDir = {
     ...example,
     launch: { ...example.launch, homeUnder: (osHome: string) => join(osHome, ".cfg") },
@@ -125,7 +33,7 @@ test("a scratch placement makes its directories, the harness home where the plug
 // A real OS home holds far more than a harness reads; the live run lays only the paths the plug-in names, so a
 // stray file beside them, unreadable here, is never opened. The control walks a root whole and hits it.
 test("the live placement lays the workspace whole and, under a home, only the paths the plug-in reads; a stray unreadable file beside them is never opened, where a whole-root walk fails on it", async () => {
-  using root = tmpRoot("verbatim-util-");
+  using root = tmpRoot("verbatim-placement-");
   const placement = {
     home: join(root.path, "home"),
     osHome: join(root.path, "os-home"),
@@ -177,7 +85,7 @@ function canRead(path: string): boolean {
 }
 
 test("every root of a placement comes back resolved: a relative caller's root against the process's cwd, a slash-ended one, and the scratch ones", async () => {
-  using root = tmpRoot("verbatim-util-");
+  using root = tmpRoot("verbatim-placement-");
   const given = join(root.path, "given-work");
   const home = join(root.path, "given-home");
   mkdirSync(given);
@@ -196,7 +104,7 @@ test("every root of a placement comes back resolved: a relative caller's root ag
 // A path the plug-in derives from the workspace (a memory file under the workspace's slug) is read at the caller's
 // placement and laid at the sandbox's entry, where the binary, run in the sandbox workspace, looks for it.
 test("a placement path derived from the workspace is laid at the sandbox placement's entry, a directory's files under it", async () => {
-  using root = tmpRoot("verbatim-util-");
+  using root = tmpRoot("verbatim-placement-");
   const source: Placement = {
     home: join(root.path, "home"),
     osHome: join(root.path, "os-home"),
@@ -256,7 +164,7 @@ test("the live layout is default for a harness home at the plug-in's place under
 });
 
 test("a caller's root is read as given and never made, the plug-in's default under it included; disposal removes the scratch roots and never the caller's", async () => {
-  using root = tmpRoot("verbatim-util-");
+  using root = tmpRoot("verbatim-placement-");
   const configDir = {
     ...example,
     launch: { ...example.launch, homeUnder: (osHome: string) => join(osHome, ".cfg") },
@@ -275,7 +183,7 @@ test("a caller's root is read as given and never made, the plug-in's default und
 });
 
 test("a caller's root that is missing or a file is refused by its name before any scratch root is made", async () => {
-  using root = tmpRoot("verbatim-util-");
+  using root = tmpRoot("verbatim-placement-");
   const file = join(root.path, "not-a-directory");
   writeFileSync(file, "");
 
@@ -286,30 +194,4 @@ test("a caller's root that is missing or a file is refused by its name before an
     `the OS home ${join(root.path, "missing")} does not exist`,
   );
   expect(root.entries()).toEqual(["not-a-directory"]);
-});
-
-test("every Modifiable owner's truncation blob is collected: a walk that forgets one drops its digest", () => {
-  const session = sessionOf(fileOf(documentWithEveryOwner(), () => true));
-
-  expect([...session.blobs.keys()].sort()).toEqual(OWNERS.map(digestFor).sort());
-});
-
-test("sessionOf takes the blobs the media sources name and never reads a tool argument as one", () => {
-  const asked: Sha256Urn[] = [];
-  const file = {
-    document: documentWith(),
-    warnings: [],
-    format: "atif-v2",
-    blobs: {
-      get: (digest: Sha256Urn) => {
-        asked.push(digest);
-        return digest === MEDIA ? new Uint8Array([1]) : undefined;
-      },
-    },
-  } as unknown as AtifFile;
-
-  const session = sessionOf(file);
-
-  expect([...session.blobs.keys()]).toEqual([MEDIA]);
-  expect(asked).toEqual([MEDIA]);
 });
