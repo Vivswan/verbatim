@@ -1,6 +1,7 @@
 // What one harness's run publishes: a verdict per check and the seconds each step took, rendered as markdown for
-// the job summary (GITHUB_STEP_SUMMARY where GitHub names it, stdout otherwise), and the version the harness was
-// green at as a step output (GITHUB_OUTPUT where named), which the nightly's pin bump reads.
+// the job summary (GITHUB_STEP_SUMMARY where GitHub names it, stdout otherwise), the summary's measurement line
+// going to stdout as well so the job's log carries it, and the version the harness was green at as a step output
+// (GITHUB_OUTPUT where named), which the nightly's pin bump reads.
 import { appendFileSync } from "node:fs";
 import { fenced } from "../../../scripts/markdown.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
@@ -16,6 +17,11 @@ const STEPS = [
   "request --check",
   "cross",
 ] as const;
+
+// The lead of a summary's measurement line, and where the line sits in a rendered summary: under the title and its
+// blank line, so a line inside a fenced detail never passes for it.
+const MEASUREMENT = "- profile: ";
+const MEASUREMENT_LINE = 2;
 
 /**
  * One step of a harness's run; `request` alone is the derived request, `cross` the cross member's own: each of its
@@ -46,10 +52,16 @@ export function failed(verdicts: readonly Verdict[]): Verdict[] {
   return verdicts.filter((entry) => !entry.ok);
 }
 
-function kinds(gaps: readonly Gap[]): string {
+/** The distinct kinds of `gaps`, in their order, as one line; `none` for an empty list. */
+export function kinds(gaps: readonly Gap[]): string {
   const names = [...new Set(gaps.map((gap) => gap.kind))];
 
   return names.length === 0 ? "none" : names.join(", ");
+}
+
+// What the build measured, one line: the profile's reference, its fence and os, and whether derived is exact.
+function measurementLine(profile: Profile): string {
+  return `${MEASUREMENT}${printHarnessRef(profile.harness)}; fence: ${profile.fence}; os: ${profile.os}; derived_exact: ${profile.derived_exact}`;
 }
 
 function detailBlock(entry: Verdict): string[] {
@@ -91,7 +103,7 @@ export function renderSummary(
     profile === undefined
       ? []
       : [
-          `- profile: ${printHarnessRef(profile.harness)}; fence: ${profile.fence}; os: ${profile.os}; derived_exact: ${profile.derived_exact}`,
+          measurementLine(profile),
           `- slots: ${kinds(profile.gaps.slots)}; unstable spans: ${profile.gaps.unstable.length}; open: ${kinds(profile.gaps.open)}; unverified: ${kinds(profile.gaps.unverified)}; settled: ${kinds(profile.gaps.settled)}`,
           "",
         ];
@@ -108,7 +120,10 @@ export function renderSummary(
   return `${lines.join("\n")}\n`;
 }
 
-/** Append the markdown to the job summary where GitHub names one, else print it. */
+/**
+ * Append the markdown to the job summary where GitHub names one, its measurement line going to stdout as well, so
+ * the job's log carries what the build measured; print it whole otherwise.
+ */
 export function publishSummary(markdown: string): void {
   const file = process.env.GITHUB_STEP_SUMMARY;
   if (file === undefined || file === "") {
@@ -117,6 +132,8 @@ export function publishSummary(markdown: string): void {
   }
 
   appendFileSync(file, markdown);
+  const measurement = markdown.split("\n")[MEASUREMENT_LINE];
+  if (measurement?.startsWith(MEASUREMENT)) process.stdout.write(`${measurement}\n`);
 }
 
 /** Record a step output, `name=value`, where GitHub names the output file; nothing otherwise. */

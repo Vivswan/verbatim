@@ -25,6 +25,7 @@ import { join, resolve } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { pinsOf } from "../../e2e/helpers/pins.ts";
+import { harnessTable } from "../../e2e/helpers/readme.ts";
 import { rowKindsUnder } from "../../helpers/gaps_rows.ts";
 import { pathsUnder } from "../../helpers/paths_under.ts";
 import { exampleProfile, sessionWith } from "../example/harness/fixtures.ts";
@@ -53,8 +54,6 @@ const NAMES = [
   })).filter((entry) => STATIC_NAMES.every((known) => known.name !== entry.name)),
 ];
 const SHIPPED = HARNESSES.filter((harness) => harness !== example).map((harness) => harness.name);
-const README_SECTION = "Harnesses";
-const SECTION_LEVEL = 2;
 const PINS_FILE = "tests/e2e/gate/pins.json";
 
 /** The three documents that list the shipped plug-ins, as their text. */
@@ -87,45 +86,12 @@ function mentionsOutsideOwnFolder(root: string): string[] {
   return findings;
 }
 
-// The first cell of each row of the first table under the README's `## Harnesses` heading, as bun's markdown parser
-// reads the page, so a name in prose, in a later table, or on a line the parser takes for no row counts for nothing.
-// The callbacks fire after their children: a row's first cell is the first `td` since the last `tr`, and the cells
-// of the first table arrive before any `table` has.
-function readmeRows(readme: string): Set<string> {
-  const rows = new Set<string>();
-  let inside = false;
-  let tables = 0;
-  let first = true;
-  Bun.markdown.render(readme, {
-    heading: (children, { level }) => {
-      inside = level === SECTION_LEVEL && children === README_SECTION;
-      tables = 0;
-      return "";
-    },
-    table: () => {
-      tables += 1;
-      return "";
-    },
-    tr: () => {
-      first = true;
-      return "";
-    },
-    td: (children) => {
-      if (inside && tables === 0 && first) rows.add(children);
-      first = false;
-      return "";
-    },
-  });
-
-  return rows;
-}
-
 /** What each of `names` lacks in the three places, one line per omission, in the names' order. */
 function unlisted(names: readonly string[], documents: Documents): string[] {
-  const rows = readmeRows(documents.readme);
+  const rows = harnessTable(documents.readme)?.rows;
   const pinned = new Set(pinsOf(documents.pins).map(([plugin]) => plugin.name));
   const places: readonly [place: string, has: (name: string) => boolean][] = [
-    ["its row in README.md's harness table", (name) => rows.has(name)],
+    ["its row in README.md's harness table", (name) => rows?.has(name) === true],
     ["its ## section in GAPS.md", (name) => rowKindsUnder(documents.gaps, name) !== undefined],
     [`its pin in ${PINS_FILE}`, (name) => pinned.has(name)],
   ];
