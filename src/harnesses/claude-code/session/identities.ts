@@ -3,6 +3,7 @@
 // leave standing. A duplicate is refused by its path: a response id by the field, a record by the record (the
 // step then writes fresh rows, the sidechain under its own id), a sidechain left with no transcript to write whole.
 
+import { munkres } from "munkres";
 import type { AtifTrajectory, Step, TrajectoryWithSteps } from "../../../atif/records.ts";
 import {
   type FieldKey,
@@ -16,17 +17,28 @@ import { recordKeys, recordOfTrajectory, sidechainDestination } from "./retained
 
 type Out = UnsupportedField[];
 
+// Why a second response under one id goes by its field.
 const DUPLICATE_RESPONSE =
   "the reader folds rows into one response by this id, and another response of the file already carries it; without it the writer mints one";
+
 /** Why a record whose rows take uuids the file already writes goes whole. */
 export const DUPLICATE_ROWS =
   "its rows' uuids are rows another record of the file writes, and the store indexes rows by uuid; without the record the step writes fresh rows";
+
+// Why a sidechain's record goes when its transcript is another's.
 const DUPLICATE_FILE =
   "another sidechain writes the same transcript, or the meta file beside it, under the session folder; without the record the sidechain writes under its own id";
+
+// Why a second trajectory under one id goes whole.
 const DUPLICATE_ID =
   "another trajectory of the document carries its id, which names the sidechain's transcript; ATIF holds ids unique, so this one goes whole";
+
+// Why a sidechain with no transcript left to it goes whole.
 const YIELDED_NO_DESTINATION =
   "another sidechain writes the same transcript under the session folder, and its own id names no transcript free for it; the sidechain has no file";
+
+// The order a sidechain prefers its landings in, which breaks ties member by member in document order.
+const PREFERENCE: Readonly<Record<Landing, bigint>> = { recorded: 0n, fresh: 1n, nowhere: 2n };
 
 /** Whether `trajectory` is a sidechain of `main`, the session. */
 export function isSidechainOf(main: TrajectoryWithSteps, trajectory: TrajectoryWithSteps): boolean {
@@ -120,19 +132,25 @@ function idOf(step: Step): string | undefined {
 }
 
 /** A sidechain's transcript as the writer would place it: by its record while that stands, under its own id else. */
-interface Destination {
+export interface Destination {
   readonly at: readonly FieldKey[];
   readonly recorded: string | undefined;
   readonly fresh: string | undefined;
 }
 
 /** Where one sidechain lands: its record's path, its own id's transcript (the record then goes), or nowhere. */
-type Landing = "recorded" | "fresh" | "nowhere";
+export type Landing = "recorded" | "fresh" | "nowhere";
 
 /** An assignment of a colliding set: a landing per member, with how many go nowhere and how many records go. */
-interface Assignment {
+export interface Assignment {
   readonly landings: readonly Landing[];
   readonly cost: readonly [nowhere: number, records: number];
+}
+
+/** A cost table over a colliding set, and the cost of a landing a member may not take, above every assignment. */
+interface CostTable {
+  readonly costs: readonly (readonly bigint[])[];
+  readonly forbidden: bigint;
 }
 
 // Two transcripts are one file when their paths agree past the transcript suffix, since the meta file beside each
@@ -169,18 +187,7 @@ function stemsOf(sidechain: Destination): string[] {
   });
 }
 
-function lower(a: Assignment["cost"], b: Assignment["cost"]): boolean {
-  return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
-}
-
-/** The state of one search over a colliding set: the stems taken so far, the landings chosen, and the best found. */
-interface Search {
-  readonly members: readonly Destination[];
-  readonly taken: Set<string>;
-  readonly landings: Landing[];
-  best: Assignment | undefined;
-}
-
+// How much a landing adds to an assignment's cost: a sidechain nowhere, a record dropped for its own transcript.
 function costAfter(
   cost: Assignment["cost"],
   member: Destination,
@@ -192,51 +199,75 @@ function costAfter(
   ];
 }
 
-// One landing tried for the member at `index`: taken while the search goes on below it, given back after. The
-// search and the landing call each other, so the landing stands above the search that opens it.
-function tryLanding(
-  search: Search,
-  index: number,
-  cost: Assignment["cost"],
-  landing: Landing,
-): void {
-  const member = search.members[index] as Destination;
-  const stem = stemAt(member, landing);
-  if (stem !== undefined && search.taken.has(stem)) return;
+// One scalar per landing, each weight above every sum of the next, so the cheapest assignment is the one the
+// rulings pick; a row per member, a column per stem the set may land on and one nowhere column per member.
+//   a sidechain nowhere   (n+1) * 3^n
+//   a record dropped      3^n
+//   member i's landing    3^(n-1-i), its record 0, its own transcript 1, nowhere 2
+function costTable(members: readonly Destination[], stems: readonly string[]): CostTable {
+  const count = members.length;
+  const record = 3n ** BigInt(count);
+  const nowhere = BigInt(count + 1) * record;
+  const forbidden = BigInt(count + 1) * nowhere;
+  const costs = members.map((member, index) => {
+    const row = new Array<bigint>(stems.length + count).fill(forbidden);
+    const preference = 3n ** BigInt(count - 1 - index);
+    for (const landing of landingsOf(member)) {
+      const stem = stemAt(member, landing);
+      const [goesNowhere, dropsRecord] = costAfter([0, 0], member, landing);
+      row[stem === undefined ? stems.length + index : stems.indexOf(stem)] =
+        BigInt(goesNowhere) * nowhere +
+        BigInt(dropsRecord) * record +
+        PREFERENCE[landing] * preference;
+    }
 
-  if (stem !== undefined) search.taken.add(stem);
-  search.landings.push(landing);
-  searchFrom(search, index + 1, costAfter(cost, member, landing));
-  search.landings.pop();
-  if (stem !== undefined) search.taken.delete(stem);
+    return row;
+  });
+
+  return { costs, forbidden };
 }
 
-// The search from the member at `index` on, in preference order, a branch no cheaper than the best cut, since a
-// cost only grows; the first complete assignment at a cost stands, so the earlier member keeps its record on a tie.
-function searchFrom(search: Search, index: number, cost: Assignment["cost"]): void {
-  if (search.best !== undefined && !lower(cost, search.best.cost)) return;
-  if (index === search.members.length) {
-    search.best = { landings: [...search.landings], cost };
-    return;
-  }
+// The landing a member took by the stem of its column: its record's while that is the stem, its own transcript
+// else, nowhere for a nowhere column.
+function landingAt(member: Destination, stem: string | undefined): Landing {
+  if (stem === undefined) return "nowhere";
 
-  for (const landing of landingsOf(search.members[index] as Destination)) {
-    tryLanding(search, index, cost, landing);
-  }
+  return member.recorded !== undefined && stemOf(member.recorded) === stem ? "recorded" : "fresh";
 }
 
-// The assignment of a colliding set that keeps every sidechain where one does, drops the fewest records among
-// those, and on a tie keeps the earlier sidechain's record: an exhaustive search, which a colliding set, a handful
-// of sidechains in any document seen, affords. The size bound is recorded, not enforced: a polynomial matching or
-// an explicit bound is a follow-up, should large colliding sets ever appear.
-function assigned(members: readonly Destination[]): Assignment {
-  const search: Search = { members, taken: new Set(), landings: [], best: undefined };
-  searchFrom(search, 0, [0, 0]);
-  if (search.best === undefined) {
-    throw new Error("two fresh sidechains share one transcript, which only one id names");
+/**
+ * The assignment of a colliding set that keeps every sidechain where one does, drops the fewest records among
+ * those, and on a tie keeps the earlier sidechain's record: the cheapest assignment of members to stems under the
+ * scalar cost `costTable` spells, which munkres finds exactly in polynomial time, so a set of any size settles.
+ *
+ * @param members the colliding sidechains in document order, each naming its record's stem and its own id's stem
+ * @returns a landing per member in that order, with how many land nowhere and how many records go
+ * @throws {Error} two fresh sidechains share one transcript, which only one id names
+ */
+export function assigned(members: readonly Destination[]): Assignment {
+  const stems = [...new Set(members.flatMap(stemsOf))];
+  const { costs, forbidden } = costTable(members, stems);
+  const columnOf = new Map(munkres(costs));
+  const landings: Landing[] = [];
+  let cost: Assignment["cost"] = [0, 0];
+  for (const [index, member] of members.entries()) {
+    const column = columnOf.get(index);
+    const cell = column === undefined ? undefined : costs[index]?.[column];
+    if (column === undefined || cell === undefined) {
+      throw new Error(
+        "the assignment left a sidechain out, which rows no more than columns rules out",
+      );
+    }
+    if (cell >= forbidden) {
+      throw new Error("two fresh sidechains share one transcript, which only one id names");
+    }
+
+    const landing = landingAt(member, stems[column]);
+    landings.push(landing);
+    cost = costAfter(cost, member, landing);
   }
 
-  return search.best;
+  return { landings, cost };
 }
 
 // The sidechains grouped into colliding sets: two are one set when a stem either may land on is one both may, so
