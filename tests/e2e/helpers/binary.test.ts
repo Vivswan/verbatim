@@ -3,7 +3,8 @@
 // is fetched into the folder, where the plug-in's discovery must find it, and the version is what that executable
 // reports; a fetch the plug-in refuses or the network fails is the one skip; a file system failure during the fetch is
 // thrown; a fetched binary the discovery does not find, or one that reports another version than a concrete pin, is
-// refused. The example's own discovery never looks in the folder, so the discovering variants below run the fetched
+// refused. The pin `latest` is settled through the plug-in into a version first, and then goes as that version does.
+// The example's own discovery never looks in the folder, so the discovering variants below run the fetched
 // launcher for its version report.
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync } from "node:fs";
@@ -49,6 +50,24 @@ function failing(error: Error): Harness {
       ...example.launch,
       fetch: async () => {
         throw error;
+      },
+    },
+  };
+}
+
+// A plug-in whose newest release is `release`, found or fetched as the discovering example is, its fetch the
+// example's own or one given; a release that is an error is thrown by `latest`, as a registry out of reach would.
+function releasing(release: string | Error, fetch?: Launch["fetch"]): Harness {
+  const plugin = discovering(fetch);
+
+  return {
+    ...plugin,
+    launch: {
+      ...plugin.launch,
+      latest: async () => {
+        if (release instanceof Error) throw release;
+
+        return release;
       },
     },
   };
@@ -112,14 +131,47 @@ test("a fetched binary the plug-in's discovery does not find in the folder is re
   );
 });
 
-test("a fetched executable that reports another version than a concrete pin is refused, not skipped", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
-  const misreporting = discovering(async (version, into) => ({
+// A plug-in whose newest release is 2.0.0 and whose fetch labels a 9.9.9 launcher as the version asked for.
+function misreporting(): Harness {
+  return releasing("2.0.0", async (version, into) => ({
     ...(await example.launch.fetch("9.9.9", into)),
     version,
   }));
+}
 
-  await expect(
-    resolveBinary(misreporting, "2.0.0", join(scratch.path, "example@2.0.0")),
-  ).rejects.toThrow("example@2.0.0: the binary fetched for the pin reports 9.9.9");
+test.each([["2.0.0"], ["latest"]])(
+  "a fetched executable that reports another version than the one %s settles to is refused, not skipped",
+  async (pin) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
+
+    await expect(
+      resolveBinary(misreporting(), pin, join(scratch.path, `example@${pin}`)),
+    ).rejects.toThrow(`example@${pin}: the binary fetched for 2.0.0 reports 9.9.9`);
+  },
+);
+
+test("latest is settled through the plug-in first: the shipped example at its newest release is taken installed, another release is fetched and must report it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
+  const dir = join(scratch.path, "example@latest");
+
+  const shipped = await resolveBinary(example, "latest", dir);
+  const fetched = await resolveBinary(releasing("2.0.0"), "latest", dir);
+
+  expect("binary" in shipped && shipped.binary.version).toBe(EXAMPLE_VERSION);
+  expect("binary" in shipped && within(dir, shipped.binary.path)).toBe(false);
+  expect("binary" in fetched && fetched.binary.version).toBe("2.0.0");
+  expect("binary" in fetched && within(dir, fetched.binary.path)).toBe(true);
+});
+
+test("a newest release the plug-in cannot settle over the network is the unavailable outcome", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
+  const offline = Object.assign(new TypeError("Unable to connect"), { code: "ENOTFOUND" });
+
+  const resolution = await resolveBinary(
+    releasing(offline),
+    "latest",
+    join(scratch.path, "example@latest"),
+  );
+
+  expect("unavailable" in resolution && resolution.unavailable).toBe("Unable to connect");
 });

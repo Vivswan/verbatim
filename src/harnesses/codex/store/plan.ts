@@ -29,7 +29,7 @@ import type {
   StepExtension,
 } from "../harness/records.ts";
 import { blockKind, extensionOf, imageSourceOf } from "../session/util.ts";
-import { compareKeys, firstKeptOrdinal, type Key, keptOrdinals, tailsOf } from "./placement.ts";
+import { compareKeys, firstKeptOrdinal, type Key, keptOrdinals, tailsOf } from "./ordinals.ts";
 
 const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
 const USER_ROLE_KINDS: ReadonlySet<InjectedKind> = new Set(["agents_md", "environment_context"]);

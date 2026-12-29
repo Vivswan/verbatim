@@ -425,6 +425,21 @@ export function markMeasured<T extends MeasuredFields>(
   return { ...fields, ...(markLeaf(measured(fields), values, render, "") as object) };
 }
 
+/**
+ * One live request body marked with the slot values of the placement it was captured in; `where` names it in a
+ * refusal.
+ *
+ * @throws {Error} a string of the body already spells a marker
+ */
+export function markBody(
+  body: JsonObject,
+  values: SlotValues,
+  render: SlotRenderer,
+  where: string,
+): JsonObject {
+  return markLeaf(body, values, render, where) as JsonObject;
+}
+
 /** The slots whose markers a text carries, in rule order. */
 export function slotsMarkedIn(text: string): SlotName[] {
   return SLOT_NAMES.filter((name) => text.includes(marker(name)));

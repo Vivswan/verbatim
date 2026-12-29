@@ -13,18 +13,18 @@ import {
   type ResolvedHarness,
   resolveHarness,
 } from "../../src/api/index.ts";
-import { type Fixture, fixture } from "../cli/commands/commands.ts";
 import { BUILD_CAP } from "../helpers/constants.ts";
+import { builtExample, type SuiteFixture } from "../helpers/profiles.ts";
 
 const EXAMPLE = { name: "example" };
 
-let fx: Fixture;
+let fx: SuiteFixture;
 let example: ResolvedHarness;
 let cache: string;
 let previousCache: string | undefined;
 
 beforeAll(async () => {
-  fx = await fixture();
+  fx = await builtExample();
   example = await resolveHarness({ harness: EXAMPLE });
 }, BUILD_CAP);
 

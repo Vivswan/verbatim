@@ -1,6 +1,6 @@
 // How the example harness is launched. A fetched launcher runs the same script under the version it was fetched
-// as, since every version of the example behaves the same. The flags go to the script in their `--flag=value`
-// form, so a turn that starts with a dash stays a value.
+// as, since every version of the example behaves the same, and the newest release is the shipped script's version.
+// The flags go to the script in their `--flag=value` form, so a turn that starts with a dash stays a value.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
@@ -14,7 +14,13 @@ import type {
   ResumeInput,
 } from "../../contract/records.ts";
 import { parseHarnessRef, unlimited } from "../../contract/records.ts";
-import { ENDPOINT_VAR, EXAMPLE_NAME, EXAMPLE_SCRIPT, MODEL_VAR } from "../harness/records.ts";
+import {
+  ENDPOINT_VAR,
+  EXAMPLE_NAME,
+  EXAMPLE_SCRIPT,
+  EXAMPLE_VERSION,
+  MODEL_VAR,
+} from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 
 const VERSION_FLAG = "--version";
@@ -52,6 +58,10 @@ async function binary(): Promise<Binary | undefined> {
   if (path === undefined) return undefined;
 
   return { path, version: await reportedVersion(path) };
+}
+
+async function latest(): Promise<string> {
+  return EXAMPLE_VERSION;
 }
 
 // The version is held to the reference grammar, since the launcher repeats it and the profile is named by it.
@@ -101,6 +111,7 @@ async function compact(input: CompactInput): Promise<void> {
 /** The example's launch group. */
 export const launch: Launch = {
   binary,
+  latest,
   fetch,
   homeUnder,
   seed,

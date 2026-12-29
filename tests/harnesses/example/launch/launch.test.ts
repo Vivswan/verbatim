@@ -1,5 +1,5 @@
 // A fetched binary is what a probe of a pinned version runs: a copy that cannot resolve what it imports, one that
-// a surrounding package.json could turn into CommonJS, one that ignores the endpoint and fallback model its
+// a surrounding package.json could turn into CommonJS, one that ignores the endpoint and the model its
 // environment names, or one labelled a version it does not report itself, would fail every pinned probe with the
 // harness's own error and no pointer here.
 import { expect, test } from "bun:test";
@@ -17,7 +17,7 @@ import { startRecorder } from "../../../../src/recorder/server.ts";
 import { runCollected } from "../../../../src/sandbox/process/util.ts";
 import { exampleProfile, scriptedRequests, sessionWith, textTurn } from "../harness/fixtures.ts";
 
-test("the fetched copy runs on its own, under a CommonJS package.json too: it reaches the endpoint its environment names with the fallback model and grows the session", async () => {
+test("the fetched copy runs on its own, under a CommonJS package.json too: it reaches the endpoint its environment names with the model it names and grows the session", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launch-test-"));
   const home = join(scratch.path, "home");
   const workspace = join(scratch.path, "workspace");

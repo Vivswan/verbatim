@@ -6,10 +6,11 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
+import type { SuiteFixture } from "../../helpers/profiles.ts";
 import { verbatim } from "../app/run.ts";
-import { type Fixture, fixture } from "./commands.ts";
+import { fixture } from "./commands.ts";
 
-let fx: Fixture;
+let fx: SuiteFixture;
 let home: string;
 
 beforeAll(async () => {

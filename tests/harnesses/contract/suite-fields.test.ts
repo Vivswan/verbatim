@@ -9,8 +9,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
-import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
+import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
+import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { unsupportedFields as antigravityFields } from "../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory as writeAntigravity } from "../../../src/harnesses/antigravity/session/write.ts";
@@ -232,6 +232,15 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
   },
 };
 
+// The nightly provider step feeds say-hello to `request --live` and posts what the harness sends, on the premise that
+// every store writes it as it is, so the request is made from the document whole. text-turn, the fixture it
+// replaced, is the control: its v1 migration namespace is foreign to every walk.
+const FIXTURES = join(import.meta.dir, "../../fixtures/atif");
+
+function fixtureDocument(name: string): AtifTrajectory {
+  return readAtifFile(join(FIXTURES, `${name}.atif.jsonl`)).document;
+}
+
 /** A suite member as `to` reads it: written as a file by the ATIF layer and parsed back, derivations filled. */
 function asWritten(document: AtifTrajectory): AtifTrajectory {
   return parseAtifV2(writeAtifV2(document)).document;
@@ -265,5 +274,15 @@ test.each(Object.entries(PLUGINS))(
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  },
+);
+
+test.each(Object.entries(PLUGINS))(
+  "%s takes the provider step's fixture whole, and refuses the namespace of the one it replaced",
+  (_harness, plugin) => {
+    const refused = plugin.validate(fixtureDocument("text-turn")).map((field) => field.path);
+
+    expect(plugin.validate(fixtureDocument("say-hello"))).toEqual([]);
+    expect(refused.some((path) => path.includes(V1_EXTENSION_NAMESPACE))).toBe(true);
   },
 );

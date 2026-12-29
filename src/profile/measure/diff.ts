@@ -3,7 +3,7 @@
 // prompt reads as its changed lines and a changed tool as its changed keys.
 import { isDeepStrictEqual } from "node:util";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
-import { isJsonObject } from "../../shared/json.ts";
+import { isJsonObject, ownValue } from "../../shared/json.ts";
 
 const CONTEXT_LINES = 2;
 
@@ -48,9 +48,12 @@ function walk(
     return;
   }
 
+  // A key is read as each record's own: a parsed `__proto__` entry is one, which the other side has not.
   if (isJsonObject(before) && isJsonObject(after)) {
     const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
-    for (const name of names) walk(before[name], after[name], [...keys, name], ignore, out);
+    for (const name of names) {
+      walk(ownValue(before, name), ownValue(after, name), [...keys, name], ignore, out);
+    }
     return;
   }
 

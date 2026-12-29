@@ -4,7 +4,8 @@
 //
 // The status and the rollups the ATIF layer fills are derived on both sides and compared; a data URL image is
 // compared in its digest spelling. What is left must come back whole: every field of the given present in the
-// reading with its value, and a field the reading adds only where the harness's GAPS row names it as its own.
+// reading with its value, and a field the reading adds only where the harness's GAPS row names it as its own, by
+// the field itself or by every field of a record added whole.
 //
 // The walk reads the schema by position (`schemaAt`): a payload the schema types as free JSON stays as it is, a
 // record's extensions are a map by namespace, a map's keys are names and never fields, and every other record is
@@ -200,11 +201,30 @@ function ownNameOf(keys: Keys): string | undefined {
   return [...holders.map((key) => KIND_OF_LIST[key] ?? key), names.at(-1)].join(".");
 }
 
-function isOwnAddition(entry: DiffEntry, own: ReadonlySet<string>): boolean {
-  const added = entry.before === undefined && entry.after !== undefined;
-  const name = ownNameOf(entry.keys);
+// A value at `keys` is the store's own when the rows name it, or when it is a record with fields, each of them
+// own by the same rule: a `model` record added whole passes where the rows name `step.model.name`.
+function isOwnValue(
+  keys: readonly (string | number)[],
+  value: unknown,
+  own: ReadonlySet<string>,
+): boolean {
+  const name = ownNameOf(keys);
+  if (name !== undefined && own.has(name)) return true;
+  if (!isJsonObject(value)) return false;
 
-  return added && name !== undefined && own.has(name);
+  const fields = Object.entries(value);
+
+  return (
+    fields.length > 0 && fields.every(([key, inner]) => isOwnValue([...keys, key], inner, own))
+  );
+}
+
+function isOwnAddition(entry: DiffEntry, own: ReadonlySet<string>): boolean {
+  return (
+    entry.before === undefined &&
+    entry.after !== undefined &&
+    isOwnValue(entry.keys, entry.after, own)
+  );
 }
 
 // The document with every record's rollup taken off, so hydrate fills it afresh from the steps as they stand now.

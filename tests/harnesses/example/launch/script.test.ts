@@ -99,6 +99,20 @@ test("the prompt folds the workspace's AGENTS.md in, and the tool's result opens
   expect((await read(session)).trajectory.trajectories[0]?.steps).toHaveLength(3);
 });
 
+test("the environment's model is what every request asks for, over the session's own, which the session keeps", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+
+  const { session, log } = await takeTurn(scratch.path, { "notes.txt": "Milk.\n" }, [
+    readFileTurn("notes.txt"),
+    textTurn("Milk."),
+  ]);
+
+  expect(scriptedRequests(log).map((request) => request.model)).toEqual(["env-model", "env-model"]);
+  expect((await read(session)).trajectory.trajectories[0]?.trajectory.agent.model?.name).toBe(
+    MODEL,
+  );
+});
+
 test("a session naming no model takes the environment's and keeps it for the next turn", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
 

@@ -24,9 +24,10 @@ import { cacheRoot, profileOf } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
 import { droppedPaths } from "../../helpers/dropped.ts";
+import type { SuiteFixture } from "../../helpers/profiles.ts";
 import { exampleProfile } from "../../helpers/profiles.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
-import { type Fixture, fixture } from "./commands.ts";
+import { fixture } from "./commands.ts";
 
 // The long suite member as the example renders it: a user message per user step, one assistant message and one
 // results message per agent step with calls (the one result's call, or the step where there are two), the turn.
@@ -171,7 +172,7 @@ const FIRST_ERRORS: readonly [name: string, args: string[], stderr: RegExp][] = 
   ],
 ];
 
-let fx: Fixture;
+let fx: SuiteFixture;
 
 beforeAll(async () => {
   fx = await fixture();

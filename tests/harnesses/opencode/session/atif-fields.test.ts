@@ -8,13 +8,13 @@
 import { expect, test } from "bun:test";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { KNOWN } from "../../../../src/harnesses/opencode/session/unsupported.ts";
+import { atifFieldsBullets, ownNameOf } from "../../../helpers/gaps_rows.ts";
 import {
   ATIF_SHAPES,
   atifFields,
   censusOf,
   placementFaults as countFaults,
 } from "../../contract/atif-schema.ts";
-import { atifFieldsBullets, ownNameOf } from "../../contract/gaps.ts";
 import { foreignDocument } from "../harness/foreign.ts";
 import { fixtureDocument, withReasoningRow } from "../harness/store.ts";
 

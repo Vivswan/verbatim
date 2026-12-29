@@ -12,7 +12,7 @@ bun run check       # lint, typecheck, unit tests, build, knip: what CI runs on 
 
 Bun develops the code and Node 24 runs it: code under `src/` uses `node:` APIs only (biome refuses a `bun` import there, and `tsconfig.node-floor.json` typechecks it against Node's types alone), while scripts and tests may use bun.
 
-The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/index.ts`, the shared modules under `src/shared/`, and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/cli_imports.test.ts`); `src/api/index.ts` is the surface the package exports.
+The CLI is a caller of the library: biome refuses an import under `src/cli/` of anything but node's builtins, commander and its companion typings, `src/api/index.ts`, the shared modules its list names under `src/shared/` (error, fs, json, version), and `src/cli/` itself (`biome.local.jsonc`, each form planted in `tests/lint/cli_imports.test.ts`); `src/api/index.ts` is the surface the package exports.
 
 | Tier       | Runs                                                                                                                                                                                       | What                                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -30,7 +30,7 @@ The managed `ci.yml` also runs the fleet's checks (typography, file size, typos,
 
 The launcher's reserved first argument is `--e2e` (what `bun run test:e2e` passes), which selects `bunfig.e2e.toml`, or `--group <name>` (also `--group=<name>`), which runs one group of the unit tier: a harness's name runs the files under `tests/harnesses/<name>/`, and `core` runs every other file, the example's included. The names are `core` and the registry's harnesses; any other is refused with the list.
 
-A group's files reach `bun test` as a list, so an empty group fails and a filter beside it is refused. The unit matrix in `checks.yml` names the same groups, and `tests/scripts/run_tests.test.ts` pins the two lists to each other and every unit test file to exactly one group.
+A group's files reach `bun test` as a list, so an empty group fails and a filter beside it is refused. The unit matrix in `checks.yml` names the same groups, and `tests/scripts/run_tests.test.ts` pins the two lists to each other.
 
 Everything after the reserved argument goes to `bun test` unchanged: one file is `bun run test ./tests/cli/app/main.test.ts`, one test is `bun run test -t "<name pattern>"`, and `bun run test --group core --parallel` runs core's files across worker processes.
 

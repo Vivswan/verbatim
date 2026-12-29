@@ -244,13 +244,17 @@ export interface SessionFiles {
 }
 
 /**
- * How a harness is started: found or fetched, its home placed under the OS home and seeded, its environment set,
- * then resumed or compacted. The caller owns `into` and its removal, and `fetch` writes the binary under it. The
- * caller then passes the installed or the fetched binary to `resume` and `compact`.
+ * How a harness is started: found or fetched at a version, its home placed under the OS home and seeded, its
+ * environment set, then resumed or compacted. A `latest` reference is settled through `latest` into a version
+ * before `fetch` is asked, which takes a version alone. The caller owns `into` and its removal, and `fetch` writes
+ * the binary under it. The caller then passes the installed or the fetched binary to `resume` and `compact`.
  */
 export interface Launch {
   /** The installed binary and the version it reports, or nothing when none is installed. */
   binary(): Promise<Binary | undefined>;
+
+  /** The version the harness's distribution names as its latest (npm's tag, a vendor's manifest), read from where `fetch` fetches: what the reference `latest` means. */
+  latest(): Promise<string>;
 
   /** The binary of `version` fetched under `into`. */
   fetch(version: string, into: string): Promise<Binary>;

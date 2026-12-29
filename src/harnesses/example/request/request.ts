@@ -6,7 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
+import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -40,13 +40,6 @@ import {
 /** The example reads nothing under either home: its prompt takes the workspace's AGENTS.md alone. */
 export function placementPaths(): readonly HomePath[] {
   return [];
-}
-
-/** The model a document's root trajectory names, or none; a document with no trajectory has no model. */
-export function modelOf(document: AtifTrajectory): string | undefined {
-  return document.trajectories.length === 0
-    ? undefined
-    : rootTrajectory(document).trajectory.agent.model?.name;
 }
 
 /** The prompt for a workspace: the base, then the workspace's AGENTS.md after a blank line when it has one. */
@@ -154,6 +147,7 @@ export function messagesFor(
   return messages;
 }
 
+// The model the shared rule reads off the document, named: the agent's, else the last step's that names one.
 function namedModel(document: AtifTrajectory): string {
   const model = modelOf(document);
   if (model === undefined) throw new Error("the trajectory names no model");
@@ -162,18 +156,20 @@ function namedModel(document: AtifTrajectory): string {
 }
 
 /**
- * The request the script sends for a document, framed with its own constants.
+ * The request the script sends for a document, framed with its own constants, asking for `model`: the one its
+ * environment names, as a real harness is pointed at a model, else the document's.
  *
- * @throws {Error} the document has no trajectory or names no model
+ * @throws {Error} the document has no trajectory
  */
 export function requestOf(
   document: AtifTrajectory,
   framing: Framing,
   turn: Turn | undefined,
+  model: string,
 ): Request {
   const assembled: Request = {
     harness: framing.harness,
-    model: namedModel(document),
+    model,
     system: [{ text: framing.prompt }],
     tools: framing.tools,
     messages: messagesFor(document, turn, framing.compactionPrompt),

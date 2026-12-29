@@ -15,8 +15,8 @@ import {
 import { DERIVED_HEADER } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { atifFieldsBullets, nameDifferences, ownNameOf } from "../../../helpers/gaps_rows.ts";
 import { atifFields, atifPaths, censusOf, placementFaults } from "../../contract/atif-schema.ts";
-import { atifFieldsBullets, expectNames, ownNameOf } from "../../contract/gaps.ts";
 import { FIXTURES, fixtureDb, withScratch } from "../harness/shared.ts";
 
 const OWN_BULLET = "the store's own on read back:";
@@ -180,7 +180,11 @@ function presentPaths(document: AtifTrajectory): Set<string> {
 test("GAPS atif-fields names exactly the schema paths the store's tables leave out, per shape and per object kept in part, the writer's own, and the file's derivations", () => {
   const bullets = atifFieldsBullets("antigravity");
   for (const [prefix, kind, opening] of SHAPES) {
-    const { missing, stale } = expectNames(bullets, opening, refusedLeaves(prefix, KNOWN[kind]));
+    const { missing, stale } = nameDifferences(
+      bullets,
+      opening,
+      refusedLeaves(prefix, KNOWN[kind]),
+    );
 
     expect([opening, missing, stale]).toEqual([opening, [], []]);
   }
@@ -191,13 +195,16 @@ test("GAPS atif-fields names exactly the schema paths the store's tables leave o
     openings.set(opening, [...leaves]);
   }
   for (const [opening, leaves] of openings) {
-    expect([opening, expectNames(bullets, opening, leaves)]).toEqual([
+    expect([opening, nameDifferences(bullets, opening, leaves)]).toEqual([
       opening,
       { missing: [], stale: [] },
     ]);
   }
-  expect(expectNames(bullets, OWN_BULLET, OWN.map(ownNameOf))).toEqual({ missing: [], stale: [] });
-  expect(expectNames(bullets, DERIVED_BULLET, DERIVED)).toEqual({ missing: [], stale: [] });
+  expect(nameDifferences(bullets, OWN_BULLET, OWN.map(ownNameOf))).toEqual({
+    missing: [],
+    stale: [],
+  });
+  expect(nameDifferences(bullets, DERIVED_BULLET, DERIVED)).toEqual({ missing: [], stale: [] });
 });
 
 // The presence check establishes that each carried field is in a fixture the differential edits, not an edit per

@@ -31,7 +31,7 @@ import {
   type TrajectoryExtension,
 } from "../harness/records.ts";
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
-import { compareKeys, type Key } from "../store/placement.ts";
+import { compareKeys, type Key } from "../store/ordinals.ts";
 import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "../store/plan.ts";
 import { type Admission, admission } from "./unsupported.ts";
 import { baseInstructionsOf, extensionOf, keptExtension, rolloutPath, threadIdOf } from "./util.ts";

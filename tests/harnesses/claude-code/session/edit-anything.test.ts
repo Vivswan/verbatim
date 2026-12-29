@@ -36,6 +36,7 @@ import {
   withoutFields,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
+import { atifFieldsBullets, nameDifferences, ownNameOf } from "../../../helpers/gaps_rows.ts";
 import {
   coveredBy,
   expectCoveredByPosition,
@@ -54,7 +55,6 @@ import {
   shaped,
 } from "../../contract/atif-schema.ts";
 import { derivedOf } from "../../contract/derived.ts";
-import { atifFieldsBullets, expectNames, ownNameOf } from "../../contract/gaps.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   chained,
@@ -2488,7 +2488,7 @@ test("every ATIF field is carried by a case, refused in GAPS atif-fields, derive
     const ours = ofKind("refused", direct)
       .filter((path) => shapeOf(path)[0] === prefix)
       .map((path) => shapeOf(path)[1]);
-    expect([opening, expectNames(bullets, opening, ours)]).toEqual([
+    expect([opening, nameDifferences(bullets, opening, ours)]).toEqual([
       opening,
       { missing: [], stale: [] },
     ]);
@@ -2499,17 +2499,22 @@ test("every ATIF field is carried by a case, refused in GAPS atif-fields, derive
   const partNames = [
     ...new Set(ofKind("refused", partLeaves).map((path) => refusedNameOf(path)[1])),
   ];
-  expect(expectNames(bullets, PART_BULLET, partNames)).toEqual({ missing: [], stale: [] });
-  expect(expectNames(bullets, DERIVED_BULLET, ofKind("derived", direct).map(ownNameOf))).toEqual({
+  expect(nameDifferences(bullets, PART_BULLET, partNames)).toEqual({ missing: [], stale: [] });
+  expect(
+    nameDifferences(bullets, DERIVED_BULLET, ofKind("derived", direct).map(ownNameOf)),
+  ).toEqual({
     missing: [],
     stale: [],
   });
-  expect(expectNames(bullets, OWN_BULLET, ofKind("own", direct).map(ownNameOf))).toEqual({
+  expect(nameDifferences(bullets, OWN_BULLET, ofKind("own", direct).map(ownNameOf))).toEqual({
     missing: [],
     stale: [],
   });
   const carriedNames = new Set(ofKind("carried", Object.keys(ATIF_FIELDS)).map(ownNameOf));
-  expect(expectNames(bullets, FILLED_BULLET, FILLED_FIELDS)).toEqual({ missing: [], stale: [] });
+  expect(nameDifferences(bullets, FILLED_BULLET, FILLED_FIELDS)).toEqual({
+    missing: [],
+    stale: [],
+  });
   expect(FILLED_FIELDS.filter((name) => !carriedNames.has(name))).toEqual([]);
 });
 
@@ -2538,13 +2543,13 @@ test("the census names a field in no list and one in two lists", () => {
       (name) => name !== "step.action.part.source.size_bytes",
     ),
   );
-  expect(expectNames(unfilled, FILLED_BULLET, FILLED_FIELDS)).toEqual({
+  expect(nameDifferences(unfilled, FILLED_BULLET, FILLED_FIELDS)).toEqual({
     missing: ["step.action.part.source.size_bytes"],
     stale: [],
   });
   const overfilled = new Map(bullets);
   overfilled.set(FILLED_BULLET, [...(bullets.get(FILLED_BULLET) ?? []), "trajectory.title"]);
-  expect(expectNames(overfilled, FILLED_BULLET, FILLED_FIELDS)).toEqual({
+  expect(nameDifferences(overfilled, FILLED_BULLET, FILLED_FIELDS)).toEqual({
     missing: [],
     stale: ["trajectory.title"],
   });

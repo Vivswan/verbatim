@@ -1,13 +1,16 @@
 // How the binary is pointed and driven, without running it: the environment that reaches the recorder and keeps
 // the binary quiet, and the headless arguments that resume an existing session or start one under its id. A
 // missing quiet switch would let a probe reach the network; the real binary is the end-to-end tier's business.
-import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   binary,
   binaryEnvironment,
   env,
+  fetchBinary,
+  latest,
   turnArgs,
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -142,4 +145,26 @@ test("a claude on PATH that fails or garbles --version is reported with the reas
   await withStubOnPath('echo "broken install" >&2; exit 2', async () => {
     await expect(binary()).rejects.toThrow(/exited 2: broken install/);
   });
+});
+
+// The external fact: the version lookup and the download name one platform package, the wrapper publishing one
+// per target; the stubbed registry answers the tag, then refuses the tarball.
+test("latest asks npm's tag at the scoped route for the platform package fetchBinary then downloads", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-code-latest-"));
+  using fetched = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ version: "9.9.9" }))
+    .mockResolvedValue(new Response("not found", { status: 404 }));
+
+  expect(await latest()).toBe("9.9.9");
+  await expect(fetchBinary("9.9.9", scratch.path)).rejects.toThrow("answered 404");
+
+  const [tag, tarball] = fetched.mock.calls.map(([input]) => String(input));
+  const scoped =
+    /^https:\/\/registry\.npmjs\.org\/(@anthropic-ai%2F(claude-code-[a-z0-9-]+))\/latest$/.exec(
+      tag ?? "",
+    );
+  expect(scoped).not.toBeNull();
+  expect(tarball).toBe(
+    `https://registry.npmjs.org/${scoped?.[1]?.replace("%2F", "/")}/-/${scoped?.[2]}-9.9.9.tgz`,
+  );
 });

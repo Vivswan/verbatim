@@ -3,7 +3,7 @@
 How the harness's binary is found and run, and how the probe drives it.
 
 ```text
-launch.ts    binary, fetch, seed, env, resume, compact
+launch.ts    binary, latest, fetch, seed, env, resume, compact
 probe.ts     the probe suites, with this harness's own tool names and the files each lays
 script.ts    the example's binary, a script in the package; a real harness has none
 ```

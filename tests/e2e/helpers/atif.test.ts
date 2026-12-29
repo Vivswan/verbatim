@@ -385,6 +385,18 @@ test("a reading contains the given document: an addition passes under an own key
       ["step.model"],
     ),
   ).toEqual(["trajectories[0].steps[0].actions[0].model"]);
+  // A record added whole is own when the rows name every field under it, as a row naming `step.model.name` covers
+  // a `model` the store fills; a field under it the rows do not name, or a record with no field, is a defect at
+  // the record.
+  const filled = (model: Record<string, unknown>) =>
+    paths(
+      withStep({ source: "agent", actions: [call] }),
+      withStep({ source: "agent", actions: [call], model }),
+      ["step.model.name"],
+    );
+  expect(filled({ name: "m" })).toEqual([]);
+  expect(filled({ name: "m", provider: "p" })).toEqual(["trajectories[0].steps[0].model"]);
+  expect(filled({})).toEqual(["trajectories[0].steps[0].model"]);
   expect(
     paths(
       withStep({ source: "user" }),

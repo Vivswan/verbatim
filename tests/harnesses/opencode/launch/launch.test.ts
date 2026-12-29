@@ -4,8 +4,8 @@
 // probe reports before a compaction stay between the answer measured not to compact and the window, so the harness
 // compacts at the compact turn and not inside the one before; binary() reports the version from PATH or nothing. A
 // pin that stopped reaching the harness would pass the unit tier and only show in a real run.
-import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
@@ -79,27 +79,17 @@ test("binary reports nothing when PATH has no opencode, and the version line oth
   }
 });
 
-test("fetching latest asks the registry's tag for a version and then names that version, never a tarball named latest", async () => {
-  const seen: string[] = [];
-  const real = globalThis.fetch;
+test("latest asks the registry's tag for this platform's package and names the version it answers; fetch asks for the tarball of the version given, nothing first", async () => {
   const target = `${process.platform}-${process.arch}`;
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    seen.push(url);
-    if (url.endsWith("/latest")) return new Response(JSON.stringify({ version: "9.9.9" }));
+  using fetched = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ version: "9.9.9" }))
+    .mockResolvedValue(new Response(null, { status: 500 }));
+  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-fetch-"));
 
-    return new Response(null, { status: 500 });
-  }) as typeof fetch;
-  const dir = mkdtempSync(join(tmpdir(), "verbatim-opencode-fetch-"));
-  try {
-    await expect(launch.fetch("latest", dir)).rejects.toThrow("answered 500");
-    expect(seen).toEqual([
-      `https://registry.npmjs.org/@opencode%2Fcli-${target}/latest`,
-      `https://registry.npmjs.org/@opencode/cli-${target}/-/cli-${target}-9.9.9.tgz`,
-    ]);
-    expect(seen[1]).not.toContain("latest");
-  } finally {
-    globalThis.fetch = real;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  expect(await launch.latest()).toBe("9.9.9");
+  await expect(launch.fetch("9.9.9", dir.path)).rejects.toThrow("answered 500");
+  expect(fetched.mock.calls.map(([input]) => String(input))).toEqual([
+    `https://registry.npmjs.org/@opencode%2Fcli-${target}/latest`,
+    `https://registry.npmjs.org/@opencode/cli-${target}/-/cli-${target}-9.9.9.tgz`,
+  ]);
 });

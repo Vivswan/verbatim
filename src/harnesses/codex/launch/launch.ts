@@ -2,7 +2,8 @@
 // PATH prints. `fetch` unpacks the platform package from the npm registry (the @openai/codex package itself is a
 // launcher; the binary lives in the -<os>-<arch> package beside it, and a link at the folder's top names it for
 // `binary`; CODEX_NPM_REGISTRY names another registry root, for a mirror or a test), never on win32, where the
-// sandbox has no fence. `env` writes the config.toml a private CODEX_HOME reads: the endpoint, the model, analytics
+// sandbox has no fence. `latest` is the launcher package's `latest` tag at that registry, which the platform
+// package follows. `env` writes the config.toml a private CODEX_HOME reads: the endpoint, the model, analytics
 // and web search off, a low auto-compact limit; it names HOME too, which the binary's host roots come from.
 // `resume` runs one more turn headless, seeding a session_meta line first when the home holds no thread under the
 // id, which is how a session starts under an id the caller chose.
@@ -16,6 +17,7 @@ import { access, constants, mkdir, readdir, rm, symlink, writeFile } from "node:
 import { join, relative } from "node:path";
 import { extract } from "tar";
 import which from "which";
+import { latestVersion } from "../../../shared/npm.ts";
 import type {
   Binary,
   CompactInput,
@@ -33,7 +35,8 @@ const BINARY_NAME = "codex";
 const VERSION_LINE = /codex-cli (?<version>\S+)/;
 const REGISTRY = "https://registry.npmjs.org";
 const REGISTRY_VARIABLE = "CODEX_NPM_REGISTRY";
-const PACKAGE_PATH = "/@openai/codex/-/";
+const LAUNCHER_PACKAGE = "@openai/codex";
+const PACKAGE_PATH = `/${LAUNCHER_PACKAGE}/-/`;
 const PLATFORM_PACKAGE = `${process.platform}-${process.arch}`;
 const UNFENCED_PLATFORM = "win32";
 const VENDOR_DIR = join("package", "vendor");
@@ -132,6 +135,11 @@ async function versionOf(path: string, home: string): Promise<string> {
   return version;
 }
 
+// The registry root the launcher and the platform package are read from, a mirror's when the variable names one.
+function registryRoot(): string {
+  return (process.env[REGISTRY_VARIABLE] ?? REGISTRY).replace(/\/$/, "");
+}
+
 async function unpack(url: string, into: string): Promise<void> {
   const response = await globalThis.fetch(url);
   if (!response.ok || response.body === null) {
@@ -184,6 +192,10 @@ export const launch: Launch = {
     return { path, version: await versionOf(path, process.env.CODEX_HOME ?? "") };
   },
 
+  latest(): Promise<string> {
+    return latestVersion(registryRoot(), LAUNCHER_PACKAGE);
+  },
+
   async fetch(version: string, into: string): Promise<Binary> {
     if (process.platform === UNFENCED_PLATFORM) {
       throw new Error(
@@ -193,8 +205,7 @@ export const launch: Launch = {
 
     const triple = tripleOf(PLATFORM_PACKAGE);
     await mkdir(into, { recursive: true });
-    const registry = (process.env[REGISTRY_VARIABLE] ?? REGISTRY).replace(/\/$/, "");
-    await unpack(`${registry}${PACKAGE_PATH}codex-${version}-${PLATFORM_PACKAGE}.tgz`, into);
+    await unpack(`${registryRoot()}${PACKAGE_PATH}codex-${version}-${PLATFORM_PACKAGE}.tgz`, into);
     const path = await unpackedBinary(into, triple);
     const reported = await versionOf(path, into);
     if (reported !== version) {

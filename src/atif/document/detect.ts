@@ -1,5 +1,5 @@
 // Which ATIF a file is, from its first line alone, in the order the spec's migration reference fixes.
-import { isJsonObject } from "../../shared/json.ts";
+import { isJsonObject, type JsonObject, parsedObject } from "../../shared/json.ts";
 import { stripBom } from "./util.ts";
 
 /**
@@ -9,23 +9,18 @@ import { stripBom } from "./util.ts";
 export type AtifFormat =
   "v2-trajectories" | "v2-events" | "v2-events-headerless" | "v1-minified" | "v1-document";
 
-/** The first line of `text`, without a byte order mark, as JSON; undefined when it is not one JSON value. */
-function firstLineJson(text: string): unknown {
+/** The first line of `text`, without a byte order mark, as a JSON object; undefined when it is not one. */
+function firstLineObject(text: string): JsonObject | undefined {
   const body = stripBom(text).text;
   const end = body.indexOf("\n");
-  const line = end === -1 ? body : body.slice(0, end);
 
-  try {
-    return JSON.parse(line);
-  } catch {
-    return undefined;
-  }
+  return parsedObject(end === -1 ? body : body.slice(0, end));
 }
 
 /** Classifies `text` by its first line; a line that is not one JSON object means a pretty-printed v1 document. */
 export function detectAtifFormat(text: string): AtifFormat {
-  const first = firstLineJson(text);
-  if (!isJsonObject(first)) return "v1-document";
+  const first = firstLineObject(text);
+  if (first === undefined) return "v1-document";
 
   if (first.type === "meta") {
     const events = isJsonObject(first.meta) && first.meta.document_type === "events";

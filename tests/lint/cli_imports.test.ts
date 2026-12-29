@@ -1,6 +1,6 @@
 // The CLI is a caller of the library, held there by biome under src/cli/ (biome.local.jsonc): noRestrictedImports
 // allowing exactly the spellings a command may import at the CLI's one depth and denying every other, and
-// noCommonJs on require(), which the installed biome 2.6.11's patterns do not read, as its paths option does. A rule
+// noCommonJs on require(), for the reason the src/** override's message gives. A rule
 // that stopped matching one form would let a command reach a plug-in as quietly as a clean tree passes, so every
 // form is planted here at each of three depths, the ones biome allows beside the ones it names, and beside them the
 // spellings that would slip past a denylist: a new top-level folder, an api module behind the entry, two
@@ -34,7 +34,7 @@ const DEPTHS: readonly Depth[] = [
 // another. Allowed from the CLI's depth and named from the others: the entry and a shared module. Named by
 // noRestrictedImports at every depth: the same forms past the library, type-only imports and re-exports included,
 // a package, a package subpath, a scoped package, and bun. Named by noCommonJs: require(), whatever it names, since
-// the patterns above do not read it. Not imports at all: a commented-out import, a string spelling `from`, and an
+// the src/** message says why. Not imports at all: a commented-out import, a string spelling `from`, and an
 // export list with no module.
 function rows({ up, reaches }: Depth): readonly [line: string, named: string | undefined][] {
   const library = reaches ? undefined : RESTRICTED;

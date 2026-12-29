@@ -258,34 +258,32 @@ async function packageTarball(
   return new Blob([readFileSync(file)]);
 }
 
-// A registry on loopback serving one tarball at the platform package's path, named to the launcher through
-// CODEX_NPM_REGISTRY for the call.
+// A registry on loopback serving one tarball at the platform package's path and the launcher package's `latest`
+// tag at the scoped route, named to the launcher through CODEX_NPM_REGISTRY for the call.
 async function withRegistry<T>(
   tarball: Blob,
   run: (requested: string[]) => Promise<T>,
 ): Promise<T> {
   const requested: string[] = [];
-  const server = Bun.serve({
+  using server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       const { pathname } = new URL(request.url);
       requested.push(pathname);
+      if (pathname === "/@openai%2Fcodex/latest") return Response.json({ version: FETCHED });
 
       return pathname === `/@openai/codex/-/codex-${FETCHED}-${PLATFORM}.tgz`
         ? new Response(tarball)
         : new Response("not found", { status: 404 });
     },
   });
-  vi.stubEnv("CODEX_NPM_REGISTRY", `http://127.0.0.1:${server.port}`);
-  try {
-    return await run(requested);
-  } finally {
-    await server.stop(true);
-  }
+  vi.stubEnv("CODEX_NPM_REGISTRY", server.url.origin);
+
+  return await run(requested);
 }
 
-test("fetch unpacks the platform package the registry serves, picks this platform's vendor directory among the others, and links the executable at the folder's top for binary", async () => {
+test("latest is the launcher package's tag at the registry CODEX_NPM_REGISTRY names; fetch unpacks the platform package served at that version, picks this platform's vendor directory, and links the executable at the folder's top for binary", async () => {
   const triple = TRIPLES[PLATFORM];
   if (triple === undefined) throw new Error(`no triple is known for ${PLATFORM}`);
 
@@ -294,13 +292,18 @@ test("fetch unpacks the platform package the registry serves, picks this platfor
     const tarball = await packageTarball(dir, { [triple]: FETCHED, [decoy]: "0.0.0" });
     await withRegistry(tarball, async (requested) => {
       const into = join(dir, "into");
-      const binary = await launch.fetch(FETCHED, into);
+      const version = await launch.latest();
+      const binary = await launch.fetch(version, into);
 
+      expect(version).toBe(FETCHED);
       expect(binary).toEqual({
         path: join(into, "package", "vendor", triple, "bin", "codex"),
         version: FETCHED,
       });
-      expect(requested).toEqual([`/@openai/codex/-/codex-${FETCHED}-${PLATFORM}.tgz`]);
+      expect(requested).toEqual([
+        "/@openai%2Fcodex/latest",
+        `/@openai/codex/-/codex-${FETCHED}-${PLATFORM}.tgz`,
+      ]);
       // The link at the folder's top is relative, so the folder can be copied or moved whole; with the folder
       // first on PATH, `binary` finds the fetched executable through it.
       expect(readlinkSync(join(into, "codex"))).toBe(relative(into, binary.path));

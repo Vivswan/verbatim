@@ -2,14 +2,14 @@
 // harness's `## <name>` heading, in the `### <list>` the profile reports it in. A kind with no such row is a verdict
 // that fails. A settled `atif-fields` gap names the paths the build dropped from a suite member, and the harness's
 // `atif-fields` row must name each among the bullets that say what the store refuses, one way each: a field by
-// its key in backticks inside a clause whose head names the field's record ("on a step:"), a record dropped whole
+// its key in a code span inside a clause whose head names the field's record ("on a step:"), a record dropped whole
 // by a clause saying its kind and "whole" ("every trajectory record but the root, whole"); prose never counts. A
 // path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
 // tests/helpers/gaps_rows.ts.
 import { fieldKeys } from "../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { isPath } from "../../helpers/dropped.ts";
-import { rowKindsUnder } from "../../helpers/gaps_rows.ts";
+import { rowKindsUnder, SPAN, SPAN_MARK } from "../../helpers/gaps_rows.ts";
 import { type Verdict, verdict } from "./report.ts";
 
 // The lists a profile's gaps come in, each a `### <list>` under the harness's heading.
@@ -20,7 +20,6 @@ const ATIF_FIELDS = "atif-fields";
 const NOTE = /^writer (?<member>\S+): (?<paths>.+)$/s;
 const PATH_SEPARATOR = ", ";
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const BACKTICKED = /`([^`]*)`/g;
 const CLAUSE = /[;:]/;
 const WHOLE = /\bwhole\b/i;
 const POSSESSIVE = /\b([A-Za-z]+)'s\b/g;
@@ -30,7 +29,7 @@ const OPENING = /(?<=^|; |\band )on (?:a|an|the) /g;
 const ROOT_RECORD = "trajectories";
 
 // What a bullet's opening ("on a step:") or its prose calls the record a key holds; a content element is a part, or
-// a marker when it names a call. The own bullets' dotted spelling (tests/harnesses/gaps.ts) is another vocabulary,
+// a marker when it names a call. The own bullets' dotted spelling (tests/helpers/gaps_rows.ts) is another vocabulary,
 // which keeps `environments` and `extensions` as keys, so the two agree on three lists and stay apart.
 const RECORD_WORDS: Readonly<Record<string, readonly string[]>> = {
   trajectories: ["trajectory", "trajectory record"],
@@ -146,16 +145,16 @@ function word(text: string): RegExp {
 
 // A bullet's clauses: one opens at the bullet's start, and one at each "on a ..." phrase standing at the start,
 // after a semicolon, or after "and" ("on a step: ...; on a compaction step: ...", "on a step, ..., and on a
-// compaction, ..."), found with the backticked names masked so a key spells no opening; a clause's head runs to
-// its first backticked name, so it carries the record words alone, and a head naming no record is about no record
-// in particular.
+// compaction, ..."), found with the code spans masked so a key spells no opening; a clause's head runs to its
+// first code span, so it carries the record words alone, and a head naming no record is about no record in
+// particular.
 function clausesOf(bullet: string): Clause[] {
-  const masked = bullet.replace(BACKTICKED, (span) => " ".repeat(span.length));
+  const masked = bullet.replace(SPAN, (span) => " ".repeat(span.length));
   const starts = [...new Set([0, ...[...masked.matchAll(OPENING)].map((match) => match.index)])];
 
   return starts.flatMap((start, index) => {
     const text = bullet.slice(start, starts[index + 1]);
-    const tick = text.indexOf("`");
+    const tick = text.indexOf(SPAN_MARK);
 
     return text.trim() === "" ? [] : [{ head: tick === -1 ? text : text.slice(0, tick), text }];
   });
@@ -192,8 +191,9 @@ function saysWhole(prose: string, kinds: readonly string[]): boolean {
 }
 
 /**
- * Whether the bullets name what the path drops, clause by clause. A field: its key in backticks, bare or as the
- * last segment of a scoped key (`source.uri`), inside a clause whose head names the field's record. A record
+ * Whether the bullets, their code spans marked as the parser hands them over, name what the path drops, clause by
+ * clause. A field: its key in a code span, bare or as the last segment of a scoped key (`source.uri`), inside a
+ * clause whose head names the field's record. A record
  * dropped whole: a clause saying the record's kind and "whole" together, about that record or about no record in
  * particular. Prose names nothing.
  */
@@ -206,7 +206,7 @@ export function bulletsName(bullets: readonly string[], path: string): boolean {
     return clauses.some(
       (clause) =>
         (!opens(clause) || names(clause.head, field)) &&
-        saysWhole(clause.text.replace(BACKTICKED, " "), kinds),
+        saysWhole(clause.text.replace(SPAN, " "), kinds),
     );
   }
 
@@ -216,7 +216,7 @@ export function bulletsName(bullets: readonly string[], path: string): boolean {
     (clause) =>
       opens(clause) &&
       names(clause.head, field) &&
-      [...clause.text.matchAll(BACKTICKED)].some((match) => named.test(match[1] ?? "")),
+      [...clause.text.matchAll(SPAN)].some((match) => named.test(match[1] ?? "")),
   );
 }
 

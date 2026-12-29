@@ -10,6 +10,7 @@ import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import {
   type Binary,
   type Harness,
+  type Placement,
   type SessionDocument,
   type Turn,
   UnsupportedFieldsError,
@@ -36,9 +37,8 @@ import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts
 import type { Gap, NamedSpan, Profile, Variation } from "../../../src/profile/store/records.ts";
 import type { Request } from "../../../src/request/records.ts";
 import { settledFieldVerdicts } from "../../e2e/helpers/gaps.ts";
-import { refusedBullets } from "../../harnesses/contract/gaps.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
-import { gapRows } from "../../helpers/gaps_rows.ts";
+import { gapRows, refusedBullets } from "../../helpers/gaps_rows.ts";
 
 // The members by their root id: the document a writer gets after a drop is a copy, so identity names nothing.
 const SUITE_NAMES = new Map(
@@ -210,6 +210,42 @@ test.concurrent(
         ok: true,
       },
     ]);
+  },
+  BUILD_CAP,
+);
+
+// The compaction body comes from the first suite that compacted, as the exemplars do, marked with that suite's own
+// placement (its sandbox is not the base suite's), and a suite with no compact step is unverified for it alone: a
+// plug-in whose base suite never compacts (claude-code's) still gets one. The placed suite's AGENTS.md names its
+// workspace here, so the body shows the marker where the base suite's values would have left the path.
+test.concurrent(
+  "a base suite with no compact step leaves the compaction body to the next suite that compacted, marked with that suite's placement, and is the one suite unverified for it",
+  async () => {
+    const [bare, placed] = example.probe;
+    if (bare === undefined || placed === undefined) throw new Error("the example has two suites");
+    const uncompacted = { ...bare, steps: bare.steps.filter((step) => step.type !== "compact") };
+    const naming = {
+      ...placed,
+      files: (placement: Placement) => [
+        {
+          root: "workspace",
+          path: "AGENTS.md",
+          text: `Work in ${placement.workspace}.\n`,
+        } as const,
+        ...placed.files(placement).filter((file) => file.path !== "AGENTS.md"),
+      ],
+    };
+
+    const profile = await buildProfile(input({ ...example, probe: [uncompacted, naming] }));
+
+    expect(profile.request.compact).toMatchObject({
+      model: "{model}",
+      system: `${EXAMPLE_PROMPT}\n\nWork in {cwd}.\n`,
+    });
+    expect(profile.gaps.unverified.filter((gap) => gap.kind === "compaction")).toEqual([
+      { kind: "compaction", note: `${bare.name}: the suite has no compact step` },
+    ]);
+    expect(profile.derived_exact).toBe(true);
   },
   BUILD_CAP,
 );

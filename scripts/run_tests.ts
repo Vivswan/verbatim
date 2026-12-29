@@ -54,7 +54,7 @@ interface Run {
 }
 
 /** The unit tier's test files as bunfig.toml discovers them, relative to the repository root, in code-unit order. */
-export function unitTestFiles(): string[] {
+function unitTestFiles(): string[] {
   return [...TEST_FILES.scanSync({ cwd: join(REPO_ROOT, TESTS_FOLDER) })]
     .map((file) => `${TESTS_FOLDER}/${file}`)
     .filter((file) => !file.startsWith(E2E_FOLDER))
@@ -62,7 +62,7 @@ export function unitTestFiles(): string[] {
 }
 
 /** The group a unit test file runs in: the harness whose folder under tests/harnesses/ holds it, else core. */
-export function groupOf(file: string): string {
+function groupOf(file: string): string {
   if (!file.startsWith(HARNESS_FOLDERS)) return CORE_GROUP;
 
   const folder = file.slice(HARNESS_FOLDERS.length).split("/")[0] ?? "";

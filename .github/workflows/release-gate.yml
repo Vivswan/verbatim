@@ -86,9 +86,10 @@ jobs:
         run: bun run test:e2e
 
       # The live request of the harness, rendered by verbatim's Anthropic dialect, at one output token, through the
-      # shipped bundle under the node the package requires, as a user runs it. The model is the request's own slot,
-      # since the provider serves none the fixture names, and the three sampling fields go, since the API version the
-      # step names rejects them while a harness on an older version still sends them.
+      # shipped bundle under the node the package requires, as a user runs it. The fixture carries no extension
+      # namespace and no field a store refuses, so every harness writes it as it is. The model is the request's own
+      # slot, since the provider serves none the fixture names, and the three sampling fields go, since the API
+      # version the step names rejects them while a harness on an older version still sends them.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: inputs.provider && steps.e2e.outputs[matrix.harness] != ''
         with:
@@ -111,7 +112,7 @@ jobs:
             exit 0
           fi
           export PATH="$VERBATIM_E2E_BINARIES/$HARNESS@$PIN:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
-          node dist/cli.js request "$HARNESS@$VERSION" --atif tests/fixtures/atif/text-turn.atif.jsonl \
+          node dist/cli.js request "$HARNESS@$VERSION" --atif tests/fixtures/atif/say-hello.atif.jsonl \
             --turn "Say hello." --live --as anthropic --model "$MODEL" --isolate container \
             | jq 'del(.temperature, .top_p, .top_k) | .max_tokens = 1 | .stream = false' > "$RUNNER_TEMP/request.json"
           curl --fail-with-body --silent --show-error https://api.anthropic.com/v1/messages \

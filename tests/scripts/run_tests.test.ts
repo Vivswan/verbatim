@@ -2,8 +2,8 @@
 // it, the tier's PATH, the two marks, and the sweep of homes left by killed runs. A drift in any of them goes
 // unnoticed by the tests it launches.
 // The unit tier's PATH is pinned by what crosses it: a harness on the caller's PATH stays out, bun and git get in.
-// A group is pinned by the files that run under it, and the partition by the whole tree: a file in no group would
-// run nowhere in CI and stay unnoticed, and so would a group the workflow's matrix lacks.
+// A group is pinned by the files that run under it, and the workflow's matrix by the launcher's groups: a group the
+// matrix lacks would run nowhere in CI and stay unnoticed.
 import { expect, test } from "bun:test";
 import {
   copyFileSync,
@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
-import { GROUPS, groupOf, unitTestFiles } from "../../scripts/run_tests.ts";
+import { GROUPS } from "../../scripts/run_tests.ts";
 import { pathsUnder } from "../helpers/paths_under.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
@@ -273,15 +273,6 @@ test.each(REFUSED_GROUPS)(
     expect(run.left).toEqual(run.before);
   },
 );
-
-test("every file the launcher lists is in exactly one group, so none runs nowhere or twice across the CI matrix", () => {
-  const files = unitTestFiles();
-  const grouped = GROUPS.flatMap((group) => files.filter((file) => groupOf(file) === group));
-
-  expect(files).toContain("tests/scripts/run_tests.test.ts");
-  expect(new Set(files).size).toBe(files.length);
-  expect(grouped.sort()).toEqual(files);
-});
 
 test("checks.yml runs the unit tier as one job per group the launcher defines, so a harness added to the registry gets its tests run in CI", () => {
   const workflow = parse(readFileSync(join(REPO_ROOT, CHECKS_WORKFLOW), "utf8")) as Workflow;

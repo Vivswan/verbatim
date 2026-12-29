@@ -16,13 +16,13 @@
 //   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCommand } from "commander";
 import { modelOf } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { isolateOption } from "../../../src/cli/app/util.ts";
 import {
   type Binary,
@@ -32,22 +32,20 @@ import {
 } from "../../../src/harnesses/contract/records.ts";
 import { fetchForFence } from "../../../src/profile/build/build.ts";
 import { renderDiff } from "../../../src/profile/measure/diff.ts";
-import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
-import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { cacheRoot, type Profile } from "../../../src/profile/store/records.ts";
 import { readProfile } from "../../../src/profile/store/store.ts";
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
 import { openSandbox } from "../../../src/sandbox/process/run.ts";
 import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts";
-import { isJsonObject } from "../../../src/shared/json.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
+import { droppedPaths } from "../../helpers/dropped.ts";
 import {
   atifFieldsBullets,
   FILLED_BULLET,
   OWN_BULLET,
   refusedBullets,
-} from "../../harnesses/contract/gaps.ts";
-import { droppedPaths } from "../../helpers/dropped.ts";
+} from "../../helpers/gaps_rows.ts";
+import { type SuiteFile, suiteFiles } from "../../helpers/profiles.ts";
 import { readBackDefects } from "../helpers/atif.ts";
 import { pathWith, resolveBinary } from "../helpers/binary.ts";
 import { gapKindVerdicts, settledFieldVerdicts } from "../helpers/gaps.ts";
@@ -62,6 +60,7 @@ import {
   type Verdict,
   verdict,
 } from "../helpers/report.ts";
+import { isNeutralRequestText } from "../helpers/request.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const PINS_FILE = join(import.meta.dir, "pins.json");
@@ -118,12 +117,6 @@ type Command = "prefetch" | "to" | "from" | "request";
  * each call is timed under its step.
  */
 type Cli = (command: Command, ...flags: string[]) => Promise<Collected>;
-
-/** One suite trajectory written as an ATIF file. */
-interface SuiteFile {
-  readonly entry: SuiteTrajectory;
-  readonly path: string;
-}
 
 /** The probe round trips' verdicts, and each member as the store carries it, for the request checks. */
 interface ProbeOutcome {
@@ -195,18 +188,6 @@ async function firstRefusal(
   }
 
   return undefined;
-}
-
-/** The suite's trajectories as ATIF files under `dir`. */
-function suiteFiles(dir: string): SuiteFile[] {
-  mkdirSync(dir, { recursive: true });
-
-  return SUITE_TRAJECTORIES.map((entry) => {
-    const path = join(dir, `${entry.name}.atif.jsonl`);
-    writeFileSync(path, writeAtifV2(entry.trajectory));
-
-    return { entry, path };
-  });
 }
 
 // The profile prefetch builds from the subject's binary inside the fence ISOLATE names, rebuilt even where the cache
@@ -311,7 +292,7 @@ async function probeRoundTrips(
     let reduced = path;
     if (dropped.length > 0) {
       reduced = join(work, entry.name, "carried.atif.jsonl");
-      writeFileSync(reduced, writeAtifV2(given));
+      writeAtifFile(reduced, given);
     }
     carried.push({ entry, path: reduced });
   }
@@ -383,22 +364,14 @@ function checkVerdict(label: string, check: Collected, exact: boolean): Verdict 
   };
 }
 
-// A printed request is one JSON object on stdout, the neutral shape the CLI prints with no `--as`; an exit 0 with
-// anything else on stdout printed nothing a reader could use.
+// A printed request is the neutral shape the CLI prints with no `--as`; an exit 0 with anything else on stdout
+// printed nothing a reader could use.
 function printedRequest(outcome: Collected): string | undefined {
   const failure = refusal("request", outcome);
   if (failure !== undefined) return failure;
-  if (isRequestText(outcome.stdout)) return undefined;
+  if (isNeutralRequestText(outcome.stdout)) return undefined;
 
-  return `verbatim request exited 0 without printing a request:\n${outcome.stdout}`;
-}
-
-function isRequestText(text: string): boolean {
-  try {
-    return isJsonObject(JSON.parse(text));
-  } catch {
-    return false;
-  }
+  return `verbatim request exited 0 without printing a neutral request:\n${outcome.stdout}`;
 }
 
 // The derived request is made only from an exact profile, since the CLI refuses it otherwise, and needs no fence;

@@ -2,8 +2,8 @@
 // home left empty, pointed at the recorder through its gateway variables with its updater off and HOME at its one
 // home, resumed headless,
 // and compacted by the `/compact` turn. agy refuses to resume an id it never saw, so a session the home lacks is
-// first written empty under that id. The installer takes no version pin, so `fetch` serves only the version the
-// manifest names and refuses any other by name.
+// first written empty under that id. The installer takes no version pin, so `latest` is the version the manifest
+// names and `fetch` serves only that one, refusing any other by name.
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -84,9 +84,9 @@ async function fetchBytes(url: string, sha512: string): Promise<Buffer> {
 }
 
 function isManifest(value: unknown): value is Manifest {
-  if (typeof value !== "object" || value === null) return false;
+  if (!isJsonObject(value)) return false;
 
-  const { version, url, sha512 } = value as Record<string, unknown>;
+  const { version, url, sha512 } = value;
 
   return typeof version === "string" && typeof url === "string" && typeof sha512 === "string";
 }
@@ -128,6 +128,23 @@ async function binary(): Promise<Binary | undefined> {
   return binaryOn(process.env.PATH ?? "");
 }
 
+async function readManifest(manifestUrl: string): Promise<Manifest> {
+  const manifest = await fetchJson(manifestUrl);
+  if (!isManifest(manifest)) throw new Error(`${manifestUrl}: no version, url, and sha512`);
+
+  return manifest;
+}
+
+/**
+ * The version the manifest at `manifestUrl` names, the one release it serves. `launch.latest` is this at the
+ * vendor's manifest; the URL is a parameter so a test can serve a manifest of its own.
+ *
+ * @throws {Error} the manifest is unreachable or malformed
+ */
+export async function latestRelease(manifestUrl: string): Promise<string> {
+  return (await readManifest(manifestUrl)).version;
+}
+
 /**
  * The agy binary the manifest at `manifestUrl` names, written under `into`; the manifest names one version, so any
  * other is refused by name. `launch.fetch` is this at the vendor's manifest; the URL is a parameter so a test can
@@ -141,8 +158,7 @@ export async function fetchRelease(
   version: string,
   into: string,
 ): Promise<Binary> {
-  const manifest = await fetchJson(manifestUrl);
-  if (!isManifest(manifest)) throw new Error(`${manifestUrl}: no version, url, and sha512`);
+  const manifest = await readManifest(manifestUrl);
   if (manifest.version !== version) {
     throw new Error(
       `agy ${version} cannot be fetched: the installer pins no version and offers only ${manifest.version}`,
@@ -155,8 +171,16 @@ export async function fetchRelease(
   return { path, version };
 }
 
+function manifestUrl(): string {
+  return `${MANIFEST_BASE_URL}/${platform()}.json`;
+}
+
+async function latest(): Promise<string> {
+  return latestRelease(manifestUrl());
+}
+
 async function fetchBinary(version: string, into: string): Promise<Binary> {
-  return fetchRelease(`${MANIFEST_BASE_URL}/${platform()}.json`, version, into);
+  return fetchRelease(manifestUrl(), version, into);
 }
 
 // agy keeps its store and its app data under HOME alone, so the harness home is the OS home.
@@ -222,6 +246,7 @@ async function compact(input: CompactInput): Promise<void> {
 /** The launch half of the plug-in. */
 export const launch: Launch = {
   binary,
+  latest,
   fetch: fetchBinary,
   homeUnder,
   seed,

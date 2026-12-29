@@ -1,5 +1,7 @@
-// JSON as a type, and the one check that a value is a JSON object: every module that reads a document or a wire
-// body narrows through it, so a null or a list is refused in one place.
+// JSON as a type and three reads every module shares: the check that a value is a JSON object (every reader of a
+// document or a wire body narrows through it, so a null or a list is refused in one place), the object a text
+// encodes or nothing, and a record's own key, which the walks that compare two records read, so a key one side
+// lacks is absent there and never the prototype's answer.
 
 /** Any value JSON can carry. */
 export type JsonValue = string | number | boolean | null | readonly JsonValue[] | JsonObject;
@@ -23,4 +25,9 @@ export function parsedObject(text: string): JsonObject | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** A record's own value at `key`: a key the record lacks is absent, whatever its prototype answers (`__proto__`). */
+export function ownValue(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }

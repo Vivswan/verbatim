@@ -4,8 +4,8 @@
 // in the holder's name. Apart from write.test.ts, which holds the differential, so that each file stays readable
 // at its size.
 import { expect, test } from "bun:test";
+import { atifFieldsBullets, ownNameOf } from "../../../helpers/gaps_rows.ts";
 import { ATIF_SHAPES, atifFields, censusOf, placementFaults } from "../../contract/atif-schema.ts";
-import { atifFieldsBullets, ownNameOf } from "../../contract/gaps.ts";
 import { ATIF_FIELDS } from "./expected.ts";
 
 // GAPS `atif-fields` places every field the census offers in exactly one list: a refused field under its shape's

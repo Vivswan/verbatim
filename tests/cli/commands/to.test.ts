@@ -17,8 +17,9 @@ import { cacheRoot, type Profile } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/dropped.ts";
+import type { SuiteFixture } from "../../helpers/profiles.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
-import { type Fixture, fixture } from "./commands.ts";
+import { fixture } from "./commands.ts";
 
 // Fixture profiles planted in the launcher's cache so `to codex@0.179.0` and `to opencode@2.6.7` need no binary:
 // codex's store cannot carry what the suite's trajectories say, and opencode's keys a session by an id it must spell.
@@ -27,7 +28,7 @@ const OPENCODE_PROFILE = resolve(import.meta.dir, "../../fixtures/sessions/openc
 const OPENCODE = "opencode@2.6.7";
 const CODEX = "codex@0.179.0";
 
-let fx: Fixture;
+let fx: SuiteFixture;
 
 beforeAll(async () => {
   fx = await fixture();

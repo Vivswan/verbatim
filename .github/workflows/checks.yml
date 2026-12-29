@@ -87,7 +87,8 @@ jobs:
       - name: The example script under Node 24
         run: node dist/harnesses/example/launch/script.js --version
       - name: The in-fence driver under Node 24
-        # One example turn against the recorder with no fence: exit 0 is the driver's word that the turn ran. $PWD and
+        # One example turn against the recorder with no fence: exit 0 is the driver's word that the turn ran. The paths
+        # are a SandboxPaths record: the example lays its harness home at the OS home, so `home` is `osHome`. $PWD and
         # $RUNNER_TEMP expand unquoted inside the JSON; a hosted runner's paths hold no quote or backslash.
         run: |
           root="$RUNNER_TEMP/inside"
@@ -101,6 +102,7 @@ jobs:
             "fence": "none",
             "paths": {
               "root": "$root",
+              "osHome": "$root/home",
               "home": "$root/home",
               "configDir": "$root/home/.config",
               "workspace": "$root/workspace"

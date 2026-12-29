@@ -19,7 +19,7 @@ export const EXAMPLE_SCRIPT = "harnesses/example/launch/script";
 /** The environment variable naming the model endpoint's origin. */
 export const ENDPOINT_VAR = "EXAMPLE_ENDPOINT";
 
-/** The environment variable naming the model a session that names none is run on. */
+/** The environment variable naming the model every request asks for, over the session's own; a session naming none keeps it. */
 export const MODEL_VAR = "EXAMPLE_MODEL";
 
 /** Where sessions live under a home. */

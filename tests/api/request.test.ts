@@ -23,9 +23,8 @@ import { withoutFields } from "../../src/harnesses/contract/records.ts";
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../src/profile/store/store.ts";
-import { type Fixture, fixture } from "../cli/commands/commands.ts";
 import { BUILD_CAP } from "../helpers/constants.ts";
-import { exampleProfile } from "../helpers/profiles.ts";
+import { builtExample, exampleProfile, type SuiteFixture } from "../helpers/profiles.ts";
 
 const TURN = { type: "user", text: "Next." } as const;
 
@@ -36,11 +35,11 @@ function tokenCounts(document: AtifTrajectory): number[] {
     .flatMap((step) => step.compaction?.tokens_before ?? []);
 }
 
-let fx: Fixture;
+let fx: SuiteFixture;
 let example: ResolvedHarness;
 
 beforeAll(async () => {
-  fx = await fixture();
+  fx = await builtExample();
   example = await resolveHarness({ harness: { name: "example" } });
 }, BUILD_CAP);
 

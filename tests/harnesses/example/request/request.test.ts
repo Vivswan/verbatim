@@ -9,11 +9,7 @@ import { expect, test } from "bun:test";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import type { Placement, Turn } from "../../../../src/harnesses/contract/records.ts";
 import { EXAMPLE_COMPACTION_PROMPT } from "../../../../src/harnesses/example/harness/records.ts";
-import {
-  deriveRequest,
-  messagesFor,
-  modelOf,
-} from "../../../../src/harnesses/example/request/request.ts";
+import { deriveRequest, messagesFor } from "../../../../src/harnesses/example/request/request.ts";
 import type { Message, Origin, Part } from "../../../../src/request/records.ts";
 import { exampleProfile, LIVE_REQUESTS, sessionWith } from "../harness/fixtures.ts";
 
@@ -278,10 +274,18 @@ test("a user text opening with a slash is a command the script answers itself: t
 
 // The example harness runs the document's root trajectory, wherever the document lists it: a child listed first
 // lends neither its model nor its history.
-test("a child trajectory listed before the root lends neither its model nor its history", () => {
-  const given = sessionWith([
-    { source: "user", content: [{ type: "text", text: "root message" }] },
-  ]);
+test("a child trajectory listed before the root lends neither its model nor its history, and the root's model is read by the shared rule: its last model-bearing step where its agent names none", () => {
+  const given = sessionWith(
+    [
+      { source: "user", content: [{ type: "text", text: "root message" }] },
+      {
+        source: "agent",
+        content: [{ type: "text", text: "noted" }],
+        model: { name: "step-model" },
+      },
+    ],
+    null,
+  );
   const [root] = given.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
@@ -298,7 +302,8 @@ test("a child trajectory listed before the root lends neither its model nor its 
     ],
   };
   const childFirst = { ...given.trajectory, trajectories: [child, root] };
-  expect(modelOf(childFirst)).toBe(root.trajectory.agent.model?.name);
+  const derived = deriveRequest({ ...given, trajectory: childFirst }, PROFILE, THANKS, BARE, {});
+  expect(derived.model).toBe("step-model");
   const texts = messagesFor(childFirst, undefined, EXAMPLE_COMPACTION_PROMPT).map((message) =>
     message.parts.map((part) => ("text" in part ? part.text : "")).join(""),
   );

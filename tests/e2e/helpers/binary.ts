@@ -1,15 +1,17 @@
 // The binary a harness is tested with: the one `launch.binary` already finds at the pinned version (the shipped
 // example script, or a folder a cache filled), else the one `launch.fetch` puts in that folder, which `launch.binary`
-// must then find there, since the version is what that executable itself reports. The folder sits first on PATH while
-// the plug-in looks, and the test keeps it there for every command it runs. A fetch the plug-in refuses or the network
+// must then find there, since the version is what that executable itself reports. The pin `latest` is settled through
+// `launch.latest` into a version first, so every fetch asks for one. The folder sits first on PATH while the plug-in
+// looks, and the test keeps it there for every command it runs. A settle or a fetch the plug-in refuses or the network
 // fails is the one outcome of its own, which the caller turns into a skip or a failure; what the plug-in's discovery
 // or the file system throws is thrown.
 import { mkdirSync, rmSync } from "node:fs";
 import { delimiter } from "node:path";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
 import { within } from "../../../src/sandbox/process/util.ts";
+import { messageOf } from "../../../src/shared/error.ts";
 
-/** The pin that names a harness's newest release, settled by the fetch and never by an installed binary. */
+/** The pin that names the release a harness's distribution calls its latest, settled through the plug-in and never by an installed binary. */
 export const LATEST = "latest";
 
 // The codes a download fails with when the network is the reason, as bun 1.5's fetch spells them on the error it
@@ -57,30 +59,43 @@ export async function onPath<T>(path: string, look: () => Promise<T>): Promise<T
   }
 }
 
+// A plug-in's refusal or a network failure, as the caller's one outcome; a runner failure is thrown.
+function unavailable(error: unknown): Resolution {
+  if (isRunnerFailure(error)) throw error;
+
+  return { unavailable: messageOf(error) };
+}
+
 /**
- * The binary at `pin`: the installed one when `launch.binary` reports that version with `dir` on PATH, else the one
- * fetched into `dir`, emptied first, as `launch.binary` then finds it there. A concrete pin is the version that
- * executable must report; `latest` is whatever it reports.
+ * The binary at `pin`, `latest` settled through the plug-in into a version first: the installed one when
+ * `launch.binary` reports that version with `dir` on PATH, else the one fetched into `dir`, emptied first, as
+ * `launch.binary` then finds it there; the version is the one that executable must report.
  *
  * @throws {Error} the plug-in's discovery failed, the file system failed during the fetch, the folder could not be
- *   made, the plug-in's discovery does not find the fetched binary in the folder, or the binary fetched for a
- *   concrete pin reports another version
+ *   made, the plug-in's discovery does not find the fetched binary in the folder, or the fetched binary reports
+ *   another version than the one asked for
  */
 export async function resolveBinary(
   plugin: Harness,
   pin: string,
   dir: string,
 ): Promise<Resolution> {
+  let version: string;
+  try {
+    version = pin === LATEST ? await plugin.launch.latest() : pin;
+  } catch (error) {
+    return unavailable(error);
+  }
+
   const installed = await onPath(pathWith(dir), () => plugin.launch.binary());
-  if (installed !== undefined && installed.version === pin) return { binary: installed };
+  if (installed !== undefined && installed.version === version) return { binary: installed };
 
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   try {
-    await plugin.launch.fetch(pin, dir);
+    await plugin.launch.fetch(version, dir);
   } catch (error) {
-    if (isRunnerFailure(error)) throw error;
-    return { unavailable: error instanceof Error ? error.message : String(error) };
+    return unavailable(error);
   }
 
   const found = await onPath(pathWith(dir), () => plugin.launch.binary());
@@ -89,9 +104,9 @@ export async function resolveBinary(
       `${plugin.name}@${pin}: the binary fetched into ${dir} is not the one the plug-in finds`,
     );
   }
-  if (pin !== LATEST && found.version !== pin) {
+  if (found.version !== version) {
     throw new Error(
-      `${plugin.name}@${pin}: the binary fetched for the pin reports ${found.version}`,
+      `${plugin.name}@${pin}: the binary fetched for ${version} reports ${found.version}`,
     );
   }
 

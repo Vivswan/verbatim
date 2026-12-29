@@ -1,11 +1,13 @@
 // GAPS.md's row grammar as the tier reads it, which nothing else enforces: a kind counts only under its harness's `##`
 // heading and in its `###` list, at the top level of its list; a heading of several words or above the harness level
 // closes the section before it, a heading below the list level ends the list, a fenced or quoted example and a nested
-// bullet are no rows, and a settled row documents no open or unverified kind. A settled atif-fields note is held to
-// the row's refused bullets path by path, as the build spells it: the member, then each path once.
+// bullet are no rows, and a settled row documents no open or unverified kind. A row's nested bullets come back with
+// it, each by its text, its opening, and the names its code spans spell in the field grammar, and nothing deeper
+// does. A settled atif-fields note is held to the row's refused bullets path by path, as the build spells it: the
+// member, then each path once.
 import { expect, test } from "bun:test";
 import { type Gap, type Profile, profileOf } from "../../../src/profile/store/records.ts";
-import { rowKindsUnder } from "../../helpers/gaps_rows.ts";
+import { rowKindsUnder, rowsUnder, SPAN_MARK } from "../../helpers/gaps_rows.ts";
 import { EXAMPLE_FIELDS } from "../../helpers/profiles.ts";
 import { bulletsName, gapKindVerdicts, settledFieldVerdicts } from "./gaps.ts";
 
@@ -53,6 +55,12 @@ const PAGE = [
   "### open",
   "",
   "- `system` derived differs from live",
+  "- `atif-fields` the store refuses:",
+  "  - the store's own on read back: `step.model.name`, `trajectory.title`",
+  '  - on a step: `citations`, `extensions["com.example"]`, and `step.content.text`',
+  "  - a bullet with no colon, naming `trajectory.notes`",
+  "    - `deeper` a bullet two levels down, which is nothing",
+  "  - a backtick the page spells as text, \\`not.a.name\\`, beside `step.title`",
   "",
   "# Appendix",
   "",
@@ -62,11 +70,36 @@ const PAGE = [
   "",
 ].join("\n");
 
-// The bullets of a row that say what a store refuses, as the end-to-end tier hands them over: backticked keys, a
-// scoped key, refusals said in prose, a possessive opening that is no record's, records dropped whole, a step's
+// A bullet's text as the parser hands it over: each code span between the span marks.
+function spanned(text: string): string {
+  return text.replaceAll("`", SPAN_MARK);
+}
+
+// The bullets under an atif-fields row, written as the page writes them and read through the parser, so a code
+// span and a backtick the page spells as text are told apart as on the page.
+function refusedOf(lines: readonly string[]): string[] {
+  const page = [
+    "## x",
+    "",
+    "### settled",
+    "",
+    "- `atif-fields` the row:",
+    ...lines.map((line) => `  - ${line}`),
+  ].join("\n");
+
+  return (
+    rowsUnder(page, "x")
+      ?.get("settled")?.[0]
+      ?.bullets.map((bullet) => bullet.text) ?? []
+  );
+}
+
+// The bullets of a row that say what a store refuses, as the end-to-end tier hands them over: keys in code spans,
+// a scoped key, refusals said in prose, a possessive opening that is no record's, records dropped whole, a step's
 // possessive beside "whole", a bullet about the model's step that names an action's field, clauses saying what is
-// carried, an output part's bullet beside the part's, and bullets about no record in particular.
-const REFUSED = [
+// carried, an output part's bullet beside the part's, bullets about no record in particular, and a key between
+// backticks the page spells as text.
+const REFUSED = refusedOf([
   "on a step: `event_ids`, `citations`; a stop reason, an end time, or an error on a person's step; calls off the model's step",
   "on a person's step: `end_time`, `metrics`",
   "on an error: `extensions`; the code and message are carried, and an error lacking either goes whole",
@@ -82,7 +115,8 @@ const REFUSED = [
   "on a step: `on a compaction`, `bar`",
   "under verbatim's own namespace: the entry whole on a record the reader never marks (metrics, a model, an error, a compaction, the agent, an environment, any part but the harness's text); " +
     "a key past the reader's own (`record` on a step or an action, `harness` and `record` on the header, `injected` on the harness's text), and a mark given another value, by path",
-];
+  "on a step: \\`escaped\\`, a key between backticks the page spells as text",
+]);
 
 function settledGap(note: string): Gap {
   return { kind: "atif-fields", note };
@@ -114,8 +148,53 @@ test("rows are read per harness and per list; a fence, a quote, a nested bullet,
       ["settled", new Set(["compaction", "atif-fields"])],
     ]),
   );
-  expect(rowKindsUnder(PAGE, "beta")).toEqual(new Map([["open", new Set(["system"])]]));
+  expect(rowKindsUnder(PAGE, "beta")).toEqual(
+    new Map([["open", new Set(["system", "atif-fields"])]]),
+  );
   expect(rowKindsUnder(PAGE, "gamma")).toBeUndefined();
+});
+
+test("a row's nested bullets come back with their marked text, their opening up to the colon, and their code-span names in the field grammar; a span outside it, a backtick spelled as text, and a bullet two levels down count for nothing", () => {
+  expect(rowsUnder(PAGE, "beta")).toEqual(
+    new Map([
+      [
+        "open",
+        [
+          { kind: "system", bullets: [] },
+          {
+            kind: "atif-fields",
+            bullets: [
+              {
+                text: spanned(
+                  "the store's own on read back: `step.model.name`, `trajectory.title`",
+                ),
+                opening: "the store's own on read back:",
+                names: ["step.model.name", "trajectory.title"],
+              },
+              {
+                text: spanned(
+                  'on a step: `citations`, `extensions["com.example"]`, and `step.content.text`',
+                ),
+                opening: "on a step:",
+                names: ["citations", "step.content.text"],
+              },
+              {
+                text: spanned("a bullet with no colon, naming `trajectory.notes`"),
+                opening: "a bullet with no colon, naming `trajectory.notes`",
+                names: ["trajectory.notes"],
+              },
+              {
+                text: `a backtick the page spells as text, \`not.a.name\`, beside ${spanned("`step.title`")}`,
+                opening: "a backtick the page spells as text, `not.a.name`, beside `step.title`",
+                names: ["step.title"],
+              },
+            ],
+          },
+        ],
+      ],
+    ]),
+  );
+  expect(rowsUnder(PAGE, "gamma")).toBeUndefined();
 });
 
 test("a kind passes only with a row in its own list: a slots row covers no open kind, a settled row no unverified one, a settled kind needs its settled row, and a missing section fails outright", () => {
@@ -260,9 +339,10 @@ test.each([
   [
     "steps[0].harness",
     false,
-    "a key in a clause whose head, before its first backticked name, names no step",
+    "a key in a clause whose head, before its first code span, names no step",
   ],
   ["meta.injected", false, "the same clause, asked of the header it names only after the key"],
+  ["steps[0].escaped", false, "a key between backticks the page spells as text, which is no span"],
 ])("%s is named: %p (%s)", (path, named) => {
   expect(bulletsName(REFUSED, path)).toBe(named);
 });

@@ -4,10 +4,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
+import type { SuiteFixture } from "../../helpers/profiles.ts";
 import { verbatim } from "../app/run.ts";
-import { type Fixture, fixture } from "./commands.ts";
+import { fixture } from "./commands.ts";
 
-let fx: Fixture;
+let fx: SuiteFixture;
 
 beforeAll(async () => {
   fx = await fixture();

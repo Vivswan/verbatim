@@ -6,6 +6,7 @@ import {
   compact,
   env,
   fetchBinary,
+  latest,
   resume,
   seed,
   tokensBeforeCompact,
@@ -25,6 +26,7 @@ export const harness: Harness = {
   dialect: "anthropic",
   launch: {
     binary,
+    latest,
     fetch: fetchBinary,
     homeUnder,
     seed,

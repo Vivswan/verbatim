@@ -9,7 +9,7 @@
 // root the caller names in the grammar's keys: the header bare, the steps under `steps`.
 
 import { compareTimestamps } from "../../../atif/document/util.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { isJsonObject, ownValue } from "../../../shared/json.ts";
 import { type FieldKey, schemaAt } from "../../contract/records.ts";
 
 /** The fields a time lives in, compared by instant. */
@@ -24,11 +24,6 @@ type Walk = (
 
 function keysOf(expected: Record<string, unknown>, actual: Record<string, unknown>): Set<string> {
   return new Set([...Object.keys(expected), ...Object.keys(actual)]);
-}
-
-// A record's own value at `key`: a key one side lacks is absent there, never the prototype's answer.
-function ownValue(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function listDifference(

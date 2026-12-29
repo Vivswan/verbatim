@@ -1,7 +1,8 @@
 // How Claude Code is started: found on PATH or fetched from npm, pointed at the recorder through its environment,
 // and driven headless through `claude -p`. Nothing is seeded: with the quiet switches below the binary pulls nothing
 // at start, which the fenced probe showed. The platform package on npm holds the binary; the wrapper package only
-// holds a launcher, so the fetch takes the platform package directly.
+// holds a launcher, so the fetch takes the platform package directly, and `latest` is the version its `latest`
+// tag names.
 
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
@@ -11,6 +12,7 @@ import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { extract } from "tar";
 import which from "which";
+import { latestVersion } from "../../../shared/npm.ts";
 import type {
   Binary,
   CompactInput,
@@ -176,6 +178,15 @@ async function findBinary(dir: string): Promise<string | undefined> {
   }
 
   return undefined;
+}
+
+/**
+ * The version npm's `latest` tag names for this platform's package, the one `fetchBinary` downloads.
+ *
+ * @throws {Error} the platform has no package, the registry did not answer, or its answer names no version
+ */
+export async function latest(): Promise<string> {
+  return latestVersion(NPM_REGISTRY, platformPackage());
 }
 
 /**

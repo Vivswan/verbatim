@@ -17,6 +17,7 @@ const EXPECTED: Readonly<Record<string, AtifFormat>> = {
   "subagent-trajectory.v1.json": "v1-document",
   "text-turn.atif.jsonl": "v2-trajectories",
   "text-turn.v1.json": "v1-document",
+  "say-hello.atif.jsonl": "v2-trajectories",
   "tool-action.atif.jsonl": "v2-trajectories",
   "tool-action.v1.json": "v1-document",
   "truncated-text.atif.jsonl": "v2-trajectories",

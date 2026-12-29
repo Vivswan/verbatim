@@ -19,6 +19,20 @@ const LEAVES: readonly [name: string, before: unknown, after: unknown, paths: st
   ["an array that grew, as one leaf", { t: [1] }, { t: [1, 2] }, ["t"]],
   ["null against an object", { a: null }, { a: { b: 1 } }, ["a"]],
   ["two leaves in path order", { z: 1, a: { b: 1 } }, { z: 2, a: { b: 2 } }, ["a.b", "z"]],
+  // A parsed `__proto__` entry (a modified_fields key may spell it) is an own key on the side that has it; the
+  // other side has no such key, where an inherited read would find the prototype and compare it as a record.
+  [
+    "a __proto__ entry on one side only",
+    JSON.parse('{"a":{"__proto__":{}}}'),
+    { a: {} },
+    ["a.__proto__"],
+  ],
+  [
+    "a __proto__ entry on the other side only",
+    { a: {} },
+    JSON.parse('{"a":{"__proto__":{}}}'),
+    ["a.__proto__"],
+  ],
 ];
 
 test.each(LEAVES)("%s", (_name, before, after, paths) => {

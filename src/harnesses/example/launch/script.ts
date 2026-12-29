@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import writeFileAtomic from "write-file-atomic";
-import { rootTrajectory } from "../../../atif/document/model.ts";
+import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
 import {
   type Action,
   ATIF_SCHEMA_VERSION,
@@ -33,7 +33,7 @@ import {
   READ_FILE_TOOL,
   type SessionFile,
 } from "../harness/records.ts";
-import { modelOf, promptFor, requestOf } from "../request/request.ts";
+import { promptFor, requestOf } from "../request/request.ts";
 import { placedAs } from "../session/locate.ts";
 import { parseSessionFile } from "../session/read.ts";
 import { renderSessionFile } from "../session/write.ts";
@@ -53,7 +53,10 @@ const FLAGS = {
 
 type Flags = ReturnType<typeof parseArgs<{ options: typeof FLAGS }>>["values"];
 
-/** What one invocation does: which session, which turn, against which endpoint, with which model as fallback, as which version. */
+/**
+ * What one invocation does: which session, which turn, against which endpoint, as which version, and the model
+ * its environment names, which every request asks for over the session's own; none means the session's.
+ */
 export interface ScriptRun {
   readonly session: string;
   readonly turn: Turn;
@@ -236,10 +239,18 @@ function withSteps(document: AtifTrajectory, steps: readonly Step[]): AtifTrajec
   };
 }
 
-// A session that names no model takes the environment's, and keeps it, so later turns derive the same request.
-function withModel(document: AtifTrajectory, model: string | undefined): AtifTrajectory {
-  if (modelOf(document) !== undefined) return document;
+// The model the requests ask for: the environment's, as a real harness is pointed at one, else the session's.
+function modelFor(document: AtifTrajectory, env: string | undefined): string {
+  const model = env ?? modelOf(document);
   if (model === undefined) throw new Error(`the session names no model and ${MODEL_VAR} is unset`);
+
+  return model;
+}
+
+// A session that names no model takes the one its requests asked for, and keeps it, so a later turn with no model
+// in its environment derives the same request.
+function withModel(document: AtifTrajectory, model: string): AtifTrajectory {
+  if (modelOf(document) !== undefined) return document;
 
   const root = rootTrajectory(document);
   const agent = {
@@ -284,7 +295,8 @@ function parseRun(
  * session the home holds none of starts empty under the id its path names. A user text opening with `/` is a
  * command the script answers itself, as a harness answers its slash commands: no call, the session untouched.
  *
- * @throws {Error} the session is unreadable or names no model, or the endpoint refused a request
+ * @throws {Error} the session is unreadable, neither it nor the environment names a model, or the endpoint
+ *   refused a request
  */
 export async function runScript(run: ScriptRun): Promise<void> {
   if (run.turn.type === "user" && run.turn.text.startsWith(LOCAL_COMMAND_PREFIX)) {
@@ -294,12 +306,19 @@ export async function runScript(run: ScriptRun): Promise<void> {
 
   const file = loadSession(run.session);
   const framing = framingOf(run.workspace, run.version);
-  let document = withModel(file.document.trajectory, run.model);
+  const model = modelFor(file.document.trajectory, run.model);
+  let document = withModel(file.document.trajectory, model);
 
-  let reply = await post(run.endpoint, anthropic.render(requestOf(document, framing, run.turn)));
+  let reply = await post(
+    run.endpoint,
+    anthropic.render(requestOf(document, framing, run.turn, model)),
+  );
   document = withSteps(document, turnSteps(run.turn, reply, run.workspace));
   while (run.turn.type === "user" && reply.stop === TOOL_USE_STOP) {
-    reply = await post(run.endpoint, anthropic.render(requestOf(document, framing, undefined)));
+    reply = await post(
+      run.endpoint,
+      anthropic.render(requestOf(document, framing, undefined, model)),
+    );
     document = withSteps(document, [agentStep(reply, run.workspace)]);
   }
 

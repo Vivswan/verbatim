@@ -148,7 +148,7 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
     withoutOrigins(
       deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, placementOf(sandbox), {}),
     ),
-    requestOf(midway, framing, undefined),
+    requestOf(midway, framing, undefined, MODEL),
   ]);
 });
 

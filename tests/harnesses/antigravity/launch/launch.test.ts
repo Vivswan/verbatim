@@ -19,13 +19,13 @@ import { create } from "tar";
 import {
   binaryOn,
   fetchRelease,
+  latestRelease,
   launch,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { withScratch } from "../harness/shared.ts";
 
-interface Release {
+interface Release extends AsyncDisposable {
   readonly url: string;
-  readonly close: () => Promise<void>;
 }
 
 // A loopback release server: the manifest at /manifest.json and a tarball holding one `antigravity` script.
@@ -58,7 +58,7 @@ async function serveRelease(dir: string, sha512?: string): Promise<Release> {
 
   return {
     url: `http://127.0.0.1:${port}/manifest.json`,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    [Symbol.asyncDispose]: () => server[Symbol.asyncDispose](),
   };
 }
 
@@ -68,44 +68,34 @@ test("binary is undefined when no directory on the search path holds agy", async
   });
 });
 
-test("fetch installs the manifest's version as an executable agy under the directory given, and nothing else", async () => {
+test("latest is the one version the manifest names, and fetch installs it as an executable agy under the directory given, and nothing else", async () => {
   await withScratch(async (dir) => {
-    const release = await serveRelease(dir);
-    try {
-      const into = join(dir, "into");
+    await using release = await serveRelease(dir);
+    const into = join(dir, "into");
 
-      const binary = await fetchRelease(release.url, "9.9.9", into);
+    const version = await latestRelease(release.url);
+    const binary = await fetchRelease(release.url, version, into);
 
-      expect(binary).toEqual({ path: join(into, "agy"), version: "9.9.9" });
-      expect(readdirSync(into)).toEqual(["agy"]);
-      expect(() => accessSync(binary.path, constants.X_OK)).not.toThrow();
-      expect(readFileSync(binary.path, "utf8")).toContain("echo example");
-      expect(readFileSync(binary.path, "utf8")).not.toContain("tar.gz");
-    } finally {
-      await release.close();
-    }
+    expect(version).toBe("9.9.9");
+    expect(binary).toEqual({ path: join(into, "agy"), version: "9.9.9" });
+    expect(readdirSync(into)).toEqual(["agy"]);
+    expect(() => accessSync(binary.path, constants.X_OK)).not.toThrow();
+    expect(readFileSync(binary.path, "utf8")).toContain("echo example");
+    expect(readFileSync(binary.path, "utf8")).not.toContain("tar.gz");
   });
 });
 
 test("fetch refuses any version but the manifest's, naming the one offered", async () => {
   await withScratch(async (dir) => {
-    const release = await serveRelease(dir);
-    try {
-      await expect(fetchRelease(release.url, "1.0.0", join(dir, "into"))).rejects.toThrow("9.9.9");
-    } finally {
-      await release.close();
-    }
+    await using release = await serveRelease(dir);
+    await expect(fetchRelease(release.url, "1.0.0", join(dir, "into"))).rejects.toThrow("9.9.9");
   });
 });
 
 test("fetch refuses a download whose sha512 is not the manifest's", async () => {
   await withScratch(async (dir) => {
-    const release = await serveRelease(dir, "00".repeat(64));
-    try {
-      await expect(fetchRelease(release.url, "9.9.9", join(dir, "into"))).rejects.toThrow("sha512");
-    } finally {
-      await release.close();
-    }
+    await using release = await serveRelease(dir, "00".repeat(64));
+    await expect(fetchRelease(release.url, "9.9.9", join(dir, "into"))).rejects.toThrow("sha512");
   });
 });
 

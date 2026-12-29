@@ -34,6 +34,7 @@ import {
   fillPrompt,
   findSlots,
   localDate,
+  markBody,
   markMeasured,
   profileSlots,
   rendererOf,
@@ -55,7 +56,6 @@ import {
   type Exemplars,
   type Gap,
   type Gaps,
-  type LiveRequests,
   type NamedSpan,
   type Profile,
   type ProfileFields,
@@ -339,22 +339,51 @@ function secondPromptText(second: Run, input: BuildInput, render: SlotRenderer):
   return findSlots(systemText(firstRequest(second.base)), values, render).text;
 }
 
-// The live bodies the plug-ins clone from: the base suite's last user turn, and its compaction when it drew a call,
-// as sent; the slot values are marked with the other measured fields.
-function liveRequests(base: ProbeCapture): LiveRequests {
+/** The first compaction a run drew a call for, with the capture it ran in: a plug-in's base suite need not compact. */
+interface CapturedCompaction {
+  readonly capture: ProbeCapture;
+  readonly call: Answered;
+}
+
+function firstCompaction(captures: readonly ProbeCapture[]): CapturedCompaction | undefined {
+  for (const capture of captures) {
+    const call = capture.turns.find(
+      (turn) => turn.turn.type === "compact" && turn.first !== undefined,
+    )?.first;
+    if (call !== undefined) return { capture, call };
+  }
+
+  return undefined;
+}
+
+function parsedBody(call: Answered): JsonObject {
+  return JSON.parse(call.body) as JsonObject;
+}
+
+// The live turn body the plug-ins clone from: the base suite's last user turn, as sent; the slot values are marked
+// with the other measured fields.
+function liveTurn(base: ProbeCapture): JsonObject {
   const lastUser = base.turns.findLast(
     (turn) => turn.turn.type === "user" && turn.first !== undefined,
   );
   if (lastUser?.first === undefined)
     throw new Error(`${base.suite}: no user turn drew a model call`);
 
-  const compaction = base.turns.find((turn) => turn.turn.type === "compact")?.first;
-  const parsed = (body: string): JsonObject => JSON.parse(body) as JsonObject;
+  return parsedBody(lastUser.first);
+}
 
-  return {
-    turn: parsed(lastUser.first.body),
-    compact: compaction === undefined ? null : parsed(compaction.body),
-  };
+// The live compaction body, marked with the slot values of the placement its own suite ran in: another sandbox
+// than the base suite's, whose values would leave its paths unmarked.
+function markedCompaction(
+  compaction: CapturedCompaction | undefined,
+  env: BuildInput["env"],
+  render: SlotRenderer,
+): JsonObject | null {
+  if (compaction === undefined) return null;
+
+  const values = slotValues(inputsOf(compaction.capture, PROBE_MODEL, env));
+
+  return markBody(parsedBody(compaction.call), values, render, "request.compact");
 }
 
 function allCalls(captures: readonly ProbeCapture[]): Answered[] {
@@ -675,13 +704,12 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
   if (first === undefined || second === undefined) throw new Error("two probe runs are needed");
 
   const firstTurn = first.base.turns[0];
+  const compaction = firstCompaction(first.captures);
   const reading = wrappingOf({
     first: firstRequest(first.base),
     firstUserText: firstTurn?.turn.type === "user" ? firstTurn.turn.text : "",
     all: allCalls(first.captures).map((call) => call.request),
-    compaction: first.captures
-      .flatMap((capture) => capture.turns)
-      .find((turn) => turn.turn.type === "compact" && turn.first !== undefined)?.first?.request,
+    compaction: compaction?.call.request,
   });
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
@@ -693,7 +721,7 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
     tools: firstRequest(first.base).tools ?? [],
     wrapping: reading.wrapping,
-    request: liveRequests(first.base),
+    request: { turn: liveTurn(first.base), compact: null },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
   };
@@ -714,7 +742,11 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     slots: slotsMarkedIn(marked.prompt.text),
     unstable: mergedSpans(promptNamed),
   };
-  const fields: ProfileFields = { ...marked, prompt };
+  const fields: ProfileFields = {
+    ...marked,
+    prompt,
+    request: { ...marked.request, compact: markedCompaction(compaction, input.env, render) },
+  };
   const paired = pairedTurns(input, first, second);
   const known: Gaps = {
     slots: profileSlots(fields).map((name) => ({ kind: name, note: SLOT_RULES[name].note })),

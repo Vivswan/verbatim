@@ -7,17 +7,17 @@ import { readFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { from, resolveHarness, serializeAtif, to, writeAtif } from "../../src/api/index.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
-import { type Fixture, fixture } from "../cli/commands/commands.ts";
 import { BUILD_CAP } from "../helpers/constants.ts";
+import { builtExample, type SuiteFixture } from "../helpers/profiles.ts";
 
 const EXAMPLE = { name: "example" };
 
-let fx: Fixture;
+let fx: SuiteFixture;
 let home: string;
 
 // The two sessions get times a day apart, so the newest is the one meant and not whichever write landed last.
 beforeAll(async () => {
-  fx = await fixture();
+  fx = await builtExample();
   home = join(fx.work, "home");
   const example = await resolveHarness({ harness: EXAMPLE });
   for (const [name, day] of [

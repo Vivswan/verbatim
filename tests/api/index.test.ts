@@ -65,8 +65,8 @@ const TURN = { type: "user", text: "continue" } as const;
 // and live requests; a request's reasoning params and a message's role; a document's meta and a step; a field of
 // each error type), helpers naming every exported result record directly, so a type the entry forgot to export on one
 // of those paths fails the emit, and one request on the fixture and placement named on its command line, the result
-// printed for the comparison. The run is bun's, since the operations use AsyncDisposableStack, a global node
-// has from 24 and the host's node may predate.
+// printed for the comparison. The run is node's, the one a consumer has, which the unit job installs at the
+// engines floor.
 const CONSUMER_MODULE = `
 import {
   type AtifError,
@@ -274,13 +274,9 @@ test("from a package outside the repository, the built entry imports under node 
     {},
   );
   const typed = run([process.execPath, tsc, "-p", join(consumer, "tsconfig.json")], consumer, {});
-  const ran = run(
-    [process.execPath, join(consumer, "main.ts"), FIXTURE, home, workspace],
-    consumer,
-    {
-      XDG_CACHE_HOME: cache,
-    },
-  );
+  const ran = run(["node", join(consumer, "main.ts"), FIXTURE, home, workspace], consumer, {
+    XDG_CACHE_HOME: cache,
+  });
 
   // A failed child names itself by its stderr; a clean one may print warnings there, which are not read.
   expect(failure(imported)).toBe("");
