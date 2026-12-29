@@ -8,7 +8,7 @@ import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exampleProfile } from "../../helpers/profiles.ts";
-import { withVariable } from "../../shared/registry.ts";
+import { withVariable } from "../../shared/env.ts";
 import { publishSummary, renderSummary } from "./report.ts";
 
 test("the summary's timing table aggregates each step's own runs and shows no slowest for a step that did not run", () => {

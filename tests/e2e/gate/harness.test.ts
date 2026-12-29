@@ -8,12 +8,13 @@
 // it, `to --drop-unsupported`, `from` again, the reading held to the same law) and resumed by `request --live`, the
 // cross member; every gap kind the profile reports must have a row under that harness in GAPS.md, and every path it
 // settled must be a field that harness's `atif-fields` row says the store refuses. What ran, what differed, and the
-// seconds each step took go to the job summary. A harness whose binary cannot be fetched is skipped locally and
-// fails in CI, the reason in the test's name either way; a source of the cross member likewise, in its verdict.
+// seconds each step took go to the job summary. A binary the tier cannot have is judged by the helper's one rule
+// (`disposition`), the subject's and a source's alike. The reason goes to the summary, and to the log: a source's and
+// a skip's on stderr, a failing subject's through bun's own failure output.
 //
 // Five variables shape a run, each read once below; what a run makes otherwise lives under the launcher's scratch
 // HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/preload.ts refuses any other HOME):
-//   CI                      "true" on a hosted runner, as GitHub sets it; an unfetched binary then fails, never skips
+//   CI                      "true" on a hosted runner, as GitHub sets it; an offline binary then fails, never skips
 //   VERBATIM_E2E_HARNESS    the one pinned harness this run is the subject of (CI's job per harness); absent, every pin
 //   VERBATIM_E2E_ISOLATE    the fence the build runs under; auto when absent, container on a hosted runner
 //   VERBATIM_E2E_BINARIES   where a fetched binary lives, one folder per <name>@<pin>
@@ -51,7 +52,13 @@ import { droppedPaths } from "../../helpers/dropped.ts";
 import { ownFieldsOf, refusedBullets } from "../../helpers/gaps_rows.ts";
 import { type SuiteFile, suiteFiles } from "../../helpers/profiles.ts";
 import { conversionDefects, READ_BACK_LABELS, readBackDefects } from "../helpers/atif.ts";
-import { pathWith, resolveBinary } from "../helpers/binary.ts";
+import {
+  disposition,
+  pathWith,
+  resolveBinary,
+  type Unfetched,
+  unfetchedTest,
+} from "../helpers/binary.ts";
 import {
   incompleteSession,
   missingTexts,
@@ -110,21 +117,19 @@ const HELLO: ScriptedTurn = {
  */
 const PINNED_REFUSALS: ReadonlyMap<string, string> = new Map();
 
-/** A pinned harness, its plug-in, and the binary it runs. */
-interface Ready {
+/** A pinned harness and its plug-in. */
+interface Pinned {
   readonly plugin: Harness;
   readonly pin: string;
+}
+
+/** A pinned harness with the binary it runs. */
+interface Ready extends Pinned {
   readonly binary: Binary;
 }
 
-/** A pinned harness whose binary could not be fetched, and why. */
-interface Unfetched {
-  readonly plugin: Harness;
-  readonly pin: string;
-  readonly reason: string;
-}
-
-type Subject = Ready | Unfetched;
+/** A pinned harness: ready with its binary, or why the tier could not have one. */
+type Subject = Ready | (Pinned & Unfetched);
 
 /** The commands the tier runs; `request` is one step per mode flag in the timing table. */
 type Command = "prefetch" | "to" | "from" | "request";
@@ -165,11 +170,7 @@ async function subjectsOf(
   const subjects: Subject[] = [];
   for (const [plugin, pin] of pins) {
     const resolution = await resolveBinary(plugin, pin, join(binaries, `${plugin.name}@${pin}`));
-    subjects.push(
-      "unavailable" in resolution
-        ? { plugin, pin, reason: resolution.unavailable }
-        : { plugin, pin, binary: resolution.binary },
-    );
+    subjects.push({ plugin, pin, ...resolution });
   }
 
   return subjects;
@@ -617,8 +618,26 @@ async function crossSession(run: CrossRun, source: Ready, work: string): Promise
   return verdicts;
 }
 
-// Each other pinned harness's session converted into the subject. A source whose binary could not be fetched fails
-// in CI and is a labeled verdict locally, never a skipped test, as a subject's is.
+// A source whose binary the tier could not have, judged by the helper's rule under the subject's pin: a failed
+// verdict with the line, or a passing one naming the skip; the line goes to the log either way, since the summary
+// alone sits in GitHub's UI.
+function sourceVerdict(run: CrossRun, source: Pinned & Unfetched): Verdict {
+  const judged = disposition(source, CI, run.subject.pin);
+  const name = source.plugin.name;
+  if ("failed" in judged) {
+    process.stderr.write(`${run.ref}: ${crossLabel(name, judged.failed)}\n`);
+
+    return verdict(crossLabel(name, "the source's binary"), judged.failed);
+  }
+
+  const label = crossLabel(name, `skipped, ${judged.skipped}`);
+  process.stderr.write(`${run.ref}: ${label}\n`);
+
+  return { label, ok: true };
+}
+
+// Each other pinned harness's session converted into the subject; a source whose binary the tier could not have is
+// a verdict on that, never a skipped test, as a subject's is a test of its own.
 async function crossSessions(
   run: CrossRun,
   sources: readonly Subject[],
@@ -627,13 +646,8 @@ async function crossSessions(
   const verdicts: Verdict[] = [];
   await fetchForFence(run.profile.fence, () => {});
   for (const source of sources) {
-    if ("reason" in source) {
-      const failure = `the binary could not be fetched: ${source.reason}`;
-      verdicts.push(
-        CI
-          ? verdict(crossLabel(source.plugin.name, "the source's binary"), failure)
-          : { label: crossLabel(source.plugin.name, `skipped, ${failure}`), ok: true },
-      );
+    if ("cause" in source) {
+      verdicts.push(sourceVerdict(run, source));
       continue;
     }
 
@@ -641,25 +655,6 @@ async function crossSessions(
   }
 
   return verdicts;
-}
-
-// A binary the tier cannot fetch fails the harness in CI, where a skip would let the gate go green on nothing; locally
-// it is skipped, the reason in the test's name either way. The failing test publishes its own summary line when it
-// runs, so a name filter that leaves it out leaves the summary alone; a skip never runs, so its line is published here.
-function unfetchedTest(title: string, reason: string): void {
-  const failure = `the binary could not be fetched: ${reason}`;
-  if (CI) {
-    test(`${title}: ${failure}`, () => {
-      publishSummary(`## ${title}\n\n- FAILED: ${failure}\n`);
-      throw new Error(failure);
-    });
-
-    return;
-  }
-
-  process.stderr.write(`${title}: skipped, ${failure}\n`);
-  publishSummary(`## ${title}\n\n- skipped: ${failure}\n`);
-  test.skip(`${title}: skipped, ${failure}`, () => {});
 }
 
 const PINS = pinsOf(readFileSync(PINS_FILE, "utf8"));
@@ -680,8 +675,8 @@ if (RUNS.length === 0) {
 
 for (const subject of RUNS) {
   const title = `${subject.plugin.name}@${subject.pin}`;
-  if ("reason" in subject) {
-    unfetchedTest(title, subject.reason);
+  if ("cause" in subject) {
+    unfetchedTest(title, title, disposition(subject, CI));
     continue;
   }
 

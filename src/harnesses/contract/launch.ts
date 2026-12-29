@@ -147,7 +147,7 @@ async function fetchBinary(spec: NpmLaunchSpec, version: string, into: string): 
   const unpacked = join(into, PACKAGE_DIR);
   let path: string | undefined;
   try {
-    await extractTarball(tarballUrl(platform, version), into);
+    await extractTarball(tarballUrl(platform, version), version, into);
     path = await placed(spec, platform, unpacked, into, `${platform.name}@${version}`);
     if (!spec.keepPackage) await rm(unpacked, { recursive: true, force: true });
     await chmod(path, EXECUTABLE_MODE);

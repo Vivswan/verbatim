@@ -1,26 +1,33 @@
-// The binary a harness is tested with: the one `launch.binary` already finds at the pinned version (the shipped
-// example script, or a folder a cache filled), else the one `launch.fetch` puts in that folder, which `launch.binary`
-// must then find there, since the version is what that executable itself reports. The pin `latest` is settled through
-// `launch.latest` into a version first, so every fetch asks for one. The folder sits first on PATH while the plug-in
-// looks, and the test keeps it there for every command it runs. A settle or a fetch the plug-in refuses or the network
-// fails is the one outcome of its own, which the caller turns into a skip or a failure; what the plug-in's discovery
-// or the file system throws is thrown.
+// The binary a harness is tested with: the one `launch.binary` already finds at the pinned version, else the one
+// `launch.fetch` puts in the folder, which `launch.binary` must then find there, the version being what that
+// executable reports. The pin `latest` is settled through `launch.latest` into a version first. The folder sits first
+// on PATH while the plug-in looks, and the test keeps it there for every command it runs.
+//
+// A settle or a fetch that fails is one outcome with its cause: the network failed, the vendor does not serve the
+// version, or the plug-in refused; what the plug-in's discovery or the file system throws is thrown. One rule judges
+// the outcome for the gate's subject and its sources alike, and one function registers the test a subject gets.
+import { test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { delimiter } from "node:path";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
-import { messageOf } from "../../../src/shared/error.ts";
+import { messageOf, UnservedVersionError } from "../../../src/shared/error.ts";
 import { within } from "../../../src/shared/fs.ts";
+import { withVariable } from "../../shared/env.ts";
+import { publishSummary } from "./report.ts";
 
 /** The pin that names the release a harness's distribution calls its latest, settled through the plug-in and never by an installed binary. */
 export const LATEST = "latest";
 
-// The codes a download fails with when the network is the reason, as bun 1.5's fetch spells them on the error it
-// throws: the registry unresolvable or unreachable, the connection refused, reset, or timed out. A fetch that fails
-// with any other string code failed on the runner itself, a TLS or certificate code included, since the trust store
-// is the runner's; bun's own timeout throws a DOMException whose code is a number, a plain failure, hence unavailable.
+// How a failed fetch is read. bun 1.5's fetch puts the network's code on the error it throws. EBADRESP is bun's name
+// for the resolver's EAI_FAIL. bun's own timeout is a DOMException, whose code is a number. A TLS or certificate code
+// is thrown, never a skip. node-tar puts its TAR_* code on `code` only when no file system or codec code underlies
+// the failure, so a Z_* decompression failure throws as a runner failure.
+
+// The codes bun's fetch fails with when the network is the reason: unresolvable, unreachable, refused, reset, timed out.
 const NETWORK_CODES: ReadonlySet<string> = new Set([
   "ENOTFOUND",
   "EAI_AGAIN",
+  "EBADRESP",
   "ECONNREFUSED",
   "ECONNRESET",
   "ECONNABORTED",
@@ -31,39 +38,93 @@ const NETWORK_CODES: ReadonlySet<string> = new Set([
   "EPIPE",
 ]);
 
-/** The binary at the pin, or the fetch's failure. */
-export type Resolution = { readonly binary: Binary } | { readonly unavailable: string };
+// tar's own code, an archive it cannot read or refuses to extract: the vendor's doing, never the runner's.
+const ARCHIVE_CODE_PREFIX = "TAR_";
+
+// The line each cause opens a skip or a failure with, the failure's own words after it.
+const CAUSE_LINES: Readonly<Record<Cause, string>> = {
+  offline: "the network failed",
+  unserved: "the vendor does not serve this version",
+  refused: "the plug-in refused",
+};
+
+/** Why a binary could not be had: the network failed, the vendor does not serve the version, or the plug-in refused. */
+export type Cause = "offline" | "unserved" | "refused";
+
+/** A binary the tier could not have: the cause, and the reason as the failure spelled it. */
+export interface Unfetched {
+  readonly cause: Cause;
+  readonly reason: string;
+}
+
+/** The binary at the pin, or why there is none. */
+export type Resolution = { readonly binary: Binary } | Unfetched;
+
+/** What the tier does with a binary it could not have: skip the harness under a line, or fail it with one. */
+export type Disposition = { readonly skipped: string } | { readonly failed: string };
 
 /** PATH with `dir` first. */
 export function pathWith(dir: string): string {
   return [dir, process.env.PATH ?? ""].filter((entry) => entry !== "").join(delimiter);
 }
 
-// A plug-in's own refusal (no build for this platform, a 404, an archive without the binary) is a plain Error, and a
-// network failure carries one of the codes above; a code outside them is the file system's, which no skip may hide.
-function isRunnerFailure(error: unknown): boolean {
+// The string code the runtime put on the error, or nothing: a plug-in's own refusal carries none.
+function codeOf(error: unknown): string | undefined {
   const code = error instanceof Error ? (error as { readonly code?: unknown }).code : undefined;
 
-  return typeof code === "string" && !NETWORK_CODES.has(code);
+  return typeof code === "string" ? code : undefined;
 }
 
 /** `look` with `path` as the PATH, the launcher's restored after, whatever `look` does. */
-export async function onPath<T>(path: string, look: () => Promise<T>): Promise<T> {
-  const previous = process.env.PATH;
-  process.env.PATH = path;
-  try {
-    return await look();
-  } finally {
-    if (previous === undefined) delete process.env.PATH;
-    else process.env.PATH = previous;
-  }
+export function onPath<T>(path: string, look: () => Promise<T>): Promise<T> {
+  return withVariable("PATH", path, look);
 }
 
-// A plug-in's refusal or a network failure, as the caller's one outcome; a runner failure is thrown.
-function unavailable(error: unknown): Resolution {
-  if (isRunnerFailure(error)) throw error;
+// A settle or a fetch that failed, as the caller's one outcome. A code that is neither tar's nor the network's is the
+// runner's own failure, which no outcome may hide, so it is thrown.
+function unfetched(error: unknown): Unfetched {
+  const reason = messageOf(error);
+  const code = codeOf(error);
+  if (code?.startsWith(ARCHIVE_CODE_PREFIX)) return { cause: "refused", reason };
+  if (code !== undefined && !NETWORK_CODES.has(code)) throw error;
+  if (code !== undefined || error instanceof DOMException) return { cause: "offline", reason };
+  if (error instanceof UnservedVersionError) return { cause: "unserved", reason };
 
-  return { unavailable: messageOf(error) };
+  return { cause: "refused", reason };
+}
+
+/**
+ * The tier's rule on a binary it could not have, for a subject or for a source under a subject at the pin `under`.
+ * A refusal fails: the pin or the plug-in is wrong. A network failure fails on a hosted runner (`ci`), where a skip
+ * would read green, and skips locally. An unserved version fails, except for a source under a subject at `latest`:
+ * that pair is skipped, so a green latest job of the source can move its pin.
+ */
+export function disposition(unfetched: Unfetched, ci: boolean, under?: string): Disposition {
+  const line = `${CAUSE_LINES[unfetched.cause]}: ${unfetched.reason}`;
+  if (unfetched.cause === "offline" && !ci) return { skipped: line };
+  if (unfetched.cause === "unserved" && under === LATEST) return { skipped: line };
+
+  return { failed: line };
+}
+
+/**
+ * The test a harness whose binary the tier could not have gets, under `name`, its summary line under `heading`. A
+ * failing one publishes its own line when it runs, so a name filter that leaves it out leaves the summary alone. A
+ * skipped one never runs, so its line is published here and written to the log.
+ */
+export function unfetchedTest(name: string, heading: string, judged: Disposition): void {
+  if ("failed" in judged) {
+    test(`${name}: ${judged.failed}`, () => {
+      publishSummary(`## ${heading}\n\n- FAILED: ${judged.failed}\n`);
+      throw new Error(judged.failed);
+    });
+
+    return;
+  }
+
+  process.stderr.write(`${name}: skipped, ${judged.skipped}\n`);
+  publishSummary(`## ${heading}\n\n- skipped: ${judged.skipped}\n`);
+  test.skip(`${name}: skipped, ${judged.skipped}`, () => {});
 }
 
 /**
@@ -84,7 +145,7 @@ export async function resolveBinary(
   try {
     version = pin === LATEST ? await plugin.launch.latest() : pin;
   } catch (error) {
-    return unavailable(error);
+    return unfetched(error);
   }
 
   const installed = await onPath(pathWith(dir), () => plugin.launch.binary());
@@ -95,7 +156,7 @@ export async function resolveBinary(
   try {
     await plugin.launch.fetch(version, dir);
   } catch (error) {
-    return unavailable(error);
+    return unfetched(error);
   }
 
   const found = await onPath(pathWith(dir), () => plugin.launch.binary());

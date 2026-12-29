@@ -3,9 +3,10 @@
 // harness.test.ts builds into the cache, read back through `prefetch` without `--rebuild`, which builds it where this
 // file runs first; a build that ran with no fence is refused, as there.
 //
-// An unfetched binary is skipped locally and fails in CI, the reason in the test's name either way. Five variables
-// shape a run, read as harness.test.ts reads them: CI, VERBATIM_E2E_HARNESS (the one pinned harness this run is the
-// subject of; absent, every pin), VERBATIM_E2E_ISOLATE, VERBATIM_E2E_BINARIES, VERBATIM_E2E_CACHE.
+// A binary the tier cannot have is judged by the helper's one rule, as harness.test.ts judges its subject, the line
+// in the test's name either way. Five variables shape a run, read as harness.test.ts reads them: CI,
+// VERBATIM_E2E_HARNESS (the one pinned harness this run is the subject of; absent, every pin), VERBATIM_E2E_ISOLATE,
+// VERBATIM_E2E_BINARIES, VERBATIM_E2E_CACHE.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,7 +18,7 @@ import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readProfile } from "../../../src/profile/store/store.ts";
 import type { HarnessId } from "../../../src/request/records.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
-import { pathWith, resolveBinary } from "../helpers/binary.ts";
+import { disposition, pathWith, resolveBinary, unfetchedTest } from "../helpers/binary.ts";
 import { pinsOf } from "../helpers/pins.ts";
 import { requestCellVerdict } from "../helpers/readme.ts";
 import { publishSummary, type Verdict, verdict } from "../helpers/report.ts";
@@ -88,29 +89,15 @@ async function measured(title: string, harness: HarnessId): Promise<Verdict> {
   return requestCellVerdict(profile, README);
 }
 
-// As in harness.test.ts: a binary the tier cannot fetch fails the harness in CI and is skipped locally, and the
-// summary says which.
-function unfetchedTest(title: string, reason: string): void {
-  const failure = `the binary could not be fetched: ${reason}`;
-  if (CI) {
-    test(`${title}: README.md's request cell: ${failure}`, () => {
-      publishSummary(`## ${title}: README.md\n\n- FAILED: ${failure}\n`);
-      throw new Error(failure);
-    });
-
-    return;
-  }
-
-  process.stderr.write(`${title}: README.md's request cell skipped, ${failure}\n`);
-  publishSummary(`## ${title}: README.md\n\n- skipped: ${failure}\n`);
-  test.skip(`${title}: README.md's request cell skipped, ${failure}`, () => {});
-}
-
 for (const [plugin, pin] of subjects()) {
   const title = printHarnessRef({ name: plugin.name, version: pin });
   const resolution = await resolveBinary(plugin, pin, join(BINARIES, title));
-  if ("unavailable" in resolution) {
-    unfetchedTest(title, resolution.unavailable);
+  if ("cause" in resolution) {
+    unfetchedTest(
+      `${title}: README.md's request cell`,
+      `${title}: README.md`,
+      disposition(resolution, CI),
+    );
     continue;
   }
 

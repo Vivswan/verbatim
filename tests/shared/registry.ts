@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { create } from "tar";
 import type { NpmLaunch } from "../../src/harnesses/contract/launch.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../src/shared/npm.ts";
-import { onPath } from "../e2e/helpers/binary.ts";
+import { withVariable } from "./env.ts";
 
 /** A stand-in binary inside a platform package: its path under `package/`, and its shell script after the shebang. */
 export interface Stub {
@@ -37,29 +37,12 @@ export function platformPackage(dir: string, stub?: Stub): Promise<Blob> {
   return tarballOf(root, ["package"]);
 }
 
-/** The variable set to `value`, or unset for undefined, while `run` runs; put back after, however `run` ends. */
-export async function withVariable<T>(
-  name: string,
-  value: string | undefined,
-  run: () => Promise<T>,
-): Promise<T> {
-  const previous = process.env[name];
-  if (value === undefined) delete process.env[name];
-  else process.env[name] = value;
-  try {
-    return await run();
-  } finally {
-    if (previous === undefined) delete process.env[name];
-    else process.env[name] = previous;
-  }
-}
-
 /**
- * Serves `routes` on loopback as the registry while `run` runs: each listed path answers with its body, any other
- * with 404, and `requested` is every path asked, in order.
+ * Serves `routes` on loopback as the registry while `run` runs: each listed path answers with its body, or with the
+ * response its function makes, any other with 404, and `requested` is every path asked, in order.
  */
 export async function withRegistry<T>(
-  routes: Readonly<Record<string, Blob | string>>,
+  routes: Readonly<Record<string, Blob | string | (() => Response)>>,
   run: (requested: string[]) => Promise<T>,
 ): Promise<T> {
   const requested: string[] = [];
@@ -70,8 +53,9 @@ export async function withRegistry<T>(
       const { pathname } = new URL(request.url);
       requested.push(pathname);
       const body = routes[pathname];
+      if (body === undefined) return new Response("not found", { status: 404 });
 
-      return body === undefined ? new Response("not found", { status: 404 }) : new Response(body);
+      return typeof body === "function" ? body() : new Response(body);
     },
   });
   try {
@@ -114,6 +98,6 @@ export async function expectFetchedAtTop(
     expect(fetched).toEqual({ path: join(into, published.binary), version: published.version });
     expect(requested).toEqual([published.latestPath, published.tarballPath]);
     expect(readdirSync(into)).toEqual([published.binary]);
-    expect(await onPath(into, () => launch.binary())).toEqual(fetched);
+    expect(await withVariable("PATH", into, () => launch.binary())).toEqual(fetched);
   });
 }

@@ -65,6 +65,10 @@ jobs:
       # the job's harness is named by VERBATIM_E2E_HARNESS above. At latest its pin alone reads `latest`, which the
       # test resolves to the newest release; the sources stay at their pins, so what this job proves of them is what
       # the pins file says.
+      #
+      # A source whose vendor no longer serves its pin (antigravity's installer offers only its manifest's version) is
+      # the one cross pair a latest job skips, named in the summary and the log, so the pin bump can move the pin; the
+      # pinned run fails on it.
       - name: The pin this job runs
         id: pin
         env:
@@ -95,7 +99,10 @@ jobs:
           key: harness-binaries-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.pins }}
           restore-keys: harness-binaries-${{ runner.os }}-${{ runner.arch }}-
 
-      # The step output the test writes is the version the harness was green at; a skipped harness writes none.
+      # A binary the test cannot have ends the harness by its cause: the plug-in's own refusal fails it, a network
+      # failure fails it here and skips it locally, a version the vendor does not serve fails it but for the latest
+      # job's source above. The step output the harness test writes is the version it was green at; a harness it
+      # failed or skipped writes none.
       - name: End to end
         id: e2e
         run: bun run test:e2e

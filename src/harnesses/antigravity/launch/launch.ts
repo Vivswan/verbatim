@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { extract } from "tar";
 import which from "which";
 import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
+import { UnservedVersionError } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type {
   Binary,
@@ -80,7 +81,9 @@ function isManifest(value: unknown): value is Manifest {
 
   const { version, url, sha512 } = value;
 
-  return typeof version === "string" && typeof url === "string" && typeof sha512 === "string";
+  // An empty field is a malformed manifest, never a version offered: the installer refuses an empty url or sha512,
+  // and an empty version would name nothing to judge a pin against.
+  return [version, url, sha512].every((field) => typeof field === "string" && field !== "");
 }
 
 // The archive unpacks from memory in a folder of its own under `into`, removed on every path, and only the binary
@@ -150,8 +153,8 @@ export async function latestRelease(manifestUrl: string): Promise<string> {
  * other is refused by name. `launch.fetch` is this at the vendor's manifest; the URL is a parameter so a test can
  * serve a manifest of its own.
  *
- * @throws {Error} the manifest is unreachable or malformed, names another version, or the download's sha512
- *   differs from the manifest's
+ * @throws {UnservedVersionError} the manifest names another version than `version`
+ * @throws {Error} the manifest is unreachable or malformed, or the download's sha512 differs from the manifest's
  */
 export async function fetchRelease(
   manifestUrl: string,
@@ -160,8 +163,10 @@ export async function fetchRelease(
 ): Promise<Binary> {
   const manifest = await readManifest(manifestUrl);
   if (manifest.version !== version) {
-    throw new Error(
+    throw new UnservedVersionError(
       `agy ${version} cannot be fetched: the installer pins no version and offers only ${manifest.version}`,
+      version,
+      manifest.version,
     );
   }
 

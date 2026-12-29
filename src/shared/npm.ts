@@ -4,10 +4,12 @@
 
 import { mkdir } from "node:fs/promises";
 import { extract } from "tar";
+import { UnservedVersionError } from "./error.ts";
 import { isJsonObject } from "./json.ts";
 
 const REGISTRY = "https://registry.npmjs.org";
 const LATEST_TAG = "latest";
+const NOT_FOUND = 404;
 const SCOPE_SEPARATOR = "/";
 const ENCODED_SCOPE_SEPARATOR = "%2F";
 
@@ -39,13 +41,22 @@ export async function latestVersion(name: string): Promise<string> {
 }
 
 /**
- * Extracts the whole tarball at `url` under `into`, made if it is not there, as the response streams in. Strict:
- * an entry the file system refuses (no space, a permission) fails the extraction instead of leaving a hole.
+ * Extracts the whole tarball at `url`, the one of `version`, under `into`, made if it is not there, as the response
+ * streams in. Strict: an entry the file system refuses (no space, a permission) fails the extraction instead of
+ * leaving a hole.
  *
+ * @throws {UnservedVersionError} the registry has no such tarball: it answered 404, the version unpublished or never
+ *   published
  * @throws {Error} the registry answered other than OK, or with no body, or tar refused an entry
  */
-export async function extractTarball(url: string, into: string): Promise<void> {
+export async function extractTarball(url: string, version: string, into: string): Promise<void> {
+  // The status is the one after redirects, which fetch follows by default: a registry fronted by a CDN answers 302
+  // and then the store's 404 for a tarball it does not have. The body never decides it (one mirror's is an XML
+  // NoSuchKey).
   const response = await fetch(url);
+  if (response.status === NOT_FOUND) {
+    throw new UnservedVersionError(`${url} answered ${response.status}`, version);
+  }
   if (!response.ok || response.body === null) {
     throw new Error(`${url} answered ${response.status}`);
   }

@@ -64,7 +64,7 @@ import {
   textTurn,
 } from "../../harnesses/example/harness/fixtures.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
-import { withVariable } from "../../shared/registry.ts";
+import { withVariable } from "../../shared/env.ts";
 import { type TmpdirScope, tmpdirScope } from "./fixtures.ts";
 
 const HELLO: Turn = { type: "user", text: "--hello: say hello." };

@@ -6,6 +6,7 @@ import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { UnservedVersionError } from "../../src/shared/error.ts";
 import {
   extractTarball,
   latestVersion,
@@ -13,7 +14,8 @@ import {
   npmRegistry,
 } from "../../src/shared/npm.ts";
 import { pathsUnder } from "../helpers/paths_under.ts";
-import { tarballOf, withRegistry, withVariable } from "./registry.ts";
+import { withVariable } from "./env.ts";
+import { tarballOf, withRegistry } from "./registry.ts";
 
 const CONTRIBUTING = resolve(import.meta.dir, "..", "..", "CONTRIBUTING.md");
 
@@ -50,7 +52,11 @@ test.each([[undefined], [""]])(
   },
 );
 
-test("a served tarball lands whole under the target with nothing else there, packed from . the same; an answer that is not OK is refused by URL and status, and makes nothing", async () => {
+// The loopback registry answers its 404 outright, where a real one redirects first: against one public mirror, a
+// never-published version at the tarball route answers 302 to its CDN and then 404 with an XML NoSuchKey body naming
+// no replacement, a published one 302 and then 200. The public registry's own answer is unmeasured; its documented
+// answer for a missing tarball is 404.
+test("a served tarball lands whole under the target with nothing else there, packed from . the same; an answer that is not OK is refused by URL and status, a 404 alone as the version unserved, and makes nothing", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-npm-test-"));
   const tree = join(scratch.path, "tree");
   mkdirSync(join(tree, "package", "bin"), { recursive: true });
@@ -61,19 +67,31 @@ test("a served tarball lands whole under the target with nothing else there, pac
   const into = join(scratch.path, "into");
   const laid = ["package", "package/README", "package/bin", "package/bin/tool"];
 
-  await withRegistry({ "/dotted.tgz": dotted, "/plain.tgz": plain }, async (requested) => {
-    const root = npmRegistry();
-    await extractTarball(`${root}/dotted.tgz`, join(into, "dotted"));
-    await extractTarball(`${root}/plain.tgz`, join(into, "plain"));
+  const forbidden = () => new Response("forbidden", { status: 403 });
 
-    expect(pathsUnder(join(into, "dotted"), () => true)).toEqual(laid);
-    expect(pathsUnder(join(into, "plain"), () => true)).toEqual(laid);
-    await expect(extractTarball(`${root}/missing.tgz`, join(into, "missing"))).rejects.toThrow(
-      `${root}/missing.tgz answered 404`,
-    );
-    expect(existsSync(join(into, "missing"))).toBe(false);
-    expect(requested).toEqual(["/dotted.tgz", "/plain.tgz", "/missing.tgz"]);
-  });
+  await withRegistry(
+    { "/dotted.tgz": dotted, "/plain.tgz": plain, "/forbidden.tgz": forbidden },
+    async (requested) => {
+      const root = npmRegistry();
+      await extractTarball(`${root}/dotted.tgz`, "1.0.0", join(into, "dotted"));
+      await extractTarball(`${root}/plain.tgz`, "1.0.0", join(into, "plain"));
+
+      expect(pathsUnder(join(into, "dotted"), () => true)).toEqual(laid);
+      expect(pathsUnder(join(into, "plain"), () => true)).toEqual(laid);
+
+      const missing = extractTarball(`${root}/missing.tgz`, "1.0.0", join(into, "missing"));
+      await expect(missing).rejects.toThrow(`${root}/missing.tgz answered 404`);
+      await expect(missing).rejects.toBeInstanceOf(UnservedVersionError);
+      await expect(missing).rejects.toMatchObject({ asked: "1.0.0", served: undefined });
+
+      const refused = extractTarball(`${root}/forbidden.tgz`, "1.0.0", join(into, "forbidden"));
+      await expect(refused).rejects.toThrow(`${root}/forbidden.tgz answered 403`);
+      await expect(refused).rejects.not.toBeInstanceOf(UnservedVersionError);
+      expect(existsSync(join(into, "missing"))).toBe(false);
+      expect(existsSync(join(into, "forbidden"))).toBe(false);
+      expect(requested).toEqual(["/dotted.tgz", "/plain.tgz", "/missing.tgz", "/forbidden.tgz"]);
+    },
+  );
 });
 
 const TAGS: Readonly<Record<string, string>> = {

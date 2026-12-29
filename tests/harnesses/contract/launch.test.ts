@@ -14,7 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type NpmLaunchSpec, npmLaunch } from "../../../src/harnesses/contract/launch.ts";
 import { onPath } from "../../e2e/helpers/binary.ts";
-import { platformPackage, withRegistry, withVariable } from "../../shared/registry.ts";
+import { withVariable } from "../../shared/env.ts";
+import { platformPackage, withRegistry } from "../../shared/registry.ts";
 
 const VERSION_LINE = /^tool v(\S+)/;
 const FETCHED = "9.9.9";

@@ -1,21 +1,32 @@
-// resolveBinary's paths through the example plug-in, since a wrong one would run the tier on the wrong binary or skip
-// a harness for a reason that is not its fetch: the installed binary at the pin is taken as it is; a pin not installed
-// is fetched into the folder, where the plug-in's discovery must find it, and the version is what that executable
-// reports; a fetch the plug-in refuses or the network fails is the one skip; a file system failure during the fetch is
-// thrown; a fetched binary the discovery does not find, or one that reports another version than a concrete pin, is
-// refused. The pin `latest` is settled through the plug-in into a version first, and then goes as that version does.
-// The example's own discovery never looks in the folder, so the discovering variants below run the fetched
-// launcher for its version report.
+// resolveBinary's paths through the example plug-in, since a wrong one would run the tier on the wrong binary, fail
+// a harness for a reason that is not its fetch, or skip one whose pin is broken. The installed binary at the pin is
+// taken as it is; a pin not installed is fetched into the folder, found there at the version the executable reports,
+// else refused; `latest` settles through the plug-in first.
+//
+// The unserved cause is a class both fetch paths throw, so two cases drive the real paths against loopback servers,
+// a plain Error in the same words the control. The rule the gate judges by is pinned whole: a wrong cell would skip
+// a broken pin or stall the nightly's pin bump.
+//
+// The example's own discovery never looks in the folder, so the discovering variants below run the fetched launcher
+// for its version report.
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fetchRelease } from "../../../src/harnesses/antigravity/launch/launch.ts";
+import { npmLaunch } from "../../../src/harnesses/contract/launch.ts";
 import type { Binary, Harness, Launch } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { within } from "../../../src/shared/fs.ts";
-import { resolveBinary } from "./binary.ts";
+import { npmRegistry } from "../../../src/shared/npm.ts";
+import { withRegistry } from "../../shared/registry.ts";
+import { type Cause, disposition, type Resolution, resolveBinary } from "./binary.ts";
+
+// What antigravity's fetch says for 1.6.5 against a manifest naming 1.6.6, as the plug-in spells it.
+const MOVED_MANIFEST_REFUSAL =
+  "agy 1.6.5 cannot be fetched: the installer pins no version and offers only 1.6.6";
 
 async function reportedBy(binary: Binary): Promise<Binary> {
   const run = await runCollected([process.execPath, binary.path, "--version"], {
@@ -44,16 +55,15 @@ function discovering(fetch: Launch["fetch"] = example.launch.fetch): Harness {
   };
 }
 
+// The example with the fetch given in place of its own, which the pin not installed reaches.
+function fetching(fetch: Launch["fetch"]): Harness {
+  return { ...example, launch: { ...example.launch, fetch } };
+}
+
 function failing(error: Error): Harness {
-  return {
-    ...example,
-    launch: {
-      ...example.launch,
-      fetch: async () => {
-        throw error;
-      },
-    },
-  };
+  return fetching(async () => {
+    throw error;
+  });
 }
 
 // A plug-in whose newest release is `release`, found or fetched as the discovering example is, its fetch the
@@ -95,26 +105,35 @@ test("a version not installed is fetched into the folder, found there, and is th
   expect("binary" in resolution && within(dir, resolution.binary.path)).toBe(true);
 });
 
-test("a fetch the plug-in refuses is the unavailable outcome, with the plug-in's reason", async () => {
+test("a fetch the plug-in refuses is the refused outcome, with the plug-in's reason", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
 
   const resolution = await resolveBinary(example, "not a version", join(scratch.path, "example"));
 
-  expect("unavailable" in resolution && resolution.unavailable).toMatch(
-    /malformed harness reference/,
-  );
+  expect(resolution).toEqual({
+    cause: "refused",
+    reason: expect.stringMatching(/malformed harness reference/),
+  });
 });
 
-test("a network failure during the fetch is the unavailable outcome, as an offline run skips the harness", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
-  const offline = Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
+test.each([
+  [
+    "a network failure",
+    Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" }),
+  ],
+  ["bun's own fetch timeout", new DOMException("The operation timed out.", "TimeoutError")],
+])(
+  "%s during the fetch is the offline outcome, as an offline run skips the harness",
+  async (_name, error) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
 
-  const resolution = await resolveBinary(failing(offline), "2.0.0", join(scratch.path, "example"));
+    const resolution = await resolveBinary(failing(error), "2.0.0", join(scratch.path, "example"));
 
-  expect("unavailable" in resolution && resolution.unavailable).toBe("Unable to connect");
-});
+    expect(resolution).toEqual({ cause: "offline", reason: error.message });
+  },
+);
 
-test("a file system failure during the fetch is thrown, not a skip", async () => {
+test("a file system failure during the fetch is thrown, not an outcome", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
   const full = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
 
@@ -122,6 +141,95 @@ test("a file system failure during the fetch is thrown, not a skip", async () =>
     resolveBinary(failing(full), "2.0.0", join(scratch.path, "example")),
   ).rejects.toThrow("no space left on device");
 });
+
+test("a version antigravity's manifest does not name is the unserved outcome, through the real fetch; a manifest with an empty field is the plug-in's own refusal, whatever version it names", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
+  const served = { version: "1.6.6", url: "unused", sha512: "unused" };
+  const blank = ["version", "url", "sha512"];
+  const routes = {
+    "/moved.json": JSON.stringify(served),
+    ...Object.fromEntries(
+      blank.map((field) => [`/blank-${field}.json`, JSON.stringify({ ...served, [field]: "" })]),
+    ),
+  };
+  // The loopback host the registry helper serves is the manifest's host here, read back as the helper names it.
+  const resolved = (manifest: string): Promise<Resolution> =>
+    resolveBinary(
+      fetching((version, into) => fetchRelease(`${npmRegistry()}/${manifest}.json`, version, into)),
+      "1.6.5",
+      join(scratch.path, manifest),
+    );
+
+  // One at a time: each resolution puts its own folder first on PATH for the span of its look.
+  const outcomes = await withRegistry(routes, async () => {
+    const each: Resolution[] = [];
+    for (const manifest of ["moved", ...blank.map((field) => `blank-${field}`)]) {
+      each.push(await resolved(manifest));
+    }
+
+    return each;
+  });
+  const [moved, ...malformed] = outcomes;
+
+  expect(moved).toEqual({ cause: "unserved", reason: MOVED_MANIFEST_REFUSAL });
+  expect(malformed).toEqual(
+    blank.map((field) => ({
+      cause: "refused",
+      reason: expect.stringMatching(
+        new RegExp(`/blank-${field}\\.json: no version, url, and sha512$`),
+      ),
+    })),
+  );
+});
+
+test("an archive tar cannot read is the refused outcome, the fetch having got no tarball, not a thrown file system failure", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
+  const page = Object.assign(new Error("TAR_BAD_ARCHIVE: Unrecognized archive format"), {
+    code: "TAR_BAD_ARCHIVE",
+  });
+
+  const resolution = await resolveBinary(failing(page), "2.0.0", join(scratch.path, "tool"));
+
+  expect(resolution).toEqual({ cause: "refused", reason: page.message });
+});
+
+test("a version whose tarball the npm registry no longer has is the unserved outcome, through the real fetch", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
+  const launch = npmLaunch({
+    binary: "tool",
+    versionLine: /(\S+)/,
+    platform: () => ({ name: "@scope/tool-linux-x64" }),
+  });
+
+  const [resolution, root] = await withRegistry({}, async () => [
+    await resolveBinary(fetching(launch.fetch), "2.0.0", join(scratch.path, "tool@2.0.0")),
+    npmRegistry(),
+  ]);
+
+  expect(resolution).toEqual({
+    cause: "unserved",
+    reason: `${root}/@scope/tool-linux-x64/-/tool-linux-x64-2.0.0.tgz answered 404`,
+  });
+});
+
+test.each([
+  ["the manifest's words", MOVED_MANIFEST_REFUSAL],
+  ["the registry's words", "https://registry.example/@scope/tool/-/tool-1.0.0.tgz answered 404"],
+  ["no build for the platform", "agy has no build for freebsd x64"],
+])(
+  "a plain Error in %s is the plug-in's own refusal, since the class decides and not the words",
+  async (_name, message) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
+
+    const resolution = await resolveBinary(
+      failing(new Error(message)),
+      "2.0.0",
+      join(scratch.path, "tool@2.0.0"),
+    );
+
+    expect(resolution).toEqual({ cause: "refused", reason: message });
+  },
+);
 
 test("a fetched binary the plug-in's discovery does not find in the folder is refused", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
@@ -164,7 +272,31 @@ test("latest is settled through the plug-in first: the shipped example at its ne
   expect("binary" in fetched && within(dir, fetched.binary.path)).toBe(true);
 });
 
-test("a newest release the plug-in cannot settle over the network is the unavailable outcome", async () => {
+test.each<[Cause, boolean, string | undefined, "skipped" | "failed"]>([
+  ["refused", false, undefined, "failed"],
+  ["refused", true, "latest", "failed"],
+  ["offline", false, undefined, "skipped"],
+  ["offline", false, "latest", "skipped"],
+  ["offline", true, undefined, "failed"],
+  ["offline", true, "latest", "failed"],
+  ["unserved", false, undefined, "failed"],
+  ["unserved", true, "1.2.3", "failed"],
+  ["unserved", false, "latest", "skipped"],
+  ["unserved", true, "latest", "skipped"],
+])(
+  "the rule on an unfetched binary: %s, CI %p, under a subject at %s, is %s",
+  (cause, ci, under, outcome) => {
+    const judged = disposition({ cause, reason: "why" }, ci, under);
+
+    expect(judged).toEqual(
+      outcome === "skipped"
+        ? { skipped: expect.stringMatching(/: why$/) }
+        : { failed: expect.stringMatching(/: why$/) },
+    );
+  },
+);
+
+test("a newest release the plug-in cannot settle over the network is the offline outcome", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-e2e-binary-"));
   const offline = Object.assign(new TypeError("Unable to connect"), { code: "ENOTFOUND" });
 
@@ -174,5 +306,5 @@ test("a newest release the plug-in cannot settle over the network is the unavail
     join(scratch.path, "example@latest"),
   );
 
-  expect("unavailable" in resolution && resolution.unavailable).toBe("Unable to connect");
+  expect(resolution).toEqual({ cause: "offline", reason: "Unable to connect" });
 });
