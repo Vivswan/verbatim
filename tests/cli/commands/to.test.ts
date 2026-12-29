@@ -11,6 +11,7 @@ import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { withoutFields } from "../../../src/harnesses/contract/records.ts";
+import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot, type Profile } from "../../../src/profile/store/records.ts";
@@ -19,7 +20,7 @@ import { BUILD_CAP } from "../../helpers/constants.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/dropped.ts";
 import type { SuiteFixture } from "../../helpers/profiles.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
-import { fixture } from "./commands.ts";
+import { fixture, nestedRootFile } from "./commands.ts";
 
 // Fixture profiles planted in the launcher's cache so `to codex@0.179.0` and `to opencode@2.6.7` need no binary:
 // codex's store cannot carry what the suite's trajectories say, and opencode's keys a session by an id it must spell.
@@ -182,7 +183,7 @@ test("a field the store cannot carry refuses by path, every one at once, exit 1,
   );
   expect(refusedPaths(refused.stderr).toSorted()).toEqual(unsupported.toSorted());
   expect(refused.stderr).toMatch(
-    /\nverbatim to: --drop-unsupported drops them, writes the session, and lists each dropped path\n$/,
+    /\nverbatim to: --drop-unsupported drops them and lists each dropped path\n$/,
   );
   expect(existsSync(home)).toBe(false);
 
@@ -337,28 +338,30 @@ test("a document no drop makes writable exits 1 with the writer's message, nothi
 
 // The example's store names a session's file by the id the document's session goes by: one that is not one path
 // segment is a document no drop makes writable, so it is the example writer's own error and exits 1 on both paths,
-// never the locator's plain error, which would exit 2 as if the invocation were at fault.
+// never the locator's plain error, which would exit 2 as if the invocation were at fault; found on the write after
+// a drop (after-compaction's count goes first), it exits 1 the same, the dropped line before the message.
 test.each([
-  { way: "as given", flags: [] },
-  { way: "with --drop-unsupported", flags: ["--drop-unsupported"] },
+  { way: "as given", member: "fresh", flags: [] },
+  { way: "with --drop-unsupported", member: "fresh", flags: ["--drop-unsupported"] },
+  { way: "after a drop", member: "after-compaction", flags: ["--drop-unsupported"] },
 ])(
   "a root trajectory id that is not one path segment, with no session record, exits 1 with the example writer's message, nothing written: $way",
-  async ({ way, flags }) => {
-    const given = readAtifFile(fx.atif("fresh")).document;
-    const [root, ...rest] = given.trajectories;
-    if (root === undefined) throw new Error("the fresh fixture has no trajectory");
-
-    const nested = { ...given, trajectories: [{ ...root, trajectory_id: "team/run" }, ...rest] };
+  async ({ way, member, flags }) => {
     const tag = way.replace(/\W+/g, "-");
-    const path = join(fx.work, `nested-root-${tag}.atif.jsonl`);
-    await writeFile(path, writeAtifV2(nested));
+    const path = await nestedRootFile(fx, member, `root-${tag}`);
     const home = join(fx.work, `home-nested-${tag}`);
+    // What the example drops of the member when asked (after-compaction's count, nothing of fresh), listed first.
+    const dropped = flags.length === 0 ? [] : unsupportedFields(readAtifFile(path).document);
+
+    const listed = dropped.map((field) => `verbatim to: dropped ${field.path}: ${field.why}\n`);
+    const message =
+      'verbatim to: example cannot write trajectory_id: the session id "team/run" is not one path segment of plain characters; the store names the session\'s file by it\n';
 
     const outcome = await verbatim("to", "example", "--atif", path, "--home", home, ...flags);
     expect([outcome.code, outcome.stdout, outcome.stderr]).toEqual([
       1,
       "",
-      'verbatim to: example cannot write trajectory_id: the session id "team/run" is not one path segment of plain characters; the store names the session\'s file by it\n',
+      `${listed.join("")}${message}`,
     ]);
     expect(existsSync(home)).toBe(false);
   },

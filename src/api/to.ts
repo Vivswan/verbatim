@@ -2,19 +2,12 @@
 // it. The workspace the session claims is the one given, else the trajectory's cwd, else the process's. A field the
 // harness's store cannot carry is refused by path, every one at once, before anything is written; `dropUnsupported`
 // drops exactly those fields through the drop every write shares and writes the session, each dropped path in the
-// result. The plug-in knows nothing of the flag: it refuses, and this operation drops.
+// result. The plug-in knows nothing of the flag: it refuses, and the contract's `writeSession` drops, the one rule
+// `request` writes by too.
 import { rootTrajectory } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
 import { readAtifFile } from "../atif/v2/read.ts";
-import {
-  type DroppedWrite,
-  type Harness as Plugin,
-  type SessionDocument,
-  type SessionTarget,
-  type UnsupportedField,
-  writeLessRefused,
-} from "../harnesses/contract/records.ts";
-import type { Profile } from "../profile/store/records.ts";
+import { type UnsupportedField, writeSession } from "../harnesses/contract/records.ts";
 import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { sessionOf } from "./atif.ts";
@@ -56,33 +49,19 @@ export interface ToResult {
   readonly dropped: readonly UnsupportedField[];
 }
 
-function workspaceOf(given: string | undefined, document: AtifTrajectory): Workspace {
+/**
+ * The workspace the written session claims, and the one a store judges the document against under `to` and under
+ * `request` alike: the caller's as spelled, else the trajectory's first environment's cwd as recorded, else the
+ * process's. A writer that holds the recorded cwd against the claimed one compares the spellings, so neither is
+ * resolved here, and one argument reaches the writer the same under both commands.
+ */
+export function workspaceOf(given: string | undefined, document: AtifTrajectory): Workspace {
   if (given !== undefined) return { path: given, source: "given" };
 
   const cwd = rootTrajectory(document).trajectory.environments?.[0]?.cwd;
   if (cwd !== undefined) return { path: cwd, source: "trajectory" };
 
   return { path: process.cwd(), source: "process" };
-}
-
-/**
- * The session written, the fields the writer refused dropped first when asked, through the drop every write shares.
- *
- * @throws {UnsupportedFieldsError} the writer refused and dropping was not asked for
- * @throws {WriteAfterDropError} the write after the drop failed, the defective second refusal included
- */
-async function written(
-  plugin: Plugin,
-  session: SessionDocument,
-  profile: Profile,
-  placement: SessionTarget,
-  drop: boolean,
-): Promise<DroppedWrite> {
-  if (drop) return writeLessRefused(plugin, session, profile, placement);
-
-  const files = await plugin.session.write(session, profile, placement);
-
-  return { written: files, document: session, dropped: [] };
 }
 
 /**
@@ -105,7 +84,7 @@ export async function to(options: ToOptions): Promise<ToResult> {
   const profile = await profileFor(options.harness, options.isolate ?? "auto", notice);
   const workspace = workspaceOf(options.workspace, session.trajectory);
   const placement = { home: options.home, workspace: workspace.path };
-  const { written: files, dropped } = await written(
+  const { written: files, dropped } = await writeSession(
     plugin,
     session,
     profile,

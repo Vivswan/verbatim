@@ -1,18 +1,23 @@
 // What every command shares: the action that turns a body's failure into a stderr line and an exit code, the lines
 // a command lists what its write dropped by, the notice line an operation reports while it runs, the `<harness>`
-// argument and the `--isolate` option as every command spells them, and the spelling of a failed probe.
+// argument and the `--isolate` and `--drop-unsupported` options as every command spells them, and the spelling of
+// a failed probe.
 import { Argument, CommanderError, type CommandUnknownOpts, Option } from "commander";
 import {
   droppedBefore,
   type FenceChoice,
   type HarnessStatus,
   type UnsupportedField,
+  UnsupportedFieldsError,
   UnwritableDocumentError,
+  WriteAfterDropError,
 } from "../../api/index.ts";
 import { labelOf } from "./help.ts";
 import { EXIT_DRIFT, EXIT_USAGE } from "./records.ts";
 
 const NOTICES_GIVEN = new Set<string>();
+
+const DROP_FLAG = "--drop-unsupported";
 
 // What `--isolate` accepts: a fence by name, or the first that works here.
 const FENCES: readonly FenceChoice[] = ["auto", "bwrap", "unshare", "container", "none"];
@@ -27,12 +32,20 @@ export function reportDropped(label: string, fields: readonly UnsupportedField[]
   }
 }
 
+// The input is at fault, not the invocation: the store's refusal of fields, or a document no drop makes writable,
+// found on the first write or on the write after the drop, which carries it as its cause.
+function isDocumentFault(error: Error): boolean {
+  if (error instanceof WriteAfterDropError) return error.cause instanceof UnwritableDocumentError;
+
+  return error instanceof UnsupportedFieldsError || error instanceof UnwritableDocumentError;
+}
+
 /**
  * The action of a leaf command: run its body, print any error it throws under the command's own label, after the
  * fields a write dropped before it when the error carries them, and leave the exit code on the process. A usage
- * error the body raises through the command is commander's, printed already and left to the entry; a document no
- * drop makes writable exits 1, as the store's own refusal does, since the input is at fault; any other error
- * exits 2, a refusal.
+ * error the body raises through the command is commander's, printed already and left to the entry; the store's
+ * refusal of fields exits 1 and names the flag that drops them, and a document no drop makes writable exits 1
+ * too, after a drop as before one, since the input is at fault; any other error exits 2, a refusal.
  */
 export function action<Args extends unknown[]>(
   command: CommandUnknownOpts,
@@ -43,9 +56,13 @@ export function action<Args extends unknown[]>(
       process.exitCode = await body(...args);
     } catch (error) {
       if (error instanceof CommanderError || !(error instanceof Error)) throw error;
-      reportDropped(labelOf(command), droppedBefore(error));
-      process.stderr.write(`${labelOf(command)}: ${error.message}\n`);
-      process.exitCode = error instanceof UnwritableDocumentError ? EXIT_DRIFT : EXIT_USAGE;
+      const label = labelOf(command);
+      reportDropped(label, droppedBefore(error));
+      process.stderr.write(`${label}: ${error.message}\n`);
+      if (error instanceof UnsupportedFieldsError) {
+        process.stderr.write(`${label}: ${DROP_FLAG} drops them and lists each dropped path\n`);
+      }
+      process.exitCode = isDocumentFault(error) ? EXIT_DRIFT : EXIT_USAGE;
     }
   };
 }
@@ -76,4 +93,12 @@ export function isolateOption(
   return new Option("--isolate <fence>", `the fence around ${around}`)
     .choices(FENCES)
     .default("auto");
+}
+
+/** The `--drop-unsupported` option every command that writes through a store takes, `to` and `request` alike. */
+export function dropUnsupportedOption(): Option<typeof DROP_FLAG> {
+  return new Option(
+    DROP_FLAG,
+    "drop what the store cannot carry, each dropped path listed on stderr",
+  );
 }

@@ -1,8 +1,8 @@
 // `request`: the request a harness sends at the next turn, printed in the shape asked for: derived, the real
 // binary's with --live, with --check the remainder between the two, each difference headed by the step it came
 // from where it has one, or with --map where every message of the derived or the live request came from instead of
-// the request. --live and --check write the session less what the store refuses and list each dropped path on
-// stderr, as `to --drop-unsupported` does.
+// the request. Every mode takes the trajectory as the store writes it: a field the store cannot carry is refused by
+// path as `to` refuses it, and --drop-unsupported drops exactly those fields and lists each dropped path on stderr.
 import { Command, type CommandUnknownOpts, InvalidArgumentError, Option } from "commander";
 import {
   type CalendarDay,
@@ -12,6 +12,7 @@ import {
   InexactProfileError,
   MissingModelError,
   parseHarnessRef,
+  type RequestOptions,
   type RequestResult,
   renderRequest,
   request,
@@ -26,6 +27,7 @@ import { labelOf } from "../app/help.ts";
 import { EXIT_DRIFT, EXIT_OK } from "../app/records.ts";
 import {
   action,
+  dropUnsupportedOption,
   type FlagsOf,
   harnessArgument,
   isolateOption,
@@ -59,14 +61,23 @@ function line() {
     .requiredOption("--atif <file>", "the trajectory so far")
     .option("--turn <text>", "the next user turn")
     .addOption(new Option("--compact", "a compaction in place of a user turn").conflicts("turn"))
+    .addOption(dropUnsupportedOption())
     .optionsGroup("Placement:")
     .option("--home <dir>", "the harness's own home (default: its place under --os-home)")
     .option("--os-home <dir>", "HOME as the harness reads it (default: a new temp directory)")
-    .option("--workspace <dir>", "the session's cwd (default: a new temp directory)")
+    .option(
+      "--workspace <dir>",
+      "the session's cwd (default: a new temp directory; the store judges the trajectory's, else the process's, as to does)",
+    )
     .optionsGroup("Slots:")
     .option("--model <id>", "the model slot (default: the trajectory's)")
     .addOption(
-      new Option("--date <YYYY-MM-DD>", "the date slot (default: today)").argParser(dateOf),
+      new Option(
+        "--date <YYYY-MM-DD>",
+        "the date slot (default: today); the real binary keeps its own clock",
+      )
+        .argParser(dateOf)
+        .conflicts(["live", "check"]),
     )
     .optionsGroup("Output:")
     .addOption(
@@ -107,10 +118,16 @@ function render(result: RequestResult, shape: Shape): string {
   return `${JSON.stringify(renderRequest({ request: result.request, dialect: shape }), null, 2)}\n`;
 }
 
-// A live turn that fails is reported under the command's own label, under --check as under --live.
-function withFlag(error: unknown): unknown {
+// A live turn that fails is reported under the command's own label, under --check as under --live; a refusal after
+// a drop keeps the dropped fields, which the action lists first. The way out of an inexact profile is --live, which
+// a dated line cannot take as it stands.
+function withFlag(error: unknown, dated: boolean): unknown {
   if (error instanceof MissingModelError) return new Error(`${error.message}; pass --model <id>`);
-  if (error instanceof InexactProfileError) return new Error(`${error.message}; run with --live`);
+  if (error instanceof InexactProfileError) {
+    const hint = dated ? "run with --live, without --date" : "run with --live";
+
+    return withDropped(new Error(`${error.message}; ${hint}`), droppedBefore(error));
+  }
   if (error instanceof TurnExitError) {
     return withDropped(new Error(`request --live: ${error.detail}`), droppedBefore(error));
   }
@@ -127,7 +144,7 @@ async function runRequest(
 ): Promise<number> {
   const turn = turnOf(flags, command);
   const harness = await resolveHarness({ harness: parseHarnessRef(text) });
-  const options = {
+  const inputs = {
     harness,
     atif: flags.atif,
     turn,
@@ -135,35 +152,37 @@ async function runRequest(
     osHome: flags.osHome,
     workspace: flags.workspace,
     model: flags.model,
-    date: flags.date,
+    dropUnsupported: flags.dropUnsupported === true,
     isolate: flags.isolate,
     notice,
   };
+  // --date conflicts with --live, so a live request takes none and a derived one takes the flag's.
+  const options: RequestOptions =
+    flags.live === true ? { ...inputs, live: true } : { ...inputs, live: false, date: flags.date };
   try {
     if (flags.check === true) {
-      const remainder = await requestCheck(options);
+      const remainder = await requestCheck(inputs);
       reportDropped(labelOf(command), remainder.dropped);
       process.stdout.write(remainder.report);
 
       return remainder.entries.length === 0 ? EXIT_OK : EXIT_DRIFT;
     }
 
-    const live = flags.live === true;
     if (flags.map === true) {
-      const map = await requestMap({ ...options, live });
+      const map = await requestMap(options);
       reportDropped(labelOf(command), map.dropped);
       process.stdout.write(map.report);
 
       return EXIT_OK;
     }
 
-    const result = await request({ ...options, live });
+    const result = await request(options);
     reportDropped(labelOf(command), result.dropped);
     process.stdout.write(render(result, flags.as));
 
     return EXIT_OK;
   } catch (error) {
-    throw withFlag(error);
+    throw withFlag(error, flags.date !== undefined);
   }
 }
 

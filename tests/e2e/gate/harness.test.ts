@@ -399,7 +399,8 @@ async function requestModes(
 ): Promise<Verdict[]> {
   // A member whose model went with its drops (a store with no home for the agent's model) runs on the suite's.
   const model = modelOf(document) === undefined ? ["--model", MODEL] : [];
-  const flags = [ref, "--atif", file.path, ...turn, ...model];
+  // Every mode takes the member as the store writes it, so each drops what the writer refuses, as `to` did above.
+  const flags = [ref, "--atif", file.path, ...turn, ...model, "--drop-unsupported"];
   const fenced = [...flags, "--isolate", profile.fence];
   const name = `${file.entry.name} ${turn[0]}`;
   const verdicts: Verdict[] = [];
@@ -602,6 +603,7 @@ async function crossSession(run: CrossRun, source: Ready, work: string): Promise
     MODEL,
     "--isolate",
     profile.fence,
+    "--drop-unsupported",
     "--live",
   );
   const printed = printedRequest(live);

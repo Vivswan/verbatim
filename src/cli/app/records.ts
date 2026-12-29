@@ -4,9 +4,9 @@
 export const EXIT_OK = 0;
 
 /**
- * A check found a remainder or a drift, the report on stdout; `to` met fields the harness's store cannot carry,
- * the paths on stderr and nothing written; or any command raised UnwritableDocumentError, the reason on stderr:
- * the document is at fault, not the invocation.
+ * A check found a remainder or a drift, the report on stdout; the harness's store refused fields of the document
+ * by path, under `to` or `request`, the paths on stderr, no session written and no request built; or any command raised
+ * UnwritableDocumentError, the reason on stderr: the document is at fault, not the invocation.
  */
 export const EXIT_DRIFT = 1;
 

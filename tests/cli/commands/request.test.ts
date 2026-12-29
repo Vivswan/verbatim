@@ -2,12 +2,15 @@
 // a difference or prints on none, an inexact profile served as derived or refused under --check, where a plug-in
 // author watches the remainder shrink, or a wrong --as shape would each hand a caller a request the harness never
 // sends or hide the one it does. A --check difference that named no step, or a --map that placed a message at the
-// wrong step, would send that author to the wrong part of the trajectory.
+// wrong step, would send that author to the wrong part of the trajectory; a field the store cannot carry derived
+// from in silence would hand a caller a request built from more than the harness ever sees, so every mode refuses
+// as `to` does and the one flag drops and lists.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { printHarnessRef } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { withoutFields } from "../../../src/harnesses/contract/records.ts";
@@ -22,12 +25,41 @@ import {
 } from "../../../src/profile/probe/suite/util.ts";
 import { cacheRoot, profileOf } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
+import {
+  profile as claudeCodeProfile,
+  FOREIGN_ATIF,
+} from "../../harnesses/claude-code/harness/fixtures.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
-import { droppedPaths } from "../../helpers/dropped.ts";
+import { droppedPaths, refusedPaths } from "../../helpers/dropped.ts";
 import type { SuiteFixture } from "../../helpers/profiles.ts";
 import { exampleProfile } from "../../helpers/profiles.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
-import { fixture } from "./commands.ts";
+import { fixture, nestedRootFile } from "./commands.ts";
+
+// The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
+// launcher's cache: a real store whose refusal the with-image suite member meets, at the image's path.
+const CLAUDE_CODE = printHarnessRef(claudeCodeProfile().harness);
+// The image's output list, which the drop of its one element empties, so the writer names the list whole.
+const IMAGE_OUTPUT = "steps[1].actions[0].output";
+// The one field of the after-compaction member the example's store has no place for.
+const COMPACTION_COUNT = "steps[7].compaction.tokens_before";
+// Every mode of `request`, by the flags that pick it.
+const MODES = [
+  { way: "plain", mode: [] },
+  { way: "--live", mode: ["--live"] },
+  { way: "--check", mode: ["--check"] },
+  { way: "--map", mode: ["--map"] },
+  { way: "--map --live", mode: ["--map", "--live"] },
+];
+
+// A command's own lines of a stderr text: a live mode may add a notice line of the tool's, which is no part of
+// what the command says, so those are set aside.
+function ownLines(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !line.startsWith("verbatim: "))
+    .join("\n");
+}
 
 // The long suite member as the example renders it: a user message per user step, one assistant message and one
 // results message per agent step with calls (the one result's call, or the step where there are two), the turn.
@@ -93,6 +125,16 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
     "--check with --live",
     ["--atif", "ATIF", "--turn", "x", "--check", "--live"],
     /option '--check' cannot be used with option '--live'/,
+  ],
+  [
+    "--date with --live, whose binary keeps its own clock",
+    ["--atif", "ATIF", "--turn", "x", "--date", "2024-02-29", "--live"],
+    /option '--date <YYYY-MM-DD>' cannot be used with option '--live'/,
+  ],
+  [
+    "--date with --check, whose live side keeps its own clock",
+    ["--atif", "ATIF", "--turn", "x", "--date", "2024-02-29", "--check"],
+    /option '--date <YYYY-MM-DD>' cannot be used with option '--check'/,
   ],
   [
     "--check with --as",
@@ -182,14 +224,14 @@ afterAll(async () => {
   await fx[Symbol.asyncDispose]();
 });
 
-// A live turn runs on the session as the example's store carries it: the paths its writer refuses (after-compaction's
-// count) are dropped and listed once on stderr, as `to --drop-unsupported` lists them, and --check judges the two
-// on that one history; the derived request alone writes nothing and lists nothing.
+// Every mode takes the session as the example's store carries it: with --drop-unsupported the paths its writer
+// refuses (after-compaction's count) are dropped and listed once on stderr under each mode, the derived request
+// included, as `to --drop-unsupported` lists them, and --check judges the two on that one history.
 test.each(SUITE_TRAJECTORIES.map((entry) => [entry.name, entry.trajectory] as const))(
-  "%s: the derived wire body equals the live one, --check prints nothing with exit 0, and the live run lists what the example refuses, once",
+  "%s: the derived wire body equals the live one, --check prints nothing with exit 0, and every mode lists what the example refuses, once",
   async (name, member) => {
     const refused = unsupportedFields(member).map((field) => field.path);
-    const turn = ["--atif", fx.atif(name), "--turn", "Next."];
+    const turn = ["--atif", fx.atif(name), "--turn", "Next.", "--drop-unsupported"];
     const derived = await verbatim("request", "example", ...turn, "--as", "wire");
     const live = await verbatim("request", "example", ...turn, "--as", "wire", "--live");
     const check = await verbatim("request", "example", ...turn, "--check");
@@ -200,18 +242,47 @@ test.each(SUITE_TRAJECTORIES.map((entry) => [entry.name, entry.trajectory] as co
       fx.atif(name),
       "--compact",
       "--check",
+      "--drop-unsupported",
     );
 
-    expect(derived).toMatchObject({ code: 0, stderr: "" });
+    expect(derived.code).toBe(0);
+    expect(derived.stderr.split("\n").filter((line) => line !== "")).toHaveLength(refused.length);
     expect(live.code).toBe(0);
     expect(derived.stdout).toBe(live.stdout);
     expect(check).toMatchObject({ code: 0, stdout: "" });
     expect(compaction).toMatchObject({ code: 0, stdout: "" });
-    expect([live, check, compaction].map((run) => droppedPaths(run.stderr))).toEqual([
+    expect([derived, live, check, compaction].map((run) => droppedPaths(run.stderr))).toEqual([
+      refused,
       refused,
       refused,
       refused,
     ]);
+  },
+  60_000,
+);
+
+// The map branch lists what the write dropped as the request branches do: both map modes on the member the
+// example refuses print the one dropped path once, beside the map.
+test.for([
+  { way: "--map", mode: ["--map"] },
+  { way: "--map --live", mode: ["--map", "--live"] },
+])(
+  "request $way --drop-unsupported lists what the example refuses, once, beside the map",
+  async ({ mode }) => {
+    const outcome = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("after-compaction"),
+      "--turn",
+      "Next.",
+      "--drop-unsupported",
+      ...mode,
+    );
+
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toMatch(/^system\[0\]/);
+    expect(droppedPaths(outcome.stderr)).toEqual([COMPACTION_COUNT]);
   },
   60_000,
 );
@@ -495,11 +566,25 @@ test("an inexact profile refuses the derived request, names the open gap kinds, 
       "--live",
     );
 
+    const dated = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+      "--date",
+      "2024-02-29",
+    );
+
     expect(derived.code).toBe(2);
     expect(derived.stderr).toBe(
       "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools; run with --live\n",
     );
     expect(live.code).toBe(0);
+    // A dated line cannot take --live as it stands, so the way out names the flag to leave behind.
+    expect(dated.code).toBe(2);
+    expect(dated.stderr).toEndWith("open gaps system, tools; run with --live, without --date\n");
   } finally {
     await writeProfile(root, exact);
   }
@@ -659,8 +744,8 @@ test("a wrong --as is refused before a profile is built: the cache stays empty",
 test.each([
   ["--live", "fresh", []],
   ["--check", "fresh", []],
-  ["--live", "after-compaction", ["steps[7].compaction.tokens_before"]],
-  ["--check", "after-compaction", ["steps[7].compaction.tokens_before"]],
+  ["--live", "after-compaction", [COMPACTION_COUNT]],
+  ["--check", "after-compaction", [COMPACTION_COUNT]],
 ])(
   "a live turn that exits 1 is reported under the command's own label with %s on %s, after what the write dropped",
   async (flag, name, dropped) => {
@@ -671,6 +756,7 @@ test.each([
       fx.atif(name),
       "--turn",
       "",
+      "--drop-unsupported",
       flag,
     );
     const lines = outcome.stderr.split("\n");
@@ -732,3 +818,151 @@ test("request on a document with no trajectory exits 1 with the unwritable messa
   );
   expect([local.code, local.stdout, local.stderr]).toEqual([1, "", expected]);
 });
+
+// One rule across the two commands: the refusal prints the same lines under each command's label, exits 1 with
+// nothing on stdout, and the hint names the one flag; `to` on the same document is the control for the wording. A
+// live mode may add a notice line of its own, which is not the refusal's, so those are set aside.
+test.for(MODES)(
+  "request $way refuses a field the example's store cannot carry as `to` does: the same lines under its own label, exit 1, nothing printed",
+  async ({ mode }) => {
+    const atif = fx.atif("after-compaction");
+
+    const control = await verbatim(
+      "to",
+      "example",
+      "--atif",
+      atif,
+      "--home",
+      join(fx.work, "home-request-refused"),
+    );
+    const outcome = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      atif,
+      "--turn",
+      "Next.",
+      ...mode,
+    );
+
+    expect(control.code).toBe(1);
+    expect(refusedPaths(control.stderr)).toEqual([COMPACTION_COUNT]);
+    expect(control.stderr).toEndWith(
+      "verbatim to: --drop-unsupported drops them and lists each dropped path\n",
+    );
+    expect([outcome.code, outcome.stdout]).toEqual([1, ""]);
+    expect(ownLines(outcome.stderr)).toBe(
+      ownLines(control.stderr).replaceAll("verbatim to:", "verbatim request:"),
+    );
+  },
+  60_000,
+);
+
+// A document a drop leaves unwritable (the example refuses the compaction count first, then a root id that is not
+// one path segment) is the input's fault on the write after the drop as on the first: exit 1 with the writer's
+// message after the dropped line, under `request` as under `to --drop-unsupported` on the same file, the control.
+test.for([
+  { way: "plain", mode: [] },
+  { way: "--check", mode: ["--check"] },
+])(
+  "request --drop-unsupported $way on a document the drop leaves unwritable exits 1 with the writer's message after the dropped line, as to does",
+  async ({ way, mode }) => {
+    const tag = way.replace(/\W+/g, "-");
+    const path = await nestedRootFile(fx, "after-compaction", `after-drop-${tag}`);
+
+    const control = await verbatim(
+      "to",
+      "example",
+      "--atif",
+      path,
+      "--home",
+      join(fx.work, `home-nested-after-drop-${tag}`),
+      "--drop-unsupported",
+    );
+    const outcome = await verbatim(
+      "request",
+      "example",
+      "--atif",
+      path,
+      "--turn",
+      "Next.",
+      "--drop-unsupported",
+      ...mode,
+    );
+
+    expect([control.code, droppedPaths(control.stderr)]).toEqual([1, [COMPACTION_COUNT]]);
+    expect([outcome.code, outcome.stdout]).toEqual([1, ""]);
+    expect(ownLines(outcome.stderr)).toBe(
+      ownLines(control.stderr).replaceAll("verbatim to:", "verbatim request:"),
+    );
+  },
+  60_000,
+);
+
+// With no --workspace, the write a derived request learns its document by is judged against the trajectory's own
+// cwd, as `to` judges it: the foreign fixture records one claude-code carries, so plain request derives it with no
+// refusal and no hint, where a temp workspace would refuse its environment whole.
+test("request claude-code on the foreign fixture with no --workspace derives it: exit 0, nothing dropped, no hint", async () => {
+  await writeProfile(cacheRoot(process.env), claudeCodeProfile());
+
+  const outcome = await verbatimWith(
+    { SHELL: "/bin/bash" },
+    "request",
+    CLAUDE_CODE,
+    "--atif",
+    FOREIGN_ATIF,
+    "--turn",
+    "Next.",
+  );
+
+  expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([0, []]);
+  expect(outcome.stderr).not.toContain("--drop-unsupported");
+  expect(JSON.parse(outcome.stdout).messages.length).toBeGreaterThan(0);
+}, 60_000);
+
+// A real plug-in: claude-code's store carries an image only by its blob, so the with-image member's URI-only tool
+// output is among what its writer refuses, `to` on the same document being the control for the list; its fixture
+// profile is exact, so with the flag the derive runs from the document the writer keeps: the three texts under
+// their own steps, the call gone with its emptied output, no image anywhere.
+test("request claude-code on the with-image member refuses the image's path as `to` does, and --drop-unsupported derives from what the writer keeps", async () => {
+  await writeProfile(cacheRoot(process.env), claudeCodeProfile());
+  const atif = fx.atif("with-image");
+  const turn = ["--atif", atif, "--turn", "Describe its color."];
+  // The fixture profile fills a shell slot from SHELL, which the launcher inherits as the host has it, empty
+  // included, so the derive is given one.
+  const shell = { SHELL: "/bin/bash" };
+
+  const control = await verbatim(
+    "to",
+    CLAUDE_CODE,
+    "--atif",
+    atif,
+    "--home",
+    join(fx.work, "h-cc"),
+  );
+  const refused = await verbatimWith(shell, "request", CLAUDE_CODE, ...turn);
+  const dropped = await verbatimWith(shell, "request", CLAUDE_CODE, ...turn, "--drop-unsupported");
+
+  expect(control.code).toBe(1);
+  expect(refusedPaths(control.stderr)).toContain(IMAGE_OUTPUT);
+  expect([refused.code, refused.stdout]).toEqual([1, ""]);
+  expect(refusedPaths(refused.stderr)).toEqual(refusedPaths(control.stderr));
+  expect(refused.stderr).toEndWith(
+    "verbatim request: --drop-unsupported drops them and lists each dropped path\n",
+  );
+  expect([dropped.code, dropped.stderr.includes("verbatim request: dropped")]).toEqual([0, true]);
+  expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(control.stderr));
+  const messages = JSON.parse(dropped.stdout).messages as {
+    parts: { type: string; text?: string }[];
+    origin: { from: string; step?: number };
+  }[];
+  const stepped = messages.filter((message) => message.origin.from === "step");
+  expect(stepped.map((message) => [message.origin.step, message.parts[0]?.text])).toEqual([
+    [1, "What is in dot.png?"],
+    [2, "Looking at it."],
+    [3, "A single dot."],
+  ]);
+  expect(messages.flatMap((message) => message.parts.map((part) => part.type))).toEqual(
+    messages.flatMap((message) => message.parts.map(() => "text")),
+  );
+}, 60_000);

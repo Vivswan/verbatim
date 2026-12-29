@@ -46,7 +46,7 @@ test("the result names the settled version, the session's files, and the workspa
   const withCwd = {
     ...FRESH.trajectory,
     trajectories: [
-      { ...root, trajectory: { ...root?.trajectory, environments: [{ cwd: "/from/atif" }] } },
+      { ...root, trajectory: { ...root?.trajectory, environments: [{ cwd: "/from/atif/" }] } },
     ],
   } as typeof FRESH.trajectory;
   const cwdPath = join(fx.work, "with-cwd.atif.jsonl");
@@ -55,6 +55,9 @@ test("the result names the settled version, the session's files, and the workspa
   const given = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w" });
   const fromTrajectory = await to({ harness: example, atif: cwdPath, home });
   const fromProcess = await to({ harness: example, atif: fx.atif("fresh"), home });
+  // The caller's spelling reaches the writer as it is, under `request` as under `to`: a writer that holds the
+  // recorded cwd against the claimed one compares the two strings, so a path is never resolved on its way.
+  const slashed = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w/" });
 
   expect(given).toEqual({
     harness: { name: "example", version: "1.0.0" },
@@ -63,8 +66,10 @@ test("the result names the settled version, the session's files, and the workspa
     workspace: { path: "/w", source: "given" },
     dropped: [],
   });
-  expect(fromTrajectory.workspace).toEqual({ path: "/from/atif", source: "trajectory" });
+  // The recorded cwd reaches the writer as recorded, its separator included, as the caller's spelling does.
+  expect(fromTrajectory.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
   expect(fromProcess.workspace).toEqual({ path: process.cwd(), source: "process" });
+  expect(slashed.workspace).toEqual({ path: "/w/", source: "given" });
   expect(existsSync(given.paths[0] ?? "")).toBe(true);
 });
 

@@ -6,16 +6,14 @@ import {
   parseHarnessRef,
   printHarnessRef,
   resolveHarness,
-  type ToResult,
   to,
-  UnsupportedFieldsError,
   type WorkspaceSource,
 } from "../../api/index.ts";
-import { messageOf } from "../../shared/error.ts";
 import { labelOf } from "../app/help.ts";
-import { EXIT_DRIFT, EXIT_OK } from "../app/records.ts";
+import { EXIT_OK } from "../app/records.ts";
 import {
   action,
+  dropUnsupportedOption,
   type FlagsOf,
   harnessArgument,
   isolateOption,
@@ -23,7 +21,6 @@ import {
   reportDropped,
 } from "../app/util.ts";
 
-const DROP_FLAG = "--drop-unsupported";
 // How the summary line says where the workspace came from.
 const SOURCES: Readonly<Record<WorkspaceSource, string>> = {
   given: "given",
@@ -45,48 +42,27 @@ function line() {
       "--workspace <dir>",
       "the session's cwd (default: the trajectory's, else the process's)",
     )
-    .option(DROP_FLAG, "drop what the store cannot carry, each dropped path listed on stderr")
+    .addOption(dropUnsupportedOption())
     .addOption(isolateOption("the profile built on first use"));
 }
 
-/**
- * A failed write as the command reports it: the store's refusal with the flag that drops; anything else, a failure
- * after the drop included, is the action's to print, the dropped fields first.
- *
- * @returns exit 1
- * @throws the error, when it is not the store's refusal
- */
-function failed(error: unknown, label: string): number {
-  if (!(error instanceof UnsupportedFieldsError)) throw error;
-
-  process.stderr.write(
-    `${label}: ${messageOf(error)}\n${label}: ${DROP_FLAG} drops them, writes the session, and lists each dropped path\n`,
-  );
-  return EXIT_DRIFT;
-}
-
 // The harness settles inside the action, after commander has read the whole line, so a wrong flag is named before
-// any binary is probed.
+// any binary is probed; the store's refusal is the action's to print, with the flag that drops.
 async function runTo(
   text: string,
   flags: FlagsOf<typeof line>,
   command: CommandUnknownOpts,
 ): Promise<number> {
   const harness = await resolveHarness({ harness: parseHarnessRef(text) });
-  let result: ToResult;
-  try {
-    result = await to({
-      harness,
-      atif: flags.atif,
-      home: flags.home,
-      workspace: flags.workspace,
-      dropUnsupported: flags.dropUnsupported === true,
-      isolate: flags.isolate,
-      notice,
-    });
-  } catch (error) {
-    return failed(error, labelOf(command));
-  }
+  const result = await to({
+    harness,
+    atif: flags.atif,
+    home: flags.home,
+    workspace: flags.workspace,
+    dropUnsupported: flags.dropUnsupported === true,
+    isolate: flags.isolate,
+    notice,
+  });
 
   reportDropped(labelOf(command), result.dropped);
   process.stdout.write(

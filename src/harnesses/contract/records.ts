@@ -152,6 +152,15 @@ export interface UnsupportedField {
   readonly why: string;
 }
 
+/** The element each list lost in a strip: the list's keys, JSON-spelled, to the indices on the document given. */
+export type Removed = ReadonlyMap<string, ReadonlySet<number>>;
+
+/** A document less some fields, and what each of its lists lost, as `keysBefore` reads a path on it back. */
+export interface Stripped {
+  readonly document: AtifTrajectory;
+  readonly removed: Removed;
+}
+
 // One reason of a fold: the keys under the folded field it was named at (none at the field itself), and why.
 interface FoldReason {
   readonly at: readonly FieldKey[];
@@ -894,13 +903,16 @@ function keysOfPaths(document: AtifTrajectory, paths: readonly string[]): FieldK
   return [...byKeys.values()];
 }
 
-// The document without the fields `keyed` names, and the element each list lost by its index on the document given:
-// an element named outright, a trajectory record whole, and the extension records of a record gone, judged on the
-// stripped list (a record whose link went in the same pass stays).
-function strip(
-  document: AtifTrajectory,
-  keyed: readonly (readonly FieldKey[])[],
-): { readonly document: AtifTrajectory; readonly removed: Map<string, Set<number>> } {
+/**
+ * The document without the fields at `paths`, each spelled as a writer's refusal spells it, and the element each
+ * list lost by its index on `document`: an element named outright, a trajectory record whole, and the extension
+ * records of a record gone, judged on the stripped list (a record whose link went in the same pass stays). A field
+ * named twice drops once, a path that names nothing drops nothing, and an `extensions` map left empty goes.
+ *
+ * @throws {Error} a path is not in the grammar
+ */
+export function stripFields(document: AtifTrajectory, paths: readonly string[]): Stripped {
+  const keyed = keysOfPaths(document, paths);
   const removed = new Map<string, Set<number>>();
   const remove = (list: readonly FieldKey[], index: number) => {
     const key = JSON.stringify(list);
@@ -927,14 +939,12 @@ function strip(
 }
 
 /**
- * The document without the fields at `paths`, each spelled as a writer's refusal spells it; a field named twice
- * drops once, a path that names nothing drops nothing, an `extensions` map left empty goes, and a trajectory
- * record dropped whole takes its extension records with it unless a surviving record carries its id.
+ * The document `stripFields` leaves, the one given when `paths` is empty.
  *
  * @throws {Error} a path is not in the grammar
  */
 export function withoutFields(document: AtifTrajectory, paths: readonly string[]): AtifTrajectory {
-  return paths.length === 0 ? document : strip(document, keysOfPaths(document, paths)).document;
+  return paths.length === 0 ? document : stripFields(document, paths).document;
 }
 
 /**
@@ -972,16 +982,33 @@ export function withDropped(error: unknown, dropped: readonly UnsupportedField[]
   return Object.assign(error, { dropped });
 }
 
-/** What a write less the writer's refusal came to: the files, the document as written, and the fields dropped. */
+/**
+ * What a write less the writer's refusal came to: the files, the document as written, the fields dropped, and the
+ * element each list lost, which `keysBefore` reads a path on the document as written back through.
+ */
 export interface DroppedWrite {
   readonly written: SessionFiles;
   readonly document: SessionDocument;
   readonly dropped: readonly UnsupportedField[];
+  readonly removed: Removed;
+}
+
+// The write as the writer takes it, whole: nothing dropped, nothing removed.
+async function writeWhole(
+  plugin: Pick<Harness, "session">,
+  document: SessionDocument,
+  profile: Profile,
+  target: SessionTarget,
+): Promise<DroppedWrite> {
+  const written = await plugin.session.write(document, profile, target);
+
+  return { written, document, dropped: [], removed: new Map() };
 }
 
 /**
  * Write the document through the store less what its writer refuses: whole when the writer takes it, else less
- * exactly the paths the refusal named, the one drop `to --drop-unsupported`, `request --live`, and the build share.
+ * exactly the paths the refusal named, the one drop `to` and `request` take with `--drop-unsupported` and the build
+ * shares.
  *
  * @throws {Error} the writer's defect: a refusal naming a path the document does not hold, before any drop
  * @throws {WriteAfterDropError} the write less the dropped fields failed, a second refusal as the writer's defect
@@ -995,9 +1022,7 @@ export async function writeLessRefused(
 ): Promise<DroppedWrite> {
   let refusal: UnsupportedFieldsError;
   try {
-    const written = await plugin.session.write(document, profile, target);
-
-    return { written, document, dropped: [] };
+    return await writeWhole(plugin, document, profile, target);
   } catch (error) {
     if (!(error instanceof UnsupportedFieldsError)) throw error;
     refusal = error;
@@ -1012,11 +1037,12 @@ export async function writeLessRefused(
     );
   }
 
-  const reduced = { ...document, trajectory: withoutFields(document.trajectory, refusal.paths) };
+  const { document: trajectory, removed } = stripFields(document.trajectory, refusal.paths);
+  const reduced = { ...document, trajectory };
   try {
     const written = await plugin.session.write(reduced, profile, target);
 
-    return { written, document: reduced, dropped: refusal.fields };
+    return { written, document: reduced, dropped: refusal.fields, removed };
   } catch (error) {
     const message =
       error instanceof UnsupportedFieldsError
@@ -1024,6 +1050,25 @@ export async function writeLessRefused(
         : messageOf(error);
     throw new WriteAfterDropError(refusal.fields, error, message);
   }
+}
+
+/**
+ * The session written as `to` writes it, the one rule `to` and `request` share: the writer's own refusal, or with
+ * `drop` the fields it refused dropped first, through `writeLessRefused`.
+ *
+ * @throws {UnsupportedFieldsError} the writer refused and dropping was not asked for; nothing is written
+ * @throws as `writeLessRefused` otherwise
+ */
+export function writeSession(
+  plugin: Pick<Harness, "name" | "session">,
+  document: SessionDocument,
+  profile: Profile,
+  target: SessionTarget,
+  drop: boolean,
+): Promise<DroppedWrite> {
+  return drop
+    ? writeLessRefused(plugin, document, profile, target)
+    : writeWhole(plugin, document, profile, target);
 }
 
 // Each trajectory record's header as the ATIF layer derives it from the steps and the lineage alone, by index; a
@@ -1405,30 +1450,39 @@ export function foldEmptied(
 }
 
 /**
- * The keys on the document before `removed` left it of a path on the document after: each index counts the
- * elements the list kept before it. `removed` maps a list's keys, JSON-spelled, to the indices dropped from it.
+ * The keys on the document before `removed` left it of a path on the document after, as a function prepared once
+ * for every path read through one removal: each index counts the elements the list kept before it, so every
+ * element removed at or before its place moves it one on. `removed` maps a list's keys, JSON-spelled, to the
+ * indices dropped from it.
  */
-export function keysBefore(
-  removed: Map<string, Set<number>>,
-  keys: readonly FieldKey[],
-): FieldKey[] {
-  const before: FieldKey[] = [];
-  for (const key of keys) {
-    if (typeof key !== "number") {
-      before.push(key);
-      continue;
+export function keysBeforeRemoval(removed: Removed): (keys: readonly FieldKey[]) => FieldKey[] {
+  const ascending = new Map(
+    [...removed].map(([list, lost]) => [list, [...lost].toSorted((a, b) => a - b)]),
+  );
+
+  return (keys) => {
+    const before: FieldKey[] = [];
+    for (const key of keys) {
+      if (typeof key !== "number") {
+        before.push(key);
+        continue;
+      }
+
+      let index = key;
+      for (const gone of ascending.get(JSON.stringify(before)) ?? []) {
+        if (gone > index) break;
+        index += 1;
+      }
+      before.push(index);
     }
 
-    const lost = removed.get(JSON.stringify(before)) ?? new Set<number>();
-    let index = -1;
-    for (let kept = -1; kept < key; ) {
-      index += 1;
-      if (!lost.has(index)) kept += 1;
-    }
-    before.push(index);
-  }
+    return before;
+  };
+}
 
-  return before;
+/** `keysBeforeRemoval` for one path. */
+export function keysBefore(removed: Removed, keys: readonly FieldKey[]): FieldKey[] {
+  return keysBeforeRemoval(removed)(keys);
 }
 
 /**
@@ -1531,15 +1585,13 @@ export function refusalOf(
         path: pathOfKeys(document, onDocument[index] as FieldKey[]),
       })),
     );
-    const next = strip(
+    const next = stripFields(
       current,
-      keysOfPaths(
-        current,
-        found.map((field) => field.path),
-      ),
+      found.map((field) => field.path),
     );
     const earlier = before;
-    before = (keys) => earlier(keysBefore(next.removed, keys));
+    const translate = keysBeforeRemoval(next.removed);
+    before = (keys) => earlier(translate(keys));
     current = next.document;
   }
 
