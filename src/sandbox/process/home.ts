@@ -2,13 +2,12 @@
 // under it, the OS home's config dir, and the workspace, with the placement files laid in. Disposed whole, and
 // removed too when laying fails.
 
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Placement } from "../../harnesses/contract/records.ts";
-import type { ProbeFile } from "../../profile/probe/runner/records.ts";
 import { within } from "../../shared/fs.ts";
-import type { HomeLayout, SandboxPaths } from "./records.ts";
+import type { HomeLayout, Laid, SandboxPaths } from "./records.ts";
 import { resolveInside } from "./util.ts";
 
 const ROOT_PREFIX = "verbatim-sandbox-";
@@ -42,20 +41,35 @@ function pathsUnder(
   };
 }
 
-function targetOf(paths: SandboxPaths, file: ProbeFile): string {
-  const target = resolveInside(paths[file.root], file.path);
+function targetOf(paths: SandboxPaths, entry: Laid): string {
+  const target = resolveInside(paths[entry.root], entry.path);
   if (target === undefined) {
-    throw new Error(`placement file ${JSON.stringify(file.path)} escapes its ${file.root}`);
+    throw new Error(`placement path ${JSON.stringify(entry.path)} escapes its ${entry.root}`);
   }
 
   return target;
 }
 
-async function lay(paths: SandboxPaths, files: readonly ProbeFile[]): Promise<void> {
-  for (const file of files) {
-    const target = targetOf(paths, file);
+// A later entry at a path replaces a file or a link laid there before, whatever kind each is, so the last one laid
+// wins as the layout orders them; a link is made as given and never followed here; a file gets its mode after the
+// write, since the umask would take bits from one written with it.
+async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void> {
+  for (const entry of entries) {
+    const target = targetOf(paths, entry);
+    if (entry.kind === "directory") {
+      await mkdir(target, { recursive: true });
+      continue;
+    }
+
     await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, file.text);
+    await rm(target, { force: true });
+    if (entry.kind === "link") {
+      await symlink(entry.link, target);
+      continue;
+    }
+
+    await writeFile(target, entry.bytes);
+    await chmod(target, entry.mode);
   }
 }
 
@@ -70,7 +84,7 @@ async function lay(paths: SandboxPaths, files: readonly ProbeFile[]): Promise<vo
 export async function makeHome(
   layout: HomeLayout,
   homeUnder: (osHome: string) => string,
-  files: (placement: Placement) => readonly ProbeFile[],
+  files: (placement: Placement) => readonly Laid[],
 ): Promise<SandboxHome> {
   const root = await realpath(await mkdtemp(join(tmpdir(), ROOT_PREFIX)));
   await using stack = new AsyncDisposableStack();

@@ -1,9 +1,13 @@
 // The probe's step vocabulary: what the runner feeds a harness and what it scripts the recorder to answer. Every
-// harness supplies its own suites, with its own tool names and files, so they are data and this file holds only
-// their shape.
+// harness supplies its own suites, with its own tool names and files, so they are data and this file holds their
+// shape, and the one conversion of a suite's file into what the sandbox lays.
 
 import type { Placement, PlacementPath, Turn } from "../../../harnesses/contract/records.ts";
+import type { LaidFile } from "../../../sandbox/process/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
+
+// The mode a suite's file is laid with: a plain file's.
+const TEXT_MODE = 0o644;
 
 /** What the harness must send back after running the scripted tool call; a mismatch fails the probe. */
 export interface ToolCallExpectation {
@@ -45,4 +49,15 @@ export interface ProbeSuite {
   readonly name: string;
   readonly steps: readonly ProbeStep[];
   files(placement: Placement): readonly ProbeFile[];
+}
+
+/** A suite's file as the sandbox lays it: its text as UTF-8 bytes, with a plain file's mode. */
+export function laidText(file: ProbeFile): LaidFile {
+  return {
+    kind: "file",
+    root: file.root,
+    path: file.path,
+    bytes: Buffer.from(file.text),
+    mode: TEXT_MODE,
+  };
 }

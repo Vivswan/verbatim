@@ -42,6 +42,7 @@ import {
   requestOf,
 } from "../../../src/harnesses/example/request/request.ts";
 import { locate } from "../../../src/harnesses/example/session/locate.ts";
+import { laidText } from "../../../src/profile/probe/runner/records.ts";
 import type { Fence } from "../../../src/profile/store/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import type { FenceChoice } from "../../../src/sandbox/fence/select/records.ts";
@@ -70,7 +71,8 @@ const HELLO: Turn = { type: "user", text: "--hello: say hello." };
 const NOTES_QUESTION: Turn = { type: "user", text: "What does notes.txt say?" };
 const COMPACT: Turn = { type: "compact" };
 const BINARY = (await example.launch.binary()) ?? { path: "", version: EXAMPLE_VERSION };
-const FILES = (placement: Placement) => probe.flatMap((suite) => suite.files(placement));
+const FILES = (placement: Placement) =>
+  probe.flatMap((suite) => suite.files(placement)).map(laidText);
 const PROFILE = exampleProfile();
 
 function options(fence: FenceChoice, notices: string[]): SandboxOptions {

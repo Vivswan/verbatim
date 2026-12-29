@@ -2,8 +2,13 @@
 // leaves behind. The inner program's input and result are here too, since both sides of that process boundary
 // read the same two records.
 
-import type { Binary, Harness, Placement, Turn } from "../../harnesses/contract/records.ts";
-import type { ProbeFile } from "../../profile/probe/runner/records.ts";
+import type {
+  Binary,
+  Harness,
+  Placement,
+  PlacementPath,
+  Turn,
+} from "../../harnesses/contract/records.ts";
 import type { Fence } from "../../profile/store/records.ts";
 import type { ScriptedTurn } from "../../recorder/records.ts";
 import type { FenceChoice, NetworkCheck } from "../fence/select/records.ts";
@@ -14,6 +19,27 @@ import type { FenceChoice, NetworkCheck } from "../fence/select/records.ts";
  * named, so a file laid under the OS home's default tree never reaches it.
  */
 export type HomeLayout = "default" | "apart";
+
+/** A file laid under a root of the placement: its bytes, and its permission bits. */
+export interface LaidFile extends PlacementPath {
+  readonly kind: "file";
+  readonly bytes: Uint8Array;
+  readonly mode: number;
+}
+
+/** A symlink laid under a root of the placement: its text, relative to its own directory, since its target is laid too. */
+export interface LaidLink extends PlacementPath {
+  readonly kind: "link";
+  readonly link: string;
+}
+
+/** A directory laid under a root of the placement on its own, since nothing under it would make it. */
+export interface LaidDirectory extends PlacementPath {
+  readonly kind: "directory";
+}
+
+/** One path the sandbox lays before the harness starts: a file, a symlink, or an empty directory. */
+export type Laid = LaidFile | LaidLink | LaidDirectory;
 
 /** What a sandbox is opened with. */
 export interface SandboxOptions {
@@ -29,8 +55,8 @@ export interface SandboxOptions {
   /** The model id the plug-in's environment asks for. */
   readonly model: string;
 
-  /** The files laid under the placement's roots before the plug-in's seed, given the directories made. */
-  files(placement: Placement): readonly ProbeFile[];
+  /** The entries laid under the placement's roots before the plug-in's seed, given the directories made: files, links, and empty directories. */
+  files(placement: Placement): readonly Laid[];
 
   /** Environment laid over the plug-in's own, for the switches a probe sets (a compaction limit, say). */
   readonly env: Readonly<Record<string, string>>;

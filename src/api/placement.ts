@@ -1,18 +1,19 @@
 // The placement a request runs in: three roots, the harness home, the OS home the harness reads `~/...` paths by,
 // and the workspace, each the caller's when named and a temp directory otherwise; what a live run lays from it
-// into the sandbox; and where the sandbox lays the harness home. The paths read under the homes are the plug-in's
-// list alone, so nothing else under a caller's real home is ever opened.
-import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+// into the sandbox; and where the sandbox lays the harness home. Under the homes, the plug-in's listed paths alone
+// are read, and what a link under the workspace or a listed path points at, so nothing else under a caller's real
+// home is ever opened.
+import { constants, type Dirent, type Stats } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { join, posix, relative, resolve, sep } from "node:path";
 import {
   type HomeRoot,
   isDefaultLayout,
   type Placement,
   type Harness as Plugin,
 } from "../harnesses/contract/records.ts";
-import type { ProbeFile } from "../profile/probe/runner/records.ts";
-import type { HomeLayout } from "../sandbox/process/records.ts";
+import type { HomeLayout, Laid, LaidFile } from "../sandbox/process/records.ts";
 import { isMissing, within } from "../shared/fs.ts";
 
 const ROOT_NAMES: Readonly<Record<keyof Placement, string>> = {
@@ -21,36 +22,144 @@ const ROOT_NAMES: Readonly<Record<keyof Placement, string>> = {
   workspace: "workspace",
 };
 
+// The errors by which a link reaches nothing: no target, a file where a directory was needed, a loop of links.
+const UNREACHED = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
+
 /** The roots a caller names for a request; the rest are made. */
 export type GivenPlacement = Partial<Record<keyof Placement, string>>;
 
-/** One file read under a plug-in's placement path: which entry of the list it came from, and where under that entry. */
+/** One path laid from a plug-in's placement entry: which entry of the list, and the path under it (empty for the entry itself). */
 interface ReadEntry {
   readonly index: number;
-  readonly within: string;
-  readonly text: string;
+  readonly laid: Laid;
 }
 
-// Every regular file under `dir`, as placement files of `root` by their paths under it.
-async function filesUnder(root: keyof Placement, dir: string): Promise<ProbeFile[]> {
-  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
-  const files: ProbeFile[] = [];
+/** One tree being laid: the root it lays under, its real root, the real path of every directory the walk is in, and where its entries go. */
+interface Walk {
+  readonly root: keyof Placement;
+  readonly real: string;
+  readonly inside: readonly string[];
+  readonly into: Laid[];
+}
 
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
-    files.push({
-      root,
-      path: relative(dir, path).split(sep).join("/"),
-      text: await readFile(path, "utf8"),
-    });
+/** One directory on the walk's descent: its path as walked, through links, the path it lays under, and its real path. */
+interface Level {
+  readonly dir: string;
+  readonly at: string;
+  readonly real: string;
+}
+
+// Name order by code unit, so a layout reads the same on every file system.
+function byName(a: Dirent, b: Dirent): number {
+  if (a.name === b.name) return 0;
+
+  return a.name < b.name ? -1 : 1;
+}
+
+// Whether entering the directory at `real` leads the walk back into its own descent: it is, or holds, a directory the
+// walk is inside. Every path here is canonical, so the test is by prefix, and it runs before the directory is opened.
+function closesCycle(walk: Walk, real: string): boolean {
+  return walk.inside.some((inside) => within(real, inside));
+}
+
+// The text of a link laid at `at` that reaches `target`, both paths under one root: relative, since the root moves.
+function linkTo(at: string, target: string): string {
+  const text = posix.relative(posix.dirname(`/${at}`), `/${target}`);
+
+  return text === "" ? "." : text;
+}
+
+// The real path at `path`, or nothing for a link that reaches no file or directory.
+async function realpathOrNothing(path: string): Promise<string | undefined> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && UNREACHED.has(String(error.code))) {
+      return undefined;
+    }
+
+    throw error;
+  }
+}
+
+// The regular file at `path`, which `info` describes, laid at `at`: its bytes and its permission bits, the owner's
+// read and write bits among them, since the copy's owner is who reads it, a launcher rewrites a laid config, and
+// the tree goes with the run.
+async function laidFile(
+  root: keyof Placement,
+  path: string,
+  at: string,
+  info: Stats,
+): Promise<LaidFile> {
+  const mode = (info.mode & 0o777) | constants.S_IRUSR | constants.S_IWUSR;
+
+  return { kind: "file", root, path: at, bytes: await readFile(path), mode };
+}
+
+// The link at `path`, laid at `at`: the same link, relative, for a target in the tree, so a harness that tells a
+// link from a file sees what the caller has; what it points at for a target outside, since the outside is not
+// laid. One that reaches nothing, or reaches what is never laid (a socket, a fifo), lays nothing: nothing stands
+// behind it to lay, and a laid link would carry a launcher's write out of the sandbox. The target is read through
+// the link's own path, since the resolved one is a decoded string and a name need not be UTF-8; it serves identity.
+async function laidLink(walk: Walk, path: string, at: string): Promise<void> {
+  const target = await realpathOrNothing(path);
+  if (target === undefined) return;
+
+  const info = await stat(path);
+  if (!info.isDirectory() && !info.isFile()) return;
+
+  if (within(walk.real, target)) {
+    const under = relative(walk.real, target).split(sep).join("/");
+    walk.into.push({ kind: "link", root: walk.root, path: at, link: linkTo(at, under) });
+    return;
   }
 
-  return files;
+  if (info.isDirectory()) return entriesUnder(walk, { dir: path, at, real: target });
+  walk.into.push(await laidFile(walk.root, path, at, info));
+}
+
+// What `entry` of `level` lays: a link by its target, a directory whole (its real path the level's plus its name,
+// since it is no link), a file as it is; anything else (a socket, a fifo) nothing.
+async function laidEntry(walk: Walk, level: Level, entry: Dirent): Promise<void> {
+  const path = join(level.dir, entry.name);
+  const at = level.at === "" ? entry.name : `${level.at}/${entry.name}`;
+  if (entry.isSymbolicLink()) return laidLink(walk, path, at);
+  if (entry.isDirectory()) {
+    return entriesUnder(walk, { dir: path, at, real: join(level.real, entry.name) });
+  }
+  if (entry.isFile()) walk.into.push(await laidFile(walk.root, path, at, await stat(path)));
+}
+
+// The entries of the directory at `level`, in name order; the directory itself when nothing under it is laid,
+// since nothing else would make it, the root excepted, which whoever asked for the tree makes. A directory that
+// closes a cycle is refused by the path that reached it, before it is opened.
+async function entriesUnder(walk: Walk, level: Level): Promise<void> {
+  if (closesCycle(walk, level.real)) {
+    throw new Error(`${level.dir} is a symlink cycle: it leads back into a directory above it`);
+  }
+
+  const below: Walk = { ...walk, inside: [...walk.inside, level.real] };
+  const before = walk.into.length;
+  for (const entry of (await readdir(level.dir, { withFileTypes: true })).sort(byName)) {
+    await laidEntry(below, level, entry);
+  }
+
+  if (walk.into.length === before && level.at !== "") {
+    walk.into.push({ kind: "directory", root: walk.root, path: level.at });
+  }
+}
+
+// Everything under `dir`, whose real path is `real`, laid under `root` by its path under `dir`, as `laidEntry` has
+// each entry.
+async function treeUnder(root: keyof Placement, dir: string, real: string): Promise<Laid[]> {
+  const into: Laid[] = [];
+  await entriesUnder({ root, real, inside: [], into }, { dir, at: "", real });
+
+  return into;
 }
 
 // What stands at a path: its stat, or nothing when the path or one of its parents is missing.
-async function statOrNothing(path: string): Promise<Awaited<ReturnType<typeof stat>> | undefined> {
+async function statOrNothing(path: string): Promise<Stats | undefined> {
   try {
     return await stat(path);
   } catch (error) {
@@ -59,20 +168,23 @@ async function statOrNothing(path: string): Promise<Awaited<ReturnType<typeof st
   }
 }
 
-async function readEntry(
-  index: number,
-  root: HomeRoot,
-  base: string,
-  path: string,
-): Promise<ReadEntry[]> {
+// A plug-in's listed path, read through its links, since it names a file or a directory and is no entry of a tree:
+// a directory whole, or itself when nothing under it is laid; a file as it is; one that reaches nothing (missing,
+// or a link on the way that resolves to nothing), and anything else, nothing. Each is laid at the entry's path,
+// the empty path here.
+async function readEntry(root: HomeRoot, base: string, path: string): Promise<Laid[]> {
   const target = join(base, path);
-  const info = await statOrNothing(target);
-  if (info === undefined) return [];
-  if (!info.isDirectory()) return [{ index, within: "", text: await readFile(target, "utf8") }];
+  const reached = await realpathOrNothing(target);
+  if (reached === undefined) return [];
 
-  const files = await filesUnder(root, target);
+  const info = await stat(target);
+  if (info.isFile()) return [await laidFile(root, target, "", info)];
+  if (!info.isDirectory()) return [];
 
-  return files.map((file) => ({ index, within: file.path, text: file.text }));
+  const laid = await treeUnder(root, target, reached);
+  if (laid.length === 0) return [{ kind: "directory", root, path: "" }];
+
+  return laid;
 }
 
 // A caller's directory is read as it is: one that is missing or not a directory is refused by its root's name.
@@ -92,37 +204,46 @@ export function layoutOf(plugin: Plugin, placement: Placement): HomeLayout {
 
 /**
  * What a live run lays from a caller's placement, as a function of the sandbox's: the workspace whole, and under
- * the homes only the paths the plug-in reads, a file as it is and a directory whole, each read at the caller's
- * placement and laid at the same entry of the sandbox's, since a path the plug-in derives from the workspace (a
- * memory file under its slug) moves with it. A path that is not there lays nothing, and nothing else under a home
- * is opened.
+ * the homes only the paths the plug-in reads, each read at the caller's placement and laid at the sandbox's same
+ * entry, so a path derived from the workspace (a memory file under its slug) moves with it. A file is its bytes and
+ * mode, a link to a path in the same tree the same link, a link out of it what it points at, an empty directory
+ * itself; a missing path lays nothing, and nothing else under a home is opened but what such a link points at.
  *
- * @throws {Error} the plug-in's list differs in shape between the two placements
+ * @throws {Error} an entry read at a plug-in's path has no path at that index for the sandbox's placement, or links
+ *   lead a tree back into itself
  */
 export async function placementLayout(
   plugin: Plugin,
   source: Placement,
-): Promise<(destination: Placement) => ProbeFile[]> {
-  const workspace = await filesUnder("workspace", source.workspace);
+): Promise<(destination: Placement) => Laid[]> {
+  const workspace = await treeUnder(
+    "workspace",
+    source.workspace,
+    await realpath(source.workspace),
+  );
   const read: ReadEntry[] = [];
   for (const [index, { root, path }] of plugin.placementPaths(source).entries()) {
-    read.push(...(await readEntry(index, root, source[root], path)));
+    for (const laid of await readEntry(root, source[root], path)) read.push({ index, laid });
   }
 
   return (destination) => {
-    const laid = plugin.placementPaths(destination);
-    const files = read.map(({ index, within, text }): ProbeFile => {
-      const at = laid[index];
+    const paths = plugin.placementPaths(destination);
+    const entries = read.map(({ index, laid }): Laid => {
+      const at = paths[index];
       if (at === undefined) {
         throw new Error(
-          `${plugin.name} lists ${laid.length} placement paths for one placement and more for another`,
+          `${plugin.name} lists ${paths.length} placement paths for one placement and more for another`,
         );
       }
 
-      return { root: at.root, path: within === "" ? at.path : `${at.path}/${within}`, text };
+      return {
+        ...laid,
+        root: at.root,
+        path: laid.path === "" ? at.path : `${at.path}/${laid.path}`,
+      };
     });
 
-    return [...workspace, ...files];
+    return [...workspace, ...entries];
   };
 }
 

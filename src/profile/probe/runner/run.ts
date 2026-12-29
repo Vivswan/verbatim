@@ -21,7 +21,7 @@ import { openSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
 import { isMissing, isPresent } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import type { Fence } from "../../store/records.ts";
-import type { ModelStep, ProbeSuite } from "./records.ts";
+import { laidText, type ModelStep, type ProbeSuite } from "./records.ts";
 import { type Segment, segmentsOf } from "./segments.ts";
 
 // What every reply reports, except the last one before a compact step, which reports the plug-in's own number.
@@ -342,7 +342,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
       homeLayout: "default",
       binary: options.binary,
       model: options.model,
-      files: suite.files,
+      files: (placement) => suite.files(placement).map(laidText),
       env: {},
       fence: options.fence,
       notice: options.notice,
