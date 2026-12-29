@@ -27,8 +27,8 @@ interface ReadEntry {
   readonly text: string;
 }
 
-// Every regular file under `dir`, as placement files of `root` by their paths under `base`.
-async function filesUnder(root: keyof Placement, base: string, dir: string): Promise<ProbeFile[]> {
+// Every regular file under `dir`, as placement files of `root` by their paths under it.
+async function filesUnder(root: keyof Placement, dir: string): Promise<ProbeFile[]> {
   const entries = await readdir(dir, { recursive: true, withFileTypes: true });
   const files: ProbeFile[] = [];
 
@@ -37,7 +37,7 @@ async function filesUnder(root: keyof Placement, base: string, dir: string): Pro
     const path = join(entry.parentPath, entry.name);
     files.push({
       root,
-      path: relative(base, path).split(sep).join("/"),
+      path: relative(dir, path).split(sep).join("/"),
       text: await readFile(path, "utf8"),
     });
   }
@@ -66,7 +66,7 @@ async function readEntry(
   if (info === undefined) return [];
   if (!info.isDirectory()) return [{ index, within: "", text: await readFile(target, "utf8") }];
 
-  const files = await filesUnder(root, target, target);
+  const files = await filesUnder(root, target);
 
   return files.map((file) => ({ index, within: file.path, text: file.text }));
 }
@@ -99,7 +99,7 @@ export async function placementLayout(
   plugin: Plugin,
   source: Placement,
 ): Promise<(destination: Placement) => ProbeFile[]> {
-  const workspace = await filesUnder("workspace", source.workspace, source.workspace);
+  const workspace = await filesUnder("workspace", source.workspace);
   const read: ReadEntry[] = [];
   for (const [index, { root, path }] of plugin.placementPaths(source).entries()) {
     read.push(...(await readEntry(index, root, source[root], path)));

@@ -2,6 +2,7 @@
 // through, or a print that spelled a ref differently from the input, would scatter the cache under names no later
 // lookup finds. The grammar's accepted and refused forms, as one case table each.
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import type {
   AtifTrajectory,
   ExtensionRecord,
@@ -16,6 +17,7 @@ import {
   fieldKeys,
   fieldPath,
   foldEmptied,
+  isDefaultLayout,
   keysBefore,
   NON_RECORD_NAMESPACE,
   parseHarnessRef,
@@ -1216,4 +1218,26 @@ test("refuseDerived takes the leaves named beneath a derived field it refuses wh
   ]);
   refuseDerived(out, given);
   expect(out.map((field) => field.path)).toEqual(["final_metrics"]);
+});
+
+const CONFIG_UNDER = (osHome: string): string => join(osHome, ".cfg");
+
+// A layout read as default when it is not starts the binary with nothing naming its home.
+const LAYOUTS: readonly [layout: string, isDefault: boolean, home: string][] = [
+  ["the plug-in's place under the OS home", true, "/run/os-home/.cfg"],
+  ["that place with a dot segment and a trailing slash", true, "/run/os-home/./.cfg/"],
+  ["a harness home beside the OS home", false, "/run/harness-home"],
+  ["a sibling of the OS home sharing its name as a prefix", false, "/run/os-home-2/.cfg"],
+  [
+    "a sibling of the plug-in's place sharing its name as a prefix",
+    false,
+    "/run/os-home/.cfg-work",
+  ],
+  ["a home nested under the plug-in's place", false, "/run/os-home/.cfg/sub"],
+];
+
+test.each(LAYOUTS)("%s is the default layout: %j", (_layout, isDefault, home) => {
+  const placement = { home, osHome: "/run/os-home", workspace: "/run/work" };
+
+  expect(isDefaultLayout(placement, CONFIG_UNDER)).toBe(isDefault);
 });
