@@ -5,6 +5,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseHarnessRef, printHarnessRef } from "../src/harnesses/contract/records.ts";
+import { messageOf } from "../src/shared/error.ts";
 import { isJsonObject } from "../src/shared/json.ts";
 
 const USAGE = "usage: bun run pins:bump <artifact directory> <pins file>";
@@ -52,7 +53,7 @@ function checked(resolved: readonly [string, string][]): void {
     try {
       parseHarnessRef(`${name}@${version}`);
     } catch (error) {
-      fail(error instanceof Error ? error.message : String(error));
+      fail(messageOf(error));
     }
   }
 }

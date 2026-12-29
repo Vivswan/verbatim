@@ -18,6 +18,7 @@ import type {
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { messageOf } from "../../../../src/shared/error.ts";
 import { PROFILE, WORKSPACE } from "../harness/fixtures.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
@@ -135,7 +136,7 @@ async function refusalOf(lines: readonly string[]): Promise<string> {
     await readLines(lines);
     return "accepted";
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return messageOf(error);
   }
 }
 

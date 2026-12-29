@@ -215,10 +215,15 @@ function argvOf(argv: readonly string[], caller: string): [string, string[]] {
   return [command, args];
 }
 
-// Neither an exit code nor a signal: the command never ran, and the result is execa's error saying why. A command
-// the timeout ended is no success, whatever it exits with on the signal.
+/** Whether execa's result says the command never ran: neither an exit code nor a signal, the result being its error. */
+export function neverRan(result: Pick<Result, "exitCode" | "signal">): boolean {
+  return result.exitCode === undefined && result.signal === undefined;
+}
+
+// A command that never ran is thrown as execa's error saying why; one the timeout ended is no success, whatever it
+// exits with on the signal.
 function collectedOf(result: SpawnOutcome): Collected {
-  if (result.exitCode === undefined && result.signal === undefined) throw result;
+  if (neverRan(result)) throw result;
 
   const code = result.timedOut ? -1 : (result.exitCode ?? -1);
 

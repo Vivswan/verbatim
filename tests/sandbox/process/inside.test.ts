@@ -26,14 +26,13 @@ test("an unknown harness comes back as a failure result with its reason, never a
       workspace: join(scratch.path, "workspace"),
     },
     logDirectory: join(scratch.path, "recorder"),
-    env: {},
     run: { turn: { type: "user", text: "hi" }, sessionId: "s", turns: [] },
   });
 
   expect(result).toEqual({
     outcome: "refused",
     os: result.os,
-    failure: "no harness named no-such-harness",
+    failure: 'unknown harness "no-such-harness"; `verbatim harnesses` lists them',
   });
   expect(result.os).not.toBe("");
 });
@@ -66,7 +65,6 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
         workspace,
       },
       logDirectory: join(scratch.path, "recorder"),
-      env: { VERBATIM_RUN_SWITCH: "on" },
       run: {
         turn: { type: "user", text: "Say hello." },
         sessionId: example.session.mint(),
@@ -83,7 +81,6 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
       TMPDIR: before.TMPDIR,
       LANG: "C.UTF-8",
       TERM: "dumb",
-      VERBATIM_RUN_SWITCH: "on",
     });
   } finally {
     for (const key of Object.keys(process.env)) delete process.env[key];

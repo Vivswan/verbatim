@@ -1,6 +1,7 @@
 // The profile of one harness version, the only thing the conversions read: made to exist by `prefetch`, read by
 // `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
 import type { HarnessRef } from "../harnesses/contract/records.ts";
+import { harnessNamed } from "../harnesses/contract/registry.ts";
 import { checkProfile, type Drift } from "../profile/build/check.ts";
 import { type PrefetchOutcome, prefetch as prefetchProfile } from "../profile/build/prefetch.ts";
 import { cacheRoot, type Profile } from "../profile/store/records.ts";
@@ -11,7 +12,6 @@ import {
   harnessId,
   heldBinary,
   type Notice,
-  pluginNamed,
   pluginOf,
   type ResolvedHarness,
   SILENT,
@@ -57,7 +57,7 @@ export interface ProfileShowOptions {
  * build failed
  */
 export async function prefetch(options: PrefetchOptions): Promise<PrefetchOutcome> {
-  return prefetchProfile(pluginNamed(options.harness.name), options.harness, {
+  return prefetchProfile(harnessNamed(options.harness.name), options.harness, {
     root: cacheRoot(process.env),
     keep: options.keep === true,
     rebuild: options.rebuild === true,

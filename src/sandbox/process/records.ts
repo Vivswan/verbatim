@@ -58,9 +58,6 @@ export interface SandboxOptions {
   /** The entries laid under the placement's roots before the plug-in's seed, given the directories made: files, links, and empty directories. */
   files(placement: Placement): readonly Laid[];
 
-  /** Environment laid over the plug-in's own, for the switches a probe sets (a compaction limit, say). */
-  readonly env: Readonly<Record<string, string>>;
-
   /** The fence to run through, or the first that works here. */
   readonly fence: FenceChoice;
 
@@ -122,7 +119,6 @@ export interface InsideInput {
   readonly fence: Fence;
   readonly paths: SandboxPaths;
   readonly logDirectory: string;
-  readonly env: Readonly<Record<string, string>>;
   readonly run: RunInput;
   readonly callsBefore: number;
 }

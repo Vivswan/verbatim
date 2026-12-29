@@ -343,7 +343,6 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
       binary: options.binary,
       model: options.model,
       files: (placement) => suite.files(placement).map(laidText),
-      env: {},
       fence: options.fence,
       notice: options.notice,
     }),

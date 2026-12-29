@@ -1,7 +1,7 @@
 // `from`: a session in a harness home in, the ATIF document out. The session store is the harness's, not a
 // version's, so the plug-in alone reads it: no binary is needed, and a version in the reference is not consulted.
 import type { HarnessRef, SessionDocument } from "../harnesses/contract/records.ts";
-import { pluginNamed } from "./harnesses.ts";
+import { harnessNamed } from "../harnesses/contract/registry.ts";
 
 /**
  * What `from` reads: the harness whose store the home holds, and the session id. Absent, the harness's own rule
@@ -20,7 +20,7 @@ export interface FromOptions {
  * store cannot be read
  */
 export async function from(options: FromOptions): Promise<SessionDocument> {
-  const plugin = pluginNamed(options.harness.name);
+  const plugin = harnessNamed(options.harness.name);
   const id = options.id ?? plugin.session.pick(options.home);
   const document = await plugin.session.read(options.home, id);
   if (document === undefined) {

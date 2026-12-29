@@ -198,8 +198,14 @@ export type Turn = UserTurn | Compaction;
 
 /** A harness binary on disk and the version it reports. */
 export interface Binary {
+  /** Where it is, as found on PATH or as fetched. */
   readonly path: string;
+
+  /** The version it reports. */
   readonly version: string;
+
+  /** The directory it reads its own files from, when the plug-in knows the layout; a fence mounts it whole. */
+  readonly root?: string;
 }
 
 /**
@@ -429,6 +435,19 @@ export function parseHarnessRef(text: string): HarnessRef {
 /** Print a reference in the CLI grammar, the inverse of `parseHarnessRef`. */
 export function printHarnessRef(ref: HarnessRef): string {
   return ref.version === undefined ? ref.name : `${ref.name}@${ref.version}`;
+}
+
+/**
+ * The version a reference naming none means: the installed binary's.
+ *
+ * @throws {Error} no binary is installed, naming the `<name>@<version>` form to use instead
+ */
+export function installedVersion(ref: HarnessRef, installed: Binary | undefined): string {
+  if (installed === undefined) {
+    throw new Error(`no installed ${ref.name} binary; name a version as ${ref.name}@<version>`);
+  }
+
+  return installed.version;
 }
 
 function wholeTokens(tokens: number): TokensBeforeCompact {

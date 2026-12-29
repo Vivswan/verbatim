@@ -716,7 +716,6 @@ async function writerGaps(
     binary: input.binary,
     model,
     files: () => [],
-    env: {},
     fence: input.fence,
     notice: input.notice,
   });

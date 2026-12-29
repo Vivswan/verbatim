@@ -414,7 +414,6 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       binary,
       model: settings.model,
       files,
-      env: {},
       fence,
       notice,
     }),

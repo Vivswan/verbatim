@@ -33,7 +33,6 @@ const QUIET_VARIABLES: Readonly<Record<string, string>> = {
   CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
   DO_NOT_TRACK: "1",
   IS_SANDBOX: "1",
-  TERM: "dumb",
 };
 const AUTH_TOKEN = "verbatim-probe";
 const HEADLESS_ARGS = [

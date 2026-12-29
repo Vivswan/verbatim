@@ -7,7 +7,8 @@
 // each pass a probe that still ran.
 //
 // A fence that mounted a fetched codex's bin/ alone would leave the ripgrep and the resources it reads beside
-// itself outside the container.
+// itself outside the container; one that mounted an npm launcher's package alone would leave the platform package
+// it resolves outside; one that took any package.json above a binary as its package would mount a home.
 import { expect, test } from "bun:test";
 import {
   existsSync,
@@ -20,8 +21,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { packageDirectorySync } from "package-directory";
 import type {
+  Binary,
   Harness,
   Placement,
   SessionDocument,
@@ -54,6 +55,7 @@ import {
   type Sandbox,
 } from "../../../src/sandbox/process/run.ts";
 import { packageRoot } from "../../../src/sandbox/process/util.ts";
+import { within } from "../../../src/shared/fs.ts";
 import {
   documentWith,
   exampleProfile,
@@ -82,7 +84,6 @@ function options(fence: FenceChoice, notices: string[]): SandboxOptions {
     binary: BINARY,
     model: MODEL,
     files: FILES,
-    env: {},
     fence,
     notice: (line) => notices.push(line),
   };
@@ -349,56 +350,120 @@ test("a result that fits its fence is accepted: a passing control under a fence,
   expect(insideResultOf(RAN_BARE, "none").outcome).toBe("ran");
 });
 
-// A temp dir inside an npm project, through a link too, would hand every lookup below that project instead of the
-// tree laid out here; the mount logic resolves the real path first, so the condition does the same.
-const ENCLOSED = packageDirectorySync({ cwd: realpathSync(tmpdir()) }) !== undefined;
+function binaryAt(path: string, root?: string): Binary {
+  return root === undefined ? { path, version: "1" } : { path, version: "1", root };
+}
 
-test.skipIf(ENCLOSED)(
-  "a fenced run mounts the binary's whole npm package read-only, through the top link too, a writable cache inside it staying writable; a binary in no package brings its directory, one under a mount already there nothing (skipped inside an npm project)",
+// A system temp directory inside this checkout puts every layout below under the package root, which the fence
+// rightly covers once, so the layouts are not observable there.
+const INSIDE_PACKAGE = within(packageRoot(), realpathSync(tmpdir()));
+
+test.skipIf(INSIDE_PACKAGE)(
+  "a fenced run mounts the binary's install by its layout: a declared root; an npm package and the optional dependencies installed for it; else its directory, or the file alone in an image bin directory; a cache inside stays writable",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-mounts-test-"));
+    const real = realpathSync(scratch.path);
     const root = join(scratch.path, "root");
     const into = join(scratch.path, "into");
-    const bin = join(into, "package", "vendor", "t", "bin");
+    const vendor = join(into, "package", "vendor", "t");
     const alone = join(scratch.path, "alone");
     const work = join(scratch.path, "work");
+    const modules = join(scratch.path, "lib", "node_modules");
+    const launcher = join(modules, "@example", "launcher");
+    const store = join(scratch.path, "store", "launcher-plat");
+    const tool = join(modules, "tool");
+    const nested = join(tool, "node_modules", "@example", "nested");
     mkdirSync(join(root, "inside"), { recursive: true });
-    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(vendor, "bin"), { recursive: true });
     mkdirSync(alone);
     mkdirSync(join(work, "tools"), { recursive: true });
+    mkdirSync(join(launcher, "bin"), { recursive: true });
+    mkdirSync(store, { recursive: true });
+    mkdirSync(join(tool, "bin"), { recursive: true });
     writeFileSync(join(into, "package", "package.json"), "{}\n");
-    writeFileSync(join(bin, "codex"), "");
+    writeFileSync(join(vendor, "bin", "codex"), "");
     symlinkSync(join("package", "vendor", "t", "bin", "codex"), join(into, "codex"));
     writeFileSync(join(alone, "claude"), "");
     writeFileSync(join(root, "inside", "tool"), "");
     writeFileSync(join(work, "package.json"), "{}\n");
     writeFileSync(join(work, "tools", "claude"), "");
-    const real = realpathSync(scratch.path);
+    // An npm launcher as its package declares it: one optional dependency per platform, the host's installed beside
+    // it, here through a link as pnpm lays it, the others absent.
+    const optionalDependencies = {
+      "@example/launcher-plat": "1.0.0",
+      "@example/launcher-other": "1.0.0",
+    };
+    writeFileSync(join(launcher, "package.json"), JSON.stringify({ optionalDependencies }));
+    writeFileSync(join(launcher, "bin", "launcher.js"), "");
+    writeFileSync(join(store, "package.json"), "{}\n");
+    symlinkSync(store, join(modules, "@example", "launcher-plat"));
+    writeFileSync(join(tool, "package.json"), "{}\n");
+    writeFileSync(join(tool, "bin", "tool"), "");
+    // A launcher nested under another package, its platform package hoisted to the top, where node finds its
+    // manifest; a nearer directory of that name without one is not the package.
+    mkdirSync(join(nested, "bin"), { recursive: true });
+    mkdirSync(join(nested, "node_modules", "@example", "nested-plat"), { recursive: true });
+    mkdirSync(join(modules, "@example", "nested-plat"));
+    writeFileSync(join(modules, "@example", "nested-plat", "package.json"), "{}\n");
+    const hoisted = { "@example/nested-plat": "1.0.0" };
+    writeFileSync(join(nested, "package.json"), JSON.stringify({ optionalDependencies: hoisted }));
+    writeFileSync(join(nested, "bin", "nested.js"), "");
+    mkdirSync(join(modules, ".bin"));
+    writeFileSync(join(modules, ".bin", "shim"), "");
 
     await withVariable("XDG_CACHE_HOME", join(scratch.path, "cache-home"), async () => {
-      expect(mountsFor(root, join(into, "codex"))).toEqual({
+      expect(mountsFor(root, binaryAt(join(into, "codex"), vendor))).toEqual({
         writable: [join(real, "root")],
-        readOnly: [packageRoot(), join(real, "into", "package")],
+        readOnly: [packageRoot(), join(real, "into", "package", "vendor", "t")],
       });
-      expect(mountsFor(root, join(bin, "codex")).readOnly).toEqual([
+      expect(mountsFor(root, binaryAt(join(launcher, "bin", "launcher.js"))).readOnly).toEqual([
         packageRoot(),
-        join(real, "into", "package"),
+        join(real, "lib", "node_modules", "@example", "launcher"),
+        join(real, "lib", "node_modules", "@example", "launcher-plat"),
       ]);
-      expect(mountsFor(root, join(alone, "claude")).readOnly).toEqual([
+      expect(mountsFor(root, binaryAt(join(tool, "bin", "tool"))).readOnly).toEqual([
+        packageRoot(),
+        join(real, "lib", "node_modules", "tool"),
+      ]);
+      expect(mountsFor(root, binaryAt(join(nested, "bin", "nested.js"))).readOnly).toEqual([
+        packageRoot(),
+        join(real, "lib", "node_modules", "tool", "node_modules", "@example", "nested"),
+        join(real, "lib", "node_modules", "@example", "nested-plat"),
+      ]);
+      // A package.json above a bare binary, a project's or a home's, is not the binary's package.
+      expect(mountsFor(root, binaryAt(join(work, "tools", "claude"))).readOnly).toEqual([
+        packageRoot(),
+        join(real, "work", "tools"),
+      ]);
+      expect(mountsFor(root, binaryAt(join(alone, "claude"))).readOnly).toEqual([
         packageRoot(),
         join(real, "alone"),
       ]);
-      expect(mountsFor(root, BINARY.path).readOnly).toEqual([packageRoot()]);
-      expect(mountsFor(root, join(root, "inside", "tool")).readOnly).toEqual([packageRoot()]);
+      // /usr/bin is one of the image's own bin directories: a host keeping env there sees the file alone; one that
+      // links it into a store has nothing of its own in those directories to show.
+      if (realpathSync("/usr/bin/env") === "/usr/bin/env") {
+        expect(mountsFor(root, binaryAt("/usr/bin/env")).readOnly).toEqual([
+          packageRoot(),
+          "/usr/bin/env",
+        ]);
+      }
+      expect(mountsFor(root, binaryAt(join(modules, ".bin", "shim"))).readOnly).toEqual([
+        packageRoot(),
+        join(real, "lib", "node_modules"),
+      ]);
+      expect(mountsFor(root, BINARY).readOnly).toEqual([packageRoot()]);
+      expect(mountsFor(root, binaryAt(join(root, "inside", "tool"))).readOnly).toEqual([
+        packageRoot(),
+      ]);
     });
 
-    // The cache under the binary's package: both mounted, the package read-only and the cache writable inside it.
-    await withVariable("XDG_CACHE_HOME", join(work, ".cache"), async () => {
+    // The cache under the binary's directory: both mounted, the directory read-only and the cache writable inside it.
+    await withVariable("XDG_CACHE_HOME", join(alone, ".cache"), async () => {
       mkdirSync(cacheRoot(process.env), { recursive: true });
 
-      expect(mountsFor(root, join(work, "tools", "claude"))).toEqual({
+      expect(mountsFor(root, binaryAt(join(alone, "claude")))).toEqual({
         writable: [join(real, "root"), realpathSync(cacheRoot(process.env))],
-        readOnly: [packageRoot(), join(real, "work")],
+        readOnly: [packageRoot(), join(real, "alone")],
       });
     });
   },

@@ -6,7 +6,7 @@ import type { Fence } from "../../../profile/store/records.ts";
 /** What `--isolate` accepts: one backend by name, or the first that works here. */
 export type FenceChoice = Fence | "auto";
 
-/** The directories a program must see from inside a backend that mounts: read-write, and read-only. */
+/** The paths a program must see from inside a backend that mounts, directories or files: read-write, and read-only. */
 export interface FenceMounts {
   readonly writable: readonly string[];
   readonly readOnly: readonly string[];

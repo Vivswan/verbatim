@@ -7,6 +7,9 @@ import { dirname, join, resolve, sep } from "node:path";
 // The directory that marks a repository's root.
 const REPOSITORY_MARKER = ".git";
 
+/** The mode a binary is given once placed: read and run by all, written by its owner. */
+export const EXECUTABLE_MODE = 0o755;
+
 /** Whether an error says the path is not there, and nothing else. */
 export function isMissing(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -22,6 +25,21 @@ export function isPresent(path: string): boolean {
     statSync(path);
 
     return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+
+    throw error;
+  }
+}
+
+/**
+ * Whether a regular file is at `path`; a missing one, or a directory, is not.
+ *
+ * @throws {Error} the lookup failed for any reason but absence
+ */
+export function isFileSync(path: string): boolean {
+  try {
+    return statSync(path).isFile();
   } catch (error) {
     if (isMissing(error)) return false;
 

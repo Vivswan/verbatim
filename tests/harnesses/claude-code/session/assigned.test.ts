@@ -12,6 +12,7 @@ import {
   type Destination,
   type Landing,
 } from "../../../../src/harnesses/claude-code/session/identities.ts";
+import { messageOf } from "../../../../src/shared/error.ts";
 
 // The regression case's size, a set the search would not finish; the solver proves the class, not this bound.
 const MANY = 30;
@@ -160,7 +161,7 @@ function outcomeOf(call: () => Assignment): Outcome {
   try {
     return { value: call() };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: messageOf(error) };
   }
 }
 

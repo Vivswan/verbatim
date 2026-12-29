@@ -15,6 +15,7 @@ import { extract } from "tar";
 import which from "which";
 import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
 import { UnservedVersionError } from "../../../shared/error.ts";
+import { EXECUTABLE_MODE } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type {
   Binary,
@@ -39,7 +40,6 @@ const GATEWAY_API_KEY = "verbatim";
 const PRINT_ARGS = ["--output-format", "json", "--dangerously-skip-permissions"];
 const COMPACT_COMMAND = "/compact";
 const TOKENS_BEFORE_COMPACT = unlimited(95_000);
-const EXECUTABLE_MODE = 0o755;
 
 interface Manifest {
   readonly version: string;

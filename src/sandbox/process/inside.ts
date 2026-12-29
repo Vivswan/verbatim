@@ -7,8 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { platform, release } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Harness } from "../../harnesses/contract/records.ts";
-import { HARNESSES } from "../../harnesses/contract/registry.ts";
+import { harnessNamed } from "../../harnesses/contract/registry.ts";
 import { startRecorder } from "../../recorder/server.ts";
 import { messageOf } from "../../shared/error.ts";
 import { checkNetwork, describeCheck, fenceHolds } from "../fence/control/network.ts";
@@ -24,19 +23,11 @@ const TERMINAL = "dumb";
 // under the sandbox's own root would differ between the two runs with no rule to name it.
 const TEMP_VARIABLES = ["TMPDIR", "TMP", "TEMP"] as const;
 
-function harnessNamed(name: string): Harness {
-  const harness = HARNESSES.find((candidate) => candidate.name === name);
-  if (harness === undefined) throw new Error(`no harness named ${name}`);
-
-  return harness;
-}
-
-/** The environment the harness process starts from: the machine's PATH and temp directory, the sandbox's paths with a fixed locale and terminal, then the plug-in's own variables and the run's switches over them. */
+/** The environment the harness process starts from: the machine's PATH and temp directory, the sandbox's paths with a fixed locale and terminal, then the plug-in's own variables over them. */
 export function harnessEnvironment(
   machine: Readonly<Record<string, string | undefined>>,
   paths: SandboxPaths,
   own: Readonly<Record<string, string>>,
-  switches: Readonly<Record<string, string>>,
 ): Record<string, string> {
   const temp = TEMP_VARIABLES.flatMap((name) =>
     machine[name] === undefined ? [] : [[name, machine[name]]],
@@ -50,7 +41,6 @@ export function harnessEnvironment(
     LANG: LOCALE,
     TERM: TERMINAL,
     ...own,
-    ...switches,
   };
 }
 
@@ -84,7 +74,7 @@ async function drive(
       workspace,
       model: input.model,
     });
-    replaceEnvironment(harnessEnvironment(process.env, input.paths, env, input.env));
+    replaceEnvironment(harnessEnvironment(process.env, input.paths, env));
 
     const { turn, sessionId } = input.run;
     const binary = input.binary;

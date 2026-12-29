@@ -2,14 +2,16 @@
 // as the inner program, which starts the recorder and drives the plug-in. Seeding happens before the fence because
 // it may need the network; everything after it cannot reach one.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { packageDirectorySync } from "package-directory";
+import { createRequire } from "node:module";
+import { basename, dirname, join } from "node:path";
+import type { Binary } from "../../harnesses/contract/records.ts";
 import { cacheRoot, type Fence } from "../../profile/store/records.ts";
 import { messageOf } from "../../shared/error.ts";
-import { isMissing, within } from "../../shared/fs.ts";
+import { isFileSync, isMissing, within } from "../../shared/fs.ts";
 import { isJsonObject } from "../../shared/json.ts";
+import { IMAGE_BIN_DIRS } from "../fence/backends/container.ts";
 import { fenceHolds, parseNetworkCheck } from "../fence/control/network.ts";
 import { pickFence } from "../fence/select/pick.ts";
 import type { FenceBackend, FenceMounts, FenceProbe } from "../fence/select/records.ts";
@@ -36,6 +38,10 @@ const RUNS_DIR = "runs";
 const INPUT_FILE = "input.json";
 const RESULT_FILE = "result.json";
 const LOG_DIR = "recorder";
+const NODE_MODULES = "node_modules";
+const BIN_LINKS = ".bin";
+const PACKAGE_MANIFEST = "package.json";
+const SCOPE_PREFIX = "@";
 
 /** An open sandbox: its paths, the fence it runs through, and the runs it takes until disposed. */
 export interface Sandbox extends SandboxPaths, AsyncDisposable {
@@ -49,27 +55,76 @@ export interface Sandbox extends SandboxPaths, AsyncDisposable {
   run(input: RunInput): Promise<SandboxRun>;
 }
 
-// What a fenced run reads the binary from, read-only: the npm package it sits in, whole, since a harness may find
-// its tools and resources by its own path beside its executable, else its directory; nothing when a mount already
-// covers it. A writable mount inside it (the cache, say) stays writable: docker and podman mount a parent before
-// its children.
-function binaryMount(binaryPath: string, mounted: readonly string[]): string | undefined {
-  const dir = dirname(realpathSync(binaryPath));
-  const root = packageDirectorySync({ cwd: dir }) ?? dir;
+// The npm package `dir` sits in, by path alone: the innermost node_modules entry above it, scoped or not. Nothing
+// outside a node_modules tree, so a package.json above a bare binary (a home's, a project's) never makes it a package.
+function npmPackageOf(dir: string): string | undefined {
+  for (let current = dir; dirname(current) !== current; current = dirname(current)) {
+    const parent = dirname(current);
+    const scoped = basename(parent).startsWith(SCOPE_PREFIX);
+    if (basename(scoped ? dirname(parent) : parent) === NODE_MODULES) return current;
+  }
 
-  return mounted.some((mount) => within(mount, root)) ? undefined : root;
+  return undefined;
+}
+
+// The platform package an npm launcher runs: npm installs the one of its optional dependencies built for this
+// machine beside it, or hoisted above it, and the launcher resolves its package.json by name, so each one present
+// is mounted at the first of node's search directories holding that manifest as a file, by that path, a link
+// included. A package without a manifest declares none.
+function installedOptionalDependencies(pkg: string): string[] {
+  const manifest = join(pkg, PACKAGE_MANIFEST);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(manifest, "utf8"));
+  } catch (error) {
+    if (isMissing(error)) return [];
+
+    throw error;
+  }
+
+  const declared = isJsonObject(parsed) ? parsed.optionalDependencies : undefined;
+  const names = isJsonObject(declared) ? Object.keys(declared) : [];
+  const { resolve } = createRequire(manifest);
+
+  return names.flatMap((name) => {
+    const found = (resolve.paths(name) ?? [])
+      .map((dir) => join(dir, name))
+      .find((candidate) => isFileSync(join(candidate, PACKAGE_MANIFEST)));
+
+    return found === undefined ? [] : [found];
+  });
+}
+
+// What a fenced run reads the binary from, read-only, by the layout its real path sits in. In one of the image's
+// own bin directories the file alone, since the host's directory mounted over it would hide the image's node. A
+// writable mount inside a read-only one (the cache, say) stays writable: docker and podman mount a parent before
+// its children.
+function binaryMounts(binary: Binary): string[] {
+  if (binary.root !== undefined) return [realpathSync(binary.root)];
+
+  const real = realpathSync(binary.path);
+  const dir = dirname(real);
+  const pkg = npmPackageOf(dir);
+  // pnpm's command shim in node_modules/.bin is a script, no link: the node_modules it runs its launcher from, whole.
+  if (pkg !== undefined && basename(pkg) === BIN_LINKS) return [dirname(pkg)];
+  if (pkg !== undefined) return [pkg, ...installedOptionalDependencies(pkg)];
+
+  return IMAGE_BIN_DIRS.has(dir) ? [real] : [dir];
 }
 
 /**
- * The mounts a container needs for a run of the binary at `binaryPath` over the sandbox `root`, every path
- * canonical and none mounted twice. Asked for only by a backend that mounts, so the cache root is read only then.
+ * The mounts a container needs for a run of `binary` over the sandbox `root`, none mounted twice and every path
+ * canonical but an npm launcher's platform package, mounted at the path the launcher resolves. Asked for only by a
+ * backend that mounts, so the cache root is read only then.
  */
-export function mountsFor(root: string, binaryPath: string): FenceMounts {
+export function mountsFor(root: string, binary: Binary): FenceMounts {
   const cache = cacheRoot(process.env);
   const writable = (existsSync(cache) ? [root, cache] : [root]).map((path) => realpathSync(path));
   const readOnly = [packageRoot()];
-  const binary = binaryMount(binaryPath, [...writable, ...readOnly]);
-  if (binary !== undefined) readOnly.push(binary);
+  for (const mount of binaryMounts(binary)) {
+    const covered = [...writable, ...readOnly].some((covering) => within(covering, mount));
+    if (!covered) readOnly.push(mount);
+  }
 
   return { writable, readOnly };
 }
@@ -180,7 +235,6 @@ async function runOnce(
     fence: backend.name,
     paths,
     logDirectory: join(runDir, LOG_DIR),
-    env: options.env,
     run: input,
     callsBefore,
   };
@@ -193,7 +247,7 @@ async function runOnce(
     script: shippedScript(SANDBOX_SCRIPTS.inside),
     args: [inputPath, resultPath],
     cwd: paths.workspace,
-    mounts: () => mountsFor(paths.root, options.binary.path),
+    mounts: () => mountsFor(paths.root, options.binary),
   });
   const collected = await runCollected(argv, {
     cwd: paths.workspace,

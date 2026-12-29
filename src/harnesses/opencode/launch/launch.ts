@@ -22,11 +22,11 @@
 // The text follows `--`: a message opening with a dash may otherwise be read as options, the usage printed and no
 // turn run.
 
-import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
-import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { execa, type Result } from "execa";
+import { type Collected, neverRan, runCollected } from "../../../sandbox/process/util.ts";
 import { rootWriter } from "../../../shared/temp.ts";
 import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
 import type {
@@ -66,12 +66,16 @@ const SERVER_PASSWORD = /server password (\S+)/;
 const SERVER_USER = "opencode";
 const SERVER_START_MS = 30000;
 const RUN_MS = 300000;
+const SERVE_ARGS = ["serve", "--hostname", "127.0.0.1", "--port", "0"];
 
 interface Server {
   readonly url: string;
   readonly password: string;
   stop(): Promise<void>;
 }
+
+/** What the server prints at start, each on a line of its own. */
+type Address = Pick<Server, "url" | "password">;
 
 /** The variables that confine the harness to the placement's homes; `OPENCODE_CONFIG` is where `env` writes the config. */
 interface HomeEnv extends Record<string, string> {
@@ -132,70 +136,68 @@ function run(binary: Binary, args: readonly string[], placement: Placement): Pro
   });
 }
 
-/** Reads the server's address and password from its output, one whole line at a time. */
-function startServer(binary: Binary, placement: Placement): Promise<Server> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(binary.path, ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
-      cwd: placement.workspace,
-      env: { ...process.env, ...homeEnv(placement) },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const writer = rootWriter(child);
-    const lines: string[] = [];
-    let settled = false;
-    let url: string | undefined;
-    let password: string | undefined;
-    const closed = new Promise<void>((done) => {
-      child.once("close", () => {
-        writer[Symbol.dispose]();
-        done();
-      });
-    });
-    const stop = (): Promise<void> => {
-      child.kill("SIGTERM");
+// The server's lines so far, indented under a reason, so the probe runner keeps the reason as the failure.
+function printed(lines: readonly string[]): string {
+  return lines.map((line) => `  ${line}`).join("\n");
+}
 
-      return closed;
-    };
-    const settle = (outcome: () => void): void => {
-      if (settled) return;
+// A server that ended before its address and password: by its exit, named with what it printed, or without ever
+// running, which is execa's error saying why.
+function endedBefore(ended: Pick<Result, "exitCode" | "signal">, lines: readonly string[]): never {
+  if (neverRan(ended)) throw ended;
 
-      settled = true;
-      clearTimeout(timer);
-      outcome();
-    };
-    const timer = setTimeout(
-      () =>
-        settle(() =>
-          stop().then(() =>
-            reject(
-              new Error(
-                `opencode serve printed no address in ${SERVER_START_MS} ms:\n${lines.join("\n")}`,
-              ),
-            ),
-          ),
-        ),
-      SERVER_START_MS,
-    );
-    const watch = (line: string): void => {
-      lines.push(line);
-      url ??= SERVER_URL.exec(line)?.[0];
-      password ??= SERVER_PASSWORD.exec(line)?.[1];
-      if (url === undefined || password === undefined) return;
+  throw new Error(
+    `opencode serve exited ${ended.exitCode ?? ended.signal} before printing its address and password; it printed:\n${printed(lines)}`,
+  );
+}
 
-      const found = { url, password, stop };
-      settle(() => resolve(found));
-    };
-    createInterface({ input: child.stdout }).on("line", watch);
-    createInterface({ input: child.stderr }).on("line", watch);
-    child.on("error", (error) => settle(() => reject(error)));
-    closed.then(() =>
-      settle(() =>
-        reject(
-          new Error(`opencode serve exited before printing its address:\n${lines.join("\n")}`),
-        ),
-      ),
-    );
+// The server stays up through the compaction, so its start alone is bounded: it settles on the address and the
+// password, read from either stream as the server prints them, on the server ending first, or on the clock, and a
+// start that fails stops the server first. `stop` is SIGTERM, then execa's SIGKILL five seconds later for a server
+// that ignores it.
+async function startServer(binary: Binary, placement: Placement): Promise<Server> {
+  const lines: string[] = [];
+  const address = Promise.withResolvers<Address>();
+  let url: string | undefined;
+  let password: string | undefined;
+  // biome-ignore lint/correctness/useYield: a transform yielding nothing is execa's sink; the lines are read here and go nowhere else
+  const watch = function* (line: string): Generator<never> {
+    if (url !== undefined && password !== undefined) return;
+
+    lines.push(line);
+    url ??= SERVER_URL.exec(line)?.[0];
+    password ??= SERVER_PASSWORD.exec(line)?.[1];
+    if (url !== undefined && password !== undefined) address.resolve({ url, password });
+  };
+  const child = execa(binary.path, SERVE_ARGS, {
+    cwd: placement.workspace,
+    env: homeEnv(placement),
+    stdin: "ignore",
+    stdout: watch,
+    stderr: watch,
+    reject: false,
   });
+  // The server writes under the sandbox's roots, so it is on record until it ends.
+  const writer = rootWriter(child);
+  const ended = child.finally(() => writer[Symbol.dispose]());
+  const stop = async (): Promise<void> => {
+    child.kill();
+    await ended;
+  };
+  const starting = new AbortController();
+  const outcome = await Promise.race([
+    address.promise.then((found) => ({ found })),
+    ended.then((result) => ({ ended: result })),
+    sleep(SERVER_START_MS, undefined, { signal: starting.signal }).then(() => ({ late: true })),
+  ]).finally(() => starting.abort());
+  if ("found" in outcome) return { ...outcome.found, stop };
+
+  await stop();
+  if ("ended" in outcome) endedBefore(outcome.ended, lines);
+
+  throw new Error(
+    `opencode serve printed no address and password in ${SERVER_START_MS} ms; it printed:\n${printed(lines)}`,
+  );
 }
 
 async function post(server: Server, path: string): Promise<void> {

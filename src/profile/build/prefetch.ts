@@ -3,7 +3,12 @@
 // exists, unless `--keep` moves it and the probe's evidence under the cache's kept folder.
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { Binary, HarnessRef, Harness as Plugin } from "../../harnesses/contract/records.ts";
+import {
+  type Binary,
+  type HarnessRef,
+  installedVersion,
+  type Harness as Plugin,
+} from "../../harnesses/contract/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { realInside } from "../../sandbox/process/util.ts";
@@ -96,11 +101,8 @@ async function wantedVersion(
 ): Promise<string> {
   if (ref.version === LATEST) return plugin.launch.latest();
   if (ref.version !== undefined) return ref.version;
-  if (installed === undefined) {
-    throw new Error(`no installed ${ref.name} binary; name a version as ${ref.name}@<version>`);
-  }
 
-  return installed.version;
+  return installedVersion(ref, installed);
 }
 
 // The build, written to the cache, with the evidence kept beside the binary when asked.

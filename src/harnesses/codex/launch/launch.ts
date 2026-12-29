@@ -17,9 +17,11 @@
 
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
-import { npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
+import { isFileSync } from "../../../shared/fs.ts";
+import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
 import type {
   CompactInput,
   EnvInput,
@@ -39,13 +41,14 @@ import { writeSeed } from "../session/write.ts";
 const BINARY_NAME = "codex";
 const VERSION_LINE = /codex-cli (\S+)/;
 const LAUNCHER_PACKAGE = "@openai/codex";
-const PLATFORM = `${process.platform}-${process.arch}`;
 const UNFENCED_PLATFORM = "win32";
 const API_KEY_VARIABLE = "OPENAI_API_KEY";
 const API_KEY = "verbatim";
 const CONFIG_FILE = "config.toml";
 const DEFAULT_HOME_DIR = ".codex";
 const HOME_VARIABLE = "CODEX_HOME";
+const BIN_DIR = "bin";
+const PACKAGE_METADATA = "codex-package.json";
 const TOKENS_BEFORE_COMPACT = pastLimit(95_000, AUTO_COMPACT_TOKEN_LIMIT);
 const RESUME_FLAGS = [
   "--skip-git-repo-check",
@@ -54,13 +57,23 @@ const RESUME_FLAGS = [
 ];
 const STDERR_TAIL = 2000;
 
-// The target triple the package names its platform directory by; linux-x64 is the one the probe unpacked, the
-// rest follow the package's convention.
-const TARGET_TRIPLE: Readonly<Record<string, string>> = {
-  "linux-x64": "x86_64-unknown-linux-musl",
-  "linux-arm64": "aarch64-unknown-linux-musl",
-  "darwin-x64": "x86_64-apple-darwin",
-  "darwin-arm64": "aarch64-apple-darwin",
+/** What codex publishes for a host: the tarball's platform suffix, and the target triple its vendor directory is named by. */
+interface Published {
+  readonly suffix: string;
+  readonly triple: string;
+}
+
+// Per host as the contract spells it; the linux builds are static musl binaries, so a host without glibc takes the
+// glibc host's package. linux-x64 is the one the probe unpacked, the rest follow the package's convention.
+const LINUX_X64: Published = { suffix: "linux-x64", triple: "x86_64-unknown-linux-musl" };
+const LINUX_ARM64: Published = { suffix: "linux-arm64", triple: "aarch64-unknown-linux-musl" };
+const PACKAGES: Readonly<Record<string, Published>> = {
+  "linux-x64": LINUX_X64,
+  "linux-x64-musl": LINUX_X64,
+  "linux-arm64": LINUX_ARM64,
+  "linux-arm64-musl": LINUX_ARM64,
+  "darwin-x64": { suffix: "darwin-x64", triple: "x86_64-apple-darwin" },
+  "darwin-arm64": { suffix: "darwin-arm64", triple: "aarch64-apple-darwin" },
 };
 
 // The two homes as the binary reads them: its host roots from HOME, everything of its own from CODEX_HOME.
@@ -68,41 +81,45 @@ function homesOf(placement: Placement): Record<string, string> {
   return { HOME: placement.osHome, [HOME_VARIABLE]: placement.home };
 }
 
-// Values the caller gives are TOML basic strings: JSON's escaping is TOML's for them.
+// The TOML writer escapes what a basic string cannot carry raw, a DEL among them, which JSON's escaping leaves as is.
 function configText(input: EnvInput): string {
-  return [
-    `model = ${JSON.stringify(input.model)}`,
-    `model_provider = "${MODEL_PROVIDER}"`,
-    `model_auto_compact_token_limit = ${AUTO_COMPACT_TOKEN_LIMIT}`,
-    'web_search = "disabled"',
-    "",
-    `[model_providers.${MODEL_PROVIDER}]`,
-    `name = "${MODEL_PROVIDER}"`,
-    `base_url = ${JSON.stringify(`${input.recorderUrl}/v1`)}`,
-    `env_key = "${API_KEY_VARIABLE}"`,
-    'wire_api = "responses"',
-    "",
-    "[analytics]",
-    "enabled = false",
-    "",
-  ].join("\n");
+  return stringifyToml({
+    model: input.model,
+    model_provider: MODEL_PROVIDER,
+    model_auto_compact_token_limit: AUTO_COMPACT_TOKEN_LIMIT,
+    web_search: "disabled",
+    model_providers: {
+      [MODEL_PROVIDER]: {
+        name: MODEL_PROVIDER,
+        base_url: `${input.recorderUrl}/v1`,
+        env_key: API_KEY_VARIABLE,
+        wire_api: "responses",
+      },
+    },
+    analytics: { enabled: false },
+  });
 }
 
-// The tarball sits under the launcher package, named by the version with this platform appended.
-function platformPackage(): PlatformPackage {
-  if (process.platform === UNFENCED_PLATFORM) {
+/**
+ * The platform package for `host`, as the contract spells this machine: the tarball sits under the launcher package,
+ * named by the version with the platform suffix appended, the binary under its triple's vendor directory.
+ *
+ * @throws {Error} on win32, where the sandbox has no fence, or for a host codex publishes no package for
+ */
+export function platformPackage(host: string = hostPlatform()): PlatformPackage {
+  if (host.startsWith(`${UNFENCED_PLATFORM}-`)) {
     throw new Error(
       `codex on ${UNFENCED_PLATFORM}: the sandbox has no fence there, so fetch refuses`,
     );
   }
 
-  const triple = TARGET_TRIPLE[PLATFORM];
-  if (triple === undefined) throw new Error(`no codex package is known for ${PLATFORM}`);
+  const published = PACKAGES[host];
+  if (published === undefined) throw new Error(`no codex package is known for ${host}`);
 
   return {
     name: LAUNCHER_PACKAGE,
-    tarballVersion: (version) => `${version}-${PLATFORM}`,
-    entry: join("vendor", triple, "bin", BINARY_NAME),
+    tarballVersion: (version) => `${version}-${published.suffix}`,
+    entry: join("vendor", published.triple, BIN_DIR, BINARY_NAME),
   };
 }
 
@@ -110,6 +127,19 @@ function platformPackage(): PlatformPackage {
 // is pointed at the folder it was fetched into, and an installed one keeps the caller's own home.
 function versionEnv(into: string | undefined): Readonly<Record<string, string>> {
   return into === undefined ? {} : { [HOME_VARIABLE]: into };
+}
+
+// The native binary's package as codex's own install-context reads it: bin/ holding the binary, codex-package.json
+// a file beside bin/, and ripgrep and the resources beside them. The platform package's vendor/<triple>, a fetched
+// or kept copy of one, and the standalone release all have it; the npm launcher script, or a binary with nothing
+// beside it, has none.
+function installRoot(path: string): string | undefined {
+  const bin = dirname(path);
+  if (basename(bin) !== BIN_DIR) return undefined;
+
+  const root = dirname(bin);
+
+  return isFileSync(join(root, PACKAGE_METADATA)) ? root : undefined;
 }
 
 // Every turn of the binary sees this process's environment, the homes given over it, and the key the config names.
@@ -142,6 +172,7 @@ export const launch: Launch = {
     platform: platformPackage,
     keepPackage: true,
     versionEnv,
+    installRoot,
   }),
 
   homeUnder(osHome: string): string {

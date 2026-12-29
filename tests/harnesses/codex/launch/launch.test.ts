@@ -24,8 +24,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launch } from "../../../../src/harnesses/codex/launch/launch.ts";
+import { parse as parseToml } from "smol-toml";
+import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
+import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
 import { onPath } from "../../../e2e/helpers/binary.ts";
 import { withVariable } from "../../../shared/env.ts";
 import { tarballOf, withRegistry } from "../../../shared/registry.ts";
@@ -38,7 +40,9 @@ const TRIPLES: Readonly<Record<string, string>> = {
   "darwin-x64": "x86_64-apple-darwin",
   "darwin-arm64": "aarch64-apple-darwin",
 };
-const PLATFORM = `${process.platform}-${process.arch}`;
+// This host as the contract spells it, less the musl suffix: codex publishes its static linux builds under the
+// glibc host's name.
+const PLATFORM = hostPlatform().replace(/-musl$/, "");
 const FETCHED = "9.9.9";
 const LATEST_PATH = "/@openai%2Fcodex/latest";
 const TARBALL_PATH = `/@openai/codex/-/codex-${FETCHED}-${PLATFORM}.tgz`;
@@ -79,6 +83,25 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
   expect(autoCompact).toBeGreaterThan(0);
   expect(launch.tokensBeforeCompact).toBeGreaterThan(autoCompact);
   expect(config).not.toContain("preferred_auth_method");
+});
+
+// JSON's escaping leaves a DEL raw, and TOML refuses one raw in a basic string: the hand-written config was not
+// TOML once a value carried one.
+test("env writes a config a TOML parser reads back whole, a model name carrying a DEL included", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const home = scratch.path;
+  const model = "example\u007fmodel";
+  await launch.env({
+    home,
+    osHome: home,
+    workspace: home,
+    recorderUrl: "http://127.0.0.1:1",
+    model,
+  });
+
+  const config = parseToml(readFileSync(join(home, "config.toml"), "utf8"));
+
+  expect(config.model).toBe(model);
 });
 
 test("binary reads the version of the codex on PATH; none when PATH has no codex; a refusal when it prints no version", async () => {
@@ -251,7 +274,8 @@ test("compact is one more resumed turn, and a non-zero exit surfaces with the bi
 // A platform package as the registry serves it: package.json at its top, and per listed triple
 // package/vendor/<triple>/bin/codex, a stand-in without the executable bit printing the version given for it once
 // CODEX_HOME names the folder it is run from through the link at its top, since the real binary lays helper
-// binaries under CODEX_HOME on --version; and codex-path/rg beside bin/, which the package must keep.
+// binaries under CODEX_HOME on --version; codex-package.json beside bin/, by which the binary knows its package; and
+// codex-path/rg beside them, which the package must keep.
 async function packageTarball(
   dir: string,
   versions: Readonly<Record<string, string>>,
@@ -263,6 +287,10 @@ async function packageTarball(
     const vendor = join(root, "package", "vendor", triple);
     mkdirSync(join(vendor, "bin"), { recursive: true });
     mkdirSync(join(vendor, "codex-path"), { recursive: true });
+    writeFileSync(
+      join(vendor, "codex-package.json"),
+      '{ "layoutVersion": 1, "entrypoint": "bin/codex" }\n',
+    );
     writeFileSync(
       join(vendor, "bin", "codex"),
       [
@@ -295,7 +323,12 @@ test("latest is the launcher package's tag; fetch unpacks the platform package a
     const binary = await launch.fetch(version, into);
 
     expect(version).toBe(FETCHED);
-    expect(binary).toEqual({ path: join(into, "codex"), version: FETCHED });
+    // The root is the vendor directory the binary reads ripgrep and its resources from, by its real path.
+    expect(binary).toEqual({
+      path: join(into, "codex"),
+      version: FETCHED,
+      root: join(realpathSync(into), "package", "vendor", triple),
+    });
     expect(requested).toEqual([LATEST_PATH, TARBALL_PATH]);
     // The link at the folder's top is relative, so the folder can be copied or moved whole, and the package stays
     // around the executable, which reads ripgrep and its resources beside itself.
@@ -309,5 +342,55 @@ test("latest is the launcher package's tag; fetch unpacks the platform package a
     expect(
       await withVariable("CODEX_HOME", into, () => onPath(into, () => launch.binary())),
     ).toEqual(binary);
+  });
+});
+
+// Codex ships one static musl build per linux architecture under the glibc host's name, so the contract's musl
+// spelling must map to it rather than to no package; a host it publishes nothing for is refused by its spelling.
+test("a linux host without glibc takes the package named for the glibc host; a host codex publishes nothing for is refused by name, a win32 host for the fence it lacks", () => {
+  const musl = platformPackage("linux-arm64-musl");
+
+  expect(musl.tarballVersion?.("1.2.3")).toBe("1.2.3-linux-arm64");
+  expect(musl.entry).toBe(join("vendor", "aarch64-unknown-linux-musl", "bin", "codex"));
+  expect(() => platformPackage("freebsd-x64")).toThrow("no codex package is known for freebsd-x64");
+  expect(() => platformPackage("win32-x64")).toThrow("the sandbox has no fence there");
+});
+
+// The standalone installer lays the native binary as the platform package does, codex-package.json beside its bin/,
+// which is how the binary itself finds its package; nothing above that directory names the layout, and the npm
+// launcher script, or a codex with nothing beside it, has no root to declare.
+test("binary declares the package a native codex reads its files from, codex-package.json beside its bin; none for a codex with nothing beside it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const release = join(scratch.path, "releases", "9.9.9-x");
+  mkdirSync(join(release, "bin"), { recursive: true });
+  writeFileSync(join(release, "codex-package.json"), '{ "layoutVersion": 1 }\n');
+  const standalone = fakeCodex(join(release, "bin"));
+  const plain = fakeCodex(scratch.path);
+  // Not the layout: a codex outside a bin/ under the marker, or in a bin/ beside a directory of the marker's name.
+  const tools = join(scratch.path, "home-like", "tools");
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(join(scratch.path, "home-like", "codex-package.json"), "{}\n");
+  const outsideBin = fakeCodex(tools);
+  const dirMarked = join(scratch.path, "dir-marked", "bin");
+  mkdirSync(dirMarked, { recursive: true });
+  mkdirSync(join(scratch.path, "dir-marked", "codex-package.json"));
+  const besideDir = fakeCodex(dirMarked);
+
+  expect(await onPath(join(release, "bin"), () => launch.binary())).toEqual({
+    path: standalone,
+    version: "9.9.9",
+    root: realpathSync(release),
+  });
+  expect(await onPath(scratch.path, () => launch.binary())).toEqual({
+    path: plain,
+    version: "9.9.9",
+  });
+  expect(await onPath(tools, () => launch.binary())).toEqual({
+    path: outsideBin,
+    version: "9.9.9",
+  });
+  expect(await onPath(dirMarked, () => launch.binary())).toEqual({
+    path: besideDir,
+    version: "9.9.9",
   });
 });

@@ -11,3 +11,17 @@ import type { Harness } from "./records.ts";
 
 /** The plug-ins verbatim ships, each found by the CLI through its `name`. */
 export const HARNESSES: readonly Harness[] = [example, claudeCode, codex, opencode, antigravity];
+
+/**
+ * The plug-in a harness name means.
+ *
+ * @throws {Error} no plug-in has the name
+ */
+export function harnessNamed(name: string): Harness {
+  const harness = HARNESSES.find((candidate) => candidate.name === name);
+  if (harness === undefined) {
+    throw new Error(`unknown harness ${JSON.stringify(name)}; \`verbatim harnesses\` lists them`);
+  }
+
+  return harness;
+}

@@ -12,6 +12,10 @@
 //
 // The fetch runs for real against a registry on loopback: `latest` is this platform package's tag, and its tarball
 // at that version leaves the binary alone at the folder's top. The pipeline's own test holds the rest.
+//
+// A compaction goes over the server's HTTP API: the stand-in `serve` prints the address on one stream and the
+// password on the other, as the launcher reads both, and records the SIGTERM that stops it; the routes are answered
+// by a server the test runs, which records what the launcher sent.
 import { expect, test } from "bun:test";
 import {
   mkdirSync,
@@ -24,6 +28,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
+import type { Binary } from "../../../../src/harnesses/contract/records.ts";
 import {
   type MessageModel,
   SESSION_TITLE,
@@ -41,7 +47,7 @@ import {
 } from "../harness/store.ts";
 
 const BINARY = "opencode";
-const PLATFORM = `${process.platform}-${process.arch}`;
+const PLATFORM = hostPlatform();
 const FETCHED = "9.9.9";
 const LATEST_PATH = `/@opencode%2Fcli-${PLATFORM}/latest`;
 const TARBALL_PATH = `/@opencode/cli-${PLATFORM}/-/cli-${PLATFORM}-${FETCHED}.tgz`;
@@ -194,6 +200,32 @@ for (const held of HELD_CASES) {
   });
 }
 
+const SERVER_PASSWORD = "pw-example";
+
+// A stand-in `opencode serve` at `origin`: a bun script, since the unit tier's PATH has bun and no sleep; alive
+// until SIGTERM, which it records at `stopped` before exiting.
+function fakeServe(dir: string, origin: string, stopped: string): Binary {
+  const path = join(dir, BINARY);
+  writeFileSync(
+    path,
+    [
+      "#!/usr/bin/env bun",
+      'if (process.argv[2] !== "serve") process.exit(9);',
+      `console.log("opencode server listening on ${origin}");`,
+      `console.error("server password ${SERVER_PASSWORD}");`,
+      'process.on("SIGTERM", () => {',
+      `  require("node:fs").writeFileSync(${JSON.stringify(stopped)}, "stopped");`,
+      "  process.exit(0);",
+      "});",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  return { path, version: FETCHED };
+}
+
 test("env writes the config into the OS home's config directory, points the harness at the recorder, and confines it: the store under the harness home, everything else under the OS home", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-env-"));
   const home = join(root, "home");
@@ -272,4 +304,45 @@ test("latest is npm's tag for this platform's package, whose tarball at that ver
     },
     join(dir.path, "into"),
   );
+});
+
+test("compact starts the server, posts the compaction and then the wait under its password, and stops it; a server that exits before its address and password is named with what it printed", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-serve-"));
+  const workspace = join(dir.path, "ws");
+  mkdirSync(workspace);
+  const stopped = join(dir.path, "stopped");
+  const input = { home: dir.path, osHome: dir.path, workspace, sessionId: SESSION };
+  const requests: string[] = [];
+  const api = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      requests.push(`${request.method} ${pathname} ${request.headers.get("authorization")}`);
+
+      return new Response("{}");
+    },
+  });
+  try {
+    const binary = fakeServe(dir.path, api.url.origin, stopped);
+    await launch.compact({ ...input, binary });
+
+    const credentials = Buffer.from(`opencode:${SERVER_PASSWORD}`).toString("base64");
+    expect(requests).toEqual([
+      `POST /api/session/${SESSION}/compact Basic ${credentials}`,
+      `POST /api/experimental/session/${SESSION}/wait Basic ${credentials}`,
+    ]);
+    expect(readFileSync(stopped, "utf8")).toBe("stopped");
+
+    writeFileSync(
+      binary.path,
+      "#!/bin/sh\necho 'opencode server listening on http://127.0.0.1:1'\n",
+    );
+    await expect(launch.compact({ ...input, binary })).rejects.toThrow(
+      /exited 0 before printing its address and password; it printed:\n {2}opencode server listening on http:\/\/127\.0\.0\.1:1$/,
+    );
+    expect(requests).toHaveLength(2);
+  } finally {
+    await api.stop(true);
+  }
 });

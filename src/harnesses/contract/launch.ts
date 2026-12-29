@@ -3,21 +3,23 @@
 // the registry serves, puts the binary at the folder's top, and holds it to the version fetched. The plug-in says
 // only what differs between harnesses, in `NpmLaunchSpec`.
 
-import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { chmod, glob, rename, rm, symlink } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { isNonGlibcLinuxSync } from "detect-libc";
+import { execaSync } from "execa";
 import which from "which";
 import { runCollected } from "../../sandbox/process/util.ts";
-import { isFile } from "../../shared/fs.ts";
+import { EXECUTABLE_MODE, isFile } from "../../shared/fs.ts";
 import { extractTarball, latestVersion, npmRegistry } from "../../shared/npm.ts";
 import type { Binary, Launch } from "./records.ts";
 
 const PACKAGE_DIR = "package";
 const VERSION_FLAG = "--version";
-const EXECUTABLE_MODE = 0o755;
 const MUSL_SUFFIX = "-musl";
+const SYSCTL = "/usr/sbin/sysctl";
+const ROSETTA_KEY = "sysctl.proc_translated";
 
 /** The npm package serving this platform, and where the binary sits in its tarball. */
 export interface PlatformPackage {
@@ -47,18 +49,22 @@ export interface NpmLaunchSpec {
 
   /** Variables the version run needs over this process's, given the folder a fetched binary sits in, or nothing for an installed one. */
   readonly versionEnv?: (into: string | undefined) => Readonly<Record<string, string>>;
+
+  /** The directory the binary at `path`, real, reads its own files from, for a layout the plug-in alone knows; nothing for the layouts the fence infers. */
+  readonly installRoot?: (path: string) => string | undefined;
 }
 
 /** The launch methods an npm-published binary shares. */
 export type NpmLaunch = Pick<Launch, "binary" | "latest" | "fetch">;
 
-// An x64 node under Rosetta 2 runs on arm64 hardware, which the arm64 build is for; the x64 one needs AVX.
+// An x64 node under Rosetta 2 runs on arm64 hardware, which the arm64 build is for. sysctl is asked by its own
+// path, since the caller's PATH may lack /usr/sbin; on an Intel Mac the key is unknown, which reads as x64.
 function cpu(): string {
   if (process.platform !== "darwin" || process.arch !== "x64") return process.arch;
 
-  const translated = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" });
+  const translated = execaSync(SYSCTL, ["-n", ROSETTA_KEY], { reject: false });
 
-  return translated.stdout?.trim() === "1" ? "arm64" : process.arch;
+  return translated.stdout === "1" ? "arm64" : process.arch;
 }
 
 /** This machine as npm's platform packages name it: `<os>-<arch>`, `-musl` added on a Linux without glibc. */
@@ -139,6 +145,13 @@ async function placed(
   return top;
 }
 
+// The binary with the root its plug-in recognizes around its real path, when it does, so a fence mounts that whole.
+function rooted(spec: NpmLaunchSpec, path: string, version: string): Binary {
+  const root = spec.installRoot?.(realpathSync(path));
+
+  return root === undefined ? { path, version } : { path, version, root };
+}
+
 // Nothing of a fetch that failed stays under the caller's folder: not the package, not the binary or link at the
 // top, known from the moment it is placed, each removal tried whatever the other does; the folder itself is the
 // caller's.
@@ -156,7 +169,7 @@ async function fetchBinary(spec: NpmLaunchSpec, version: string, into: string): 
       throw new Error(`${path} reports ${reported}, not the ${version} that was fetched`);
     }
 
-    return { path, version };
+    return rooted(spec, path, version);
   } catch (error) {
     await Promise.all([
       rm(unpacked, { recursive: true, force: true }),
@@ -173,7 +186,7 @@ export function npmLaunch(spec: NpmLaunchSpec): NpmLaunch {
       const path = await which(spec.binary, { nothrow: true });
       if (path === null) return undefined;
 
-      return { path, version: await versionOf(spec, path, undefined) };
+      return rooted(spec, path, await versionOf(spec, path, undefined));
     },
 
     async latest(): Promise<string> {

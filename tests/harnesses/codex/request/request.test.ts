@@ -35,6 +35,7 @@ import {
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
+import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { gapRows } from "../../../helpers/gaps_rows.ts";
 import { vary } from "../../../helpers/variation.ts";
@@ -485,7 +486,7 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
         try {
           compact(home);
         } catch (error) {
-          thrown = error instanceof Error ? error.message : String(error);
+          thrown = messageOf(error);
         }
         expect(thrown).toMatch(/config\.toml:\d+:\d+ is not TOML$/);
         expect(thrown).not.toContain("sk-private-value");

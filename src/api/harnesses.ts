@@ -6,10 +6,11 @@
 import {
   type Binary,
   type HarnessRef,
+  installedVersion,
   type Harness as Plugin,
   printHarnessRef,
 } from "../harnesses/contract/records.ts";
-import { HARNESSES } from "../harnesses/contract/registry.ts";
+import { HARNESSES, harnessNamed } from "../harnesses/contract/registry.ts";
 import { buildProfile } from "../profile/build/build.ts";
 import { temporaryBinary } from "../profile/build/prefetch.ts";
 import { cacheRoot, type Profile } from "../profile/store/records.ts";
@@ -22,6 +23,7 @@ import {
 } from "../profile/store/store.ts";
 import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
+import { messageOf } from "../shared/error.ts";
 
 /** A line of progress an operation reports while it runs: a binary fetched, a profile built on first use. */
 export type Notice = (line: string) => void;
@@ -78,20 +80,6 @@ export class MismatchedHarnessError extends Error {
   }
 }
 
-/**
- * The plug-in a harness name means.
- *
- * @throws {Error} no plug-in has the name
- */
-export function pluginNamed(name: string): Plugin {
-  const plugin = HARNESSES.find((candidate) => candidate.name === name);
-  if (plugin === undefined) {
-    throw new Error(`unknown harness ${JSON.stringify(name)}; \`verbatim harnesses\` lists them`);
-  }
-
-  return plugin;
-}
-
 /** The version a settled harness names, without the binary: what a result reports. */
 export function harnessId(resolved: ResolvedHarness): HarnessId {
   return { name: resolved.name, version: resolved.version };
@@ -109,7 +97,7 @@ export function pluginOf(resolved: ResolvedHarness): Plugin {
     throw new MismatchedHarnessError(harnessId(resolved), resolved.binary);
   }
 
-  return pluginNamed(resolved.name);
+  return harnessNamed(resolved.name);
 }
 
 /**
@@ -120,14 +108,10 @@ export function pluginOf(resolved: ResolvedHarness): Plugin {
  */
 export async function resolveHarness(options: ResolveHarnessOptions): Promise<ResolvedHarness> {
   const ref = options.harness;
-  const installed = await pluginNamed(ref.name).launch.binary();
+  const installed = await harnessNamed(ref.name).launch.binary();
 
   if (ref.version === undefined) {
-    if (installed === undefined) {
-      throw new Error(`no installed ${ref.name} binary; name a version as ${ref.name}@<version>`);
-    }
-
-    return { name: ref.name, version: installed.version, binary: installed };
+    return { name: ref.name, version: installedVersion(ref, installed), binary: installed };
   }
 
   if (ref.version === "latest") {
@@ -195,7 +179,7 @@ async function probed(plugin: Plugin): Promise<BinaryState> {
       ? { state: "absent" }
       : { state: "installed", version: binary.version };
   } catch (error) {
-    return { state: "failed", message: error instanceof Error ? error.message : String(error) };
+    return { state: "failed", message: messageOf(error) };
   }
 }
 

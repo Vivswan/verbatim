@@ -43,7 +43,6 @@ function inputFor(home: SandboxHome, dist: string): InsideInput {
     fence: "none",
     paths: { root, osHome, home: harnessHome, configDir, workspace },
     logDirectory: join(root, LOG_DIR),
-    env: {},
     run: {
       turn: { type: "user", text: "Say hello." },
       sessionId: SESSION_ID,

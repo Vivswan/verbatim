@@ -12,6 +12,16 @@ import { toolAbsent } from "../select/util.ts";
 /** The image the container backends run; it must already be present, since the fence pulls nothing. */
 export const CONTAINER_IMAGE = "node:24-slim";
 
+/** The directories the image's own programs sit in, its PATH; a host directory mounted over one would hide them, node among them. */
+export const IMAGE_BIN_DIRS: ReadonlySet<string> = new Set([
+  "/usr/local/sbin",
+  "/usr/local/bin",
+  "/usr/sbin",
+  "/usr/bin",
+  "/sbin",
+  "/bin",
+]);
+
 // What runs the script inside the image: the node its tag names.
 const INTERPRETER = "node";
 

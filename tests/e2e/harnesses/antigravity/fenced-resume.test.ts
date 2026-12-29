@@ -56,7 +56,6 @@ test("a written conversation resumes and compacts under the installed agy inside
     binary,
     model: MODEL,
     files: () => [],
-    env: {},
     fence: "unshare",
     notice: () => {},
   });

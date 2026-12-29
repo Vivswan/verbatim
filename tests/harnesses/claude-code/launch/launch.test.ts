@@ -16,11 +16,12 @@ import {
   turnArgs,
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
 import { onPath } from "../../../e2e/helpers/binary.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../shared/registry.ts";
 import { WORKSPACE, withScratch } from "../harness/fixtures.ts";
 
-const PLATFORM = `${process.platform}-${process.arch}`;
+const PLATFORM = hostPlatform();
 const FETCHED = "9.9.9";
 const LATEST_PATH = `/@anthropic-ai%2Fclaude-code-${PLATFORM}/latest`;
 const TARBALL_PATH = `/@anthropic-ai/claude-code-${PLATFORM}/-/claude-code-${PLATFORM}-${FETCHED}.tgz`;
