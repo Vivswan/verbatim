@@ -111,6 +111,15 @@ async function readLines(lines: readonly string[]): Promise<SessionDocument> {
   }
 }
 
+test("a header's base instructions provenance in either of Codex's two variants, custom or model with its name, reads", async () => {
+  const custom = await readLines([metaWithProvenance({ type: "custom" })]);
+  const model = await readLines([metaWithProvenance({ type: "model", model: "example-model" })]);
+
+  expect([custom, model].map((document) => document.trajectory.trajectories.length)).toEqual([
+    1, 1,
+  ]);
+});
+
 test("a failed call's flag is read from a one-text list output as from a string, so a retained list output the writer keeps carries the flag back", async () => {
   const document = await readLines(LIST_OUTPUT_ROLLOUT);
   const action = document.trajectory.trajectories[0]?.steps.at(-1)?.actions?.[0];
@@ -122,35 +131,29 @@ test("a failed call's flag is read from a one-text list output as from a string,
 });
 
 async function refusalOf(lines: readonly string[]): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), "verbatim-codex-read-"));
   try {
-    const path = join(
-      dir,
-      "rollout-2026-03-04T09-00-00-00000000-0000-4000-8000-000000000009.jsonl",
-    );
-    writeFileSync(path, `${lines.join("\n")}\n`);
-    await read(path);
+    await readLines(lines);
     return "accepted";
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 }
 
 test("a text turn: the harness's blocks are system steps marked by kind, the person's text a user step", async () => {
   const { steps, trajectory } = await readFixture("text-turn.jsonl");
 
-  expect(steps.map((step) => step.source)).toEqual(["system", "system", "system", "user", "agent"]);
-  expect(kinds(steps[0])).toEqual(["base_instructions"]);
-  expect(kinds(steps[1])).toEqual(["skills_instructions", "permissions_instructions"]);
-  expect(kinds(steps[2])).toEqual(["agents_md", "environment_context"]);
-  expect(ext<StepExtension>(steps[2]).items[0]?.item.role).toBe("user");
-  expect(kinds(steps[3])).toEqual([undefined]);
-  expect(texts(steps[3])).toEqual(["Say hello."]);
-  expect(texts(steps[4])).toEqual(["Hello from the model."]);
+  expect(steps.map((step) => step.source)).toEqual(["system", "system", "user", "agent"]);
+  // Codex stores no base developer item on its ordinary route (GAPS `seed`): the base text reaches the agent from
+  // the header alone, never a step.
+  expect(steps.flatMap((step) => kinds(step))).not.toContain("base_instructions");
+  expect(kinds(steps[0])).toEqual(["skills_instructions", "permissions_instructions"]);
+  expect(kinds(steps[1])).toEqual(["agents_md", "environment_context"]);
+  expect(ext<StepExtension>(steps[1]).items[0]?.item.role).toBe("user");
+  expect(kinds(steps[2])).toEqual([undefined]);
+  expect(texts(steps[2])).toEqual(["Say hello."]);
+  expect(texts(steps[3])).toEqual(["Hello from the model."]);
   // The record's zero cache and reasoning counts are ATIF's absence, so a step from elsewhere round-trips.
-  expect(steps[4]?.metrics).toEqual({
+  expect(steps[3]?.metrics).toEqual({
     input_tokens: 120,
     output_tokens: 8,
     response_id: "resp_0001",
@@ -180,28 +183,28 @@ test("every line that is no item or usage record rides on the trajectory's exten
   expect(data.harness).toEqual({ name: "codex", version: "0.179.0" });
   expect(data.rollout.file).toBe("text-turn.jsonl");
   expect(data.rollout.meta.ordinal).toBe(0);
-  expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([1, 3, 4, 8, 11, 12]);
+  expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([1, 2, 3, 7, 10, 11]);
   expect(document.blobs.size).toBe(0);
 });
 
 test("a step keeps each item whole with its envelope, and its usage record, so the writer can hold its parts against them", async () => {
   const { steps } = await readFixture("text-turn.jsonl");
-  const answer = steps[4]?.content?.[0] as TextPart;
+  const answer = steps[3]?.content?.[0] as TextPart;
 
   expect(ext<PartExtension>(answer)).toEqual({ item: 0 });
-  expect(ext<StepExtension>(steps[4])).toEqual({
+  expect(ext<StepExtension>(steps[3])).toEqual({
     usage: {
-      line: { timestamp: "2026-03-04T09:00:01.100Z", ordinal: 10 },
+      line: { timestamp: "2026-03-04T09:00:01.100Z", ordinal: 9 },
       payload: expect.objectContaining({ response_id: "resp_0001", model: "example-model" }),
     },
     items: [
       {
         line: {
           timestamp: "2026-03-04T09:00:01.000Z",
-          ordinal: 9,
+          ordinal: 8,
           metadata: {
-            history_sequence: 5,
-            sampled_through_sequence: 4,
+            history_sequence: 4,
+            sampled_through_sequence: 3,
             retained_source: {
               id: {
                 message_id: "msg_asst_1",
@@ -229,7 +232,7 @@ test("a step keeps each item whole with its envelope, and its usage record, so t
       },
     ],
   });
-  expect(steps[4]?.model).toEqual({ name: "example-model" });
+  expect(steps[3]?.model).toEqual({ name: "example-model" });
 });
 
 test("tool calls: each response is one agent step, its outputs on its actions, a non-zero exit as errored", async () => {
@@ -238,16 +241,15 @@ test("tool calls: each response is one agent step, its outputs on its actions, a
   expect(steps.map((step) => step.source)).toEqual([
     "system",
     "system",
-    "system",
     "user",
     "agent",
     "agent",
     "agent",
     "agent",
   ]);
-  expect(steps[4]?.content?.map((part) => part.type)).toEqual(["text", "action"]);
+  expect(steps[3]?.content?.map((part) => part.type)).toEqual(["text", "action"]);
 
-  const [first] = steps[4]?.actions ?? [];
+  const [first] = steps[3]?.actions ?? [];
   expect(first?.name).toBe("exec_command");
   expect(first?.arguments).toEqual({ cmd: "cat notes.txt" });
   expect(first?.errored).toBeUndefined();
@@ -258,20 +260,20 @@ test("tool calls: each response is one agent step, its outputs on its actions, a
   expect(first?.start_time).toBe("2026-03-04T10:00:01.100Z");
   expect(first?.end_time).toBe("2026-03-04T10:00:01.400Z");
   expect(ext<ActionExtension>(first)?.output?.item.output).toMatch(/^Chunk ID/);
-  expect(steps[4]?.metrics).toMatchObject({
+  expect(steps[3]?.metrics).toMatchObject({
     cache_read_tokens: 20,
     reasoning_tokens: 4,
     response_id: "resp_0001",
   });
 
-  expect(steps[5]?.actions?.[0]?.errored).toBe(true);
-  expect(steps[5]?.metrics?.response_id).toBe("resp_0002");
-  expect(texts(steps[7])).toEqual(["Done reading and editing."]);
+  expect(steps[4]?.actions?.[0]?.errored).toBe(true);
+  expect(steps[4]?.metrics?.response_id).toBe("resp_0002");
+  expect(texts(steps[6])).toEqual(["Done reading and editing."]);
 });
 
 test("a multi-tool response keeps both actions; an image output becomes a blob by digest with its part kept", async () => {
   const { steps, document } = await readFixture("tool-calls.jsonl");
-  const actions = steps[6]?.actions ?? [];
+  const actions = steps[5]?.actions ?? [];
   const image = actions[1]?.output?.[0] as MediaPart;
 
   expect(actions.map((action) => action.action_id)).toEqual(["call_3", "call_4"]);
@@ -286,7 +288,7 @@ test("a multi-tool response keeps both actions; an image output becomes a blob b
   expect(ext<ActionExtension>(actions[1])).toMatchObject({
     item: 1,
     output: {
-      line: { ordinal: 18 },
+      line: { ordinal: 19 },
       item: {
         id: "fco_0004",
         call_id: "call_4",
@@ -294,16 +296,16 @@ test("a multi-tool response keeps both actions; an image output becomes a blob b
       },
     },
   });
-  expect(ext<StepExtension>(steps[6])?.items[1]?.item).toMatchObject({
+  expect(ext<StepExtension>(steps[5])?.items[1]?.item).toMatchObject({
     arguments: '{"path":"pixel.png"}',
   });
 });
 
 test("a reasoning item is a reasoning part with its signature; a custom tool call an action with its input", async () => {
   const { steps, document } = await readFixture("reasoning-and-custom-tool.jsonl");
-  const [reasoning, call] = steps[4]?.content ?? [];
+  const [reasoning, call] = steps[3]?.content ?? [];
 
-  expect(steps[3]?.content?.map((part) => part.type)).toEqual(["text", "image"]);
+  expect(steps[2]?.content?.map((part) => part.type)).toEqual(["text", "image"]);
   expect(document.blobs.size).toBe(1);
   expect(reasoning).toEqual({
     type: "reasoning",
@@ -314,30 +316,30 @@ test("a reasoning item is a reasoning part with its signature; a custom tool cal
     },
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 0 } },
   });
-  expect(ext<StepExtension>(steps[4])?.items[0]?.item).toMatchObject({
+  expect(ext<StepExtension>(steps[3])?.items[0]?.item).toMatchObject({
     summary: [
       { type: "summary_text", text: "**Planning the patch**" },
       { type: "summary_text", text: "One line changes." },
     ],
   });
   expect(call).toEqual({ type: "action", action_id: "call_1" });
-  expect(steps[4]?.actions?.[0]).toMatchObject({
+  expect(steps[3]?.actions?.[0]).toMatchObject({
     name: "apply_patch",
     arguments: { input: expect.stringContaining("*** Begin Patch") },
     output: [{ type: "text", text: "Success. Updated the following files:\nM notes.txt\n" }],
   });
-  expect(ext<StepExtension>(steps[4])?.items[1]?.item).toMatchObject({
+  expect(ext<StepExtension>(steps[3])?.items[1]?.item).toMatchObject({
     input: expect.stringContaining("*** Begin Patch"),
   });
-  expect(texts(steps[5])).toEqual(["Patched."]);
+  expect(texts(steps[4])).toEqual(["Patched."]);
 });
 
 test("arguments the model wrote as something other than an object read as none, the text kept beside", async () => {
   const { steps } = await readFixture("raw-arguments.jsonl");
-  const [action] = steps[4]?.actions ?? [];
+  const [action] = steps[3]?.actions ?? [];
 
   expect(action?.arguments).toBeUndefined();
-  expect(ext<StepExtension>(steps[4])?.items[0]?.item).toMatchObject({ arguments: "not json" });
+  expect(ext<StepExtension>(steps[3])?.items[0]?.item).toMatchObject({ arguments: "not json" });
   // An output part keeps nothing of its own, so it carries no record: a namespace holds a record or nothing.
   expect(action?.output).toEqual([{ type: "text", text: "done" }]);
 });
@@ -345,15 +347,18 @@ test("arguments the model wrote as something other than an object read as none, 
 test("a second turn keeps both turn contexts and names the model of the last, the thread's current one", async () => {
   const { steps, data, trajectory } = await readFixture("second-turn.jsonl");
 
+  // The model switch between the turns is a developer item of no block kind: a system step with a plain text.
   expect(steps.map((step) => step.source)).toEqual([
     "system",
     "system",
+    "user",
+    "agent",
     "system",
     "user",
     "agent",
-    "user",
-    "agent",
   ]);
+  expect(kinds(steps[4])).toEqual([undefined]);
+  expect(texts(steps[4])[0]).toMatch(/^<model_switch>/);
   expect(data.rollout.lines.filter((line) => line.type === "turn_context")).toHaveLength(2);
   expect(trajectory.trajectory.agent.model?.name).toBe("example-model-2");
 });
@@ -369,11 +374,11 @@ test("a seeded session has no base instructions anywhere: the first developer it
 test("two text responses in a row are two agent steps, each with its own usage record", async () => {
   const { steps } = await readFixture("two-answers.jsonl");
 
-  expect(steps.map((step) => step.source)).toEqual(["system", "system", "user", "agent", "agent"]);
-  expect(texts(steps[3])).toEqual(["Thinking."]);
-  expect(texts(steps[4])).toEqual(["The answer is four."]);
-  expect(steps[3]?.metrics?.response_id).toBe("resp_0001");
-  expect(steps[4]?.metrics?.response_id).toBe("resp_0002");
+  expect(steps.map((step) => step.source)).toEqual(["system", "user", "agent", "agent"]);
+  expect(texts(steps[2])).toEqual(["Thinking."]);
+  expect(texts(steps[3])).toEqual(["The answer is four."]);
+  expect(steps[2]?.metrics?.response_id).toBe("resp_0001");
+  expect(steps[3]?.metrics?.response_id).toBe("resp_0002");
 });
 
 test("a compaction is a system step with the summary, its replacement history kept whole", async () => {
@@ -382,18 +387,17 @@ test("a compaction is a system step with the summary, its replacement history ke
   expect(steps.map((step) => step.source)).toEqual([
     "system",
     "system",
-    "system",
     "user",
     "agent",
     "system",
     "user",
     "agent",
   ]);
-  expect(steps[5]?.compaction?.summary).toMatch(/^Another language model started/);
-  expect(steps[5]?.content).toBeUndefined();
-  expect(ext<CompactionExtension>(steps[5])).toMatchObject({
+  expect(steps[4]?.compaction?.summary).toMatch(/^Another language model started/);
+  expect(steps[4]?.content).toBeUndefined();
+  expect(ext<CompactionExtension>(steps[4])).toMatchObject({
     compacted: {
-      line: { timestamp: "2026-03-04T13:05:00.000Z", ordinal: 8 },
+      line: { timestamp: "2026-03-04T13:05:00.000Z", ordinal: 9 },
       payload: {
         window_number: 1,
         compaction_response_id: "resp_0002",
@@ -401,29 +405,42 @@ test("a compaction is a system step with the summary, its replacement history ke
       },
     },
   });
-  expect(ext<CompactionExtension>(steps[5]).compacted.payload.replacement_history).toHaveLength(4);
-  expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([4, 9]);
+  expect(ext<CompactionExtension>(steps[4]).compacted.payload.replacement_history).toHaveLength(4);
+  expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([2, 3, 5, 10, 11]);
 });
 
 test("assistant messages in one response are one step whose parts name their items, an empty one among them kept without a part; a lone empty message is a step without content", async () => {
   const { steps } = await readFixture("two-messages.jsonl");
 
-  expect(steps.map((step) => step.source)).toEqual(["system", "user", "agent", "agent"]);
-  expect(steps[2]?.content?.map((part) => [part.type, ext<PartExtension>(part)?.item])).toEqual([
+  expect(steps.map((step) => step.source)).toEqual(["user", "agent", "agent"]);
+  expect(steps[1]?.content?.map((part) => [part.type, ext<PartExtension>(part)?.item])).toEqual([
     ["text", 0],
     ["text", 2],
   ]);
-  expect(ext<StepExtension>(steps[2])?.items.map((kept) => kept.item.id)).toEqual([
+  expect(ext<StepExtension>(steps[1])?.items.map((kept) => kept.item.id)).toEqual([
     "msg_asst_1",
     "msg_asst_e",
     "msg_asst_2",
   ]);
-  expect(steps[2]?.metrics?.response_id).toBe("resp_0001");
-  expect(steps[3]).toMatchObject({ source: "agent" });
-  expect(steps[3]?.content).toBeUndefined();
-  expect(steps[3]?.metrics).toBeUndefined();
-  expect(ext<StepExtension>(steps[3])?.items.map((kept) => kept.item.id)).toEqual(["msg_asst_3"]);
+  expect(steps[1]?.metrics?.response_id).toBe("resp_0001");
+  expect(steps[2]).toMatchObject({ source: "agent" });
+  expect(steps[2]?.content).toBeUndefined();
+  expect(steps[2]?.metrics).toBeUndefined();
+  expect(ext<StepExtension>(steps[2])?.items.map((kept) => kept.item.id)).toEqual(["msg_asst_3"]);
 });
+
+// The header with base instructions under the given provenance, the JSON built, never spliced.
+function metaWithProvenance(provenance: unknown): string {
+  const meta = JSON.parse(META_LINE) as { payload: Record<string, unknown> };
+
+  return JSON.stringify({
+    ...meta,
+    payload: {
+      ...meta.payload,
+      base_instructions: { text: "You are an example coding agent.", provenance },
+    },
+  });
+}
 
 const REFUSALS: readonly {
   readonly name: string;
@@ -449,6 +466,21 @@ const REFUSALS: readonly {
     name: "a session_meta without a version",
     lines: [META_LINE.replace(',"cli_version":"0.179.0"', "")],
     why: "session_meta has no cli_version",
+  },
+  {
+    name: "a model provenance without its model name, which Codex's variant requires",
+    lines: [metaWithProvenance({ type: "model" })],
+    why: 'payload.base_instructions.provenance lacks "model"',
+  },
+  {
+    name: "a model provenance naming its model as a number",
+    lines: [metaWithProvenance({ type: "model", model: 45 })],
+    why: "payload.base_instructions.provenance.model must be string",
+  },
+  {
+    name: "a provenance of a type Codex does not write, the shape the binary refuses the file for",
+    lines: [metaWithProvenance({ type: "default" })],
+    why: 'payload.base_instructions.provenance has a type this version does not write: "default"',
   },
   {
     name: "a line type this version does not write",

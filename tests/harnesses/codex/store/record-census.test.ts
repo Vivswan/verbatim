@@ -6,7 +6,7 @@
 // objects inside them (a sandbox policy, a world state, a passthrough, a retained source) are carried as read.
 // Anything else is a silent drop. One pass at every mutation.
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
@@ -38,6 +38,7 @@ import {
   stepsOf,
   withHome,
   writeInto,
+  writeLines,
 } from "../harness/fixtures.ts";
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
@@ -214,10 +215,10 @@ async function censusOf(document: SessionDocument, home: string): Promise<Census
 // census walks: a text turn (a usage record), tool calls (calls and their outputs), a reasoning item with a
 // custom call and an image, and a compaction (the compacted line, its history and its usage record).
 const ROLLOUTS: readonly (readonly [rollout: string, holders: number, objects: number])[] = [
-  ["text-turn.jsonl", 13, 92],
-  ["tool-calls.jsonl", 21, 148],
-  ["reasoning-and-custom-tool.jsonl", 17, 92],
-  ["compaction.jsonl", 18, 116],
+  ["text-turn.jsonl", 11, 90],
+  ["tool-calls.jsonl", 19, 158],
+  ["reasoning-and-custom-tool.jsonl", 15, 102],
+  ["compaction.jsonl", 16, 141],
 ];
 
 test.each(ROLLOUTS)(
@@ -259,7 +260,10 @@ function countsOf(input: number, output: number): Record<(typeof SIX_COUNTS)[num
 function plantReasoningAndTools(lines: Line[]): Line[] {
   const reasoning = lines.find((line) => line.payload.type === "reasoning");
   const last = lines.at(-1);
-  if (reasoning === undefined || last === undefined) throw new Error("no reasoning item");
+  const lastItem = lines.findLast((line) => line.type === "response_item");
+  const sequence = lastItem?.metadata?.history_sequence;
+  if (reasoning === undefined || last === undefined || typeof sequence !== "number")
+    throw new Error("no reasoning item, or no numbered last item");
   reasoning.payload.content = [
     { type: "reasoning_text", text: "The patch touches one file." },
     { type: "text", text: "One hunk, no tests." },
@@ -284,7 +288,11 @@ function plantReasoningAndTools(lines: Line[]): Line[] {
           },
         ],
       },
-      metadata: { history_sequence: 9, sampled_through_sequence: 8, client_authored: false },
+      metadata: {
+        history_sequence: sequence + 1,
+        sampled_through_sequence: sequence,
+        client_authored: false,
+      },
     },
   ];
 }
@@ -342,6 +350,19 @@ function withSource(source: JsonObject, plant: Plant): Plant {
   };
 }
 
+// The header's provenance in the variant the fixtures lack, Codex's `model` one naming the model.
+function plantModelProvenance(lines: Line[]): Line[] {
+  const meta = lines.find((line) => line.type === "session_meta");
+  const base = meta?.payload.base_instructions;
+  if (meta === undefined || !isJsonObject(base)) throw new Error("no base instructions");
+  meta.payload.base_instructions = {
+    ...base,
+    provenance: { type: "model", model: "example-model" },
+  };
+
+  return lines;
+}
+
 // The plantings, each on the fixture whose shape it extends, with the holders and the objects each census walks.
 const PLANTED: readonly (readonly [
   rollout: string,
@@ -352,10 +373,10 @@ const PLANTED: readonly (readonly [
   [
     "reasoning-and-custom-tool.jsonl",
     withSource({ custom: "example-ide" }, plantReasoningAndTools),
-    18,
-    103,
+    16,
+    113,
   ],
-  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext), 18, 121],
+  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext), 16, 146],
   [
     "text-turn.jsonl",
     withSource(
@@ -366,14 +387,14 @@ const PLANTED: readonly (readonly [
       },
       plantUnclaimedUsage,
     ),
-    13,
-    100,
+    11,
+    98,
   ],
   [
     "tool-calls.jsonl",
-    withSource({ subagent: { other: "example-agent" } }, (lines) => lines),
-    21,
-    150,
+    withSource({ subagent: { other: "example-agent" } }, plantModelProvenance),
+    19,
+    160,
   ],
 ];
 
@@ -383,11 +404,7 @@ async function plantedDocument(
   rollout: string,
   plant: Plant,
 ): Promise<SessionDocument> {
-  const path = join(home, rollout);
-  const lines = plant(linesOf(join(FIXTURES, rollout)));
-  writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
-
-  return read(path);
+  return read(writeLines(join(home, rollout), plant(linesOf(join(FIXTURES, rollout)))));
 }
 
 test.each(PLANTED)(

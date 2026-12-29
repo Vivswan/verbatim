@@ -6,6 +6,7 @@
 // at the turn missing (every block for a trajectory no Codex session wrote, the block whose state moved for a
 // moved placement or another day), or one injected where the world stands; a skills listing or an AGENTS.md text
 // that does not follow the placement's files the way Codex reads them.
+
 import { expect, test } from "bun:test";
 import {
   mkdirSync,
@@ -18,6 +19,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import { validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { ATIF_SCHEMA_VERSION, type Step } from "../../../../src/atif/document/records.ts";
@@ -37,6 +39,8 @@ import type { JsonObject } from "../../../../src/shared/json.ts";
 import { gapRows } from "../../../helpers/gaps_rows.ts";
 import { vary } from "../../../helpers/variation.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
+import { planted, without } from "../../census/record-contract.ts";
+import { baseStep, inserting, MIRROR_PATH, replacing, withSteps } from "../harness/fixtures.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
@@ -48,9 +52,13 @@ const PLACEMENT = {
 };
 const RECORDED = { date: "2026-03-04" };
 const FRESH_THREAD = "00000000-0000-4000-8000-00000000aa01";
+const BASE_TEXT = "You are an example coding agent.";
 // Codex derives the base item's id as the v5 UUID of the text under the v5 UUID of the thread id in the OID
-// namespace (codex-rs/thread-context-ids); this is that derivation for the fixture's thread and base text.
+// namespace (codex-rs/thread-context-ids); these are that derivation for the fixture's thread and four texts.
 const TEXT_TURN_BASE_ID = "msg_3e29260e-b628-5356-a4ee-973587b44ab1";
+const EDITED_BASE_ID = "msg_7e16a954-667f-5f59-beba-1542e86daee9";
+const STEPPED_BASE_ID = "msg_9eeb2081-3bfd-5b3c-bb11-5e4c97bc9120";
+const LIVE_BASE_ID = "msg_52d62243-51ec-595d-b2f1-85919ae84786";
 const SKILLS_INTRO =
   "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";
 
@@ -86,22 +94,6 @@ function metadataOf(request: ReturnType<typeof deriveRequest>): JsonObject {
   const extras = request.params.extras as JsonObject;
 
   return extras.client_metadata as JsonObject;
-}
-
-function withSteps(
-  document: SessionDocument,
-  edit: (steps: readonly Step[]) => Step[],
-): SessionDocument {
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...root, steps: edit(root.steps) }, ...rest],
-    },
-  };
 }
 
 /** A trajectory no Codex session wrote: no steps, no kept rollout. */
@@ -205,10 +197,10 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
   // the blocks a stored harness item holds name their kinds, as a fresh item's do, and a person's text none.
   expect(request.messages?.map((message) => message.origin)).toEqual([
     { from: "injected", kind: "base_instructions" },
+    { from: "step", step: 1 },
     { from: "step", step: 2 },
     { from: "step", step: 3 },
     { from: "step", step: 4 },
-    { from: "step", step: 5 },
     { from: "turn" },
   ]);
   expect(request.messages?.map((message) => message.parts.map((part) => part.origin))).toEqual([
@@ -252,24 +244,26 @@ test("a request read off the wire with a custom tool call is placed by the call 
     "text",
   ]);
   expect(placed.slice(4, 8)).toEqual([
+    { from: "step", step: 4 },
+    { from: "action", step: 4, action: "call_1" },
+    { from: "action", step: 4, action: "call_1" },
     { from: "step", step: 5 },
-    { from: "action", step: 5, action: "call_1" },
-    { from: "action", step: 5, action: "call_1" },
-    { from: "step", step: 6 },
   ]);
 });
 
 test("a request read off the wire after a compaction: the retained items before the summary take their own steps once the compaction names what it replaced, the summary the compaction's, and the rest the steps after it", async () => {
   const read_ = await read(join(FIXTURES, "compaction.jsonl"));
   // The reader keeps no range on the compaction step; this is the range the rollout's replacement history
-  // implies (the first reply alone replaced), as ATIF spells it.
-  const document = withSteps(read_, (steps) =>
-    steps.map((step) =>
+  // implies (the first reply alone replaced), as ATIF spells it. A base step stands first so the order-based
+  // map, which knows no origins, has a step for the base item Codex rebuilds (the read rollout holds none).
+  const document = withSteps(read_, (steps) => [
+    baseStep(BASE_TEXT),
+    ...steps.map((step) =>
       step.compaction === undefined
         ? step
         : { ...step, compaction: { ...step.compaction, step_id_start: 5, step_id_end: 5 } },
     ),
-  );
+  ]);
   const root = rootTrajectory(document.trajectory);
   const derived = deriveRequest(
     document,
@@ -307,16 +301,16 @@ test("a request read off the wire that sends one agent step as several items is 
   const placed = alignRequest(withoutOrigins(derived), root).messages;
 
   expect(derived.messages?.slice(2, 6).map((message) => message.origin)).toEqual([
+    { from: "step", step: 2 },
+    { from: "step", step: 2 },
+    { from: "step", step: 2 },
     { from: "step", step: 3 },
-    { from: "step", step: 3 },
-    { from: "step", step: 3 },
-    { from: "step", step: 4 },
   ]);
   expect(placed.slice(2, 6)).toEqual([
-    { from: "step", step: 3 },
-    { from: "step", step: 3 },
-    { from: "step", step: 3 },
-    { from: "step", step: 3 },
+    { from: "step", step: 2 },
+    { from: "step", step: 2 },
+    { from: "step", step: 2 },
+    { from: "step", step: 2 },
   ]);
 });
 
@@ -973,7 +967,7 @@ test("a trajectory id that is no UUID becomes the thread the writer names the fi
   });
 });
 
-test("after a kept compaction, input is the base item, the kept history, what came after, the blocks a rollout without world state draws, and the turn", async () => {
+test("after a kept compaction, input is the base item, the kept history, what came after, the blocks the stored world draws (the user item first), and the turn", async () => {
   const document = await read(join(FIXTURES, "compaction.jsonl"));
   const request = deriveRequest(
     document,
@@ -991,17 +985,20 @@ test("after a kept compaction, input is the base item, the kept history, what ca
     "Another language mod",
     "Second question.",
     "Second answer.",
-    "<skills_instructions",
     "# AGENTS.md instruct",
+    "<skills_instructions",
     "Third question.",
   ]);
-  // The history holds an AGENTS.md block and the rollout kept no world state, so Codex, seeing none on disk
-  // now, announces the removal before the environment, in the one user item.
-  expect(texts(inputOf(request)[8]).map((text) => text.split("\n")[0])).toEqual([
+  // The stored world holds the AGENTS.md text and the environment: Codex, seeing no AGENTS.md on disk now,
+  // announces the removal alone in the user item, which comes first after a stored state, and nothing of the
+  // environment, whose triggers stand; the skills listing moved, the permissions did not.
+  expect(texts(inputOf(request)[7]).map((text) => text.split("\n")[0])).toEqual([
     "# AGENTS.md instructions",
-    "<environment_context>",
   ]);
-  expect(texts(inputOf(request)[8])[0]).toContain(
+  expect(texts(inputOf(request)[8]).map((text) => text.split("\n")[0])).toEqual([
+    "<skills_instructions>",
+  ]);
+  expect(texts(inputOf(request)[7])[0]).toContain(
     "The previously provided AGENTS.md instructions no longer apply.",
   );
   expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:1");
@@ -1015,20 +1012,47 @@ test("after a kept compaction, input is the base item, the kept history, what ca
     { from: "injected", kind: "environment_context" },
   ]);
   expect(request.messages?.[3]?.parts.map((part) => part.origin)).toEqual([undefined]);
+  // The same history with no stored world: Codex, seeing none, injects every block, the developer item first,
+  // the removal notice and the environment in one user item.
+  const kept = document.trajectory.extensions.findIndex(
+    (record) => record.extension.data.rollout !== undefined,
+  );
+  const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as {
+    lines: { type: string }[];
+  };
+  const bare = planted(
+    document,
+    ["extensions", kept, "extension", "data", "rollout", "lines"],
+    rollout.lines.filter((line) => line.type !== "world_state"),
+  );
+  const unstored = deriveRequest(
+    bare,
+    PROFILE,
+    { type: "user", text: "Third question." },
+    PLACEMENT,
+    RECORDED,
+  );
+  expect(heads(unstored).slice(-3)).toEqual([
+    "<skills_instructions",
+    "# AGENTS.md instruct",
+    "Third question.",
+  ]);
+  expect(texts(inputOf(unstored)[8]).map((text) => text.split("\n")[0])).toEqual([
+    "# AGENTS.md instructions",
+    "<environment_context>",
+  ]);
 });
 
 test("a compaction step the trajectory added, and an edited summary, are honoured the way the writer honours them", async () => {
   const document = await read(join(FIXTURES, "compaction.jsonl"));
-  const added = withSteps(document, (steps) =>
-    steps.map((step, index) =>
-      index === 5 ? { source: "system", compaction: { summary: "Fresh summary." } } : step,
-    ),
-  );
-  const edited = withSteps(document, (steps) =>
-    steps.map((step, index) =>
-      index === 5 ? { ...step, compaction: { summary: "New summary." } } : step,
-    ),
-  );
+  const added = replacing(document, 4, () => ({
+    source: "system",
+    compaction: { summary: "Fresh summary." },
+  }));
+  const edited = replacing(document, 4, (step) => ({
+    ...step,
+    compaction: { summary: "New summary." },
+  }));
   const derived = (turned: SessionDocument) =>
     heads(deriveRequest(turned, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED));
 
@@ -1040,8 +1064,8 @@ test("a compaction step the trajectory added, and an edited summary, are honoure
     "Fresh summary.",
     "Second question.",
     "Second answer.",
-    "<skills_instructions",
     "# AGENTS.md instruct",
+    "<skills_instructions",
     "Next.",
   ]);
   expect(derived(edited)[4]).toBe("New summary.");
@@ -1117,12 +1141,10 @@ test("a call whose arguments the model wrote as something other than an object i
 });
 
 test("a base instructions step carrying any other part is refused by name", async () => {
-  const widened = withSteps(await read(join(FIXTURES, "text-turn.jsonl")), (steps) =>
-    steps.map((step, index) =>
-      index === 0
-        ? { ...step, content: [{ type: "text", text: "A note before." }, ...(step.content ?? [])] }
-        : step,
-    ),
+  const widened = inserting(
+    await read(join(FIXTURES, "text-turn.jsonl")),
+    0,
+    baseStep(BASE_TEXT, [{ type: "text", text: "A note before." }]),
   );
 
   expect(() =>
@@ -1146,52 +1168,44 @@ test("a trajectory from another harness derives: Codex sends its own base text a
   ]);
 });
 
-test("the derived base item carries the base step's text once the mirror is dropped, under the id of that text; a mirror that disagrees is refused", async () => {
+test("the derived base item carries agent.system_instructions under the id of that text, the live text without one, a base step's text over both; a base step disagreeing with the mirror is refused", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const stepEdited = withSteps(document, (steps) =>
-    steps.map((step, index) =>
-      index === 0
-        ? {
-            ...step,
-            content: [
-              {
-                type: "text",
-                text: "You are an edited agent.",
-                extensions: step.content?.[0]?.extensions,
-              },
-            ],
-          }
-        : step,
-    ),
-  );
-  const [root] = stepEdited.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  const { system_instructions: _mirror, ...agent } = root.trajectory.agent;
-  const mirrorDropped: SessionDocument = {
-    ...stepEdited,
-    trajectory: {
-      ...stepEdited.trajectory,
-      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }],
-    },
-  };
+  // A profile whose live request sends another base text than the fixture's header, so the two sources tell apart.
+  const profile = setInUnsafe(
+    PROFILE,
+    ["request", "turn", "input", 0, "content", 0, "text"],
+    "You are the live agent.",
+  ) as Profile;
   const derive = (turned: SessionDocument) =>
-    deriveRequest(turned, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+    deriveRequest(turned, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
 
-  const [base] = inputOf(derive(mirrorDropped));
-  expect(firstText(base)).toBe("You are an edited agent.");
-  expect(isUuid(base?.id, 5, "msg_")).toBe(true);
-  expect(base?.id).not.toBe(TEXT_TURN_BASE_ID);
-  expect(() => derive(stepEdited)).toThrow("base instructions differ");
+  const [edited] = inputOf(derive(planted(document, MIRROR_PATH, "You are an edited agent.")));
+  expect([firstText(edited), edited?.id]).toEqual(["You are an edited agent.", EDITED_BASE_ID]);
+  // Codex stores no base developer item on its ordinary route, so the mirror is the one source on a read rollout;
+  // without it the live request's own text stands, under the id that text derives, never the header's.
+  const [live] = inputOf(derive(without(document, MIRROR_PATH)));
+  expect([firstText(live), live?.id]).toEqual(["You are the live agent.", LIVE_BASE_ID]);
+  // A trajectory carrying a base step is the step's: its text, under its id, the mirror dropped or agreeing.
+  const stepped = inserting(document, 0, baseStep("You are a stepped agent."));
+  const steppedInput = inputOf(derive(without(stepped, MIRROR_PATH)));
+  const [fromStep] = steppedInput;
+  expect([firstText(fromStep), fromStep?.id]).toEqual([
+    "You are a stepped agent.",
+    STEPPED_BASE_ID,
+  ]);
+  // The marked step is the base item and nothing else: it is not sent again as history.
+  expect(
+    steppedInput.filter((item) => firstText(item) === "You are a stepped agent."),
+  ).toHaveLength(1);
+  expect(() => derive(stepped)).toThrow("base instructions differ");
 });
 
 test("an edited retained message reaches the derived request through the rebuilt compaction history", async () => {
   const document = await read(join(FIXTURES, "compaction.jsonl"));
-  const edited = withSteps(document, (steps) =>
-    steps.map((step, index) =>
-      index === 3 ? { ...step, content: [{ type: "text", text: "Revised question." }] } : step,
-    ),
-  );
+  const edited = replacing(document, 2, (step) => ({
+    ...step,
+    content: [{ type: "text", text: "Revised question." }],
+  }));
   const input = inputOf(
     deriveRequest(edited, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
   );
@@ -1241,8 +1255,8 @@ test("a second compaction carries forward what the first retained, and the block
     "Another language mod",
     "Second question.",
     "Second summary.",
-    "<skills_instructions",
     "# AGENTS.md instruct",
+    "<skills_instructions",
     "Third question.",
   ]);
   expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:2");

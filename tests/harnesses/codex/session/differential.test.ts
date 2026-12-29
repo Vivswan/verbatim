@@ -26,11 +26,14 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { planted, without as withoutPath } from "../../census/record-contract.ts";
 import { ATIF_SHAPES, type AtifShape, atifPaths, shaped } from "../../contract/atif-schema.ts";
 import {
   AGENTS_CHECKLIST,
   AGENTS_DIRECTORY_HEADING,
   AGENTS_REMOVAL,
+  basePart,
+  baseStep,
   type Edit,
   FIXTURES,
   foreign,
@@ -38,6 +41,7 @@ import {
   heldTrajectory,
   INSTRUCTIONS_TAG,
   inserting,
+  MIRROR_PATH,
   ROLLOUTS,
   replacing,
   stepsOf,
@@ -118,18 +122,7 @@ function retypedPart(part: ContentPart): ContentPart | undefined {
 function withoutMirror(document: SessionDocument, part: ContentPart): SessionDocument {
   if (extensionOf<PartExtension>(part)?.injected?.kind !== "base_instructions") return document;
 
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  const { system_instructions: _mirror, ...agent } = root.trajectory.agent;
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }, ...rest],
-    },
-  };
+  return withoutPath(document, MIRROR_PATH);
 }
 
 // The sources a step can be flipped to alone: a person's and the harness's step to the other; an agent step
@@ -495,12 +488,7 @@ function trajectoryCases(document: SessionDocument): Case[] {
       (part) => extensionOf<PartExtension>(part)?.injected?.kind === "base_instructions",
     ),
   );
-  const withoutMirrorOf = (doc: SessionDocument) =>
-    withRoot(doc, (own) => {
-      const { system_instructions: _mirror, ...agent } = own.trajectory.agent;
-
-      return { ...own, trajectory: { ...own.trajectory, agent } };
-    });
+  const withoutMirrorOf = (doc: SessionDocument) => withoutPath(doc, MIRROR_PATH);
   const fields = Object.keys(trajectory).filter((key) => key !== "agent" && key !== "extensions");
   const agentFields = Object.keys(trajectory.agent);
   const withRecord = (record: ExtensionRecord): SessionDocument => ({
@@ -569,13 +557,7 @@ function trajectoryCases(document: SessionDocument): Case[] {
     // With a base step, the mirror goes; without one, the text is the base instructions.
     {
       name: "agent: set system_instructions",
-      document: withRoot(document, (own) => ({
-        ...own,
-        trajectory: {
-          ...own.trajectory,
-          agent: { ...own.trajectory.agent, system_instructions: "Other instructions." },
-        },
-      })),
+      document: planted(document, MIRROR_PATH, "Other instructions."),
       ...(baseAt === -1 ? {} : { refused: ["agent.system_instructions"] }),
     },
     ...(baseAt === -1
@@ -851,7 +833,7 @@ test("the projection compares every carried path, the action's derived flag, and
   expect(compared.toSorted()).toEqual(carried.toSorted());
 });
 
-// Shapes where two rules meet on one step, or a rule meets a part, each inserted after the first step, so the
+// Shapes where two rules meet on one step, or a rule meets a part, each inserted at the top of the history, so the
 // one-pass contract is pinned on compound documents: a compaction on a person's step that also counts tokens; a
 // failed one-text output behind a part the output has no form for, the flag said both ways; a person's step with
 // actions and a marker naming none of them; a reasoning part on a person's step; a zero cache count; an image by
@@ -882,9 +864,10 @@ function kindCases(document: SessionDocument): Case[] {
       return kept?.item.type === "custom_tool_call";
     }),
   );
+  // A step inserted at the top of the history, before the first kept step (the stored base item is none).
   const at = (name: string, step: Step, refused?: string[], from = document): Case => ({
     name,
-    document: inserting(from, 1, step),
+    document: inserting(from, 0, step),
     ...(refused === undefined ? {} : { refused }),
   });
   const pixel = withPixel(document);
@@ -908,11 +891,7 @@ function kindCases(document: SessionDocument): Case[] {
     type: "image",
     source: { uri: "https://example.com/dot.png", media_type: "image/png" },
   } as const;
-  const marked = (text: string): ContentPart => ({
-    type: "text",
-    text,
-    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "base_instructions" } } },
-  });
+  const marked = basePart;
   const baseAt = stepsOf(document).findIndex((step) =>
     (step.content ?? []).some(
       (part) => extensionOf<PartExtension>(part)?.injected?.kind === "base_instructions",
@@ -940,7 +919,8 @@ function kindCases(document: SessionDocument): Case[] {
     arguments: { command: "x" },
     ...action,
   });
-  const next = stepsOf(document)[1];
+  // The step a case inserted at the top of the history is followed by the document's first.
+  const next = stepsOf(document)[0];
   const exitedThenImage = (errored: boolean): Step => ({
     source: "agent",
     content: [{ type: "action", action_id: "call-k" }],
@@ -968,7 +948,7 @@ function kindCases(document: SessionDocument): Case[] {
         start_time: T[0],
         end_time: T[1],
       },
-      ["steps[1].end_time"],
+      ["steps[0].end_time"],
     ),
     at(
       "insert a response opening on a call whose own start differs from the step's",
@@ -982,7 +962,7 @@ function kindCases(document: SessionDocument): Case[] {
         end_time: T[2],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].start_time"],
+      ["steps[0].start_time"],
     ),
     at(
       "insert a response closing on a call whose own start differs from the step's end",
@@ -996,7 +976,7 @@ function kindCases(document: SessionDocument): Case[] {
         start_time: T[0],
         end_time: T[2],
       },
-      next?.source === "agent" ? ["steps[1]"] : ["steps[1].end_time"],
+      next?.source === "agent" ? ["steps[0]"] : ["steps[0].end_time"],
     ),
     // A response with nothing between it and the next response, once the summaryless compaction between them
     // goes, is told from it by nothing: adjacency is judged on the steps the drops leave.
@@ -1023,7 +1003,7 @@ function kindCases(document: SessionDocument): Case[] {
         actions: [shell({ errored: false, output: [{ type: "text", text: "ok" }] })],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].actions[0].errored"],
+      ["steps[0].actions[0].errored"],
     ),
     at(
       "insert a response with a reasoning part naming no text",
@@ -1035,7 +1015,7 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
     ),
     at(
       "insert a response whose call takes a negative zero as its one argument",
@@ -1045,7 +1025,7 @@ function kindCases(document: SessionDocument): Case[] {
         actions: [shell({ arguments: { n: -0 }, output: [{ type: "text", text: "ok" }] })],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].actions[0].arguments"],
+      ["steps[0].actions[0].arguments"],
     ),
     at(
       "insert a response whose call carries a lone surrogate in an argument key",
@@ -1057,7 +1037,7 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ['steps[1].actions[0].arguments["a\\ud800"]'],
+      ['steps[0].actions[0].arguments["a\\ud800"]'],
     ),
     at(
       "insert a person's step with a lone surrogate in one of two texts",
@@ -1068,7 +1048,7 @@ function kindCases(document: SessionDocument): Case[] {
           { type: "text", text: "Fine." },
         ],
       },
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
     ),
     at(
       "insert a response with a negative zero cache count",
@@ -1077,7 +1057,7 @@ function kindCases(document: SessionDocument): Case[] {
         content: [{ type: "text", text: "Said." }],
         metrics: { input_tokens: 3, output_tokens: 1, cache_read_tokens: -0 },
       },
-      ["steps[1].metrics.cache_read_tokens"],
+      ["steps[0].metrics.cache_read_tokens"],
     ),
     // The turn contexts carry the trajectory's model; a document of the harness's steps alone writes none.
     {
@@ -1112,7 +1092,7 @@ function kindCases(document: SessionDocument): Case[] {
         model: { name: "example-model" },
         metrics: { cost_usd: 1 },
       },
-      ["steps[1].model", "steps[1].metrics"],
+      ["steps[0].model", "steps[0].metrics"],
     ),
     at(
       "insert a response whose metrics are zero counts alone, so the record and its model go",
@@ -1122,12 +1102,12 @@ function kindCases(document: SessionDocument): Case[] {
         model: { name: "example-model" },
         metrics: { cache_read_tokens: 0, reasoning_tokens: 0 },
       },
-      ["steps[1].model", "steps[1].metrics"],
+      ["steps[0].model", "steps[0].metrics"],
     ),
     at(
       "insert a response with an empty metrics record",
       { source: "agent", content: [{ type: "text", text: "Said." }], metrics: {} },
-      ["steps[1].metrics"],
+      ["steps[0].metrics"],
     ),
     {
       name: "insert a response with no metrics and no output before a response",
@@ -1171,7 +1151,7 @@ function kindCases(document: SessionDocument): Case[] {
         model: { name: "example-model" },
         metrics: { input_tokens: 3 },
       },
-      ["steps[1].model", "steps[1].metrics"],
+      ["steps[0].model", "steps[0].metrics"],
     ),
     at(
       "insert a response whose metrics carry verbatim's namespace alone",
@@ -1180,7 +1160,7 @@ function kindCases(document: SessionDocument): Case[] {
         content: [{ type: "text", text: "Said." }],
         metrics: { extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { x: 1 } } },
       },
-      ["steps[1].metrics"],
+      ["steps[0].metrics"],
     ),
     at(
       "insert a response whose input count is a negative zero",
@@ -1189,13 +1169,13 @@ function kindCases(document: SessionDocument): Case[] {
         content: [{ type: "text", text: "Said." }],
         metrics: { input_tokens: -0, output_tokens: 1 },
       },
-      ["steps[1].metrics"],
+      ["steps[0].metrics"],
     ),
     // An empty list reads back as none, and so does an empty arguments object; each goes by its path.
     at(
       "insert a response with an empty content list",
       { source: "agent", content: [], metrics: { input_tokens: 3, output_tokens: 1 } },
-      ["steps[1].content"],
+      ["steps[0].content"],
     ),
     at(
       "insert a response with an empty actions list",
@@ -1205,10 +1185,10 @@ function kindCases(document: SessionDocument): Case[] {
         actions: [],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].actions"],
+      ["steps[0].actions"],
     ),
     at("insert a user step with an empty content list", { source: "user", content: [] }, [
-      "steps[1].content",
+      "steps[0].content",
     ]),
     at(
       "insert a call with an empty arguments object",
@@ -1218,7 +1198,7 @@ function kindCases(document: SessionDocument): Case[] {
         actions: [{ action_id: "call-e", name: "shell", arguments: {}, output: [exited] }],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].actions[0].arguments"],
+      ["steps[0].actions[0].arguments"],
     ),
     // A call's end rides on its output line; a call no marker names, and a call whose marker sits before an
     // earlier call's, go whole with their markers, since the reader places every call by its marker.
@@ -1238,7 +1218,7 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].actions[0].end_time"],
+      ["steps[0].actions[0].end_time"],
     ),
     at(
       "insert a response whose only call no marker names",
@@ -1250,7 +1230,7 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].actions"],
+      ["steps[0].actions"],
     ),
     at(
       "insert a response with a call no marker names beside a marked one",
@@ -1266,7 +1246,7 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].actions[1]"],
+      ["steps[0].actions[1]"],
     ),
     at(
       "insert a response whose markers sit out of the calls' order",
@@ -1282,10 +1262,10 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].content[1]", "steps[1].actions[0]"],
+      ["steps[0].content[1]", "steps[0].actions[0]"],
     ),
     // A compacted line holds its summary; a compaction naming none goes whole, an empty one standing in else.
-    at("insert a compaction with no summary", { source: "system", compaction: {} }, ["steps[1]"]),
+    at("insert a compaction with no summary", { source: "system", compaction: {} }, ["steps[0]"]),
     // The rollout tells the harness's message from a person's by the role and the text's opening: a person's
     // step made of block texts alone, and the harness's user-role block beside a plain text, read back as the
     // other's, so each goes whole; a person's text that opens with the AGENTS.md heading and goes on stands.
@@ -1295,7 +1275,7 @@ function kindCases(document: SessionDocument): Case[] {
         source: "user",
         content: [{ type: "text", text: "<environment_context>\n  <cwd>/x</cwd>" }],
       },
-      ["steps[1]"],
+      ["steps[0]"],
     ),
     at(
       "insert a system step with a user-role block beside a plain text",
@@ -1306,7 +1286,7 @@ function kindCases(document: SessionDocument): Case[] {
           { type: "text", text: "And a note." },
         ],
       },
-      ["steps[1]"],
+      ["steps[0]"],
     ),
     at(
       "insert a user step whose text opens with the AGENTS.md heading and goes on, beside a block",
@@ -1330,7 +1310,7 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].actions[0].arguments.x"],
+      ["steps[0].actions[0].arguments.x"],
     ),
     // The rollout indexes usage records by response id: a second step naming one goes by its path and takes a
     // minted id.
@@ -1354,34 +1334,34 @@ function kindCases(document: SessionDocument): Case[] {
     at(
       "insert a user step with an image by digest and a URL beside it",
       image({ ...pixel.source, uri: "https://example.com/dot.png" }),
-      ["steps[1].content[0].source.uri"],
+      ["steps[0].content[0].source.uri"],
       pixel.document,
     ),
     at(
       "insert a user step with an image by digest sized otherwise",
       image({ ...pixel.source, size_bytes: 1 }),
-      ["steps[1].content[0].source.size_bytes"],
+      ["steps[0].content[0].source.size_bytes"],
       pixel.document,
     ),
     at(
       "insert a user step with an image by a digest the document holds no bytes for",
       image(pixel.source),
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
     ),
     at(
       "insert a user step with an image by data URL typed otherwise",
       image({ uri: DOT_PNG_URL, media_type: "image/jpeg" }),
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
     ),
     at(
       "insert a user step with an image by base64 data URL sized otherwise",
       image({ uri: DOT_PNG_URL, media_type: "image/png", size_bytes: 1 }),
-      ["steps[1].content[0].source.size_bytes"],
+      ["steps[0].content[0].source.size_bytes"],
     ),
     at(
       "insert a user step with an image by a data URL that is not base64, sized",
       image({ uri: "data:image/svg+xml,<svg/>", media_type: "image/svg+xml", size_bytes: 5 }),
-      ["steps[1].content[0].source.size_bytes"],
+      ["steps[0].content[0].source.size_bytes"],
     ),
     at(
       "insert a user step with an image by base64 data URL, typed and sized as its bytes",
@@ -1391,12 +1371,12 @@ function kindCases(document: SessionDocument): Case[] {
     at(
       "insert a call whose exit line is followed by a typed URL image, errored false",
       exitedThenImage(false),
-      ["steps[1].actions[0].output[1]", "steps[1].actions[0].errored"],
+      ["steps[0].actions[0].output[1]", "steps[0].actions[0].errored"],
     ),
     at(
       "insert a call whose exit line is followed by a typed URL image, errored true",
       exitedThenImage(true),
-      ["steps[1].actions[0].output[1]"],
+      ["steps[0].actions[0].output[1]"],
     ),
     at(
       "insert a user step carrying a compaction and metrics",
@@ -1406,15 +1386,15 @@ function kindCases(document: SessionDocument): Case[] {
         compaction: { summary: "s" },
         metrics: { input_tokens: 1, output_tokens: 1 },
       },
-      ["steps[1].compaction", "steps[1].metrics"],
+      ["steps[0].compaction", "steps[0].metrics"],
     ),
     at(
       "insert a failed call with a data part behind its exit line, errored false",
       failing(false),
-      ["steps[1].actions[0].output[1]", "steps[1].actions[0].errored"],
+      ["steps[0].actions[0].output[1]", "steps[0].actions[0].errored"],
     ),
     at("insert a failed call with a data part behind its exit line, errored true", failing(true), [
-      "steps[1].actions[0].output[1]",
+      "steps[0].actions[0].output[1]",
     ]),
     // The call's own error is under a record refused whole, so it is not named.
     at(
@@ -1434,7 +1414,7 @@ function kindCases(document: SessionDocument): Case[] {
           },
         ],
       },
-      ["steps[1].actions", "steps[1].content[0]"],
+      ["steps[0].actions", "steps[0].content[0]"],
     ),
     at(
       "insert a user step with a reasoning part",
@@ -1445,7 +1425,7 @@ function kindCases(document: SessionDocument): Case[] {
           { type: "text", text: "Hi." },
         ],
       },
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
     ),
     at(
       "insert a response with a zero cache count",
@@ -1454,22 +1434,22 @@ function kindCases(document: SessionDocument): Case[] {
         content: [{ type: "text", text: "Counted." }],
         metrics: { input_tokens: 2, output_tokens: 1, cache_read_tokens: 0 },
       },
-      ["steps[1].metrics.cache_read_tokens"],
+      ["steps[0].metrics.cache_read_tokens"],
     ),
     at(
       "insert a user step with an image by URL, typed and sized",
       image({ uri: "https://example.com/dot.png", media_type: "image/png", size_bytes: 68 }),
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
     ),
     at(
       "insert a user step with an image by URL of the unknown type, sized",
       image({ uri: "https://example.com/dot.png", media_type: "image/*", size_bytes: 68 }),
-      ["steps[1].content[0].source.size_bytes"],
+      ["steps[0].content[0].source.size_bytes"],
     ),
     at(
       "insert a user step with an image by digest whose media type carries parameters",
       image({ ...pixel.source, media_type: "image/png;charset=binary" }),
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
       pixel.document,
     ),
     // The blob's data URL is read back by the one decoder: a comma ends the head, a slash past the first or a
@@ -1478,25 +1458,25 @@ function kindCases(document: SessionDocument): Case[] {
     at(
       "insert a user step with an image by digest whose media type carries a comma",
       image({ ...pixel.source, media_type: "image/png,extra" }),
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
       pixel.document,
     ),
     at(
       "insert a user step with an image by digest whose media type has a second slash",
       image({ ...pixel.source, media_type: "image/a/b" }),
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
       pixel.document,
     ),
     at(
       "insert a user step with an image by digest whose media type names no subtype",
       image({ ...pixel.source, media_type: "image/" }),
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
       pixel.document,
     ),
     at(
       "insert a user step with an image by digest whose media type carries a fragment mark",
       image({ ...pixel.source, media_type: "image/a#b" }),
-      ["steps[1].content[0]"],
+      ["steps[0].content[0]"],
       pixel.document,
     ),
     at(
@@ -1509,7 +1489,7 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].content[1]"],
+      ["steps[0].content[1]"],
     ),
     at(
       "insert a user step carrying an extension under a namespace an identifier spells",
@@ -1518,7 +1498,7 @@ function kindCases(document: SessionDocument): Case[] {
         content: [{ type: "text", text: "Hi." }],
         extensions: { example: { k: 1 } },
       },
-      ["steps[1].extensions"],
+      ["steps[0].extensions"],
     ),
     at(
       "insert a response with two markers naming one call",
@@ -1534,12 +1514,12 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[1].content[2]"],
+      ["steps[0].content[2]"],
     ),
     // The base step is the source of the base instructions on the document the drops leave: a marked base text
     // on a compaction goes with the compaction's content, so the mirror is judged against the base step alone.
     {
-      name: "insert a compaction carrying two marked base texts before the base step",
+      name: "insert a compaction carrying two marked base texts first",
       document: inserting(document, 0, {
         source: "system",
         compaction: { summary: "s" },
@@ -1548,7 +1528,7 @@ function kindCases(document: SessionDocument): Case[] {
       refused: ["steps[0].content"],
     },
     {
-      name: "insert a compaction carrying one marked base text before the base step",
+      name: "insert a compaction carrying one marked base text first",
       document: inserting(document, 0, {
         source: "system",
         compaction: { summary: "s" },
@@ -1559,26 +1539,21 @@ function kindCases(document: SessionDocument): Case[] {
     // The compaction's marked text goes with its content; a mirror that matches it still contradicts the base
     // step that survives, so the mirror goes with the content wherever the fixture has a base step.
     {
-      name: "insert a compaction carrying the mirror's text as a marked base text before a differing base step",
-      document: withRoot(
+      name: "insert a compaction carrying the mirror's text as a marked base text first",
+      document: planted(
         inserting(document, 0, {
           source: "system",
           compaction: { summary: "s" },
           content: [marked("Other instructions.")],
         }),
-        (own) => ({
-          ...own,
-          trajectory: {
-            ...own.trajectory,
-            agent: { ...own.trajectory.agent, system_instructions: "Other instructions." },
-          },
-        }),
+        MIRROR_PATH,
+        "Other instructions.",
       ),
       refused: ["steps[0].content", ...(baseAt === -1 ? [] : ["agent.system_instructions"])],
     },
     {
-      name: "insert a response carrying the mirror's text as a marked base part, with no metrics, before a response",
-      document: withRoot(
+      name: "insert a response carrying the mirror's text as a marked base part, with no metrics, first",
+      document: planted(
         inserting(
           inserting(document, 0, {
             source: "agent",
@@ -1588,13 +1563,8 @@ function kindCases(document: SessionDocument): Case[] {
           0,
           { source: "agent", content: [marked("Other instructions.")] },
         ),
-        (own) => ({
-          ...own,
-          trajectory: {
-            ...own.trajectory,
-            agent: { ...own.trajectory.agent, system_instructions: "Other instructions." },
-          },
-        }),
+        MIRROR_PATH,
+        "Other instructions.",
       ),
       refused: ["steps[0]", ...(baseAt === -1 ? [] : ["agent.system_instructions"])],
     },
@@ -1702,6 +1672,15 @@ const DOCUMENTS = new Map(
   await Promise.all(
     ROLLOUTS.map(async (name) => [name, await read(join(FIXTURES, name))] as const),
   ),
+);
+// Codex 0.179.0 stores no base developer item on its ordinary route, so no fixture carries a base step;
+// one document carries a fresh one, so the families keyed on a marked base part (its deletion, its mirror) keep
+// their cases.
+const TEXT_TURN_DOCUMENT = DOCUMENTS.get("text-turn.jsonl");
+if (TEXT_TURN_DOCUMENT === undefined) throw new Error("no text-turn document");
+DOCUMENTS.set(
+  "text-turn.jsonl with a base step",
+  inserting(TEXT_TURN_DOCUMENT, 0, baseStep("You are an example coding agent.")),
 );
 const VOCABULARY = [...DOCUMENTS].map(([name, document]) => [name, casesOf(document)] as const);
 

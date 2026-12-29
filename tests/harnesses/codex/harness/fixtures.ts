@@ -5,7 +5,7 @@
 // differential.test.ts (the differential), write.test.ts (the rollout shape), and write-items.test.ts (ids, retained
 // lines, rendering) all read it and none imports another.
 import { expect } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
@@ -40,6 +40,14 @@ export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/cod
 export const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 export const PROFILE = JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile;
 export const WORKSPACE = "/home/example/project";
+/** The agent's mirror of the base text, by its path in a session document. */
+export const MIRROR_PATH = [
+  "trajectories",
+  0,
+  "trajectory",
+  "agent",
+  "system_instructions",
+] as const;
 export const ROLLOUTS = [
   "text-turn.jsonl",
   "tool-calls.jsonl",
@@ -93,6 +101,13 @@ export async function withHome<T>(run: (home: string) => Promise<T>): Promise<T>
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+}
+
+/** The lines written as a rollout at `path`, one JSON object per line; the path, for reading it back. */
+export function writeLines(path: string, lines: readonly Line[]): string {
+  writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+
+  return path;
 }
 
 export function linesOf(path: string): Line[] {
@@ -537,8 +552,25 @@ export function replacing(document: SessionDocument, at: number, edit: Edit): Se
   );
 }
 
+/** A fresh text part marked as the base instructions (no kept item behind it). */
+export function basePart(text: string): ContentPart {
+  return {
+    type: "text",
+    text,
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "base_instructions" } } },
+  };
+}
+
+/**
+ * A fresh system step carrying `text` as a marked base part after `before`, with no kept records: Codex 0.179.0
+ * stores no base developer item on its ordinary route, so a case wanting a base step builds one.
+ */
+export function baseStep(text: string, before: readonly ContentPart[] = []): Step {
+  return { source: "system", content: [...before, basePart(text)] };
+}
+
 export function inserting(document: SessionDocument, at: number, step: Step): SessionDocument {
-  return withSteps(document, (steps) => [...steps.slice(0, at), step, ...steps.slice(at)]);
+  return withSteps(document, (steps) => steps.toSpliced(at, 0, step));
 }
 
 export function without(step: Step, key: Exclude<keyof Step, "source">): Step {

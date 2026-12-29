@@ -2,24 +2,18 @@
 // copy of a fixture's lines, comes back named, and nothing else does. A checker that stopped checking something
 // would pass the broken file here and the write tests would be asserting nothing about it.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { Mutable } from "../../../../src/atif/document/util.ts";
+import { linesOf, type Line as Written } from "../harness/fixtures.ts";
 import { brokenInvariants, RELATIONS } from "./invariants.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 
-interface Line {
-  type: string;
-  ordinal: number;
-  payload: Record<string, unknown>;
-  metadata?: Record<string, unknown>;
-}
+/** A rollout line a control may edit in place: the module's line, its fields writable. */
+type Line = Mutable<Written>;
 
-function linesOf(name: string): Line[] {
-  return readFileSync(join(FIXTURES, name), "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as Line);
+function controlLines(name: string): Line[] {
+  return linesOf(join(FIXTURES, name)) as Line[];
 }
 
 function firstWindowOf(lines: readonly Line[]): string {
@@ -48,7 +42,7 @@ function entriesOf(line: Line): Record<string, unknown>[] {
 test.each(["text-turn.jsonl", "tool-calls.jsonl", "compaction.jsonl", "two-answers.jsonl"])(
   "%s holds every invariant as written",
   (name) => {
-    const lines = linesOf(name);
+    const lines = controlLines(name);
 
     expect(brokenInvariants(lines, firstWindowOf(lines))).toEqual([]);
   },
@@ -76,18 +70,18 @@ const CONTROLS: readonly {
     edit: "history numbers contiguous",
     fixture: "text-turn.jsonl",
     breakIt: (lines) => {
-      metadataOf(at(lines, "response_item", 2)).history_sequence = 9;
+      metadataOf(at(lines, "response_item", 3)).history_sequence = 9;
     },
-    named: /^history_sequence 9 at item 3$/,
+    named: /^history_sequence 9 at item 4$/,
   },
   {
     relation: "sampled",
     edit: "an item samples through an earlier item",
     fixture: "text-turn.jsonl",
     breakIt: (lines) => {
-      metadataOf(at(lines, "response_item", 4)).sampled_through_sequence = 5;
+      metadataOf(at(lines, "response_item", 3)).sampled_through_sequence = 4;
     },
-    named: /^item 5 sampled through 5, which is not an earlier item$/,
+    named: /^item 4 sampled through 4, which is not an earlier item$/,
   },
   {
     relation: "history-length",
@@ -117,17 +111,17 @@ const CONTROLS: readonly {
       entries[0] = secondEntry;
       entries[1] = firstEntry;
     },
-    named: /history number 2 after 3$/,
+    named: /history number 1 after 2$/,
   },
   {
     relation: "history-retained",
     edit: "a retained history item carries its line's number",
     fixture: "compaction.jsonl",
     breakIt: (lines) => {
-      const [first] = entriesOf(at(lines, "compacted"));
-      if (first !== undefined) first.history_sequence = 1;
+      const third = entriesOf(at(lines, "compacted"))[2];
+      if (third !== undefined) third.history_sequence = 4;
     },
-    named: /history item msg_dev_2 carries 1\/0\/false, its line 2\/0\/false$/,
+    named: /history item msg_user_1 carries 4\/0\/false, its line 3\/0\/false$/,
   },
   {
     relation: "history-new",
@@ -137,7 +131,7 @@ const CONTROLS: readonly {
       const last = entriesOf(at(lines, "compacted")).at(-1);
       if (last !== undefined) last.history_sequence = 7;
     },
-    named: /new history number 7, expected 6$/,
+    named: /new history number 7, expected 5$/,
   },
   {
     relation: "history-new",
@@ -150,7 +144,7 @@ const CONTROLS: readonly {
       >[];
       if (first !== undefined) first.id = "msg_new";
     },
-    named: /new history number 2 is an item's already$/,
+    named: /new history number 1 is an item's already$/,
   },
   {
     relation: "history-retained",
@@ -160,7 +154,7 @@ const CONTROLS: readonly {
       const [first] = entriesOf(at(lines, "compacted"));
       if (first !== undefined) first.client_authored = true;
     },
-    named: /history item msg_dev_2 carries 2\/0\/true, its line 2\/0\/false$/,
+    named: /history item msg_dev_2 carries 1\/0\/true, its line 1\/0\/false$/,
   },
   {
     relation: "latest-usage",
@@ -178,9 +172,9 @@ const CONTROLS: readonly {
     fixture: "compaction.jsonl",
     breakIt: (lines) => {
       const last = entriesOf(at(lines, "compacted")).at(-1);
-      if (last !== undefined) last.sampled_through_sequence = 6;
+      if (last !== undefined) last.sampled_through_sequence = 5;
     },
-    named: /entry 6 sampled through 6, which is not an earlier item$/,
+    named: /entry 5 sampled through 5, which is not an earlier item$/,
   },
   {
     relation: "window-number",
@@ -255,14 +249,14 @@ const CONTROLS: readonly {
     edit: "an empty id retains nothing: a history entry with one is a new item",
     fixture: "compaction.jsonl",
     breakIt: (lines) => {
-      at(lines, "response_item", 1).payload.id = "";
+      at(lines, "response_item", 0).payload.id = "";
       const [first] = at(lines, "compacted").payload.replacement_history as Record<
         string,
         unknown
       >[];
       if (first !== undefined) first.id = "";
     },
-    named: /^compaction at \d+: new history number 2 is an item's already$/,
+    named: /^compaction at \d+: new history number 1 is an item's already$/,
   },
   {
     relation: "usage-turn",
@@ -340,6 +334,7 @@ function appendSecondCompaction(lines: Line[]): void {
     throw new Error("a history, an entry and a usage record expected");
 
   lines.push({
+    timestamp: first.timestamp,
     type: "compacted",
     ordinal: lines.length,
     payload: {
@@ -347,7 +342,7 @@ function appendSecondCompaction(lines: Line[]): void {
       replacement_history: [summary, { ...summary, id: "msg_sum_2" }],
       replacement_history_metadata: [
         { ...entry },
-        { history_sequence: 9, sampled_through_sequence: 8, client_authored: false },
+        { history_sequence: 8, sampled_through_sequence: 7, client_authored: false },
       ],
       window_number: 2,
       previous_window_id: payload.window_id,
@@ -372,19 +367,19 @@ const ABSENCES: readonly {
     edit: "an item line without metadata counts among the items",
     fixture: "text-turn.jsonl",
     absent: (lines) => {
-      delete at(lines, "response_item", 2).metadata;
+      delete at(lines, "response_item", 1).metadata;
     },
     breakIt: (lines) => {
-      metadataOf(at(lines, "response_item", 4)).history_sequence = 9;
+      metadataOf(at(lines, "response_item", 3)).history_sequence = 9;
     },
     relation: "history-number",
-    named: /^history_sequence 9 at item 5$/,
+    named: /^history_sequence 9 at item 4$/,
   },
   {
     edit: "an item's absent sampled point is retained absent through a compaction",
     fixture: "compaction.jsonl",
     absent: (lines) => {
-      delete metadataOf(at(lines, "response_item", 1)).sampled_through_sequence;
+      delete metadataOf(at(lines, "response_item", 0)).sampled_through_sequence;
       delete entriesOf(at(lines, "compacted"))[0]?.sampled_through_sequence;
     },
     breakIt: (lines) => {
@@ -392,7 +387,7 @@ const ABSENCES: readonly {
       if (entry !== undefined) entry.sampled_through_sequence = 0;
     },
     relation: "history-retained",
-    named: /carries 2\/0\/false, its line 2\/undefined\/false$/,
+    named: /carries 1\/0\/false, its line 1\/undefined\/false$/,
   },
   {
     edit: "a prior entry without a sampled point is carried without one into a second compaction",
@@ -403,17 +398,17 @@ const ABSENCES: readonly {
     },
     breakIt: (lines) => {
       const [entry] = entriesOf(at(lines, "compacted", 1));
-      if (entry !== undefined) entry.sampled_through_sequence = 5;
+      if (entry !== undefined) entry.sampled_through_sequence = 4;
     },
     relation: "history-retained",
-    named: /carries 6\/5\/false, its line 6\/undefined\/false$/,
+    named: /carries 5\/4\/false, its line 5\/undefined\/false$/,
   },
 ];
 
 test.each(ABSENCES.map((control) => [control.edit, control] as const))(
   "an absence the checker takes, the break beside it still named: %s",
   (_edit, control) => {
-    const lines = linesOf(control.fixture);
+    const lines = controlLines(control.fixture);
     control.absent(lines);
 
     expect(brokenInvariants(lines, firstWindowOf(lines))).toEqual([]);
@@ -431,7 +426,7 @@ test.each(ABSENCES.map((control) => [control.edit, control] as const))(
 test.each(CONTROLS.map((control) => [control.edit, control] as const))(
   "broken alone, the checker names it: %s",
   (_edit, control) => {
-    const lines = linesOf(control.fixture);
+    const lines = controlLines(control.fixture);
     control.breakIt(lines);
     const findings = brokenInvariants(lines, firstWindowOf(lines));
     const relations = findings.map((message) => message.slice(0, message.indexOf(": ")));

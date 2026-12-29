@@ -25,6 +25,7 @@ import {
   FIXTURES,
   firstText,
   foreign,
+  inserting,
   items,
   type Line,
   linesOf,
@@ -35,6 +36,7 @@ import {
   ROLLOUTS,
   readFixtureDocument,
   refusalOf,
+  replacing,
   stepsOf,
   UUID,
   WORKSPACE,
@@ -308,10 +310,10 @@ test("a step inserted between kept steps lands between them: order, sampling, an
   await withHome(async (home) => {
     const { lines } = await writeInto(
       home,
-      withSteps(document, (steps) => [...steps.slice(0, 4), ...inserted, ...steps.slice(4)]),
+      withSteps(document, (steps) => steps.toSpliced(3, 0, ...inserted)),
     );
 
-    expect(items(lines).map(firstText).slice(3)).toEqual([
+    expect(items(lines).map(firstText).slice(2)).toEqual([
       "Say hello.",
       "Wait, one thing.",
       "Yes?",
@@ -324,8 +326,8 @@ test("a step inserted between kept steps lands between them: order, sampling, an
       .map(
         (line) => line.metadata as { history_sequence: number; sampled_through_sequence: number },
       );
-    expect(metadata.map((entry) => entry.history_sequence)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(metadata.map((entry) => entry.sampled_through_sequence)).toEqual([0, 0, 0, 0, 0, 5, 4]);
+    expect(metadata.map((entry) => entry.history_sequence)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(metadata.map((entry) => entry.sampled_through_sequence)).toEqual([0, 0, 0, 0, 4, 3]);
 
     const [fresh, kept] = lines
       .filter((line) => line.type === "token_usage_record")
@@ -348,13 +350,10 @@ test("a step inserted between kept steps lands between them: order, sampling, an
 
 test("a part appended to a read message changes that message: its identity stays, the kept part keeps its bytes, the new one renders plain", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const appended = withSteps(document, (steps) =>
-    steps.map((step, index) =>
-      index === 4
-        ? { ...step, content: [...(step.content ?? []), { type: "text", text: "And more." }] }
-        : step,
-    ),
-  );
+  const appended = replacing(document, 3, (step) => ({
+    ...step,
+    content: [...(step.content ?? []), { type: "text", text: "And more." }],
+  }));
   await withHome(async (home) => {
     const { lines } = await writeInto(home, appended);
     const last = items(lines).at(-1);
@@ -374,20 +373,14 @@ test("a part appended to a read message changes that message: its identity stays
 
 test("an edited reasoning text renders from the text; an unchanged one keeps the summary list as it was", async () => {
   const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
-  const edited = withSteps(document, (steps) =>
-    steps.map((step, index) =>
-      index === 4
-        ? {
-            ...step,
-            content: (step.content ?? []).map((part) =>
-              part.type === "reasoning"
-                ? { ...part, reasoning: { ...part.reasoning, text: "Edited thought." } }
-                : part,
-            ),
-          }
-        : step,
+  const edited = replacing(document, 3, (step) => ({
+    ...step,
+    content: (step.content ?? []).map((part) =>
+      part.type === "reasoning"
+        ? { ...part, reasoning: { ...part.reasoning, text: "Edited thought." } }
+        : part,
     ),
-  );
+  }));
   await withHome(async (home) => {
     const { lines } = await writeInto(home, edited);
     const reasoning = items(lines).find((item) => item.type === "reasoning");
@@ -404,7 +397,7 @@ test("an edited compaction summary rebuilds the replacement history; a fresh com
   const document = await read(join(FIXTURES, "compaction.jsonl"));
   const edited = withSteps(document, (steps) => [
     ...steps.map((step, index) =>
-      index === 5 ? { ...step, compaction: { summary: "New summary." } } : step,
+      index === 4 ? { ...step, compaction: { summary: "New summary." } } : step,
     ),
     { source: "system", compaction: { summary: "Second summary." } },
   ]);
@@ -469,8 +462,8 @@ test("fresh steps appended to a read rollout land after its trailing context lin
       "token_usage_record",
       "event_msg.token_count",
     ]);
-    expect(back.trajectory.trajectories[0]?.steps[4]?.metrics?.response_id).toBe("resp_0001");
-    expect(back.trajectory.trajectories[0]?.steps[6]?.metrics?.input_tokens).toBe(5);
+    expect(back.trajectory.trajectories[0]?.steps[3]?.metrics?.response_id).toBe("resp_0001");
+    expect(back.trajectory.trajectories[0]?.steps[5]?.metrics?.input_tokens).toBe(5);
   });
 });
 
@@ -724,11 +717,10 @@ test("a retained custom call whose input is no string is refused by the item bui
 
 test("a fresh user inserted before a kept response renumbers the kept compaction's history after it, with no number twice", async () => {
   const document = await read(join(FIXTURES, "compaction.jsonl"));
-  const inserted = withSteps(document, (steps) => [
-    ...steps.slice(0, 4),
-    { source: "user", content: [{ type: "text", text: "Inserted." }] },
-    ...steps.slice(4),
-  ]);
+  const inserted = inserting(document, 3, {
+    source: "user",
+    content: [{ type: "text", text: "Inserted." }],
+  });
   await withHome(async (home) => {
     const { lines } = await writeInto(home, inserted);
     const numbers = lines
@@ -739,8 +731,8 @@ test("a fresh user inserted before a kept response renumbers the kept compaction
       history_sequence: number;
     }[];
 
-    expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 8, 9]);
-    expect(history.map((entry) => entry.history_sequence)).toEqual([2, 3, 4, 5, 7]);
+    expect(numbers).toEqual([1, 2, 3, 4, 5, 7, 8]);
+    expect(history.map((entry) => entry.history_sequence)).toEqual([1, 2, 3, 4, 6]);
   });
 });
 
@@ -775,15 +767,11 @@ test("a fresh turn prepended to a kept rollout lands whole before the first kept
 
 test("a fresh agent step inside a kept turn takes that turn's id on its usage record, not the last turn's", async () => {
   const document = await read(join(FIXTURES, "second-turn.jsonl"));
-  const inserted = withSteps(document, (steps) => [
-    ...steps.slice(0, 5),
-    {
-      source: "agent",
-      content: [{ type: "text", text: "More on the first." }],
-      metrics: { input_tokens: 7, output_tokens: 1 },
-    },
-    ...steps.slice(5),
-  ]);
+  const inserted = inserting(document, 4, {
+    source: "agent",
+    content: [{ type: "text", text: "More on the first." }],
+    metrics: { input_tokens: 7, output_tokens: 1 },
+  });
   await withHome(async (home) => {
     const { lines } = await writeInto(home, inserted);
     const fresh = lines
@@ -802,11 +790,10 @@ test("a fresh agent step inside a kept turn takes that turn's id on its usage re
 
 test("a fresh compaction inserted before a kept one takes the chain's first place, and the kept one follows it", async () => {
   const document = await read(join(FIXTURES, "compaction.jsonl"));
-  const inserted = withSteps(document, (steps) => [
-    ...steps.slice(0, 5),
-    { source: "system", compaction: { summary: "Early summary." } },
-    ...steps.slice(5),
-  ]);
+  const inserted = inserting(document, 4, {
+    source: "system",
+    compaction: { summary: "Early summary." },
+  });
   await withHome(async (home) => {
     const { lines } = await writeInto(home, inserted);
     const [early, kept] = lines

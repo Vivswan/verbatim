@@ -6,7 +6,7 @@
 // turn whose steps all went. Apart from differential.test.ts, which holds the edit vocabulary, so that each file
 // stays readable at its size.
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+
 import { join } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
@@ -25,13 +25,19 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { extensionOf, injectedOpening } from "../../../../src/harnesses/codex/session/util.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { planted } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
+  basePart,
+  baseStep,
   baseTextOf,
   FIXTURES,
   foreign,
   keptRecordIndex,
+  type Line,
+  linesOf,
+  MIRROR_PATH,
   replacing,
   stepsOf,
   uncounted,
@@ -40,6 +46,7 @@ import {
   without,
   withSteps,
   writeInto,
+  writeLines,
 } from "../harness/fixtures.ts";
 import { runCase } from "./differential.ts";
 
@@ -47,25 +54,7 @@ const UNSPELLED = "a\uD800b";
 
 // The document with the root's base instructions set to `text`.
 function withBase(document: SessionDocument, text: string): SessionDocument {
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [
-        {
-          ...root,
-          trajectory: {
-            ...root.trajectory,
-            agent: { ...root.trajectory.agent, system_instructions: text },
-          },
-        },
-        ...rest,
-      ],
-    },
-  };
+  return planted(document, MIRROR_PATH, text);
 }
 
 const ENVIRONMENT = `${injectedOpening("environment_context")}\n  <cwd>/home/example/project</cwd>\n</environment_context>`;
@@ -105,26 +94,7 @@ function keeping(
 function withLines(document: SessionDocument, lines: readonly JsonObject[]): SessionDocument {
   const kept = keptRecordIndex(document.trajectory);
 
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      extensions: document.trajectory.extensions.map((record, index) =>
-        index === kept
-          ? {
-              ...record,
-              extension: {
-                ...record.extension,
-                data: {
-                  ...record.extension.data,
-                  rollout: { ...(record.extension.data.rollout as JsonObject), lines },
-                },
-              },
-            }
-          : record,
-      ),
-    },
-  };
+  return planted(document, ["extensions", kept, "extension", "data", "rollout", "lines"], lines);
 }
 
 // A step's kept usage record as a context line of the rollout record, at its own ordinal, else at `ordinal`, under
@@ -401,25 +371,25 @@ test("a kept usage line placed inside a response before its usage record is refu
 
     return ordinal;
   };
-  // second-turn: response 4 uncounted; the line at the ordinal of user step 5's item.
+  // second-turn: response 3 uncounted; the line at the ordinal of the next step's item (the model switch).
   const [beside, besideAt] = withLine(
-    replacing(secondTurn, 4, uncounted),
-    usageLineOf(secondTurn, 4, {
-      ordinal: ordinalOf(secondTurn, 5, 0),
+    replacing(secondTurn, 3, uncounted),
+    usageLineOf(secondTurn, 3, {
+      ordinal: ordinalOf(secondTurn, 4, 0),
       responseId: "resp_collision",
     }),
   );
-  // text-turn: response 4 counted, its usage record moved past the event line, the line at the record's old place.
-  const own = usageLineOf(textTurn, 4);
+  // text-turn: response 3 counted, its usage record moved past the event line, the line at the record's old place.
+  const own = usageLineOf(textTurn, 3);
   const [between, betweenAt] = withLine(
-    replacing(textTurn, 4, (step) => withOrdinals(step, {}, Number(own.ordinal) + 1)),
-    usageLineOf(textTurn, 4, { responseId: "resp_hijack" }),
+    replacing(textTurn, 3, (step) => withOrdinals(step, {}, Number(own.ordinal) + 1)),
+    usageLineOf(textTurn, 3, { responseId: "resp_hijack" }),
   );
-  // tool-calls: response 4's call item and usage record moved one up, the line at the call item's old place.
-  const call = ordinalOf(toolCalls, 4, 1);
+  // tool-calls: response 3's call item and usage record moved one up, the line at the call item's old place.
+  const call = ordinalOf(toolCalls, 3, 1);
   const [split, splitAt] = withLine(
-    replacing(toolCalls, 4, (step) => withOrdinals(step, { 1: call + 1 }, call + 2)),
-    usageLineOf(toolCalls, 4, { ordinal: call, responseId: "resp_split" }),
+    replacing(toolCalls, 3, (step) => withOrdinals(step, { 1: call + 1 }, call + 2)),
+    usageLineOf(toolCalls, 3, { ordinal: call, responseId: "resp_split" }),
   );
   await withHome(async (home) => {
     await runCase(join(home, "beside"), beside, [besideAt]);
@@ -489,8 +459,8 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
   const toolCalls = await read(join(FIXTURES, "tool-calls.jsonl"));
   const response = stepsOf(textTurn).findIndex((step) => step.source === "agent");
   const called = stepsOf(toolCalls).findIndex((step) => (step.actions ?? []).length > 0);
-  const step4 = stepsOf(toolCalls)[called] as Step;
-  const record = extensionOf<StepExtension>(step4);
+  const calling = stepsOf(toolCalls)[called] as Step;
+  const record = extensionOf<StepExtension>(calling);
   const messageAt = record?.items[0]?.line.ordinal;
   const callAt = record?.items[1]?.line.ordinal;
   const kept = keptRecordIndex(toolCalls.trajectory);
@@ -519,17 +489,17 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
     prefixed,
     usageLineOf(textTurn, response, { ordinal: messageOrdinal, responseId: "resp_extra" }),
   );
-  // tool-calls, step 4 alone: the call item kept but no action to express it, the turn context between the
+  // tool-calls, the calling response alone: the call item kept but no action to express it, the turn context between the
   // message and the call.
-  const { actions: _actions, ...unanswered } = uncounted(textOnly(step4));
+  const { actions: _actions, ...unanswered } = uncounted(textOnly(calling));
   const omitted = withLineMoved(
     withSteps(toolCalls, () => [withOrdinals(unanswered, { 1: callAt + 1 })]),
     Number(turn.ordinal),
     callAt,
   );
-  // tool-calls, step 4 alone: its output's ordinal before its call's, the turn context between the message and
+  // tool-calls, the calling response alone: its output's ordinal before its call's, the turn context between the message and
   // the output's old place.
-  const firstCall = step4.actions?.[0];
+  const firstCall = calling.actions?.[0];
   const outputAt =
     firstCall === undefined
       ? undefined
@@ -538,7 +508,7 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
   const disordered = withLineMoved(
     withSteps(toolCalls, () => [
       replacing(
-        withSteps(toolCalls, () => [withOrdinals(uncounted(step4), { 1: outputAt + 1 })]),
+        withSteps(toolCalls, () => [withOrdinals(uncounted(calling), { 1: outputAt + 1 })]),
         0,
         (step) => withOutputOrdinal(step, callAt + 1),
       ).trajectory.trajectories[0]?.steps[0] as Step,
@@ -546,7 +516,7 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
     Number(turn.ordinal),
     callAt,
   );
-  // tool-calls, steps 0 to 4: step 4 uncounted with its marker gone, so its call goes whole, the call's kept
+  // tool-calls, up to the calling response: that one uncounted with its marker gone, so its call goes whole, the call's kept
   // output at an ordinal before the step; the line right after the message.
   const [refusedOutput, refusedOutputAt] = withLine(
     replacing(
@@ -556,10 +526,10 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
     ),
     usageLineOf(toolCalls, called, { ordinal: messageAt + 1, responseId: "resp_x" }),
   );
-  // tool-calls, step 4 alone without its step record: fresh items, a kept output, and a line at the output's
+  // tool-calls, the calling response alone without its step record: fresh items, a kept output, and a line at the output's
   // ordinal.
   const [beside] = withLine(
-    withSteps(toolCalls, () => [withoutRecord(step4)]),
+    withSteps(toolCalls, () => [withoutRecord(calling)]),
     usageLineOf(toolCalls, called, { ordinal: outputAt, responseId: "resp_y" }),
   );
   const refuses = (document: SessionDocument, path: string) =>
@@ -819,26 +789,13 @@ test("an empty extensions map on a step or on the document's header is refused b
 // and reads back without its mark, so it goes by its path; one of the same text keeps its mark.
 test("a marked base part whose text is not the settled base text is refused by its path, and one of the same text stands", async () => {
   const given = withBase(foreign("text-turn.atif.jsonl"), "Base A");
-  const markedAs = (text: string): ContentPart => ({
-    type: "text",
-    text,
-    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "base_instructions" } } },
-  });
   const counted: Step = {
     source: "agent",
     content: [{ type: "text", text: "Counted." }],
     metrics: { input_tokens: 3, output_tokens: 1 },
   };
-  const other = withSteps(given, () => [
-    { source: "system", content: [markedAs("Base A")] },
-    { source: "system", content: [markedAs("Base X")] },
-    counted,
-  ]);
-  const same = withSteps(given, () => [
-    { source: "system", content: [markedAs("Base A")] },
-    { source: "system", content: [markedAs("Base A")] },
-    counted,
-  ]);
+  const other = withSteps(given, () => [baseStep("Base A"), baseStep("Base X"), counted]);
+  const same = withSteps(given, () => [baseStep("Base A"), baseStep("Base A"), counted]);
   await withHome(async (home) => {
     await runCase(join(home, "other"), other, ["steps[1].content[0].extensions"]);
     await runCase(join(home, "same"), same, []);
@@ -1098,15 +1055,10 @@ test("an empty payload under verbatim's namespace on a fresh step, a part, or an
 // plain text, on the same pass.
 test("a step whose dropped base mark uncovers a user-role block is judged as that message on the first pass", async () => {
   const given = withBase(foreign("text-turn.atif.jsonl"), "Base A");
-  const markedAs = (text: string): ContentPart => ({
-    type: "text",
-    text,
-    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "base_instructions" } } },
-  });
   const block = `${injectedOpening("environment_context")}\n  <cwd>/home/example/project</cwd>\n</environment_context>`;
   const document = withSteps(given, () => [
-    { source: "system", content: [markedAs("Base A")] },
-    { source: "system", content: [markedAs(block), { type: "text", text: "extra" }] },
+    baseStep("Base A"),
+    { source: "system", content: [basePart(block), { type: "text", text: "extra" }] },
     { source: "user", content: [{ type: "text", text: "Hi" }] },
   ]);
   await withHome(async (home) => {
@@ -1195,42 +1147,31 @@ test("a harness step retaining a user-role message of output_text elements reads
   });
 });
 
+// The text-turn lines with the first developer item's content replaced by the base text in the given element type,
+// since Codex stores no base developer item on its ordinary route and the rule for one kept needs a rollout.
+function withBaseLine(type: "input_text" | "output_text"): Line[] {
+  const lines = linesOf(join(FIXTURES, "text-turn.jsonl"));
+  const base = (lines[0]?.payload.base_instructions as { text?: string } | undefined)?.text;
+  const developer = lines.find(
+    (line) => line.type === "response_item" && line.payload.role === "developer",
+  );
+  if (base === undefined || developer === undefined)
+    throw new Error("no base text or developer item");
+
+  developer.payload.content = [{ type, text: base }];
+
+  return lines;
+}
+
 // The read-then-write law: a rollout read back and written again refuses nothing. The reader derives a mark from an
 // input_text element alone, so a developer message whose base text is an output_text element reads as a system
 // step with an unmarked text; written again under the mirror that text matches, it is no base part read by its
 // text, since the writer keeps the element as it is.
 test("a rollout whose developer base message is an output_text element reads and writes again refusing nothing", async () => {
   await withHome(async (home) => {
-    const lines = readFileSync(join(FIXTURES, "text-turn.jsonl"), "utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line) as JsonObject);
-    const meta = lines[0]?.payload as { base_instructions?: { text?: string } } | undefined;
-    const base = meta?.base_instructions?.text;
-    if (base === undefined) throw new Error("no base instructions");
-
-    const retyped = lines.map((line) => {
-      const payload = line.payload as JsonObject;
-      const content = payload.content;
-      if (
-        line.type !== "response_item" ||
-        payload.role !== "developer" ||
-        !Array.isArray(content)
-      ) {
-        return line;
-      }
-
-      const elements = content.map((element) =>
-        isJsonObject(element) && element.text === base
-          ? { ...element, type: "output_text" }
-          : element,
-      );
-
-      return { ...line, payload: { ...payload, content: elements } };
-    });
-    const path = join(home, "rollout.jsonl");
-    writeFileSync(path, `${retyped.map((line) => JSON.stringify(line)).join("\n")}\n`);
-    const document = await read(path);
+    const document = await read(
+      writeLines(join(home, "rollout.jsonl"), withBaseLine("output_text")),
+    );
     const [first] = stepsOf(document);
 
     // The reader's own reading: the base text stands unmarked on a system step.
@@ -1243,10 +1184,12 @@ test("a rollout whose developer base message is an output_text element reads and
 // A base mark on a text written as an output_text element is one the reader would not derive: it goes by its path
 // on the one pass, and the text stands unmarked under the mirror it matches, no base part read by its text.
 test("a kept developer base message retyped output_text, its part marked: the mark alone goes", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const edited = replacing(document, 0, (step) => withElementType(step, "output_text"));
   await withHome(async (home) => {
-    await runCase(home, edited, [
+    const document = await read(
+      writeLines(join(home, "rollout.jsonl"), withBaseLine("input_text")),
+    );
+    const edited = replacing(document, 0, (step) => withElementType(step, "output_text"));
+    await runCase(join(home, "case"), edited, [
       `steps[0].content[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].injected`,
     ]);
   });
@@ -1435,7 +1378,7 @@ test("every kept turn emptied and none opened: the agent's model is refused by i
   const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
   const trimmed: [string, SessionDocument][] = [
-    ["blocks", withSteps(secondTurn, (steps) => steps.slice(0, 3))],
+    ["blocks", withSteps(secondTurn, (steps) => steps.slice(0, 1))],
     ["compaction", withSteps(compaction, (steps) => [steps[compacted] as Step])],
     ["none", withSteps(textTurn, () => [])],
   ];
@@ -1853,7 +1796,7 @@ test("a kept usage line no turn context precedes in the plan goes by its path, w
   const document = await read(join(FIXTURES, "second-turn.jsonl"));
   const second = stepsOf(document).findLastIndex((step) => step.source === "agent");
   const kept = keptRecordIndex(document.trajectory);
-  const blocks = withSteps(document, (steps) => steps.slice(0, 3));
+  const blocks = withSteps(document, (steps) => steps.slice(0, 1));
   const turns = (own: SessionDocument) => {
     const rollout = own.trajectory.extensions[kept]?.extension.data.rollout as
       | JsonObject
@@ -1871,9 +1814,9 @@ test("a kept usage line no turn context precedes in the plan goes by its path, w
       ...steps,
       { source: "agent", content: [{ type: "text", text: "Fresh." }] },
     ]),
-    usageLineOf(document, second, { ordinal: 11 }),
+    usageLineOf(document, second),
   );
-  const [alone, aloneUsageAt] = withLine(blocks, usageLineOf(document, second, { ordinal: 11 }));
+  const [alone, aloneUsageAt] = withLine(blocks, usageLineOf(document, second));
   await withHome(async (home) => {
     await runCase(join(home, "response"), withResponse, [...turns(withResponse), responseUsageAt]);
     // Without any step to open a turn, no turn context is written, and the agent's model goes with it.

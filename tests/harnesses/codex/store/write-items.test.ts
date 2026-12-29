@@ -23,13 +23,16 @@ import {
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { without } from "../../census/record-contract.ts";
 import {
+  baseStep,
   expectReadsBackAs,
   FIXTURES,
   foreign,
   inserting,
   items,
   type Line,
+  MIRROR_PATH,
   PROFILE,
   ROLLOUTS,
   refusalOf,
@@ -265,7 +268,7 @@ test("a fresh compaction summary message carries no passthrough from the user ex
       paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
     }),
   };
-  const edited = replacing(document, 5, (step) => ({
+  const edited = replacing(document, 4, (step) => ({
     ...step,
     compaction: { summary: "Edited summary." },
   }));
@@ -316,21 +319,22 @@ test("one document with a start time written twice gives the same file, and is t
   });
 });
 
-test("a part prepended before the base instructions part leaves session_meta's base instructions the base text", async () => {
+test("a base step a trajectory carries writes as a developer item and is the header's base text, over no mirror, a part before it kept in place", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const prepended = replacing(document, 0, (step) => ({
-    ...step,
-    content: [{ type: "text", text: "A note before." }, ...(step.content ?? [])],
-  }));
+  const stepped = inserting(
+    without(document, MIRROR_PATH),
+    0,
+    baseStep("You are a stepped agent.", [{ type: "text", text: "A note before." }]),
+  );
   await withHome(async (home) => {
-    const { lines } = await writeInto(home, prepended);
+    const { lines } = await writeInto(home, stepped);
+    const [first] = items(lines);
 
-    expect(lines[0]?.payload.base_instructions).toMatchObject({
-      text: "You are an example coding agent.",
-    });
-    expect(items(lines)[0]?.content).toEqual([
+    expect(lines[0]?.payload.base_instructions).toMatchObject({ text: "You are a stepped agent." });
+    expect(first?.role).toBe("developer");
+    expect(first?.content).toEqual([
       { type: "input_text", text: "A note before." },
-      { type: "input_text", text: "You are an example coding agent." },
+      { type: "input_text", text: "You are a stepped agent." },
     ]);
   });
 });
@@ -402,20 +406,17 @@ test("a changed trajectory id reaches the file name, session_meta, and every kep
 // before another response goes whole, named by its path.
 test("metrics removed from the last response write no usage record; removed from one followed by another response, the step is refused whole", async () => {
   const document = await read(join(FIXTURES, "two-answers.jsonl"));
-  const without = (at: number) =>
-    withSteps(document, (steps) =>
-      steps.map((step, index) => (index === at ? uncounted(step) : step)),
-    );
+  const uncountedAt = (at: number) => replacing(document, at, uncounted);
   await withHome(async (home) => {
-    const { lines } = await writeInto(home, without(4));
+    const { lines } = await writeInto(home, uncountedAt(3));
     const records = lines
       .filter((line) => line.type === "token_usage_record")
       .map((line) => line.payload.response_id);
 
     expect(records).toEqual(["resp_0001"]);
-    const refused = await refusalOf(without(3), join(home, "refused"));
+    const refused = await refusalOf(uncountedAt(2), join(home, "refused"));
     expect(refused).toBeInstanceOf(UnsupportedFieldsError);
-    expect((refused as UnsupportedFieldsError).paths).toEqual(["steps[3]"]);
+    expect((refused as UnsupportedFieldsError).paths).toEqual(["steps[2]"]);
     expect(existsSync(join(home, "refused"))).toBe(false);
   });
 });
@@ -488,15 +489,17 @@ function withBlankSummaryId(step: Step): Step {
   };
 }
 
-// The base item (outside every history) gets an empty id, and so does the summary entry: with the lookup keyed on
-// the string alone the summary would inherit the base item's number 1; keyed on a non-empty id it takes the next.
+// The first reply (the item the history replaced, outside it) gets an empty id, and so does the summary entry: with
+// the lookup keyed on the string alone the summary would inherit the reply's number; keyed on a non-empty id it
+// takes the next.
 test("an empty id retains nothing: a summary entry with an empty id takes a new number, never a blank line's", async () => {
   const document = await read(join(FIXTURES, "compaction.jsonl"));
   const blanked = withSteps(document, (steps) =>
     steps.map((step, index) => {
-      if (index === 0) return withBlankItemId(step);
+      // The first reply is the item the history replaced, so its line is one the history retains nothing of.
+      if (index === 3) return withBlankItemId(step);
 
-      return index === 5 ? withBlankSummaryId(step) : step;
+      return index === 4 ? withBlankSummaryId(step) : step;
     }),
   );
   await withHome(async (home) => {
@@ -504,31 +507,27 @@ test("an empty id retains nothing: a summary entry with an empty id takes a new 
     const entries = lines.find((line) => line.type === "compacted")?.payload
       .replacement_history_metadata as { history_sequence: number }[];
 
-    expect(lines[1]?.payload.id).toBe("");
-    expect(entries.map((entry) => entry.history_sequence)).toEqual([2, 3, 4, 6]);
+    expect(lines[7]?.payload.id).toBe("");
+    expect(entries.map((entry) => entry.history_sequence)).toEqual([1, 2, 3, 5]);
   });
 });
 
 test("a kept call that sits after its step's usage line is no longer in file order: the step writes by the cursor and reads back as one", async () => {
   const document = await read(join(FIXTURES, "tool-calls.jsonl"));
-  const moved = withSteps(document, (steps) =>
-    steps.map((step, index) => {
-      if (index !== 4) return step;
+  const moved = replacing(document, 3, (step) => {
+    const own = extensionOf<StepExtension>(step);
+    const usage = own?.usage?.line.ordinal;
+    if (own === undefined || usage === undefined) throw new Error("step 3 keeps a usage record");
 
-      const own = extensionOf<StepExtension>(step);
-      const usage = own?.usage?.line.ordinal;
-      if (own === undefined || usage === undefined) throw new Error("step 4 keeps a usage record");
+    const items = own.items.map((kept, i) =>
+      i === own.items.length - 1 ? { ...kept, line: { ...kept.line, ordinal: usage + 1 } } : kept,
+    );
 
-      const items = own.items.map((kept, i) =>
-        i === own.items.length - 1 ? { ...kept, line: { ...kept.line, ordinal: usage + 1 } } : kept,
-      );
-
-      return {
-        ...step,
-        extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { ...own, items } as unknown as JsonObject },
-      };
-    }),
-  );
+    return {
+      ...step,
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { ...own, items } as unknown as JsonObject },
+    };
+  });
   await withHome(async (home) => {
     const written = await writeInto(home, moved);
     const back = await read(written.path);
@@ -554,7 +553,7 @@ function unmarkedParts(step: Step): Step {
 // a text, and the item is not kept (the request derivation reads the AGENTS.md block from the same kinds).
 test("a kept message whose block texts are output_text elements reads as no blocks: its kinds are none, and the developer's is not kept across a compaction", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const [, developer, user] = stepsOf(document) as [Step, Step, Step];
+  const [developer, user] = stepsOf(document) as [Step, Step];
   const blocks = [developer, user].map(unmarkedParts);
   expect(blocks.map(injectedKinds)).toEqual([
     ["skills_instructions", "permissions_instructions"],

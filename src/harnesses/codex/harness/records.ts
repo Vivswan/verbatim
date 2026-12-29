@@ -3,7 +3,7 @@
 // plus the thread's own `metadata`. The named keys are the ones a conversion reads; the harness adds more by
 // configuration (git state, reasoning effort, collaboration mode), and the reader carries a line whole.
 
-import type { JsonObject, JsonValue } from "../../../shared/json.ts";
+import type { JsonObject } from "../../../shared/json.ts";
 
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "codex";
@@ -27,17 +27,16 @@ export const SESSIONS_DIR = "sessions";
 export const ROLLOUT_FILE_NAME =
   /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 
-/** The base instructions the thread started with: the text and where it came from. */
+/** Where a thread's base instructions came from, as Codex's `BaseInstructionsProvenance` serializes it. */
+export type BaseInstructionsProvenance =
+  { readonly type: "custom" } | { readonly type: "model"; readonly model: string };
+
+/** The base instructions the thread started with: the text, and where it came from when the writer said. */
 export interface BaseInstructions {
   readonly text: string;
-  readonly provenance: JsonValue;
+  readonly provenance?: BaseInstructionsProvenance;
 }
 
-/**
- * The first line of every rollout: the thread's identity, its cwd, and the binary that wrote it. A thread Codex
- * started records its base instructions here and as its first developer item; a thread started from a seeded line
- * records them nowhere, Codex sending its prompt on each turn without storing it.
- */
 /** A sub-agent's source as the pinned `SubAgentSource` serializes it: a plain variant, a spawn with its parent thread and depth, or another named source. */
 export type SubAgentSource =
   | string
@@ -56,6 +55,12 @@ export type SessionSource =
   | { readonly internal: string }
   | { readonly subagent: SubAgentSource };
 
+/**
+ * The first line of every rollout: the thread's identity, its cwd, and the binary that wrote it. A thread Codex
+ * started on its ordinary route records its base instructions here alone, rebuilding the developer item on each
+ * request where the text it sends is non-empty (an incremental-tools window records a fragment item too, GAPS `seed`); a
+ * thread started from a seeded line records them nowhere, Codex sending its prompt on each turn without storing it.
+ */
 export interface SessionMeta {
   readonly id: string;
   readonly session_id: string;

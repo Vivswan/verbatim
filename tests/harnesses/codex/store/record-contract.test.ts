@@ -41,12 +41,12 @@ const IMAGE_TURN = "reasoning-and-custom-tool.jsonl";
 // The steps the cases read: the text turn's response (a message and a usage record) and the person's turn before
 // it, the tool-calls rollout's first response (a message, a call, an output), the compaction, the three-message
 // response, and the person's turn carrying a text and an image.
-const RESPONSE = 4;
-const PERSON = 3;
-const CALLING = 4;
-const COMPACTED = 5;
-const THREE_MESSAGES = 2;
-const WITH_IMAGE = 3;
+const RESPONSE = 3;
+const PERSON = 2;
+const CALLING = 3;
+const COMPACTED = 4;
+const THREE_MESSAGES = 1;
+const WITH_IMAGE = 2;
 
 const ZERO_USAGE = {
   input_tokens: 0,

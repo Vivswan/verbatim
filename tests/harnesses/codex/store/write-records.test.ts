@@ -21,11 +21,13 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
 import { type SessionDocument, withoutFields } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { planted, without } from "../../census/record-contract.ts";
 import {
   baseTextOf,
   FIXTURES,
   keptRecordIndex,
   type Line,
+  MIRROR_PATH,
   replacing,
   stepsOf,
   withHome,
@@ -105,6 +107,7 @@ function withCompacted(step: Step, edit: (payload: JsonObject) => JsonObject): S
 
 // A retained rollout name is written back when it names the thread, so one Codex's name parser cannot take (a
 // 60th second, an impossible day) is refused by its path; dropped, a fresh name follows from the start.
+
 test("a retained rollout name on a leap second or an impossible day is refused by its path and a fresh name follows; one with another stamp Codex parses is kept", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const id = rootTrajectory(document.trajectory).trajectory_id;
@@ -824,18 +827,7 @@ test("two actions naming one kept call item: the second's record goes whole; a p
 test("the kept record's base instructions go by their path when the trajectory has no base", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const kept = keptRecordIndex(document.trajectory);
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  const { system_instructions: _mirror, ...agent } = root.trajectory.agent;
-  const withoutMirror: SessionDocument = {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }, ...rest],
-    },
-  };
-  const edited = withSteps(withoutMirror, (steps) => steps.slice(1));
+  const edited = without(document, MIRROR_PATH);
   await withHome(async (home) => {
     await runCase(home, edited, [
       `extensions[${kept}].extension.data.rollout.meta.payload.base_instructions`,
@@ -948,26 +940,7 @@ test("an unknown key of a kept message item is carried while the message stands,
 test("a refused mirror shields no kept base: the mirror and the kept record's base instructions go together", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const kept = keptRecordIndex(document.trajectory);
-  const [root, ...rest] = document.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-
-  const unspelled: SessionDocument = {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [
-        {
-          ...root,
-          trajectory: {
-            ...root.trajectory,
-            agent: { ...root.trajectory.agent, system_instructions: "a\uD800b" },
-          },
-        },
-        ...rest,
-      ],
-    },
-  };
-  const edited = withSteps(unspelled, (steps) => steps.slice(1));
+  const edited = planted(document, MIRROR_PATH, "a\uD800b");
   await withHome(async (home) => {
     await runCase(home, edited, [
       "agent.system_instructions",
@@ -1419,7 +1392,7 @@ test("a checkpoint or authorship deleted from the later history's copy of a reta
       const origin = summaryEntry(first);
       const copy = summaryEntry(second);
 
-      expect(origin?.[key]).toBe(key === "client_authored" ? false : 5);
+      expect(origin?.[key]).toBe(key === "client_authored" ? false : 4);
       expect(copy?.[key]).toBe(origin?.[key]);
     }
   });

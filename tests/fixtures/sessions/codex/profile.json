@@ -302,12 +302,6 @@
         "history_mode": "paginated",
         "context_window": {
           "window_id": ""
-        },
-        "base_instructions": {
-          "text": "You are an example coding agent.",
-          "provenance": {
-            "type": "default"
-          }
         }
       }
     },

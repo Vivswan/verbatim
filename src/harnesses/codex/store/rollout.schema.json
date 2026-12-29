@@ -80,6 +80,35 @@
               "properties": {
                 "text": {
                   "type": "string"
+                },
+                "provenance": {
+                  "type": "object",
+                  "discriminator": {
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": ["type"],
+                      "properties": {
+                        "type": {
+                          "const": "custom"
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": ["type", "model"],
+                      "properties": {
+                        "type": {
+                          "const": "model"
+                        },
+                        "model": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             },
