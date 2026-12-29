@@ -9,11 +9,8 @@
 import { fieldKeys } from "../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { isPath } from "../../helpers/dropped.ts";
-import { rowKindsUnder, SPAN, SPAN_MARK } from "../../helpers/gaps_rows.ts";
+import { LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "../../helpers/gaps_rows.ts";
 import { type Verdict, verdict } from "./report.ts";
-
-// The lists a profile's gaps come in, each a `### <list>` under the harness's heading.
-const LISTS = ["slots", "unstable", "open", "unverified", "settled"] as const;
 
 // The kind the build settles a member's dropped paths under, and its note: the member, then the paths, one at least.
 const ATIF_FIELDS = "atif-fields";
@@ -83,9 +80,7 @@ export function gapKindVerdicts(profile: Profile, markdown: string): Verdict[] {
   return LISTS.flatMap((list) => {
     const rows = kinds.get(list) ?? new Set<string>();
     const noteByKind = new Map<string, string>();
-    for (const gap of profile.gaps[list]) {
-      if (!noteByKind.has(gap.kind)) noteByKind.set(gap.kind, gap.note);
-    }
+    for (const gap of profile.gaps[list]) noteByKind.getOrInsert(gap.kind, gap.note);
 
     return [...noteByKind].map(([kind, note]) =>
       verdict(

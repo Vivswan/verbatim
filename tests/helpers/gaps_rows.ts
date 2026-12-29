@@ -8,7 +8,8 @@
 // The page's grammar: a heading's whole text names a harness or a list, any heading ends the list before it, and
 // one above the harness level ends the section. A row is a top-level item opening with a code span, which names
 // its kind; an item opening otherwise is no row and lends its bullets to none. A bullet is an item nested one
-// level under a row; anything deeper is nothing. A fence or a quote holds no row.
+// level under a row; anything deeper is nothing. A fence or a quote holds no row. What sits outside that grammar
+// is gaps_rows.test.ts's business, through `strayRows`, `repeatedKinds`, and `sectionsOf`.
 //
 // Bun's markdown parser calls each callback after its children, so the callbacks emit one token per heading, per
 // row, and per bullet, read back in the page's order.
@@ -39,6 +40,39 @@ export interface Row {
   readonly bullets: readonly Bullet[];
 }
 
+/** One of the five list names. */
+export type ListName = (typeof LISTS)[number];
+
+/** A row's coordinates as the walk meets it: its `##` section and `###` list, each absent where it sits in none, and its kind. */
+export interface Located {
+  readonly harness: string | undefined;
+  readonly list: string | undefined;
+  readonly kind: string;
+}
+
+/** A row in a section and in one of the five lists, where the tests read it. */
+export interface Placed extends Located {
+  readonly harness: string;
+  readonly list: ListName;
+}
+
+interface WalkedRow extends Located {
+  readonly bullets: readonly Bullet[];
+}
+
+// A page walked whole: each `##` heading in page order, and every row in order with its coordinates.
+interface Page {
+  readonly sections: readonly string[];
+  readonly rows: readonly WalkedRow[];
+}
+
+// Where the walk is: the section and the list the next row would sit in, and the row taking bullets.
+interface Cursor {
+  harness: string | undefined;
+  list: string | undefined;
+  bullets: Bullet[] | undefined;
+}
+
 const GAPS = resolve(import.meta.dir, "../../GAPS.md");
 
 // The heading level a harness's section opens at.
@@ -46,6 +80,12 @@ const HARNESS_LEVEL = 2;
 
 // The heading level a list opens at.
 const LIST_LEVEL = 3;
+
+/** The five lists a harness's section holds, each a `### <list>` heading, in the intro table's order. */
+export const LISTS = ["slots", "unstable", "open", "unverified", "settled"] as const;
+
+// The list names as a set, for the walk's membership test.
+const LIST_NAMES: ReadonlySet<string> = new Set(LISTS);
 
 // The rows whose bullets the tests read, and the list both sit in: settled kinds, as every harness's section and
 // the intro have them.
@@ -118,48 +158,89 @@ function bulletOf(text: string): Bullet {
   return { text, opening: colon === -1 ? spelled : spelled.slice(0, colon + 1), names };
 }
 
-/** Where the walk is: in the harness's section or not, whether it ever was, the list it is in, and the row's bullets. */
-interface Cursor {
-  inside: boolean;
-  found: boolean;
-  list: string | undefined;
-  bullets: Bullet[] | undefined;
-}
-
-// A heading above the harness level ends the section, one at the harness level opens or closes it, one at the list
+// A heading above the harness level ends the section, one at the harness level opens another, one at the list
 // level names the list, and any heading ends the list before it.
-function atHeading(cursor: Cursor, level: number, text: string, harness: string): void {
-  if (level < HARNESS_LEVEL) cursor.inside = false;
-  if (level === HARNESS_LEVEL) {
-    cursor.inside = text === harness;
-    if (cursor.inside) cursor.found = true;
-  }
+function atHeading(cursor: Cursor, level: number, text: string): void {
+  if (level < HARNESS_LEVEL) cursor.harness = undefined;
+  if (level === HARNESS_LEVEL) cursor.harness = text;
   cursor.list = level === LIST_LEVEL ? text : undefined;
   cursor.bullets = undefined;
 }
 
-/** The rows under one harness's heading, by the list each sits in; nothing when the page has no section. */
-export function rowsUnder(markdown: string, harness: string): Map<string, Row[]> | undefined {
-  const lists = new Map<string, Row[]>();
-  const cursor: Cursor = { inside: false, found: false, list: undefined, bullets: undefined };
+// Every row of the page in order with the section and the list it sits in, a row outside either included.
+function pageOf(markdown: string): Page {
+  const sections: string[] = [];
+  const rows: WalkedRow[] = [];
+  const cursor: Cursor = { harness: undefined, list: undefined, bullets: undefined };
 
   for (const [, level, heading, kind, bullet] of tokensOf(markdown).matchAll(TOKEN)) {
     if (level !== undefined) {
-      atHeading(cursor, Number(level), heading ?? "", harness);
+      const at = Number(level);
+      atHeading(cursor, at, heading ?? "");
+      if (at === HARNESS_LEVEL) sections.push(heading ?? "");
       continue;
     }
-    if (!cursor.inside || cursor.list === undefined) continue;
     if (kind !== undefined) {
       const bullets: Bullet[] = [];
-      const rows = lists.get(cursor.list) ?? [];
-      rows.push({ kind, bullets });
-      lists.set(cursor.list, rows);
+      rows.push({ harness: cursor.harness, list: cursor.list, kind, bullets });
       cursor.bullets = bullets;
     }
     if (bullet !== undefined) cursor.bullets?.push(bulletOf(bullet));
   }
 
-  return cursor.found ? lists : undefined;
+  return { sections, rows };
+}
+
+/** The rows under one harness's heading, by the list each sits in; nothing when the page has no section. */
+export function rowsUnder(markdown: string, harness: string): Map<string, Row[]> | undefined {
+  const page = pageOf(markdown);
+  if (!page.sections.includes(harness)) return undefined;
+
+  const lists = new Map<string, Row[]>();
+  for (const { harness: section, list, kind, bullets } of page.rows) {
+    if (section !== harness || list === undefined) continue;
+
+    lists.getOrInsertComputed(list, () => []).push({ kind, bullets });
+  }
+
+  return lists;
+}
+
+function isListName(name: string): name is ListName {
+  return LIST_NAMES.has(name);
+}
+
+// Whether a walked row sits where a test reads it: in a section, in one of the five lists.
+function placed(row: WalkedRow): row is WalkedRow & Placed {
+  return row.harness !== undefined && row.list !== undefined && isListName(row.list);
+}
+
+/** Every `##` heading of a page in page order, a name twice where the page has it twice. */
+export function sectionsOf(markdown: string): string[] {
+  return [...pageOf(markdown).sections];
+}
+
+/** The rows no test reads, in page order: in no `##` section, in no `###` list, or under a list name not among the five. */
+export function strayRows(markdown: string): Located[] {
+  return pageOf(markdown)
+    .rows.filter((row) => !placed(row))
+    .map(({ harness, list, kind }) => ({ harness, list, kind }));
+}
+
+/** The kinds a list holds more than once, each named once with its section and list, in page order. */
+export function repeatedKinds(markdown: string): Placed[] {
+  const seen = new Set<string>();
+  const repeated = new Map<string, Placed>();
+  for (const row of pageOf(markdown).rows) {
+    if (!placed(row)) continue;
+
+    const { harness, list, kind } = row;
+    const key = JSON.stringify([harness, list, kind]);
+    if (seen.has(key)) repeated.set(key, { harness, list, kind });
+    seen.add(key);
+  }
+
+  return [...repeated.values()];
 }
 
 /** The row kinds under one harness's heading, by the list each sits in; nothing when the page has no section. */

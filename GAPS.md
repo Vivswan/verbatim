@@ -6,13 +6,13 @@ Until the first `verbatim prefetch` of a harness, its rows are rules written fro
 
 Every row starts with its kind in backticks. The end-to-end job matches these kinds against the `gaps` field of the profile it builds, and a kind the profile reports with no row here fails that job.
 
-| List       | Holds                                                                                                                                                                                                                                                                              |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| slots      | values the harness's prompt carries that verbatim fills by a declared rule; a slot the prompt and the other measured fields do not carry is marked nowhere and left out of the profile's list                                                                                      |
-| unstable   | the harness's own run-to-run variation, what differs between the two runs of one build (the README says how a build runs), listed and never counted as a difference                                                                                                                |
-| open       | a remainder between the derived and the live request after the slots and the unstable spans, or a member the build could not take through both paths (its `writer`, `derive`, and `session` kinds); derived is off while the profile's list is non-empty, and this list records it |
-| unverified | what no probe has measured for this harness; nothing here is assumed to hold                                                                                                                                                                                                       |
-| settled    | what `to` and the build drop or leave out by design, each held by a test; the paths the build dropped from a suite member settle here, derived_exact unmoved                                                                                                                       |
+| List       | Holds                                                                                                                                                                                                                                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| slots      | values the harness's prompt carries that verbatim fills by a declared rule; a slot the prompt and the other measured fields do not carry is marked nowhere and left out of the profile's list                                                                                                                                              |
+| unstable   | the harness's own run-to-run variation, what differs between the two runs of one build (the README says how a build runs), listed and never counted as a difference                                                                                                                                                                        |
+| open       | a remainder between the derived and the live request after the slots and the unstable spans, or a member the build could not take through both paths (its `writer`, `derive`, and `session` kinds), either keeping derived off while the profile's list is non-empty; and a loss the writer makes in silence that the walk cannot yet name |
+| unverified | what no probe has measured for this harness; nothing here is assumed to hold                                                                                                                                                                                                                                                               |
+| settled    | what `to` and the build drop or leave out by design, and the harness behavior the plug-in relies on, each as a build, a probe, or the plug-in's own tests measured it; the paths the build dropped from a suite member settle here, derived_exact unmoved                                                                                  |
 
 Two rules hold in every section's `atif-fields` row, measured by the shared tests (records.test.ts): a container every field of which one pass refuses goes whole, its reasons folded under it; and an empty `extensions` map at the document's own records (never inside a retained payload, the store's own data) is refused by its path, since no store carries one and no reader gives one back, folding like any field.
 
@@ -51,7 +51,7 @@ Measured on 2.1.353 with the plug-in's own fenced probe (`unshare --user --map-c
 
 ### unverified
 
-- `compaction` two of the three suites have no compact step, so the build measures one compaction, the after-compaction suite's manual one; an automatic compaction (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`) was measured by hand once
+- `compaction` the fresh-session and with-memory suites have no compact step, so the build measures one compaction, the after-compaction suite's manual one, which the profile's compaction body comes from; an automatic compaction (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`) was measured by hand once (`auto-compaction` under settled), never by a build
 - `listings` the deferred-tool listing of the system turn is cloned from the probe: a home whose plugins or MCP servers add tools lists them after a live handshake no derivation performs, unmeasured; the skill and agent listings are computed (`skills`, `agents` under settled)
 - `model-shape` the build names `probe-model`, which the harness does not recognize; the two names probed (`claude-sonnet-4-5`, `claude-opus-4-5-20251101`, one fenced run each) change the request: the context pieces and the date as `<system-reminder>` blocks of the first user message, no system-role message, a `<total_tokens>` reminder, fewer betas, the task tools on (the tools reference lists which models have them by default); the derivation keeps the probe's shape for every name
 - `sidechain-agent-id` the writer gives every restored sidechain row its `agentId`, as it gives every row the session's id and cwd, so a sidechain reads back under its id whatever its retained rows carried; a row naming another sidechain's id still goes with its record; whether the harness writes rows without one is unmeasured
@@ -60,20 +60,6 @@ Measured on 2.1.353 with the plug-in's own fenced probe (`unshare --user --map-c
 - `after-compaction-order` an automatic compaction's next request was measured once by hand: the summary with its reminders, its system turn, then the preserved rows; the derivation splices the preserved rows right after the summary and puts the reminders on the next turn, as the manual compaction showed (`opening` under settled), so an automatic one may differ in that order
 - `skill-listing-text` a skill directory reached twice through links, and a name with a character the skills page forbids (refused, the page says, not renamed), are unmeasured; the listing takes each directory as it stands
 - `skill-order` the order between a config-directory skill and a workspace skill that sorts before it is unmeasured; the listing puts the config directory's first, as the probe showed with the roots apart
-- `compaction` the fresh-session and with-memory suites have no compact step; the after-compaction suite's is the one probe compaction the profile's compaction body comes from
-
-A session read from one workspace and written for another gets the target workspace as the `cwd` of every row and its folder under projects/, since `--workspace` is the cwd the session claims; the same workspace writes the rows byte for byte.
-
-Settled by the probe, each with its control:
-
-- `--permission-prompts none` is accepted at 2.1.353; `--permission-prompts bogus` is refused naming `host, none`
-- `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` with a reported input usage of 99500 on the turn before starts the next turn with a `compact_boundary` of trigger `auto`; without the variable, the same usage starts no compaction
-- `/compact` through `claude -p --resume` writes a boundary of trigger `manual`
-- with `HOME` and `CLAUDE_CONFIG_DIR` apart (2.1.353, the `unshare` fence, the recorder as the model), the skill listing, the memory reminder, and the `device_id` with its `.claude.json` all came from the config directory. Control: a skill and a memory file under the OS home's `.claude` were not read, and the same files under the config directory were
-- with the variable unset (the same binary and fence), the binary read the skills and the memory file under `<HOME>/.claude`, wrote the session there, and kept `.claude.json` beside it under `HOME`, its `userID` the request's `device_id`. Control: no `.claude.json` appeared inside `<HOME>/.claude`; the launcher sets the variable only off that layout
-- the prompt follows `--`: under a scratch config directory with no network, `claude -p --output-format json -- -v` took `-v` as the prompt (exit 1, a JSON result with `terminal_reason` `api_error` and no version line), where `claude -p --output-format json -v` printed `2.1.353 (Claude Code)` and exited 0; `turnArgs` puts `--` before every prompt
-- `claude -p --resume` accepts a session verbatim wrote from another harness's trajectory, chain rows only: it answered the new turn, opened the session with the instruction and attribution reminders and the system turn as for a fresh one, dropped the turns before the synthesized compaction boundary, and appended its own rows after the written ones
-- a workspace whose converted name passes 200 characters gets a projects/ folder named by the first 200 characters, a dash, and the Java-style 32-bit hash of the full path in base 36: three paths of 210, 235, and 250 converted characters matched, and sha256, sha1, md5, fnv1a, djb2, and cyrb53 over the path or the slug did not
 
 ### settled
 
@@ -125,6 +111,18 @@ Settled by the probe, each with its control:
   - a compaction record's summary entry (`entries[1]`) on a step naming no summary goes by its path, the rows before it with it, and the boundary row is written alone; its uuid is not claimed for the file
   - an end on an answered response whose start and result times are all unknown reads back as the chain's time, so one given is refused by its path (RESULT_END), as any end the result rows would not give back
 - `json-numbers` a number JSON changes (a negative zero, an integer past 2^53 - 1) is refused by its path with the shared leaf check's reason; on a count a row always writes, the owner goes whole; a retained record holding such a number goes whole; a lone surrogate round-trips through the JSONL as its escape and stands
+- `workspace` a session read from one workspace and written for another gets the target workspace as the `cwd` of every row and its folder under projects/, since `--workspace` is the cwd the session claims; the same workspace writes the rows byte for byte
+
+Settled by the fenced probe of 2.1.353, the controls beside the rows that ran one:
+
+- `permission-prompts` `--permission-prompts none` is accepted at 2.1.353; `--permission-prompts bogus` is refused naming `host, none`
+- `auto-compaction` `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` with a reported input usage of 99500 on the turn before starts the next turn with a `compact_boundary` of trigger `auto`; without the variable, the same usage starts no compaction
+- `manual-compaction` `/compact` through `claude -p --resume` writes a boundary of trigger `manual`
+- `os-home` with `HOME` and `CLAUDE_CONFIG_DIR` apart (2.1.353, the `unshare` fence, the recorder as the model), the skill listing, the memory reminder, and the `device_id` with its `.claude.json` all came from the config directory. Control: a skill and a memory file under the OS home's `.claude` were not read, and the same files under the config directory were
+  - with the variable unset (the same binary and fence), the binary read the skills and the memory file under `<HOME>/.claude`, wrote the session there, and kept `.claude.json` beside it under `HOME`, its `userID` the request's `device_id`. Control: no `.claude.json` appeared inside `<HOME>/.claude`; the launcher sets the variable only off that layout
+- `prompt-separator` the prompt follows `--`: under a scratch config directory with no network, `claude -p --output-format json -- -v` took `-v` as the prompt (exit 1, a JSON result with `terminal_reason` `api_error` and no version line), where `claude -p --output-format json -v` printed `2.1.353 (Claude Code)` and exited 0; `turnArgs` puts `--` before every prompt
+- `resume` `claude -p --resume` accepts a session verbatim wrote from another harness's trajectory, chain rows only: it answered the new turn, opened the session with the instruction and attribution reminders and the system turn as for a fresh one, dropped the turns before the synthesized compaction boundary, and appended its own rows after the written ones
+- `project-slug` a workspace whose converted name passes 200 characters gets a projects/ folder named by the first 200 characters, a dash, and the Java-style 32-bit hash of the full path in base 36: three paths of 210, 235, and 250 converted characters matched, and sha256, sha1, md5, fnv1a, djb2, and cyrb53 over the path or the slug did not
 
 What `to` refuses or rebuilds by design, each held by edit-anything.test.ts, or by the test its bullet names:
 
@@ -165,12 +163,61 @@ What `to` refuses or rebuilds by design, each held by edit-anything.test.ts, or 
 
 ## codex
 
-Measured by the profile build of codex-cli 0.179.0: the binary from the npm platform package, run inside the `unshare` fence against the recorder, the two probe suites twice and the writer suite once, then `request --check` over `from` of the probe's own rollouts. No vendor page documents these; where a row names the Codex source it is the `rust-v0.179.0` tag:
+Measured by the profile build of codex-cli 0.179.0: the binary from the npm platform package, run inside the `unshare` fence against the recorder, the two probe suites twice and the writer suite once, then `request --check` over `from` of the probe's own rollouts. No vendor page documents these; where a row names the Codex source it is the `rust-v0.179.0` tag.
+
+### slots
+
+- `cwd` the workspace path in the AGENTS.md heading, the environment context and its workspace root, and the probe's own call arguments and outputs in the live request
+- `home` the skill roots under the harness's home
+- `model` the model id in the request and in the turn metadata
+- `date` today's date in the environment context
+- `shell` the shell the environment context names
+- `timezone` the IANA zone the environment context names
+- `git` not carried: Codex writes no git state into the request at this version (`environment.rs` has no git field), and the plug-in's slot site leaves the word `false` two tool descriptions and the turn metadata spell as prose, so the build marks no git slot; what the turn metadata's `workspaces` map carries inside a git repository, filled by an asynchronous git discovery, is unmeasured
+
+### unstable
+
+Codex sends no system prompt, so the two runs' comparison has no prompt text; what varied between them is the wire leaves below, which the comparison lets the plug-in's grammar settle (a token of the same kind on both sides), as the profile's `unstable_leaves` name them:
+
+- `minted-id` the ids Codex mints at the turn, UUIDv7 under `msg_` (`thread-context-ids/src/lib.rs`, `Uuid::now_v7`): the turn item's and the injected items' (`input[*].id`), the turn's own (`client_metadata.turn_id`, `root_turn_id`, and both inside `x-codex-turn-metadata`), and a new context window's inside that string; a v5 id (the base item's, the thread's) is nobody's and must match
+- `turn-start` the turn's start as a millisecond count inside `x-codex-turn-metadata` (`turn_started_at_unix_ms`)
+
+### open
+
+- `model-catalog-change` a stored `world_state` whose `model_catalog_change` fingerprint is not the binary's own draws a `<model_catalog_change>` developer item at the turn while `list_agent_models` is among the tools offered (the recorder's fallback metadata offers it, see `tools`), which the derivation sends none of (measured once on a rewritten fixture under unshare, its `model_catalog` foreign too; that key feeds the inline `<model_catalog>` item by rules of its own, unmeasured)
+- `rollout-file` a kept `rollout.file` off the rollout name grammar, or naming another thread, is replaced by a fresh name in silence (the writer keeps a kept name only while its stamp parses and it names the thread); the walk names only a name whose stamp Codex cannot list
+- `custom-call-apart` an uncounted response whose retained custom call the shift would restore goes whole before the shift is judged: with its reasoning part, metrics, model, and usage removed and the answered call retained with arguments `{extra: 1}`, the next response follows a response the store could not tell apart (the apart rule runs before the shift), and `steps[3]` goes whole; the call's record is never reconsidered
+- `writer` a member the writer refuses by path is written less those paths, which settle under `atif-fields` once per member, and its turns run on what was written, so the open list carries what the turns measured; a throw that is no refusal by path (a document no drop makes writable) stays the member's open gap of this kind
+
+### unverified
+
+- `compaction` the second probe suite has no compact step, so the build measures one compaction, the first suite's
+- `compaction-world` Codex persists a full `world_state`, a turn context, and a settings event after a `compacted` line, and a paginated resume replays the suffix after the newest compaction alone while that one carries a replacement history and a window number, its `resume_metadata` absent or readable (`session/mod.rs`, `rollout_reconstruction.rs` at the tag; one the loaders cannot read drops the line, `compaction-record`); the compaction fixture carries that state
+  - the derivation folds every state in file order, a full one replacing what came before, so a `compacted` line with no state after it keeps the earlier one, unmeasured
+- `reasoning` the stored reasoning item is read in the Responses API's shape (`summary`, `content`, `encrypted_content`); the recorder emits none, so no rollout with one has come from the binary
+- `custom-tool` `custom_tool_call` items appear only with a model the binary knows; the fallback metadata offered none
+- `additional-tools` the `additional_tools` item is read whole; its shape has not been seen
+- `image` an image part is unmeasured: `view_image` on the probe's SVG answered "unable to process image: invalid or unsupported image data", and the probe's files are text, so none was produced
+- `numbering` the sampling rules the writer applies to fresh items, the usage record a `compacted` line names, and `root_turn_id` equal to `turn_id` on every record the writer makes follow the hand-authored fixtures; Codex resumed every rollout the writer built
+- `compaction-retention` Codex's own replacement history puts the first user message first, then the fresh block items, the other user messages, and the summary; the writer orders the blocks first and rewrites a kept history that way, which `compaction-replay` shows Codex does not read back
+- `other-roots` the admin root (`/etc/codex/skills`, rank 1 in `render.rs`), a project `.codex/skills` from the workspace up to the project root (`host_roots.rs`), plugin manifests that prefix a skill's name (`loader/namespace.rs`), and the walk's caps (2000 directories, 20000 entries per root) are in the source and not in the derivation; the sandbox has none of them
+- `first-context-order` the first context, the removal notice with the environment, and a replaced AGENTS.md text are the measured orders; a stored state where the skills, the permissions, a loaded AGENTS.md text, and the environment all move in one turn follows the section order from the source alone
+- `skill-descriptions` the listing carries no descriptions for any model, known or not: the `omit_skill_descriptions` feature is on by default and `render.rs` then renders none; with it off in config.toml Codex lists them under a budget of two percent of the context window, capped per skill, which no probe has run
+- `agents-md-docs` documents above the workspace under `.git` follow the source (`agents_md.rs`); the build laid both files in the workspace and the home
+- `environment-triggers` the source also compares the shell version, whether the date is UTC, the network, the filesystem, and the layout (`environment.rs`), none of which the derivation compares: each is a default-off feature or constant inside the sandbox; a block re-sent for a turn-level change alone renders without its cwd and shell lines there, which the derivation does not model
+- `model-provider` a `session_meta` without `model_provider`, which `to` writes for a trajectory whose agent names no provider, deserializes (`Option<String>` in `protocol.rs`); that the resumed turn then runs the same is unmeasured
+- `metadata` the `history_sequence` and `sampled_through_sequence` the writer synthesizes, and an item without a passthrough, deserialize (`Option<u64>` with a default in `history/src/lib.rs`, the metadata itself optional in `rollout_payload.rs`), and every rollout the writer built resumed; what Codex does with a number out of sequence is unmeasured
+- `subagent` `multi_agent_v1` threads as sibling trajectories
+- `git` the environment context inside a git repository: the source writes no git line there, and the turn metadata's `workspaces` map, filled by an asynchronous git discovery (`turn_metadata.rs`), is unmeasured
+- `token-budget` no budget line appears in any block at this version: the `token_budget` feature is off by default (`features/src/lib.rs`), and `model_context_window` rides in events alone
+- `web-search` `web_search = "disabled"` in config.toml stands in for `-c web_search=disabled`: both reach the one `web_search` setting (`config_toml.rs`), the flag at a higher layer, which only a project config.toml would tell apart
+
+### settled
 
 - `index` `exec resume <id>` reads the rollout file alone: a home holding only the file resumed, and a file stripped to its `session_meta`, `turn_context`, and `response_item` lines resumed too; an id with no file fails with "no rollout found for thread id"
 - `thread-created-at` Codex reads a thread's start back from its state DB in milliseconds and takes a count before 2020-01-01 as seconds (`epoch_millis_to_datetime` in `state/src/model/thread_metadata.rs`): a start before 2020 lists under a misread date but resumes; one before 1969-09-26T12:49:58.772Z falls outside its calendar and the resume fails with `invalid unix timestamp millis`. `to` refuses such a start by its path
   - measured to the millisecond: 58.772Z resumes, 58.771Z fails, 2019-06-01 resumes
-- `compaction` auto-compaction fires at the start of a resumed turn once the context Codex last counted reaches `model_auto_compact_token_limit` in config.toml (`run_pre_sampling_compact`, `context_window_token_status`); the probe's compact step, after a reply counting 95040, drew the compaction request first
+- `auto-compaction` fires at the start of a resumed turn once the context Codex last counted reaches `model_auto_compact_token_limit` in config.toml (`run_pre_sampling_compact`, `context_window_token_status`); the probe's compact step, after a reply counting 95040, drew the compaction request first
   - the count is the last `token_count` event's `last_token_usage.total_tokens`, which the resume seeds its token info from (`last_token_info_from_rollout`), never a usage record
   - inside a turn it fires only while a tool follow-up is pending (`turn.rs`, `needs_follow_up`), which the recorder's scripted replies never leave past the limit
   - `to` writes that event after each fresh response's usage record, so a written session compacts on resume once its last response's count reaches the limit and runs the compact turn plain under the compaction turn's text otherwise
@@ -206,57 +253,8 @@ Measured by the profile build of codex-cli 0.179.0: the binary from the npm plat
   - no thread records a base developer item on the recorder's ordinary Responses route: Codex rebuilds it from the header on every request where the text it sends is non-empty, and replays a stored one beside its own (a rewritten fixture resumed once under unshare carried the history once, the base text once)
   - an incremental-tools window (the route of the catalog's Responses Lite models) with non-empty instructions records a base-instructions fragment item for either provenance in the source, unmeasured
 - `records` the line kinds at this version are `session_meta`, `turn_context`, `world_state`, `response_item` (its `metadata` key optional: `rollout_payload.rs` at the tag skips a `None`), `event_msg`, `token_usage_record`, and `compacted`; the Responses request carries no `instructions`, the base instructions being the first developer item in `input`, so the profile's prompt is empty
-- `image` `view_image` on the probe's SVG answers "unable to process image: invalid or unsupported image data"; the probe's files are text, so no image part was produced
 - `fetch` the npm platform package `@openai/codex/-/codex-<version>-<os>-<arch>.tgz` unpacked for linux-x64 to `package/vendor/x86_64-unknown-linux-musl/bin/codex`, which reported the version; the other platforms follow the package's convention
 - `tools` the request offers `exec_command`, `write_stdin`, `view_image`, `list_agent_models` as functions and `message_user`, `multi_agent_v1`, `goals` as namespaces; the recorder's fallback model metadata offered no `apply_patch`
-
-### slots
-
-- `cwd` the workspace path in the AGENTS.md heading, the environment context and its workspace root, and the probe's own call arguments and outputs in the live request
-- `home` the skill roots under the harness's home
-- `model` the model id in the request and in the turn metadata
-- `date` today's date in the environment context
-- `shell` the shell the environment context names
-- `timezone` the IANA zone the environment context names
-- `git` not carried: Codex writes no git state into the request at this version (`environment.rs` has no git field), and the plug-in's slot site leaves the word `false` two tool descriptions and the turn metadata spell as prose, so the build marks no git slot; what the turn metadata's `workspaces` map carries inside a git repository, filled by an asynchronous git discovery, is unmeasured
-
-### unstable
-
-Codex sends no system prompt, so the two runs' comparison has no prompt text; what varied between them is the wire leaves below, which the comparison lets the plug-in's grammar settle (a token of the same kind on both sides), as the profile's `unstable_leaves` name them:
-
-- `minted-id` the ids Codex mints at the turn, UUIDv7 under `msg_` (`thread-context-ids/src/lib.rs`, `Uuid::now_v7`): the turn item's and the injected items' (`input[*].id`), the turn's own (`client_metadata.turn_id`, `root_turn_id`, and both inside `x-codex-turn-metadata`), and a new context window's inside that string; a v5 id (the base item's, the thread's) is nobody's and must match
-- `turn-start` the turn's start as a millisecond count inside `x-codex-turn-metadata` (`turn_started_at_unix_ms`)
-
-### open
-
-- `model-catalog-change` a stored `world_state` whose `model_catalog_change` fingerprint is not the binary's own draws a `<model_catalog_change>` developer item at the turn while `list_agent_models` is among the tools offered (the recorder's fallback metadata offers it, see `tools`), which the derivation sends none of (measured once on a rewritten fixture under unshare, its `model_catalog` foreign too; that key feeds the inline `<model_catalog>` item by rules of its own, unmeasured)
-- `rollout-file` a kept `rollout.file` off the rollout name grammar, or naming another thread, is replaced by a fresh name in silence (the writer keeps a kept name only while its stamp parses and it names the thread); the walk names only a name whose stamp Codex cannot list
-- `custom-call-apart` an uncounted response whose retained custom call the shift would restore goes whole before the shift is judged: with its reasoning part, metrics, model, and usage removed and the answered call retained with arguments `{extra: 1}`, the next response follows a response the store could not tell apart (the apart rule runs before the shift), and `steps[3]` goes whole; the call's record is never reconsidered
-- `writer` a member the writer refuses by path is written less those paths, which settle under `atif-fields` once per member, and its turns run on what was written, so the open list carries what the turns measured; a throw that is no refusal by path (a document no drop makes writable) stays the member's open gap of this kind
-
-### unverified
-
-- `compaction` the second probe suite has no compact step, so the build measures one compaction, the first suite's
-- `compaction-world` Codex persists a full `world_state`, a turn context, and a settings event after a `compacted` line, and a paginated resume replays the suffix after the newest compaction alone while that one carries a replacement history and a window number, its `resume_metadata` absent or readable (`session/mod.rs`, `rollout_reconstruction.rs` at the tag; one the loaders cannot read drops the line, `compaction-record`); the compaction fixture carries that state
-  - the derivation folds every state in file order, a full one replacing what came before, so a `compacted` line with no state after it keeps the earlier one, unmeasured
-- `reasoning` the stored reasoning item is read in the Responses API's shape (`summary`, `content`, `encrypted_content`); the recorder emits none, so no rollout with one has come from the binary
-- `custom-tool` `custom_tool_call` items appear only with a model the binary knows; the fallback metadata offered none
-- `additional-tools` the `additional_tools` item is read whole; its shape has not been seen
-- `numbering` the sampling rules the writer applies to fresh items, the usage record a `compacted` line names, and `root_turn_id` equal to `turn_id` on every record the writer makes follow the hand-authored fixtures; Codex resumed every rollout the writer built
-- `compaction-retention` Codex's own replacement history puts the first user message first, then the fresh block items, the other user messages, and the summary; the writer orders the blocks first and rewrites a kept history that way, which `compaction-replay` shows Codex does not read back
-- `other-roots` the admin root (`/etc/codex/skills`, rank 1 in `render.rs`), a project `.codex/skills` from the workspace up to the project root (`host_roots.rs`), plugin manifests that prefix a skill's name (`loader/namespace.rs`), and the walk's caps (2000 directories, 20000 entries per root) are in the source and not in the derivation; the sandbox has none of them
-- `first-context-order` the first context, the removal notice with the environment, and a replaced AGENTS.md text are the measured orders; a stored state where the skills, the permissions, a loaded AGENTS.md text, and the environment all move in one turn follows the section order from the source alone
-- `skill-descriptions` the listing carries no descriptions for any model, known or not: the `omit_skill_descriptions` feature is on by default and `render.rs` then renders none; with it off in config.toml Codex lists them under a budget of two percent of the context window, capped per skill, which no probe has run
-- `agents-md-docs` documents above the workspace under `.git` follow the source (`agents_md.rs`); the build laid both files in the workspace and the home
-- `environment-triggers` the source also compares the shell version, whether the date is UTC, the network, the filesystem, and the layout (`environment.rs`), none of which the derivation compares: each is a default-off feature or constant inside the sandbox; a block re-sent for a turn-level change alone renders without its cwd and shell lines there, which the derivation does not model
-- `model-provider` a `session_meta` without `model_provider`, which `to` writes for a trajectory whose agent names no provider, deserializes (`Option<String>` in `protocol.rs`); that the resumed turn then runs the same is unmeasured
-- `metadata` the `history_sequence` and `sampled_through_sequence` the writer synthesizes, and an item without a passthrough, deserialize (`Option<u64>` with a default in `history/src/lib.rs`, the metadata itself optional in `rollout_payload.rs`), and every rollout the writer built resumed; what Codex does with a number out of sequence is unmeasured
-- `subagent` `multi_agent_v1` threads as sibling trajectories
-- `git` the environment context inside a git repository: the source writes no git line there, and the turn metadata's `workspaces` map, filled by an asynchronous git discovery (`turn_metadata.rs`), is unmeasured
-- `token-budget` no budget line appears in any block at this version: the `token_budget` feature is off by default (`features/src/lib.rs`), and `model_context_window` rides in events alone
-- `web-search` `web_search = "disabled"` in config.toml stands in for `-c web_search=disabled`: both reach the one `web_search` setting (`config_toml.rs`), the flag at a higher layer, which only a project config.toml would tell apart
-
-### settled
 
 What `to` and the derivation refuse or leave out by design, each held by the differential in differential.test.ts, or by the test its bullet names:
 
@@ -500,18 +498,11 @@ The two runs' prompts agreed to the byte: none of these reaches the request.
 
 ## antigravity
 
-Measured by hand-driven runs of agy inside the `unshare` fence against the recorder, through agy's gateway mode (`AGY_LLM_GATEWAY_*`, Chat Completions) with no account: on 1.6.4, and where a row says so on 1.6.5, whose store the 1.6.4 `.proto` closure reads and writes unchanged (the 1.6.5 profile built and every probe read back); each line is one observation and the control that would have shown it false.
+Measured by hand-driven runs of agy inside the `unshare` fence against the recorder, through agy's gateway mode (`AGY_LLM_GATEWAY_*`, Chat Completions) with no account: on 1.6.4, and where a row says so on 1.6.5, whose store the 1.6.4 `.proto` closure reads and writes unchanged (the 1.6.5 profile built and every probe read back).
 
-- `home`: `HOME` alone moves the store to `<home>/.gemini/antigravity-cli` (measured on 1.6.4 and 1.6.5; no page names a variable that moves it), so the placement's harness home and OS home are one directory, and the plug-in refuses a run or a derivation where they differ (held by test). Control: the fenced temp home held the conversation, and the real home was never read.
-- `resume`: `agy --conversation <id> -p` continues a conversation inside the fence with nothing but the gateway reachable. Control: with loopback down the gateway call failed with "network is unreachable" and the run ended in ERROR_MESSAGE steps, so an attempt to leave the fence is loud.
-- `writer`: a conversation verbatim wrote resumes the same way, and the captured request's messages are byte-equal to agy's own resume of the conversation it wrote itself, the local-time slot aside. Control: the same comparison against a run whose first user step lacked agy's configuration snapshot differed in one block, the settings change, so the comparison does see a missing field.
-- `quiet`: the environment sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (https://antigravity.google/docs/cli/troubleshooting/), and agy writes `telemetry_force_disabled` into a fresh home itself with no account. Control: a run without the variable showed the updater attempting and failing inside the fence (`updater/update_status.json`).
-- `fetch`: the vendor's install script pins no version; it installs whatever `manifests/<os>_<arch>.json` names, so `fetch` refuses any other version by name. Control: the script's own text, read in full.
-- `build`: the profile build of 1.6.4 on 2026-12-27 fetched the binary (the manifest named 1.6.4 and its sha512 held), ran both probe suites twice inside the `unshare` fence, attempted to write each fidelity-suite member through the writer, which refused each, and stored the profile with `derived_exact` false; the remainder is under open. Control: a build before the module recorded a refused write stopped at `trajectory.status` and wrote nothing.
-- `build` (1.6.5): the profile build of 1.6.5 on 2026-12-29 fetched the binary through the plug-in's manifest route, ran both probe suites twice inside the `unshare` fence, and the end-to-end tier passed every verdict on it. Control: the first run's build stopped on an after-compaction turn the derive trimmed, fixed before the passing run
-  - the verdicts: the five round trips, the harness's own session, every `request --check` (the writer's declared refusals the only remainder), and every reported gap kind's row
-- `compaction`: `agy --conversation <id> -p "/compact"` compacts headless, as https://antigravity.google/docs/commands/compact/ documents: the request carries the history, the `/compact` turn, the notice, and agy's summary instruction; the store gains a CHECKPOINT step; the next turn opens with a `<CONTEXT_SUMMARY>` block instead of the history. Control: the recorder captured the compaction request inside the fence and the checkpoint decoded from the database; a plain turn produced neither.
-- `store`: the store is read through the `.proto` closure the agy-reader project recovered from the 1.6.4 release binary, which 1.6.5's store kept (the build and every probe read back through it), compiled into `src/harnesses/antigravity/store/descriptor.json` by `scripts/build_antigravity_descriptor.ts` at a pinned upstream commit; the transcript mirror under `brain/<id>/.system_generated/logs/` is the cross-check, never the source. Control: every field the mirror prints agreed with the decoded database on the probe's conversations.
+The profile build of 1.6.5 on 2026-12-29 fetched the binary by the plug-in's manifest route, ran both probe suites twice inside the `unshare` fence, and passed every end-to-end verdict: the five round trips, the harness's session, every `request --check` (the writer's declared refusals the only remainder), and every reported gap kind's row. Control: its first run stopped on an after-compaction turn the derive trimmed, fixed before the passing run.
+
+The 1.6.4 build of 2026-12-27 fetched the binary (the manifest named 1.6.4 and its sha512 held), ran the same way, and stored `derived_exact` false, the writer refusing every fidelity-suite member, the remainder under open (control: a build before the module recorded a refused write stopped at `trajectory.status` and wrote nothing).
 
 ### slots
 
@@ -549,8 +540,15 @@ Measured by hand-driven runs of agy inside the `unshare` fence against the recor
 
 ### settled
 
-Rows the fenced probes of 1.6.5 or the plug-in's own tests settled, each with the control that would have shown it false:
+Rows the fenced probes of 1.6.4 and 1.6.5 or the plug-in's own tests settled, each with the control that would have shown it false:
 
+- `home` `HOME` alone moves the store to `<home>/.gemini/antigravity-cli` (measured on 1.6.4 and 1.6.5; no page names a variable that moves it), so the placement's harness home and OS home are one directory, and the plug-in refuses a run or a derivation where they differ (held by test). Control: the fenced temp home held the conversation, and the real home was never read.
+- `resume` `agy --conversation <id> -p` continues a conversation inside the fence with nothing but the gateway reachable. Control: with loopback down the gateway call failed with "network is unreachable" and the run ended in ERROR_MESSAGE steps, so an attempt to leave the fence is loud.
+  - a conversation verbatim wrote resumes the same way, and the captured request's messages are byte-equal to agy's own resume of the conversation it wrote itself, the local-time slot aside. Control: the same comparison against a run whose first user step lacked agy's configuration snapshot differed in one block, the settings change, so the comparison does see a missing field.
+- `quiet` the environment sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (https://antigravity.google/docs/cli/troubleshooting/), and agy writes `telemetry_force_disabled` into a fresh home itself with no account. Control: a run without the variable showed the updater attempting and failing inside the fence (`updater/update_status.json`).
+- `fetch` the vendor's install script pins no version; it installs whatever `manifests/<os>_<arch>.json` names, so `fetch` refuses any other version by name. Control: the script's own text, read in full.
+- `compaction` `agy --conversation <id> -p "/compact"` compacts headless, as https://antigravity.google/docs/commands/compact/ documents: the request carries the history, the `/compact` turn, the notice, and agy's summary instruction; the store gains a CHECKPOINT step; the next turn opens with a `<CONTEXT_SUMMARY>` block instead of the history. Control: the recorder captured the compaction request inside the fence and the checkpoint decoded from the database; a plain turn produced neither.
+- `store` the store is read through the `.proto` closure the agy-reader project recovered from the 1.6.4 release binary, which 1.6.5's store kept (the build and every probe read back through it), compiled into `src/harnesses/antigravity/store/descriptor.json` by `scripts/build_antigravity_descriptor.ts` at a pinned upstream commit; the transcript mirror under `brain/<id>/.system_generated/logs/` is the cross-check, never the source. Control: every field the mirror prints agreed with the decoded database on the probe's conversations.
 - `duplicate-call-ids` agy 1.6.5 stores two calls the model sent under one id as two calls in the planner step with two result steps, and replays the first call and its result alone (measured: a recorder reply of two `read_file` calls under `call_dup`; the next request carried one tool call and one tool message)
   - the reader names the repeat by its ordinal (`call_dup#2`), so ATIF keeps one action per id and `from` reads the store; on a step unchanged since read the derive sends the first call per stored id, as agy does, and the writer writes the record back as agy wrote it; a changed step is written and sent as the ordinal names
 - `conversation-id` the writer files a conversation under the document's session id, else its trajectory id, whichever is one plain path segment (the locator's grammar), and mints a UUID only when neither is. Control: the hooks page calls the id a UUID, which the resume did not require
