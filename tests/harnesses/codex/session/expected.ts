@@ -25,8 +25,6 @@ import type {
   StepExtension,
   TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
-import { recordWritten } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { blockKind } from "../../../../src/harnesses/codex/session/util.ts";
 import extension from "../../../../src/harnesses/codex/store/extension.schema.json" with {
   type: "json",
 };
@@ -48,14 +46,13 @@ import {
   fieldKeys,
   fieldPath,
   foldEmptied,
-  refuseUnwrittenNamespace,
   type SessionDocument,
   schemaAt,
-  type UnsupportedField,
   withoutFields,
 } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { derivedMismatches, derivedOf } from "../../contract/derived.ts";
+import { keptRecordIndex, outputFailed } from "../harness/fixtures.ts";
 
 export type AtifClass = "carried" | "refused" | "own" | "derived";
 
@@ -373,7 +370,6 @@ const IMAGE_SOURCE_KEPT = ["digest", "uri", "media_type", "size_bytes"];
 const REASONING_KEPT = ["text", "summarized", "signature"];
 const MODEL_KEPT = ["name", "extensions"];
 const AGENT_MODEL_KEPT = ["name", "provider", "extensions"];
-const EXIT_LINE = /^Process exited with code (?<code>-?\d+)$/m;
 // Codex lists a rollout by its name's stamp, read as a calendar time: a retained name of that shape whose stamp
 // is no calendar time (a 60th second, an impossible day) goes, and the writer names the file afresh.
 const ROLLOUT_NAME =
@@ -689,60 +685,28 @@ function unindexed(part: ContentPart): ContentPart {
 // they settle (GAPS `plan-assignments`): a part's index is its item's position in the plan, else it goes by its
 // path; a kept item no slot expresses goes by its path, and every index naming a kept item after it goes first
 // (the list shifts), a call's record whole.
+
 function assignmentPaths(
   step: Step,
-  parts: readonly ContentPart[],
+  judged: readonly (readonly [ContentPart, number])[],
   standing: readonly number[],
   at: string,
-): { readonly paths: string[]; readonly whole: string[] } {
+): Assigned {
   const items = keptItemsOf(step);
   const actions = step.actions ?? [];
   const content = step.content ?? [];
-  const origin = new Map<ContentPart, number>(parts.map((part) => [part, content.indexOf(part)]));
+  const parts = judged.map(([part]) => part);
+  const origin = new Map<ContentPart, number>(judged);
   const misplaced = new Set<number>();
   const shifted = new Set<number>();
   let current = [...parts];
   let calls = standing.map((j) => actions[j] as Action);
   for (;;) {
     const plan = planItems({ ...step, content: current, actions: calls });
-    const fresh = new Set(misplacedIn(plan, items.length));
-    const freshCalls = new Set<number>();
     const expressed = expressedIn(plan);
-    const blocking = items.findIndex(
-      (_item, k) => !expressed.has(k) && [...expressed].some((index) => index > k),
-    );
-    if (blocking !== -1) {
-      for (const part of current) {
-        const index = recordOf<PartExtension>(part, "part")?.item;
-        if (index !== undefined && index > blocking) fresh.add(part);
-      }
-      for (const [j, call] of calls.entries()) {
-        const index = recordOf<ActionExtension>(call, "action")?.item;
-        if (index !== undefined && index > blocking) freshCalls.add(j);
-      }
-    }
+    const { fresh, freshCalls } = goingNext(plan, items.length, current, calls, expressed);
     if (fresh.size === 0 && freshCalls.size === 0) {
-      const record = (...keys: FieldKey[]) =>
-        spell(at, "extensions", VERBATIM_EXTENSION_NAMESPACE, ...keys);
-      const indexes = [...misplaced].map((index) =>
-        spell(`${at}.content[${index}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE, "item"),
-      );
-      const whole = [...shifted].map((j) =>
-        spell(`${at}.actions[${j}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE),
-      );
-      // Every kept item unexpressed: the record goes whole (the emptied list would leave a record without
-      // its items).
-      if (items.length > 0 && expressed.size === 0) {
-        return { paths: indexes, whole: [...whole, record()] };
-      }
-
-      return {
-        paths: [
-          ...indexes,
-          ...items.flatMap((_item, k) => (expressed.has(k) ? [] : [record("items", k)])),
-        ],
-        whole,
-      };
+      return settledAssignments(at, items.length, expressed, misplaced, shifted);
     }
     for (const part of fresh) misplaced.add(origin.get(part) ?? content.indexOf(part));
     for (const j of freshCalls) shifted.add(standing[j] as number);
@@ -756,6 +720,71 @@ function assignmentPaths(
     });
     calls = calls.map((call, j) => (freshCalls.has(j) ? unrecordedCall(call) : call));
   }
+}
+
+// What goes on one reading of the plan (the smallest set): the first misplaced index alone, and, behind a kept
+// item left unexpressed before an expressed one, every index and call record naming an item past it (the shift).
+function goingNext(
+  plan: ReturnType<typeof planItems>,
+  kept: number,
+  current: readonly ContentPart[],
+  calls: readonly Action[],
+  expressed: ReadonlySet<number>,
+): { readonly fresh: Set<ContentPart>; readonly freshCalls: Set<number> } {
+  const fresh = new Set(misplacedIn(plan, kept).slice(0, 1));
+  const freshCalls = new Set<number>();
+  const blocking = Array.from({ length: kept }, (_item, k) => k).find(
+    (k) => !expressed.has(k) && [...expressed].some((index) => index > k),
+  );
+  if (blocking === undefined) return { fresh, freshCalls };
+
+  for (const part of current) {
+    const index = recordOf<PartExtension>(part, "part")?.item;
+    if (index !== undefined && index > blocking) fresh.add(part);
+  }
+  for (const [j, call] of calls.entries()) {
+    const index = recordOf<ActionExtension>(call, "action")?.item;
+    if (index !== undefined && index > blocking) freshCalls.add(j);
+  }
+
+  return { fresh, freshCalls };
+}
+
+/** What the assignments name: the paths, the records taken whole, and the calls whose record the shift took. */
+interface Assigned {
+  readonly paths: string[];
+  readonly whole: string[];
+  readonly shifted: number[];
+}
+
+// The paths once the plan settles: each misplaced index, each shifted call's record whole, and each kept item no
+// slot expresses by its path; every kept item unexpressed, the record goes whole (the emptied list would leave a
+// record without its items).
+function settledAssignments(
+  at: string,
+  kept: number,
+  expressed: ReadonlySet<number>,
+  misplaced: ReadonlySet<number>,
+  shifted: ReadonlySet<number>,
+): Assigned {
+  const record = (...keys: FieldKey[]) =>
+    spell(at, "extensions", VERBATIM_EXTENSION_NAMESPACE, ...keys);
+  const indexes = [...misplaced].map((index) =>
+    spell(`${at}.content[${index}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE, "item"),
+  );
+  const whole = [...shifted].map((j) =>
+    spell(`${at}.actions[${j}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE),
+  );
+  const own = { shifted: [...shifted] };
+  if (kept > 0 && expressed.size === 0) {
+    return { ...own, paths: indexes, whole: [...whole, record()] };
+  }
+
+  const unexpressed = Array.from({ length: kept }, (_item, k) => k).filter(
+    (k) => !expressed.has(k),
+  );
+
+  return { ...own, paths: [...indexes, ...unexpressed.map((k) => record("items", k))], whole };
 }
 
 // A part without its verbatim record, as the rules read one whose record is not the reader's.
@@ -832,15 +861,6 @@ function survives(paths: readonly string[], at: string): boolean {
 }
 
 /** Whether the reader derives a failed call from these output parts: one text, with a non-zero exit line. */
-export function outputFailed(parts: readonly ContentPart[] | undefined): boolean {
-  const [only] = parts ?? [];
-  const code =
-    parts?.length === 1 && only?.type === "text"
-      ? EXIT_LINE.exec(only.text)?.groups?.code
-      : undefined;
-
-  return code !== undefined && Number(code) !== 0;
-}
 
 // The output parts that survive the drop of the parts a tool output has no form for: the output the reader reads,
 // and none when every part goes (the empty list left goes whole with them).
@@ -903,13 +923,13 @@ function firstMarkers(step: Step): { readonly position: number; readonly call: n
 // stand without them), when its input is no string (a retained custom call), when no marker names it (the reader
 // gives every call a marker), or when its first marker sits before an earlier call's (the reader places the calls
 // in their markers' order).
-function callFates(step: Step): CallFates {
+function callFates(step: Step, custom = true): CallFates {
   const actions = step.actions ?? [];
   const calls = new Map<number, string>();
   const whole = (action: Action): string | undefined => {
     if (![action.action_id, action.name].every(spelledLeaf)) return "spelling";
 
-    return customInputGone(action, step) ? "custom input" : undefined;
+    return custom && customInputGone(action, step) ? "custom input" : undefined;
   };
   const named = firstMarkers(step);
   let last = -1;
@@ -974,12 +994,14 @@ function summaryless(step: Step): boolean {
 const AGENTS_HEADING = "# AGENTS.md instructions";
 const AGENTS_DIRECTORY_HEADING = "# AGENTS.md instructions for ";
 const INSTRUCTIONS_TAG = "\n\n<INSTRUCTIONS>\n";
-const BLOCK_OPENINGS = [
-  "<skills_instructions>",
-  "<permissions instructions>",
-  AGENTS_HEADING,
-  "<environment_context>",
-];
+// The opening of each block the reader derives a mark from, by the mark's kind (the reader's own table).
+const OPENING_OF: Readonly<Record<string, string>> = {
+  skills_instructions: "<skills_instructions>",
+  permissions_instructions: "<permissions instructions>",
+  agents_md: AGENTS_HEADING,
+  environment_context: "<environment_context>",
+};
+const BLOCK_OPENINGS = Object.values(OPENING_OF);
 
 // The heading line is bare (the removal notice's) or names the directory, and the INSTRUCTIONS tag follows it at
 // once, as Codex renders them.
@@ -994,6 +1016,15 @@ function opensBlock(text: string, openings: readonly string[]): boolean {
   return openings.some((opening) =>
     opening === AGENTS_HEADING ? isAgentsBlock(text) : text.startsWith(opening),
   );
+}
+
+// Whether a text opens the block `kind` names, as the reader reads one: its opening, the AGENTS.md block by its
+// whole heading form.
+function opensAs(text: string, kind: string): boolean {
+  const opening = OPENING_OF[kind];
+  if (opening === undefined) return false;
+
+  return opening === AGENTS_HEADING ? isAgentsBlock(text) : text.startsWith(opening);
 }
 
 function keptMessageOf(step: Step): KeptItem | undefined {
@@ -1027,21 +1058,39 @@ function sourceReadBack(
 
 // The surviving parts that would read back as the base part without being it: an unmarked text the reader
 // derives a mark from (derivable) that is the base text.
+
 function baseByTextPaths(
   step: Step,
-  survivors: readonly ContentPart[],
+  left: readonly (readonly [ContentPart, number])[],
   baseText: string | undefined,
   at: string,
 ): string[] {
   if (step.source === "agent" || baseText === undefined) return [];
 
-  const inputs = inputTexts({ ...step, content: survivors });
+  const inputs = inputTexts({ ...step, content: left.map(([part]) => part) });
 
-  return survivors.flatMap((part) =>
+  return left.flatMap(([part, index]) =>
     part.type === "text" && !marked(part) && derivable(step, part, inputs) && part.text === baseText
-      ? [`${at}.content[${(step.content ?? []).indexOf(part)}]`]
+      ? [`${at}.content[${index}]`]
       : [],
   );
+}
+
+// The survivors with the content position each stands at: they stand in content order, and a part is judged by
+// its position, never by identity (an edit may place one part object twice).
+function survivorPositions(
+  content: readonly ContentPart[],
+  survivors: readonly ContentPart[],
+): (readonly [ContentPart, number])[] {
+  let next = 0;
+
+  return content.flatMap((part, index): (readonly [ContentPart, number])[] => {
+    if (survivors[next] !== part) return [];
+
+    next += 1;
+
+    return [[part, index]];
+  });
 }
 
 // The line a part is written on: its own item's, else the step's kept message's.
@@ -1063,8 +1112,7 @@ function marked(part: ContentPart): boolean {
 }
 
 // Whether the reader gives a part's mark back: on a text it derives a mark from (derivable), the base mark when
-// the text is the base text the file carries, another block's when the text opens that block (production's
-// blockKind).
+// the text is the base text the file carries, another block's when the text opens that block (opensAs).
 function markGivenBack(
   step: Step,
   part: ContentPart,
@@ -1075,9 +1123,7 @@ function markGivenBack(
   if (kind === undefined || part.type !== "text" || !derivable(step, part, inputs)) return false;
   if (kind === BASE_INSTRUCTIONS) return part.text === text;
 
-  return (
-    blockKind({ assistant: false, retained: false, text: part.text, baseText: undefined }) === kind
-  );
+  return opensAs(part.text, kind);
 }
 
 // A part as the drop of its mark leaves it: its record without the mark, gone when the mark was all of it.
@@ -1429,16 +1475,6 @@ function expectedStepPaths(step: Step, at: string, blobs: Blobs): StepExpectatio
   };
 }
 
-// The index of the root's first rollout record under verbatim's namespace, the one the writer reads; -1 for none.
-function keptRecordIndex(document: AtifTrajectory, rootId: string): number {
-  return document.extensions.findIndex(
-    (record) =>
-      record.trajectory_id === rootId &&
-      record.extension.namespace === VERBATIM_EXTENSION_NAMESPACE &&
-      record.extension.data.rollout !== undefined,
-  );
-}
-
 // The document's own records: every extension on the header, and every extension record but the one the writer
 // reads.
 function expectedDocumentPaths(document: AtifTrajectory, rootId: string): string[] {
@@ -1549,6 +1585,11 @@ function keptProviderPaths(
 }
 
 // A kept usage record no turn context precedes in the plan has no turn to carry its ids: it goes by its path.
+
+// A usage record carries the ids of the turn active at its place: a kept context usage line that no turn context
+// precedes in the plan (the empty turns gone) goes by its path (a kept step's own always has one: the plan opens
+// a turn before a counted step outside every turn, and displaces a step whose first kept line the lines before it
+// passed).
 function usageBeforeTurnPaths(
   record: { readonly index: number; readonly data: TrajectoryExtension } | undefined,
   body: ReturnType<typeof plannedBody>,
@@ -1565,7 +1606,7 @@ function usageBeforeTurnPaths(
     if (turned || line.kind !== "context" || line.line.type !== "token_usage_record") continue;
 
     const at = `extensions[${record.index}].extension.data.rollout.lines[${body.lines[line.index] ?? line.index}]`;
-    if (!underAny(at, paths) && !paths.includes(at)) out.push(at);
+    if (!underAny(at, paths)) out.push(at);
   }
 
   return out;
@@ -1758,30 +1799,6 @@ function walkSteps(root: TrajectoryWithSteps, blobs: Blobs): Walked[] {
 }
 
 // The injected marks the reader would not give back (markGivenBack), each by the mark's path, its part standing.
-function mismarkedPaths(
-  step: Step,
-  survivors: readonly ContentPart[],
-  text: string | undefined,
-  at: string,
-): string[] {
-  const inputs = inputTexts({ ...step, content: survivors });
-
-  return survivors.flatMap((part) => {
-    const unwritable =
-      injectedKindOf(part) !== undefined && !markGivenBack(step, part, text, inputs);
-
-    return unwritable
-      ? [
-          spell(
-            `${at}.content[${(step.content ?? []).indexOf(part)}]`,
-            "extensions",
-            VERBATIM_EXTENSION_NAMESPACE,
-            "injected",
-          ),
-        ]
-      : [];
-  });
-}
 
 /** The marked base parts whose mark the reader derives (derivable), of the standing steps, in step order. */
 function basePartsOf(entries: readonly Walked[]): ContentPart[] {
@@ -1794,22 +1811,37 @@ function basePartsOf(entries: readonly Walked[]): ContentPart[] {
   });
 }
 
+function mismarkedPaths(
+  step: Step,
+  left: readonly (readonly [ContentPart, number])[],
+  text: string | undefined,
+  at: string,
+): string[] {
+  const inputs = inputTexts({ ...step, content: left.map(([part]) => part) });
+
+  return left.flatMap(([part, index]) =>
+    injectedKindOf(part) !== undefined && !markGivenBack(step, part, text, inputs)
+      ? [spell(`${at}.content[${index}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE, "injected")]
+      : [],
+  );
+}
+
 // The parts of a step that would read back as the base part are noted, and whether its role and the text left
 // would read back as the other side's.
 function goesBySource(entry: Walked, text: string | undefined, note: boolean): boolean {
   const at = `steps[${entry.index}]`;
   const content = entry.step.content ?? [];
-  const pathOf = (part: ContentPart) => `${at}.content[${content.indexOf(part)}]`;
+  const pathAt = (index: number) => `${at}.content[${index}]`;
   // A drop may re-pair the texts left with the kept elements, so the parts that read back as the base part are
-  // taken until none is left; the marks are judged on what stands then.
+  // taken until none is left; the marks are judged on what stands then, each part by its position.
   const byText: string[] = [];
-  let left = entry.survivors;
+  let left = survivorPositions(content, entry.survivors);
   for (;;) {
     const more = baseByTextPaths(entry.step, left, text, at);
     if (more.length === 0) break;
 
     byText.push(...more);
-    left = left.filter((part) => !more.includes(pathOf(part)));
+    left = left.filter(([, index]) => !more.includes(pathAt(index)));
   }
   const mismarked = mismarkedPaths(entry.step, left, text, at);
   if (note) {
@@ -1817,8 +1849,8 @@ function goesBySource(entry: Walked, text: string | undefined, note: boolean): b
     entry.mismarked = mismarked;
   }
   // Each part as the drop of its mark leaves it, which is what the writer renders.
-  const kept = left.map((part) => {
-    const mark = spell(pathOf(part), "extensions", VERBATIM_EXTENSION_NAMESPACE, "injected");
+  const kept = left.map(([part, index]) => {
+    const mark = spell(pathAt(index), "extensions", VERBATIM_EXTENSION_NAMESPACE, "injected");
 
     return mismarked.includes(mark) ? unmarked(part) : part;
   });
@@ -1872,9 +1904,43 @@ function dropToolsRecord(entry: Walked, blobs: Blobs): boolean {
   return true;
 }
 
+// A kept call the assignments shift (its index names an item past one left unexpressed) loses its record: the
+// call is read as fresh, a function_call carrying its arguments whole, and the step's paths are read again. The
+// shift is a fixed point over the custom rules: the calls they alone took are settled in order, each read with
+// the earlier ones gone and itself and the later ones standing, so it shifts or is gone; with every one settled,
+// the calls past their items shift.
+function dropShiftedRecords(entry: Walked, blobs: Blobs): boolean {
+  const at = `steps[${entry.index}]`;
+  const custom =
+    entry.step.source === "agent" ? [...customOnlyCalls(entry.step)].toSorted((a, b) => a - b) : [];
+  const shifted = custom
+    .map((_call, k) => k)
+    .concat(custom.length)
+    .map((k) => entryAssignments(entry, new Set(custom.slice(k))).shifted)
+    .find((own) => own.length > 0);
+  if (shifted === undefined) return false;
+
+  for (const j of shifted) {
+    entry.held.push(spell(`${at}.actions[${j}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE));
+  }
+  entry.step = {
+    ...entry.step,
+    actions: (entry.step.actions ?? []).map((action, j) =>
+      shifted.includes(j) ? unrecordedCall(action) : action,
+    ),
+  };
+  const own = expectedStepPaths(entry.step, at, blobs);
+  entry.paths = own.paths;
+  entry.survivors = own.survivors;
+  entry.answered = own.answered;
+
+  return true;
+}
+
 // The base text is settled first; then a step whose role and the text left would read back as the other side's
-// goes whole, a response the store could not tell from the next response left goes whole, and a kept
-// additional_tools item beside content left takes its step's record; the marking runs until nothing goes.
+// goes whole, a response the store could not tell from the next response left goes whole, a kept
+// additional_tools item beside content left takes its step's record, and a kept call the assignments shift
+// loses its record; the marking runs until nothing goes.
 function markWhole(walked: Walked[], root: TrajectoryWithSteps, blobs: Blobs): void {
   const standing = () => walked.filter((entry) => !entry.whole);
   // Mark the standing steps `goes` names whole; whether any went.
@@ -1892,7 +1958,8 @@ function markWhole(walked: Walked[], root: TrajectoryWithSteps, blobs: Blobs): v
     const bySource = mark((entry) => goesBySource(entry, settled.text, true));
     const byNext = mark((entry, index, left) => responsesApart(entry, left[index + 1]));
     const byRecord = standing().filter((entry) => dropToolsRecord(entry, blobs));
-    gone = settled.marked || bySource || byNext || byRecord.length > 0;
+    const byShift = standing().filter((entry) => dropShiftedRecords(entry, blobs));
+    gone = settled.marked || bySource || byNext || byRecord.length > 0 || byShift.length > 0;
   }
 }
 
@@ -1913,12 +1980,72 @@ function timePaths(left: AtifTrajectory, kept: readonly number[]): string[] {
   });
 }
 
-function unwrittenNamespacePaths(document: AtifTrajectory, paths: readonly string[]): string[] {
-  const out: UnsupportedField[] = paths.map((path) => ({ path, why: "" }));
-  const before = out.length;
-  refuseUnwrittenNamespace(out, document, recordWritten(document));
+// The holders the reader writes a record under verbatim's namespace on (production's recordWritten, declared here
+// in the same words): a step, an action, and a content part that is no action marker.
+function writesRecordAt(document: AtifTrajectory, holder: readonly FieldKey[]): boolean {
+  const [, index, section, position, list, member] = holder;
+  if (section !== "steps" || typeof index !== "number" || typeof position !== "number")
+    return false;
+  if (holder.length === 4) return true;
+  if (holder.length !== 6 || typeof member !== "number") return false;
+  if (list === "actions") return true;
 
-  return out.slice(before).map((field) => field.path);
+  const part = document.trajectories[index]?.steps[position]?.content?.[member];
+
+  return list === "content" && part !== undefined && part.type !== "action";
+}
+
+// Every holder under `value` that carries verbatim's namespace, by its keys from the document root and read by
+// schema position: free JSON (a tool's arguments, a data payload) is not entered, and a map of namespaces is the
+// holder's mark, not a holder.
+function namespaceHolders(value: unknown, keys: readonly FieldKey[]): (readonly FieldKey[])[] {
+  if (schemaAt(keys) === "free") return [];
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => namespaceHolders(item, [...keys, index]));
+  }
+  if (!isJsonObject(value)) return [];
+
+  const map = value.extensions;
+  const namespaces = schemaAt([...keys, "extensions"]) === "namespaces";
+  const marked = isJsonObject(map) && Object.hasOwn(map, VERBATIM_EXTENSION_NAMESPACE);
+  const own = namespaces && marked ? [keys] : [];
+
+  return [
+    ...own,
+    ...Object.entries(value).flatMap(([key, inner]) =>
+      namespaces && key === "extensions" ? [] : namespaceHolders(inner, [...keys, key]),
+    ),
+  ];
+}
+
+// Verbatim's payload at every holder the reader writes nothing on, by the namespace's path (the shared rule,
+// refuseUnwrittenNamespace): the header and its parts, a marker, an output part, and every holder of another
+// trajectory; none at or under a path already named.
+function unwrittenNamespacePaths(document: AtifTrajectory, paths: readonly string[]): string[] {
+  const named = paths.map((path) => fieldKeys(path));
+  const underNamed = (keys: readonly FieldKey[]) =>
+    named.some(
+      (prefix) => prefix.length <= keys.length && prefix.every((key, i) => key === keys[i]),
+    );
+  const root = rootTrajectory(document);
+
+  return document.trajectories.flatMap((entry, index) => {
+    const at = entry === root ? "" : `trajectories[${index}]`;
+    const holders = [
+      ...namespaceHolders(entry.trajectory, ["trajectories", index, "trajectory"]),
+      ...namespaceHolders(entry.steps, ["trajectories", index, "steps"]),
+    ];
+
+    return holders.flatMap((holder) => {
+      if (writesRecordAt(document, holder)) return [];
+
+      const [, , section, ...rest] = holder;
+      const inside = section === "steps" ? ["steps", ...rest] : rest;
+      const path = spell(at, ...inside, "extensions", VERBATIM_EXTENSION_NAMESPACE);
+
+      return underNamed(fieldKeys(path)) ? [] : [path];
+    });
+  });
 }
 
 // The document the paths so far leave: less every path named, and the containers the drops empty with them.
@@ -1976,6 +2103,80 @@ function usageLinePaths(
   );
 }
 
+// The calls the custom rules alone take whole: gone with them judged, standing without.
+function customOnlyCalls(step: Step): Set<number> {
+  const without = callFates(step, false).calls;
+
+  return new Set([...callFates(step).calls.keys()].filter((call) => !without.has(call)));
+}
+
+// A standing step's assignments (assignmentPaths), judged on the parts the paths leave (the survivors less those
+// that go by text, a part without the reader's record without it, the mismarked as their marks' drop leaves
+// them) and the calls that stand (the plan reads a call whose record went, or is not the reader's, as fresh).
+// A call the custom rules alone took stands with its marker while it is in `unsettled` (the shift reads it before
+// those rules, since a shifted call renders as a fresh function_call that carries its arguments whole), and is
+// gone otherwise.
+function entryAssignments(entry: Walked, unsettled: ReadonlySet<number>): Assigned {
+  const at = `steps[${entry.index}]`;
+  const { byText, mismarked } = entry;
+  const content = entry.step.content ?? [];
+  const actions = entry.step.actions ?? [];
+  const custom = unsettled;
+  const callOf = (part: ContentPart) =>
+    part.type === "action"
+      ? actions.findIndex((action) => action.action_id === part.action_id)
+      : -1;
+  // Judged by position, never by identity (an edit may place one part object twice): the survivors stand in
+  // content order, each taken at the position it stands at, a copy per position so the plan tells them apart.
+  let next = 0;
+  const judged = content.flatMap((part, index): [ContentPart, number][] => {
+    const pathOf = `${at}.content[${index}]`;
+    if (entry.survivors[next] !== part) {
+      return custom.has(callOf(part)) ? [[{ ...part }, index]] : [];
+    }
+
+    next += 1;
+    if (byText.includes(pathOf)) return [];
+
+    const own =
+      recordOf<PartExtension>(part, "part") === undefined ? withoutPartRecord(part) : { ...part };
+    const judgedPart = mismarked.includes(
+      spell(pathOf, "extensions", VERBATIM_EXTENSION_NAMESPACE, "injected"),
+    )
+      ? unmarked(own)
+      : own;
+
+    return [[judgedPart, index]];
+  });
+  const held = {
+    ...entry.step,
+    actions: actions.map((action, j) =>
+      recordOf<ActionExtension>(action, "action") === undefined ||
+      entry.paths.includes(spell(`${at}.actions[${j}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE))
+        ? unrecordedCall(action)
+        : action,
+    ),
+  };
+  const byRules = (j: number) =>
+    entry.paths.includes(`${at}.actions`) || entry.paths.includes(`${at}.actions[${j}]`);
+  const standing = actions.flatMap((_action, j) => (custom.has(j) || !byRules(j) ? [j] : []));
+
+  return assignmentPaths(held, judged, standing, at);
+}
+
+// One judgment per holder: a path under another the list names goes with it.
+function foldUnder(paths: readonly string[]): string[] {
+  return paths.filter((path) => {
+    const keys = fieldKeys(path);
+
+    return !paths.some((other) => {
+      const prefix = fieldKeys(other);
+
+      return prefix.length < keys.length && prefix.every((key, i) => key === keys[i]);
+    });
+  });
+}
+
 /** Every path the writer must refuse for the document, by the rules above, as the refusal folds them. */
 export function expectedUnsupported(document: SessionDocument): string[] {
   const root = rootTrajectory(document.trajectory);
@@ -1993,39 +2194,12 @@ export function expectedUnsupported(document: SessionDocument): string[] {
 
     kept.push(index);
     const { byText, mismarked } = entry;
-    const content = entry.step.content ?? [];
-    const pathOf = (part: ContentPart) => `${at}.content[${content.indexOf(part)}]`;
-    const parts = entry.survivors
-      .filter((part) => !byText.includes(pathOf(part)))
-      .map((part) =>
-        recordOf<PartExtension>(part, "part") === undefined ? withoutPartRecord(part) : part,
-      )
-      .map((part) =>
-        mismarked.includes(
-          spell(pathOf(part), "extensions", VERBATIM_EXTENSION_NAMESPACE, "injected"),
-        )
-          ? unmarked(part)
-          : part,
-      );
-    // The plan reads the parts and the calls as the rules hold them: a record not the reader's is none.
-    const held = {
-      ...entry.step,
-      actions: (entry.step.actions ?? []).map((action, j) =>
-        recordOf<ActionExtension>(action, "action") === undefined ||
-        entry.paths.includes(
-          spell(`${at}.actions[${j}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE),
-        )
-          ? unrecordedCall(action)
-          : action,
-      ),
-    };
-    const standing = (held.actions ?? []).flatMap((_action, j) =>
-      entry.paths.includes(`${at}.actions`) || entry.paths.includes(`${at}.actions[${j}]`)
-        ? []
-        : [j],
+    const assigned = entryAssignments(entry, new Set());
+    // One judgment per holder: a path under one the step named whole (a shifted record under the call gone
+    // whole for its marker's order) goes with it.
+    const own = foldUnder([...entry.held, ...entry.paths]).filter(
+      (path) => !underAny(path, assigned.whole),
     );
-    const assigned = assignmentPaths(held, parts, standing, at);
-    const own = [...entry.held, ...entry.paths].filter((path) => !underAny(path, assigned.whole));
     const whole = byText.length > 0 && byText.length === entry.survivors.length;
     const named = whole ? [`${at}.content`] : byText;
     const kept2 = [...own, ...assigned.paths].filter((path) => !underAny(path, named));
@@ -2051,7 +2225,7 @@ export function expectedUnsupported(document: SessionDocument): string[] {
   ];
   // The plan reads the document less every path so far, a record named for the id it carries included.
   const steps = walked.map((entry) => entry.step);
-  const named = [...before, ...duplicateIdPaths(steps, kept, record, before)];
+  const named = foldUnder([...before, ...duplicateIdPaths(steps, kept, record, before)]);
   const body = plannedBody(document.trajectory, named, record, root.trajectory_id);
   const paths = [
     ...named,

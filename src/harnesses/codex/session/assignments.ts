@@ -54,15 +54,78 @@ export function withoutRecordKey(part: ContentPart, key: "injected" | "item"): C
   return { ...part, extensions: Object.keys(kept).length === 0 ? undefined : kept } as ContentPart;
 }
 
+// The parts of a plan whose index is not the kept item the plan writes them into at the position it gives them.
+function misplacedIn(plan: ReturnType<typeof planItems>, kept: number): ContentPart[] {
+  return plan.items.flatMap((slot, position) => {
+    if (slot.kind !== "reasoning" && slot.kind !== "message") return [];
+
+    const parts: ContentPart[] = slot.kind === "reasoning" ? [slot.part] : [];
+    if (slot.kind === "message") parts.push(...slot.parts.map(({ part }) => part));
+
+    // The index names the kept item the plan writes the part into, at the position the plan gives it; under an
+    // item rendered anew it names no kept item, and stands where it is the position.
+    return parts.filter((part) => {
+      const index = extensionOf<PartExtension>(part)?.item;
+      if (index === undefined) return false;
+
+      const other = slot.kept === undefined ? index < kept : index !== slot.kept;
+
+      return index !== position || other;
+    });
+  });
+}
+
+// The kept items a plan's slots express.
+function expressedIn(plan: ReturnType<typeof planItems>): Set<number> {
+  return new Set(
+    plan.items.flatMap((slot) =>
+      slot.kind !== "output" && slot.kept !== undefined ? [slot.kept] : [],
+    ),
+  );
+}
+
 /**
- * What the plan's assignments settle on a step as the drops leave it: the parts whose index is not the position
- * the reader gives back (its item's place in the plan), the calls whose record names a kept item that would
- * shift, and the kept items no slot expresses.
+ * What the assignments of a step's parts and calls name: the parts whose index goes, the calls whose record goes
+ * with the shift, and the kept items no slot expresses.
  */
-interface Assignments {
+export interface Assignments {
   readonly misplaced: readonly ContentPart[];
   readonly shifted: readonly number[];
   readonly unexpressed: readonly number[];
+}
+
+/** What one reading of the plan takes: the parts whose index goes and the calls whose record goes. */
+interface Going {
+  readonly fresh: Set<ContentPart>;
+  readonly freshCalls: Set<number>;
+}
+
+// What goes on one reading of the plan (the smallest set): the first misplaced index alone, and, behind a kept
+// item left unexpressed before an expressed one, every index and call record naming an item past it (the shift).
+function goingNext(
+  plan: ReturnType<typeof planItems>,
+  kept: number,
+  current: readonly ContentPart[],
+  calls: readonly Action[],
+  expressed: ReadonlySet<number>,
+): Going {
+  const fresh = new Set(misplacedIn(plan, kept).slice(0, 1));
+  const freshCalls = new Set<number>();
+  const blocking = Array.from({ length: kept }, (_item, k) => k).find(
+    (k) => !expressed.has(k) && [...expressed].some((index) => index > k),
+  );
+  if (blocking === undefined) return { fresh, freshCalls };
+
+  for (const part of current) {
+    const index = extensionOf<PartExtension>(part)?.item;
+    if (index !== undefined && index > blocking) fresh.add(part);
+  }
+  for (const [j, call] of calls.entries()) {
+    const index = extensionOf<ActionExtension>(call)?.item;
+    if (index !== undefined && index > blocking) freshCalls.add(j);
+  }
+
+  return { fresh, freshCalls };
 }
 
 // The assignments of a step's kept parts (`parts`, the survivors less those that go by text, each as the drop of
@@ -84,22 +147,8 @@ export function assignmentsOf(
   let calls = standing.map((j) => actions[j] as Action);
   for (;;) {
     const plan = planItems({ ...step, content: current, actions: calls });
-    const fresh = new Set(misplacedIn(plan, items.length));
-    const freshCalls = new Set<number>();
     const expressed = expressedIn(plan);
-    const blocking = items.findIndex(
-      (_item, k) => !expressed.has(k) && [...expressed].some((index) => index > k),
-    );
-    if (blocking !== -1) {
-      for (const part of current) {
-        const index = extensionOf<PartExtension>(part)?.item;
-        if (index !== undefined && index > blocking) fresh.add(part);
-      }
-      for (const [j, call] of calls.entries()) {
-        const index = extensionOf<ActionExtension>(call)?.item;
-        if (index !== undefined && index > blocking) freshCalls.add(j);
-      }
-    }
+    const { fresh, freshCalls } = goingNext(plan, items.length, current, calls, expressed);
     if (fresh.size === 0 && freshCalls.size === 0) {
       return {
         misplaced: [...misplaced],
@@ -119,36 +168,4 @@ export function assignmentsOf(
     });
     calls = calls.map((call, j) => (freshCalls.has(j) ? unrecorded(call) : call));
   }
-}
-
-// The parts of a plan whose index is not the kept item the plan writes them into at the position it gives them.
-function misplacedIn(plan: ReturnType<typeof planItems>, kept: number): ContentPart[] {
-  return plan.items.flatMap((slot, position) => {
-    if (slot.kind !== "reasoning" && slot.kind !== "message") return [];
-
-    const parts: ContentPart[] = slot.kind === "reasoning" ? [slot.part] : [];
-    if (slot.kind === "message") parts.push(...slot.parts.map(({ part }) => part));
-
-    // The index names the kept item the plan writes the part into, at the position the plan gives it; one
-    // naming another kept item (a reasoning item, a message another run took) is not that item though its
-    // position may coincide, and would name a third once the item it names goes. Under an item rendered anew
-    // the index names no kept item, and stands where it is the position.
-    return parts.filter((part) => {
-      const index = extensionOf<PartExtension>(part)?.item;
-      if (index === undefined) return false;
-
-      const other = slot.kept === undefined ? index < kept : index !== slot.kept;
-
-      return index !== position || other;
-    });
-  });
-}
-
-// The kept items a plan's slots express.
-function expressedIn(plan: ReturnType<typeof planItems>): Set<number> {
-  return new Set(
-    plan.items.flatMap((slot) =>
-      slot.kind !== "output" && slot.kept !== undefined ? [slot.kept] : [],
-    ),
-  );
 }

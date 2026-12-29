@@ -1,9 +1,15 @@
-// The retained-record census: every object a retained record of the fixture conversation holds (the header record
-// with its side rows, each step's record, each action's record), under the shared three mutations, and the two
+// The retained-record census: every object kind the reader's contract declares (the interfaces of records.ts,
+// listed below by their keys under the record root), each reached by an object of the fixture conversations or by
+// a hand-authored instance planted where the fixtures lack one, under the shared three mutations, and the two
 // outcomes the ruling allows: named on pass one at the object's path or above it (the schema, the wire, or the
 // emptied-message rule where the step or the header would render anew), or carried back as planted (an emptied
-// message where nothing surfaces in the ATIF, on a step unchanged since read). The tally is pinned, so a schema
-// that opens or a rule that moves shows here.
+// message where nothing surfaces in the ATIF, on a step unchanged since read). The schema itself, built from the
+// proto, declares 877 object nodes (agy's whole closure of 819 messages, the two records the schema adds, and
+// the row, table and map objects), copied as read under its shape and never dereferenced; no proto message has a
+// required field, so each is valid empty, while the record, row and table wrappers the schema adds require
+// theirs. The census is of the 34 kinds the reader or writer dereferences (24 under a step record, 10 under the
+// header's), all reached.
+// The tally is pinned, so a schema that opens or a rule that moves shows here.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe } from "@thi.ng/paths";
@@ -13,15 +19,88 @@ import { readTrajectory } from "../../../../src/harnesses/antigravity/session/re
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/records.ts";
-import { isJsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
-import { fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
+import { FIXTURES, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
 
-const EXTRA_KEY = RECORD_MUTATIONS[0]?.[0];
+/** The property an unknown-key mutation plants on `object`, none for the mutations that replace it. */
+function plantedBy(
+  mutate: (object: Record<string, JsonValue>) => JsonValue,
+  object: JsonValue | undefined,
+): FieldKey | undefined {
+  if (!isJsonObject(object)) return undefined;
+  const result = mutate(object);
+  if (!isJsonObject(result)) return undefined;
+
+  return Object.keys(result).find((key) => !Object.hasOwn(object, key));
+}
 
 const WORKSPACE = "/home/user/project";
 const RECORD: readonly FieldKey[] = ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record"];
+const SHAPES = join(FIXTURES, "conversation-shapes.json");
+
+/**
+ * The object kinds the reader's contract declares, by their keys under the record root (a list's elements as `[]`):
+ * the step record's from StoredStep down, the header record's from Conversation less its steps; the census must
+ * reach every one.
+ */
+const READER_OBJECTS: Readonly<Record<"step" | "header", readonly string[]>> = {
+  step: [
+    "",
+    "columns",
+    "payload",
+    "payload.metadata",
+    "payload.metadata.created_at",
+    "payload.metadata.completed_at",
+    "payload.metadata.tool_call",
+    "payload.metadata.model_usage",
+    "payload.metadata.model_info",
+    "payload.metadata.source_trajectory_step_info",
+    "payload.error",
+    "payload.user_input",
+    "payload.user_input.items[]",
+    "payload.user_input.user_config",
+    "payload.planner_response",
+    "payload.planner_response.tool_calls[]",
+    "payload.generic",
+    "payload.generic.args",
+    "payload.generic.result",
+    "payload.system_message",
+    "payload.error_message",
+    "payload.error_message.error",
+    "payload.checkpoint",
+    "payload.checkpoint.captured_user_requests[]",
+  ],
+  header: [
+    "",
+    "trajectory",
+    "metadata",
+    "metadata.created_at",
+    "metadata.workspaces[]",
+    "tables",
+    "tables.gen_metadata[]",
+    "tables.executor_metadata[]",
+    "tables.parent_references[]",
+    "tables.battle_mode_infos[]",
+  ],
+};
+
+/**
+ * Hand-authored instances of the kinds no fixture holds, planted on the fixture conversation's records before the
+ * census: a workspace entry (its folder URI the placement's, which the writer restamps), the three side tables the
+ * fixtures leave empty, and a model_info on the model's first step (ModelInfo's max_tokens, an int32).
+ */
+const PLANTED_HEADER: JsonObject = {
+  metadata: { workspaces: [{ workspace_folder_absolute_uri: "file:///home/user/project" }] },
+  tables: {
+    executor_metadata: [{ idx: 0, data: "AA==" }],
+    parent_references: [{ idx: 0, data: "AQ==" }],
+    battle_mode_infos: [{ idx: 0, data: "Ag==" }],
+  },
+};
+const PLANTED_MODEL_INFO: JsonObject = { max_tokens: 4096 };
 
 /** A holder of verbatim's namespace: the header, a step, or an action. */
 interface Holder {
@@ -85,9 +164,15 @@ function withRecord(
 /**
  * The keys the writer restamps in every record it writes, planted or not: the conversation's identity on the
  * trajectory row and in each step's source_trajectory_step_info (the document's ids where they are UUIDs, minted
- * where not), with the step's position there (`step-identity`).
+ * where not), with the step's position there (`step-identity`), and the first workspace entry's folder URI
+ * (`workspace-stamp`).
  */
-const IDENTITY_KEYS = new Set(["trajectory_id", "cascade_id", "step_index"]);
+const IDENTITY_KEYS = new Set([
+  "trajectory_id",
+  "cascade_id",
+  "step_index",
+  "workspace_folder_absolute_uri",
+]);
 
 // The read-back object as the census compares it to the planted one: the writer's identity keys set aside where
 // the planted object had none, since every record written gets them, mutated or not.
@@ -122,6 +207,11 @@ async function outcomeOf(given: Case): Promise<Outcome> {
   const document = withRecord(session.trajectory, owner, mutated);
   const named = unsupportedFields(document).map((field) => field.path);
   const { reduced } = expectOnePass(unsupportedFields, document, label);
+  // The planted key is a property the mutation put on the object, so a refusal of it alone counts as named.
+  const object = getInUnsafe(mutated, keys) as JsonValue | undefined;
+  const own =
+    plantedKey === undefined || (isJsonObject(object) && Object.hasOwn(object, plantedKey));
+  expect([label, own]).toEqual([label, true]);
   if (covered(named, [...owner, ...RECORD, ...keys], plantedKey)) return "named";
 
   expect(named, label).toEqual([]);
@@ -140,34 +230,127 @@ async function outcomeOf(given: Case): Promise<Outcome> {
   return "carried";
 }
 
-test("every object of the fixture's retained records, under the three mutations, is named on pass one or carried back as planted", async () => {
+/** The kind a censused object is, by its keys under the record root, a list's elements as `[]`. */
+function kindOf(keys: readonly FieldKey[]): string {
+  const parts: string[] = [];
+  for (const key of keys) {
+    if (typeof key === "number") parts[parts.length - 1] = `${parts.at(-1) ?? ""}[]`;
+    else parts.push(key);
+  }
+
+  return parts.join(".");
+}
+
+/** The fixture conversation with the hand-authored instances planted on its header record and its first model step. */
+function planted(document: AtifTrajectory): AtifTrajectory {
+  const root = document.trajectories[0] as TrajectoryWithSteps;
+  const header = recordOf(root.trajectory as Holder);
+  const step = recordOf(root.steps[1] as Holder);
+  if (!isJsonObject(header) || !isJsonObject(step)) throw new Error("the fixture has no records");
+  const metadata = isJsonObject(header.metadata) ? header.metadata : {};
+  const tables = isJsonObject(header.tables) ? header.tables : {};
+  const stepMetadata =
+    isJsonObject(step.payload) && isJsonObject(step.payload.metadata) ? step.payload.metadata : {};
+  const withHeader = withRecord(document, [], {
+    ...header,
+    metadata: { ...metadata, ...(PLANTED_HEADER.metadata as JsonObject) },
+    tables: { ...tables, ...(PLANTED_HEADER.tables as JsonObject) },
+  });
+
+  return withRecord(withHeader, ["steps", 1], {
+    ...step,
+    payload: {
+      ...(step.payload as JsonObject),
+      metadata: { ...stepMetadata, model_info: PLANTED_MODEL_INFO },
+    },
+  });
+}
+
+/** One planting: a record's object under one mutation, with the session it sits in. */
+interface Planting {
+  readonly session: Awaited<ReturnType<typeof readTrajectory>>;
+  readonly owner: readonly FieldKey[];
+  readonly keys: readonly FieldKey[];
+  readonly record: JsonValue;
+  readonly name: string;
+  readonly mutate: (object: Record<string, JsonValue>) => JsonValue;
+}
+
+function plantingsOf(session: Awaited<ReturnType<typeof readTrajectory>>): Planting[] {
+  const root = session.trajectory.trajectories[0] as TrajectoryWithSteps;
+
+  return retainedOf(root).flatMap(({ owner, record }) =>
+    objectPaths(record).flatMap((keys) =>
+      RECORD_MUTATIONS.map(([name, mutate]) => ({ session, owner, keys, record, name, mutate })),
+    ),
+  );
+}
+
+test("every object kind the reader's contract declares is censused, each object under the three mutations named on pass one or carried back as planted", async () => {
   const profile = await profileFixture();
   await withScratch(async (dir) => {
-    const session = await readTrajectory(fixtureDb(dir));
-    const root = session.trajectory.trajectories[0] as TrajectoryWithSteps;
+    const conversation = await readTrajectory(fixtureDb(dir));
+    const shapesDb = join(dir, "shapes.db");
+    buildFixture(SHAPES, shapesDb);
+    const plantings = [
+      ...plantingsOf({ ...conversation, trajectory: planted(conversation.trajectory) }),
+      ...plantingsOf(await readTrajectory(shapesDb)),
+    ];
     const tally: Record<Outcome, number> = { named: 0, carried: 0 };
-    let count = 0;
-    for (const { owner, record } of retainedOf(root)) {
-      for (const keys of objectPaths(record)) {
-        for (const [name, mutate] of RECORD_MUTATIONS) {
-          count += 1;
-          const outcome = await outcomeOf({
-            session,
-            profile,
-            owner,
-            keys,
-            mutated: replacedAt(record, keys, mutate),
-            label: `${fieldPath(...owner, ...RECORD, ...keys)}: ${name}`,
-            home: join(dir, `written-${count}`),
-            planted: name === EXTRA_KEY ? "extra" : undefined,
-          });
-          tally[outcome] += 1;
-        }
-      }
+    const reached: Record<"step" | "header", Set<string>> = { step: new Set(), header: new Set() };
+    for (const [index, { session, owner, keys, record, name, mutate }] of plantings.entries()) {
+      reached[owner.length === 0 ? "header" : "step"].add(kindOf(keys));
+      const outcome = await outcomeOf({
+        session,
+        profile,
+        owner,
+        keys,
+        mutated: replacedAt(record, keys, mutate),
+        label: `${fieldPath(...owner, ...RECORD, ...keys)}: ${name}`,
+        home: join(dir, `written-${index}`),
+        planted: plantedBy(mutate, getInUnsafe(record, keys) as JsonValue | undefined),
+      });
+      tally[outcome] += 1;
     }
-    // 126 objects, three mutations each: the schema or the wire names 298 at the record, the emptied-message rule
-    // 60 more (the step or the header would render anew); the 20 left sit where nothing surfaces in the ATIF, the
-    // step unchanged since read, and come back as planted (13 of them the step info the writer restamps).
-    expect({ count, ...tally }).toEqual({ count: 378, named: 358, carried: 20 });
+    // Every declared kind reached, by a fixture's object or a planted one.
+    for (const kind of ["step", "header"] as const) {
+      const missing = READER_OBJECTS[kind].filter((object) => !reached[kind].has(object));
+      expect([kind, missing]).toEqual([kind, []]);
+    }
+    // 214 objects over both fixtures and the planted instances, three mutations each: the schema, the wire, and
+    // the emptied-message rule name 600 at the record; 42 come back as planted, emptied messages where nothing
+    // surfaces in the ATIF on a step or header unchanged since read, the restamped step info and workspace entry
+    // among them.
+    expect({ count: plantings.length, ...tally }).toEqual({ count: 642, named: 600, carried: 42 });
   });
 });
+
+// The header's harness mark under the same three mutations: a key past the reader's own is named by its path, the
+// name and version kept; an emptied mark (its keys missing) and a non-object mark go whole.
+test.each(RECORD_MUTATIONS)(
+  "the header's harness mark with %s is named on pass one",
+  (name, mutate) => {
+    return withScratch(async (dir) => {
+      const session = await readTrajectory(fixtureDb(dir));
+      const document = structuredClone(session.trajectory);
+      const header = (document.trajectories[0] as TrajectoryWithSteps).trajectory as Holder;
+      const own = header.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+      if (!isJsonObject(own) || !isJsonObject(own.harness))
+        throw new Error("the fixture has no harness mark");
+      const keys = ["extensions", VERBATIM_EXTENSION_NAMESPACE, "harness"];
+      const mutated = mutate(own.harness);
+      // The key the mutation planted, none for the two that replace the mark.
+      const planted =
+        isJsonObject(mutated) && !Object.hasOwn(own.harness, "extra") && "extra" in mutated
+          ? "extra"
+          : undefined;
+      header.extensions = {
+        ...header.extensions,
+        [VERBATIM_EXTENSION_NAMESPACE]: { ...own, harness: mutated },
+      };
+      const named = unsupportedFields(document).map((field) => field.path);
+      expect([name, covered(named, keys, planted), named]).toEqual([name, true, named]);
+      expectOnePass(unsupportedFields, document, `harness ${name}`);
+    });
+  },
+);

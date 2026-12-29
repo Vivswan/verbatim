@@ -24,6 +24,7 @@ import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import {
   baseTextOf,
   FIXTURES,
+  keptRecordIndex,
   type Line,
   replacing,
   stepsOf,
@@ -35,24 +36,12 @@ import { runCase } from "../session/differential.ts";
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 
-// The index of the root's kept rollout record.
-function keptIndex(document: SessionDocument): number {
-  const id = rootTrajectory(document.trajectory).trajectory_id;
-
-  return document.trajectory.extensions.findIndex(
-    (record) =>
-      record.trajectory_id === id &&
-      record.extension.namespace === NS &&
-      record.extension.data.rollout !== undefined,
-  );
-}
-
 // The document with its kept rollout record's data edited.
 function withKeptData(
   document: SessionDocument,
   edit: (data: JsonObject) => JsonObject,
 ): SessionDocument {
-  const kept = keptIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
 
   return {
     ...document,
@@ -715,11 +704,12 @@ test("a reasoning part naming a kept item that is no reasoning item loses the in
   });
 });
 
-// The session_meta line is built anew from the kept payload and the trajectory, so metadata on the kept meta line
-// has nowhere to go and is refused by its path; a kept context line goes back as read, its metadata with it.
-test("metadata on the kept meta line is refused by its path; on a kept turn_context line it is carried", async () => {
+// The pinned wire carries metadata on a response_item line alone (rollout_payload.rs, RolloutItemWire: the one
+// variant with the field), so the reader rejects it elsewhere and a kept meta or context line carrying one is no
+// line of the reader's: the record goes whole.
+test("metadata on a kept meta line or a kept context line makes the record not the reader's: it goes whole", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const kept = keptIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const onMeta = withKeptData(document, (data) => {
     const rollout = data.rollout as JsonObject;
 
@@ -737,17 +727,8 @@ test("metadata on the kept meta line is refused by its path; on a kept turn_cont
     return { ...data, rollout: { ...rollout, lines } };
   });
   await withHome(async (home) => {
-    await runCase(join(home, "meta"), onMeta, [
-      `extensions[${kept}].extension.data.rollout.meta.metadata`,
-    ]);
-    await runCase(join(home, "turn"), onTurn, []);
-    const written = await writeInto(join(home, "turn-again"), onTurn);
-    const back = await read(written.path);
-    const rollout = back.trajectory.extensions[keptIndex(back)]?.extension.data
-      .rollout as JsonObject;
-    const turn = (rollout.lines as JsonObject[]).find((line) => line.type === "turn_context");
-
-    expect(turn?.metadata).toEqual({ planted: 2 });
+    await runCase(join(home, "meta"), onMeta, [`extensions[${kept}]`]);
+    await runCase(join(home, "turn"), onTurn, [`extensions[${kept}]`]);
   });
 });
 
@@ -829,11 +810,10 @@ test("two actions naming one kept call item: the second's record goes whole; a p
       `steps[${twoCalls}].actions[1].extensions`,
       `steps[${twoCalls}].extensions["${NS}"].items[1]`,
     ]);
-    // The copy makes the plan write message 2 at position 1 and the copy into the empty message, so both later
-    // indexes go; without them the texts join message 0, and message 2, named by no part, goes by its path.
+    // The copy makes the plan write message 2 at position 1: that index goes first, and with it gone the copy
+    // joins message 0's run where its index stands; message 2, named by no part, goes by its path.
     await runCase(join(home, "part"), copied, [
       `steps[${response}].content[1].extensions`,
-      `steps[${response}].content[2].extensions`,
       `steps[${response}].extensions["${NS}"].items[2]`,
     ]);
   });
@@ -843,7 +823,7 @@ test("two actions naming one kept call item: the second's record goes whole; a p
 // so they go by their path.
 test("the kept record's base instructions go by their path when the trajectory has no base", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const kept = keptIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const [root, ...rest] = document.trajectory.trajectories;
   if (root === undefined) throw new Error("no trajectory");
 
@@ -967,7 +947,7 @@ test("an unknown key of a kept message item is carried while the message stands,
 // base part either, the kept record's base instructions go with it, on the one pass.
 test("a refused mirror shields no kept base: the mirror and the kept record's base instructions go together", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const kept = keptIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const [root, ...rest] = document.trajectory.trajectories;
   if (root === undefined) throw new Error("no trajectory");
 
@@ -1107,7 +1087,7 @@ test("a kept message and a kept output rendered anew keep their keys and the ele
 // it goes by its path.
 test("the kept record's model provider goes by its path when the agent's model names none", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const kept = keptIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const [root, ...rest] = document.trajectory.trajectories;
   if (root === undefined || root.trajectory.agent.model === undefined) {
     throw new Error("no model");
@@ -1171,17 +1151,43 @@ test("a message line with partial metadata, a usage record without a model, and 
         }
       : line;
   });
+  // session_meta.source is Codex's SessionSource, externally tagged: a string form or a tagged object such as
+  // {"subagent": "review"} (protocol.rs at rust-v0.179.0: 3315-3328, 3399-3404, 3659-3660); carried through.
+  const tagged = retype("text-turn.jsonl", (line) =>
+    line.type === "session_meta"
+      ? { ...line, payload: { ...(line.payload as JsonObject), source: { subagent: "review" } } }
+      : line,
+  );
   await withHome(async (home) => {
     for (const [name, text] of [
       ["partial", partial],
       ["unnamed", unnamed],
       ["texted", texted],
+      ["tagged", tagged],
     ] as const) {
       const path = join(home, `${name}.jsonl`);
       writeFileSync(path, `${text}\n`);
       const document = await read(path);
       await runCase(join(home, `${name}-again`), document, []);
     }
+    // A usage record naming no model is written as read, no model stamped on it (the pinned protocol permits the
+    // omission), so the response reads back naming none twice over.
+    const unnamedPath = join(home, "unnamed.jsonl");
+    const once = await read(unnamedPath);
+    const response = stepsOf(once).findIndex((step) => step.source === "agent");
+    const written = await writeInto(join(home, "unnamed-written"), once);
+    const usage = written.lines.find((line) => line.type === "token_usage_record");
+
+    expect(stepsOf(once)[response]?.model).toBeUndefined();
+    expect(usage?.payload).not.toHaveProperty("model");
+    expect(stepsOf(await read(written.path))[response]?.model).toBeUndefined();
+
+    const meta = await writeInto(
+      join(home, "tagged-written"),
+      await read(join(home, "tagged.jsonl")),
+    );
+
+    expect(meta.lines[0]?.payload.source).toEqual({ subagent: "review" });
   });
 });
 
@@ -1416,5 +1422,99 @@ test("a checkpoint or authorship deleted from the later history's copy of a reta
       expect(origin?.[key]).toBe(key === "client_authored" ? false : 5);
       expect(copy?.[key]).toBe(origin?.[key]);
     }
+  });
+});
+
+// One judgment per holder: a compaction's record named whole for the id it carries (a response's, taken before
+// it) takes the surplus history entry under it; the entry's path is not named beside the record's.
+test("a surplus history entry under a compaction record that goes whole for its duplicate id is not named beside it", async () => {
+  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const steps = stepsOf(document);
+  const compacted = steps.findIndex((step) => step.compaction !== undefined);
+  const taken = steps.find((step) => step.metrics?.response_id !== undefined)?.metrics?.response_id;
+  const entries = (
+    extensionOf<CompactionExtension>(steps[compacted] as Step)?.compacted.payload as
+      | { replacement_history_metadata?: JsonObject[] }
+      | undefined
+  )?.replacement_history_metadata;
+  if (taken === undefined || entries === undefined) throw new Error("no id or history metadata");
+
+  const edited = replacing(document, compacted, (step) =>
+    withCompacted(step, (payload) => ({
+      ...payload,
+      compaction_response_id: taken,
+      replacement_history_metadata: [
+        ...entries,
+        { history_sequence: 9, sampled_through_sequence: 0, client_authored: false },
+      ],
+    })),
+  );
+  await withHome(async (home) => {
+    await runCase(home, edited, [`steps[${compacted}].extensions`]);
+  });
+});
+
+// A kept item line whose metadata names no history number (every field of Codex's metadata is optional) is
+// written with its metadata as read, the number absent still: absence carried, never defaulted; the line counts
+// among the items by its place.
+test("a kept line's metadata naming no history number is written back without one", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const response = stepsOf(document).findIndex((step) => step.source === "agent");
+  const id = extensionOf<StepExtension>(stepsOf(document)[response] as Step)?.items[0]?.item.id;
+  if (id === undefined) throw new Error("no kept item");
+
+  const edited = replacing(document, response, (step) => {
+    const record = extensionOf<StepExtension>(step);
+    if (record === undefined) throw new Error("no record");
+
+    return {
+      ...step,
+      extensions: {
+        [NS]: {
+          ...record,
+          items: record.items.map((kept, k) =>
+            k === 0
+              ? { ...kept, line: { ...kept.line, metadata: { client_authored: false } } }
+              : kept,
+          ),
+        } as unknown as JsonObject,
+      },
+    };
+  });
+  await withHome(async (home) => {
+    await runCase(home, edited, []);
+    const written = await writeInto(join(home, "again"), edited);
+    const line = written.lines.find((own) => own.type === "response_item" && own.payload.id === id);
+
+    expect(line?.metadata).toEqual({ client_authored: false });
+  });
+});
+
+// A thread_spawn source names its parent thread as a ThreadId, which the pinned reader parses as a UUID
+// (thread_id.rs 90-98 at the tag), and its depth as an i32 (protocol.rs 3402-3416): a kept meta line saying
+// otherwise is no line the pinned reader reads, so the record goes whole; one within them is carried.
+test("a thread_spawn source with a parent that is no UUID, or a depth past i32, makes the record not the reader's", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const kept = keptRecordIndex(document.trajectory);
+  const spawned = (parent: string, depth: number) =>
+    withKeptData(document, (data) => {
+      const rollout = data.rollout as JsonObject;
+      const meta = rollout.meta as JsonObject;
+      const payload = meta.payload as JsonObject;
+      const source = { subagent: { thread_spawn: { parent_thread_id: parent, depth } } };
+
+      return {
+        ...data,
+        rollout: { ...rollout, meta: { ...meta, payload: { ...payload, source } } },
+      };
+    });
+  await withHome(async (home) => {
+    await runCase(join(home, "sound"), spawned("00000000-0000-4000-8000-000000000009", 1), []);
+    await runCase(join(home, "parent"), spawned("parent", 1), [`extensions[${kept}]`]);
+    await runCase(
+      join(home, "depth"),
+      spawned("00000000-0000-4000-8000-000000000009", 2147483648),
+      [`extensions[${kept}]`],
+    );
   });
 });

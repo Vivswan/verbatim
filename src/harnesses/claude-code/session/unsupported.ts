@@ -13,7 +13,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import type { Blobs } from "../../../atif/document/blobs.ts";
-import { UnwritableDocumentError } from "../../../atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type {
   Action,
   AgentMetadata,
@@ -189,6 +189,10 @@ const SUMMARY_FOLDED =
   "the reader folds a compact summary row after a boundary into that compaction, which names no summary; give the compaction its summary";
 const RESULT_LINE =
   "its result row's line is not past the row holding its call, and the writer lays the rows out by line";
+const SUMMARY_ROW_UNWRITTEN =
+  "the compaction names no summary, so its summary row is not written: the retained entry goes by its path and the boundary row stands alone";
+const RESULT_UNHELD =
+  "its result row's line stands after the row holding its call, which no retained row of the step holds, so the writer lays the result after the response rendered anew";
 const RECORD_ENCODING = "the retained record holds a value no store's encoding gives back as given";
 const UNWRITTEN_RECORD =
   "the call writes no result row (no output, or none of its parts stands), so its retained record would be lost in silence; without the record a result writes fresh";
@@ -332,6 +336,13 @@ interface Surviving {
   readonly calls: readonly Call[];
 }
 
+/**
+ * Where a response's end comes from on read back: a row of its own standing last carries the step's end as given;
+ * else the last result row's time, unknown where neither the step nor its call names one (the chain's then).
+ */
+type EndSource =
+  { readonly carried: true } | { readonly carried: false; readonly time: string | undefined };
+
 function recordKindOf(step: Step): RecordKind {
   if (step.source === "agent") return "response";
   if (step.source === "user") return "person";
@@ -424,7 +435,7 @@ function retained(
 }
 
 // A record whose rows the file will write claims their uuids; one under uuids the file already has goes whole,
-// its rows then written fresh. A record whose rows are never written (an unanswered call's) claims nothing.
+// taking what the rules before named under it, its rows then written fresh. A record whose rows are never written (an unanswered call's) claims nothing.
 function claimed(
   out: Out,
   record: RowRecord | undefined,
@@ -433,9 +444,27 @@ function claimed(
 ): RowRecord | undefined {
   if (record === undefined || walk.uuids.claim(record)) return record;
 
-  refuseField(out, recordKeys(at), DUPLICATE_ROWS);
+  refuseWhole(out, recordKeys(at), DUPLICATE_ROWS);
 
   return undefined;
+}
+
+// A compaction naming no summary writes its boundary row alone, so a retained summary entry (the row the reader
+// read the summary from, with the rows before it) goes by its path, and the record kept is the boundary's entry,
+// the one whose uuid the file will take.
+function withoutUnwrittenSummary(
+  out: Out,
+  step: Step,
+  record: RowRecord | undefined,
+  at: readonly FieldKey[],
+): RowRecord | undefined {
+  const summaryless = step.source === "system" && step.compaction?.summary === undefined;
+  if (record === undefined || step.compaction === undefined || !summaryless) return record;
+  if (record.entries.length < 2) return record;
+
+  refuseField(out, [...recordKeys(at), "entries", 1], SUMMARY_ROW_UNWRITTEN);
+
+  return { ...record, entries: record.entries.slice(0, 1) };
 }
 
 // A trajectory's retained record as the writer may trust it, or nothing once it was refused whole.
@@ -571,11 +600,41 @@ function checkPartKind(
   return true;
 }
 
-// The first field of a part's retained payload out of the reader's shape, or nothing where it fits or there is none.
+// The keys of a part's retained payload the kind carries back (PART_PAYLOADS); the others go by their path.
+function ownPayloadOf(part: ContentPart): JsonObject | undefined {
+  const payload = part.extensions?.[NAMESPACE];
+  if (!isJsonObject(payload)) return undefined;
+
+  const { keys } = PART_PAYLOADS[part.type];
+
+  return Object.fromEntries(Object.entries(payload).filter(([key]) => keys.includes(key)));
+}
+
+// The first field of a part's retained payload out of the reader's shape, among the keys its kind carries back,
+// or nothing where it fits or there is none.
 function payloadFaultOf(part: ContentPart): string | undefined {
   const payload = part.extensions?.[NAMESPACE];
+  if (payload === undefined) return undefined;
 
-  return payload === undefined ? undefined : partRecordFault(payload);
+  return partRecordFault(ownPayloadOf(part) ?? payload);
+}
+
+// A key of the payload the part's kind never carries back goes by its path, as on a step or a call, the keys the
+// reader wrote standing: a data part's block is written as given, so none of its payload comes back.
+function refusePayloadKeys(out: Out, part: ContentPart, at: readonly FieldKey[]): void {
+  const payload = part.extensions?.[NAMESPACE];
+  if (!isJsonObject(payload)) return;
+
+  const { keys } = PART_PAYLOADS[part.type];
+  for (const key of Object.keys(payload)) {
+    if (keys.includes(key)) continue;
+
+    refuseField(
+      out,
+      [...at, "extensions", NAMESPACE, key],
+      part.type === "data" ? BARE_BLOCK : NAMESPACE_KEY,
+    );
+  }
 }
 
 /**
@@ -598,6 +657,7 @@ function partStanding(
   const own: Out = [];
   if (!checkPartKind(own, part, at, context)) return { own, stands: false, payload: false };
 
+  // One judgment per holder: a payload out of shape goes whole, and no key of it is named beside.
   const fault = payloadFaultOf(part);
   if (fault !== undefined) {
     refuseField(
@@ -605,9 +665,13 @@ function partStanding(
       [...at, "extensions", NAMESPACE],
       `the retained part payload is not the shape the reader wrote (${fault})`,
     );
+
+    return { own, stands: true, payload: false };
   }
 
-  return { own, stands: true, payload: fault === undefined };
+  refusePayloadKeys(own, part, at);
+
+  return { own, stands: true, payload: true };
 }
 
 // Whether the part survives: false when it is refused whole, so a rule on what is left can tell, and nothing under
@@ -625,26 +689,18 @@ function checkPart(
   return stands;
 }
 
-// A part's payload against what its block gives back (PART_PAYLOADS): a key the kind never carries back, empty
-// extras (which the reader never writes), extras a row rendering the text as a bare string drops whole
-// (`asString`), and under the extras a field the writer builds from the part, each by its path.
+// A part's extras against what its block gives back (PART_PAYLOADS): empty extras (which the reader never
+// writes), extras a row rendering the text as a bare string drops whole (`asString`), and under the extras a field
+// the writer builds from the part, each by its path.
 function checkPartPayload(
   out: Out,
   part: ContentPart,
   at: readonly FieldKey[],
   asString = false,
 ): void {
-  const { keys, built } = PART_PAYLOADS[part.type];
+  const { built } = PART_PAYLOADS[part.type];
   const payloadAt = [...at, "extensions", NAMESPACE];
-  const payload = part.extensions?.[NAMESPACE];
-  if (!isJsonObject(payload)) return;
-
-  for (const key of Object.keys(payload)) {
-    if (keys.includes(key)) continue;
-
-    refuseField(out, [...payloadAt, key], part.type === "data" ? BARE_BLOCK : NAMESPACE_KEY);
-  }
-  const extras = keys.includes("extras") ? payload.extras : undefined;
+  const extras = ownPayloadOf(part)?.extras;
   if (!isJsonObject(extras)) return;
   if (asString) {
     refuseField(out, [...payloadAt, "extras"], STRING_FRAGMENT);
@@ -713,16 +769,23 @@ function refuseUncarriedMarks(
 // flag and the end ride on the result row, which a call without an output never writes, and the flag only when it
 // says the call errored.
 // A recorded result row sits past the row holding its call, or the writer's layout by line would put the answer
-// before the question; the record goes whole and the result is written after every recorded row.
+// before the question; the record goes whole and the result is written after every recorded row. A call the
+// step's retained rows no longer hold (renamed) anchors no line while the rows around it keep theirs, so its
+// result record goes the same way, and the session written reads; with no retained response at all the writer
+// sits the response ahead of its results.
 function resultLineFault(
   action: Action,
   result: RowRecord,
   response: RowRecord | undefined,
 ): string | undefined {
-  const call = response?.entries.find((entry) => callIdOf(entry.row) === action.action_id);
+  if (response === undefined) return undefined;
+
+  const call = response.entries.find((entry) => callIdOf(entry.row) === action.action_id);
+  if (call === undefined) return RESULT_UNHELD;
+
   const line = result.entries[0]?.line;
 
-  return call !== undefined && line !== undefined && line <= call.line ? RESULT_LINE : undefined;
+  return line !== undefined && line <= call.line ? RESULT_LINE : undefined;
 }
 
 // The parts of a call's output that stand: a marker read out of a tool_result goes whole, the rest go by their
@@ -1236,16 +1299,14 @@ function restoredInPlace(parts: readonly ContentPart[], record: RowRecord | unde
   return live.length === recorded.length && live.every((identity, at) => identity === recorded[at]);
 }
 
-// The end a response reads back with, where its rows carry none of their own: its start, when its one row is all
-// there is; the time of the result that stands last in the file, when a result row does. Nothing when a response
-// row stands last after every result, which carries the step's end as given.
-function endReadBack(
-  step: Step,
-  left: Surviving,
-  record: RowRecord | undefined,
-): string | undefined {
+// The end a response reads back with (EndSource): its start, when its one row is all there is; the time of the
+// result that stands last in the file, when a result row does; its own, when a response row stands last after
+// every result, which carries the step's end as given.
+function endReadBack(step: Step, left: Surviving, record: RowRecord | undefined): EndSource {
   const answered = left.calls.filter(({ action }) => action.output !== undefined);
-  if (answered.length === 0) return left.parts.length > 1 ? undefined : step.start_time;
+  if (answered.length === 0) {
+    return left.parts.length > 1 ? { carried: true } : { carried: false, time: step.start_time };
+  }
 
   let last = step.start_time;
   const results = answered.map(({ action, line }, sequence) => {
@@ -1256,15 +1317,16 @@ function endReadBack(
   const responseLast = restoredInPlace(left.parts, record)
     ? Math.max(...(record as RowRecord).entries.map((entry) => entry.line))
     : Number.NEGATIVE_INFINITY;
-  if (responseLast > Math.max(...results.map((result) => result.line))) return undefined;
+  if (responseLast > Math.max(...results.map((result) => result.line))) return { carried: true };
 
   const standing = results.toSorted((a, b) => a.line - b.line || a.sequence - b.sequence).at(-1);
 
-  return standing?.time;
+  return { carried: false, time: standing?.time };
 }
 
-// A response's end stands only where a row of its own carries it; elsewhere it reads back as another time, and an
-// end given otherwise is refused by its path.
+// A response's end stands only where a row of its own carries it; elsewhere it reads back as another time (one
+// unknown here, where neither the step nor its call names a time, is the chain's), and an end given otherwise is
+// refused by its path.
 function checkEnd(
   out: Out,
   step: Step,
@@ -1277,8 +1339,9 @@ function checkEnd(
   const answered = left.calls.some(({ action }) => action.output !== undefined);
   if (answered) {
     const end = endReadBack(step, left, record);
-    if (end !== undefined && end !== step.end_time)
+    if (!end.carried && end.time !== step.end_time) {
       refuseField(out, [...at, "end_time"], RESULT_END);
+    }
     return;
   }
   if (left.parts.length <= 1 && step.end_time !== step.start_time) {
@@ -1400,7 +1463,7 @@ function checkStep(out: Out, step: Step, at: readonly FieldKey[], walk: Walk): v
     walk,
     (held) => rowReplaced(step, held),
   );
-  const record = claimed(own, trusted, at, walk);
+  const record = claimed(own, withoutUnwrittenSummary(own, step, trusted, at), at, walk);
   const whole = wholeStepRefusal(step, record, at, faults);
   if (whole.length > 0) {
     for (const why of whole) refuseField(out, at, why);
@@ -1467,10 +1530,8 @@ function checkEnvironment(
   }
 }
 
-// The model the reader gives the agent: the last response's, which is its own or the one it falls back on; none
-// where no response writes one.
-// The model the reader gives the trajectory: the last response's own, else the trajectory's as given (the
-// writer's fallback); judged only where the trajectory names one.
+// The model the reader gives the agent: the last response's own, else the trajectory's as given (the writer's
+// fallback); none where no response stands; judged only where the trajectory names one.
 function readBackModel(trajectory: TrajectoryWithSteps): string | undefined {
   const last = trajectory.steps.findLast((step) => step.source === "agent");
 
@@ -1702,11 +1763,11 @@ function checkTrajectory(
 function checkMetaLink(
   out: Out,
   trajectory: TrajectoryWithSteps,
-  index: number,
+  at: readonly FieldKey[],
   held: number | undefined,
   gone: Refused["gone"],
 ): void {
-  const recordAt = recordKeys(["trajectories", index]);
+  const recordAt = recordKeys(at);
   const record = gone(recordAt) ? undefined : recordOfTrajectory(trajectory.trajectory);
   if (record?.meta === undefined) return;
   if (held === undefined) {
@@ -1732,15 +1793,16 @@ function checkLinks(
   gone: Refused["gone"],
 ): void {
   for (const [index, trajectory] of document.trajectories.entries()) {
-    if (!isSidechainOf(main, trajectory) || gone(["trajectories", index])) continue;
+    const at = trajectoryKeys(document, index);
+    if (!isSidechainOf(main, trajectory) || gone(at)) continue;
 
     const { parent_action_id, parent_step_id } = trajectory.trajectory;
     const held = parent_action_id === undefined ? undefined : holders.get(parent_action_id);
     if (parent_action_id !== undefined && held === undefined) {
-      refuseField(out, ["trajectories", index, "parent_action_id"], NO_SUCH_CALL);
+      refuseField(out, [...at, "parent_action_id"], NO_SUCH_CALL);
     }
-    checkMetaLink(out, trajectory, index, held, gone);
-    checkParentStep(out, index, parent_step_id, held);
+    checkMetaLink(out, trajectory, at, held, gone);
+    checkParentStep(out, at, parent_step_id, held);
   }
 }
 
@@ -1748,16 +1810,16 @@ function checkLinks(
 // replaced by the reader's.
 function checkParentStep(
   out: Out,
-  index: number,
+  at: readonly FieldKey[],
   parent_step_id: number | undefined,
   held: number | undefined,
 ): void {
   if (parent_step_id === undefined) return;
 
   if (held === undefined) {
-    refuseField(out, ["trajectories", index, "parent_step_id"], UNDERIVED_STEP);
+    refuseField(out, [...at, "parent_step_id"], UNDERIVED_STEP);
   } else if (parent_step_id !== held) {
-    refuseField(out, ["trajectories", index, "parent_step_id"], DERIVED_STEP);
+    refuseField(out, [...at, "parent_step_id"], DERIVED_STEP);
   }
 }
 
@@ -1847,7 +1909,6 @@ function requireModels(out: Out, document: AtifTrajectory, main: TrajectoryWithS
  * Every field of the document the store has no place for, in document order: the session's trajectory, each of
  * its sidechains under `trajectories[k]`, and every other trajectory record whole.
  *
- * @param main - the trajectory the session is, as the writer picks it
  * @param workspace - the cwd the session claims, which the environment the reader derives stands on
  * @param blobs - the bytes the document's media parts name by digest
  * @throws {UnwritableDocumentError} a response left with no model to write, its own or its trajectory's, or a
@@ -1855,11 +1916,11 @@ function requireModels(out: Out, document: AtifTrajectory, main: TrajectoryWithS
  */
 export function unsupportedFields(
   document: AtifTrajectory,
-  main: TrajectoryWithSteps,
   workspace: string,
   blobs: Blobs,
 ): UnsupportedField[] {
   const out: Out = [];
+  const main = rootTrajectory(document);
   const faults = encodingFaultsOf(document);
   for (const [index, trajectory] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
@@ -1872,9 +1933,9 @@ export function unsupportedFields(
     if (trajectory === main) {
       checkTrajectory(out, trajectory, at, false, walk);
     } else if (trajectory.trajectory.parent_trajectory_id === main.trajectory_id) {
-      checkTrajectory(out, trajectory, ["trajectories", index], true, walk);
+      checkTrajectory(out, trajectory, at, true, walk);
     } else {
-      refuseField(out, ["trajectories", index], NOT_SIDECHAIN);
+      refuseField(out, at, NOT_SIDECHAIN);
     }
   }
   refuseDocumentRecords(out, document);

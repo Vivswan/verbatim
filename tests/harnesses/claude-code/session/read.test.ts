@@ -217,7 +217,11 @@ test("side rows ride on the step that followed them, and the trailing ones on th
     "trajectory",
     main?.trajectory ?? { agent: { name: "" } },
   ) as unknown as { record: { after: { type: string }[] } };
-  expect(trailing.record.after.map((row) => row.type)).toEqual(["cost-state"]);
+  expect(trailing.record.after.map((row) => row.type)).toEqual([
+    "cost-state",
+    "atis-latch",
+    "mode",
+  ]);
 });
 
 test("an image source's other keys survive the trip through the part and back", () => {

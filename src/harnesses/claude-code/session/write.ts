@@ -13,7 +13,6 @@ import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import {
   type Action,
-  type AtifTrajectory,
   type Step,
   type TrajectoryWithSteps,
   verbatimExtension,
@@ -293,12 +292,7 @@ function compactionRows(
   const emitted: Emitted[] = [
     { line: boundaryEntry?.line, rows: [...(boundaryEntry?.before ?? []), boundary] },
   ];
-  if (summary === undefined) {
-    if (summaryEntry !== undefined)
-      emitted.push({ line: summaryEntry.line, rows: summaryEntry.before });
-
-    return emitted;
-  }
+  if (summary === undefined) return emitted;
 
   const moved = boundaryEntry === undefined || boundaryEntry.row.timestamp !== start;
   const summaryRow =
@@ -1087,17 +1081,6 @@ function sidechainFiles(trajectory: TrajectoryWithSteps, dir: string, context: C
 }
 
 /**
- * The trajectory the session is: the document's root as the shared grammar spells it bare (the first with no
- * parent, else the first), so the walk, the writer, and the paths they name hold one notion of the main; its own
- * parent links go by path, and a trajectory that is not its sidechain goes whole.
- *
- * @throws {UnwritableDocumentError} the document holds no trajectory
- */
-export function mainTrajectoryOf(document: AtifTrajectory): TrajectoryWithSteps {
-  return rootTrajectory(document);
-}
-
-/**
  * Writes `document` as a session under `target.home` for `target.workspace`: the whole document is validated and
  * every file's rows are built before the first file is written.
  *
@@ -1114,7 +1097,7 @@ export function writeSession(
 ): SessionFiles {
   const main = rootTrajectory(document.trajectory);
   const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) =>
-    unsupportedFields(reduced, rootTrajectory(reduced), target.workspace, document.blobs),
+    unsupportedFields(reduced, target.workspace, document.blobs),
   );
   if (refusal !== undefined) throw refusal;
 

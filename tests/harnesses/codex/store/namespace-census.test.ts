@@ -25,6 +25,7 @@ import {
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
+  plantedKey,
 } from "../../census/namespace-census.ts";
 import { placed } from "../../census/placed.ts";
 import { type AtifShape, atifFields } from "../../contract/atif-schema.ts";
@@ -128,7 +129,7 @@ test("a payload under verbatim's namespace at any holder the schema gives extens
             ),
           ),
         ];
-        expect([name, coveredBy(named, target)]).toEqual([name, true]);
+        expect([name, coveredBy(named, target, plantedKey(payload))]).toEqual([name, true]);
         try {
           await runCase(join(home, name.replaceAll(/[^a-z0-9]+/g, "-")), edited);
         } catch (error) {

@@ -8,11 +8,12 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import writeFileAtomic from "write-file-atomic";
 import { sha256Urn } from "../../../atif/document/blobs.ts";
-import { rootTrajectory } from "../../../atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
 import { writeAtifV2 } from "../../../atif/v2/write.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import {
+  fieldPath,
   refusalOf,
   refuseField,
   type SessionDocument,
@@ -21,7 +22,12 @@ import {
   trajectoryKeys,
   type UnsupportedField,
 } from "../../contract/records.ts";
-import { EXAMPLE_NAME, type SessionFile, storedTrajectory } from "../harness/records.ts";
+import {
+  EXAMPLE_NAME,
+  SESSION_ID_GRAMMAR,
+  type SessionFile,
+  storedTrajectory,
+} from "../harness/records.ts";
 import { locate } from "./locate.ts";
 
 const NO_COUNT = "the example's compaction holds what replaced the history, never a count";
@@ -41,16 +47,43 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
   return out;
 }
 
+/** An id a document spells for its session, and the path of the field that spelled it. */
+interface SpelledId {
+  readonly path: string;
+  readonly id: string;
+}
+
+// The field a document's session goes by: its first session record's id, else its root trajectory's id; the root
+// is asked for first, since a document with no trajectory has nothing to write whatever its session records say.
+function spelledId(trajectory: AtifTrajectory): SpelledId {
+  const root = rootTrajectory(trajectory);
+  const session = trajectory.sessions[0];
+  if (session !== undefined) {
+    return { path: fieldPath("sessions", 0, "session_id"), id: session.session_id };
+  }
+
+  const index = trajectory.trajectories.indexOf(root);
+
+  return { path: fieldPath("trajectories", index, "trajectory_id"), id: root.trajectory_id };
+}
+
 /**
- * The id a document's session goes by: its first session record's id, else its root trajectory's id; the root is
- * asked for first, since a document with no trajectory has nothing to write whatever its session records say.
+ * The id a document's session goes by, which the store names the session's file by. The ATIF schema lets an id be
+ * any string; one that is not one path segment of plain characters is refused by the field that spelled it, as a
+ * document no drop makes writable.
  *
- * @throws {UnwritableDocumentError} the document holds no trajectory
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or its session id is not one path segment
  */
 export function sessionIdOf(trajectory: AtifTrajectory): string {
-  const root = rootTrajectory(trajectory);
+  const { path, id } = spelledId(trajectory);
+  if (!SESSION_ID_GRAMMAR.test(id)) {
+    throw new UnwritableDocumentError(
+      `the session id ${JSON.stringify(id)} is not one path segment of plain characters; the store names the session's file by it`,
+      { harness: EXAMPLE_NAME, path },
+    );
+  }
 
-  return trajectory.sessions[0]?.session_id ?? root.trajectory_id;
+  return id;
 }
 
 /**
@@ -78,9 +111,9 @@ export function renderSessionFile(file: SessionFile): string {
  *
  * @throws {UnsupportedFieldsError} a compaction step carries `tokens_before`, every such step at once by its path,
  *   before anything is written
- * @throws {UnwritableDocumentError} the document holds no trajectory
- * @throws {Error} the session id is not one path segment, a blob does not hash to its digest, or the file could
- *   not be written
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or its session id is not one path segment,
+ *   before anything is created
+ * @throws {Error} a blob does not hash to its digest, or the file could not be written
  * @throws {AtifError} the document would not read back as valid ATIF
  */
 export async function write(

@@ -35,6 +35,7 @@ import {
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
+  plantedKey,
 } from "../../census/namespace-census.ts";
 import { placed } from "../../census/placed.ts";
 import { type AtifShape, atifFields } from "../../contract/atif-schema.ts";
@@ -744,7 +745,8 @@ test("a payload under verbatim's namespace at every holder the schema gives exte
       }) as AtifTrajectory;
       const target = namespacePath(fieldPath(...holder.root, ...keys));
       const { paths } = onePass({ trajectory, blobs: document.blobs }, `${path}: ${name}`);
-      if (!coveredBy(paths, target)) silent.push(`${path} given ${name}: ${JSON.stringify(paths)}`);
+      if (!coveredBy(paths, target, plantedKey(payload)))
+        silent.push(`${path} given ${name}: ${JSON.stringify(paths)}`);
     }
   }
   expect(silent).toEqual([]);

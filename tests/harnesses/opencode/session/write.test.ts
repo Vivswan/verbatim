@@ -184,15 +184,7 @@ function dataOf(row: Record<string, unknown>): Record<string, unknown> {
   return row.data as Record<string, unknown>;
 }
 
-// The project id is the harness's own digest; every other project column must come back.
-function blankProject(row: Record<string, unknown>): Record<string, unknown> {
-  if ("project_id" in row) return { ...row, project_id: "" };
-  if ("worktree" in row) return { ...row, id: "" };
-
-  return row;
-}
-
-test("to(from(s)) writes the fixture rows back byte for byte, the project id aside", async () => {
+test("to(from(s)) writes the fixture rows back byte for byte", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-"));
   const source = join(root, "source");
   const target = join(root, "target");
@@ -206,14 +198,80 @@ test("to(from(s)) writes the fixture rows back byte for byte, the project id asi
     const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
     expect(files.sessionId).toBe("ses_example000000000000000000root");
     for (const [table, order] of TABLES) {
-      expect(tableRows(files.paths[0] ?? "", table, order).map(blankProject)).toEqual(
-        tableRows(sourceDb, table, order).map(blankProject),
+      expect(tableRows(files.paths[0] ?? "", table, order)).toEqual(
+        tableRows(sourceDb, table, order),
       );
     }
 
     expect(tableRows(files.paths[0] ?? "", "migration", "rowid").map((row) => row.id)).toEqual([
       ...fixture<SchemaFixture>("schema.json").migrations,
     ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The recorded project id is kept only while the destination holds no project row under it for another
+// directory: a store where that id names a clone's worktree gets a project row for the workspace under a minted id.
+// A destination holding the id the writer would mint for the workspace under another directory is the destination's
+// state: a plain error naming the id and that directory, never the store's own constraint message.
+test("a destination holding the workspace's minted project id under another worktree is refused by a plain error naming both", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-minted-clone-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    const minted = createHash("sha1").update(WORKSPACE).digest("hex");
+    const rows = fixture<RowsFixture>("session.json");
+    buildStore(source, fixture<SchemaFixture>("schema.json"), {
+      ...rows,
+      project: (rows.project ?? []).map((row) => ({ ...row, id: minted })),
+      session_v2: (rows.session_v2 ?? []).map((row) => ({ ...row, project_id: minted })),
+    });
+    const document = await read(locate(source));
+    const [project] = rows.project ?? [];
+    if (project === undefined) throw new Error("the fixture has no project row");
+
+    buildStore(target, fixture<SchemaFixture>("schema.json"), {
+      project: [{ ...project, id: minted, worktree: "/home/example/clone" }],
+    });
+    const thrown = await write(document, PROFILE, { home: target, workspace: WORKSPACE }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(UnwritableDocumentError);
+    expect((thrown as Error).message).toBe(
+      `${HARNESS_NAME} refuses the project for ${WORKSPACE}: project id ${minted} is already in the store under worktree /home/example/clone`,
+    );
+    expect(tableRows(databasePath(target), "session_v2", "id")).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a destination holding the recorded project id under another worktree gets the workspace's project under a minted id", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-clone-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+    const document = await read(locate(source));
+    const [project] = fixture<RowsFixture>("session.json").project ?? [];
+    if (project === undefined) throw new Error("the fixture has no project row");
+
+    buildStore(target, fixture<SchemaFixture>("schema.json"), {
+      project: [{ ...project, worktree: "/home/example/clone" }],
+    });
+    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const projects = tableRows(files.paths[0] ?? "", "project", "worktree");
+    expect(projects.map((row) => [row.worktree, row.id])).toEqual([
+      ["/home/example/clone", project.id],
+      [WORKSPACE, createHash("sha1").update(WORKSPACE).digest("hex")],
+    ]);
+    const sessions = tableRows(files.paths[0] ?? "", "session_v2", "id");
+    expect(new Set(sessions.map((row) => row.project_id))).toEqual(
+      new Set([createHash("sha1").update(WORKSPACE).digest("hex")]),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1183,8 +1241,8 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
     const document = await read(locate(source));
     const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
     for (const [table, order] of TABLES) {
-      expect(tableRows(files.paths[0] ?? "", table, order).map(blankProject), table).toEqual(
-        tableRows(sourceDb, table, order).map(blankProject),
+      expect(tableRows(files.paths[0] ?? "", table, order), table).toEqual(
+        tableRows(sourceDb, table, order),
       );
     }
   } finally {
@@ -1421,9 +1479,7 @@ async function rewritten(
 
 function expectSameRows(source: string, target: string): void {
   for (const [table, order] of TABLES) {
-    expect(tableRows(target, table, order).map(blankProject), table).toEqual(
-      tableRows(source, table, order).map(blankProject),
-    );
+    expect(tableRows(target, table, order), table).toEqual(tableRows(source, table, order));
   }
 }
 

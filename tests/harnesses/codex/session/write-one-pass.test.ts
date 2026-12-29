@@ -10,6 +10,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
+  type Action,
   type ContentPart,
   type OutputContentPart,
   type Step,
@@ -30,11 +31,13 @@ import {
   baseTextOf,
   FIXTURES,
   foreign,
+  keptRecordIndex,
   replacing,
   stepsOf,
   uncounted,
   withElementType,
   withHome,
+  without,
   withSteps,
   writeInto,
 } from "../harness/fixtures.ts";
@@ -98,20 +101,9 @@ function keeping(
   };
 }
 
-// The index of the root's rollout record, and the document with that record's context lines replaced.
-function keptRecordIndex(document: SessionDocument): number {
-  const id = rootTrajectory(document.trajectory).trajectory_id;
-
-  return document.trajectory.extensions.findIndex(
-    (record) =>
-      record.trajectory_id === id &&
-      record.extension.namespace === VERBATIM_EXTENSION_NAMESPACE &&
-      record.extension.data.rollout !== undefined,
-  );
-}
-
+// The document with the root's rollout record's context lines replaced.
 function withLines(document: SessionDocument, lines: readonly JsonObject[]): SessionDocument {
-  const kept = keptRecordIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
 
   return {
     ...document,
@@ -158,7 +150,7 @@ function usageLineOf(
 
 // The document with `line` among its rollout record's context lines, in ordinal order, and the line's path.
 function withLine(document: SessionDocument, line: JsonObject): [SessionDocument, string] {
-  const kept = keptRecordIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const record = document.trajectory.extensions[kept];
   if (record === undefined) throw new Error("no rollout record");
 
@@ -171,7 +163,7 @@ function withLine(document: SessionDocument, line: JsonObject): [SessionDocument
 
 // The document with the context line at `ordinal` moved to `moved`.
 function withLineMoved(document: SessionDocument, ordinal: number, moved: number): SessionDocument {
-  const kept = keptRecordIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const record = document.trajectory.extensions[kept];
   if (record === undefined) throw new Error("no rollout record");
 
@@ -376,7 +368,7 @@ test("a kept usage line that the file would place after an uncounted response is
   );
   // The second turn's kept turn context has no item left to follow it, so the plan removes it: the line goes
   // by its path.
-  const appendedRecord = keptRecordIndex(appended);
+  const appendedRecord = keptRecordIndex(appended.trajectory);
   const appendedRollout = appended.trajectory.extensions[appendedRecord]?.extension.data.rollout as
     | JsonObject
     | undefined;
@@ -468,7 +460,7 @@ test("a kept turn context between two kept items of one step is written, and the
   const record = extensionOf<StepExtension>(steps[response] as Step);
   const second = record?.items[1]?.line.ordinal;
   if (second === undefined) throw new Error("no second kept item");
-  const kept = keptRecordIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as
     | JsonObject
     | undefined;
@@ -501,7 +493,7 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
   const record = extensionOf<StepExtension>(step4);
   const messageAt = record?.items[0]?.line.ordinal;
   const callAt = record?.items[1]?.line.ordinal;
-  const kept = keptRecordIndex(toolCalls);
+  const kept = keptRecordIndex(toolCalls.trajectory);
   const rollout = toolCalls.trajectory.extensions[kept]?.extension.data.rollout as
     | JsonObject
     | undefined;
@@ -1608,11 +1600,12 @@ test("a namespace beside verbatim's on a reasoning part is refused by its path",
 });
 
 // The reader numbers a step's items by their place in the file, which is the plan's order, so a part's index is
-// the position of the item the plan writes it into; the plan is read again once a misplaced index goes, since the
-// part then joins another run, until it settles. A clone of the first text appended, naming message 0 again:
-// the plan writes it into the empty message, after message 2, so both later indexes go; without them the texts
-// join message 0, and message 2, which no part names any more, goes by its path; the key on it goes with it.
-test("a cloned text naming the first message again: the later indexes go, the message no part names goes by its path, on the one pass", async () => {
+// the position of the item the plan writes it into; the first misplaced index alone goes and the plan is read
+// again, since the part then joins another run, until it settles. A clone of the first text appended, naming
+// message 0 again: the plan writes message 2 second and the clone into the empty message after it, so the second
+// text's index goes first; without it the texts join message 0, where the clone's index stands, and message 2,
+// which no part names any more, goes by its path; the key on it goes with it.
+test("a cloned text naming the first message again: the misplaced index goes, the message no part names goes by its path, on the one pass", async () => {
   const document = await read(join(FIXTURES, "two-messages.jsonl"));
   const response = stepsOf(document).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
@@ -1637,7 +1630,6 @@ test("a cloned text naming the first message again: the later indexes go, the me
   await withHome(async (home) => {
     await runCase(home, edited, [
       `steps[${response}].content[1].extensions`,
-      `steps[${response}].content[2].extensions`,
       `steps[${response}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[2]`,
     ]);
   });
@@ -1648,7 +1640,7 @@ test("a cloned text naming the first message again: the later indexes go, the me
 test("a response whose one part goes keeps its message's keys: the content alone is named, and the key reads back", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
-  const withPhase = replacing(document, response, (step) => {
+  const withNote = replacing(document, response, (step) => {
     const record = extensionOf<StepExtension>(step);
     if (record === undefined) throw new Error("no record");
 
@@ -1665,11 +1657,11 @@ test("a response whose one part goes keeps its message's keys: the content alone
       },
     };
   });
-  const dataOnly = replacing(withPhase, response, (step) => ({
+  const dataOnly = replacing(withNote, response, (step) => ({
     ...step,
     content: [{ type: "data", data: {} }],
   }));
-  const emptied = replacing(withPhase, response, ({ content: _content, ...step }) => step);
+  const emptied = replacing(withNote, response, ({ content: _content, ...step }) => step);
   await withHome(async (home) => {
     await runCase(join(home, "data"), dataOnly, [`steps[${response}].content`]);
     await runCase(join(home, "emptied"), emptied, []);
@@ -1713,9 +1705,10 @@ test("a kept message no part names goes by its path", async () => {
 });
 
 // The two texts of a response reversed: the plan writes the empty kept message first, then the messages in the
-// parts' order, so neither index is the position the reader gives back; without them both texts join message 0,
-// and message 2 goes by its path.
-test("a response's texts reversed: both indexes go, and the message left unnamed goes by its path", async () => {
+// parts' order, so neither index is the position the reader gives back; the first by position, the second text's,
+// goes alone, and without it both texts join message 0, where the first text's index stands; message 2 goes by
+// its path.
+test("a response's texts reversed: the first misplaced index goes, and the message left unnamed goes by its path", async () => {
   const document = await read(join(FIXTURES, "two-messages.jsonl"));
   const response = stepsOf(document).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
@@ -1727,17 +1720,16 @@ test("a response's texts reversed: both indexes go, and the message left unnamed
   await withHome(async (home) => {
     await runCase(home, reversed, [
       `steps[${response}].content[0].extensions`,
-      `steps[${response}].content[1].extensions`,
       `steps[${response}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[2]`,
     ]);
   });
 });
 
 // A kept turn context no item follows goes with the empty turn (the plan's): the line goes by its own path, every
-// key of it (its metadata, which the plan does not derive, included).
+// key of it.
 test("a kept turn context the plan removes is refused by its line's path", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const kept = keptRecordIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as
     | JsonObject
     | undefined;
@@ -1745,7 +1737,7 @@ test("a kept turn context the plan removes is refused by its line's path", async
   const turn = lines.find((line) => line.type === "turn_context");
   if (turn === undefined) throw new Error("no turn context");
 
-  const [edited, path] = withLine(document, { ...turn, ordinal: 99, metadata: { extra: 1 } });
+  const [edited, path] = withLine(document, { ...turn, ordinal: 99 });
   await withHome(async (home) => {
     await runCase(home, edited, [path]);
   });
@@ -1802,7 +1794,7 @@ test("a text naming a kept reasoning item at the position of the message the pla
 test("the sole kept turn context moved past every item goes alone: the user step opens a fresh turn, and the model stands", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
-  const kept = keptRecordIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as
     | JsonObject
     | undefined;
@@ -1828,7 +1820,7 @@ test("the sole kept turn context moved past every item goes alone: the user step
 test("an empty turn copy and the usage line a fresh step would otherwise shield go together on the one pass", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
-  const kept = keptRecordIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as
     | JsonObject
     | undefined;
@@ -1860,7 +1852,7 @@ test("an empty turn copy and the usage line a fresh step would otherwise shield 
 test("a kept usage line no turn context precedes in the plan goes by its path, with the empty turns, on the one pass", async () => {
   const document = await read(join(FIXTURES, "second-turn.jsonl"));
   const second = stepsOf(document).findLastIndex((step) => step.source === "agent");
-  const kept = keptRecordIndex(document);
+  const kept = keptRecordIndex(document.trajectory);
   const blocks = withSteps(document, (steps) => steps.slice(0, 3));
   const turns = (own: SessionDocument) => {
     const rollout = own.trajectory.extensions[kept]?.extension.data.rollout as
@@ -1890,6 +1882,443 @@ test("a kept usage line no turn context precedes in the plan goes by its path, w
       aloneUsageAt,
       "agent.model",
       `extensions[${kept}].extension.data.rollout.meta.payload.model_provider`,
+    ]);
+  });
+});
+
+// The fixed point refuses the smallest set: the first misplaced index goes, the plan is read again, and only what
+// is still misplaced follows. Three kept messages a, b, c and texts indexed [0, 1, 0, 2]: the second index 0
+// (a copy of a's text) names a message another run took, so the plan writes it into c's place and c's text past
+// it; that index alone goes, and with it gone c's text keeps c, nothing else named.
+test("a repeated index among three kept messages: the repeat alone goes, and the later message keeps its identity", async () => {
+  const document = await read(join(FIXTURES, "two-messages.jsonl"));
+  const response = stepsOf(document).findIndex(
+    (step) => step.source === "agent" && (step.content ?? []).length === 2,
+  );
+  // The repeat as a copy, and as the same part object placed twice: the walk judges by position, never identity.
+  const repeated = (again: (part: ContentPart) => ContentPart) =>
+    replacing(document, response, (step) => {
+      const record = extensionOf<StepExtension>(step);
+      const [a, b, c] = record?.items ?? [];
+      const [first, second] = step.content ?? [];
+      if (a === undefined || b === undefined || c === undefined) throw new Error("no kept items");
+      if (first === undefined || second === undefined) throw new Error("no parts");
+
+      return {
+        ...step,
+        content: [
+          first,
+          {
+            type: "text",
+            text: "Middle.",
+            extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 1 } },
+          },
+          again(first),
+          second,
+        ],
+        extensions: {
+          [VERBATIM_EXTENSION_NAMESPACE]: {
+            ...record,
+            items: [
+              a,
+              { ...b, item: { ...b.item, content: [{ type: "output_text", text: "Middle." }] } },
+              c,
+            ],
+          } as unknown as JsonObject,
+        },
+      };
+    });
+  await withHome(async (home) => {
+    const expected = [`steps[${response}].content[2].extensions`];
+    await runCase(join(home, "cloned"), repeated(structuredClone), expected);
+    await runCase(
+      join(home, "reused"),
+      repeated((part) => part),
+      expected,
+    );
+  });
+});
+
+// A kept custom_tool_call behind a kept item the drops leave unexpressed is shifted: its record goes and the call
+// renders as a fresh function_call, which carries its arguments whole, so the custom rules (the input alone; a
+// call with no input going whole with its marker) are judged after the assignments settle, not before: with the
+// reasoning part gone, the call's record goes, the step's record with it (no kept item is named any more), and
+// the step's start, the reasoning line's, sits on no line left; the extra argument stands, input or none.
+test("a shifted custom call keeps its arguments: the custom rules are judged after the assignments settle, on the one pass", async () => {
+  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
+  const input = stepsOf(document)[response]?.actions?.[0]?.arguments?.input;
+  if (typeof input !== "string") throw new Error("no custom input");
+
+  const shifted = (args: JsonObject) =>
+    replacing(document, response, (step) => ({
+      ...step,
+      content: (step.content ?? []).filter((part) => part.type !== "reasoning"),
+      actions: (step.actions ?? []).map((action, j) =>
+        j === 0 ? { ...action, arguments: args } : action,
+      ),
+    }));
+  const expected = [
+    `steps[${response}].actions[0].extensions`,
+    `steps[${response}].extensions`,
+    `steps[${response}].start_time`,
+  ];
+  await withHome(async (home) => {
+    await runCase(join(home, "extra"), shifted({ input, extra: 1 }), expected);
+    await runCase(join(home, "no-input"), shifted({ extra: 1 }), expected);
+  });
+});
+
+// A kept step a line before it reached is displaced: one whose kept item shares its ordinal with the kept step
+// before it, or sits at ordinal 0 behind a fresh step, is placed by the cursor, after the turn the plan opens for
+// it, so its usage record carries the turn's ids, the steps read back in their order, and nothing is refused.
+test("a kept step whose first kept line a step before it reached is placed by the cursor: nothing is refused", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const steps = stepsOf(document);
+  const response = steps.findIndex((step) => step.source === "agent");
+  const [first] = steps;
+  const agent = steps[response];
+  const firstAt = extensionOf<StepExtension>(first as Step)?.items[0]?.line.ordinal;
+  if (first === undefined || agent === undefined || firstAt === undefined)
+    throw new Error("no kept steps");
+
+  const shared = withLines(
+    withSteps(document, () => [first, withOrdinals(agent, { 0: firstAt }, 10)]),
+    [],
+  );
+  const behindFresh = withLines(
+    withSteps(document, () => [
+      { source: "user", content: [{ type: "text", text: "Fresh." }] },
+      withOrdinals(agent, { 0: 0 }, 1),
+    ]),
+    [],
+  );
+  await withHome(async (home) => {
+    await runCase(join(home, "shared"), shared, []);
+    await runCase(join(home, "behind-fresh"), behindFresh, []);
+  });
+});
+
+// The shift is a fixed point over the custom rules: a call the custom rules alone took stands for the first
+// reading, so that it can shift and render anew; once none shifts so, the calls past the item of a call they took
+// shift too. On the reasoning fixture's response: kept [reasoning, custom call_a without input, function_call
+// call_b]; kept [custom call_a without input, custom call_b with input and an extra argument]; the same with
+// call_b inputless. Call_a goes whole with its marker, call_b's record goes and the call renders anew, its
+// arguments whole; the kept items no call names any more go by their paths, the record whole when none is named.
+test("the calls past a custom call the custom rules took shift once those rules settle, on the one pass", async () => {
+  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
+  const step = stepsOf(document)[response];
+  const record = extensionOf<StepExtension>(step as Step);
+  const [reasoning, customA] = record?.items ?? [];
+  const [reasoningPart, markerA] = step?.content ?? [];
+  const [callA] = step?.actions ?? [];
+  const output = extensionOf<ActionExtension>(callA as Action)?.output;
+  if (
+    step === undefined ||
+    record === undefined ||
+    reasoning === undefined ||
+    customA === undefined ||
+    reasoningPart === undefined ||
+    markerA === undefined ||
+    callA === undefined ||
+    output === undefined
+  )
+    throw new Error("no custom call");
+
+  const lineB = { timestamp: "2026-03-04T11:00:01.150Z", ordinal: 8 };
+  const functionB = {
+    type: "function_call",
+    status: "completed",
+    id: "fc_0009",
+    name: "example_tool",
+    arguments: '{"q":1}',
+    call_id: "call_b",
+  };
+  const customB = {
+    type: "custom_tool_call",
+    status: "completed",
+    id: "ctc_0002",
+    call_id: "call_b",
+    name: "apply_patch",
+    input: "patch b",
+  };
+  // Call_a without its input, its output line moved past call_b's line; call_b retained from item `item`.
+  const inputless = (item: number): Action => ({
+    ...callA,
+    arguments: { extra: 1 },
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        item,
+        output: { ...output, line: { ...output.line, ordinal: 10 } },
+      } as unknown as JsonObject,
+    },
+  });
+  const callB = (item: number, args: JsonObject): Action => ({
+    action_id: "call_b",
+    name: "example_tool",
+    arguments: args,
+    start_time: lineB.timestamp,
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item } },
+  });
+  const markerB: ContentPart = { type: "action", action_id: "call_b" };
+  const built = (items: unknown[], content: ContentPart[], actions: Action[]) =>
+    replacing(document, response, () =>
+      withOrdinals(
+        {
+          ...step,
+          content,
+          actions,
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: { ...record, items } as unknown as JsonObject,
+          },
+        },
+        {},
+        9,
+      ),
+    );
+  const at = `steps[${response}]`;
+  const shiftedB = `${at}.actions[1].extensions`;
+  const withReasoning = built(
+    [reasoning, customA, { line: lineB, item: functionB }],
+    [reasoningPart, markerA, markerB],
+    [inputless(1), callB(2, { q: 1 })],
+  );
+  const twoCustom = (args: JsonObject) =>
+    built(
+      [customA, { line: lineB, item: customB }],
+      [markerA, markerB],
+      [inputless(0), callB(1, args)],
+    );
+  await withHome(async (home) => {
+    await runCase(join(home, "function"), withReasoning, [
+      `${at}.content[1]`,
+      `${at}.actions[0]`,
+      shiftedB,
+      `${at}.extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+      `${at}.extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[2]`,
+    ]);
+    const whole = [
+      `${at}.content[0]`,
+      `${at}.actions[0]`,
+      shiftedB,
+      `${at}.extensions`,
+      `${at}.start_time`,
+    ];
+    await runCase(join(home, "input"), twoCustom({ input: "patch b", extra: 1 }), whole);
+    await runCase(join(home, "inputless"), twoCustom({ extra: 1 }), whole);
+  });
+});
+
+// The same fixed point on the tool-calls fixture: the first retained call and its output made a custom call and
+// its output (the recorded arguments as the input), the ATIF arguments left as they are (no input), so the custom
+// rules take the call with its marker; the later retained call's index then names an item past one no call
+// names, and its record goes on the one pass, the call rendered anew.
+test("a later retained call behind a custom call the custom rules took shifts on the one pass", async () => {
+  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const response = stepsOf(document).findIndex((step) => step.actions?.[0]?.action_id === "call_3");
+  const edited = replacing(document, response, (step) => {
+    const record = extensionOf<StepExtension>(step);
+    const [first, ...rest] = record?.items ?? [];
+    const [callA, ...others] = step.actions ?? [];
+    const own = callA === undefined ? undefined : extensionOf<ActionExtension>(callA);
+    if (
+      record === undefined ||
+      first === undefined ||
+      callA === undefined ||
+      own?.output === undefined
+    )
+      throw new Error("no retained call");
+
+    const { arguments: recorded, ...item } = first.item as unknown as JsonObject;
+    const { id: _id, ...outputItem } = own.output.item as unknown as JsonObject;
+
+    return {
+      ...step,
+      actions: [
+        {
+          ...callA,
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: {
+              ...own,
+              output: {
+                ...own.output,
+                item: { ...outputItem, type: "custom_tool_call_output" },
+              },
+            } as unknown as JsonObject,
+          },
+        },
+        ...others,
+      ],
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          ...record,
+          items: [
+            { ...first, item: { ...item, type: "custom_tool_call", input: recorded } },
+            ...rest,
+          ],
+        } as unknown as JsonObject,
+      },
+    };
+  });
+  const at = `steps[${response}]`;
+  await withHome(async (home) => {
+    await runCase(home, edited, [
+      `${at}.content[0]`,
+      `${at}.actions[0]`,
+      `${at}.actions[1].extensions`,
+      `${at}.extensions`,
+      `${at}.start_time`,
+    ]);
+  });
+});
+
+// A counted kept step the cursor passed (an earlier step's kept lines reach past its own, so the cursor moved
+// beyond its first kept line) is placed by the cursor like a displaced one, after the turn the plan opens for it:
+// the turn precedes its lines whatever the cursor did, its usage record carries the turn's ids, nothing is refused.
+test("a counted kept step the cursor passed is placed after the turn the plan opens for it", async () => {
+  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const steps = stepsOf(document);
+  const user = steps.findIndex((step) => step.source === "user");
+  const first = steps.findIndex((step) => step.actions !== undefined);
+  const edited = withLines(
+    withSteps(document, (all) =>
+      all.flatMap((step, index) => {
+        if (index === user) return [];
+        if (index !== first) return [step];
+
+        return [withOrdinals(without(uncounted(step), "model"), { 0: 12 })];
+      }),
+    ),
+    [],
+  );
+  await withHome(async (home) => {
+    await runCase(home, edited, []);
+  });
+});
+
+// One judgment per holder through the shift: three retained calls, custom a, function b, custom c at items 0, 1,
+// 2, the markers ordered [a, c, b], a and c without input. The custom rules take a; b and c then shift, c
+// renders anew, and b's marker now sits after c's, so b goes whole for its marker's order: the call whole alone,
+// its shifted record folded under it, never named beside it.
+test("a shifted call that then goes whole for its marker's order is named whole alone, on the one pass", async () => {
+  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
+  const step = stepsOf(document)[response];
+  const record = extensionOf<StepExtension>(step as Step);
+  const custom = record?.items[1];
+  const [, markerA] = step?.content ?? [];
+  const [callA] = step?.actions ?? [];
+  const output = extensionOf<ActionExtension>(callA as Action)?.output;
+  if (
+    step === undefined ||
+    record === undefined ||
+    custom === undefined ||
+    markerA === undefined ||
+    callA === undefined ||
+    output === undefined
+  )
+    throw new Error("no custom call");
+
+  const keptAt = (ordinal: number, item: JsonObject) => ({
+    line: { timestamp: `2026-03-04T11:00:01.${100 + ordinal}Z`, ordinal },
+    item,
+  });
+  const retained = (
+    id: string,
+    name: string,
+    item: number,
+    args: JsonObject,
+    start: string,
+  ): Action => ({
+    action_id: id,
+    name,
+    arguments: args,
+    start_time: start,
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item } },
+  });
+  const edited = replacing(document, response, () =>
+    withOrdinals(
+      {
+        ...step,
+        content: [
+          markerA,
+          { type: "action", action_id: "call_c" },
+          { type: "action", action_id: "call_b" },
+        ],
+        actions: [
+          {
+            ...callA,
+            arguments: { extra: 1 },
+            extensions: {
+              [VERBATIM_EXTENSION_NAMESPACE]: {
+                item: 0,
+                output: { ...output, line: { ...output.line, ordinal: 11 } },
+              } as unknown as JsonObject,
+            },
+          },
+          retained("call_b", "example_tool", 1, { q: 1 }, "2026-03-04T11:00:01.108Z"),
+          retained("call_c", "apply_patch", 2, { extra: 1 }, "2026-03-04T11:00:01.109Z"),
+        ],
+        extensions: {
+          [VERBATIM_EXTENSION_NAMESPACE]: {
+            ...record,
+            items: [
+              custom,
+              keptAt(8, {
+                type: "function_call",
+                status: "completed",
+                id: "fc_0009",
+                name: "example_tool",
+                arguments: '{"q":1}',
+                call_id: "call_b",
+              }),
+              keptAt(9, {
+                type: "custom_tool_call",
+                status: "completed",
+                id: "ctc_0003",
+                call_id: "call_c",
+                name: "apply_patch",
+                input: "patch c",
+              }),
+            ],
+          } as unknown as JsonObject,
+        },
+      },
+      {},
+      10,
+    ),
+  );
+  const at = `steps[${response}]`;
+  await withHome(async (home) => {
+    await runCase(home, edited, [
+      `${at}.content[0]`,
+      `${at}.content[2]`,
+      `${at}.actions[0]`,
+      `${at}.actions[1]`,
+      `${at}.actions[2].extensions`,
+      `${at}.extensions`,
+      `${at}.start_time`,
+    ]);
+  });
+});
+
+// Marks are judged by position, never by identity: one text part object carrying the AGENTS.md mark, placed
+// twice on the model's step (whose texts derive no mark), is two mismarked parts, each named where it stands, both
+// on the one pass.
+test("a marked part object placed twice is judged at both positions on the one pass", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const response = stepsOf(document).findIndex((step) => step.source === "agent");
+  const marked: ContentPart = {
+    type: "text",
+    text: "Said.",
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "agents_md" } } },
+  };
+  const edited = replacing(document, response, (step) => ({ ...step, content: [marked, marked] }));
+  await withHome(async (home) => {
+    await runCase(home, edited, [
+      `steps[${response}].content[0].extensions`,
+      `steps[${response}].content[1].extensions`,
     ]);
   });
 });

@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
-import { modelOf } from "../../../../src/atif/document/model.ts";
+import { modelOf, rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
+  type AtifTrajectory,
   type ContentPart,
   type Step,
   type TrajectoryWithSteps,
@@ -24,7 +25,7 @@ import type {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
+import { extensionOf, isKeptRecord } from "../../../../src/harnesses/codex/session/util.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import {
   DERIVED_HEADER,
@@ -33,7 +34,6 @@ import {
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { outputFailed } from "../session/expected.ts";
 import { brokenInvariants } from "../store/invariants.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
@@ -118,6 +118,28 @@ export async function writeInto(
   expect(brokenInvariants(lines, window)).toEqual([]);
 
   return { path, sessionId: files.sessionId, lines };
+}
+
+/** The index of the root's rollout record among the document's extension records, the one the writer reads; -1 for none. */
+export function keptRecordIndex(
+  trajectory: AtifTrajectory,
+  rootId = rootTrajectory(trajectory).trajectory_id,
+): number {
+  return trajectory.extensions.findIndex((record) => isKeptRecord(record, rootId));
+}
+
+const EXIT_LINE = /^Process exited with code (?<code>-?\d+)$/m;
+
+// Whether a tool output's parts say the command failed: one text, its exit line a code other than zero (the
+// reader's reading of an output; the derivation of `errored` and the fixtures' expectation share it).
+export function outputFailed(parts: readonly ContentPart[] | undefined): boolean {
+  const [only] = parts ?? [];
+  const code =
+    parts?.length === 1 && only?.type === "text"
+      ? EXIT_LINE.exec(only.text)?.groups?.code
+      : undefined;
+
+  return code !== undefined && Number(code) !== 0;
 }
 
 export function readFixtureDocument(name: string): Promise<SessionDocument> {
@@ -272,6 +294,7 @@ function heldStepRecord(edited: Step, model: string | undefined): unknown {
   const counts = countsOf(metrics);
   const sameCounts =
     kept !== undefined && USAGE_COUNTS.every((key) => kept.usage[key] === counts[key]);
+  const named = usageModel(edited, model);
 
   return {
     items: expect.any(Array),
@@ -279,11 +302,34 @@ function heldStepRecord(edited: Step, model: string | undefined): unknown {
       line: { timestamp: expect.any(String), ordinal: expect.any(Number) },
       payload: expect.objectContaining({
         response_id: sideValue("expected", undefined, metrics.response_id ?? STORE),
-        model: sideValue("expected", undefined, edited.model?.name ?? model ?? STORE),
+        ...(named === undefined ? {} : { model: sideValue("expected", undefined, named) }),
         usage: sameCounts ? kept.usage : counts,
       }),
     },
   };
+}
+
+// Whether a step's kept usage record goes back as read: its counts the metrics', its response id the step's, its
+// model the step's own (absent with absent).
+function usageUnchanged(edited: Step): boolean {
+  const kept = extensionOf<StepExtension>(edited)?.usage?.payload;
+  if (kept === undefined || edited.metrics === undefined) return false;
+
+  const counts = countsOf(edited.metrics);
+
+  return (
+    USAGE_COUNTS.every((key) => kept.usage[key] === counts[key]) &&
+    edited.metrics.response_id === kept.response_id &&
+    edited.model?.name === kept.model
+  );
+}
+
+// The model a step's usage line names on read back: the kept record's (none included) while the record goes
+// back as read, else the step's, else the document's (the store's own where the document names none).
+function usageModel(edited: Step, model: string | undefined): string | undefined {
+  const kept = extensionOf<StepExtension>(edited)?.usage?.payload;
+
+  return usageUnchanged(edited) ? kept?.model : (edited.model?.name ?? model ?? STORE);
 }
 
 // The record expected under verbatim's namespace where the reader writes one: some record on an action, a step's
@@ -367,7 +413,7 @@ function heldMetrics(
     cache_write_tokens: metrics.cache_write_tokens,
     reasoning_tokens: metrics.reasoning_tokens,
     response_id: sideValue(side, metrics.response_id, edited.metrics?.response_id ?? STORE),
-    model: sideValue(side, step.model?.name, edited.model?.name ?? model),
+    model: sideValue(side, step.model?.name, usageModel(edited, model)),
     extensions: heldExtensions(side, metrics, false),
     model_extensions: heldExtensions(side, step.model, false),
   };

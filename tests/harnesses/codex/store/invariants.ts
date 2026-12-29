@@ -3,7 +3,7 @@
 // entry that retains an item of the file carries that item's number, any other the next one), every usage record
 // inside the turn active at its position with numeric counts and totals that are the sums of the records so far in
 // its turn and in the thread, every compaction carrying the usage record before it whole, the window chain
-// consecutive, no turn context left without an item before the next.
+// consecutive, no turn context left without an item before the next, authorship a boolean where named.
 import { isDeepStrictEqual } from "node:util";
 // Each write test runs this over the final line list. Every finding is `<relation>: <detail>`, the relation one of
 // RELATIONS; invariants.test.ts breaks each relation once and holds the checker to naming it.
@@ -26,6 +26,7 @@ export const RELATIONS = [
   "usage-turn-total",
   "usage-thread-total",
   "turn-empty",
+  "authorship",
 ] as const;
 
 type Relation = (typeof RELATIONS)[number];
@@ -97,7 +98,7 @@ function sameCounts(a: Counts, b: Counts): boolean {
 interface ItemNumbers {
   readonly sequence: number;
   readonly sampled: number | undefined;
-  readonly client: boolean | undefined;
+  readonly client: unknown;
 }
 
 /** What the walk carries from line to line. */
@@ -123,32 +124,45 @@ function checkSampled(walk: Walk, where: string, sequence: number, sampled: numb
 
 function checkItem(walk: Walk, line: Line): void {
   walk.itemCount += 1;
-  // A line without metadata (the serializer leaves it out where the harness had none, and the writer carries
-  // the absence) counts among the items and names no number of its own; one whose metadata names no sampled
-  // point has that much less to check.
-  const sequence =
-    line.metadata === undefined ? walk.itemCount : number(line.metadata.history_sequence);
+  // A line without metadata, or whose metadata names no number (the serializer leaves out what the harness had
+  // none of, and the writer carries the absence), counts among the items and names no number of its own; one
+  // whose metadata names no sampled point has that much less to check.
+  const own = line.metadata?.history_sequence;
+  const sequence = own === undefined ? walk.itemCount : number(own);
   if (sequence !== walk.itemCount)
     fail(walk, "history-number", `history_sequence ${sequence} at item ${walk.itemCount}`);
 
   const sampled = line.metadata?.sampled_through_sequence;
   if (sampled !== undefined) checkSampled(walk, `item ${sequence}`, sequence, number(sampled));
+  checkAuthorship(walk, `item ${sequence}`, line.metadata);
   walk.seen.add(sequence);
   const id = line.payload.id;
   if (typeof id === "string" && id !== "")
     walk.numberById.set(id, numbersOf(sequence, line.metadata));
 }
 
+// Authorship, where metadata names it, is a boolean (the writer reads the flag as one); a value of another kind
+// is held here alone, as given, so an entry retaining it is compared to it exactly.
+function checkAuthorship(
+  walk: Walk,
+  where: string,
+  metadata: Record<string, unknown> | undefined,
+): void {
+  const client = metadata?.client_authored;
+  if (client !== undefined && typeof client !== "boolean") {
+    fail(walk, "authorship", `${where} client_authored ${JSON.stringify(client)} is not a boolean`);
+  }
+}
+
 // The numbers a later history may retain of an item or an entry: its sequence, and its sampled point and
-// authorship where it has them, absent where it has none.
+// authorship where it has them, as given, absent where it has none.
 function numbersOf(sequence: number, metadata: Record<string, unknown> | undefined): ItemNumbers {
   const sampled = metadata?.sampled_through_sequence;
-  const client = metadata?.client_authored;
 
   return {
     sequence,
     sampled: sampled === undefined ? undefined : number(sampled),
-    client: client === undefined ? undefined : client === true,
+    client: metadata?.client_authored,
   };
 }
 
@@ -161,6 +175,7 @@ function checkHistoryEntry(
   id: unknown,
 ): void {
   const value = number(entry.history_sequence);
+  checkAuthorship(walk, `${where} entry ${value}`, entry);
   const retained = typeof id === "string" && id !== "" ? walk.numberById.get(id) : undefined;
   if (retained !== undefined) {
     const sampled =

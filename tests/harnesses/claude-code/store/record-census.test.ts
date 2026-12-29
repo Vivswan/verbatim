@@ -1,25 +1,29 @@
-// The retained-record census: every object a retained record of the full fixture holds (the record itself and each
-// object beneath it, in the session's and the sidechain's headers, steps, calls, and parts), three mutations at
-// each, and the one question of the walk's first pass: a mutation is named by the object's path or one above it
+// The retained-record census: every object the reader emits under its namespace in the full fixture (each record
+// and each object beneath it, in the session's and the sidechain's headers, steps, calls, and parts, and the
+// headers' harness), three mutations at each, and the one question of the walk's first pass: named by the object's
+// path or one above it
 // (an extra key by its own path too), else it must come back on read as planted, key by key and nothing beside
 // what the pristine object held, since the store's own rows, their usage and meta, and a part's extras are carried
 // as read. Anything else is a silent drop. One pass at every mutation.
 import { expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import schema from "../../../../src/harnesses/claude-code/store/record.schema.json" with {
+  type: "json",
+};
 import {
   type FieldKey,
   fieldKeys,
   fieldPath,
   type SessionDocument,
 } from "../../../../src/harnesses/contract/records.ts";
-import { isJsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
+import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   FULL_SESSION,
@@ -31,13 +35,53 @@ import {
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 const EXTRA_KEY = RECORD_MUTATIONS[0]?.[0];
+// The schema's objects every record is held to, by the definition of its kind; a part's whole payload is one. The
+// `sideRow` branches for `atis-latch` and `mode` have no properties node of their own (the kind enum alone), so
+// the helper lists no node for them; the fixture carries one row of each so the census walks their objects.
+const SCHEMA_ID = schema.$id;
+const OBJECTS = schemaObjects({
+  documents: { [SCHEMA_ID]: schema as unknown as JsonObject },
+  roots: [
+    "trajectoryRecord",
+    "responseRecord",
+    "compactionRecord",
+    "personRecord",
+    "resultRecord",
+    "partRecord",
+  ].map((name) => `${SCHEMA_ID}#/$defs/${name}`),
+});
+// The usage counts the step itself holds, which the writer puts back into a carried usage object.
+const USAGE_COUNTS = [
+  "input_tokens",
+  "output_tokens",
+  "cache_read_input_tokens",
+  "cache_creation_input_tokens",
+  "thinking_tokens",
+];
 
-/** One retained record of the fixture: where it sits in the document, as keys and as the grammar spells it. */
+/**
+ * One retained object of the fixture's namespace: where it sits in the document, as keys and as the grammar spells
+ * it, and the schema definition it is held to (none for a header's harness, which the walk judges by value).
+ */
 interface Holder {
   readonly label: string;
   readonly keys: readonly FieldKey[];
   readonly path: string;
   readonly value: JsonValue;
+  readonly root?: string;
+}
+
+function rootOf(name: string): string {
+  return `${SCHEMA_ID}#/$defs/${name}`;
+}
+
+// The definition a step's record is held to, by the step's source and compaction (retained.ts recordKindOf).
+function stepRoot(step: Step): string {
+  if (step.source === "agent") return rootOf("responseRecord");
+
+  return rootOf(
+    step.source === "system" && step.compaction !== undefined ? "compactionRecord" : "personRecord",
+  );
 }
 
 // A step's retained records: its own, its parts' payloads, its calls', and the calls' output parts' payloads.
@@ -49,32 +93,45 @@ function stepHolders(
 ): Omit<Holder, "value">[] {
   const stepKeys: FieldKey[] = [k, "steps", i];
   const stepPath: FieldKey[] = [...base, "steps", i];
-  const at = (label: string, keys: FieldKey[], grammar: FieldKey[]): Omit<Holder, "value"> => ({
+  const at = (
+    label: string,
+    keys: FieldKey[],
+    grammar: FieldKey[],
+    root: string,
+  ): Omit<Holder, "value"> => ({
     label,
     keys: [...stepKeys, ...keys, "extensions", NS],
     path: fieldPath(...stepPath, ...grammar, "extensions", NS),
+    root,
   });
   const record = (holder: Omit<Holder, "value">): Omit<Holder, "value"> => ({
     ...holder,
     keys: [...holder.keys, "record"],
     path: `${holder.path}.record`,
   });
+  const part = rootOf("partRecord");
 
   return [
-    record(at(`step ${k}.${i}`, [], [])),
+    record(at(`step ${k}.${i}`, [], [], stepRoot(step))),
     ...(step.content ?? []).map((_part, j) =>
-      at(`part ${k}.${i}.${j}`, ["content", j], ["content", j]),
+      at(`part ${k}.${i}.${j}`, ["content", j], ["content", j], part),
     ),
     ...(step.actions ?? []).flatMap((action, a) => [
-      record(at(`call ${k}.${i}.${a}`, ["actions", a], ["actions", a])),
+      record(at(`call ${k}.${i}.${a}`, ["actions", a], ["actions", a], rootOf("resultRecord"))),
       ...(action.output ?? []).map((_part, j) =>
-        at(`output ${k}.${i}.${a}.${j}`, ["actions", a, "output", j], ["actions", a, "output", j]),
+        at(
+          `output ${k}.${i}.${a}.${j}`,
+          ["actions", a, "output", j],
+          ["actions", a, "output", j],
+          part,
+        ),
       ),
     ]),
   ];
 }
 
-// Every retained record the reader emits, with its value: a trajectory's, and each of its steps' (stepHolders).
+// Every object the reader emits under its namespace, with its value: a trajectory's record and its harness, and
+// each of its steps' records (stepHolders).
 function holdersOf(document: AtifTrajectory): Holder[] {
   const sites = document.trajectories.flatMap((trajectory, k) => {
     const base: FieldKey[] = k === 0 ? [] : ["trajectories", k];
@@ -82,9 +139,19 @@ function holdersOf(document: AtifTrajectory): Holder[] {
       label: `trajectory ${k}`,
       keys: [k, "trajectory", "extensions", NS, "record"],
       path: fieldPath(...base, "extensions", NS, "record"),
+      root: rootOf("trajectoryRecord"),
+    };
+    const harness: Omit<Holder, "value"> = {
+      label: `harness ${k}`,
+      keys: [k, "trajectory", "extensions", NS, "harness"],
+      path: fieldPath(...base, "extensions", NS, "harness"),
     };
 
-    return [header, ...trajectory.steps.flatMap((step, i) => stepHolders(step, k, i, base))];
+    return [
+      header,
+      harness,
+      ...trajectory.steps.flatMap((step, i) => stepHolders(step, k, i, base)),
+    ];
   });
 
   return sites.flatMap((site) => {
@@ -94,18 +161,20 @@ function holdersOf(document: AtifTrajectory): Holder[] {
   });
 }
 
-// Whether a planted value came back: an object by each of its keys, with nothing beside them the pristine object
-// did not hold (a count the step itself holds rejoins it on write, a key the reader never emits must not go and
-// none may appear); any other value as it was.
+// Whether a planted value came back: an object by each of its keys, with nothing beside them but a usage count
+// the pristine object held, which the step itself carries and the writer puts back (USAGE_COUNTS); any other value
+// as it was.
 function backAsPlanted(kept: unknown, planted: unknown, pristine: unknown): boolean {
   if (!isJsonObject(planted)) return isDeepStrictEqual(kept, planted);
   if (!isJsonObject(kept)) return false;
 
-  const own = isJsonObject(pristine) ? Object.keys(pristine) : [];
+  const counts = isJsonObject(pristine)
+    ? Object.keys(pristine).filter((key) => USAGE_COUNTS.includes(key))
+    : [];
 
   return (
     Object.entries(planted).every(([key, value]) => isDeepStrictEqual(kept[key], value)) &&
-    Object.keys(kept).every((key) => Object.hasOwn(planted, key) || own.includes(key))
+    Object.keys(kept).every((key) => Object.hasOwn(planted, key) || counts.includes(key))
   );
 }
 
@@ -124,7 +193,7 @@ function silentAt(holder: Holder, read: SessionDocument, home: string): string[]
         ) as AtifTrajectory,
       };
       const walk = (reduced: AtifTrajectory) =>
-        unsupportedFields(reduced, rootTrajectory(reduced), WORKSPACE, document.blobs);
+        unsupportedFields(reduced, WORKSPACE, document.blobs);
       const { paths, reduced } = expectOnePass(walk, document.trajectory, label);
       const target = [...fieldKeys(holder.path), ...keys];
       if (covered(paths, target, mutation === EXTRA_KEY ? "extra" : undefined)) return [];
@@ -156,5 +225,14 @@ test("every object of every retained record is held: a mutation is named on pass
   );
 
   expect(silent).toEqual([]);
-  expect([holders.length, census]).toEqual([41, 342]);
+  expect([holders.length, census]).toEqual([43, 346]);
 }, 60_000);
+
+test("every object the schema declares is reached by some retained record of the fixture", () => {
+  const holders = holdersOf(readSession(FULL_SESSION).trajectory);
+  const records = holders.flatMap((holder) =>
+    holder.root === undefined ? [] : [[holder.root, holder.value] as const],
+  );
+
+  expect(uncoveredObjects(OBJECTS, records)).toEqual([]);
+});

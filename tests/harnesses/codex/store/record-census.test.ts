@@ -6,43 +6,74 @@
 // objects inside them (a sandbox policy, a world state, a passthrough, a retained source) are carried as read.
 // Anything else is a silent drop. One pass at every mutation.
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { isKeptRecord } from "../../../../src/harnesses/codex/session/util.ts";
+import extension from "../../../../src/harnesses/codex/store/extension.schema.json" with {
+  type: "json",
+};
+import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" with {
+  type: "json",
+};
 import {
   type FieldKey,
   fieldKeys,
   fieldPath,
   type SessionDocument,
 } from "../../../../src/harnesses/contract/records.ts";
-import { isJsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
+import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
-import { FIXTURES, stepsOf, withHome, writeInto } from "../harness/fixtures.ts";
+import {
+  FIXTURES,
+  keptRecordIndex,
+  type Line,
+  linesOf,
+  stepsOf,
+  withHome,
+  writeInto,
+} from "../harness/fixtures.ts";
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 const EXTRA_KEY = RECORD_MUTATIONS[0]?.[0];
 
-/** One retained record of a fixture: where it sits under the document's trajectory, as keys and as the grammar spells it. */
+/** The holders the reader writes a record on. */
+type HolderKind = "rollout" | "step" | "part" | "call";
+
+/** One retained record of a fixture: its holder's kind, where it sits under the document's trajectory, as keys and as the grammar spells it. */
 interface Holder {
+  readonly kind: HolderKind;
   readonly label: string;
   readonly keys: readonly FieldKey[];
   readonly path: string;
   readonly value: JsonValue;
 }
 
-// The index of the root's rollout record in a document's extension records.
-function keptRecordIndex(trajectory: AtifTrajectory): number {
-  const id = rootTrajectory(trajectory).trajectory_id;
+/** The schema definition each holder's record is an instance of (the kept document extension's `extension.data` for the rollout record). */
+const ROOT_OF: Readonly<Record<HolderKind, string>> = {
+  rollout: "extension#/$defs/trajectory",
+  step: "extension#/$defs/step",
+  part: "extension#/$defs/part",
+  call: "extension#/$defs/action",
+};
 
-  return trajectory.extensions.findIndex((record) => isKeptRecord(record, id));
-}
+// Every object the two schemas declare under the record roots (schema-objects.ts). The line union lists a
+// response item line and a compacted line, which the context lines' type enum keeps out of a trajectory record;
+// their payloads are reached through a kept item and a kept compaction.
+const DECLARED = schemaObjects({
+  documents: {
+    rollout: rollout as unknown as JsonObject,
+    extension: extension as unknown as JsonObject,
+  },
+  roots: Object.values(ROOT_OF),
+  except: ["rollout#/$defs/responseItemLine", "rollout#/$defs/compactedLine"],
+});
 
 // Every retained record the reader emits, with its value: the rollout record, and each step's record, its parts'
 // (an output part keeps none), and its calls'.
@@ -50,22 +81,28 @@ function holdersOf(document: SessionDocument): Holder[] {
   const kept = keptRecordIndex(document.trajectory);
   const sites: Omit<Holder, "value">[] = [
     {
+      kind: "rollout",
       label: "rollout record",
       keys: ["extensions", kept, "extension", "data"],
       path: fieldPath("extensions", kept, "extension", "data"),
     },
   ];
-  const at = (label: string, keys: readonly FieldKey[]): Omit<Holder, "value"> => ({
+  const at = (
+    kind: HolderKind,
+    label: string,
+    keys: readonly FieldKey[],
+  ): Omit<Holder, "value"> => ({
+    kind,
     label,
     keys: ["trajectories", 0, "steps", ...keys, "extensions", NS],
     path: fieldPath("steps", ...keys, "extensions", NS),
   });
   for (const [i, step] of stepsOf(document).entries()) {
-    sites.push(at(`step ${i}`, [i]));
+    sites.push(at("step", `step ${i}`, [i]));
     for (const j of (step.content ?? []).keys())
-      sites.push(at(`part ${i}.${j}`, [i, "content", j]));
+      sites.push(at("part", `part ${i}.${j}`, [i, "content", j]));
     for (const a of (step.actions ?? []).keys())
-      sites.push(at(`call ${i}.${a}`, [i, "actions", a]));
+      sites.push(at("call", `call ${i}.${a}`, [i, "actions", a]));
   }
 
   return sites.flatMap((site) => {
@@ -154,6 +191,25 @@ async function silentAt(holder: Holder, given: SessionDocument, home: string): P
   return silent;
 }
 
+/** One census: the holders walked, the objects among them, and the labels of the silent mutations. */
+interface Census {
+  readonly holders: number;
+  readonly objects: number;
+  readonly silent: string[];
+}
+
+async function censusOf(document: SessionDocument, home: string): Promise<Census> {
+  const holders = holdersOf(document);
+  const silent: string[] = [];
+  for (const holder of holders) silent.push(...(await silentAt(holder, document, home)));
+
+  return {
+    holders: holders.length,
+    objects: holders.reduce((sum, holder) => sum + objectPaths(holder.value).length, 0),
+    silent,
+  };
+}
+
 // The fixtures whose retained records between them hold every record shape, with the holders and the objects each
 // census walks: a text turn (a usage record), tool calls (calls and their outputs), a reasoning item with a
 // custom call and an image, and a compaction (the compacted line, its history and its usage record).
@@ -166,18 +222,238 @@ const ROLLOUTS: readonly (readonly [rollout: string, holders: number, objects: n
 
 test.each(ROLLOUTS)(
   "%s: every object of every retained record is held: a mutation is named on pass one, or it comes back as given",
-  async (rollout, holderCount, objectCount) => {
+  async (rollout, holders, objects) => {
     const document = await read(join(FIXTURES, rollout));
-    const holders = holdersOf(document);
-    const census = holders.reduce((sum, holder) => sum + objectPaths(holder.value).length, 0);
-    const silent = await withHome(async (home) => {
-      const found: string[] = [];
-      for (const holder of holders) found.push(...(await silentAt(holder, document, home)));
+    const census = await withHome((home) => censusOf(document, home));
 
-      return found;
-    });
-
-    expect(silent).toEqual([]);
-    expect([holders.length, census]).toEqual([holderCount, objectCount]);
+    expect(census.silent).toEqual([]);
+    expect([census.holders, census.objects]).toEqual([holders, objects]);
   },
 );
+
+/** A fixture's lines with instances of the declared objects the fixtures lack planted by hand. */
+type Plant = (lines: Line[]) => Line[];
+
+const SIX_COUNTS = [
+  "input_tokens",
+  "cached_input_tokens",
+  "cache_write_input_tokens",
+  "output_tokens",
+  "reasoning_output_tokens",
+  "total_tokens",
+] as const;
+
+function countsOf(input: number, output: number): Record<(typeof SIX_COUNTS)[number], number> {
+  return {
+    input_tokens: input,
+    cached_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    output_tokens: output,
+    reasoning_output_tokens: 0,
+    total_tokens: input + output,
+  };
+}
+
+// A reasoning item's content elements of both kinds the serializer writes, and an additional_tools item as the
+// last line (a bare step of its own), numbered after the last item.
+function plantReasoningAndTools(lines: Line[]): Line[] {
+  const reasoning = lines.find((line) => line.payload.type === "reasoning");
+  const last = lines.at(-1);
+  if (reasoning === undefined || last === undefined) throw new Error("no reasoning item");
+  reasoning.payload.content = [
+    { type: "reasoning_text", text: "The patch touches one file." },
+    { type: "text", text: "One hunk, no tests." },
+  ];
+
+  return [
+    ...lines,
+    {
+      timestamp: last.timestamp,
+      type: "response_item",
+      ordinal: lines.length,
+      payload: {
+        type: "additional_tools",
+        id: "at_0001",
+        role: "developer",
+        tools: [
+          {
+            type: "function",
+            name: "example_tool",
+            description: "An example.",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      },
+      metadata: { history_sequence: 9, sampled_through_sequence: 8, client_authored: false },
+    },
+  ];
+}
+
+// A compaction's retained context and resume metadata, objects where the fixture has null.
+function plantCompactionContext(lines: Line[]): Line[] {
+  const compacted = lines.find((line) => line.type === "compacted");
+  if (compacted === undefined) throw new Error("no compaction");
+  compacted.payload.retained_context = {
+    user_instructions: "Keep the answer short.",
+    skills: [{ name: "example-skill", path: "/home/example/.codex/skills/example-skill/SKILL.md" }],
+  };
+  compacted.payload.resume_metadata = {
+    compaction_turn_id: "00000000-0000-4000-8000-0000000000b6",
+    trigger: { kind: "automatic" },
+  };
+
+  return lines;
+}
+
+// A usage record no response claims: a second record of the turn right after the one the response took, with the
+// turn's and the thread's totals summed over both and the later ordinals moved up.
+function plantUnclaimedUsage(lines: Line[]): Line[] {
+  const claimed = lines.findIndex((line) => line.type === "token_usage_record");
+  const first = lines[claimed];
+  if (first === undefined) throw new Error("no usage record");
+  const second: Line = {
+    ...first,
+    ordinal: first.ordinal + 1,
+    payload: {
+      ...first.payload,
+      response_id: "resp_0002",
+      usage: countsOf(30, 2),
+      turn_token_usage: countsOf(150, 10),
+      thread_token_usage: countsOf(150, 10),
+    },
+  };
+
+  return [
+    ...lines.slice(0, claimed + 1),
+    second,
+    ...lines.slice(claimed + 1).map((line) => ({ ...line, ordinal: line.ordinal + 1 })),
+  ];
+}
+
+// The session_meta line's source in one of the tagged forms the pinned SessionSource serializes (the fixtures
+// carry a plain string), beside the planting given.
+function withSource(source: JsonObject, plant: Plant): Plant {
+  return (lines) => {
+    const meta = lines.find((line) => line.type === "session_meta");
+    if (meta === undefined) throw new Error("no session_meta");
+    meta.payload.source = source;
+
+    return plant(lines);
+  };
+}
+
+// The plantings, each on the fixture whose shape it extends, with the holders and the objects each census walks.
+const PLANTED: readonly (readonly [
+  rollout: string,
+  plant: Plant,
+  holders: number,
+  objects: number,
+])[] = [
+  [
+    "reasoning-and-custom-tool.jsonl",
+    withSource({ custom: "example-ide" }, plantReasoningAndTools),
+    18,
+    103,
+  ],
+  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext), 18, 121],
+  [
+    "text-turn.jsonl",
+    withSource(
+      {
+        subagent: {
+          thread_spawn: { parent_thread_id: "00000000-0000-4000-8000-000000000009", depth: 1 },
+        },
+      },
+      plantUnclaimedUsage,
+    ),
+    13,
+    100,
+  ],
+  [
+    "tool-calls.jsonl",
+    withSource({ subagent: { other: "example-agent" } }, (lines) => lines),
+    21,
+    150,
+  ],
+];
+
+// The fixture's lines with the planting, written under `home` and read.
+async function plantedDocument(
+  home: string,
+  rollout: string,
+  plant: Plant,
+): Promise<SessionDocument> {
+  const path = join(home, rollout);
+  const lines = plant(linesOf(join(FIXTURES, rollout)));
+  writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+
+  return read(path);
+}
+
+test.each(PLANTED)(
+  "%s with the declared objects it lacks planted: every object of every retained record is held",
+  async (rollout, plant, holders, objects) => {
+    const census = await withHome(async (home) =>
+      censusOf(await plantedDocument(home, rollout, plant), home),
+    );
+
+    expect(census.silent).toEqual([]);
+    expect([census.holders, census.objects]).toEqual([holders, objects]);
+  },
+);
+
+// Every object the two schemas declare under the record roots is an instance in some census record, the plantings
+// included: an object none reaches is one no census walks (the shared coverage, schema-objects.ts).
+test("every declared object of the record schemas is reached by a census record", async () => {
+  const documents = await withHome(async (home) => [
+    ...(await Promise.all(ROLLOUTS.map(([rollout]) => read(join(FIXTURES, rollout))))),
+    ...(await Promise.all(
+      PLANTED.map(([rollout, plant]) => plantedDocument(home, rollout, plant)),
+    )),
+  ]);
+  const records = documents.flatMap((document) =>
+    holdersOf(document).map((holder) => [ROOT_OF[holder.kind], holder.value] as const),
+  );
+
+  expect(uncoveredObjects(DECLARED, records)).toEqual([]);
+});
+
+// The rebuilt path: a kept reasoning item whose part changed renders anew from the part, nothing of its kept
+// elements carried, so a key planted on one of them must be named on pass one (the element schema is closed and
+// the record is not the reader's with it), else the writer would drop the key in silence.
+test("a key planted on a kept reasoning element whose item renders anew is named on pass one", async () => {
+  const document = await withHome((home) =>
+    plantedDocument(home, "reasoning-and-custom-tool.jsonl", plantReasoningAndTools),
+  );
+  const response = stepsOf(document).findIndex((step) =>
+    (step.content ?? []).some((part) => part.type === "reasoning"),
+  );
+  const partAt = (stepsOf(document)[response]?.content ?? []).findIndex(
+    (part) => part.type === "reasoning",
+  );
+  const step = ["trajectories", 0, "steps", response];
+  const element = [...step, "extensions", NS, "items", 0, "item", "content", 0];
+  const planted = replacedAt(document.trajectory as unknown as JsonValue, element, (object) => ({
+    ...object,
+    extra: 1,
+  }));
+  const edited: SessionDocument = {
+    ...document,
+    trajectory: setInUnsafe(
+      planted,
+      [...step, "content", partAt, "reasoning", "text"],
+      "Edited.",
+    ) as AtifTrajectory,
+  };
+  const { paths } = expectOnePass(
+    (reduced) => unsupportedFields(reduced, edited.blobs),
+    edited.trajectory,
+    "a kept reasoning element's key, the item rendered anew",
+  );
+  const target = [
+    ...fieldKeys(fieldPath("steps", response, "extensions", NS)),
+    ...element.slice(6),
+  ];
+
+  expect(covered(paths, target, "extra")).toBe(true);
+});

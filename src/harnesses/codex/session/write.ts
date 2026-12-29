@@ -84,6 +84,13 @@ export const CONTENT_FIELDS: Readonly<
   "session_meta.runtime_workspace_roots": "target",
   "session_meta.originator": "exemplar",
   "session_meta.source": "exemplar",
+  "session_meta.source.custom": "exemplar",
+  "session_meta.source.internal": "exemplar",
+  "session_meta.source.subagent": "exemplar",
+  "session_meta.source.subagent.thread_spawn": "exemplar",
+  "session_meta.source.subagent.thread_spawn.parent_thread_id": "exemplar",
+  "session_meta.source.subagent.thread_spawn.depth": "exemplar",
+  "session_meta.source.subagent.other": "exemplar",
   "session_meta.thread_source": "exemplar",
   "session_meta.model_provider": "trajectory",
   "session_meta.account_scoped": "exemplar",
@@ -534,9 +541,11 @@ function numberHistory(sorted: readonly Placed[], _pass: FinalPass): void {
     const sampled = placed.fresh
       ? sampledNumber(placed, found.numbers)
       : sampledFrom(found, placed, own, metadata.sampled_through_sequence);
+    // A kept line whose metadata names no number keeps naming none (absence carried, never defaulted).
+    const numbered = placed.fresh || metadata.history_sequence !== undefined;
     placed.line.metadata = settled({
       ...metadata,
-      history_sequence: own,
+      history_sequence: numbered ? own : undefined,
       sampled_through_sequence: sampled,
     }) as Record<string, JsonValue>;
   }
@@ -938,16 +947,20 @@ class Body {
     const usage = usageOf(step);
     const kept = extensionOf<StepExtension>(step)?.usage;
     const responseId = step.metrics?.response_id ?? this.#builder.id("resp", step);
-    const model = this.#modelFor(step);
+    // A kept record is compared with the step's own model, an absent one with an absent one (the pinned
+    // protocol permits the omission), so an untouched record goes back as read; a record rendered anew names
+    // the step's model, else the document's.
     const unchanged =
       kept !== undefined &&
       isDeepStrictEqual(usage, kept.payload.usage) &&
       responseId === kept.payload.response_id &&
-      model === kept.payload.model;
+      step.model?.name === kept.payload.model;
     if (unchanged) {
       this.#lines.put(line(TOKEN_USAGE, timestamp, jsonOf(kept.payload)), planned, KEPT);
       return;
     }
+
+    const model = this.#modelFor(step);
 
     const payload = exemplarPayload(this.#profile, TOKEN_USAGE);
     Object.assign(payload, {

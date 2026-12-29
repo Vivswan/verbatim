@@ -29,14 +29,7 @@ import type {
   StepExtension,
 } from "../harness/records.ts";
 import { blockKind, extensionOf, imageSourceOf } from "../session/util.ts";
-import {
-  compareKeys,
-  displacedOf,
-  firstKeptOrdinal,
-  type Key,
-  keptOrdinals,
-  tailsOf,
-} from "./placement.ts";
+import { compareKeys, firstKeptOrdinal, type Key, keptOrdinals, tailsOf } from "./placement.ts";
 
 const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
 const USER_ROLE_KINDS: ReadonlySet<InjectedKind> = new Set(["agents_md", "environment_context"]);
@@ -130,20 +123,6 @@ function kindsByText(step: Step): (InjectedKind | undefined)[] {
       baseText: undefined,
     });
   });
-}
-
-/**
- * The block kind of each content part as the reader will read it back: kindsByText where the text is written as
- * an input_text element (inputTexts), none for a text written as an output_text, which the reader reads as a
- * text whatever it says. Compaction retention and the request derivation read the blocks from this.
- */
-export function injectedKinds(step: Step): (InjectedKind | undefined)[] {
-  const inputs = inputTexts(step);
-  const kinds = kindsByText(step);
-
-  return (step.content ?? []).map((part, i) =>
-    part.type === "text" && !inputs.has(part) ? undefined : kinds[i],
-  );
 }
 
 /**
@@ -288,26 +267,6 @@ function elementTypes(
 
     return isJsonObject(kept) ? kept.type : TEXT_TYPE_BY_ROLE[slot.role];
   });
-}
-
-/**
- * The text parts of a step the writer writes as input_text elements, which alone the reader reads a block or the
- * base from: a kept input_text element the part goes back as, or a text rendered anew under the person's or the
- * harness's role; a kept output_text element goes back as it is, and a text the model's role renders is one.
- */
-export function inputTexts(step: Step): ReadonlySet<ContentPart> {
-  const kept = extensionOf<StepExtension>(step)?.items ?? [];
-  const inputs = new Set<ContentPart>();
-  for (const slot of planItems(step).items) {
-    if (slot.kind !== "message") continue;
-
-    const types = elementTypes(slot, kept);
-    for (const [i, { part }] of slot.parts.entries()) {
-      if (part.type === "text" && types[i] === "input_text") inputs.add(part);
-    }
-  }
-
-  return inputs;
 }
 
 /** The kept message a part names, when it names one. */
@@ -569,6 +528,40 @@ export function planItems(step: Step): StepPlan {
   return { items: all, outputs, retainedOrder: retainedOrderOf(step, all, outputs) };
 }
 
+/**
+ * The text parts of a step the writer writes as input_text elements, which alone the reader reads a block or the
+ * base from: a kept input_text element the part goes back as, or a text rendered anew under the person's or the
+ * harness's role; a kept output_text element goes back as it is, and a text the model's role renders is one.
+ */
+export function inputTexts(step: Step): ReadonlySet<ContentPart> {
+  const kept = extensionOf<StepExtension>(step)?.items ?? [];
+  const inputs = new Set<ContentPart>();
+  for (const slot of planItems(step).items) {
+    if (slot.kind !== "message") continue;
+
+    const types = elementTypes(slot, kept);
+    for (const [i, { part }] of slot.parts.entries()) {
+      if (part.type === "text" && types[i] === "input_text") inputs.add(part);
+    }
+  }
+
+  return inputs;
+}
+
+/**
+ * The block kind of each content part as the reader will read it back: kindsByText where the text is written as
+ * an input_text element (inputTexts), none for a text written as an output_text, which the reader reads as a
+ * text whatever it says. Compaction retention and the request derivation read the blocks from this.
+ */
+export function injectedKinds(step: Step): (InjectedKind | undefined)[] {
+  const inputs = inputTexts(step);
+  const kinds = kindsByText(step);
+
+  return (step.content ?? []).map((part, i) =>
+    part.type === "text" && !inputs.has(part) ? undefined : kinds[i],
+  );
+}
+
 /** The writer's cursor: a kept line lands at its ordinal, a fresh one right after the cursor, which both move. */
 class Cursor {
   #key: Key = { major: 0, minor: 0 };
@@ -602,7 +595,6 @@ class Planner {
   readonly #cursor = new Cursor();
   readonly #steps: readonly Step[];
   readonly #tails: readonly number[];
-  readonly #displaced: readonly boolean[];
   readonly #maxKept: number;
   readonly #firstKeptTurn: number | undefined;
   #order = 0;
@@ -620,7 +612,6 @@ class Planner {
     );
     this.#firstKeptTurn = turnContexts.length === 0 ? undefined : Math.min(...turnContexts);
     this.#tails = tailsOf(steps, turnContexts, this.#maxKept);
-    this.#displaced = displacedOf(steps);
   }
 
   /** The lines before the body: session_meta, then the kept context lines at their ordinals. */
@@ -637,7 +628,7 @@ class Planner {
   /** One step's lines, in writing order. */
   step(position: number): PlannedLine[] {
     const step = this.#steps[position] as Step;
-    const moved = this.#displaced[position] === true;
+    const moved = this.#displaced(step);
     const lines =
       step.compaction === undefined
         ? this.#response(step, position, moved)
@@ -647,6 +638,17 @@ class Planner {
     }
 
     return lines;
+  }
+
+  // A kept step is displaced when the cursor passed its first kept line (the cursor is never behind a line
+  // placed): the trajectory moved it before a kept step that preceded it in the file, gave it the ordinal of one,
+  // put a fresh step before it, or an earlier step's kept lines reach past its own; its kept ordinals would put
+  // its lines before lines already placed, or its fresh turn after its own lines, so it is placed by the cursor,
+  // like a fresh step.
+  #displaced(step: Step): boolean {
+    const first = firstKeptOrdinal(step);
+
+    return first !== undefined && this.#cursor.major() >= first;
   }
 
   #placed<T extends object>(ordinal: number | undefined, line: T): T & Placed {
@@ -720,37 +722,6 @@ function withoutEmptyTurns(sorted: readonly PlannedLine[]): PlannedLine[] {
   });
 }
 
-/**
- * The plan of the body for `steps` beside the kept `context` lines: session_meta first, the context lines at
- * their ordinals, then each step in order. A kept step in its file order anchors just before its first kept line
- * and afterwards moves the cursor past its turn's tail; a displaced kept step (one the trajectory moved before a
- * kept step that preceded it in the file) lands by the cursor like a fresh one. A step's lines are its items,
- * its usage record when it counts, then its outputs, each at its kept ordinal while the step keeps its file
- * order, else after the cursor. The lines sort by key, a context line before a step's line at one ordinal, and
- * the empty turns go; the plan is then read again without the turn contexts it removed, until none goes, so the
- * placement is the one the document without those lines gets. A context line's `index` is its place as given.
- */
-export function planLines(steps: readonly Step[], context: readonly ContextLine[]): Plan {
-  let kept = context.map((line, index) => ({ line, index }));
-  for (;;) {
-    const plan = planOnce(
-      steps,
-      kept.map(({ line }) => line),
-    );
-    const placed = new Set(
-      plan.lines.flatMap((line) => (line.kind === "context" ? [line.index] : [])),
-    );
-    if (placed.size === kept.length) {
-      return withIndexes(
-        plan,
-        kept.map(({ index }) => index),
-      );
-    }
-
-    kept = kept.filter((_entry, i) => placed.has(i));
-  }
-}
-
 // The plan's context lines under the indexes `origin` gives them.
 function withIndexes(plan: Plan, origin: readonly number[]): Plan {
   const mapped = new Map(
@@ -783,6 +754,37 @@ function planOnce(steps: readonly Step[], context: readonly ContextLine[]): Plan
     lines: sorted.filter((line) => kept.has(line)),
     byStep: byStep.map((own) => own.filter((line) => kept.has(line))),
   };
+}
+
+/**
+ * The plan of the body for `steps` beside the kept `context` lines: session_meta first, the context lines at
+ * their ordinals, then each step in order. A kept step in its file order anchors just before its first kept line
+ * and afterwards moves the cursor past its turn's tail; a displaced kept step (one a line of a step before it
+ * reached, see the planner) lands by the cursor like a fresh one. A step's lines are its items, its usage record
+ * when it counts, then its outputs, each at its kept ordinal while the step keeps its file order, else after the
+ * cursor. The lines sort by key, a context line before a step's line at one ordinal, and the empty turns go; the
+ * plan is then read again without the turn contexts it removed, until none goes, so the placement is the one the
+ * document without those lines gets. A context line's `index` is its place as given.
+ */
+export function planLines(steps: readonly Step[], context: readonly ContextLine[]): Plan {
+  let kept = context.map((line, index) => ({ line, index }));
+  for (;;) {
+    const plan = planOnce(
+      steps,
+      kept.map(({ line }) => line),
+    );
+    const placed = new Set(
+      plan.lines.flatMap((line) => (line.kind === "context" ? [line.index] : [])),
+    );
+    if (placed.size === kept.length) {
+      return withIndexes(
+        plan,
+        kept.map(({ index }) => index),
+      );
+    }
+
+    kept = kept.filter((_entry, i) => placed.has(i));
+  }
 }
 
 /** The reader's open response: whether an output or a usage record has arrived for it. */

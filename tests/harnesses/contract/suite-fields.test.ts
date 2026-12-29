@@ -15,10 +15,7 @@ import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { unsupportedFields as antigravityFields } from "../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory as writeAntigravity } from "../../../src/harnesses/antigravity/session/write.ts";
 import { unsupportedFields as claudeCodeFields } from "../../../src/harnesses/claude-code/session/unsupported.ts";
-import {
-  mainTrajectoryOf,
-  writeSession as writeClaudeCode,
-} from "../../../src/harnesses/claude-code/session/write.ts";
+import { writeSession as writeClaudeCode } from "../../../src/harnesses/claude-code/session/write.ts";
 import { unsupportedFields as codexFields } from "../../../src/harnesses/codex/session/unsupported.ts";
 import { write as writeCodex } from "../../../src/harnesses/codex/session/write.ts";
 import {
@@ -52,8 +49,7 @@ const PLUGINS: Readonly<Record<string, Plugin>> = {
     write: (document, placement) => writeCodex(document, CODEX_PROFILE, placement),
   },
   "claude-code": {
-    validate: (document) =>
-      claudeCodeFields(document, mainTrajectoryOf(document), WORKSPACE, new Map()),
+    validate: (document) => claudeCodeFields(document, WORKSPACE, new Map()),
     write: async (document, placement) => writeClaudeCode(document, claudeCodeProfile(), placement),
   },
   antigravity: {

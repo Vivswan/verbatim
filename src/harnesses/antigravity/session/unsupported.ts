@@ -155,6 +155,8 @@ const NOT_UTF8 =
 const NOT_A_RECORD = "no record agy's store gave back";
 const EMPTIED_RECORD =
   "no record agy's reader wrote: a message in it is emptied of every key, which the reader never gives back, and the step renders anew, so the writer would replace the record in silence";
+const EMPTIED_HEADER_RECORD =
+  "no record agy's reader wrote: a message in it is emptied of every key, which the reader never gives back, and the header renders anew from the exemplar, so the writer would replace the record in silence";
 const READ_BACK =
   "agy's reader would not give it back as given: the wire or the reader's rendering drops or reshapes it";
 const RETAINED_RESULT =
@@ -437,8 +439,9 @@ function within(path: string, owner: string): boolean {
 
 // Verbatim's own namespace on a record, held to what agy's reader writes there, since the writer carries nothing
 // else of it: on a record the reader never marks the entry goes whole; where it writes keys (`marks`), a key past
-// them goes by its path, and a mark given another value than the reader's own goes too, since the reader's would
-// stand in for it. No other rule sees under this namespace, so the writer would otherwise drop it in silence.
+// them goes by its path, a mark with the reader's own keys given another value (or one missing) goes whole, since
+// the reader's would stand in for it, and a key past the mark's own goes by its path, the mark kept. No other rule
+// sees under this namespace, so the writer would otherwise drop it in silence.
 function refuseVerbatim(
   out: Out,
   owner: Extensible,
@@ -459,9 +462,23 @@ function refuseVerbatim(
   }
   for (const [key, value] of Object.entries(own)) {
     if (!Object.hasOwn(marks, key)) refuseField(out, [...under, key], PAST_MARKS);
-    else if (marks[key] !== undefined && !isDeepStrictEqual(value, marks[key])) {
-      refuseField(out, [...under, key], OWN_MARK);
-    }
+    else if (marks[key] !== undefined) refuseMark(out, [...under, key], value, marks[key]);
+  }
+}
+
+// One mark the reader writes with a value of its own (the header's harness, a system text's injected kind): the
+// reader's keys given another value, or missing, take the mark whole; a key past them goes by its path.
+function refuseMark(out: Out, at: readonly FieldKey[], value: JsonValue, mark: JsonValue): void {
+  if (
+    !isJsonObject(mark) ||
+    !isJsonObject(value) ||
+    Object.keys(mark).some((own) => !isDeepStrictEqual(value[own], mark[own]))
+  ) {
+    refuseField(out, at, OWN_MARK);
+    return;
+  }
+  for (const extra of Object.keys(value)) {
+    if (!Object.hasOwn(mark, extra)) refuseField(out, [...at, extra], PAST_MARKS);
   }
 }
 
@@ -1227,7 +1244,7 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
     !unchangedHeader(left, kept as unknown as Conversation) &&
     emptiedMessage(kept)
   ) {
-    refuseField(out, [...at, ...RECORD], EMPTIED_RECORD);
+    refuseField(out, [...at, ...RECORD], EMPTIED_HEADER_RECORD);
   }
   const others: Out = [];
   for (const [index, entry] of document.trajectories.entries()) {

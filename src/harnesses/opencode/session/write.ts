@@ -1094,7 +1094,9 @@ function projectField<T extends string | number | null>(
   return value === undefined ? null : (value as T);
 }
 
-// The project row for the workspace: the one already there, else the root's recorded project over the exemplar.
+// The project row for the workspace: the one already there, else the root's recorded project over the exemplar,
+// under the id it was read with where the workspace is the directory it recorded (the row as read, byte for
+// byte), and under a digest of the workspace where the placement names another directory.
 function projectRow(
   db: DatabaseSync,
   profile: Profile,
@@ -1108,8 +1110,28 @@ function projectRow(
 
   const exemplar = exemplarOf(profile, "project");
   const now = Date.now();
+  // The recorded id stands only while no row of the destination holds it for another directory (one for this
+  // directory was found above), since the store keys a project by its id.
+  const recorded = kept.worktree === workspace && typeof kept.id === "string" ? kept.id : undefined;
+  const taken =
+    recorded !== undefined &&
+    db.prepare("SELECT id FROM project WHERE id = ?").get(recorded) !== undefined;
+  const id =
+    recorded !== undefined && !taken
+      ? recorded
+      : createHash("sha1").update(workspace).digest("hex");
+  // The id the writer would give the workspace held by a row for another directory is the destination's state,
+  // named before the store's own constraint would.
+  const held = db.prepare("SELECT worktree FROM project WHERE id = ?").get(id) as
+    | { worktree: string }
+    | undefined;
+  if (held !== undefined) {
+    throw new Error(
+      `${HARNESS_NAME} refuses the project for ${workspace}: project id ${id} is already in the store under worktree ${held.worktree}`,
+    );
+  }
   const row: ProjectRow = {
-    id: createHash("sha1").update(workspace).digest("hex"),
+    id,
     worktree: workspace,
     vcs: projectField(kept, exemplar, "vcs"),
     name: projectField(kept, exemplar, "name"),

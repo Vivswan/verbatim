@@ -9,6 +9,11 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../../src/atif/document/records.ts";
+import {
+  HARNESS_NAME,
+  INJECTED_SYSTEM_MESSAGE,
+  STORE_VERSION,
+} from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
@@ -30,6 +35,7 @@ import {
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
+  plantedKey,
 } from "../../census/namespace-census.ts";
 import { atifFields, shaped } from "../../contract/atif-schema.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
@@ -225,6 +231,37 @@ const PAYLOADS: readonly (readonly [string, (root: TrajectoryWithSteps) => strin
       marked(root.trajectory, { ...own, harness: { name: "other", version: "1" } });
 
       return `${MARKED}.harness`;
+    },
+  ],
+  [
+    "the header, its harness missing a key",
+    (root) => {
+      const own = root.trajectory.extensions?.[VERBATIM] as JsonObject;
+      marked(root.trajectory, { ...own, harness: { name: HARNESS_NAME } });
+
+      return `${MARKED}.harness`;
+    },
+  ],
+  [
+    "the header, its harness with a key past the reader's own",
+    (root) => {
+      const own = root.trajectory.extensions?.[VERBATIM] as JsonObject;
+      marked(root.trajectory, {
+        ...own,
+        harness: { name: HARNESS_NAME, version: STORE_VERSION, x: 1 },
+      });
+
+      return `${MARKED}.harness.x`;
+    },
+  ],
+  [
+    "the harness's text, its mark with a key past the reader's own",
+    (root) => {
+      marked(root.steps[SYSTEM]?.content?.[0] as Extensible, {
+        injected: { kind: INJECTED_SYSTEM_MESSAGE, x: 1 },
+      });
+
+      return `steps[${SYSTEM}].content[0].${MARKED}.injected.x`;
     },
   ],
   [
@@ -1382,7 +1419,11 @@ test.each(
     owner.extensions = { [VERBATIM]: payload };
     const target = namespacePath(path === "" ? "extensions" : `${path}.extensions`);
     const named = unsupportedFields(document).map((refused) => refused.path);
-    expect([holder, coveredBy(named, target), named]).toEqual([holder, true, named]);
+    expect([holder, coveredBy(named, target, plantedKey(payload)), named]).toEqual([
+      holder,
+      true,
+      named,
+    ]);
     expectOnePass(unsupportedFields, document, `${holder} ${name}`);
   });
 });

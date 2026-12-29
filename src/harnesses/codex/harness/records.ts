@@ -32,6 +32,24 @@ export interface BaseInstructions {
  * started records its base instructions here and as its first developer item; a thread started from a seeded line
  * records them nowhere, Codex sending its prompt on each turn without storing it.
  */
+/** A sub-agent's source as the pinned `SubAgentSource` serializes it: a plain variant, a spawn with its parent thread and depth, or another named source. */
+export type SubAgentSource =
+  | string
+  | {
+      readonly thread_spawn: {
+        readonly parent_thread_id: string;
+        readonly depth: number;
+      } & JsonObject;
+    }
+  | { readonly other: string };
+
+/** The thread's source as the pinned `SessionSource` serializes it: a plain string, or the tagged object of a custom, internal, or sub-agent source. */
+export type SessionSource =
+  | string
+  | { readonly custom: string }
+  | { readonly internal: string }
+  | { readonly subagent: SubAgentSource };
+
 export interface SessionMeta {
   readonly id: string;
   readonly session_id: string;
@@ -40,7 +58,7 @@ export interface SessionMeta {
   readonly runtime_workspace_roots: readonly string[];
   readonly originator: string;
   readonly cli_version: string;
-  readonly source: string;
+  readonly source: SessionSource;
   readonly thread_source: string;
   readonly model_provider: string;
   readonly history_mode: string;

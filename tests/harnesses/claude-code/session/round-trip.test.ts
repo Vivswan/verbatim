@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import permutations from "just-permutations";
-import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
   Step,
@@ -46,6 +46,11 @@ import {
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])]);
 }
+
+const LAYOUT =
+  "the instructions attachment renders its parts in its record's fragments, a text per bare string and a block per block of its kind, which the parts left do not fill";
+const RENDERED_UNFILLED =
+  "the fragments render parts the step leaves none for, so the row writes unrendered";
 
 // The foreign fixture names no image, so its document travels with no blobs.
 function foreignDocument(): SessionDocument {
@@ -777,8 +782,7 @@ test.each(PARENTED_CASES)(
   "a continuation and its subagent write the subagent as the session in one pass, %s",
   async (name, edit, also) => {
     const given = edit(parented());
-    const walk = (document: AtifTrajectory) =>
-      unsupportedFields(document, rootTrajectory(document), WORKSPACE, given.blobs);
+    const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
     await withScratch((home) => {
       const refused = refusedFields(() =>
         writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
@@ -952,7 +956,7 @@ test.each([
       );
       expect(refused.map((field) => field.path)).toEqual(["steps[1].metrics"]);
       const { reduced } = expectOnePass(
-        (document) => unsupportedFields(document, rootTrajectory(document), WORKSPACE, new Map()),
+        (document) => unsupportedFields(document, WORKSPACE, new Map()),
         partial.trajectory,
         "partial metrics",
       );
@@ -1156,11 +1160,6 @@ test("the request index survives an edit the composition still answers for and g
     expect(requestsIn(deleted.paths[0] ?? "")).toBe(0);
   });
 });
-
-const LAYOUT =
-  "the instructions attachment renders its parts in its record's fragments, a text per bare string and a block per block of its kind, which the parts left do not fill";
-const RENDERED_UNFILLED =
-  "the fragments render parts the step leaves none for, so the row writes unrendered";
 
 test("an attachment the harness rendered as blocks keeps a block that is not text while the step is unchanged, and refuses the content whole, its layout with it, when the step gains a part", async () => {
   const INSTRUCTIONS_ROW = "00000000-0000-4000-8000-000000000004";

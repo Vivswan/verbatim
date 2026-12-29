@@ -67,21 +67,3 @@ export function tailsOf(
     return boundary === undefined ? maxKept : boundary - 1;
   });
 }
-
-/**
- * A kept step is displaced when the trajectory moved it before a kept step that preceded it in the file: its
- * kept ordinals would put it back, so it is placed by the cursor instead, like a fresh step.
- */
-export function displacedOf(steps: readonly Step[]): boolean[] {
-  let last = -1;
-
-  return steps.map((step) => {
-    const first = firstKeptOrdinal(step);
-    if (first === undefined) return false;
-    if (first < last) return true;
-
-    last = Math.max(...keptOrdinals(step));
-
-    return false;
-  });
-}

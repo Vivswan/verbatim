@@ -332,6 +332,36 @@ test("a document no drop makes writable exits 1 with the writer's message, nothi
   expect(existsSync(home)).toBe(false);
 });
 
+// The example's store names a session's file by the id the document's session goes by: one that is not one path
+// segment is a document no drop makes writable, so it is the example writer's own error and exits 1 on both paths,
+// never the locator's plain error, which would exit 2 as if the invocation were at fault.
+test.each([
+  { way: "as given", flags: [] },
+  { way: "with --drop-unsupported", flags: ["--drop-unsupported"] },
+])(
+  "a root trajectory id that is not one path segment, with no session record, exits 1 with the example writer's message, nothing written: $way",
+  async ({ way, flags }) => {
+    const given = readAtifFile(fx.atif("fresh")).document;
+    const [root, ...rest] = given.trajectories;
+    if (root === undefined) throw new Error("the fresh fixture has no trajectory");
+
+    const nested = { ...given, trajectories: [{ ...root, trajectory_id: "team/run" }, ...rest] };
+    const tag = way.replace(/\W+/g, "-");
+    const path = join(fx.work, `nested-root-${tag}.atif.jsonl`);
+    await writeFile(path, writeAtifV2(nested));
+    const home = join(fx.work, `home-nested-${tag}`);
+
+    const outcome = await verbatim("to", "example", "--atif", path, "--home", home, ...flags);
+    expect([outcome.code, outcome.stdout, outcome.stderr]).toEqual([
+      1,
+      "",
+      'verbatim to: example cannot write trajectories[0].trajectory_id: the session id "team/run" is not one path segment of plain characters; the store names the session\'s file by it\n',
+    ]);
+    expect(existsSync(home)).toBe(false);
+  },
+  30_000,
+);
+
 // The document is read before the harness's profile is looked up, so the unwritable document is the refusal
 // even where no profile has been fetched for the harness: the run gets an empty cache of its own.
 test("a document with no trajectory exits 1 before a missing profile is reported", async () => {
@@ -414,6 +444,7 @@ test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.4
       expect(homes.some((home) => existsSync(home))).toBe(false);
     }
   },
+  30_000,
 );
 
 // The example's one refusal through the command: the member's compaction count is dropped and listed once, and the

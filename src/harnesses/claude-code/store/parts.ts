@@ -362,8 +362,8 @@ export function injectedKindOf(part: ContentPart): string | undefined {
 }
 
 /**
- * The kind the harness injected a step's text as, read off its text parts alone: no rule of the walk drops a text
- * part whole, so the kind the walk judges by is the one the writer sees after the drops.
+ * The kind the harness injected a step's text as, read off its text parts alone, as the writer sees them; the walk
+ * judges by the texts its own drops leave (injectedLeft there).
  */
 export function injectedOf(step: Step): string | undefined {
   return (step.content ?? [])

@@ -4,7 +4,7 @@
 // the edits and reasons more than one suite spells.
 import { expect } from "bun:test";
 import { join } from "node:path";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { isDeepStrictEqual } from "node:util";
 import type {
   Action,
   AtifTrajectory,
@@ -15,6 +15,10 @@ import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/reco
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
+import {
+  blockIdentities,
+  identityBlocksOf,
+} from "../../../../src/harnesses/claude-code/store/parts.ts";
 import {
   type SessionDocument,
   UnsupportedFieldsError,
@@ -110,7 +114,11 @@ export function withStep(
   }));
 }
 
-export function withHeader(document: SessionDocument, change: Edit<Header>, trajectory = 0) {
+export function withHeader(
+  document: SessionDocument,
+  change: Edit<Header>,
+  trajectory = 0,
+): SessionDocument {
   return withTrajectory(document, trajectory, (entry) => ({
     ...entry,
     trajectory: change(entry.trajectory),
@@ -133,6 +141,36 @@ export function stepOf(
 
 // The step and the calls of it that carry a retained record, so a record the reduced document keeps is seen to
 // come back and none is lost in silence.
+export function entriesOf(record: JsonObject): JsonObject[] {
+  return record.entries as JsonObject[];
+}
+
+/** The uuids of a step's retained rows, in entry order. */
+export function rowUuids(step: Step | undefined): unknown[] {
+  return step === undefined
+    ? []
+    : entriesOf(recordOf(step)).map((entry) => (entry.row as JsonObject).uuid);
+}
+
+// Whether the writer restores a step's record in place: a record the step kept, holding as many rows as the step
+// has blocks, each of the block's identity in order (a response), or one row (a person's or the harness's turn).
+export function recordRestoredInPlace(step: Step): boolean {
+  if (step.extensions?.[NS] === undefined || recordOf(step).entries === undefined) return false;
+
+  const entries = entriesOf(recordOf(step));
+  if (step.source !== "agent") return entries.length === 1;
+
+  const recorded = entries.map((entry) => {
+    const message = ((entry.row as JsonObject).message ?? {}) as JsonObject;
+    const [block] = Array.isArray(message.content) ? (message.content as JsonObject[]) : [];
+
+    return block ?? { type: "" };
+  });
+  const live = identityBlocksOf(step.content ?? []);
+
+  return isDeepStrictEqual(blockIdentities(live), blockIdentities(recorded as never));
+}
+
 export function recordHolders(step: Step | undefined): string[] {
   const holders = [
     ["step", step] as const,
@@ -207,10 +245,6 @@ export function without<T extends object>(object: T, key: keyof T): Omit<T, keyo
   return rest;
 }
 
-export function entriesOf(record: JsonObject): JsonObject[] {
-  return record.entries as JsonObject[];
-}
-
 export function withEntry(record: JsonObject, change: Edit<JsonObject>, index = 0): JsonObject {
   return {
     ...record,
@@ -240,8 +274,7 @@ export function byPath(fields: readonly Refusal[]): Refusal[] {
 
 export async function expectRefused({ name, edit, refused, same, back }: Case): Promise<void> {
   const given = edit(fixture());
-  const walk = (document: AtifTrajectory) =>
-    unsupportedFields(document, rootTrajectory(document), WORKSPACE, given.blobs);
+  const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch((home) => {
     const fields = refusedFields(() =>
       writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
@@ -270,6 +303,14 @@ export async function expectRefused({ name, edit, refused, same, back }: Case): 
         ),
         `${name}: retained result records restored, not re-minted`,
       ).toEqual(retained);
+      // A step whose record stands with the blocks it recorded keeps its rows' uuids on read back.
+      const kept = stepOf(reduced, same);
+      if (kept !== undefined && recordRestoredInPlace(kept)) {
+        expect(
+          rowUuids(stepOf(read, same)),
+          `${name}: retained step rows restored, not re-minted`,
+        ).toEqual(rowUuids(kept));
+      }
     }
     back?.(reduced, read);
   });

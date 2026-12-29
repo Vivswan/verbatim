@@ -317,7 +317,116 @@ const CONTROLS: readonly {
     },
     named: /^usage resp_0003: not the sum of the thread's records so far$/,
   },
+  {
+    relation: "authorship",
+    edit: "an item's authorship is a boolean",
+    fixture: "text-turn.jsonl",
+    breakIt: (lines) => {
+      metadataOf(at(lines, "response_item", 2)).client_authored = "bogus";
+    },
+    named: /^item 3 client_authored "bogus" is not a boolean$/,
+  },
 ];
+
+// A second compaction appended after the last usage record: its history the first's summary carried forward and
+// a new summary, its window the next in the chain, carrying the usage record before it whole.
+function appendSecondCompaction(lines: Line[]): void {
+  const first = at(lines, "compacted");
+  const payload = first.payload;
+  const summary = (payload.replacement_history as Record<string, unknown>[]).at(-1);
+  const entry = entriesOf(first).at(-1);
+  const usage = lines.filter((line) => line.type === "token_usage_record").at(-1);
+  if (summary === undefined || entry === undefined || usage === undefined)
+    throw new Error("a history, an entry and a usage record expected");
+
+  lines.push({
+    type: "compacted",
+    ordinal: lines.length,
+    payload: {
+      ...payload,
+      replacement_history: [summary, { ...summary, id: "msg_sum_2" }],
+      replacement_history_metadata: [
+        { ...entry },
+        { history_sequence: 9, sampled_through_sequence: 8, client_authored: false },
+      ],
+      window_number: 2,
+      previous_window_id: payload.window_id,
+      window_id: "00000000-0000-4000-8000-0000000000a7",
+      compaction_response_id: "resp_0004",
+      latest_token_usage_record: usage.payload,
+    },
+  });
+}
+
+// The absence paths: each edit leaves a file the checker passes (an absence is not a zero), and the break beside
+// it, the one the absence could mask, is still the one relation named.
+const ABSENCES: readonly {
+  readonly edit: string;
+  readonly fixture: string;
+  readonly absent: (lines: Line[]) => void;
+  readonly breakIt: (lines: Line[]) => void;
+  readonly relation: (typeof RELATIONS)[number];
+  readonly named: RegExp;
+}[] = [
+  {
+    edit: "an item line without metadata counts among the items",
+    fixture: "text-turn.jsonl",
+    absent: (lines) => {
+      delete at(lines, "response_item", 2).metadata;
+    },
+    breakIt: (lines) => {
+      metadataOf(at(lines, "response_item", 4)).history_sequence = 9;
+    },
+    relation: "history-number",
+    named: /^history_sequence 9 at item 5$/,
+  },
+  {
+    edit: "an item's absent sampled point is retained absent through a compaction",
+    fixture: "compaction.jsonl",
+    absent: (lines) => {
+      delete metadataOf(at(lines, "response_item", 1)).sampled_through_sequence;
+      delete entriesOf(at(lines, "compacted"))[0]?.sampled_through_sequence;
+    },
+    breakIt: (lines) => {
+      const [entry] = entriesOf(at(lines, "compacted"));
+      if (entry !== undefined) entry.sampled_through_sequence = 0;
+    },
+    relation: "history-retained",
+    named: /carries 2\/0\/false, its line 2\/undefined\/false$/,
+  },
+  {
+    edit: "a prior entry without a sampled point is carried without one into a second compaction",
+    fixture: "compaction.jsonl",
+    absent: (lines) => {
+      delete entriesOf(at(lines, "compacted")).at(-1)?.sampled_through_sequence;
+      appendSecondCompaction(lines);
+    },
+    breakIt: (lines) => {
+      const [entry] = entriesOf(at(lines, "compacted", 1));
+      if (entry !== undefined) entry.sampled_through_sequence = 5;
+    },
+    relation: "history-retained",
+    named: /carries 6\/5\/false, its line 6\/undefined\/false$/,
+  },
+];
+
+test.each(ABSENCES.map((control) => [control.edit, control] as const))(
+  "an absence the checker takes, the break beside it still named: %s",
+  (_edit, control) => {
+    const lines = linesOf(control.fixture);
+    control.absent(lines);
+
+    expect(brokenInvariants(lines, firstWindowOf(lines))).toEqual([]);
+
+    control.breakIt(lines);
+    const findings = brokenInvariants(lines, firstWindowOf(lines));
+    const relations = findings.map((message) => message.slice(0, message.indexOf(": ")));
+    const details = findings.map((message) => message.slice(message.indexOf(": ") + 2));
+
+    expect(new Set(relations)).toEqual(new Set([control.relation]));
+    expect(details.some((detail) => control.named.test(detail))).toBe(true);
+  },
+);
 
 test.each(CONTROLS.map((control) => [control.edit, control] as const))(
   "broken alone, the checker names it: %s",

@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateIn } from "@thi.ng/paths";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -43,6 +42,7 @@ import {
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
+  plantedKey,
 } from "../../census/namespace-census.ts";
 import {
   type AtifField,
@@ -542,13 +542,24 @@ function fieldMutations(step: Step, at: number, index: number): Mutation[] {
           ? { ...omit(path), unsupported: [own] }
           : omit(path);
       }),
-    // The boundary row writes the trigger and both token counts, so a compaction short of one has no row, whole.
+    // The boundary row writes the trigger and both token counts, so a compaction short of one has no row, whole;
+    // one without its summary writes no summary row, so a retained summary entry goes by its path.
     ...paths
       .filter((path) => path[0] === "compaction")
-      .map(
-        (path): Mutation =>
-          path[1] === "summary" ? omit(path) : { ...omit(path), unsupported: [own] },
-      ),
+      .map((path): Mutation => {
+        if (path[1] !== "summary") return { ...omit(path), unsupported: [own] };
+
+        const summaryEntry = (recordBehind(step)?.entries.length ?? 0) > 1;
+
+        return summaryEntry
+          ? {
+              ...omit(path),
+              unsupported: [
+                `${own}.extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[1]`,
+              ],
+            }
+          : omit(path);
+      }),
     ...paths.filter((path) => path[0] === "actions" && path[2] === "errored").map(omit),
     ...paths.filter((path) => path.length === 1 && TIMED.has(String(path[0]))).map(omit),
     ...paths.filter((path) => path[0] === "actions" && path[2] === "end_time").map(omit),
@@ -2223,8 +2234,7 @@ function stripped(
 
   // The one-pass contract: the refusal is the walk's own first pass, nothing in it under another path, and what
   // it named, dropped, leaves nothing it refuses and a document the writer writes.
-  const walk = (reduced: AtifTrajectory) =>
-    unsupportedFields(reduced, rootTrajectory(reduced), WORKSPACE, document.blobs);
+  const walk = (reduced: AtifTrajectory) => unsupportedFields(reduced, WORKSPACE, document.blobs);
   const { paths: own, reduced } = expectOnePass(walk, document.trajectory, outcome.error.message);
   expect(own, "the walk named a path twice").toEqual([...new Set(own)]);
   expect(own.toSorted()).toEqual([...paths].toSorted());
@@ -2616,10 +2626,10 @@ test("a payload under verbatim's namespace is named at every holder kind the sch
       const document = withNamespacePayload(site, payload);
       const target = namespacePath(extensionsPathOf(site));
       const walk = (reduced: AtifTrajectory) =>
-        unsupportedFields(reduced, rootTrajectory(reduced), WORKSPACE, document.blobs);
+        unsupportedFields(reduced, WORKSPACE, document.blobs);
       const { paths } = expectOnePass(walk, document.trajectory, `${site.field.path}: ${label}`);
 
-      return coveredBy(paths, target) ? [] : [`${site.field.path}: ${label}`];
+      return coveredBy(paths, target, plantedKey(payload)) ? [] : [`${site.field.path}: ${label}`];
     }),
   );
 
@@ -2627,7 +2637,6 @@ test("a payload under verbatim's namespace is named at every holder kind the sch
 });
 
 test("an empty extensions map under a modified_fields entry named arguments is covered on pass one", () => {
-  const walk = (reduced: AtifTrajectory) =>
-    unsupportedFields(reduced, rootTrajectory(reduced), WORKSPACE, read.blobs);
+  const walk = (reduced: AtifTrajectory) => unsupportedFields(reduced, WORKSPACE, read.blobs);
   expectCoveredByPosition(walk, read.trajectory);
 });

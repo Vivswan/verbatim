@@ -78,6 +78,14 @@ function ownerPath(owner: Owner): string {
   return `trajectories[${owner.sidechain}]`;
 }
 
+/** The main step the record's owner is on, none for a sidechain's record. */
+function ownerStep(owner: Owner): number | undefined {
+  if ("step" in owner) return owner.step;
+  if ("action" in owner) return owner.action[0];
+
+  return undefined;
+}
+
 function recordCase({ name, owner, change, fault, also = [] }: RecordCase): Case {
   const edit = (document: SessionDocument): SessionDocument => {
     if ("step" in owner) {
@@ -107,14 +115,6 @@ function recordCase({ name, owner, change, fault, also = [] }: RecordCase): Case
     refused: [whole, ...also],
     ...(step === undefined ? {} : { same: [0, step] as const }),
   };
-}
-
-/** The main step the record's owner is on, none for a sidechain's record. */
-function ownerStep(owner: Owner): number | undefined {
-  if ("step" in owner) return owner.step;
-  if ("action" in owner) return owner.action[0];
-
-  return undefined;
 }
 
 const PERSON = { step: 8 } as const;

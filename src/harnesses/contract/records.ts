@@ -926,10 +926,18 @@ function isUnder(keys: readonly FieldKey[], ancestor: readonly FieldKey[]): bool
 }
 
 // Name a field whole, by its grammar keys, and take out of `out` what the earlier rules named beneath it, so no
-// path sits under another.
-function refuseAbove(out: UnsupportedField[], ancestor: readonly FieldKey[], why: string): void {
+// path sits under another; both spellings are read through the document (documentKeys), so a path a writer spelled
+// with the root's explicit `trajectories[k]` folds under the root's bare name all the same.
+function refuseAbove(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  ancestor: readonly FieldKey[],
+  why: string,
+): void {
+  const wanted = documentKeys(document, fieldPath(...ancestor));
   for (let i = out.length - 1; i >= 0; i--) {
-    if (isUnder(fieldKeys((out[i] as UnsupportedField).path), ancestor)) out.splice(i, 1);
+    if (isUnder(documentKeys(document, (out[i] as UnsupportedField).path), wanted))
+      out.splice(i, 1);
   }
   refuseField(out, ancestor, why);
 }
@@ -953,7 +961,7 @@ export function refuseDerived(out: UnsupportedField[], document: AtifTrajectory)
     for (const key of DERIVED_HEADER) {
       const declared = entry.trajectory[key];
       if (declared !== undefined && !isDeepStrictEqual(declared, derived[index]?.[key])) {
-        refuseAbove(out, [...at, key], DERIVED);
+        refuseAbove(out, document, [...at, key], DERIVED);
       }
     }
   }
@@ -1011,7 +1019,9 @@ function extensionsAt(keys: readonly FieldKey[], root: LeafRoot): boolean {
 }
 
 // A payload under a namespace of such a map that is no record, or an empty one, named by the namespace's path
-// unless already named; undefined where the payload is a record with a key, which the walk goes on into.
+// unless already named; undefined where the payload is a record with a key, which the walk goes on into. Every
+// namespace is judged, not verbatim's alone: no reader gives such a payload back under any namespace at the
+// document's own records (foreign namespaces a writer does not carry are named whole before this walk runs).
 function namespaceFault(payload: unknown): string | undefined {
   if (!isJsonObject(payload)) return NON_RECORD_NAMESPACE;
 

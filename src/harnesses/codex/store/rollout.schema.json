@@ -96,7 +96,80 @@
               "type": "string"
             },
             "source": {
-              "type": "string"
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": ["cli", "vscode", "exec", "mcp", "unknown"]
+                },
+                {
+                  "type": "object",
+                  "required": ["custom"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "custom": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["internal"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "internal": {
+                      "type": "string",
+                      "enum": ["memory_consolidation", "guardian"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["subagent"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "subagent": {
+                      "oneOf": [
+                        {
+                          "type": "string",
+                          "enum": ["review", "compact", "memory_consolidation"]
+                        },
+                        {
+                          "type": "object",
+                          "required": ["thread_spawn"],
+                          "additionalProperties": false,
+                          "properties": {
+                            "thread_spawn": {
+                              "type": "object",
+                              "required": ["parent_thread_id", "depth"],
+                              "properties": {
+                                "parent_thread_id": {
+                                  "type": "string",
+                                  "pattern": "^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{32}|urn:uuid:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|\\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\})$"
+                                },
+                                "depth": {
+                                  "type": "integer",
+                                  "minimum": -2147483648,
+                                  "maximum": 2147483647
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "required": ["other"],
+                          "additionalProperties": false,
+                          "properties": {
+                            "other": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
             },
             "thread_source": {
               "type": "string"
@@ -120,7 +193,8 @@
               }
             }
           }
-        }
+        },
+        "metadata": false
       }
     },
     "turnContextLine": {
@@ -170,7 +244,8 @@
               "type": "boolean"
             }
           }
-        }
+        },
+        "metadata": false
       }
     },
     "worldStateLine": {
@@ -190,7 +265,8 @@
               "type": "object"
             }
           }
-        }
+        },
+        "metadata": false
       }
     },
     "itemMetadata": {
@@ -277,7 +353,8 @@
           "then": {
             "$ref": "#/$defs/tokenCountEvent"
           }
-        }
+        },
+        "metadata": false
       }
     },
     "tokenUsageLine": {
@@ -290,7 +367,8 @@
           "type": "object",
           "$ref": "#/$defs/usageRecord",
           "required": ["response_id", "usage", "turn_token_usage", "thread_token_usage"]
-        }
+        },
+        "metadata": false
       }
     },
     "compactedLine": {
@@ -352,7 +430,8 @@
               "type": ["object", "null"]
             }
           }
-        }
+        },
+        "metadata": false
       }
     },
     "usageRecord": {

@@ -91,6 +91,65 @@ test("a session-only document is unwritable on every path, nothing created", asy
   expect(existsSync(target.home)).toBe(false);
 });
 
+// The store names a session's file by the id the document's session goes by, which the ATIF schema lets be any
+// string. One that is not one path segment no drop makes one, so the writer refuses it as its own unwritable
+// document by the field that spelled it, before anything is created; the locator's plain error would reach the
+// CLI as a usage refusal, as if the invocation and not the input were at fault.
+const NESTED_ID = "team/run";
+const NESTED_WHY = `the session id ${JSON.stringify(NESTED_ID)} is not one path segment of plain characters; the store names the session's file by it`;
+const BASE = documentWith(STEPS);
+const NESTED: readonly { spelledBy: string; trajectory: AtifTrajectory; path: string }[] = [
+  {
+    spelledBy: "the root trajectory's id, with no session record",
+    trajectory: {
+      ...BASE,
+      sessions: [],
+      trajectories: BASE.trajectories.map((entry) => ({ ...entry, trajectory_id: NESTED_ID })),
+    },
+    path: "trajectories[0].trajectory_id",
+  },
+  {
+    spelledBy: "a session record's id",
+    trajectory: {
+      ...BASE,
+      sessions: [{ type: "session", session_id: NESTED_ID, session: {} }],
+      trajectories: BASE.trajectories.map((entry) => ({ ...entry, session_id: NESTED_ID })),
+    },
+    path: "sessions[0].session_id",
+  },
+];
+
+test.each(NESTED)(
+  "an id that is not one path segment is the writer's unwritable document by the field that spelled it, nothing created: $spelledBy",
+  async ({ trajectory, path }) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
+    const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
+
+    const thrown = await write({ trajectory, blobs: new Map() }, exampleProfile(), target).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(thrown).toBeInstanceOf(UnwritableDocumentError);
+    expect((thrown as Error).message).toBe(`example cannot write ${path}: ${NESTED_WHY}`);
+    expect(existsSync(target.home)).toBe(false);
+  },
+);
+
+test("a root trajectory id that is not one path segment still writes when a session record carries a plain id", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
+  const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
+  const trajectory = {
+    ...BASE,
+    trajectories: BASE.trajectories.map((entry) => ({ ...entry, trajectory_id: NESTED_ID })),
+  };
+
+  const written = await write({ trajectory, blobs: new Map() }, exampleProfile(), target);
+
+  expect(written).toEqual({ sessionId: SESSION_ID, paths: [locate(target.home, SESSION_ID)] });
+  expect((await read(locate(target.home, SESSION_ID))).trajectory).toEqual(normalized(trajectory));
+});
+
 // The writer keeps a float literal's spelling; a reprint through JSON.parse and JSON.stringify would respell it
 // as digits the ATIF reader then refuses as an integer past 2^53.
 const FLOAT_SPELLED = [

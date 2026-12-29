@@ -6,7 +6,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -125,6 +124,10 @@ const AUDIO: ContentPart = {
   source: { uri: "https://example.com/a.wav", media_type: "audio/wav" },
 };
 const AUDIO_NO_BLOCK = "a audio part has no block in the Messages API";
+const SUMMARY_ROW_UNWRITTEN =
+  "the compaction names no summary, so its summary row is not written: the retained entry goes by its path and the boundary row stands alone";
+const RESULT_UNHELD =
+  "its result row's line stands after the row holding its call, which no retained row of the step holds, so the writer lays the result after the response rendered anew";
 const META_UNLINKED =
   "the meta file names the call that spawned the sidechain; with no such call standing the sidechain writes none, so its retained meta would be lost";
 const HARNESS_KEY =
@@ -1616,13 +1619,7 @@ const CARRIED_CASES: Case[] = [
           index === 1 ? withNamespaceKey(part, "extra", 1) : part,
         ),
       })),
-    // The part's payload is the reader's closed record, so a key past its own puts the payload out of shape.
-    refused: [
-      {
-        path: "steps[7].content[1].extensions",
-        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}]: the retained part payload is not the shape the reader wrote (extra: ${NOT_A_FIELD})`,
-      },
-    ],
+    refused: [{ path: `steps[7].content[1].extensions["${NS}"].extra`, why: NAMESPACE_KEY }],
     same: [0, 7],
   },
   // A part's payload holds what its block gives back: a data part's block comes back bare, and a key the block
@@ -2071,6 +2068,110 @@ const CARRIED_CASES: Case[] = [
       expect([step?.source, mark, row.type, row.isMeta]).toEqual(["system", "meta", "user", true]);
     },
   },
+  // A key beside the reader's own on a part goes by its path, the extras standing, as on a step or a call.
+  {
+    name: "a key of its own beside valid extras on a part",
+    edit: (document) =>
+      withStep(document, 8, (step) => ({
+        ...step,
+        content: (step.content ?? []).map((part, index) =>
+          index === 0
+            ? {
+                ...part,
+                extensions: { [NS]: { extras: { type: "text", citations: [1] }, other: 1 } },
+              }
+            : part,
+        ),
+      })),
+    refused: [{ path: `steps[8].content[0].extensions["${NS}"].other`, why: NAMESPACE_KEY }],
+    same: [0, 8],
+  },
+  // A payload out of the reader's shape goes whole, one judgment per holder: no key of it is named beside.
+  {
+    name: "a key of its own beside malformed extras on a part",
+    edit: (document) =>
+      withStep(document, 8, (step) => ({
+        ...step,
+        content: (step.content ?? []).map((part, index) =>
+          index === 0 ? { ...part, extensions: { [NS]: { extras: "bad", unknownKey: 1 } } } : part,
+        ),
+      })),
+    refused: [
+      {
+        path: "steps[8].content[0].extensions",
+        why: `${NOTHING_LEFT}; [${JSON.stringify(NS)}]: the retained part payload is not the shape the reader wrote (extras: must be object)`,
+      },
+    ],
+    same: [0, 8],
+  },
+  // A retained result row's line stands after the row holding its call; a call the step's record no longer holds
+  // (renamed) anchors nothing, so the record goes and the result is written after the response rendered anew.
+  {
+    name: "a result record of a call the response's record no longer holds",
+    edit: (document) =>
+      withStep(document, 6, (step) => ({
+        ...withAction(step, 0, (action) =>
+          withRecord(
+            { ...action, action_id: "toolu_B" },
+            withEntry(recordOf(action), (entry) => ({ ...entry, line: 4 })),
+          ),
+        ),
+        content: (step.content ?? []).map((part) =>
+          part.type === "action" ? { ...part, action_id: "toolu_B" } : part,
+        ),
+      })),
+    refused: [wholeRecord("steps[6].actions[0]", RESULT_UNHELD)],
+    same: [0, 6],
+  },
+  // A result whose time neither the step nor its call names is written at the chain's, not the step's end.
+  {
+    name: "an end on an answered response whose start and result time are both unknown",
+    edit: (document) =>
+      withStep(document, 6, ({ start_time: _start, ...step }) => ({
+        ...step,
+        end_time: "2026-03-04T09:59:59.000Z",
+        actions: (step.actions ?? []).map(({ end_time: _end, ...action }) => action),
+      })),
+    refused: [{ path: "steps[6].end_time", why: RESULT_END }],
+    back: (_reduced, back) => {
+      const step = stepOf(back, [0, 6]);
+      expect([step?.actions?.[0]?.output !== undefined, step?.end_time]).toEqual([
+        true,
+        "2026-03-04T09:00:00.000Z",
+      ]);
+    },
+  },
+  // A compaction without its summary writes no summary row: the retained entry goes by its path.
+  {
+    name: "a recorded compaction without its summary, its summary entry retained",
+    edit: (document) =>
+      withStep(document, 14, (step) => {
+        const { summary: _gone, ...compaction } = step.compaction ?? {};
+
+        return { ...step, compaction: compaction as Step["compaction"] };
+      }),
+    refused: [{ path: `${recordPath("steps[14]")}.entries[1]`, why: SUMMARY_ROW_UNWRITTEN }],
+    same: [0, 14],
+  },
+  // A record refused whole takes the entry named under it: one judgment per holder.
+  {
+    name: "a recorded compaction without its summary, its boundary row carrying another step's uuid",
+    // Step 8's user row, which the file writes first.
+    edit: (document) =>
+      withStep(document, 14, (step) => {
+        const { summary: _gone, ...compaction } = step.compaction ?? {};
+
+        return withRecord(
+          { ...step, compaction: compaction as Step["compaction"] },
+          withRow(recordOf(step), (row) => ({
+            ...row,
+            uuid: "00000000-0000-4000-8000-000000000011",
+          })),
+        );
+      }),
+    refused: [wholeRecord("steps[14]", DUPLICATE_ROWS)],
+    same: [0, 14],
+  },
   // The row kind is judged beside a person's refused compaction, not after its drop.
   {
     name: "an attachment step flipped to a user's, with a compaction of its own",
@@ -2121,6 +2222,17 @@ const CARRIED_CASES: Case[] = [
           ? { path: `${prefix}extensions["${NS}"].harness`, why: HARNESS_VALUE }
           : { path: `${prefix}extensions["${NS}"].harness.${key}`, why: HARNESS_KEY },
       ],
+      // The reader gives its own harness back on every trajectory, the sidechain still there.
+      back: (_reduced, back) => {
+        expect(back.trajectories.length).toBe(2);
+        expect(
+          (
+            back.trajectories[index as number]?.trajectory.extensions?.[NS] as
+              | JsonObject
+              | undefined
+          )?.harness,
+        ).toEqual({ name: "claude-code", version: STORE_VERSION });
+      },
     })),
   ),
   // The reader never writes empty extras, on any part kind, so a given one is the empty-map class.
@@ -2491,8 +2603,7 @@ test("a system step whose injected kind rides on an image part is refused there 
     })),
     blobs: new Map([...document.blobs, [DIGEST, BYTES]]),
   };
-  const walk = (document: AtifTrajectory) =>
-    unsupportedFields(document, rootTrajectory(document), WORKSPACE, given.blobs);
+  const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch((home) => {
     const refused = refusedFields(() =>
       writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),

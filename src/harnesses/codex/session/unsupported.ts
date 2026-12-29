@@ -64,6 +64,7 @@ import {
   writesTurnContext,
 } from "../store/plan.ts";
 import {
+  type Assignments,
   assignmentsOf,
   type Holder,
   ITEM_INDEX,
@@ -71,6 +72,7 @@ import {
   keptItemsOf,
   UNEXPRESSED_ITEM,
   unrecorded,
+  withoutRecordKey,
 } from "./assignments.ts";
 import { type RecordKind, recordFault } from "./retained.ts";
 import {
@@ -169,8 +171,6 @@ const MISMARKED =
 const OUTPUT_RECORD_UNWRITTEN =
   "an output line carries the retained output item, and this call writes none";
 const CALL_INDEX = "the item index names no kept call item; the writer would render the call anew";
-const META_METADATA =
-  "the session_meta line is built anew from the kept payload and the trajectory, and the reader keeps no metadata on it";
 const BASE_FROM_TRAJECTORY =
   "the base instructions are the trajectory's; with none in it, the writer drops the kept record's";
 const META_PROVIDER =
@@ -178,7 +178,7 @@ const META_PROVIDER =
 const REMOVED_TURN =
   "the plan removes the turn context no item follows (an empty turn), the line and every key of it";
 const USAGE_BEFORE_TURN =
-  "no turn context precedes the usage record in the plan, so no turn carries its ids, which the writer settles from the turn active at its place";
+  "no turn context precedes the usage line in the plan, so no turn carries the record's ids, which the writer settles from the turn active at its place";
 const SURPLUS_METADATA =
   "a history metadata entry past the history's items; Codex holds the two lists to one length, and the writer settles one entry per item";
 const USAGE_RECORD_UNWRITTEN =
@@ -558,33 +558,106 @@ function checkPart(
   return true;
 }
 
-// The paths the assignments name on a standing step, and the records they take whole (a call's, which requires
-// its index): judged on the parts the drops leave (survivors less byText, the mismarked as their marks' drop
-// leaves them) and the calls that stand.
+/** A standing step's assignments (assignmentsOf), with the content index of each part judged. */
+interface StepAssignments {
+  readonly own: Assignments;
+  readonly indexOf: ReadonlyMap<ContentPart, number>;
+}
+
+// The calls the custom rules alone take whole: gone with them judged, standing without.
+function customOnlyCalls(step: Step): Set<number> {
+  const without = callFates(step, false);
+
+  return new Set([...callFates(step).keys()].filter((call) => !without.has(call)));
+}
+
+// The assignments of a standing step: judged on the parts the drops leave (survivors less byText, the mismarked as
+// their marks' drop leaves them) and the calls that stand, each judged part under its content index. A call the
+// custom rules alone took stands with its marker while it is in `unsettled` (the shift reads it before those
+// rules, since a shifted call renders as a fresh function_call that carries its arguments whole), and is gone
+// otherwise.
+function stepAssignments(
+  entry: WalkedStep,
+  stepAt: readonly FieldKey[],
+  unsettled: ReadonlySet<number>,
+): StepAssignments {
+  const { step, survivors, byText, mismarked, rules } = entry;
+  const content = step.content ?? [];
+  const actions = step.actions ?? [];
+  const gone = new Set(rules.map((field) => field.path));
+  const byRules = (j: number) =>
+    gone.has(fieldPath(...stepAt, "actions")) || gone.has(fieldPath(...stepAt, "actions", j));
+  const custom = unsettled;
+  const standing = actions.flatMap((_action, j) => (custom.has(j) || !byRules(j) ? [j] : []));
+  const callOf = (part: ContentPart) =>
+    part.type === "action"
+      ? actions.findIndex((action) => action.action_id === part.action_id)
+      : -1;
+  // Judged by position, never by identity (an edit may place one part object twice): the survivors stand in
+  // content order, each taken at the position it stands at, a copy per position so the plan tells them apart.
+  let next = 0;
+  const judged = content.flatMap((part, index): [ContentPart, number][] => {
+    if (survivors[next] !== part) return custom.has(callOf(part)) ? [[{ ...part }, index]] : [];
+
+    next += 1;
+    if (byText.includes(index)) return [];
+
+    return [[mismarked.includes(index) ? withoutRecordKey(part, "injected") : { ...part }, index]];
+  });
+
+  return {
+    own: assignmentsOf(
+      step,
+      judged.map(([part]) => part),
+      standing,
+    ),
+    indexOf: new Map(judged),
+  };
+}
+
+// A kept call's index naming an item past one the drops leave unexpressed (the shift) takes the call's record:
+// the call is read without it, a fresh function_call carrying its arguments whole, and the step's own rules run
+// again. The shift is a fixed point over the custom rules: the calls they alone took are settled in order, each
+// read with the earlier ones gone and itself and the later ones standing (an earlier one gone may shift it; a
+// later one cannot), so it shifts and renders anew or is gone; with every one settled, the calls past their items
+// shift. The marking runs until no reading shifts a call, so the admission finds none. Whether any record went.
+function dropShiftedRecords(entry: WalkedStep, stepAt: readonly FieldKey[]): boolean {
+  const custom =
+    entry.step.source === "agent" ? [...customOnlyCalls(entry.step)].toSorted((a, b) => a - b) : [];
+  const shifted = custom
+    .map((_call, k) => k)
+    .concat(custom.length)
+    .map((k) => stepAssignments(entry, stepAt, new Set(custom.slice(k))).own.shifted)
+    .find((own) => own.length > 0);
+  if (shifted === undefined) return false;
+
+  const own = { shifted };
+  for (const j of own.shifted) {
+    refuseWhole(
+      entry.held,
+      [...stepAt, "actions", j, "extensions", VERBATIM_EXTENSION_NAMESPACE],
+      ITEM_SHIFT,
+    );
+  }
+  const actions = (entry.step.actions ?? []).map((action, j) =>
+    own.shifted.includes(j) ? unrecorded(action) : action,
+  );
+  entry.read = { ...entry.read, step: { ...entry.step, actions } };
+  entry.step = entry.read.step;
+  entry.rules = [];
+  Object.assign(entry, checkStep(entry.rules, entry.read, stepAt));
+
+  return true;
+}
+
+// The paths the assignments name on a standing step once the marking settled them (no call's record shifts any
+// more): each misplaced index, and each kept item no slot expresses by its path, the record whole when none is.
 function admitAssignments(
   entry: WalkedStep,
   stepAt: readonly FieldKey[],
 ): { readonly fields: Out; readonly whole: FieldKey[][] } {
-  const { step, survivors, byText, mismarked, rules } = entry;
-  const content = step.content ?? [];
-  const parts = survivors
-    .filter((part) => !byText.includes(content.indexOf(part)))
-    .map((part) => (mismarked.includes(content.indexOf(part)) ? unmarked(part) : part));
-  const indexOf = new Map(
-    parts.map((part, i) => [
-      part,
-      content.indexOf(
-        survivors.filter((own) => !byText.includes(content.indexOf(own)))[i] as ContentPart,
-      ),
-    ]),
-  );
-  const gone = new Set(rules.map((field) => field.path));
-  const standing = (step.actions ?? []).flatMap((_action, j) =>
-    gone.has(fieldPath(...stepAt, "actions")) || gone.has(fieldPath(...stepAt, "actions", j))
-      ? []
-      : [j],
-  );
-  const own = assignmentsOf(step, parts, standing);
+  const { own, indexOf } = stepAssignments(entry, stepAt, new Set());
+  const content = entry.step.content ?? [];
   const fields: Out = [];
   const record = [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE];
   for (const part of own.misplaced) {
@@ -595,26 +668,17 @@ function admitAssignments(
       ITEM_INDEX,
     );
   }
-  const whole = own.shifted.map((j) => [
-    ...stepAt,
-    "actions",
-    j,
-    "extensions",
-    VERBATIM_EXTENSION_NAMESPACE,
-  ]);
-  for (const path of whole) refuseField(fields, path, ITEM_SHIFT);
   // Every kept item unexpressed: the record goes whole, since the emptied list would leave a record without
   // its items, which is no record of the reader's.
-  const items = keptItemsOf(step);
+  const items = keptItemsOf(entry.step);
   if (items.length > 0 && own.unexpressed.length === items.length) {
-    refuseField(fields, record, UNEXPRESSED_ITEM);
-    whole.push(record);
+    refuseWhole(fields, record, UNEXPRESSED_ITEM);
 
-    return { fields, whole };
+    return { fields, whole: [record] };
   }
   for (const k of own.unexpressed) refuseField(fields, [...record, "items", k], UNEXPRESSED_ITEM);
 
-  return { fields, whole };
+  return { fields, whole: [] };
 }
 
 // The reader derives `errored` from a one-text output's exit line and from nothing else; the output it reads is
@@ -832,7 +896,7 @@ type CallFates = ReadonlyMap<number, string>;
 // name JSON would spell otherwise (the call item cannot stand without them), when no marker names it (the reader
 // gives every call a marker, in its place), or when its first marker sits before an earlier call's (the reader
 // places the calls in their markers' order); a marker naming no call, or a second for one, is checkParts's own.
-function callFates(step: Step): CallFates {
+function callFates(step: Step, custom = true): CallFates {
   const actions = step.actions ?? [];
   const calls = new Map<number, string>();
   const seen = new Set<number>();
@@ -850,7 +914,7 @@ function callFates(step: Step): CallFates {
   });
   const whole = (call: number, action: Action): string | undefined => {
     if (![action.action_id, action.name].every(isSpelled)) return `the id or name ${UNSPELLED}`;
-    if (customInputGone(action, step)) return NO_CUSTOM_INPUT;
+    if (custom && customInputGone(action, step)) return NO_CUSTOM_INPUT;
 
     return seen.has(call) ? undefined : UNMARKED_ACTION;
   };
@@ -1061,16 +1125,16 @@ function readBackSource(
 // a text the reader derives a mark from (derivable) that is the base text.
 function baseByText(
   step: Step,
-  survivors: readonly ContentPart[],
+  left: readonly (readonly [ContentPart, number])[],
   baseText: string | undefined,
 ): number[] {
   if (step.source === "agent" || baseText === undefined) return [];
 
-  const inputs = inputTexts({ ...step, content: survivors });
+  const inputs = inputTexts({ ...step, content: left.map(([part]) => part) });
 
-  return survivors.flatMap((part) =>
+  return left.flatMap(([part, index]) =>
     part.type === "text" && !marked(part) && derivable(step, part, inputs) && part.text === baseText
-      ? [(step.content ?? []).indexOf(part)]
+      ? [index]
       : [],
   );
 }
@@ -1108,18 +1172,6 @@ function markGivenBack(
   return (
     blockKind({ assistant: false, retained: false, text: part.text, baseText: undefined }) === kind
   );
-}
-
-// A part as the drop of its mark leaves it: its record without the mark, gone when the mark was all of it.
-function unmarked(part: ContentPart): ContentPart {
-  const { [VERBATIM_EXTENSION_NAMESPACE]: own, ...others } = part.extensions ?? {};
-  const { injected: _mark, ...record } = (own ?? {}) as PartExtension;
-  const kept =
-    Object.keys(record).length === 0
-      ? others
-      : { ...others, [VERBATIM_EXTENSION_NAMESPACE]: record };
-
-  return { ...part, extensions: Object.keys(kept).length === 0 ? undefined : kept } as ContentPart;
 }
 
 // Whether the reader derives a mark (a block's, or the base) from a part's text, the one notion the reader's
@@ -1239,9 +1291,6 @@ function checkKeptRecord(out: Out, document: AtifTrajectory, id: string): KeptRo
   if (data.rollout.file !== undefined && isUnlistableName(data.rollout.file)) {
     refuseField(out, [...rollout, "file"], UNLISTABLE_NAME);
   }
-  if ("metadata" in data.rollout.meta) {
-    refuseField(out, [...rollout, "meta", "metadata"], META_METADATA);
-  }
 
   return { index, data };
 }
@@ -1283,18 +1332,19 @@ function checkKeptProvider(
   refuseField(out, [...meta, "model_provider"], META_PROVIDER);
 }
 
-// A kept usage record no turn context precedes in the plan (kept or opened, once the empty turns are gone) has no
-// turn to carry its ids, which the writer settles from the turn active at its place: it goes by its path.
+// A usage record carries the ids of the turn active at its place: a kept context usage line that no turn context
+// precedes in the plan (the empty turns gone) goes by its path. A kept step's own usage record always has one: a
+// turn opens before a counted step outside every turn, and a step whose first kept line the lines before it
+// passed is placed after it (the plan's displacement).
 function checkUsageBeforeTurn(out: Out, rollout: KeptRollout | undefined, body: PlannedBody): void {
   if (rollout === undefined) return;
 
   const named = namedKeys(out);
   let turned = false;
   for (const line of body.plan.lines) {
-    const turn =
+    turned ||=
       line.kind === "turn_context" ||
       (line.kind === "context" && line.line.type === "turn_context");
-    turned ||= turn;
     if (turned || line.kind !== "context" || line.line.type !== "token_usage_record") continue;
 
     const j = body.lines[line.index] ?? line.index;
@@ -1333,6 +1383,20 @@ function underNamed(keys: readonly FieldKey[], named: readonly (readonly FieldKe
   );
 }
 
+// A holder named whole takes the paths beneath it (one judgment per holder): a path named under it before the
+// holder's own judgment goes with it.
+function refuseWhole(out: Out, keys: readonly FieldKey[], why: string): void {
+  const under = (field: UnsupportedField) => {
+    const own = fieldKeys(field.path);
+
+    return own.length > keys.length && keys.every((key, index) => key === own[index]);
+  };
+  for (let i = out.length - 1; i >= 0; i -= 1) {
+    if (under(out[i] as UnsupportedField)) out.splice(i, 1);
+  }
+  refuseField(out, keys, why);
+}
+
 function namedKeys(out: Out): FieldKey[][] {
   return out.map((field) => fieldKeys(field.path));
 }
@@ -1354,7 +1418,7 @@ function once(
   why: string,
 ): void {
   if (typeof id !== "string" || id === "" || underNamed(keys, seen.named)) return;
-  if (set.has(id)) refuseField(out, keys, why);
+  if (set.has(id)) refuseWhole(out, keys, why);
   set.add(id);
 }
 
@@ -1501,16 +1565,31 @@ function walkSteps(root: TrajectoryWithSteps, at: readonly FieldKey[], blobs: Bl
 // The injected marks the reader would not give back (markGivenBack), by the content index of their parts.
 function mismarkedParts(
   step: Step,
-  survivors: readonly ContentPart[],
+  left: readonly (readonly [ContentPart, number])[],
   text: string | undefined,
 ): number[] {
-  const inputs = inputTexts({ ...step, content: survivors });
+  const inputs = inputTexts({ ...step, content: left.map(([part]) => part) });
 
-  return survivors.flatMap((part) =>
-    injectedKindOf(part) !== undefined && !markGivenBack(step, part, text, inputs)
-      ? [(step.content ?? []).indexOf(part)]
-      : [],
+  return left.flatMap(([part, index]) =>
+    injectedKindOf(part) !== undefined && !markGivenBack(step, part, text, inputs) ? [index] : [],
   );
+}
+
+// The survivors with the content position each stands at: they stand in content order, and a part is judged by
+// its position, never by identity (an edit may place one part object twice).
+function survivorPositions(
+  content: readonly ContentPart[],
+  survivors: readonly ContentPart[],
+): (readonly [ContentPart, number])[] {
+  let next = 0;
+
+  return content.flatMap((part, index): (readonly [ContentPart, number])[] => {
+    if (survivors[next] !== part) return [];
+
+    next += 1;
+
+    return [[part, index]];
+  });
 }
 
 /** The marked base parts whose mark the reader derives (derivable), of the standing steps, in step order: the base parts the writer can write as the base. */
@@ -1534,17 +1613,17 @@ function keptUnder(
   // re-pair the parts left: the parts that read back as the base part are taken until none is left, and the
   // marks are judged on what stands then, which is what the writer renders.
   const byText: number[] = [];
-  let left = entry.survivors;
+  let left = survivorPositions(content, entry.survivors);
   for (;;) {
     const more = baseByText(entry.step, left, text);
     if (more.length === 0) break;
 
     byText.push(...more);
-    left = left.filter((part) => !more.includes(content.indexOf(part)));
+    left = left.filter(([, index]) => !more.includes(index));
   }
   const mismarked = mismarkedParts(entry.step, left, text);
-  const kept = left.map((part) =>
-    mismarked.includes(content.indexOf(part)) ? unmarked(part) : part,
+  const kept = left.map(([part, index]) =>
+    mismarked.includes(index) ? withoutRecordKey(part, "injected") : part,
   );
 
   return { byText, mismarked, kept };
@@ -1599,7 +1678,7 @@ function dropToolsRecord(entry: WalkedStep, stepAt: readonly FieldKey[]): boolea
   const kept = entry.survivors.filter((part) => !entry.byText.includes(content.indexOf(part)));
   if (!toolsBesideContent(entry.step, kept)) return false;
 
-  refuseField(
+  refuseWhole(
     entry.held,
     [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE],
     TOOLS_ITEM_PLACE,
@@ -1614,8 +1693,9 @@ function dropToolsRecord(entry: WalkedStep, stepAt: readonly FieldKey[]): boolea
 
 // The base text is settled first; then a step goes whole when its role and the text left would read back as the
 // other side's, a response goes whole when the next step the drops leave is a response the store could not tell
-// it from, and a kept additional_tools item beside content left takes its step's record; a step gone changes what
-// stands, so the marking runs until no step goes and no record goes, and a step gone stays gone.
+// it from, a kept additional_tools item beside content left takes its step's record, and a kept call the
+// assignments shift loses its record; a step gone changes what stands, so the marking runs until no step goes
+// and no record goes, and a step gone stays gone.
 function markWhole(walked: WalkedStep[], root: TrajectoryWithSteps, at: readonly FieldKey[]): void {
   const standing = () => walked.filter((entry) => entry.whole === undefined);
   // Mark the standing steps `reason` names whole; whether any went.
@@ -1642,7 +1722,10 @@ function markWhole(walked: WalkedStep[], root: TrajectoryWithSteps, at: readonly
     const byRecord = standing().filter((entry) =>
       dropToolsRecord(entry, [...at, "steps", entry.position]),
     );
-    gone = settled.marked || bySource || byNext || byRecord.length > 0;
+    const byShift = standing().filter((entry) =>
+      dropShiftedRecords(entry, [...at, "steps", entry.position]),
+    );
+    gone = settled.marked || bySource || byNext || byRecord.length > 0 || byShift.length > 0;
   }
 }
 
@@ -1680,7 +1763,18 @@ function admitSteps(out: Out, at: readonly FieldKey[], walked: readonly WalkedSt
       continue;
     }
 
-    const own = [...held, ...rules];
+    // One judgment per holder: a path the step's reading named under one it named whole (a call's shifted record
+    // under the call gone whole for its marker's order) goes with it.
+    const merged = [...held, ...rules];
+    const ownKeys = merged.map((field) => fieldKeys(field.path));
+    const own = merged.filter((_field, i) =>
+      ownKeys.every(
+        (other, j) =>
+          j === i ||
+          other.length >= (ownKeys[i] as FieldKey[]).length ||
+          !other.every((key, k) => key === (ownKeys[i] as FieldKey[])[k]),
+      ),
+    );
 
     kept.push(position);
     const content = [...stepAt, "content"];

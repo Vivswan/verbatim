@@ -531,6 +531,28 @@ test("refuseDerived judges a kept record by its place, not by an id another reco
   expect(out.map((field) => field.path)).toEqual(["trajectories[0]", "trajectories[1].status"]);
 });
 
+// A path spelled with the root's explicit `trajectories[k]` sits under the root's bare field all the same: the
+// derived rule reads both through the document, so the leaf folds under the whole field it names.
+test("refuseDerived folds a path spelled with the root's explicit index under the root's bare field", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const declaring: AtifTrajectory = {
+    ...document,
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      { ...root, trajectory: { ...root.trajectory, final_metrics: { total_steps: 99 } } },
+    ],
+  };
+  const out: UnsupportedField[] = [
+    {
+      path: 'trajectories[1].final_metrics.extensions["com.github.vivswan.verbatim"]',
+      why: "empty",
+    },
+  ];
+  refuseDerived(out, declaring);
+  expect(out.map((field) => field.path)).toEqual(["final_metrics"]);
+});
+
 // An empty key is a key JSON allows (a tool's argument, a namespace), so the grammar spells it and the drop takes
 // it, at a leaf and as a map's key alike.
 test("an empty key is named, dropped, and refused like any other", () => {

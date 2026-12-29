@@ -22,12 +22,22 @@ import { atifFields } from "../contract/atif-schema.ts";
 import { expectOnePass } from "../contract/one-pass.ts";
 import { placed } from "./placed.ts";
 
+/** The one key the unknown-key payload plants; the other two payloads replace the record and plant none. */
+const PLANTED_KEY = "extra";
+
 /** The payloads under verbatim's namespace a census tries at every holder: an unknown key, an empty map, no record. */
 export const NAMESPACE_PAYLOADS: readonly (readonly [name: string, payload: JsonValue])[] = [
-  ["an unknown key", { extra: 1 }],
+  ["an unknown key", { [PLANTED_KEY]: 1 }],
   ["an empty payload", {}],
   ["a non-record payload", "bad"],
 ];
+
+/** The key a census payload planted under the namespace, none for the two that replace the record. */
+export function plantedKey(payload: JsonValue): FieldKey | undefined {
+  return typeof payload === "object" && payload !== null && PLANTED_KEY in payload
+    ? PLANTED_KEY
+    : undefined;
+}
 
 /** Every census path whose field is an `extensions` map: the holders a namespace payload can sit under. */
 export function extensionHolders(): string[] {
@@ -43,17 +53,26 @@ export function namespacePath(holderExtensions: string): string {
 
 /**
  * Whether a walk's first pass covers the namespace entry at `target`: a refused path equal to it, above it (the
- * holder or its extensions map refused whole), or beneath it (a key of the payload the record check names).
+ * holder or its extensions map refused whole), or the planted key's own path beneath it (the one key the record
+ * check can name for the unknown-key payload). Any other descendant covers nothing: a walk refusing a key the
+ * pristine payload already held, for another reason, leaves the planted key silent.
  */
-export function coveredBy(refused: readonly string[], target: string): boolean {
+export function coveredBy(
+  refused: readonly string[],
+  target: string,
+  planted: FieldKey | undefined,
+): boolean {
   const wanted = fieldKeys(target);
-  const prefix = (a: readonly (string | number)[], b: readonly (string | number)[]) =>
+  const prefix = (a: readonly FieldKey[], b: readonly FieldKey[]) =>
     a.length <= b.length && a.every((key, index) => key === b[index]);
+  const own = planted === undefined ? undefined : [...wanted, planted];
 
   return refused.some((path) => {
     const keys = fieldKeys(path);
 
-    return prefix(keys, wanted) || prefix(wanted, keys);
+    return (
+      prefix(keys, wanted) || (own !== undefined && keys.length === own.length && prefix(own, keys))
+    );
   });
 }
 
@@ -74,5 +93,5 @@ export function expectCoveredByPosition(walk: Walk, trajectory: AtifTrajectory):
   const path = fieldPath(...map);
   const document = placed(trajectory, ["trajectories", index, ...map], {}) as AtifTrajectory;
   const { paths } = expectOnePass(walk, document, path);
-  expect([path, coveredBy(paths, path)]).toEqual([path, true]);
+  expect([path, coveredBy(paths, path, undefined)]).toEqual([path, true]);
 }

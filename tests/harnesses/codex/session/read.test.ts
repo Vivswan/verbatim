@@ -12,7 +12,6 @@ import type {
   ActionExtension,
   CompactionExtension,
   PartExtension,
-  ReasoningTextPart,
   StepExtension,
   TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
@@ -649,5 +648,23 @@ test("an item line without metadata reads, keeps none, and is written back witho
   }
 });
 
-// The reasoning content element kind the serializer writes beside reasoning_text is in the type.
-const _textElement: ReasoningTextPart["type"] = "text";
+// The pinned wire carries metadata on a response_item line alone (rollout_payload.rs, RolloutItemWire); a file
+// with one on another line is no file this version writes.
+test("metadata on a line other than a response item is no line this version writes", async () => {
+  const lines = readFileSync(join(FIXTURES, "text-turn.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const planted = lines.map((line) =>
+    line.type === "turn_context" ? { ...line, metadata: { planted: 1 } } : line,
+  );
+  const home = mkdtempSync(join(tmpdir(), "verbatim-codex-read-"));
+  try {
+    const path = join(home, "planted.jsonl");
+    writeFileSync(path, `${planted.map((line) => JSON.stringify(line)).join("\n")}\n`);
+
+    await expect(read(path)).rejects.toThrow(/metadata/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
