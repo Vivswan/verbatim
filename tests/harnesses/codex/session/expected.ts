@@ -48,6 +48,7 @@ import {
   fieldKeys,
   fieldPath,
   foldEmptied,
+  OPAQUE_KEYS,
   refuseUnwrittenNamespace,
   type SessionDocument,
   type UnsupportedField,
@@ -1678,19 +1679,6 @@ function duplicateIdPaths(
 
   return out;
 }
-
-// Keys under which a value is the document's own data, read by no store, so an empty map there is a value, not an
-// extensions map (the shared law's list).
-const OPAQUE_KEYS: ReadonlySet<string> = new Set([
-  "arguments",
-  "data",
-  "parameters",
-  "input_schema",
-  "output_schema",
-  "annotations",
-  "headers",
-  "requested_schema",
-]);
 
 // An extensions key the store reads as one: under no opaque key, and not itself under an extensions map.
 function interpreted(at: readonly (string | number)[]): boolean {

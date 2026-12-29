@@ -87,8 +87,9 @@ export const UNWRITTEN_NAMESPACE =
 /** Why an empty extensions map at the document's own records is refused: no store carries one, no reader gives one back. */
 export const EMPTY_EXTENSIONS =
   "an empty extensions map, which no store carries and no reader gives back; a map with no namespace is absence";
-// Keys under which a value is the document's own data, read by no store, so an empty map there is a value.
-const OPAQUE_KEYS: ReadonlySet<string> = new Set([
+
+/** Keys the ATIF schema types as `JsonObject` (`additionalProperties: true`, nothing declared): own data no store reads. */
+export const OPAQUE_KEYS: ReadonlySet<string> = new Set([
   "arguments",
   "data",
   "parameters",
@@ -98,6 +99,7 @@ const OPAQUE_KEYS: ReadonlySet<string> = new Set([
   "headers",
   "requested_schema",
 ]);
+
 const ENCODED_TEXT =
   "a string that is not well formed (a lone surrogate), which no encoding gives back as given";
 

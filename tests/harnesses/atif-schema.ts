@@ -22,16 +22,21 @@ interface AtifNode {
   readonly oneOf?: readonly AtifNode[];
   readonly anyOf?: readonly AtifNode[];
   readonly allOf?: readonly AtifNode[];
+  readonly then?: AtifNode;
+  readonly else?: AtifNode;
   readonly additionalProperties?: AtifNode | boolean;
   readonly format?: string;
 }
 
-const ATIF_SCHEMAS: Readonly<Record<string, { readonly $defs: Record<string, AtifNode> }>> = {
-  "atif-record.schema.json": atifRecord as unknown as { $defs: Record<string, AtifNode> },
-  "common-defs.schema.json": commonDefs as unknown as { $defs: Record<string, AtifNode> },
-  "canonical-actions.schema.json": canonicalActions as unknown as {
-    $defs: Record<string, AtifNode>;
-  },
+// One schema file: a node of its own (the record schema's root declares properties and branches) with its definitions.
+interface AtifSchema extends AtifNode {
+  readonly $defs: Record<string, AtifNode>;
+}
+
+const ATIF_SCHEMAS: Readonly<Record<string, AtifSchema>> = {
+  "atif-record.schema.json": atifRecord as unknown as AtifSchema,
+  "common-defs.schema.json": commonDefs as unknown as AtifSchema,
+  "canonical-actions.schema.json": canonicalActions as unknown as AtifSchema,
 };
 const ISO_TIME = "2026-03-05T02:00:00.000Z";
 // Shapes the walk does not build: a part is a text part, bytes a digest, maps one example entry.
@@ -236,6 +241,50 @@ function resolved(node: AtifNode, from: string): [AtifNode, string, string | und
   const [deeper, deeperFrom, deeperName] = resolved(target, source);
 
   return [deeper, deeperFrom, deeperName ?? name];
+}
+
+// A node's subschemas that describe the same value, as the validator expands them; `if` is a predicate, not a shape.
+function branches(node: AtifNode): AtifNode[] {
+  const found = [...(node.allOf ?? []), ...(node.anyOf ?? []), ...(node.oneOf ?? [])];
+  if (node.then !== undefined) found.push(node.then);
+  if (node.else !== undefined) found.push(node.else);
+
+  return found;
+}
+
+// Every property of a node and of its inline structure (the branches, list items, map values); a `$ref` is a leaf
+// here, resolved by the caller, since every definition is walked on its own.
+function inlineProperties(node: AtifNode): [string, AtifNode][] {
+  const found: [string, AtifNode][] = [];
+  for (const [name, child] of Object.entries(node.properties ?? {})) {
+    found.push([name, child], ...inlineProperties(child));
+  }
+  for (const branch of branches(node)) found.push(...inlineProperties(branch));
+  if (node.items !== undefined) found.push(...inlineProperties(node.items));
+  if (typeof node.additionalProperties === "object") {
+    found.push(...inlineProperties(node.additionalProperties));
+  }
+
+  return found;
+}
+
+/**
+ * The names of the properties the ATIF schema types as free JSON, `additionalProperties: true` with no property
+ * declared (its `JsonObject`), through the root and every definition of the three files: the payloads no walk
+ * descends into, which OPAQUE_KEYS in src/harnesses/records.ts names.
+ */
+export function freeJsonKeys(): Set<string> {
+  const names = new Set<string>();
+  for (const [file, schema] of Object.entries(ATIF_SCHEMAS)) {
+    for (const holder of [schema, ...Object.values(schema.$defs)]) {
+      for (const [name, child] of inlineProperties(holder)) {
+        const [node] = resolved(child, file);
+        if (node.additionalProperties === true && node.properties === undefined) names.add(name);
+      }
+    }
+  }
+
+  return names;
 }
 
 // Every field under one: a list's by its first element, an object's by name, each followed down to its leaves.

@@ -20,6 +20,7 @@ import {
   isDefaultLayout,
   keysBefore,
   NON_RECORD_NAMESPACE,
+  OPAQUE_KEYS,
   parseHarnessRef,
   pastLimit,
   printHarnessRef,
@@ -38,6 +39,7 @@ import {
   withoutFields,
 } from "../../src/harnesses/records.ts";
 import type { JsonObject } from "../../src/json.ts";
+import { freeJsonKeys } from "./atif-schema.ts";
 
 const ROUND_TRIPS = [
   ["claude-code", { name: "claude-code" }],
@@ -1240,4 +1242,11 @@ test.each(LAYOUTS)("%s is the default layout: %j", (_layout, isDefault, home) =>
   const placement = { home, osHome: "/run/os-home", workspace: "/run/work" };
 
   expect(isDefaultLayout(placement, CONFIG_UNDER)).toBe(isDefault);
+});
+
+// The walks skip a payload by its key alone, so the set must be the schema's free-JSON property names exactly.
+// A key dropped would open the payload and name its empty maps. A free property the schema gains and the set
+// lacks would be read as a record.
+test("OPAQUE_KEYS is exactly the set of property names the ATIF schema types as JsonObject", () => {
+  expect([...OPAQUE_KEYS].sort()).toEqual([...freeJsonKeys()].sort());
 });
