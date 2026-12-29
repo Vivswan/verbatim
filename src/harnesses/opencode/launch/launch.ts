@@ -17,7 +17,7 @@
 //
 // So a held session whose stored model is not the pin is moved to it with `--model`, while a new one takes the pin
 // as the default and one already on it keeps its row, variant included. A moved session's store then holds a
-// `model-switched` row the reader refuses (GAPS `moved-store`); no live run reads its sandbox after the turn.
+// `model-switched` row the reader keeps as a turn row (GAPS `moved-store`); no live run reads its sandbox after the turn.
 //
 // The text follows `--`: a message opening with a dash may otherwise be read as options, the usage printed and no
 // turn run.

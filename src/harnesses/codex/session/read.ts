@@ -26,6 +26,7 @@ import type { Mutable } from "../../../atif/document/util.ts";
 import { compact } from "../../../request/util.ts";
 import { type JsonObject, parsedObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
+import { blockKind } from "../harness/blocks.ts";
 import {
   type ActionExtension,
   type BodyLine,
@@ -52,8 +53,8 @@ import {
   type TurnContextLine,
 } from "../harness/records.ts";
 import { readRollout, refusal } from "../store/rollout.ts";
+import { exitedNonZero, imageSourceOf } from "../store/util.ts";
 import { files } from "./locate.ts";
-import { blockKind, exitedNonZero, imageSourceOf } from "./util.ts";
 
 const SOURCE_BY_ROLE: Readonly<Record<MessageItem["role"], StepSource>> = {
   developer: "system",

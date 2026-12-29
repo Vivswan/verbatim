@@ -9,11 +9,12 @@ import {
   type FieldKey,
   fieldPath,
   refuseField,
+  refuseWhole,
   trajectoryKeys,
   type UnsupportedField,
 } from "../../contract/records.ts";
 import { type RowRecord, SESSION_FILE_SUFFIX } from "../harness/records.ts";
-import { recordKeys, recordOfTrajectory, sidechainDestination } from "./retained.ts";
+import { recordKeys, recordOfTrajectory, sidechainDestination } from "../store/retained.ts";
 
 type Out = UnsupportedField[];
 
@@ -43,20 +44,6 @@ const PREFERENCE: Readonly<Record<Landing, bigint>> = { recorded: 0n, fresh: 1n,
 /** Whether `trajectory` is a sidechain of `main`, the session. */
 export function isSidechainOf(main: TrajectoryWithSteps, trajectory: TrajectoryWithSteps): boolean {
   return trajectory !== main && trajectory.trajectory.parent_trajectory_id === main.trajectory_id;
-}
-
-/** Whether `path` names the field at `keys` or one under it. */
-export function underPath(path: string, keys: readonly FieldKey[]): boolean {
-  const prefix = fieldPath(...keys);
-
-  return path === prefix || path.startsWith(`${prefix}.`) || path.startsWith(`${prefix}[`);
-}
-
-/** Refuses the record at `keys` whole for `why`, taking whatever the walk named under it out of `out`. */
-export function refuseWhole(out: Out, keys: readonly FieldKey[], why: string): void {
-  const kept = out.filter((field) => !underPath(field.path, keys));
-  out.splice(0, out.length, ...kept);
-  refuseField(out, keys, why);
 }
 
 /** Whether a path, or a trajectory record under either of its spellings, is among the refused. */

@@ -322,3 +322,20 @@ export function withBlob(database: string): void {
   mkdirSync(join(dirname(database), "blobs"), { recursive: true });
   writeFileSync(join(dirname(database), "blobs", MEDIA_HASH), MEDIA_BYTES);
 }
+
+/** The model-switched row 2.6.7 stores on a resume under another model, hand authored to its measured shape: the time, the model moved to, the one before. */
+export function switchedRow(sessionId: string, seq: number): Record<string, unknown> {
+  return {
+    id: "msg_example0000000000000000m1",
+    session_id: sessionId,
+    type: "model-switched",
+    seq,
+    time_created: 1736935207200,
+    time_updated: 1736935207200,
+    data: {
+      time: { created: 1736935207200 },
+      model: { id: "probe-model", providerID: "anthropic" },
+      previous: { id: "probe-model", providerID: "verbatim", variant: "default" },
+    },
+  };
+}

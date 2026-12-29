@@ -7,9 +7,8 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import {
-  headerRecordFault,
+  recordFault,
   recordSchema,
-  stepRecordFault,
 } from "../../../../src/harnesses/antigravity/store/record-schema.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
@@ -120,27 +119,27 @@ test("every record the reader emits for both fixtures passes the schema, and a f
     buildFixture(join(FIXTURES, "conversation-shapes.json"), shapes);
     for (const path of [fixtureDb(dir), shapes]) {
       const { header, steps } = recordsOf(await readTrajectory(path));
-      expect(headerRecordFault(header), path).toBeUndefined();
+      expect(recordFault("header", header), path).toBeUndefined();
       expect(steps.length, path).toBeGreaterThan(0);
-      for (const record of steps) expect(stepRecordFault(record), path).toBeUndefined();
+      for (const record of steps) expect(recordFault("step", record), path).toBeUndefined();
     }
     const { header, steps } = recordsOf(await readTrajectory(shapes));
     const record = structuredClone(steps[0]) as Record<string, Record<string, unknown>>;
     (record.payload as Record<string, unknown>).status = "CORTEX_STEP_STATUS_UNSPECIFIED";
-    expect(stepRecordFault(record)).toBe(
+    expect(recordFault("step", record)).toBe(
       "record/payload/status: must be equal to one of the allowed values",
     );
     (record.payload as Record<string, unknown>).status = "CORTEX_STEP_STATUS_DONE";
     (record.columns as Record<string, unknown>).idx = -0;
-    expect(stepRecordFault(record)).toBe(
+    expect(recordFault("step", record)).toBe(
       "record/columns/idx: is no number the store gives back as given",
     );
     const head = structuredClone(header) as Record<string, Record<string, unknown>>;
     (head.metadata as Record<string, unknown>).bogus = 1;
-    expect(headerRecordFault(head)).toBe(
+    expect(recordFault("header", head)).toBe(
       "record/metadata/bogus: must NOT have additional properties",
     );
-    expect(stepRecordFault("nope")).toBe("record: must be object");
+    expect(recordFault("step", "nope")).toBe("record: must be object");
   });
 });
 
@@ -150,20 +149,20 @@ test("a 64-bit count is held to the wire's range: the last value in range passes
     const head = structuredClone(header) as Record<string, Record<string, unknown>>;
     const stamp = (head.metadata as Record<string, unknown>).created_at as Record<string, unknown>;
     stamp.seconds = "9223372036854775807";
-    expect(headerRecordFault(head)).toBeUndefined();
+    expect(recordFault("header", head)).toBeUndefined();
     stamp.seconds = "-9223372036854775808";
-    expect(headerRecordFault(head)).toBeUndefined();
+    expect(recordFault("header", head)).toBeUndefined();
     stamp.seconds = "9223372036854775808";
-    expect(headerRecordFault(head)).toBe(
+    expect(recordFault("header", head)).toBe(
       'record/metadata/created_at/seconds: must match format "int64"',
     );
     stamp.seconds = "-9223372036854775809";
-    expect(headerRecordFault(head)).toBe(
+    expect(recordFault("header", head)).toBe(
       'record/metadata/created_at/seconds: must match format "int64"',
     );
     // A negative zero is no value of a 64-bit integer, so the schema refuses it, not the wire behind it.
     stamp.seconds = "-0";
-    expect(headerRecordFault(head)).toBe(
+    expect(recordFault("header", head)).toBe(
       'record/metadata/created_at/seconds: must match pattern "^(0|-?[1-9][0-9]*)$"',
     );
 
@@ -181,13 +180,13 @@ test("a 64-bit count is held to the wire's range: the last value in range passes
       unknown
     >;
     usage.input_tokens = "18446744073709551615";
-    expect(stepRecordFault(record)).toBeUndefined();
+    expect(recordFault("step", record)).toBeUndefined();
     usage.input_tokens = "18446744073709551616";
-    expect(stepRecordFault(record)).toBe(
+    expect(recordFault("step", record)).toBe(
       'record/payload/metadata/model_usage/input_tokens: must match format "uint64"',
     );
     usage.input_tokens = "-1";
-    expect(stepRecordFault(record)).toBe(
+    expect(recordFault("step", record)).toBe(
       'record/payload/metadata/model_usage/input_tokens: must match pattern "^(0|[1-9][0-9]*)$"',
     );
   });

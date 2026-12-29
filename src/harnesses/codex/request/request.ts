@@ -43,25 +43,19 @@ import { repositoryDirectories } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import { BASE_INSTRUCTIONS, injectedOpening } from "../harness/blocks.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,
   type CompactionExtension,
   type InjectedKind,
   PASSTHROUGH_KEY,
-  type PartExtension,
   type StepExtension,
 } from "../harness/records.ts";
-import {
-  baseInstructionsOf,
-  extensionOf,
-  injectedOpening,
-  keptExtension,
-  threadIdOf,
-  usageOf,
-} from "../session/util.ts";
+import { admittedBase, baseInstructionsOf } from "../session/assignments.ts";
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { injectedKinds } from "../store/plan.ts";
+import { extensionOf, keptExtension, threadIdOf, usageOf } from "../store/util.ts";
 
 // What Codex mints anew at every turn, told from what it derives: the turn's id, the injected items' ids, and a new
 // context window's id are UUIDv7 (`thread-context-ids`), where the base item's and the thread's are v5; the turn's
@@ -74,7 +68,6 @@ const UNSTABLE_RULES: readonly UnstableRule[] = [
   },
   { pattern: /(?<="turn_started_at_unix_ms":)\d+/g, kind: "turn-start" },
 ];
-const BASE: InjectedKind = "base_instructions";
 const MESSAGE_ID = "msg";
 
 // The item kinds that name a call by `call_id`: the call itself and its output, in both of Codex's tool shapes.
@@ -972,7 +965,8 @@ function injectedItem(
 // version, so it is refused by name.
 function isBaseStep(step: Step): boolean {
   const parts = step.content ?? [];
-  const base = parts.some((part) => extensionOf<PartExtension>(part)?.injected?.kind === BASE);
+  // A base mark the admission refuses (a reply's, a retained line's) makes no base step (admittedBase).
+  const base = admittedBase(step) !== undefined;
   if (base && parts.length > 1) {
     throw new Error(
       "the base instructions step carries parts past the base text; Codex rebuilds the base item on every turn and what it sends for the rest is unverified at this version, so use --live",
@@ -1324,7 +1318,7 @@ export function deriveRequest(
   const input: OriginatedItem[] = [
     {
       item: baseItem(liveInput, threadId, baseInstructionsOf(trajectory)),
-      origin: { from: "injected", kind: BASE },
+      origin: { from: "injected", kind: BASE_INSTRUCTIONS },
       parts: [],
     },
     ...history,

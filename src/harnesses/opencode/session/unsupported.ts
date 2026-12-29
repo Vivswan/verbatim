@@ -35,6 +35,7 @@ import {
   fieldPath,
   OTHER_NAMESPACE,
   OWN_HEADER,
+  RECORD_KEYS,
   refuseDerived,
   refuseDocumentRecords,
   refuseEncoding,
@@ -43,8 +44,10 @@ import {
   refuseLeaves,
   refuseNamespaceKeys,
   refuseNamespaces,
+  rootIndex,
   type SessionWalk,
   trajectoryKeys,
+  UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   withoutDescendants,
   withoutFields,
@@ -60,6 +63,7 @@ import {
   FLAG_WITHOUT_ERROR,
   HARNESS_NAME,
   INLINE_PART,
+  idleRecords,
   isAttachment,
   isRefused,
   MESSAGE_FINISHES,
@@ -69,6 +73,7 @@ import {
   modelSpelling,
   OPENCODE_VERSION,
   partIdentityOf,
+  partPlacements,
   ROOT_WITH_PARENT,
   recordedFileDigest,
   recordedMessageIds,
@@ -77,10 +82,12 @@ import {
   storedErrorOf,
   storedToolState,
   summaryOutcome,
+  switchesWithinModel,
   UNFINISHED_STATES,
   UNNAMED_ACTION,
   uncarriedValue,
   unfinishedAs,
+  WITHIN_MODEL_SWITCH,
   ZERO_AS_ABSENT,
 } from "../harness/records.ts";
 import { isReasoningTime, type RecordKind, recordFault } from "../store/record-schema.ts";
@@ -214,8 +221,8 @@ const CALL_ORDER =
 const UNCARRIED_COUNT = "a count the columns would give back changed goes with its record";
 const NO_COMPACTION_LEFT =
   "every key of the compaction goes, and a system step without a compaction has no row";
-const NO_PAYLOAD =
-  "the reader writes nothing under verbatim's namespace here, and the writer gives none of it back";
+const NON_RECORD_PAYLOAD =
+  "verbatim's namespace here holds the record the reader wrote, and this value is no record";
 const UNSPELLED_ID =
   "the store keys a session by its id, and this one is not well formed (a lone surrogate), so the record and the sessions under it have no row";
 const UNSPELLED_ROOT =
@@ -234,8 +241,6 @@ const HARNESS_SHAPE =
   "the reader writes the harness as a record of its name and version; this value is no such record";
 const HARNESS_RECORD = `the reader writes the harness as {name: ${JSON.stringify(HARNESS_NAME)}, version: ${JSON.stringify(OPENCODE_VERSION)}}, the store that wrote the row; this record is another, and the writer gives the reader's back`;
 const NO_KEYS = [] as const;
-// The keys from an owner to the record the reader kept on it, and the record's key as a path spells it.
-const RECORD = ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record"] as const;
 // The keys a reasoning row carries (2.6.7 AssistantReasoning).
 const REASONING_KEYS = ["type", "text", "native", "time"];
 function duplicateMarker(id: string): string {
@@ -262,8 +267,8 @@ function knownRecord(
   refuseNamespaces(out, record, at);
   refuseNamespaceKeys(out, record, at, written, {
     key: payloadKeyGoes(written),
-    unwritten: NO_PAYLOAD,
-    shapeless: NO_PAYLOAD,
+    unwritten: UNWRITTEN_NAMESPACE,
+    shapeless: NON_RECORD_PAYLOAD,
   });
 }
 
@@ -529,7 +534,7 @@ function knownFileRecords(
       file.uri !== undefined &&
       carried.has(attachmentIdentity(recordedFileDigest(file), file.mime, file.name))
     ) {
-      refuseField(out, [...at, ...RECORD, "files", index, "uri"], MEDIA_REF_UNMEASURED);
+      refuseField(out, [...at, ...RECORD_KEYS, "files", index, "uri"], MEDIA_REF_UNMEASURED);
     }
   }
 }
@@ -726,11 +731,12 @@ function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey
   const fallback = standing(agent);
   const name = spelled(own) ?? spelled(fallback);
   const given = own?.name ?? fallback?.name;
-  modelSpelling(
-    name === undefined ? given : name,
-    provider(own) ?? provider(fallback),
-    fieldPath(...at, "model"),
-  );
+  // The holder the name came from: the step, or the agent where the step names none and the agent some.
+  const holder =
+    own?.name === undefined && fallback?.name !== undefined
+      ? fieldPath(...at.slice(0, -2), "agent")
+      : fieldPath(...at);
+  modelSpelling(name === undefined ? given : name, provider(own) ?? provider(fallback), holder);
 }
 
 // A response's own fields: its keys, its model, a finish among the store's words, an agent name the store gives
@@ -816,7 +822,9 @@ function compactionKeyGoes(
       : [];
     if (namespaces.length === 0) return EMPTY_EXTENSIONS;
 
-    return namespaces.includes(VERBATIM_EXTENSION_NAMESPACE) ? NO_PAYLOAD : OTHER_NAMESPACE;
+    return namespaces.includes(VERBATIM_EXTENSION_NAMESPACE)
+      ? UNWRITTEN_NAMESPACE
+      : OTHER_NAMESPACE;
   }
 
   return NO_FIELD;
@@ -949,7 +957,7 @@ function partRecordKind(part: ContentPart): RecordKind | undefined {
 }
 
 // A retained record held to the schema the reader emits for its kind: one that fails is refused whole at its path,
-// the schema's first error the reason, as is one on an owner the reader keeps no record on.
+// the schema's deepest error the reason, as is one on an owner the reader keeps no record on.
 function refuseRecord(
   out: Out,
   kind: RecordKind | undefined,
@@ -963,7 +971,7 @@ function refuseRecord(
     kind === undefined
       ? "the reader keeps no record on an owner of this kind"
       : recordFault(kind, payload.record);
-  if (fault !== undefined) refuseField(out, [...at, ...RECORD], fault);
+  if (fault !== undefined) refuseField(out, [...at, ...RECORD_KEYS], fault);
 }
 
 // A step's own record by its kind, and those of its parts and calls (the reader keeps part records on an agent
@@ -1015,7 +1023,7 @@ function reachable(document: AtifTrajectory): Reach {
   const walked = new Set<number>();
   const ids = new Set<string>();
   const first = rootTrajectory(document);
-  const root = document.trajectories.indexOf(first);
+  const root = rootIndex(document);
   if (!spelledId(first)) {
     throw refusal(fieldPath(...trajectoryKeys(document, root), "trajectory_id"), UNSPELLED_ROOT);
   }
@@ -1042,7 +1050,8 @@ function reachable(document: AtifTrajectory): Reach {
 // The store keys a message row by its id and brands it with msg_ (2.6.7); the ids a trajectory's records name
 // (a step's, its idle rows', the header's leading idle rows') are the ones the writer inserts, in its order
 // (recordedMessageIds), so one another row already carries, or one opening otherwise, is refused by its path (an
-// edited id is a document edit; without it the writer mints one); a step refused whole gets nothing named beneath.
+// edited id is a document edit; without it the writer mints one); a step refused whole gets nothing named beneath,
+// and a row already refused by its path (heldSwitches, before this pass) reserves no id.
 function knownMessageIds(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
   const whole = new Set(out.map((field) => field.path));
   const seen = new Set<string>();
@@ -1051,13 +1060,59 @@ function knownMessageIds(out: Out, document: AtifTrajectory, walked: ReadonlySet
 
     const at = trajectoryKeys(document, index);
     for (const { id, keys } of recordedMessageIds(entry)) {
-      if (keys[0] === "steps" && whole.has(fieldPath(...at, ...keys.slice(0, 2)))) continue;
-      if (!id.startsWith(MESSAGE_ID_PREFIX)) {
-        refuseField(out, [...at, ...keys], MESSAGE_ID_FORM);
-      } else if (seen.has(id)) {
-        refuseField(out, [...at, ...keys], DUPLICATE_MESSAGE_ID);
-      }
+      if (namedAbove(whole, at, keys)) continue;
+
+      const why = idFault(id, seen);
+      if (why !== undefined) refuseField(out, [...at, ...keys], why);
       seen.add(id);
+    }
+  }
+}
+
+// Why a recorded message id is refused: one off the store's brand, or one a row already seen carries; nothing otherwise.
+function idFault(id: string, seen: ReadonlySet<string>): string | undefined {
+  if (!id.startsWith(MESSAGE_ID_PREFIX)) return MESSAGE_ID_FORM;
+
+  return seen.has(id) ? DUPLICATE_MESSAGE_ID : undefined;
+}
+
+// Whether an id's step or its own row (the keys less `id`) is already named in `whole`, the paths named so far.
+function namedAbove(
+  whole: ReadonlySet<string>,
+  at: readonly FieldKey[],
+  keys: readonly FieldKey[],
+): boolean {
+  const step = keys[0] === "steps" && whole.has(fieldPath(...at, ...keys.slice(0, 2)));
+
+  return step || whole.has(fieldPath(...at, ...keys.slice(0, -1)));
+}
+
+// Whether an idle entry's keys sit beneath a step or a record already refused whole (`whole`, the paths named so far).
+function beneathWhole(
+  whole: ReadonlySet<string>,
+  at: readonly FieldKey[],
+  keys: readonly FieldKey[],
+): boolean {
+  const owner = keys[0] === "steps" ? keys.slice(0, 2) : [];
+  const step = owner.length > 0 && whole.has(fieldPath(...at, ...owner));
+
+  return step || whole.has(fieldPath(...at, ...owner, ...RECORD_KEYS));
+}
+
+// A model-switched row within one provider and model (switchesWithinModel) is refused by its path with the
+// reader's reason, so the writer gives back nothing the reader refuses and `to` drops the row alone (a list it
+// empties goes whole, which the schemas allow); one under a step or a record refused whole gets nothing named beneath.
+function heldSwitches(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
+  const whole = new Set(out.map((field) => field.path));
+  for (const [index, entry] of document.trajectories.entries()) {
+    if (!walked.has(index)) continue;
+
+    const at = trajectoryKeys(document, index);
+    for (const { record, keys } of idleRecords(entry)) {
+      const within = record.type === "model-switched" && switchesWithinModel(record);
+      if (within && !beneathWhole(whole, at, keys)) {
+        refuseField(out, [...at, ...keys], `the row ${WITHIN_MODEL_SWITCH}`);
+      }
     }
   }
 }
@@ -1068,23 +1123,21 @@ interface PartHolder {
   readonly at: readonly FieldKey[];
 }
 
-// The holder of each part of a step in content order, with its keys: the part itself, or the action its marker
-// names (once; a second marker naming it is the marker rule's); a marker naming no action holds nothing.
+// The holder of each part of a step in content order, with its keys (partPlacements, the writer's resolution
+// too): the part itself, or the action its marker names, once; a second marker naming it is the marker rule's,
+// and a marker naming no action holds nothing.
 function partHolders(step: Step, stepAt: readonly FieldKey[]): PartHolder[] {
-  const actions = step.actions ?? [];
-  const calls = new Map(actions.map((action, index) => [action.action_id, index] as const));
   const named = new Set<number>();
 
-  return (step.content ?? []).flatMap((part, slot): PartHolder[] => {
-    if (part.type !== "action") return [{ holder: part, at: [...stepAt, "content", slot] }];
+  return partPlacements(step).flatMap((placed): PartHolder[] => {
+    if (placed.part.type !== "action") {
+      return [{ holder: placed.part, at: [...stepAt, "content", placed.slot] }];
+    }
+    if (placed.action === undefined || named.has(placed.call)) return [];
 
-    const call = calls.get(part.action_id);
-    const action = call === undefined ? undefined : actions[call];
-    if (call === undefined || action === undefined || named.has(call)) return [];
+    named.add(placed.call);
 
-    named.add(call);
-
-    return [{ holder: action, at: [...stepAt, "actions", call] }];
+    return [{ holder: placed.action, at: [...stepAt, "actions", placed.call] }];
   });
 }
 
@@ -1126,7 +1179,7 @@ function knownPartPlaces(out: Out, document: AtifTrajectory, walked: ReadonlySet
       if (step.source !== "agent") continue;
 
       for (const held of repeatedPlaces(partHolders(step, [...at, "steps", position]))) {
-        refuseField(out, [...held.at, ...RECORD], REPEATED_PART_PLACE);
+        refuseField(out, [...held.at, ...RECORD_KEYS], REPEATED_PART_PLACE);
       }
     }
   }
@@ -1189,6 +1242,7 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
       knownStep(out, step, [...at, "steps", position], blobs, entry.trajectory.agent.model);
     }
   }
+  heldSwitches(out, document, walked);
   knownMessageIds(out, document, walked);
   refuseDocumentRecords(out, document);
   // The leaf check runs on the document as given, the records already named skipped, so a reason says what was

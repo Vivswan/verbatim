@@ -34,15 +34,9 @@ import {
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { compareKeys, type Key } from "../store/ordinals.ts";
 import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "../store/plan.ts";
+import { extensionOf, keptExtension, rolloutPath, threadIdOf, usageOf } from "../store/util.ts";
+import { baseInstructionsOf } from "./assignments.ts";
 import { type Admission, admission } from "./unsupported.ts";
-import {
-  baseInstructionsOf,
-  extensionOf,
-  keptExtension,
-  rolloutPath,
-  threadIdOf,
-  usageOf,
-} from "./util.ts";
 
 const TURN_CONTEXT = "turn_context";
 const TOKEN_USAGE = "token_usage_record";

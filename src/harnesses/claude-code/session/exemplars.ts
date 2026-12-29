@@ -158,7 +158,7 @@ function metaExemplar(files: SessionFiles): JsonObject | undefined {
  *
  * @throws {StoreError} a file is not of this store version
  */
-export async function exemplarsOf(files: SessionFiles): Promise<Exemplars> {
+export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   const exemplars = new Map<string, JsonObject>();
   for (const row of sessionRows(files)) {
     const kind = kindOf(row);

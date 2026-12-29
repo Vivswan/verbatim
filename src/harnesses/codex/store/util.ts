@@ -1,39 +1,24 @@
-// What the session modules share: the verbatim extension of any holder, the thread id a trajectory id becomes,
-// the one rule that tells a harness block from a person's text (the reader applies it to a line, the writer and
-// the derivation to a step's parts), the one source of a trajectory's base instructions, the one reading of an
-// image URL, the one reading of a command output's exit line, and where a thread's rollout goes.
+// What the store, session, request and launch modules share: the verbatim extension of any holder, the thread id a trajectory id becomes,
+// the one reading of an image URL, the one reading of a command output's exit line, and where a thread's rollout
+// goes (the block rule is harness/blocks.ts, the base instructions session/assignments.ts).
 
 import { join } from "node:path";
 import { v5, validate } from "uuid";
 import { sha256Urn } from "../../../atif/document/blobs.ts";
 import { dataUrlOf, isMediaType } from "../../../atif/document/data-url.ts";
-import type { Sha256Urn, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { Sha256Urn, Step } from "../../../atif/document/records.ts";
 import {
   type ExtensionRecord,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
 import { parseTimestamp, utcMs } from "../../../atif/document/util.ts";
-import type { SessionDocument } from "../../contract/records.ts";
+import { encodable, type SessionDocument } from "../../contract/records.ts";
 import {
-  type InjectedKind,
-  type PartExtension,
   ROLLOUT_FILE_NAME,
   SESSIONS_DIR,
   type TokenUsage,
   type TrajectoryExtension,
 } from "../harness/records.ts";
-
-const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
-const AGENTS_HEADING = "# AGENTS.md instructions";
-const INJECTED_PREFIXES: readonly (readonly [string, InjectedKind])[] = [
-  ["<skills_instructions>", "skills_instructions"],
-  ["<permissions instructions>", "permissions_instructions"],
-  [AGENTS_HEADING, "agents_md"],
-  ["<environment_context>", "environment_context"],
-];
-
-// Codex's AGENTS.md heading, bare or `for <directory>`, then the INSTRUCTIONS tag (`user_instructions.rs`).
-const AGENTS_BLOCK = /^# AGENTS\.md instructions( for [^\n]*)?\n\n<INSTRUCTIONS>\n/;
 
 const EXIT_CODE_LINE = /^Process exited with code (?<code>-?\d+)$/m;
 const UNKNOWN_IMAGE_TYPE = "image/*";
@@ -58,11 +43,7 @@ export function extensionOf<T>(holder: {
  * the walk applies it first to the leaves a record cannot stand without, so the record goes whole in one pass.
  */
 export function isSpelled(value: unknown): boolean {
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || Object.is(value, -0)) return false;
-
-    return !Number.isInteger(value) || Number.isSafeInteger(value);
-  }
+  if (typeof value === "number") return encodable(value);
 
   return typeof value !== "string" || value.isWellFormed();
 }
@@ -73,61 +54,6 @@ export function isSpelled(value: unknown): boolean {
  */
 export function threadIdOf(trajectoryId: string): string {
   return validate(trajectoryId) ? trajectoryId.toLowerCase() : v5(trajectoryId, THREAD_NAMESPACE);
-}
-
-/** The text a harness block of `kind` opens with, by which the reader, the writer, and the derivation know it. */
-export function injectedOpening(kind: Exclude<InjectedKind, "base_instructions">): string {
-  const found = INJECTED_PREFIXES.find(([, own]) => own === kind);
-  if (found === undefined) throw new Error(`no opening is known for the ${kind} block`);
-
-  return found[0];
-}
-
-/** What decides whether a part is a harness block: whose item it is, whether its line retains a source, its text. */
-export interface BlockInput {
-  readonly assistant: boolean;
-  readonly retained: boolean;
-  readonly text: string | undefined;
-  readonly baseText: string | undefined;
-}
-
-/**
- * The harness block a part is, by the one rule: never the model's output, never a line with a retained source (a
- * person's text always carries one), else the base instructions when the text is them, else the block whose
- * opening the text has (the AGENTS.md block by its whole heading form); undefined for a person's text. A written
- * block reads back as one only while its text keeps that opening.
- */
-export function blockKind(input: BlockInput): InjectedKind | undefined {
-  const { text } = input;
-  if (input.assistant || input.retained || text === undefined) return undefined;
-  if (text === input.baseText) return BASE_INSTRUCTIONS;
-
-  const kind = INJECTED_PREFIXES.find(([prefix]) => text.startsWith(prefix))?.[1];
-
-  return kind === "agents_md" && !AGENTS_BLOCK.test(text) ? undefined : kind;
-}
-
-/**
- * The trajectory's base instructions. The base developer step is the source; `agent.system_instructions` mirrors
- * it on read and stands alone only for a trajectory with no such step.
- *
- * @throws {Error} the step and the mirror both exist and differ
- */
-export function baseInstructionsOf(trajectory: TrajectoryWithSteps): string | undefined {
-  const part = trajectory.steps
-    .flatMap((step) => step.content ?? [])
-    .find(
-      (candidate) => extensionOf<PartExtension>(candidate)?.injected?.kind === BASE_INSTRUCTIONS,
-    );
-  const fromStep = part?.type === "text" ? part.text : undefined;
-  const declared = trajectory.trajectory.agent.system_instructions;
-  if (fromStep !== undefined && declared !== undefined && fromStep !== declared) {
-    throw new Error(
-      "base instructions differ between the base developer step and agent.system_instructions; the step is the source, so edit it and drop or match the mirror",
-    );
-  }
-
-  return fromStep ?? declared;
 }
 
 /**

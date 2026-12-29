@@ -31,7 +31,7 @@ import { isJsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import { type Block, configFileOf, PROJECTS_DIR } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
-import { recordOf } from "../session/retained.ts";
+import { recordOf } from "../store/retained.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
 import { instructionsText, memoryPath, memoryText, type Values } from "./blocks.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";

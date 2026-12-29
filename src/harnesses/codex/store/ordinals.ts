@@ -3,7 +3,7 @@
 
 import type { Step } from "../../../atif/document/records.ts";
 import type { ActionExtension, CompactionExtension, StepExtension } from "../harness/records.ts";
-import { extensionOf } from "../session/util.ts";
+import { extensionOf } from "./util.ts";
 
 /** A line's place: a kept ordinal (0 for session_meta), then the fresh lines after it in order. */
 export interface Key {

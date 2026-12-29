@@ -65,9 +65,11 @@ import {
   type MessageType,
   modelSpelling,
   namedActions,
+  type PartPlacement,
   type PartRow,
   type ProjectRow,
   partIdentityOf,
+  partPlacements,
   RESOLVED_DIGEST,
   recordedFileDigest,
   recordedIdOf,
@@ -494,15 +496,6 @@ function inlineAsRead(record: JsonObject, identities: readonly JsonObject[]): bo
   );
 }
 
-// The row identity of each of a step's parts, a marker's being its action's.
-function partIdentities(step: Step): JsonObject[] {
-  const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
-
-  return (step.content ?? []).map((part) =>
-    partIdentityOf(part.type === "action" ? (actions.get(part.action_id) ?? part) : part),
-  );
-}
-
 // Whether parts are the items their row held inline (each placed by an inline index), so the row's own content
 // list is theirs; parts from rows leave it empty, as 2.6.7 writes it beside rows.
 function placedInline(identities: readonly JsonObject[]): boolean {
@@ -512,31 +505,24 @@ function placedInline(identities: readonly JsonObject[]): boolean {
   );
 }
 
-// Whether an agent step's parts (their row identities given) are the ones its row had, in their order: as many
-// as the record counted, each as read and at the ordinal its row had, and the row's inline list still describing
+// Whether an agent step's parts (their placements given) are the ones its row had, in their order: as many as
+// the record counted, each as read and at the ordinal its row had, and the row's inline list still describing
 // them.
 function partsAsRead(
-  step: Step,
   record: JsonObject,
-  identities: readonly JsonObject[],
+  placements: readonly PartPlacement[],
   where: string,
 ): boolean {
-  const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
-  const content = step.content ?? [];
-  const actionOf = (part: ContentPart): Action | undefined =>
-    part.type === "action" ? actions.get(part.action_id) : undefined;
-
   return (
-    record.parts === content.length &&
-    inlineAsRead(record, identities) &&
-    content.every((part, index) => {
-      const identity = identities[index] ?? {};
-
-      return (
-        (identity.ordinal ?? identity[INLINE_PART]) === index &&
-        partAsRead(part, actionOf(part), where)
-      );
-    })
+    record.parts === placements.length &&
+    inlineAsRead(
+      record,
+      placements.map((placed) => placed.identity),
+    ) &&
+    placements.every(
+      ({ part, action, identity, slot }) =>
+        (identity.ordinal ?? identity[INLINE_PART]) === slot && partAsRead(part, action, where),
+    )
   );
 }
 
@@ -603,21 +589,13 @@ function partRows(
   where: string,
   inline: boolean,
 ): PartRow[] {
-  const actions = new Map(namedActions(step, where).map((action) => [action.action_id, action]));
-  const positions = new Map((step.actions ?? []).map((action, index) => [action.action_id, index]));
+  // The markers are held to their actions first (namedActions throws for one the walk would have named).
+  namedActions(step, where);
   const rows: PartRow[] = [];
-  for (const [index, part] of (step.content ?? []).entries()) {
-    const action = part.type === "action" ? actions.get(part.action_id) : undefined;
-    const kept =
-      action === undefined
-        ? partIdentityOf(part)
-        : (verbatimExtension("action", action)?.record ?? {});
+  for (const { part, slot, action, call, identity: kept } of partPlacements(step)) {
     if (inline && typeof kept[INLINE_PART] === "number") continue;
 
-    const path =
-      action === undefined
-        ? `${where}.content[${index}]`
-        : `${where}.actions[${positions.get(action.action_id)}]`;
+    const path = action === undefined ? `${where}.content[${slot}]` : `${where}.actions[${call}]`;
     const times = partTimes(kept, action, message.time_created);
     const data = partData(part, action, profile, times.created, path);
     rows.push({
@@ -718,7 +696,7 @@ function assistantModel(
   const model = modelSpelling(
     step.model?.name ?? sessionModel?.id,
     step.model?.provider ?? sessionModel?.providerID,
-    `${where}.model`,
+    where,
   );
   const same = kept.id === model.id && kept.providerID === model.providerID;
 
@@ -811,15 +789,16 @@ function assistantData(
   const errored = errorData(step, error, where);
   const agent = step.agent_name ?? String(exemplar.agent ?? "");
   const model = assistantModel(step, record, session, where);
-  const identities = partIdentities(step);
+  const placements = partPlacements(step);
   const asRead =
     read.agent === agent &&
-    responseAsRead(step, read, model, errored, partsAsRead(step, record, identities, where));
+    responseAsRead(step, read, model, errored, partsAsRead(record, placements, where));
   const fresh = {
     time: assistantTime(step, time, created),
     agent,
     model,
-    content: asRead && placedInline(identities) ? (content ?? []) : [],
+    content:
+      asRead && placedInline(placements.map((placed) => placed.identity)) ? (content ?? []) : [],
     ...(finish === undefined ? {} : { finish }),
     ...(raw === undefined ? {} : { rawFinish: raw }),
     ...usageData(step, record),
@@ -877,9 +856,11 @@ function idleRows(
 ): MessageRow[] {
   const rows: MessageRow[] = [];
   for (const entry of records) {
-    const record = (entry ?? {}) as JsonObject;
+    // A model-switched row names its kind on the record; an idle row is the list's own kind.
+    const { type, ...record } = (entry ?? {}) as JsonObject;
+    const kind = type === "model-switched" ? type : "idle";
     const created = typeof record.time_created === "number" ? record.time_created : 0;
-    rows.push(messageRow(record, sessionId, "idle", rowFields(record), created, sequence));
+    rows.push(messageRow(record, sessionId, kind, rowFields(record), created, sequence));
   }
 
   return rows;
@@ -1002,7 +983,7 @@ function sessionModel(
   record: JsonObject,
   base: readonly FieldKey[],
 ): Record<string, unknown> {
-  const spelled = modelSpelling(model.name, model.provider, fieldPath(...base, "agent", "model"));
+  const spelled = modelSpelling(model.name, model.provider, fieldPath(...base, "agent"));
   const kept = isJsonObject(record.model) ? record.model : undefined;
   if (kept !== undefined && kept.id === spelled.id && kept.providerID === spelled.providerID) {
     return kept;

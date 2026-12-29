@@ -6,7 +6,7 @@ import type { AtifTrajectory, Step } from "../../../../src/atif/document/records
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import {
   fieldPath,
   type SessionDocument,

@@ -45,6 +45,8 @@ import {
   fixtureDocument,
   type RowsFixture,
   type SchemaFixture,
+  switchedRow,
+  U2,
   withReasoningRow,
 } from "../harness/store.ts";
 
@@ -216,6 +218,8 @@ function coverageRows(): RowsFixture {
   const rows = withReasoningRow();
   const messages = (rows.session_message ?? []).flatMap((row): Row[] => {
     const data = dataOf(row);
+    if (row.id === U2)
+      return [switchedRow(String(row.session_id), Number(row.seq) - 2) as Row, row];
     if (row.id === U1) {
       return [
         {

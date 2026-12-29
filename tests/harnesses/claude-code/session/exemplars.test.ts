@@ -3,7 +3,7 @@
 // probe's own ids into every written session; a kind missing would make the writer refuse a foreign document.
 import { expect, test } from "bun:test";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
-import { exemplarsOf } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
+import { exemplars } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import {
   FOREIGN_ATIF,
@@ -22,8 +22,8 @@ const files = {
 };
 
 test("identity and content are blanked, the harness's other fields kept, the result's error flag dropped", async () => {
-  const exemplars = await exemplarsOf(files);
-  expect(exemplars.user).toMatchObject({
+  const got = await exemplars(files);
+  expect(got.user).toMatchObject({
     uuid: "",
     parentUuid: null,
     timestamp: "",
@@ -33,36 +33,36 @@ test("identity and content are blanked, the harness's other fields kept, the res
     message: { role: "user", content: "" },
     permissionMode: "bypassPermissions",
   });
-  expect(exemplars.tool_result?.message).toEqual({
+  expect(got.tool_result?.message).toEqual({
     role: "user",
     content: [{ tool_use_id: "", type: "tool_result" }],
   });
-  expect(exemplars.assistant?.message).toMatchObject({
+  expect(got.assistant?.message).toMatchObject({
     id: "",
     content: [],
     model: "example-model",
   });
-  expect(exemplars.system).toMatchObject({
+  expect(got.system).toMatchObject({
     logicalParentUuid: "",
     compactMetadata: { trigger: "manual" },
   });
-  expect(exemplars["api-request-shape"]).toMatchObject({ shapeHash: "", sessionId: "" });
-  expect(exemplars["subagent-meta"]).toMatchObject({ toolUseId: "", agentType: "general-purpose" });
-  expect(exemplars.user?.agentId).toBeUndefined();
-  expect(exemplars.tool_result?.toolUseResult).toBe("");
-  expect(exemplars["attachment:environment"]).toBeUndefined();
+  expect(got["api-request-shape"]).toMatchObject({ shapeHash: "", sessionId: "" });
+  expect(got["subagent-meta"]).toMatchObject({ toolUseId: "", agentType: "general-purpose" });
+  expect(got.user?.agentId).toBeUndefined();
+  expect(got.tool_result?.toolUseResult).toBe("");
+  expect(got["attachment:environment"]).toBeUndefined();
   for (const needle of ["probe notes", "notes.txt", "chart.png", "Example project"]) {
-    expect(JSON.stringify(exemplars)).not.toContain(needle);
+    expect(JSON.stringify(got)).not.toContain(needle);
   }
 });
 
 test("the extracted exemplars are enough to write a document from another harness, which reads back whole", async () => {
-  const exemplars = await exemplarsOf(files);
+  const got = await exemplars(files);
   const { document } = readAtifFile(FOREIGN_ATIF);
   await withScratch((home) => {
     const written = writeChecked(
       { trajectory: document, blobs: new Map() },
-      { ...profile(), exemplars },
+      { ...profile(), exemplars: got },
       { home, workspace: WORKSPACE },
     );
     const back = readSession(written.paths[0] ?? "").trajectory;

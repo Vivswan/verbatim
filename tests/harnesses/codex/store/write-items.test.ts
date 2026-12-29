@@ -11,12 +11,13 @@ import type {
   CompactionExtension,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
+import { admittedBase } from "../../../../src/harnesses/codex/session/assignments.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { keptAcrossCompaction } from "../../../../src/harnesses/codex/store/items.ts";
 import { injectedKinds } from "../../../../src/harnesses/codex/store/plan.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import {
   type SessionDocument,
   UnsupportedFieldsError,
@@ -567,4 +568,67 @@ test("a kept message whose block texts are output_text elements reads as no bloc
     [undefined, undefined],
   ]);
   expect(texts.map(keptAcrossCompaction)).toEqual([false, true]);
+});
+
+// The step with each text part marked as the base, its record otherwise as read.
+function markedBase(step: Step): Step {
+  return {
+    ...step,
+    content: (step.content ?? []).map((part) => {
+      if (part.type !== "text") return part;
+
+      const own = (part.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {}) as JsonObject;
+
+      return {
+        ...part,
+        extensions: {
+          [VERBATIM_EXTENSION_NAMESPACE]: { ...own, injected: { kind: "base_instructions" } },
+        },
+      };
+    }),
+  };
+}
+
+// The step with its kept lines' retained sources gone, so the step's source alone decides the admission.
+function unretained(step: Step): Step {
+  const record = extensionOf<StepExtension>(step);
+  if (record === undefined) throw new Error("no record");
+
+  const items = record.items.map((kept) => {
+    const { retained_source: _gone, ...metadata } = kept.line.metadata ?? {};
+
+    return { ...kept, line: { ...kept.line, metadata } };
+  });
+
+  return {
+    ...step,
+    extensions: {
+      ...step.extensions,
+      [VERBATIM_EXTENSION_NAMESPACE]: { ...record, items } as unknown as JsonObject,
+    },
+  };
+}
+
+// The base mark goes through the admission every block does (harness/blocks.ts): on a person's text, whose line
+// retains a source, or on the model's (its line retaining none, so the role alone excludes it), it is no base to
+// the derivation (admittedBase) nor to the compaction retention (injectedKinds), so a refused mark loses nothing
+// from the history; on a fresh system step it is.
+test("a base mark on a retained user text or on the model's input_text is no base: admittedBase and injectedKinds agree, and the user message stays kept across a compaction", async () => {
+  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const steps = stepsOf(document);
+  const user = steps.find((step) => step.source === "user");
+  const agent = steps.find((step) => step.source === "agent");
+  if (user === undefined || agent === undefined) throw new Error("no user or agent step");
+
+  const refused = [markedBase(user), markedBase(unretained(withElementType(agent, "input_text")))];
+  for (const step of refused) {
+    expect(admittedBase(step)).toBeUndefined();
+    expect(injectedKinds(step).every((kind) => kind === undefined)).toBe(true);
+  }
+  expect(keptAcrossCompaction(refused[0] as Step)).toBe(true);
+
+  const admitted = baseStep("Base.");
+  expect(admittedBase(admitted)).toBe("Base.");
+  expect(injectedKinds(admitted)).toEqual(["base_instructions"]);
+  expect(keptAcrossCompaction(admitted)).toBe(false);
 });

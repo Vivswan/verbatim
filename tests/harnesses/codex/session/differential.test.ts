@@ -24,7 +24,7 @@ import type {
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { planted, without as withoutPath } from "../../census/record-contract.ts";

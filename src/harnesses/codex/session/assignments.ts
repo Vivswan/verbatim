@@ -4,8 +4,14 @@
 // shifts; read again after each index that goes, since the part then joins another run, until they settle. The
 // holders' records as the rules read them live here too, since the plan dereferences them as the writer does.
 
-import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
+import type {
+  Action,
+  ContentPart,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
+import { BASE_INSTRUCTIONS, type BlockCandidate, blockEligible } from "../harness/blocks.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -13,8 +19,8 @@ import type {
   PartExtension,
   StepExtension,
 } from "../harness/records.ts";
-import { planItems } from "../store/plan.ts";
-import { extensionOf } from "./util.ts";
+import { inputTexts, planItems, textCandidate } from "../store/plan.ts";
+import { extensionOf } from "../store/util.ts";
 
 /** A holder of an extensions map, whose record under verbatim's namespace the rules read or strip. */
 export type Holder = { readonly extensions?: Record<string, unknown> };
@@ -168,4 +174,61 @@ export function assignmentsOf(
     });
     calls = calls.map((call, j) => (freshCalls.has(j) ? unrecorded(call) : call));
   }
+}
+
+/**
+ * A part as the block admission (blockEligible) sees it in the document: textCandidate, its text kept only where
+ * the plan writes it as an input_text element (`inputs`, the step's inputTexts), since the reader derives a mark
+ * from such an element alone.
+ */
+export function blockCandidate(
+  step: Step,
+  part: ContentPart,
+  inputs: ReadonlySet<ContentPart>,
+): BlockCandidate {
+  const candidate = textCandidate(step, part);
+
+  return inputs.has(part) ? candidate : { ...candidate, text: undefined };
+}
+
+/**
+ * The base text a step carries as the admission sees it: the text of the first part marked as the base that the
+ * admission admits (blockCandidate over the step's input texts), none for a step without one; the one reading of
+ * a base mark the walk, the writer and the derivation share.
+ */
+export function admittedBase(step: Step): string | undefined {
+  const marked = (step.content ?? []).filter(
+    (part) => extensionOf<PartExtension>(part)?.injected?.kind === BASE_INSTRUCTIONS,
+  );
+  if (marked.length === 0) return undefined;
+
+  const inputs = inputTexts(step);
+
+  return marked
+    .flatMap((part) => {
+      const candidate = blockCandidate(step, part, inputs);
+
+      return blockEligible(candidate) ? [candidate.text] : [];
+    })
+    .at(0);
+}
+
+/**
+ * The trajectory's base instructions. The base developer step is the source: the first part marked as the base
+ * that the reader would derive the mark from (the shared admission over the plan's input texts); a marked part
+ * the admission refuses is no base, as the walk names it. `agent.system_instructions` mirrors the step on read
+ * and stands alone only for a trajectory with no such step.
+ *
+ * @throws {Error} the step and the mirror both exist and differ
+ */
+export function baseInstructionsOf(trajectory: TrajectoryWithSteps): string | undefined {
+  const fromStep = trajectory.steps.flatMap((step) => admittedBase(step) ?? []).at(0);
+  const declared = trajectory.trajectory.agent.system_instructions;
+  if (fromStep !== undefined && declared !== undefined && fromStep !== declared) {
+    throw new Error(
+      "base instructions differ between the base developer step and agent.system_instructions; the step is the source, so edit it and drop or match the mirror",
+    );
+  }
+
+  return fromStep ?? declared;
 }

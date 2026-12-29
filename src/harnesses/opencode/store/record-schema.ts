@@ -1,9 +1,11 @@
 // The extension record the opencode reader keeps under verbatim's namespace, as one JSON Schema: a row's identity
 // and its `data` as the reader emits them, each definition the type of the same name in ../harness/records.ts (the row
 // shapes 2.6.7 declares). The walk validates every retained record against it before anything dereferences one,
-// so a record that is not the reader's shape is refused whole at its path, the schema's first error the reason.
+// so a record that is not the reader's shape is refused whole at its path, its error nearest the value's own shape
+// (deepestError) the reason.
 
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
+import { deepestError } from "../../../atif/schema/validate.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { refuseLeaves, type UnsupportedField } from "../../contract/records.ts";
 import { ENCODING, type MessageModel } from "../harness/records.ts";
@@ -193,17 +195,38 @@ export const RECORD_SCHEMA = {
       ],
       additionalProperties: false,
     },
+    // A turn row the reader hangs on the step before it: an idle row (how the turn ended), or the model-switched
+    // row 2.6.7 stores on a resume under another model, which carries its kind.
     IdleMessage: {
-      type: "object",
-      properties: {
-        ...MESSAGE_IDENTITY.properties,
-        metadata: OBJECT,
-        time: { $ref: "#/$defs/Created" },
-        outcome: STRING,
-        error: { $ref: "#/$defs/SessionError" },
-      },
-      required: [...MESSAGE_IDENTITY.required, "time", "outcome"],
-      additionalProperties: false,
+      oneOf: [
+        {
+          type: "object",
+          properties: {
+            ...MESSAGE_IDENTITY.properties,
+            metadata: OBJECT,
+            time: { $ref: "#/$defs/Created" },
+            outcome: STRING,
+            error: { $ref: "#/$defs/SessionError" },
+          },
+          required: [...MESSAGE_IDENTITY.required, "time", "outcome"],
+          // No `type` here, so a switch row (which carries one) is told from an idle row before its keys are judged.
+          not: { required: ["type"] },
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            ...MESSAGE_IDENTITY.properties,
+            type: { const: "model-switched" },
+            metadata: OBJECT,
+            time: { $ref: "#/$defs/Created" },
+            model: { $ref: "#/$defs/MessageModel" },
+            previous: { $ref: "#/$defs/MessageModel" },
+          },
+          required: [...MESSAGE_IDENTITY.required, "type", "time", "model"],
+          additionalProperties: false,
+        },
+      ],
     },
     // A result's text declares type and text alone (2.6.7 tool.ts TextContent), unlike an assistant text's native.
     ToolResultItem: {
@@ -375,6 +398,8 @@ export const RECORD_SCHEMA = {
         resume_attempts: NUMBER,
         doorbell: NUMBER,
         model: { $ref: "#/$defs/MessageModel" },
+        // The reader writes the list, empty or not; a drop of its last row removes the key (a list every entry of
+        // which goes, goes whole), and the writer reads none as none, so the key is not required.
         leading_idle: { type: "array", items: { $ref: "#/$defs/IdleMessage" } },
         project: { $ref: "#/$defs/ProjectRow" },
         event_sequence: {
@@ -397,7 +422,6 @@ export const RECORD_SCHEMA = {
         "time_updated",
         "resume_attempts",
         "doorbell",
-        "leading_idle",
         "messages_usage",
       ],
       additionalProperties: false,
@@ -566,7 +590,7 @@ export function isReasoningTime(time: unknown): boolean {
 export function inlineItemFault(item: unknown): string | undefined {
   const validate = validatorOf("InlineItem");
 
-  return validate(item) ? undefined : firstError(validate.errors);
+  return validate(item) ? undefined : deepestFault(validate.errors);
 }
 
 /** Whether a stored JSON value is a model as the rows spell one: `id` and `providerID`, a `variant` where named. */
@@ -574,22 +598,23 @@ export function isMessageModel(value: unknown): value is MessageModel {
   return validatorOf("MessageModel")(value) === true;
 }
 
-function firstError(errors: readonly ErrorObject[] | null | undefined): string {
-  const [error] = errors ?? [];
+// The fault ajv's deepest error spells: its place, then its message.
+function deepestFault(errors: readonly ErrorObject[] | null | undefined): string {
+  const error = deepestError(errors);
   if (error === undefined) return "does not match the record schema";
 
   return `${error.instancePath === "" ? "/" : error.instancePath} ${error.message ?? "is invalid"}`;
 }
 
 /**
- * Why a retained record is not one the reader wrote, or nothing: the schema's first error, else the first leaf
+ * Why a retained record is not one the reader wrote, or nothing: the schema's deepest error, else the first leaf
  * the store's JSON would give back changed (a negative zero, an integer past 2^53 - 1, a lone surrogate), since
  * a record is written back as read.
  */
 export function recordFault(kind: RecordKind, record: unknown): string | undefined {
   const validate = validatorOf(kind);
   if (!validate(record)) {
-    return `the record is not the shape the reader wrote: ${firstError(validate.errors)}`;
+    return `the record is not the shape the reader wrote: ${deepestFault(validate.errors)}`;
   }
 
   const stale: UnsupportedField[] = [];

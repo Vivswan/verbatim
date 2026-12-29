@@ -17,6 +17,12 @@ import type {
 } from "../../../atif/document/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonValue } from "../../../shared/json.ts";
+import {
+  BASE_INSTRUCTIONS,
+  type BlockCandidate,
+  blockEligible,
+  blockKind,
+} from "../harness/blocks.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -28,10 +34,9 @@ import type {
   PartExtension,
   StepExtension,
 } from "../harness/records.ts";
-import { blockKind, extensionOf, imageSourceOf } from "../session/util.ts";
 import { compareKeys, firstKeptOrdinal, type Key, keptOrdinals, tailsOf } from "./ordinals.ts";
+import { extensionOf, imageSourceOf } from "./util.ts";
 
-const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
 const USER_ROLE_KINDS: ReadonlySet<InjectedKind> = new Set(["agents_md", "environment_context"]);
 const TEXT_PART_TYPES: ReadonlySet<string> = new Set(["input_text", "output_text"]);
 
@@ -102,26 +107,39 @@ export interface Plan {
   readonly byStep: readonly (readonly PlannedLine[])[];
 }
 
-// The block kind of each content part by its text alone (blockKind): a part's retention is its own item's line,
-// a fresh part's that of the step's kept message line; the base by the reader's mark (its text is free); none
-// where the part is a person's text, or no longer the block it was read as. What the role of a step with no kept
-// message is read from, whose fresh texts render under that role.
-function kindsByText(step: Step): (InjectedKind | undefined)[] {
+/** The line a part is written on: its own item's, else the step's kept message's. */
+export function lineOf(step: Step, part: ContentPart): LineEnvelope | undefined {
   const items = extensionOf<StepExtension>(step)?.items ?? [];
-  const messageLine = items.find((own) => own.item.type === "message")?.line;
+  const own = keptIndexOf(part);
+  const messageLine = items.find((kept) => kept.item.type === "message")?.line;
 
+  return own === undefined ? messageLine : (items[own]?.line ?? messageLine);
+}
+
+/**
+ * A part as the block admission (blockEligible) sees it by its text alone: the model's where the step is the
+ * agent's, retained where its line (lineOf) retains a source, and its text whatever element the plan writes it as.
+ */
+export function textCandidate(step: Step, part: ContentPart): BlockCandidate {
+  return {
+    assistant: step.source === "agent",
+    retained: lineOf(step, part)?.metadata?.retained_source !== undefined,
+    text: part.type === "text" ? part.text : undefined,
+  };
+}
+
+// The block kind of each content part by its text alone (blockKind): the base by the reader's mark where the
+// admission admits the part (its text is free; a mark on a person's text or on the model's is no base, as
+// admittedBase reads it); none where the part is a person's text, or no longer the block it was read as. What
+// the role of a step with no kept message is read from, whose fresh texts render under that role.
+function kindsByText(step: Step): (InjectedKind | undefined)[] {
   return (step.content ?? []).map((part) => {
-    const own = extensionOf<PartExtension>(part);
-    if (own?.injected?.kind === BASE_INSTRUCTIONS) return BASE_INSTRUCTIONS;
+    const candidate = textCandidate(step, part);
+    if (extensionOf<PartExtension>(part)?.injected?.kind === BASE_INSTRUCTIONS) {
+      return blockEligible(candidate) ? BASE_INSTRUCTIONS : undefined;
+    }
 
-    const line = own?.item === undefined ? messageLine : (items[own.item]?.line ?? messageLine);
-
-    return blockKind({
-      assistant: step.source === "agent",
-      retained: line?.metadata?.retained_source !== undefined,
-      text: part.type === "text" ? part.text : undefined,
-      baseText: undefined,
-    });
+    return blockKind({ ...candidate, baseText: undefined });
   });
 }
 

@@ -8,6 +8,7 @@
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
 import protobuf from "protobufjs";
 import type { JsonObject } from "../../../shared/json.ts";
+import { encodable } from "../../contract/records.ts";
 import { BLOB_COLUMNS, SIDE_TABLES, SIZED_TABLE } from "../harness/records.ts";
 import { base64ToBlob, blobToBase64 } from "../session/util.ts";
 import { protoRoot } from "./schema.ts";
@@ -189,20 +190,12 @@ export function recordSchema(): JsonObject {
 }
 
 // A decimal text within a 64-bit range: the pattern alone would admit a count the wire cannot hold.
-function within(text: string, low: bigint, high: bigint): boolean {
+function decimalWithin(text: string, low: bigint, high: bigint): boolean {
   if (!DECIMAL.test(text)) return false;
 
   const value = BigInt(text);
 
   return value >= low && value <= high;
-}
-
-// A number the store's encodings give back as given: finite, no negative zero, and within the integers JSON and a
-// SQLite INTEGER column keep exactly when it is one.
-function isExact(value: number): boolean {
-  if (!Number.isFinite(value) || Object.is(value, -0)) return false;
-
-  return !Number.isInteger(value) || Number.isSafeInteger(value);
 }
 
 interface Validators {
@@ -219,13 +212,13 @@ function validators(): Validators {
   const ajv = new Ajv2020({ strict: true, allErrors: false })
     .addFormat("well-formed", (text) => text.isWellFormed())
     .addFormat("canonical-base64", (text) => blobToBase64(base64ToBlob(text)) === text)
-    .addFormat("int64", (text) => within(text, INT64_MIN, INT64_MAX))
-    .addFormat("uint64", (text) => within(text, 0n, UINT64_MAX))
+    .addFormat("int64", (text) => decimalWithin(text, INT64_MIN, INT64_MAX))
+    .addFormat("uint64", (text) => decimalWithin(text, 0n, UINT64_MAX))
     .addKeyword({
       keyword: "exact",
       type: "number",
       schemaType: "boolean",
-      validate: (required: boolean, value: number) => !required || isExact(value),
+      validate: (required: boolean, value: number) => !required || encodable(value),
       error: { message: "is no number the store gives back as given" },
     })
     .addSchema(recordSchema());
@@ -248,16 +241,12 @@ function reasonOf(errors: readonly ErrorObject[] | null | undefined): string | u
   return `record${where}: ${first.message ?? first.keyword}`;
 }
 
-/** Why a value is no step record the reader gave back, or nothing when it is one in shape. */
-export function stepRecordFault(record: unknown): string | undefined {
-  const { step } = validators();
+/** The kinds of retained record, by the holder the reader hung it on. */
+export type RecordKind = "step" | "header";
 
-  return step(record) ? undefined : reasonOf(step.errors);
-}
+/** Why a value is no record of `kind` the reader gave back, or nothing when it is one in shape. */
+export function recordFault(kind: RecordKind, record: unknown): string | undefined {
+  const validate = validators()[kind];
 
-/** Why a value is no header record the reader gave back, or nothing when it is one in shape. */
-export function headerRecordFault(record: unknown): string | undefined {
-  const { header } = validators();
-
-  return header(record) ? undefined : reasonOf(header.errors);
+  return validate(record) ? undefined : reasonOf(validate.errors);
 }

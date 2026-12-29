@@ -4,7 +4,7 @@
 
 import { readFile } from "node:fs/promises";
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
-import { pointerSegments } from "../../../atif/schema/validate.ts";
+import { deepestError, pointerSegments } from "../../../atif/schema/validate.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import {
@@ -27,27 +27,6 @@ const validateLine = ajv.compile(schema);
 /** The one refusal: where in the file, why, and which version this reader knows. */
 export function refusal(where: string, why: string): Error {
   return new Error(`${where}: ${why}; this reader knows the rollout of codex-cli ${CODEX_VERSION}`);
-}
-
-// The keywords whose fault says only that the value is not some other branch of a union.
-const OTHER_BRANCH: ReadonlySet<string> = new Set(["type", "enum", "const", "oneOf", "anyOf"]);
-
-/**
- * The error deepest in the value among those ajv reports: a union (a usage record null or whole, an item id a
- * string or a structured one) fails on every branch, and the first branch's error names a shape the value never
- * meant; the deepest is the one the value was closest to.
- */
-export function deepestError(
-  errors: readonly ErrorObject[] | null | undefined,
-): ErrorObject | undefined {
-  // At one depth a fault inside the branch the value meant (a key missing, a key over) comes before the faults
-  // that only say the value is not another branch (its type, an enum, the union itself): a usage record lacking
-  // thread_id, or a source carrying a key too many, is a record, not a null or a word.
-  const shape = (error: ErrorObject): number => (OTHER_BRANCH.has(error.keyword) ? 1 : 0);
-
-  return [...(errors ?? [])].sort(
-    (a, b) => b.instancePath.length - a.instancePath.length || shape(a) - shape(b),
-  )[0];
 }
 
 /** The words a validator's fault is said in: what it validates, and how it names a type it never writes and a fault with no message. */

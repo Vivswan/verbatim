@@ -1,0 +1,239 @@
+// The words and the tables of the codex walk: the reason each rule gives (in the words the refusal carries), the
+// keys each line kind keeps, and the types the rules share. A leaf of the walk, so the step rules (walk-steps.ts)
+// and the admission (unsupported.ts) read one declaration.
+
+import type { Blobs } from "../../../atif/document/blobs.ts";
+import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
+import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/records.ts";
+
+// The reason each rule gives, in the words the refusal carries.
+export const NO_FIELD = "no rollout line has a field for it";
+export const RESPONSE_ONLY =
+  "the usage record is the only line that holds it, and only a response writes one";
+export const CALL_ONLY = "only a response holds a call item";
+export const COMPACTED_ONLY =
+  "a compacted line holds the summary and the replacement history alone";
+export const NOT_HARNESS =
+  "a compacted line is the harness's own step, never a person's or the model's";
+export const MODEL_NAME_ONLY = "a usage record names a model, nothing more about it";
+export const AGENT_MODEL_ONLY =
+  "the turn contexts name the model and session_meta its provider, nothing more";
+export const ONE_THREAD = "a rollout is one thread; the root trajectory is it";
+export const NO_ITEM = "has no Codex item";
+export const NO_OUTPUT_FORM = "a tool output holds text and images alone";
+export const NO_ACTION = "names no action of its step";
+export const NO_FAILURE_MARK =
+  "the rollout marks no failed call; the reader derives the flag from a one-text output's non-zero exit line";
+export const FAILED_BY_OUTPUT = "the output's exit line says the call failed";
+export const FALSE_FLAG =
+  "the rollout marks no unfailed call either; the reader gives the flag only where the output's exit line says the call failed, so a false one reads back as none";
+export const ZERO_COUNT =
+  "the usage object's zero is ATIF's absence; name no count or a positive one";
+export const NOT_SUMMARIZED =
+  "a reasoning item spells a summary by its summary list alone; false is its absence";
+export const EMPTY_REASONING =
+  "a reasoning item spells its text by its summary and content lists, and this part names none; an empty text would stand in";
+export const URI_IMAGE = "an input_image by URL carries the URL alone, with no size";
+export const TYPED_URI_IMAGE =
+  "an input_image by URL carries the URL alone and reads back as image/*; a typed one has no place";
+export const BLOB_IMAGE =
+  "an image by digest carries its bytes; a URL beside the digest has no field";
+export const BLOB_IMAGE_SIZE = "an image by digest reads back with its blob's own size";
+export const NO_BLOB =
+  "an image by digest carries its blob, and the document holds no bytes under this one";
+export const MEDIA_TYPE_FORM =
+  "an image by digest is written as a data URL under its media type, which reads back as type/subtype alone; this one would not come back as given";
+export const REPEATED_MARKER =
+  "a second marker naming one call; the item would carry the call twice";
+export const REPEATED_ITEM =
+  "a second holder naming one kept item; the file would carry the item twice under its id";
+export const DATA_IMAGE_TYPE =
+  "an input_image by data URL reads back with the URL's own media type; another type has no place";
+export const DATA_IMAGE_SIZE = "an input_image by data URL reads back with its bytes' own size";
+export const CUSTOM_INPUT = "a custom tool call carries its input text alone";
+export const NO_CUSTOM_INPUT =
+  "a custom tool call's input is one string, and this call has none; the item would carry an empty one in its place";
+export const CALL_GONE = "names a call that goes whole";
+export const RESPONSE_REASONING =
+  "a reasoning item belongs to a response; on another step it would read back as one";
+export const ALL_REFUSED = "none of its keys has a field, so the record goes whole";
+export const ZERO_ONLY =
+  "every count it has is a zero the usage object spells as absence, so the record goes whole";
+export const TELLS_APART =
+  "the store tells two responses apart by the usage record or the output between them, and this one has neither before the response after it; keep its metrics or merge the steps";
+export const MIRROR =
+  "the base developer step is the source of the base instructions, and this mirror differs from it";
+export const NO_TURN_LINE =
+  "the turn contexts carry the trajectory's model, and this document writes none: no step opens a turn, and no kept turn context keeps an item";
+export const UNNAMEABLE_START =
+  "the rollout file is named by the start's UTC day and clock with a four-digit year, which this text names none of";
+export const UNRESUMABLE_START =
+  "Codex reads a thread's start back in milliseconds and takes a count before 2020 as seconds (epoch_millis_to_datetime in its state crate), so a start before 1969-09-26T12:49:58.772Z falls outside its calendar on resume and the thread fails to read";
+
+// The earliest start Codex resumes, in milliseconds since the epoch: the smallest count whose thousandfold its
+// calendar still holds (measured: 1969-09-26T12:49:58.772Z resumes, one millisecond earlier fails).
+export const EARLIEST_RESUMED_START_MS = -8334601228;
+export const UNLISTABLE_NAME =
+  "Codex parses a rollout file's stamp as a calendar time and lists no file named otherwise; this retained name has a 60th second, an impossible day, or an hour past 23";
+export const COUNTS_MISSING =
+  "the usage record writes an input and an output count; this record lacks one, or spells one as a negative zero, and a zero would stand in";
+export const EMPTY_LIST = "an empty list reads back as none; the rollout cannot tell them apart";
+export const NOTHING_LEFT =
+  "nothing of it would come back, and the empty list left reads back as none";
+export const EMPTY_ARGUMENTS =
+  "an empty arguments object reads back as none; the call item's text cannot tell them apart";
+export const NO_SUMMARY =
+  "a compacted line holds its summary message, and this compaction names none; an empty one would stand in";
+export const UNMARKED_ACTION =
+  "no marker in the content names it; the reader gives every call a marker, so the content would not come back as given";
+export const MARKER_ORDER =
+  "the reader places the calls in their markers' order; this call and its marker sit out of the calls' order";
+export const SOURCE_BY_TEXT =
+  "the rollout tells the harness's message from a person's by the role and the text's opening alone, and this step would read back as the other's";
+export const END_WITHOUT_OUTPUT =
+  "an output line carries a call's end, and this call has no output";
+export const START_ON_LINE =
+  "a step's start is its first line's time, and this step's first line carries its call's start";
+export const END_ON_LINE =
+  "a step's end is its last line's time, and this step's last line carries another time: its one line the start, an output its call's end, a call its start";
+export const MISMARKED =
+  "the reader marks a part by its text alone, on the harness's or the person's message on a line retaining no source: the base part by the base text the file carries, a block by its opening; this mark would not come back, and the part stands without it";
+export const OUTPUT_RECORD_UNWRITTEN =
+  "an output line carries the retained output item, and this call writes none";
+export const CALL_INDEX =
+  "the item index names no kept call item; the writer would render the call anew";
+export const BASE_FROM_TRAJECTORY =
+  "the base instructions are the trajectory's; with none in it, the writer drops the kept record's";
+export const META_PROVIDER =
+  "the provider is the agent's model's; with none there, the writer drops the kept record's";
+export const REMOVED_TURN =
+  "the plan removes the turn context no item follows (an empty turn), the line and every key of it";
+export const USAGE_BEFORE_TURN =
+  "no turn context precedes the usage line in the plan, so no turn carries the record's ids, which the writer settles from the turn active at its place";
+export const SURPLUS_METADATA =
+  "a history metadata entry past the history's items; Codex holds the two lists to one length, and the writer settles one entry per item";
+export const USAGE_RECORD_UNWRITTEN =
+  "a usage line carries the retained usage record, and this response writes none";
+export const BASE_BY_TEXT =
+  "the reader marks a text that is the base instructions as the base part; this part carries no such mark, and would read back as it";
+export const DUPLICATE_ITEM_ID =
+  "an item id another kept item of the document carries; the rollout indexes its items by id";
+export const DUPLICATE_RESPONSE_ID =
+  "a response id another record of the document carries; the rollout indexes its usage records by it";
+export const RECORD_FAULT =
+  "the retained record is not one the reader wrote, so nothing of it can go back as read";
+export const PART_RECORD_ITEM =
+  "a content part's record names the item the part came from or the block it is, and this one names neither";
+export const NO_PART_RECORD = "the reader keeps no record on an output part or an action marker";
+export const RECORD_KIND =
+  "the retained record is of another step kind than the step, so nothing of it can go back as read";
+export const ITEM_KINDS =
+  "the retained record holds an item of a kind the step's kind does not keep, which would read back as a step of its own";
+export const TOOLS_ITEM_PLACE =
+  "the retained additional_tools item reads back as a bare step of the harness's, so it fits the harness's step with no content alone";
+export const USAGE_ON_TURN =
+  "the retained record carries a usage record, which the reader keeps on a response's record alone";
+export const USAGE_ATTACHES =
+  "the reader gives a usage line to the response open before it while that response has none, so this kept line, placed inside a response before its usage record, would read back as that response's metrics and model, or split it";
+export const UNSPELLED =
+  "holds a value JSON would give back changed (a negative zero, an integer past 2^53 - 1, a lone surrogate), and the record cannot stand without it";
+export const RESPONSE_ITEM_KINDS: readonly unknown[] = [
+  "message",
+  "reasoning",
+  "function_call",
+  "custom_tool_call",
+];
+export const TOKEN_USAGE_RECORD = "token_usage_record";
+
+/** What the rollout has a place for, per record kind; `extensions` means verbatim's namespace alone. */
+export const KEPT = {
+  trajectory: ["start_time", ...OWN_HEADER, ...DERIVED_HEADER, "agent", "extensions"],
+  agent: ["name", "version", "model", "system_instructions", "extensions"],
+  agentModel: ["name", "provider", "extensions"],
+  step: [
+    "source",
+    "start_time",
+    "end_time",
+    "content",
+    "actions",
+    "model",
+    "metrics",
+    "compaction",
+    "extensions",
+  ],
+  stepModel: ["name", "extensions"],
+  metrics: [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "response_id",
+    "extensions",
+  ],
+  compaction: ["summary", "extensions"],
+  action: [
+    "action_id",
+    "name",
+    "arguments",
+    "output",
+    "errored",
+    "start_time",
+    "end_time",
+    "extensions",
+  ],
+  text: ["type", "text", "extensions"],
+  reasoning: ["type", "reasoning", "extensions"],
+  reasoningContent: ["text", "summarized", "signature"],
+  image: ["type", "source", "extensions"],
+  imageSource: ["digest", "uri", "media_type", "size_bytes"],
+  marker: ["type", "action_id", "extensions"],
+} as const satisfies Record<string, readonly string[]>;
+
+/** The counts whose zero the usage object cannot tell from ATIF's absence. */
+export const CACHE_COUNTS = [
+  "cache_read_tokens",
+  "cache_write_tokens",
+  "reasoning_tokens",
+] as const;
+
+export type Out = UnsupportedField[];
+
+// The retained records, held to extension.schema.json and to what JSON gives back before anything reads them:
+// heldStep reads every record on a step once, strips each that is not one the reader wrote, and notes its fault
+// by the holder left, so every rule after it reads a validated record or none (plan.ts dereferences them as
+// the writer does) and a stripped one is refused at its holder once the holder is known to stand.
+
+/** The faults of the records heldStep stripped, by the holder as the rules read it. */
+export type Faults = ReadonlyMap<object, string>;
+
+/** What the rules read a step by: the step held, the faults of the records stripped from it, the document's blobs. */
+export interface Read {
+  readonly step: Step;
+  readonly faults: Faults;
+  readonly blobs: Blobs;
+}
+
+/** A step as the rules read it, with the faults of the records stripped from its parts and actions. */
+export interface Held {
+  readonly step: Step;
+  readonly faults: Faults;
+}
+
+// A walked step: the step as the rules read it (`read`, with the faults of the records stripped from it), the
+// refusals of holding its records and of its own rules, held back until the rules judged over every step have
+// run, the parts that survive them, the calls whose output line is written, the content indexes of the survivors
+// that would read back as the base part, and why the step goes whole when it does. The step, its rules, and what
+// survives them are set again when its record goes late (dropToolsRecord).
+export interface WalkedStep {
+  readonly position: number;
+  read: Read;
+  step: Step;
+  readonly held: Out;
+  rules: Out;
+  survivors: ContentPart[];
+  answered: readonly Action[];
+  byText: number[];
+  mismarked: number[];
+  whole?: string;
+}

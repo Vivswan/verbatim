@@ -25,8 +25,8 @@ import type {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { extensionOf, isKeptRecord } from "../../../../src/harnesses/codex/session/util.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import { extensionOf, isKeptRecord } from "../../../../src/harnesses/codex/store/util.ts";
 import {
   DERIVED_HEADER,
   type SessionDocument,

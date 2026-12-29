@@ -30,7 +30,6 @@ import {
   type CompactionMessageData,
   type EventSequenceRow,
   HARNESS_NAME,
-  type IdleMessageData,
   INLINE_PART,
   MEDIA_REF,
   MESSAGES_USAGE,
@@ -41,11 +40,13 @@ import {
   type ProjectRow,
   RESOLVED_DIGEST,
   type SessionRow,
+  switchesWithinModel,
   type TextPartData,
   type ToolPartData,
   type ToolResultItem,
   type UserFile,
   type UserMessageData,
+  WITHIN_MODEL_SWITCH,
 } from "../harness/records.ts";
 import { inlineItemFault } from "../store/record-schema.ts";
 import { databasePath, openStoreCopy, parseLocation } from "./util.ts";
@@ -401,10 +402,16 @@ function messagesUsage(rows: readonly MessageRow[]): JsonObject {
   return total;
 }
 
-function idleRecord(row: MessageRow): JsonObject {
-  const data = JSON.parse(row.data) as IdleMessageData;
+// A turn row's record: the row's identity and data; a model-switched row carries its type, since an idle row is
+// the kind the list is named for. A switch within one provider and model (switchesWithinModel, the walk's rule
+// too) is refused as the kinds not read are: 2.6.7 replays it as an effort note this plug-in does not derive,
+// where a switch of provider or model replays as nothing.
+function turnRowRecord(row: MessageRow): JsonObject {
+  const data = JSON.parse(row.data) as JsonObject;
+  if (row.type !== "model-switched") return { ...rowIdentity(row), ...data };
+  if (switchesWithinModel(data)) throw new Error(`message ${row.id} ${WITHIN_MODEL_SWITCH}`);
 
-  return { ...rowIdentity(row), ...data };
+  return { ...rowIdentity(row), type: row.type, ...data };
 }
 
 function attachIdle(step: Step, idle: JsonObject): Step {
@@ -430,12 +437,12 @@ function stepsOf(
       steps.push(assistantStep(row, store.parts(row.id)));
     } else if (row.type === "compaction") {
       steps.push(compactionStep(row));
-    } else if (row.type === "idle") {
+    } else if (row.type === "idle" || row.type === "model-switched") {
       const last = steps.pop();
       if (last === undefined) {
-        leadingIdle.push(idleRecord(row));
+        leadingIdle.push(turnRowRecord(row));
       } else {
-        steps.push(attachIdle(last, idleRecord(row)));
+        steps.push(attachIdle(last, turnRowRecord(row)));
       }
     } else {
       throw new Error(

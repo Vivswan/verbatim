@@ -459,3 +459,31 @@ export function validateRecord(record: unknown, line?: number): asserts record i
   };
   walk(record, [RECORD_ROOT], check, line);
 }
+
+// How far a keyword's fault is from the value's own shape: a key missing or over sits inside the branch the value
+// meant (0); its type, an enum or a const says only that it is not another branch (1); a union keyword or a `not`
+// says least (2).
+const DISTANCE: ReadonlyMap<string, number> = new Map([
+  ["type", 1],
+  ["enum", 1],
+  ["const", 1],
+  ["oneOf", 2],
+  ["anyOf", 2],
+  ["not", 2],
+]);
+
+/**
+ * The error deepest in the value among those ajv reports: a union fails on every branch, and the first branch's
+ * error names a shape the value never meant; the deepest is the one the value was closest to, and at one depth a
+ * fault inside the branch (a key missing, a key over) comes before the faults that only say the value is not
+ * another branch (its type, an enum, a const), and those before the union's own and a `not`.
+ */
+export function deepestError(
+  errors: readonly ErrorObject[] | null | undefined,
+): ErrorObject | undefined {
+  const shape = (error: ErrorObject): number => DISTANCE.get(error.keyword) ?? 0;
+
+  return [...(errors ?? [])].sort(
+    (a, b) => b.instancePath.length - a.instancePath.length || shape(a) - shape(b),
+  )[0];
+}

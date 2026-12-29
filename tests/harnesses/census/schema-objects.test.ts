@@ -11,11 +11,11 @@ import claudeCode from "../../../src/harnesses/claude-code/store/record.schema.j
   type: "json",
 };
 import { read } from "../../../src/harnesses/codex/session/read.ts";
-import { isKeptRecord } from "../../../src/harnesses/codex/session/util.ts";
 import extension from "../../../src/harnesses/codex/store/extension.schema.json" with {
   type: "json",
 };
 import rollout from "../../../src/harnesses/codex/store/rollout.schema.json" with { type: "json" };
+import { isKeptRecord } from "../../../src/harnesses/codex/store/util.ts";
 import { RECORD_SCHEMA } from "../../../src/harnesses/opencode/store/record-schema.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../src/shared/json.ts";
 import { FULL_SESSION } from "../claude-code/harness/fixtures.ts";

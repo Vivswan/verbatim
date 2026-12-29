@@ -22,6 +22,7 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/j
 import {
   type EncodingLimits,
   type FieldKey,
+  RECORD_KEYS,
   refuseLeaves,
   type UnsupportedField,
   underLimit,
@@ -289,8 +290,14 @@ export interface SessionRow {
   readonly doorbell: number;
 }
 
-/** The message kinds a session holds; `idle` closes each turn and `compaction` records a summary or its failure. */
-export type MessageType = "user" | "assistant" | "compaction" | "idle";
+/**
+ * The message kinds a session holds that the reader maps: `idle` closes each turn, `compaction` records a summary
+ * or its failure, and `model-switched` marks a resume on another model (2.6.7 stores one, its data the time, the
+ * model moved to, the one before where the session had one, and the metadata any message may carry, and replays
+ * a switch to another model as nothing, a switch of variant alone as an effort note); the reader keeps the last
+ * two kinds as turn rows on the step before them, a variant switch refused as the kinds not read are.
+ */
+export type MessageType = "user" | "assistant" | "compaction" | "idle" | "model-switched";
 
 /** A `session_message` row; `seq` orders messages and parts together from the session's event sequence. */
 export interface MessageRow {
@@ -423,14 +430,6 @@ export type CompactionMessageData =
       readonly cost?: number;
       readonly tokens?: MessageTokens;
     });
-
-/** An idle message's `data`: how the turn ended, with the metadata the harness keeps on any message. */
-export interface IdleMessageData {
-  readonly metadata?: JsonObject;
-  readonly time: { readonly created: number };
-  readonly outcome: string;
-  readonly error?: JsonObject;
-}
 
 /** A text part's `data`: the text, and its native replay data where the provider gave some (2.6.7). */
 export interface TextPartData {
@@ -649,6 +648,43 @@ export function recordedFileDigest(record: JsonObject): Sha256Urn | undefined {
   return hash === undefined ? undefined : `${SHA256_PREFIX}${hash}`;
 }
 
+/** One content part of a step and what holds its record: a marker's action with its index, or the part itself. */
+export type PartPlacement =
+  | {
+      readonly part: ContentPart;
+      readonly slot: number;
+      readonly action: Action;
+      readonly call: number;
+      readonly identity: JsonObject;
+    }
+  | {
+      readonly part: ContentPart;
+      readonly slot: number;
+      readonly action?: undefined;
+      readonly call?: undefined;
+      readonly identity: JsonObject;
+    };
+
+/**
+ * Each content part of a step with its holder, in content order, the one resolution the walk and the writer
+ * share: a marker's holder is the action it names (the last of that id, as the marker rule reads them), a marker
+ * naming none holds nothing, and the identity is the holder's record.
+ */
+export function partPlacements(step: Step): PartPlacement[] {
+  const actions = step.actions ?? [];
+  const calls = new Map(actions.map((action, index) => [action.action_id, index] as const));
+
+  return (step.content ?? []).map((part, slot): PartPlacement => {
+    const call = part.type === "action" ? calls.get(part.action_id) : undefined;
+    const action = call === undefined ? undefined : actions[call];
+    if (call === undefined || action === undefined) {
+      return { part, slot, identity: partIdentityOf(part) };
+    }
+
+    return { part, slot, action, call, identity: partIdentityOf(action) };
+  });
+}
+
 /** The row identity a part or an action carries under verbatim's namespace, empty when it carries none. */
 export function partIdentityOf(part: ContentPart | Action): JsonObject {
   const payload = part.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
@@ -823,15 +859,71 @@ function spelledIdOf(record: JsonObject): string | undefined {
   return typeof record.id === "string" ? record.id : undefined;
 }
 
-function idleIds(records: unknown, keys: readonly FieldKey[]): RecordedMessageId[] {
+/** An idle entry of a trajectory's records with its keys: a leading row of the header's or a trailing row of a step's. */
+export interface IdleEntry {
+  readonly record: JsonObject;
+  readonly keys: readonly FieldKey[];
+}
+
+function idleEntries(records: unknown, keys: readonly FieldKey[]): IdleEntry[] {
   if (!Array.isArray(records)) return [];
 
-  return records.flatMap((entry, index) => {
-    const id = isJsonObject(entry) ? spelledIdOf(entry) : undefined;
+  return records.flatMap((entry, index) =>
+    isJsonObject(entry) ? [{ record: entry, keys: [...keys, index] }] : [],
+  );
+}
 
-    return id === undefined ? [] : [{ id, keys: [...keys, index, "id"] }];
+function idleIds(records: unknown, keys: readonly FieldKey[]): RecordedMessageId[] {
+  return idleEntries(records, keys).flatMap(({ record, keys: at }) => {
+    const id = spelledIdOf(record);
+
+    return id === undefined ? [] : [{ id, keys: [...at, "id"] }];
   });
 }
+
+/**
+ * Every idle entry the trajectory's records hold, with its keys from the trajectory: the header's leading rows,
+ * then each step's trailing rows; the walk holds each to the rule the record schema cannot say.
+ */
+export function idleRecords(entry: TrajectoryWithSteps): IdleEntry[] {
+  const header = verbatimExtension("trajectory", entry.trajectory)?.record;
+
+  return [
+    ...idleEntries(isJsonObject(header) ? header.leading_idle : undefined, [
+      ...RECORD_KEYS,
+      "leading_idle",
+    ]),
+    ...entry.steps.flatMap((step, index) =>
+      idleEntries(verbatimExtension("step", step)?.record?.idle, [
+        "steps",
+        index,
+        ...RECORD_KEYS,
+        "idle",
+      ]),
+    ),
+  ];
+}
+
+/**
+ * Whether a model-switched row switches within one provider and model: the one switch 2.6.7 replays by its
+ * variants (an effort note where the session resumes on that model and both variants are ones it knows, absent,
+ * default, persistent or a named effort, else nothing; modelSwitched in runner/to-llm-message.ts), where a switch
+ * of provider or model replays as nothing.
+ */
+export function switchesWithinModel(data: JsonObject): boolean {
+  const { model, previous } = data;
+
+  return (
+    isJsonObject(model) &&
+    isJsonObject(previous) &&
+    model.providerID === previous.providerID &&
+    model.id === previous.id
+  );
+}
+
+/** Why a model-switched row within one provider and model is refused, after its subject (the message, the row). */
+export const WITHIN_MODEL_SWITCH =
+  "switches within one provider and model, which 2.6.7 replays as an effort note where the session resumes on that model and both variants are ones it knows; this plug-in has no step for the note";
 
 /**
  * Every message row id the trajectory's records spell, an empty one included, in the order the writer inserts the
@@ -840,12 +932,7 @@ function idleIds(records: unknown, keys: readonly FieldKey[]): RecordedMessageId
  * it would clash with.
  */
 export function recordedMessageIds(entry: TrajectoryWithSteps): RecordedMessageId[] {
-  const under = (keys: readonly FieldKey[]): FieldKey[] => [
-    ...keys,
-    "extensions",
-    VERBATIM_EXTENSION_NAMESPACE,
-    "record",
-  ];
+  const under = (keys: readonly FieldKey[]): FieldKey[] => [...keys, ...RECORD_KEYS];
   const header = verbatimExtension("trajectory", entry.trajectory)?.record;
 
   return [
@@ -925,20 +1012,27 @@ export function attachmentBytes(part: MediaPart, blobs: Blobs, where: string): U
 }
 
 /**
- * A model as the store spells it, under the plug-in's provider where none is named; `where` is the model's path.
+ * A model as the store spells it, under the plug-in's provider where none is named; `holder` is the path of what
+ * names the model (a step, the agent).
  *
- * @throws {Error} the name is absent or empty, or the provider empty: no model the rows spell, and the writer
- *   invents none
+ * @throws {Error} no name at all (the holder names no model, nor does the agent), or an empty name or provider:
+ *   no model the rows spell, and the writer invents none
  */
 export function modelSpelling(
   name: string | undefined,
   provider: string | undefined,
-  where: string,
+  holder: string,
 ): JsonObject {
-  const providerID = provider ?? PROVIDER_ID;
-  if (name === undefined || name === "" || providerID === "") {
+  if (name === undefined) {
     throw refusal(
-      where,
+      holder,
+      "it names no model, nor does agent.model, and the store holds a model on every response row; name one on either",
+    );
+  }
+  const providerID = provider ?? PROVIDER_ID;
+  if (name === "" || providerID === "") {
+    throw refusal(
+      `${holder}.model`,
       `the store holds no model named ${JSON.stringify(name)} under provider ${JSON.stringify(providerID)}`,
     );
   }

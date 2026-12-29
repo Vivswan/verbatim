@@ -1,0 +1,65 @@
+// The harness blocks a rollout text can be, by the one rule the reader, the walk, and the writer share: whose
+// text it is (never the model's), whether its line retains a source (a person's text always does), and the text
+// itself (the base instructions, else a block by its opening). A leaf of the plug-in, so every module reads the
+// same admission and none re-derives it.
+
+import type { InjectedKind } from "./records.ts";
+
+/** The mark of the base instructions part, the one kind no opening names. */
+export const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
+const AGENTS_HEADING = "# AGENTS.md instructions";
+const INJECTED_PREFIXES: readonly (readonly [string, InjectedKind])[] = [
+  ["<skills_instructions>", "skills_instructions"],
+  ["<permissions instructions>", "permissions_instructions"],
+  [AGENTS_HEADING, "agents_md"],
+  ["<environment_context>", "environment_context"],
+];
+
+// Codex's AGENTS.md heading, bare or `for <directory>`, then the INSTRUCTIONS tag (`user_instructions.rs`).
+const AGENTS_BLOCK = /^# AGENTS\.md instructions( for [^\n]*)?\n\n<INSTRUCTIONS>\n/;
+
+/** What decides whether a part may be a harness block at all: whose item it is, whether its line retains a source, its text. */
+export interface BlockCandidate {
+  readonly assistant: boolean;
+  readonly retained: boolean;
+  readonly text: string | undefined;
+}
+
+/** A block candidate with the base text the file carries, by which the base instructions are told from a block. */
+export interface BlockInput extends BlockCandidate {
+  readonly baseText: string | undefined;
+}
+
+/**
+ * The one admission every block rule shares: never the model's output, never a line with a retained source (a
+ * person's text always carries one), and a text alone.
+ */
+export function blockEligible(
+  candidate: BlockCandidate,
+): candidate is BlockCandidate & { readonly text: string } {
+  return !candidate.assistant && !candidate.retained && candidate.text !== undefined;
+}
+
+/**
+ * The harness block a part is: nothing where the admission fails, else the base instructions when the text is
+ * them, else the block whose opening the text has (the AGENTS.md block by its whole heading form); undefined for
+ * a person's text. A written block reads back as one only while its text keeps that opening.
+ */
+export function blockKind(input: BlockInput): InjectedKind | undefined {
+  if (!blockEligible(input)) return undefined;
+
+  const { text } = input;
+  if (text === input.baseText) return BASE_INSTRUCTIONS;
+
+  const kind = INJECTED_PREFIXES.find(([prefix]) => text.startsWith(prefix))?.[1];
+
+  return kind === "agents_md" && !AGENTS_BLOCK.test(text) ? undefined : kind;
+}
+
+/** The text a harness block of `kind` opens with, by which the reader, the writer, and the derivation know it. */
+export function injectedOpening(kind: Exclude<InjectedKind, "base_instructions">): string {
+  const found = INJECTED_PREFIXES.find(([, own]) => own === kind);
+  if (found === undefined) throw new Error(`no opening is known for the ${kind} block`);
+
+  return found[0];
+}

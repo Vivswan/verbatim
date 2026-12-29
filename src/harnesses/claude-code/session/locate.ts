@@ -65,39 +65,35 @@ function sessionFiles(home: string): string[] {
 }
 
 /**
- * The session file for `id` under `home`, or nothing when the harness has not written it yet: its folder is the
- * workspace's, which an id alone does not name.
+ * The session file under `home`: the one for `id`, or nothing when the harness has not written it yet (its folder
+ * is the workspace's, which an id alone does not name); without an id, the one session the home holds.
  *
- * @throws {Error} the id is not a UUID
+ * @throws {Error} the id is not a UUID; no id was given and the home holds no session or more than one
  * @throws {Error} the projects directory or a project folder cannot be read
  */
-export function sessionFile(home: string, id: string): string | undefined {
-  if (!SESSION_ID_GRAMMAR.test(id)) {
+export function locate(home: string): string;
+export function locate(home: string, id: string): string | undefined;
+export function locate(home: string, id?: string): string | undefined {
+  if (id !== undefined && !SESSION_ID_GRAMMAR.test(id)) {
     throw new Error(
       `session id ${JSON.stringify(id)} is not a UUID, the one name the harness gives a session`,
     );
   }
 
-  const wanted = `${id}${SESSION_SUFFIX}`;
-
-  return sessionFiles(home).find((file) => basename(file) === wanted);
-}
-
-/**
- * The one session file under `home`.
- *
- * @throws {Error} the home holds no session or more than one
- * @throws {Error} the projects directory or a project folder cannot be read
- */
-export function onlySession(home: string): string {
   const files = sessionFiles(home);
-  const [only, ...more] = files;
-  if (only === undefined) throw new Error(`no session under ${home}`);
-  if (more.length > 0) {
-    throw new Error(`${files.length} sessions under ${home}; name one with --id`);
+  if (id === undefined) {
+    const [only, ...more] = files;
+    if (only === undefined) throw new Error(`no session under ${home}`);
+    if (more.length > 0) {
+      throw new Error(`${files.length} sessions under ${home}; name one with --id`);
+    }
+
+    return only;
   }
 
-  return only;
+  const wanted = `${id}${SESSION_SUFFIX}`;
+
+  return files.find((file) => basename(file) === wanted);
 }
 
 /** A new session id: a UUID, the name the harness gives a session file. */
@@ -117,7 +113,7 @@ export function sessionIdOf(trajectoryId: string): string {
  * @throws {Error} the projects directory or a project folder cannot be read
  */
 export function pick(home: string): string {
-  return basename(onlySession(home), SESSION_SUFFIX);
+  return basename(locate(home), SESSION_SUFFIX);
 }
 
 // Whether a directory is there; absence alone is false.
@@ -139,7 +135,7 @@ function isDirectory(path: string): boolean {
  * @throws {Error} the projects directory, a project folder, or the folder of the session's name cannot be read
  */
 export function files(home: string, id: string): readonly string[] {
-  const path = sessionFile(home, id);
+  const path = locate(home, id);
   if (path === undefined) return [];
 
   const own = join(dirname(path), id);

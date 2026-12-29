@@ -16,6 +16,7 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
+import { injectedOpening } from "../../../../src/harnesses/codex/harness/blocks.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -23,7 +24,7 @@ import type {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { extensionOf, injectedOpening } from "../../../../src/harnesses/codex/session/util.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { planted } from "../../census/record-contract.ts";

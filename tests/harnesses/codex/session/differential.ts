@@ -14,7 +14,7 @@ import type {
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import {
   type SessionDocument,
   UnsupportedFieldsError,

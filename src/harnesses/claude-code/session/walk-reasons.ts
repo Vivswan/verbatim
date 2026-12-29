@@ -1,0 +1,258 @@
+// The words and the tables of the claude-code walk: the reason each rule gives (in the words the refusal carries),
+// the keys each row kind keeps, the payloads a part may carry, and the types the rules share. A leaf of the walk,
+// so the step rules (walk-steps.ts) and the trajectory rules (unsupported.ts) read one declaration.
+
+import type { Action, ContentPart } from "../../../atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
+import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/records.ts";
+import { HARNESS_NAME, STORE_VERSION } from "../harness/records.ts";
+import { BUILT_KEYS } from "../store/parts.ts";
+
+export const SUBAGENT_REASON = "subagent";
+export const SHAPE_ROW = "api-request-shape";
+export const ENVIRONMENT_ATTACHMENT = "environment";
+export const RESULT_BLOCK = "tool_result";
+export const NAMESPACE = VERBATIM_EXTENSION_NAMESPACE;
+
+// The reason each rule gives, in the words the refusal carries.
+export const NO_FIELD = "no row of the store has a field for it";
+export const RESPONSE_ONLY = "only a response row holds it";
+export const ONE_TIME = "a row that is no response carries one time, read as the step's start";
+export const ALL_REFUSED = "none of its keys has a field, so the record goes whole";
+export const NOT_HARNESS =
+  "a compaction is the harness's own boundary row, never a person's or the model's step";
+export const BOUNDARY_ONLY = "a compaction's boundary row and summary row hold the summary alone";
+export const NO_BLOCK_LEFT =
+  "a response row holds at least one block, and none of this step's would survive";
+export const RECORDED_USAGE =
+  "a recorded response row writes input_tokens and output_tokens from the step, and this step's metrics would carry no value for one of them";
+export const NO_ACTION = "names no action of its step";
+export const SECOND_MARKER =
+  "names a call another marker of the step already names; the reader gives one call per block, so a second block is a second call";
+export const UNNAMED_ACTION =
+  "no part of the step names it, and the reader gives a part for every block it writes; name it with a marker";
+export const NO_NAMED_ACTION =
+  "no part of the step names any of them, and the reader gives a part for every block it writes; name each with a marker";
+export const ACTION_ORDER =
+  "the reader gives the calls back in the order of their markers in the content, and this list orders them otherwise, so the calls go with their markers";
+export const OUTPUT_MARKER = "a result's content holds no call, so a marker in it has no block";
+export const UNANSWERED_RESULT =
+  "a result row carries the flag and the end, and a call without an output writes no result row";
+export const FALSE_FLAG =
+  "a result row carries is_error only when the call errored, so a false flag reads back as absent";
+export const ONE_ROW_END =
+  "the response's one row carries one time, which reads back as its start and its end alike";
+export const RESULT_END =
+  "the step's last row is a result at its own end, which the reader gives back as the step's end";
+export const NO_SUCH_CALL =
+  "names a call the session does not make; a sidechain's meta file names the call that spawned it";
+export const UNDERIVED_STEP =
+  "the reader derives it from the step holding the parent action, and this sidechain hangs on no call the session makes";
+export const DERIVED_STEP =
+  "the reader derives it from the step holding the parent action, which is another step";
+export const BELOW_CACHE =
+  "input_tokens is below the cached counts, and the row's uncached input cannot be negative";
+export const COUNTS_MISSING =
+  "a response row writes input_tokens and output_tokens, and this record lacks one, so a zero would stand in; the record goes whole";
+export const NAMELESS_MODEL =
+  "a response row writes a model by its name, and this record names none, so it goes whole";
+export const NO_MODEL =
+  "an agent step names no model and the trajectory names none; name one on agent.model";
+export const NO_STEP =
+  "a session file holds at least one row, and this trajectory has no step left to write";
+export const ZERO_COUNT =
+  "a zero cache or reasoning count reads back as absent; name no count or a positive one";
+export const BOUNDARY_FIELDS =
+  "a boundary row writes the compaction's trigger, tokens_before, and tokens_after; this one lacks one, so the step has no row";
+export const NO_BLOCK = "has no block in the Messages API";
+export const NO_DIGEST =
+  "a media block carries its bytes from the document's blob, which only a digest names";
+export const NO_BLOB =
+  "names a digest no blob of the document has, and a media block carries the bytes";
+export const BLOB_SIZE =
+  "is not the size of the blob the digest names, which the reader gives back";
+export const EMPTY_REASONING =
+  "a thinking block carries its text, and this part names none, so it would read back as an empty text";
+export const TYPELESS_DATA =
+  "the reader keeps a block by its type, and this payload names none, so the row would not read back";
+export const RESULT_ROW_OPENING =
+  "a person's row opening with a tool_result block is read as a result row, which names no call of this step";
+export const EMPTY_LIST = "an empty list the row cannot tell from none; the reader gives none";
+export const FROM_SHAPE_ROW =
+  "the store's api-request-shape row says what the harness sent, and the writer carries that row, not the field";
+export const FROM_ENVIRONMENT_ROW =
+  "the store's environment attachment says it, and the writer carries that row, not the field";
+export const FROM_LAST_RESPONSE =
+  "the reader gives the agent's model as the last response's, and this record names another, or no response writes one";
+export const FROM_FIRST_STEP =
+  "the reader gives the trajectory's start as its first step's, and this one differs";
+export const ONE_ENVIRONMENT = "the store records one environment, the session's";
+export const NOT_SIDECHAIN = "a session holds its own sidechains alone";
+export const SIDECHAIN_REASON = "a sidechain's reason is subagent, which the reader gives it";
+export const UNRENDERED = "attachment renders nothing, so it takes no content";
+export const LAYOUT_UNFILLED =
+  "attachment renders its parts in its record's fragments, a text per bare string and a block per block of its kind, which the parts left do not fill";
+export const BLOCK_TEXT_EXTRAS =
+  "a text rendered as a block reads back with the block's type in its extras, so one left without extras would not come back as given";
+export const RENDERED_UNFILLED =
+  "the fragments render parts the step leaves none for, so the row writes unrendered";
+export const EMPTY_ARGUMENTS =
+  "an empty arguments object the block cannot tell from none; the reader gives none";
+export const SUMMARY_FOLDED =
+  "the reader folds a compact summary row after a boundary into that compaction, which names no summary; give the compaction its summary";
+export const RESULT_LINE =
+  "its result row's line is not past the row holding its call, and the writer lays the rows out by line";
+export const SUMMARY_ROW_UNWRITTEN =
+  "the compaction names no summary, so its summary row is not written: the retained entry goes by its path and the boundary row stands alone";
+export const RESULT_UNHELD =
+  "its result row's line stands after the row holding its call, which no retained row of the step holds, so the writer lays the result after the response rendered anew";
+export const RECORD_ENCODING =
+  "the retained record holds a value no store's encoding gives back as given";
+export const UNWRITTEN_RECORD =
+  "the call writes no result row (no output, or none of its parts stands), so its retained record would be lost in silence; without the record a result writes fresh";
+export const BUILT_KEY =
+  "the block takes this field from the part, so the reader gives the part's back, not this one";
+export const BARE_BLOCK =
+  "a data part's block is written as given and read back bare, so nothing under its namespace comes back";
+export const MAIN_META =
+  "a sidechain's meta rides beside its transcript; the session has no meta file, so its record carries none";
+export const MARK_NOT_CARRIED =
+  "the row this step writes carries no such mark back: the reader gives the row's own kind to a system step's text, and none to any other";
+export const SOURCE_EXTRAS =
+  "a media source's extras ride beside its digest as an object with a key; anything else the writer drops";
+export const STRING_FRAGMENT =
+  "the attachment rendered its text as a bare string, which carries no extras";
+export const META_UNLINKED =
+  "the meta file names the call that spawned the sidechain; with no such call standing the sidechain writes none, so its retained meta would be lost";
+export const HARNESS_KEY =
+  "the namespace's harness names the reader by name and version alone, and no row has a field for this key";
+export const HARNESS_VALUE =
+  "the namespace's harness names the reader that wrote the record, claude-code at its store version; the reader gives its own back, so another is refused";
+export const EMPTY_EXTRAS =
+  "the reader never writes empty extras: a block with no key beyond the part's own gives none";
+export const TEXT_EXTRAS_TYPE =
+  "a text's extras carry the block's own keys as the reader writes them, its type text among them; without it, or with another, the reader would give its own";
+export const NAMESPACE_KEY =
+  "verbatim's namespace holds what the reader wrote there (a record, a trajectory's harness), and no row has a field for this key";
+export const META_LINK =
+  "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, so it goes whole";
+export const NO_DESTINATION =
+  "no record places its transcript, and its id carries a path separator, so it names none under the session folder's subagents/; the sidechain has no file";
+// Claude Code's JSONL keeps a lone surrogate as its escape, so only numbers are held to the encoding.
+export const LIMITS = { strings: "any" } as const;
+
+/** What the rows have a place for, per record kind; `extensions` means verbatim's namespace alone. */
+export const KEPT = {
+  trajectory: [
+    "start_time",
+    ...OWN_HEADER,
+    ...DERIVED_HEADER,
+    "agent",
+    "environments",
+    "extensions",
+  ],
+  sidechain: ["parent_trajectory_id", "parent_reason", "parent_action_id", "parent_step_id"],
+  agent: ["name", "version", "model", "system_instructions", "tools", "extensions"],
+  model: ["name", "extensions"],
+  environment: ["cwd", "os", "os_version", "shell", "extensions"],
+  step: [
+    "source",
+    "start_time",
+    "end_time",
+    "model",
+    "stop_reason",
+    "metrics",
+    "compaction",
+    "content",
+    "actions",
+    "extensions",
+  ],
+  metrics: [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "response_id",
+    "extensions",
+  ],
+  compaction: ["trigger", "tokens_before", "tokens_after", "summary", "extensions"],
+  action: ["action_id", "name", "arguments", "errored", "output", "end_time", "extensions"],
+  text: ["type", "text", "extensions"],
+  reasoning: ["type", "reasoning", "extensions"],
+  reasoningContent: ["text", "signature"],
+  media: ["type", "source", "extensions"],
+  mediaSource: ["digest", "media_type", "size_bytes"],
+  marker: ["type", "action_id", "extensions"],
+  data: ["type", "data", "extensions"],
+} as const satisfies Record<string, readonly string[]>;
+
+/**
+ * What a part's payload may hold, by the part's kind: the keys the reader gives back there, and under `extras` the
+ * block fields the writer takes from the part itself (the reader gives the part's back, never these); a data part's
+ * block goes as given and comes back bare, so its payload holds nothing.
+ */
+export const PART_PAYLOADS: Readonly<
+  Record<
+    ContentPart["type"],
+    { readonly keys: readonly string[]; readonly built: readonly string[] }
+  >
+> = {
+  text: { keys: ["extras", "injected"], built: BUILT_KEYS.text },
+  reasoning: { keys: ["extras"], built: BUILT_KEYS.reasoning },
+  image: { keys: ["extras"], built: BUILT_KEYS.image },
+  document: { keys: ["extras"], built: BUILT_KEYS.document },
+  action: { keys: ["extras"], built: BUILT_KEYS.action },
+  data: { keys: [], built: [] },
+  audio: { keys: [], built: [] },
+  video: { keys: [], built: [] },
+};
+/**
+ * The holders the reader writes verbatim's namespace at, by their keys past the trajectory record with every index
+ * as `#`: the header, a step, a part of its content, a call, and a part of the call's output.
+ */
+export const WRITTEN_HOLDERS: ReadonlySet<string> = new Set([
+  "trajectory",
+  "steps.#",
+  "steps.#.content.#",
+  "steps.#.actions.#",
+  "steps.#.actions.#.output.#",
+]);
+/** The harness the reader names under the namespace on every trajectory, which no document may name otherwise. */
+export const READER = { name: HARNESS_NAME, version: STORE_VERSION };
+/** The environment fields the attachment's snapshot answers for, beside the cwd, which a document may not contradict. */
+export const ENVIRONMENT_FIELDS = ["cwd", "os", "os_version", "shell"] as const;
+/** The counts a response row always writes, so a response's metrics carry both or none. */
+export const USAGE_COUNTS = ["input_tokens", "output_tokens"] as const;
+/** The counts a boundary row always writes, so a compaction carries both or has no row. */
+export const BOUNDARY_COUNTS = ["tokens_before", "tokens_after"] as const;
+/** The counts the row writes as the uncached input's complement, which the input must cover. */
+export const CACHE_COUNTS = ["cache_read_tokens", "cache_write_tokens"] as const;
+/** The counts whose zero the usage object cannot tell from absence. */
+export const ZERO_COUNTS = [...CACHE_COUNTS, "reasoning_tokens"] as const;
+/** The fields a result row carries for its call, which a call without a result writes nowhere. */
+export const RESULT_FIELDS = ["errored", "end_time"] as const;
+
+export type Out = UnsupportedField[];
+
+/**
+ * A call as the rows will hold it, and the file line its result row sits at: its recorded line, or past every
+ * recorded line where the writer adds a fresh one at the step's last recorded row.
+ */
+export interface Call {
+  readonly action: Action;
+  readonly line: number;
+}
+
+/** The step's surviving parts and calls once its rules ran: what the rows will hold, which the end rule reads. */
+export interface Surviving {
+  readonly parts: readonly ContentPart[];
+  readonly calls: readonly Call[];
+}
+
+/**
+ * Where a response's end comes from on read back: a row of its own standing last carries the step's end as given;
+ * else the last result row's time, unknown where neither the step nor its call names one (the chain's then).
+ */
+export type EndSource =
+  { readonly carried: true } | { readonly carried: false; readonly time: string | undefined };

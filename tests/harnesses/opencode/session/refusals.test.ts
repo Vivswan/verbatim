@@ -186,7 +186,7 @@ test("an agent step with no model name anywhere is the writer's own error before
       },
     };
     await expect(write(nameless, PROFILE, { home, workspace: WORKSPACE })).rejects.toThrow(
-      "opencode cannot write steps[1].model: the store holds no model named undefined",
+      "opencode cannot write steps[1]: it names no model, nor does agent.model, and the store holds a model on every response row",
     );
     expect(existsSync(join(home, ".local"))).toBe(false);
 

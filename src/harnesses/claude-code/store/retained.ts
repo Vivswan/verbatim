@@ -10,8 +10,8 @@ import type {
   Trajectory,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
-import type { FieldKey } from "../../contract/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
+import { type FieldKey, RECORD_KEYS } from "../../contract/records.ts";
 import {
   COMPACT_SUMMARY_KIND,
   META_KIND,
@@ -24,7 +24,7 @@ import {
   SUBAGENTS_DIR,
   type TrajectoryRecord,
 } from "../harness/records.ts";
-import { faultOf } from "../store/schema.ts";
+import { faultOf } from "./schema.ts";
 
 /** The record kinds a step or an action carries, by the rows the writer restores from them. */
 export type RecordKind = "response" | "compaction" | "person" | "harness" | "result";
@@ -97,7 +97,7 @@ export function recordOfTrajectory(header: Trajectory): TrajectoryRecord | undef
 
 /** The keys of the record under a step, an action, or a trajectory at `at`. */
 export function recordKeys(at: readonly FieldKey[]): FieldKey[] {
-  return [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, "record"];
+  return [...at, ...RECORD_KEYS];
 }
 
 // The rows of a sidechain carry its id where they carry one: the reader names the trajectory by the first that
@@ -125,7 +125,7 @@ function acrossRows(record: RowRecord, kind: RecordKind, agentId: string | undef
  * `kind`, or nothing when the writer may restore it; `agentId` is the sidechain's id its rows carry, none on the
  * main trajectory.
  */
-export function recordFault(record: unknown, kind: RecordKind, agentId: string | undefined): Fault {
+export function recordFault(kind: RecordKind, record: unknown, agentId: string | undefined): Fault {
   return faultOf(RECORD_SHAPES[kind], record) ?? acrossRows(record as RowRecord, kind, agentId);
 }
 

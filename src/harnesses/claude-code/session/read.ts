@@ -55,7 +55,7 @@ import {
 import { resultDigest } from "../store/hash.ts";
 import { fragmentFormsOf, identityOf, partsOfContent, type ReadPart } from "../store/parts.ts";
 import { type Line, readRows, StoreError } from "../store/rows.ts";
-import { sessionFile } from "./locate.ts";
+import { locate } from "./locate.ts";
 
 const SUBAGENT_REASON = "subagent";
 
@@ -706,7 +706,7 @@ export function readSession(path: string): SessionDocument {
  * @throws {Error} the id is not a UUID, or the file is there and is not a session this version writes
  */
 export async function readById(home: string, id: string): Promise<SessionDocument | undefined> {
-  const path = sessionFile(home, id);
+  const path = locate(home, id);
 
   return path === undefined ? undefined : readSession(path);
 }

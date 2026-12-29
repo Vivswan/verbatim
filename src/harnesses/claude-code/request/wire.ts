@@ -24,16 +24,16 @@ import type {
   RenderedRole,
   StoreRow,
 } from "../harness/records.ts";
+import { sideRowsOf } from "../session/unsupported.ts";
+import { inFileOrder, resultBlock } from "../session/write.ts";
+import { contentOfParts, injectedOf, responseBlocks } from "../store/parts.ts";
 import {
   recordOf,
   recordOfAction,
   rowKindOf,
   type TurnRowKind,
   turnRowOf,
-} from "../session/retained.ts";
-import { sideRowsOf } from "../session/unsupported.ts";
-import { inFileOrder, resultBlock } from "../session/write.ts";
-import { contentOfParts, injectedOf, responseBlocks } from "../store/parts.ts";
+} from "../store/retained.ts";
 import { unwrapped } from "./blocks.ts";
 
 const TEXT = "text";

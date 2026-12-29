@@ -79,6 +79,12 @@ export const OWN_HEADER = [
  * no store keeps a status or a rollup of its own and the next file would say the derivation instead.
  */
 export const DERIVED_HEADER = ["status", "final_metrics"] as const;
+/** The keys from a holder to the record the reader kept on it: under verbatim's namespace, every store's one place for it. */
+export const RECORD_KEYS: readonly FieldKey[] = [
+  "extensions",
+  VERBATIM_EXTENSION_NAMESPACE,
+  "record",
+];
 const DERIVED = "the file derives it from the steps, and this value differs from that derivation";
 const ENCODED_NUMBER =
   "a number no store's encoding gives back as given: not finite, a negative zero, or an integer past 2^53 - 1";
@@ -721,7 +727,8 @@ export function refuseNamespaces(
   }
 }
 
-function rootIndex(document: AtifTrajectory): number {
+/** The root trajectory's index (rootTrajectory), which the grammar leaves bare and every walk starts from. */
+export function rootIndex(document: AtifTrajectory): number {
   return document.trajectories.indexOf(rootTrajectory(document));
 }
 
@@ -1106,9 +1113,26 @@ function derivedHeaders(document: AtifTrajectory): readonly Trajectory[] {
   return hydrate(bare).trajectories.map((entry) => entry.trajectory);
 }
 
-// Whether `keys` sit strictly under `ancestor`.
-function isUnder(keys: readonly FieldKey[], ancestor: readonly FieldKey[]): boolean {
+/** Whether `keys` sit strictly under `ancestor`. */
+export function strictlyUnder(keys: readonly FieldKey[], ancestor: readonly FieldKey[]): boolean {
   return ancestor.length < keys.length && ancestor.every((key, index) => key === keys[index]);
+}
+
+/** Whether `keys` are `ancestor` or sit under it: the one prefix test every rule over named paths uses. */
+export function atOrUnder(keys: readonly FieldKey[], ancestor: readonly FieldKey[]): boolean {
+  return ancestor.length <= keys.length && ancestor.every((key, index) => key === keys[index]);
+}
+
+/** Whether a path of the grammar names `ancestor` (keys, or a path) or a field under it. */
+export function pathUnder(path: string, ancestor: string | readonly FieldKey[]): boolean {
+  return atOrUnder(fieldKeys(path), typeof ancestor === "string" ? fieldKeys(ancestor) : ancestor);
+}
+
+/** Name the field at `keys` whole for `why`, taking out of `out` whatever was named at or beneath it: one judgment per holder. */
+export function refuseWhole(out: UnsupportedField[], keys: readonly FieldKey[], why: string): void {
+  const kept = out.filter((field) => !pathUnder(field.path, keys));
+  out.splice(0, out.length, ...kept);
+  refuseField(out, keys, why);
 }
 
 // Name a field whole, by its grammar keys, and take out of `out` what the earlier rules named beneath it, so no
@@ -1122,7 +1146,7 @@ function refuseAbove(
 ): void {
   const wanted = documentKeys(document, fieldPath(...ancestor));
   for (let i = out.length - 1; i >= 0; i--) {
-    if (isUnder(documentKeys(document, (out[i] as UnsupportedField).path), wanted))
+    if (strictlyUnder(documentKeys(document, (out[i] as UnsupportedField).path), wanted))
       out.splice(i, 1);
   }
   refuseField(out, ancestor, why);
@@ -1172,9 +1196,11 @@ export function refuseDocumentRecords(
   }
 }
 
-// Whether a number comes back from JSON and from an integer column as given: finite, no negative zero, and an
-// integer within the range both keep exactly (a fraction is kept as JSON spells it).
-function encodable(value: number): boolean {
+/**
+ * Whether a number comes back from JSON and from an integer column as given: finite, no negative zero, and an
+ * integer within the range both keep exactly (a fraction is kept as JSON spells it). The one exact-number rule.
+ */
+export function encodable(value: number): boolean {
   if (!Number.isFinite(value) || Object.is(value, -0)) return false;
 
   return !Number.isInteger(value) || Number.isSafeInteger(value);
@@ -1335,10 +1361,7 @@ function pathOfKeys(document: AtifTrajectory, keys: readonly FieldKey[]): string
 export function skipNamed(out: readonly UnsupportedField[], document: AtifTrajectory): Skip {
   const named = out.map((field) => documentKeys(document, field.path));
 
-  return (keys) =>
-    named.some(
-      (prefix) => prefix.length <= keys.length && prefix.every((key, i) => key === keys[i]),
-    );
+  return (keys) => named.some((prefix) => atOrUnder(keys, prefix));
 }
 
 /**
@@ -1524,7 +1547,7 @@ export function withoutDescendants(
     ),
   );
   const under = (keys: readonly FieldKey[], ancestor: readonly FieldKey[]): boolean => {
-    if (isUnder(keys, ancestor)) return true;
+    if (strictlyUnder(keys, ancestor)) return true;
     if (ancestor.length !== 2 || ancestor[0] !== TRAJECTORIES || keys[0] !== EXTENSIONS)
       return false;
 
@@ -1555,7 +1578,7 @@ export function withoutDescendants(
     ...below.map((other) => {
       // A header field under a record refused whole is spelled as the grammar does, without the record's key; an
       // extension record under its trajectory keeps its own path.
-      const relative = isUnder(other.keys, keys) ? other.keys.slice(keys.length) : other.keys;
+      const relative = strictlyUnder(other.keys, keys) ? other.keys.slice(keys.length) : other.keys;
       const header = keys.length === 2 && keys[0] === TRAJECTORIES && relative[0] === HEADER;
 
       return {

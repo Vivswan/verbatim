@@ -52,8 +52,6 @@ import {
   injectedOf,
   responseBlocks,
 } from "../store/parts.ts";
-import { isSidechainOf } from "./identities.ts";
-import { sessionIdOf, sessionPath } from "./locate.ts";
 import {
   recordOf,
   recordOfAction,
@@ -62,7 +60,9 @@ import {
   sidechainDestination,
   type TurnRowKind,
   turnRowOf,
-} from "./retained.ts";
+} from "../store/retained.ts";
+import { isSidechainOf } from "./identities.ts";
+import { sessionIdOf, sessionPath } from "./locate.ts";
 import { walk } from "./unsupported.ts";
 
 const RESPONSE_PREFIX = "msg_";

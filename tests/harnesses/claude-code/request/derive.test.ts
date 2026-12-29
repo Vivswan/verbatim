@@ -18,8 +18,8 @@ import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { recordOfAction } from "../../../../src/harnesses/claude-code/session/retained.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
+import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import type {
   Placement,
   SessionDocument,

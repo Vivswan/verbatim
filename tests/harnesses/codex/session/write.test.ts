@@ -14,8 +14,8 @@ import type { ActionExtension } from "../../../../src/harnesses/codex/harness/re
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import {
   UnsupportedFieldsError,
   withoutFields,

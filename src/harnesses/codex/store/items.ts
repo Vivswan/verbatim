@@ -19,11 +19,11 @@ import {
   type JsonValue,
   parsedObject,
 } from "../../../shared/json.ts";
+import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import {
   type ActionExtension,
   type CompactionExtension,
   type ContextLine,
-  type InjectedKind,
   type KeptItem,
   type LineEnvelope,
   type MessageRole,
@@ -31,7 +31,6 @@ import {
   type ResponseItem,
   type StepExtension,
 } from "../harness/records.ts";
-import { blobDataUrl, extensionOf, imageCarriage } from "../session/util.ts";
 import {
   boundElements,
   type ItemSlot,
@@ -46,10 +45,10 @@ import {
   TEXT_TYPE_BY_ROLE,
   unchangedPart,
 } from "./plan.ts";
+import { blobDataUrl, extensionOf, imageCarriage } from "./util.ts";
 
 const ITEM_EXEMPLAR = "response_item";
 const PARAGRAPH = "\n\n";
-const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
 // The reader keeps summary and content inside the kept item (read.ts, reasoningPart) and derives the part's text
 // from them; the builder strips all three from a kept item it re-renders so the part alone supplies them.
 const REASONING_FIELDS: ReadonlySet<string> = new Set(["summary", "content", "encrypted_content"]);

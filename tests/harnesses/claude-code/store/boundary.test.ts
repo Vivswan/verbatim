@@ -7,9 +7,8 @@ import { join } from "node:path";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import {
   files,
-  onlySession,
+  locate,
   projectSlug,
-  sessionFile,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { FULL_HOME, FULL_SESSION, SESSION_ID, withScratch } from "../harness/fixtures.ts";
@@ -123,9 +122,9 @@ test("a blob row whose wire message is a plain string reads, and rides on the tr
 });
 
 test("the one session in a home is located with or without its id; an id not written yet is none; two need the id; none is an error", async () => {
-  expect(onlySession(FULL_HOME)).toBe(FULL_SESSION);
-  expect(sessionFile(FULL_HOME, SESSION_ID)).toBe(FULL_SESSION);
-  expect(sessionFile(FULL_HOME, OTHER_ID)).toBeUndefined();
+  expect(locate(FULL_HOME)).toBe(FULL_SESSION);
+  expect(locate(FULL_HOME, SESSION_ID)).toBe(FULL_SESSION);
+  expect(locate(FULL_HOME, OTHER_ID)).toBeUndefined();
   await withSession([row({})], (path) => {
     const home = join(path, "..", "..", "..");
     mkdirSync(join(home, "projects", "-other-work"), { recursive: true });
@@ -133,11 +132,11 @@ test("the one session in a home is located with or without its id; an id not wri
       join(home, "projects", "-other-work", `${SESSION_ID}.jsonl`),
       `${row({ sessionId: SESSION_ID })}\n`,
     );
-    expect(() => onlySession(home)).toThrow(/2 sessions.*--id/);
-    expect(sessionFile(home, SESSION_ID)).toEndWith(`-other-work/${SESSION_ID}.jsonl`);
+    expect(() => locate(home)).toThrow(/2 sessions.*--id/);
+    expect(locate(home, SESSION_ID)).toEndWith(`-other-work/${SESSION_ID}.jsonl`);
   });
   await withScratch((empty) => {
-    expect(() => onlySession(empty)).toThrow(/no session under/);
+    expect(() => locate(empty)).toThrow(/no session under/);
   });
 });
 
@@ -155,7 +154,7 @@ test("two workspaces alike in their first 200 converted characters get the same 
 // stood in for none and left the two readings apart.
 test("a session asked for before the harness wrote it is none, and so are its files", async () => {
   await withScratch((home) => {
-    expect(sessionFile(home, OTHER_ID)).toBeUndefined();
+    expect(locate(home, OTHER_ID)).toBeUndefined();
     expect(files(home, OTHER_ID)).toEqual([]);
   });
 });
