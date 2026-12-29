@@ -1211,14 +1211,12 @@ function cloneLive(
 
 /**
  * The request OpenCode would send for the next turn of a session document.
- *
  * @param profile - the profile with its measured fields filled for this request, as the caller hands it
  * @param placement - the OS home and workspace whose instruction files and skills the request quotes
  * @param slots - the values the caller fixed; `model` stands in for the trajectory's
  * @returns the request in the neutral shape, parsed from the Anthropic body the rules produce
- * @throws {UnwritableDocumentError} what the document gives no request for, by its path as the writer spells a
- *   refusal, the root's bare: no trajectory, a root naming a parent, no model named by the trajectory or the model
- *   slot, a step, part, or blob the request cannot carry as given, or a compaction shape the probe has not measured
+ * @throws {UnwritableDocumentError} what the document gives no request for, spelled by path as the writer does: no
+ *   trajectory, a parented root, no root or slot model, an uncarriable step, part, or blob, an unmeasured compaction
  * @throws {Error} no live request of the turn's kind
  */
 export function deriveRequest(

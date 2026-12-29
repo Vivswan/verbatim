@@ -26,7 +26,7 @@ import {
   withRecord,
   withRow,
   withStep,
-} from "../session/refusal-cases.ts";
+} from "../harness/refusal-cases.ts";
 
 const NOT_A_FIELD_HERE = "not a field of the record here";
 // The mark alone goes, by its path, on a text whose extras stand beside it.

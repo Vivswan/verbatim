@@ -5,6 +5,7 @@
 import { expect } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { setInUnsafe } from "@thi.ng/paths";
 import type {
   Action,
   AtifTrajectory,
@@ -32,7 +33,7 @@ import {
   withoutNamespace,
   withScratch,
   writeChecked,
-} from "../harness/fixtures.ts";
+} from "./fixtures.ts";
 
 export const NS = VERBATIM_EXTENSION_NAMESPACE;
 export const STORE_VERSION = "2.1.353";
@@ -70,6 +71,15 @@ export const NOTHING_LEFT = "none of it would stand, so it goes whole";
 export const MARK_NOT_CARRIED =
   "the row this step writes carries no such mark back: the reader gives the row's own kind to a system step's text, and none to any other";
 export const NOT_A_FIELD = "not a field of the record";
+export const DUPLICATE_ROWS =
+  "its rows' uuids are rows another record of the file writes, and the store indexes rows by uuid; without the record the step writes fresh rows";
+export const RESULT_END =
+  "the step's last row is a result at its own end, which the reader gives back as the step's end";
+export const FROM_LAST_RESPONSE =
+  "the reader gives the agent's model as the last response's, and this record names another, or no response writes one";
+export const ONE_ROW_END =
+  "the response's one row carries one time, which reads back as its start and its end alike";
+
 // A step's or an action's namespace holds its record alone, so a record refused whole takes the extensions with
 // it under the shared fold, which spells the reason under each level; a sidechain's namespace holds its harness
 // too, so its record is named as is (recordPath).
@@ -82,6 +92,10 @@ export function wholeRecord(owner: string, why: string): Refusal {
   };
 }
 
+// The fixture session the cases edit, by the steps they name: step 7 is a recorded response of a reasoning and a
+// text block; step 13 a recorded response of one text block; step 6 a recorded response whose call toolu_001 a
+// result row answers; step 8 a user turn; step 4 a rendered attachment; step 14 a compaction; step 15 the harness's
+// meta row; the sidechain's step 3 a two-call response.
 export function fixture(): SessionDocument {
   return readSession(FULL_SESSION);
 }
@@ -233,10 +247,7 @@ export function recordOf(owner: Extended): JsonObject {
 }
 
 export function withRecord<T extends Extended>(owner: T, record: unknown): T {
-  return {
-    ...owner,
-    extensions: { ...owner.extensions, [NS]: { ...owner.extensions?.[NS], record } },
-  } as T;
+  return setInUnsafe(owner, ["extensions", NS, "record"], record) as T;
 }
 
 export function without<T extends object>(object: T, key: keyof T): Omit<T, keyof T> {
@@ -270,6 +281,17 @@ export function refusedFields(run: () => unknown): readonly Refusal[] {
 
 export function byPath(fields: readonly Refusal[]): Refusal[] {
   return fields.toSorted((a, b) => a.path.localeCompare(b.path));
+}
+
+// The trajectories the session folder reads back as, by id, in any order.
+export function expectIds(
+  ids: readonly string[],
+): (reduced: AtifTrajectory, back: AtifTrajectory) => void {
+  return (_reduced, back) => {
+    expect(back.trajectories.map((trajectory) => trajectory.trajectory_id).toSorted()).toEqual(
+      [...ids].toSorted(),
+    );
+  };
 }
 
 export async function expectRefused({ name, edit, refused, same, back }: Case): Promise<void> {

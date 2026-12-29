@@ -1,6 +1,7 @@
-// The foreign document the opencode differentials and the field census share: one a user could hand to `to` with
-// no extension of ours on it and every optional field the store carries present, so an edit of each is driven
-// through to(from()) and the census sees each carried field on a document.
+// The documents with no store behind them that the opencode tests share: the foreign one the differentials and
+// the field census edit (one a user could hand to `to` with no extension of ours on it and every optional field
+// the store carries present, so an edit of each is driven through to(from()) and the census sees each carried
+// field on a document), and the fresh one the writer tests hand to `to`.
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -163,3 +164,80 @@ export function foreignDocument(): SessionDocument {
   };
   return { trajectory, blobs: new Map([[digest, bytes]]) };
 }
+
+/** A document a user could hand to `to` with no extension of ours on it. */
+export const FRESH_TRAJECTORY: AtifTrajectory = {
+  meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+  sessions: [
+    {
+      type: "session",
+      session_id: "ses_fresh00000000000000000000001",
+      session: { start_time: "2026-02-01T08:00:00.000Z" },
+    },
+  ],
+  trajectories: [
+    {
+      type: "trajectory",
+      session_id: "ses_fresh00000000000000000000001",
+      trajectory_id: "ses_fresh00000000000000000000001",
+      trajectory: {
+        start_time: "2026-02-01T08:00:00.000Z",
+        agent: {
+          name: "opencode",
+          version: "2.6.7",
+          model: { name: "example-model", provider: "anthropic" },
+        },
+        environments: [{ cwd: WORKSPACE }],
+      },
+      steps: [
+        {
+          source: "user",
+          start_time: "2026-02-01T08:00:00.000Z",
+          content: [{ type: "text", text: "Say hi." }],
+        },
+        {
+          source: "agent",
+          agent_name: "build",
+          start_time: "2026-02-01T08:00:01.000Z",
+          model: { name: "example-model", provider: "anthropic" },
+          content: [
+            { type: "text", text: "Checking." },
+            { type: "action", action_id: "call_shell_1" },
+          ],
+          actions: [
+            {
+              action_id: "call_shell_1",
+              name: "shell",
+              arguments: { command: "printf hi" },
+              output: [{ type: "text", text: "hi" }],
+              start_time: "2026-02-01T08:00:01.200Z",
+              end_time: "2026-02-01T08:00:01.400Z",
+            },
+          ],
+          metrics: {
+            input_tokens: 500,
+            output_tokens: 8,
+          },
+          end_time: "2026-02-01T08:00:02.000Z",
+          stop_reason: "tool-calls",
+        },
+        {
+          source: "agent",
+          agent_name: "build",
+          start_time: "2026-02-01T08:00:03.000Z",
+          model: { name: "example-model", provider: "anthropic" },
+          content: [{ type: "text", text: "hi" }],
+          metrics: {
+            input_tokens: 520,
+            output_tokens: 2,
+          },
+          end_time: "2026-02-01T08:00:04.000Z",
+          stop_reason: "stop",
+        },
+      ],
+    },
+  ],
+  extensions: [],
+};
+
+export const FRESH: SessionDocument = { trajectory: FRESH_TRAJECTORY, blobs: new Map() };

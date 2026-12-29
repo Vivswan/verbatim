@@ -1,8 +1,8 @@
 // What the codex writer would lose on a second write of a read rollout: an id minted over a retained one (an
 // item, a usage record, a compaction), a changed message or compaction summary written under its retained id with
 // the original's passthrough, a file that differs when written twice, a kept line moved out of file order, a part
-// with no form passing, or a blank id retaining a line. Apart from write.test.ts, which holds the differential over
-// every edit and the rollout's shape, so that each file stays readable at its size.
+// with no form passing, or a blank id retaining a line. Apart from differential.test.ts, which holds the differential
+// over every edit, and write.test.ts, the rollout's shape, so that each file stays readable at its size.
 import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";

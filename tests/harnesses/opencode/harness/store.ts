@@ -2,17 +2,52 @@
 // writes a database the fixture describes and never one a run recorded. The store is built without durability,
 // synchronous off and every row in one transaction: a test home is thrown away, and a store that fsynced each
 // row made a test slow enough to pass bun's per-test timeout beside other suites.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { expect } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import {
+  type Action,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
+} from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
+import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { WORKSPACE } from "./foreign.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/opencode");
+
+/** The tables the writer touches, each with the order its rows compare in. */
+export const TABLES: readonly [string, string][] = [
+  ["project", "worktree"],
+  ["session_v2", "time_created, id"],
+  ["session_message", "session_id, seq"],
+  ["session_part", "message_id, ordinal"],
+  ["event_sequence", "aggregate_id"],
+];
+
+/** The profile the fixture store was built with. */
+export const PROFILE = fixture<Profile>("profile.json");
+
+// The fixture's message ids the tests edit by.
+export const U2 = "msg_example0000000000000000u2";
+export const A1 = "msg_example0000000000000000a1";
+
+/** A GIF89a header, base64, with no image data behind it: an attachment's bytes unlike the fixture's PNG. */
+export const SECOND_PIXEL = "R0lGODlhAQABAAAAACw=";
+
+// The fixture's attachment as 2.6.7's media reference: its bytes, their hash, and the mention naming it.
+const MEDIA_BYTES = new Uint8Array(Buffer.from(SECOND_PIXEL, "base64"));
+export const MEDIA_HASH = createHash("sha256").update(MEDIA_BYTES).digest("hex");
+export const MENTION = { start: 0, end: 8, text: "@dot.png" };
 
 /** The fixture schema: the tables the plug-in touches and the migration ids a bootstrapped store records. */
 export interface SchemaFixture {
@@ -148,4 +183,142 @@ export async function fixtureDocument(
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+}
+
+// A tool record as the reader keeps one from a part row, over the state given: the shape the walk's schema holds a
+// retained record to.
+export function toolRecord(action: Action, state: JsonObject): JsonObject {
+  const created = Date.parse(action.start_time ?? "2026-02-01T08:00:01.200Z");
+
+  return {
+    ordinal: 1,
+    time_created: created,
+    time_updated: created,
+    type: "tool",
+    id: action.action_id,
+    name: action.name,
+    state,
+    time: { created },
+  };
+}
+
+// The fixture rows with each message row and part row passed through an edit, for a store shaped one way.
+export function withRows(
+  messages: (row: Record<string, unknown>) => Record<string, unknown>,
+  parts: (row: Record<string, unknown>) => Record<string, unknown> = (row) => row,
+  rows: RowsFixture = fixture<RowsFixture>("session.json"),
+): RowsFixture {
+  return {
+    ...rows,
+    session_message: (rows.session_message ?? []).map(messages),
+    session_part: (rows.session_part ?? []).map(parts),
+  };
+}
+
+export function dataOf(row: Record<string, unknown>): Record<string, unknown> {
+  return row.data as Record<string, unknown>;
+}
+
+// The store's rows, read, edited by `edit`, and written again: the source and target database paths, for a row
+// by row comparison.
+export async function rewritten(
+  rows: RowsFixture,
+  root: string,
+  edit: (document: SessionDocument) => SessionDocument = (document) => document,
+): Promise<{ readonly source: string; readonly target: string }> {
+  const source = buildStore(join(root, "source"), fixture<SchemaFixture>("schema.json"), rows);
+  const document = await read(locate(join(root, "source")));
+  const files = await write(edit(document), PROFILE, {
+    home: join(root, "target"),
+    workspace: WORKSPACE,
+  });
+
+  return { source, target: files.paths[0] ?? "" };
+}
+
+export function expectSameRows(source: string, target: string): void {
+  for (const [table, order] of TABLES) {
+    expect(tableRows(target, table, order), table).toEqual(tableRows(source, table, order));
+  }
+}
+
+// The written data of a message row, part row (by call id or by message and ordinal), or the session's model.
+export function writtenData(
+  target: string,
+  table: string,
+  pick: (row: Record<string, unknown>) => boolean,
+): Record<string, unknown> {
+  const orders: Readonly<Record<string, string>> = {
+    session_v2: "id",
+    session_message: "seq",
+    session_part: "message_id, ordinal",
+  };
+  const row = tableRows(target, table, orders[table] ?? "id").find(pick);
+  if (row === undefined) throw new Error(`no ${table} row written`);
+
+  return JSON.parse(String(table === "session_v2" ? row.model : row.data)) as Record<
+    string,
+    unknown
+  >;
+}
+
+export function editStep(
+  document: SessionDocument,
+  pick: (step: Step) => boolean,
+  edit: (step: Step) => Step,
+): SessionDocument {
+  const [entry, ...rest] = document.trajectory.trajectories;
+  if (entry === undefined) throw new Error("the fixture has no trajectory");
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [
+        { ...entry, steps: entry.steps.map((step) => (pick(step) ? edit(step) : step)) },
+        ...rest,
+      ],
+    },
+  };
+}
+
+export function stepWithId(id: string): (step: Step) => boolean {
+  return (step) => verbatimExtension("step", step)?.record.id === id;
+}
+
+export function seedMessage(
+  id: string,
+  patch: (data: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return (rows: RowsFixture): RowsFixture =>
+    withRows(
+      (row) => (row.id === id ? { ...row, data: patch(dataOf(row)) } : row),
+      (row) => row,
+      rows,
+    );
+}
+
+export const messageRow = (id: string) => (row: Record<string, unknown>) => row.id === id;
+
+export const callRow = (id: string) => (row: Record<string, unknown>) => row.call_id === id;
+
+// The fixture rows with U2's attachment as a media reference to MEDIA_HASH, its entry passed through `patch`.
+export function mediaRows(
+  patch: (file: Record<string, unknown>) => Record<string, unknown> = (file) => file,
+): RowsFixture {
+  return withRows((row) => {
+    if (row.id !== U2) return row;
+
+    const data = dataOf(row);
+    const [first] = data.files as Record<string, unknown>[];
+    const { data: _bytes, ...rest } = first ?? {};
+
+    return { ...row, data: { ...data, files: [patch({ ...rest, uri: `media:${MEDIA_HASH}` })] } };
+  });
+}
+
+// The blob file the media reference names, beside the database.
+export function withBlob(database: string): void {
+  mkdirSync(join(dirname(database), "blobs"), { recursive: true });
+  writeFileSync(join(dirname(database), "blobs", MEDIA_HASH), MEDIA_BYTES);
 }

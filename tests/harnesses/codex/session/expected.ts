@@ -1,5 +1,5 @@
 // The differential's expectation of the codex walk, stated apart from the writer: the paths an edited document is
-// refused by, rule by rule, from the ATIF shapes and the store's tables alone (GAPS `atif-fields`). write.test.ts
+// refused by, rule by rule, from the ATIF shapes and the store's tables alone (GAPS `atif-fields`). differential.test.ts
 // edits every fixture every way the schema allows and holds the writer's refusal to this list.
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";

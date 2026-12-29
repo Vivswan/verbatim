@@ -3,8 +3,8 @@
 // under a path refused whole, and names nothing on the reduced document): an output whose every part goes, an
 // unspelled scalar a line cannot stand without, a part refused whole with a record or a key under it, a marked
 // base part on a step that goes whole, a kept usage line that would attach to an uncounted response, and a kept
-// turn whose steps all went. Apart from write.test.ts, which holds the edit vocabulary, so that each file stays
-// readable at its size.
+// turn whose steps all went. Apart from differential.test.ts, which holds the edit vocabulary, so that each file
+// stays readable at its size.
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

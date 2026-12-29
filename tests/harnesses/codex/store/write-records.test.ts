@@ -1,7 +1,7 @@
 // What the Codex writer would lose on a retained record it cannot read as written: a rollout name its parser
 // cannot take written back, a record not of the reader's shape (extension.schema.json) trusted, or a kept item
-// id or response id another holder carries. Apart from write.test.ts, which holds the differential over every
-// edit and the rollout's shape, so that each file stays readable at its size.
+// id or response id another holder carries. Apart from differential.test.ts, which holds the differential over
+// every edit, and write.test.ts, the rollout's shape, so that each file stays readable at its size.
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";

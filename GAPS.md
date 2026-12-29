@@ -132,7 +132,7 @@ Settled by the probe, each with its control:
 
 What `to` refuses by design, each held by edit-anything.test.ts:
 
-- `atif-fields` the store's rows have no field for these, so `to` refuses each by its path, every one at once, and `--drop-unsupported` drops them (edit-anything.test.ts holds the lists to the ATIF schema both ways):
+- `atif-fields` the store's rows have no field for these, so `to` refuses each by its path, every one at once, and `--drop-unsupported` drops them (atif-fields.test.ts holds the lists to the ATIF schema both ways):
   - on a step: `event_ids`, `original_trajectory_id`, `original_trajectory_reason`, `agent_name`, `citations`, `error`, `modified_fields`, `extensions` (another namespace's)
   - on a step that is no response: `model`, `stop_reason`, `metrics`, `actions` with their markers, `end_time` (its one row carries the start); on a person's step or an agent step: `compaction`; on a compaction step: `content`, `actions`
   - whole: a model or metrics record none of whose keys has a field, or with no key at all; a model with no name (verbatim's namespace alone included); a fresh response's metrics lacking an input or an output count (the row writes both; a zero would stand in)
@@ -250,7 +250,7 @@ Codex sends no system prompt, so the two runs' comparison has no prompt text; wh
 
 ### settled
 
-What `to` and the derivation refuse or leave out by design, each held by the differential in write.test.ts:
+What `to` and the derivation refuse or leave out by design, each held by the differential in differential.test.ts:
 
 - `placement` the writer's lines are one plan of the document (plan.ts): each step's items, their kept ordinals while the step keeps its file order, the turn contexts opened, the empty turns removed; the walk judges the model line and the kept usage lines on the plan of what the drops leave, and the differential compares against the same plan
   - the plan is read again without the turn contexts it removed, until none goes, so the placement the walk judges (the cursor, the turns opened, the model line) is the one the document without those lines gets
@@ -260,7 +260,7 @@ What `to` and the derivation refuse or leave out by design, each held by the dif
 - `responses-apart` the store tells two responses apart only by the usage record or tool output between them, so `to` refuses an agent step without metrics or output that another agent step follows, whole by its path, judged on the plan the drops leave (a summaryless compaction between two responses goes, and the first response with it; an output none of whose parts the store carries is none)
 - `compaction-usage` a compaction response's own tokens have no record line of their own; Codex's thread totals count them, and `to` writes every record's totals as the sum of the records before it, so a thread total Codex counted past that sum is not reproduced
 - `compaction-content` a `compacted` line holds the summary message and the replacement history only, so an ATIF compaction step's own content, actions, metrics, and model are refused by path
-- `atif-fields` the rollout has no field for these, so `to` refuses each by its path, every one at once, and `--drop-unsupported` drops them (census.test.ts holds the lists to every field the ATIF schema offers, both ways; the differential in write.test.ts edits each):
+- `atif-fields` the rollout has no field for these, so `to` refuses each by its path, every one at once, and `--drop-unsupported` drops them (census.test.ts holds the lists to every field the ATIF schema offers, both ways; the differential in differential.test.ts edits each):
   - on a step: `event_ids`, `original_trajectory_id`, `original_trajectory_reason`, `agent_name`, `citations`, `error`, `stop_reason`, `modified_fields`, `extensions` (another namespace's); a model or metrics on a step that is no response, and actions with their markers on one that is no response
   - on an action: `event_ids`, `type`, `parent_action_id`, `executor`, `environment_name`, `task_id`, `task_detached`, `error`, `uri`, `approval`, `canonical`, `model`, `metrics`, `modified_fields`, `extensions`; an end on a call whose output would not be written (no output, or none of its parts)
   - on a failing action: `errored` goes with its `error`; the output text says nothing of the failure, so the flag would not come back

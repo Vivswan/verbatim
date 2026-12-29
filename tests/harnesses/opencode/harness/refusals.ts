@@ -3,8 +3,16 @@
 // shape that slips past one of them while the other refuses it shows up.
 //
 // The edited step is the second of the root trajectory: one action, named by its second part.
+import { expect } from "bun:test";
 import { setIn } from "@thi.ng/paths";
 import type { Action, AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
+import {
+  type SessionDocument,
+  UnsupportedFieldsError,
+} from "../../../../src/harnesses/contract/records.ts";
+import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { WORKSPACE } from "./foreign.ts";
+import { PROFILE } from "./store.ts";
 
 /**
  * One refusal: how to derive the offending step from a sound agent step, the path under it, and why; where the
@@ -103,3 +111,18 @@ export const PARENTED_ROOT = {
   path: "parent_trajectory_id",
   why: "the session the writer opens for the root names no parent, and this root names one outside the document; without the field the root writes as a session of its own",
 };
+
+// The error a write throws, or nothing.
+export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
+  return write(document, PROFILE, { home, workspace: WORKSPACE }).then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+}
+
+// The paths of a typed refusal, which `error` must be.
+export function refusedPaths(error: unknown): string[] {
+  expect(error).toBeInstanceOf(UnsupportedFieldsError);
+
+  return (error as UnsupportedFieldsError).paths;
+}

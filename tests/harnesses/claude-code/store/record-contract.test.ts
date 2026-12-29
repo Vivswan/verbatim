@@ -45,7 +45,7 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { entriesOf, fixture, NS, withStep } from "../session/refusal-cases.ts";
+import { entriesOf, fixture, NS, withStep } from "../harness/refusal-cases.ts";
 
 const RECORD: Keys = ["extensions", NS, "record"];
 

@@ -1,7 +1,8 @@
 // The namespace census every plug-in runs: each holder the ATIF schema gives an `extensions` map, three payloads
 // under verbatim's own namespace that no reader gives back as given, and the one question of a walk's first pass,
 // whether a payload is named by the namespace's path, by a holder the walk refuses whole above it, or by a key the
-// reader's record check names beneath it. One table and one predicate, so the four censuses ask the same thing.
+// reader's record check names beneath it. One table, and record-census.ts's one predicate (covered), so the four
+// censuses ask the same thing.
 //
 // One control beside them: a walk reads an extensions map by its position, under a modified_fields entry named
 // after a free field.
@@ -11,16 +12,12 @@ import {
   type AtifTrajectory,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
-import {
-  type FieldKey,
-  fieldKeys,
-  fieldPath,
-  type Walk,
-} from "../../../src/harnesses/contract/records.ts";
+import { type FieldKey, fieldPath, type Walk } from "../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../src/shared/json.ts";
 import { atifFields } from "../contract/atif-schema.ts";
 import { expectOnePass } from "../contract/one-pass.ts";
 import { placed } from "./placed.ts";
+import { covered } from "./record-census.ts";
 
 /** The one key the unknown-key payload plants; the other two payloads replace the record and plant none. */
 const PLANTED_KEY = "extra";
@@ -52,31 +49,6 @@ export function namespacePath(holderExtensions: string): string {
 }
 
 /**
- * Whether a walk's first pass covers the namespace entry at `target`: a refused path equal to it, above it (the
- * holder or its extensions map refused whole), or the planted key's own path beneath it (the one key the record
- * check can name for the unknown-key payload). Any other descendant covers nothing: a walk refusing a key the
- * pristine payload already held, for another reason, leaves the planted key silent.
- */
-export function coveredBy(
-  refused: readonly string[],
-  target: string,
-  planted: FieldKey | undefined,
-): boolean {
-  const wanted = fieldKeys(target);
-  const prefix = (a: readonly FieldKey[], b: readonly FieldKey[]) =>
-    a.length <= b.length && a.every((key, index) => key === b[index]);
-  const own = planted === undefined ? undefined : [...wanted, planted];
-
-  return refused.some((path) => {
-    const keys = fieldKeys(path);
-
-    return (
-      prefix(keys, wanted) || (own !== undefined && keys.length === own.length && prefix(own, keys))
-    );
-  });
-}
-
-/**
  * The control every plug-in runs: an empty extensions map under a modified_fields entry named `arguments`, on the
  * first call of the root trajectory's first step with one, is covered on the walk's first pass, with nothing left
  * for a second. Every plug-in refuses modified_fields whole today, so the cover is the holder's; the reading by
@@ -93,5 +65,5 @@ export function expectCoveredByPosition(walk: Walk, trajectory: AtifTrajectory):
   const path = fieldPath(...map);
   const document = placed(trajectory, ["trajectories", index, ...map], {}) as AtifTrajectory;
   const { paths } = expectOnePass(walk, document, path);
-  expect([path, coveredBy(paths, path, undefined)]).toEqual([path, true]);
+  expect([path, covered(paths, map, undefined)]).toEqual([path, true]);
 }

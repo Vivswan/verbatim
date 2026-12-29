@@ -1,0 +1,792 @@
+// The two round trips the writer owes: a store read and written back is the same rows (the project id aside,
+// which the harness derives by a scheme of its own), and a document written and read back is the same document
+// plus verbatim's namespace and the title the harness would otherwise ask a model for; an unfinished state and a
+// key the writer did not touch come back as read. A column the writer invents or drops, or a data key it
+// reorders, shows up here as a row diff before a resume of the written session would fail. An edit's rows are
+// edited-rows.test.ts; what the writer refuses, refusals.test.ts.
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
+} from "../../../../src/atif/document/records.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
+import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
+import { refusalOf, refusedPaths } from "../harness/refusals.ts";
+import {
+  A1,
+  buildStore,
+  callRow,
+  dataOf,
+  editStep,
+  expectSameRows,
+  fixture,
+  messageRow,
+  PROFILE,
+  type RowsFixture,
+  rewritten,
+  type SchemaFixture,
+  seedMessage,
+  stripNamespace,
+  TABLES,
+  tableRows,
+  toolRecord,
+  U2,
+  withRows,
+  writtenData,
+} from "../harness/store.ts";
+
+const A2 = "msg_example0000000000000000a2";
+
+test("to(from(s)) writes the fixture rows back byte for byte", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    const sourceDb = buildStore(
+      source,
+      fixture<SchemaFixture>("schema.json"),
+      fixture<RowsFixture>("session.json"),
+    );
+    const document = await read(locate(source));
+    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    expect(files.sessionId).toBe("ses_example000000000000000000root");
+    for (const [table, order] of TABLES) {
+      expect(tableRows(files.paths[0] ?? "", table, order)).toEqual(
+        tableRows(sourceDb, table, order),
+      );
+    }
+
+    expect(tableRows(files.paths[0] ?? "", "migration", "rowid").map((row) => row.id)).toEqual([
+      ...fixture<SchemaFixture>("schema.json").migrations,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The recorded project id is kept only while the destination holds no project row under it for another
+// directory: a store where that id names a clone's worktree gets a project row for the workspace under a minted id.
+test("a destination holding the recorded project id under another worktree gets the workspace's project under a minted id", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-clone-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+    const document = await read(locate(source));
+    const [project] = fixture<RowsFixture>("session.json").project ?? [];
+    if (project === undefined) throw new Error("the fixture has no project row");
+
+    buildStore(target, fixture<SchemaFixture>("schema.json"), {
+      project: [{ ...project, worktree: "/home/example/clone" }],
+    });
+    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const projects = tableRows(files.paths[0] ?? "", "project", "worktree");
+    expect(projects.map((row) => [row.worktree, row.id])).toEqual([
+      ["/home/example/clone", project.id],
+      [WORKSPACE, createHash("sha1").update(WORKSPACE).digest("hex")],
+    ]);
+    const sessions = tableRows(files.paths[0] ?? "", "session_v2", "id");
+    expect(new Set(sessions.map((row) => row.project_id))).toEqual(
+      new Set([createHash("sha1").update(WORKSPACE).digest("hex")]),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a document written to an ATIF file and parsed back, the derived fields the file carries included, writes and reads back as itself", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-file-"));
+  const source = join(scratch, "source");
+  const home = join(scratch, "home");
+  try {
+    buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+    const stored = await read(locate(source));
+    const [root, ...others] = stored.trajectory.trajectories;
+    if (root === undefined) throw new Error("the fixture has no trajectory");
+
+    // The session row's start precedes its first message, as a live session's does; the file's rollups count
+    // from it, and the writer must derive them the same way.
+    const earlier = new Date(Date.parse(root.trajectory.start_time ?? "") - 1000).toISOString();
+    const document = {
+      ...stored.trajectory,
+      sessions: stored.trajectory.sessions.map((record) => ({
+        ...record,
+        session: { ...record.session, start_time: earlier },
+      })),
+      trajectories: [
+        { ...root, trajectory: { ...root.trajectory, start_time: earlier } },
+        ...others,
+      ],
+    };
+    const fromFile = parseAtifV2(writeAtifV2(document)).document;
+    const [entry] = fromFile.trajectories;
+    expect(entry?.trajectory.status).toBeDefined();
+    expect(entry?.trajectory.ancestor_trajectory_ids).toBeDefined();
+    expect(entry?.trajectory.final_metrics).toBeDefined();
+
+    const files = await write({ trajectory: fromFile, blobs: stored.blobs }, PROFILE, {
+      home,
+      workspace: WORKSPACE,
+    });
+    const back = await read(locate(home, files.sessionId));
+    expect(stripNamespace(back.trajectory)).toEqual(stripNamespace(document));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("from(to(x)) is x plus verbatim's namespace, and the session title the harness would otherwise ask a model for", async () => {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-fresh-"));
+  try {
+    const files = await write(FRESH, PROFILE, { home, workspace: WORKSPACE });
+    const back = await read(locate(home, files.sessionId));
+    const [session] = FRESH_TRAJECTORY.sessions;
+    const [entry] = FRESH_TRAJECTORY.trajectories;
+    if (session === undefined || entry === undefined)
+      throw new Error("the fresh document is short");
+
+    expect(stripNamespace(back.trajectory)).toEqual({
+      ...FRESH_TRAJECTORY,
+      sessions: [{ ...session, session: { ...session.session, title: SESSION_TITLE } }],
+      trajectories: [{ ...entry, trajectory: { ...entry.trajectory, title: SESSION_TITLE } }],
+    });
+    expect(back.blobs.size).toBe(0);
+    const step = back.trajectory.trajectories[0]?.steps[1];
+    expect(step?.extensions?.[VERBATIM_EXTENSION_NAMESPACE]?.record).toMatchObject({ seq: 2 });
+    const rows = tableRows(files.paths[0] ?? "", "session_message", "seq");
+    expect(rows.map((row) => `${row.type}@${row.seq}`)).toEqual([
+      "user@1",
+      "assistant@2",
+      "assistant@3",
+    ]);
+    const stored = JSON.parse(String(rows[1]?.data)) as { model: unknown };
+    expect(stored).toMatchObject({
+      agent: "build",
+      finish: "tool-calls",
+      rawFinish: "tool_use",
+      tokens: { input: 500, output: 8, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    expect(stored.model).toEqual({ id: "example-model", providerID: "anthropic" });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a failed call keeps the text it produced beside its error", async () => {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-failed-output-"));
+  try {
+    const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
+    const edited = steps.map((step, index) =>
+      index === 1
+        ? {
+            ...step,
+            actions: (step.actions ?? []).map((action) => ({
+              ...action,
+              errored: true,
+              error: { code: "tool.execution", message: "exit 1" },
+            })),
+          }
+        : step,
+    );
+    const document: SessionDocument = {
+      blobs: FRESH.blobs,
+      trajectory: {
+        ...FRESH_TRAJECTORY,
+        trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({ ...entry, steps: edited })),
+      },
+    };
+    const files = await write(document, PROFILE, { home, workspace: WORKSPACE });
+    const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
+      (part) => part.call_id === "call_shell_1",
+    );
+    const data = JSON.parse(String(row?.data)) as { state: Record<string, unknown> };
+    expect(data.state).toEqual({
+      status: "error",
+      input: { command: "printf hi" },
+      content: [{ type: "text", text: "hi" }],
+      error: { type: "tool.execution", message: "exit 1" },
+    });
+    const back = await read(locate(home, files.sessionId));
+    const action = back.trajectory.trajectories[0]?.steps[1]?.actions?.[0];
+    expect(action?.output).toEqual([{ type: "text", text: "hi" }]);
+    expect(action?.error).toEqual({ code: "tool.execution", message: "exit 1" });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 2.6.7 holds a call as streaming, running, completed, or error: a call with neither a result nor an error has
+// no state unless the store read it in an unfinished one, which is written back as read; the step's one call
+// takes its list with it, since the reader gives no empty list back.
+test("a call with neither output nor error is refused with its marker, and one the store read as running is written back running", async () => {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-unanswered-"));
+  try {
+    const unanswered = (state?: JsonObject): SessionDocument => {
+      const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
+      const edited = steps.map((step, index) =>
+        index === 1
+          ? {
+              ...step,
+              actions: (step.actions ?? []).map(({ output: _output, end_time: _end, ...rest }) =>
+                state === undefined
+                  ? rest
+                  : {
+                      ...rest,
+                      extensions: {
+                        [VERBATIM_EXTENSION_NAMESPACE]: { record: toolRecord(rest, state) },
+                      },
+                    },
+              ),
+            }
+          : step,
+      );
+
+      return {
+        blobs: FRESH.blobs,
+        trajectory: {
+          ...FRESH_TRAJECTORY,
+          trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({ ...entry, steps: edited })),
+        },
+      };
+    };
+    expect(refusedPaths(await refusalOf(unanswered(), home)).toSorted()).toEqual([
+      "steps[1].actions",
+      "steps[1].content[1]",
+    ]);
+    expect(existsSync(join(home, ".local"))).toBe(false);
+
+    const running = unanswered({
+      status: "running",
+      input: { command: "printf hi" },
+      metadata: {},
+    });
+    const files = await write(running, PROFILE, { home, workspace: WORKSPACE });
+    const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
+      (part) => part.call_id === "call_shell_1",
+    );
+    const data = JSON.parse(String(row?.data)) as { state: Record<string, unknown> };
+    expect(data.state).toEqual({
+      status: "running",
+      input: { command: "printf hi" },
+      metadata: {},
+    });
+    const back = await read(locate(home, files.sessionId));
+    const action = back.trajectory.trajectories[0]?.steps[1]?.actions?.[0];
+    expect(action?.output).toBeUndefined();
+    expect(action?.error).toBeUndefined();
+    expect(verbatimExtension("action", action ?? {})?.record.state).toMatchObject({
+      status: "running",
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 2.6.7 holds a streaming call's input as the text received so far: a call read in that state is written back
+// with that text under the record, and ATIF's object arguments beside it have no row.
+test("a call read while its input streamed is written back streaming with that text, and arguments beside it are refused by their path", async () => {
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-streaming-"));
+  try {
+    const streaming = (keepArguments: boolean): SessionDocument => {
+      const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
+      const edited = steps.map((step, index) =>
+        index === 1
+          ? {
+              ...step,
+              actions: (step.actions ?? []).map(
+                ({ output: _output, end_time: _end, arguments: given, ...rest }) => ({
+                  ...rest,
+                  ...(keepArguments ? { arguments: given } : {}),
+                  extensions: {
+                    [VERBATIM_EXTENSION_NAMESPACE]: {
+                      record: toolRecord(rest, { status: "streaming", input: '{"comm' }),
+                    },
+                  },
+                }),
+              ),
+            }
+          : step,
+      );
+
+      return {
+        blobs: FRESH.blobs,
+        trajectory: {
+          ...FRESH_TRAJECTORY,
+          trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({ ...entry, steps: edited })),
+        },
+      };
+    };
+    expect(refusedPaths(await refusalOf(streaming(true), home))).toEqual([
+      "steps[1].actions[0].arguments",
+    ]);
+    expect(existsSync(join(home, ".local"))).toBe(false);
+
+    const files = await write(streaming(false), PROFILE, { home, workspace: WORKSPACE });
+    const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
+      (part) => part.call_id === "call_shell_1",
+    );
+    const data = JSON.parse(String(row?.data)) as { state: Record<string, unknown> };
+    expect(data.state).toEqual({ status: "streaming", input: '{"comm' });
+    const back = await read(locate(home, files.sessionId));
+    const action = back.trajectory.trajectories[0]?.steps[1]?.actions?.[0];
+    expect(action?.arguments).toBeUndefined();
+    expect(verbatimExtension("action", action ?? {})?.record).toMatchObject({
+      name: "shell",
+      state: { status: "streaming", input: '{"comm' },
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// A row's tokens and cost are each optional (2.6.7): a row with neither writes back with neither, one with a cost
+// and no tokens writes back so, since the record keeps each as read while the step's metrics are what they read as.
+test("a row's usage comes back in the shape it had: none for none, a cost without tokens as such", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-usage-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    const rows = fixture<RowsFixture>("session.json");
+    const messages = (rows.session_message ?? []).map((row) => {
+      const { tokens: _tokens, cost: _cost, ...rest } = row.data as Record<string, unknown>;
+      if (row.id === "msg_example0000000000000000a1") return { ...row, data: rest };
+      if (row.id === "msg_example0000000000000000a2")
+        return { ...row, data: { ...rest, cost: 0.25 } };
+
+      return row;
+    });
+    buildStore(source, fixture<SchemaFixture>("schema.json"), {
+      ...rows,
+      session_message: messages,
+    });
+    const document = await read(locate(source));
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    expect(steps[1]?.metrics).toBeUndefined();
+    expect(steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
+
+    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const written = tableRows(files.paths[0] ?? "", "session_message", "seq");
+    const dataOf = (id: string): Record<string, unknown> =>
+      JSON.parse(String(written.find((row) => row.id === id)?.data)) as Record<string, unknown>;
+    const first = dataOf("msg_example0000000000000000a1");
+    expect(["tokens" in first, "cost" in first]).toEqual([false, false]);
+    const second = dataOf("msg_example0000000000000000a2");
+    expect(["tokens" in second, second.cost]).toEqual([false, 0.25]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A compaction row read as running holds the summary so far and no usage (2.6.7): it is written back in that
+// shape, and a record naming a state the store lacks is refused by its path.
+// The rows' bytes are the round-trip law of this store (the first test above), so the keys are pinned in the store's
+// order, not compared as values.
+test("a running compaction row is written back running without usage, its keys in the store's order, and a state word the store lacks takes the record whole", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-running-compaction-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    const rows = fixture<RowsFixture>("session.json");
+    const messages = (rows.session_message ?? []).map((row) => {
+      if (row.id !== "msg_example0000000000000000c1") return row;
+
+      const {
+        model: _model,
+        tokens: _tokens,
+        cost: _cost,
+        ...rest
+      } = row.data as Record<string, unknown>;
+
+      return { ...row, data: { ...rest, status: "running" } };
+    });
+    buildStore(source, fixture<SchemaFixture>("schema.json"), {
+      ...rows,
+      session_message: messages,
+    });
+    const document = await read(locate(source));
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const compaction = steps.findIndex(
+      (step) => verbatimExtension("step", step)?.record.status === "running",
+    );
+    expect(steps[compaction]?.metrics).toBeUndefined();
+    expect(steps[compaction]?.compaction?.summary).toBeDefined();
+
+    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    const written = tableRows(files.paths[0] ?? "", "session_message", "seq");
+    const data = JSON.parse(
+      String(written.find((row) => row.id === "msg_example0000000000000000c1")?.data),
+    ) as Record<string, unknown>;
+    expect(Object.keys(data)).toEqual(["metadata", "time", "status", "reason", "summary"]);
+    expect(data.status).toBe("running");
+
+    const queued = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: document.trajectory.trajectories.map((entry, index) =>
+          index === 0
+            ? {
+                ...entry,
+                steps: entry.steps.map((step, at) => {
+                  if (at !== compaction) return step;
+
+                  const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
+                  const record = (payload.record ?? {}) as Record<string, unknown>;
+
+                  return {
+                    ...step,
+                    extensions: {
+                      [VERBATIM_EXTENSION_NAMESPACE]: {
+                        ...payload,
+                        record: { ...record, status: "queued" },
+                      },
+                    },
+                  };
+                }),
+              }
+            : entry,
+        ),
+      },
+    };
+    // A state word the record schema lacks takes the record whole, and the map with it (its one namespace).
+    expect(refusedPaths(await refusalOf(queued, join(root, "queued")))).toEqual([
+      `steps[${compaction}].extensions`,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// 2.6.7 has these keys optional on a row: a text part's native replay data, a tool part's executed flag, an
+// assistant row's finish and rawFinish each on its own, a compaction row's metadata in every state and its model,
+// a user row's files list, and an attachment's description and mention. An unchanged row comes back byte for byte,
+// each of them present or absent as it was.
+test("to(from(s)) keeps every optional row key as read: native, executed, finish and rawFinish apart, compaction metadata and model, files and an attachment's own keys", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-optional-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    const rows = withRows(
+      (row) => {
+        const data = dataOf(row);
+        switch (row.id) {
+          case "msg_example0000000000000000u1": {
+            const { files: _files, ...rest } = data;
+
+            return { ...row, data: rest };
+          }
+          case "msg_example0000000000000000u2": {
+            const files = (data.files as Record<string, unknown>[]).map((file) => ({
+              ...file,
+              description: "a dot",
+              mention: { start: 0, end: 8, text: "@dot.png" },
+            }));
+
+            return { ...row, data: { ...data, files } };
+          }
+          case "msg_example0000000000000000a1": {
+            const { rawFinish: _raw, ...rest } = data;
+
+            return { ...row, data: rest };
+          }
+          case "msg_example0000000000000000a2": {
+            const { finish: _finish, rawFinish: _raw, ...rest } = data;
+            const { cost, tokens, ...before } = rest;
+
+            return { ...row, data: { ...before, rawFinish: "provider-stop", cost, tokens } };
+          }
+          case "msg_example0000000000000000c0":
+            return { ...row, data: { metadata: { origin: "manual" }, ...data } };
+          case "msg_example0000000000000000c1": {
+            const { model: _model, ...rest } = data;
+
+            return { ...row, data: rest };
+          }
+          default:
+            return row;
+        }
+      },
+      (row) => {
+        const data = dataOf(row);
+        if (row.message_id === "msg_example0000000000000000a1" && row.ordinal === 0) {
+          return { ...row, data: { ...data, native: { signature: "abc" } } };
+        }
+        if (row.call_id === "call_read_1") {
+          const { executed: _executed, ...rest } = data;
+
+          return { ...row, data: rest };
+        }
+
+        return row;
+      },
+    );
+    const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
+    const document = await read(locate(source));
+    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    for (const [table, order] of TABLES) {
+      expect(tableRows(files.paths[0] ?? "", table, order), table).toEqual(
+        tableRows(sourceDb, table, order),
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A store may hold a row's keys in an order other than the one this writer would pick, at any depth: an unchanged
+// row, state, time, model, or attachment comes back in that order, since what equals the stored object is the
+// stored object as read.
+test("unchanged rows come back with their keys in the store's order at every depth, whatever it was", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-key-order-"));
+  try {
+    const rows = withRows(
+      (row) => {
+        if (row.id === U2) {
+          const data = dataOf(row);
+          const files = (data.files as Record<string, unknown>[]).map(
+            ({ mime, data: bytes, ...rest }) => ({ mime, data: bytes, ...rest }),
+          );
+
+          return { ...row, data: { ...data, files } };
+        }
+        if (row.id !== A1) return row;
+
+        const { time, agent, model, ...rest } = dataOf(row);
+        const { id, providerID } = model as Record<string, unknown>;
+
+        return {
+          ...row,
+          data: { time, agent, model: { providerID, id }, credentialID: "cred_1", ...rest },
+        };
+      },
+      (row) => {
+        const data = dataOf(row);
+        if (row.call_id === "call_read_2") {
+          const state = data.state as Record<string, unknown>;
+
+          return {
+            ...row,
+            data: { ...data, state: { ...state, content: [{ type: "text", text: "partial" }] } },
+          };
+        }
+        if (row.call_id === "call_read_1") {
+          const { type, id, name, executed, time, ...rest } = data;
+          const { created, ran, completed } = time as Record<string, unknown>;
+
+          return {
+            ...row,
+            data: {
+              type,
+              id,
+              name,
+              executed,
+              native: { k: 1 },
+              ...rest,
+              time: { completed, ran, created },
+            },
+          };
+        }
+
+        return row;
+      },
+    );
+    const { source, target } = await rewritten(rows, root);
+    expectSameRows(source, target);
+    const assistant = writtenData(target, "session_message", messageRow(A1));
+    expect(Object.keys(assistant)).toEqual([
+      "time",
+      "agent",
+      "model",
+      "credentialID",
+      "content",
+      "finish",
+      "rawFinish",
+      "cost",
+      "tokens",
+    ]);
+    expect(Object.keys(assistant.model as Record<string, unknown>)).toEqual(["providerID", "id"]);
+    const call = writtenData(target, "session_part", callRow("call_read_2"));
+    expect(Object.keys(call.state as Record<string, unknown>)).toEqual([
+      "status",
+      "input",
+      "error",
+      "content",
+    ]);
+    const read = writtenData(target, "session_part", callRow("call_read_1"));
+    expect(Object.keys(read)).toEqual([
+      "type",
+      "id",
+      "name",
+      "executed",
+      "native",
+      "state",
+      "time",
+    ]);
+    expect(Object.keys(read.time as Record<string, unknown>)).toEqual([
+      "completed",
+      "ran",
+      "created",
+    ]);
+    const [file] = writtenData(target, "session_message", messageRow(U2)).files as Record<
+      string,
+      unknown
+    >[];
+    expect(Object.keys(file ?? {})).toEqual(["mime", "data", "source", "name"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The usage of a message's tokens and cost, as the session row sums them.
+interface Usage {
+  readonly cost?: number;
+  readonly tokens?: {
+    readonly input: number;
+    readonly output: number;
+    readonly reasoning: number;
+    readonly cache: { readonly read: number; readonly write: number };
+  };
+}
+
+// The fixture rows with the usage of the messages `ids` taken off, cost and tokens, and the totals of the session
+// row they belong to reduced by it, so the rows stay a store the writer sums back to itself.
+function withoutUsage(rows: RowsFixture, ids: readonly string[]): RowsFixture {
+  const taken = new Map<string, Required<Usage>["tokens"] & { cost: number }>();
+  const messages = (rows.session_message ?? []).map((row) => {
+    if (!ids.includes(String(row.id))) return row;
+
+    const { tokens, cost, ...rest } = dataOf(row) as Usage;
+    const session = String(row.session_id);
+    const sum = taken.get(session) ?? {
+      cost: 0,
+      input: 0,
+      output: 0,
+      reasoning: 0,
+      cache: { read: 0, write: 0 },
+    };
+    taken.set(session, {
+      cost: sum.cost + (cost ?? 0),
+      input: sum.input + (tokens?.input ?? 0),
+      output: sum.output + (tokens?.output ?? 0),
+      reasoning: sum.reasoning + (tokens?.reasoning ?? 0),
+      cache: {
+        read: sum.cache.read + (tokens?.cache.read ?? 0),
+        write: sum.cache.write + (tokens?.cache.write ?? 0),
+      },
+    });
+
+    return { ...row, data: rest };
+  });
+  const sessions = (rows.session_v2 ?? []).map((row) => {
+    const sum = taken.get(String(row.id));
+    if (sum === undefined) return row;
+
+    return {
+      ...row,
+      cost: Number(row.cost) - sum.cost,
+      tokens_input: Number(row.tokens_input) - sum.input,
+      tokens_output: Number(row.tokens_output) - sum.output,
+      tokens_reasoning: Number(row.tokens_reasoning) - sum.reasoning,
+      tokens_cache_read: Number(row.tokens_cache_read) - sum.cache.read,
+      tokens_cache_write: Number(row.tokens_cache_write) - sum.cache.write,
+    };
+  });
+
+  return { ...rows, session_message: messages, session_v2: sessions };
+}
+
+// A response with no usage recorded and none given is the response as read: the keys the store binds to it stand.
+test("an unchanged assistant row with no usage keeps its credential, native data, snapshot, and retry", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-no-usage-bound-"));
+  try {
+    const rows = seedMessage(A1, (data) => ({
+      ...data,
+      credentialID: "cred_1",
+      native: { block: "none" },
+      snapshot: { start: "snap_1" },
+      retry: { attempt: 1, at: 1, error: { type: "x", message: "m" } },
+    }))(withoutUsage(fixture<RowsFixture>("session.json"), [A1]));
+    const { source, target } = await rewritten(rows, root);
+    expectSameRows(source, target);
+    expect(Object.keys(writtenData(target, "session_message", messageRow(A1)))).toEqual(
+      expect.arrayContaining(["credentialID", "native", "snapshot", "retry"]),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// 2.6.7 admits a uri source beside inline bytes (prompt.ts): the source comes back as read, whatever its type.
+test("an attachment's uri source comes back as read beside its inline bytes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-uri-source-"));
+  try {
+    const uri = { type: "uri", uri: "file:///example.txt" };
+    const rows = seedMessage(U2, (data) => ({
+      ...data,
+      files: (data.files as Record<string, unknown>[]).map((file) => ({ ...file, source: uri })),
+    }))(fixture<RowsFixture>("session.json"));
+    const { source, target } = await rewritten(rows, root);
+    expectSameRows(source, target);
+    const files = writtenData(target, "session_message", messageRow(U2)).files as Record<
+      string,
+      unknown
+    >[];
+    expect(files[0]?.source).toEqual(uri);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A row whose usage reads as no metrics (a cost of zero alone, or zeros throughout) comes back as read while the
+// step names none, and gives the step nothing to carry: metrics added to it are held to the columns like a fresh
+// step's, so an empty record, one with no column key, and a zero cost alone go whole.
+test("a row whose usage reads as none comes back as read, and a step read from it is held to the columns like a fresh one", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-zero-usage-"));
+  try {
+    const zeros = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+    const rows = withRows(
+      (row) => {
+        if (row.id === A1) return { ...row, data: { ...dataOf(row), cost: 0 } };
+        if (row.id === A2) return { ...row, data: { ...dataOf(row), cost: 0, tokens: zeros } };
+
+        return row;
+      },
+      (row) => row,
+      withoutUsage(fixture<RowsFixture>("session.json"), [A1, A2]),
+    );
+    const { source, target } = await rewritten(rows, join(root, "unchanged"));
+    expectSameRows(source, target);
+    const document = await read(locate(join(root, "unchanged", "source")));
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    expect([steps[1]?.metrics, steps[2]?.metrics]).toEqual([undefined, undefined]);
+    const added: readonly [number, Record<string, number>][] = [
+      [1, {}],
+      [1, { duration_ms: 10 }],
+      [2, { cost_usd: 0 }],
+    ];
+    for (const [index, metrics] of added) {
+      const edited = editStep(
+        document,
+        (step) => step === steps[index],
+        (step) => ({ ...step, metrics }),
+      );
+      const home = join(root, `${index}-${Object.keys(metrics).join("-") || "empty"}`);
+      expect(refusedPaths(await refusalOf(edited, home)), JSON.stringify(metrics)).toEqual([
+        `steps[${index}].metrics`,
+      ]);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

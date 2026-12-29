@@ -23,6 +23,7 @@ import {
 } from "../../../../src/harnesses/antigravity/store/store.ts";
 import {
   type FieldKey,
+  fieldKeys,
   refusalOf,
   type SessionDocument,
   schemaAt,
@@ -30,13 +31,13 @@ import {
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import {
-  coveredBy,
   expectCoveredByPosition,
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
   plantedKey,
 } from "../../census/namespace-census.ts";
+import { covered } from "../../census/record-census.ts";
 import { atifFields, shaped } from "../../contract/atif-schema.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
@@ -1419,7 +1420,7 @@ test.each(
     owner.extensions = { [VERBATIM]: payload };
     const target = namespacePath(path === "" ? "extensions" : `${path}.extensions`);
     const named = unsupportedFields(document).map((refused) => refused.path);
-    expect([holder, coveredBy(named, target, plantedKey(payload)), named]).toEqual([
+    expect([holder, covered(named, fieldKeys(target), plantedKey(payload)), named]).toEqual([
       holder,
       true,
       named,

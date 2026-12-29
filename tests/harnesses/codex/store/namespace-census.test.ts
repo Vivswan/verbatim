@@ -14,13 +14,13 @@ import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import {
   type FieldKey,
+  fieldKeys,
   fieldPath,
   foldEmptied,
   type SessionDocument,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
 import {
-  coveredBy,
   expectCoveredByPosition,
   extensionHolders,
   NAMESPACE_PAYLOADS,
@@ -28,6 +28,7 @@ import {
   plantedKey,
 } from "../../census/namespace-census.ts";
 import { placed } from "../../census/placed.ts";
+import { covered } from "../../census/record-census.ts";
 import { type AtifShape, atifFields } from "../../contract/atif-schema.ts";
 import { FIXTURES, replacing, stepsOf, withHome } from "../harness/fixtures.ts";
 import { runCase } from "../session/differential.ts";
@@ -129,7 +130,10 @@ test("a payload under verbatim's namespace at any holder the schema gives extens
             ),
           ),
         ];
-        expect([name, coveredBy(named, target, plantedKey(payload))]).toEqual([name, true]);
+        expect([name, covered(named, fieldKeys(target), plantedKey(payload))]).toEqual([
+          name,
+          true,
+        ]);
         try {
           await runCase(join(home, name.replaceAll(/[^a-z0-9]+/g, "-")), edited);
         } catch (error) {

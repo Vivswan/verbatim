@@ -18,6 +18,7 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import {
   type FieldKey,
+  fieldKeys,
   fieldPath,
   type SessionDocument,
   UnsupportedFieldsError,
@@ -30,7 +31,6 @@ import { recordFault } from "../../../../src/harnesses/opencode/store/record-sch
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import {
-  coveredBy,
   expectCoveredByPosition,
   extensionHolders,
   NAMESPACE_PAYLOADS,
@@ -38,6 +38,7 @@ import {
   plantedKey,
 } from "../../census/namespace-census.ts";
 import { placed } from "../../census/placed.ts";
+import { covered } from "../../census/record-census.ts";
 import { type AtifShape, atifFields } from "../../contract/atif-schema.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, WORKSPACE } from "../harness/foreign.ts";
@@ -745,7 +746,7 @@ test("a payload under verbatim's namespace at every holder the schema gives exte
       }) as AtifTrajectory;
       const target = namespacePath(fieldPath(...holder.root, ...keys));
       const { paths } = onePass({ trajectory, blobs: document.blobs }, `${path}: ${name}`);
-      if (!coveredBy(paths, target, plantedKey(payload)))
+      if (!covered(paths, fieldKeys(target), plantedKey(payload)))
         silent.push(`${path} given ${name}: ${JSON.stringify(paths)}`);
     }
   }

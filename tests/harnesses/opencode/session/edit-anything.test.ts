@@ -11,7 +11,7 @@
 // error and its unanswered call get the same edits. Every ATIF field the store has no home for is set once, one of
 // each kind, and must be refused by its path in the typed refusal; a field the ATIF layer owns or derives is set
 // too and must pass, read back as the layer or the store has it. Not covered here: the recorded project columns
-// and rawFinish (under the namespace this comparison strips; write.test asserts them on the rows) and structural
+// and rawFinish (under the namespace this comparison strips; round-trip.test.ts asserts them on the rows) and structural
 // edits on system steps.
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -1653,7 +1653,7 @@ function storeFilled(document: SessionDocument): AtifTrajectory {
 // id, and a message's metadata, agents, and skills by its id. The round trip compares exposed ATIF
 // (stripNamespace) against the store's fills (storeFilled), so a loss confined to such a column would pass it;
 // these are held equal to the written document's, a row the writer minted anew (no id, or an edited one) aside.
-// A column bound to a value (a call's metadata, a response's credential) is write.test.ts's to pin, since an edit
+// A column bound to a value (a call's metadata, a response's credential) is edited-rows.test.ts's to pin, since an edit
 // may rightly drop it.
 function unboundColumns(trajectory: AtifTrajectory): Map<string, unknown> {
   const columns = new Map<string, unknown>();

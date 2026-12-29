@@ -2,8 +2,8 @@
 // test, the written file as its lines, the read-back expectation (each step as given, less what the walk refused,
 // plus what GAPS names as the store's own on read back: a minted response id, the document's model, a blob's size,
 // a time the given left to the store), and the step edits a test applies. Apart from the tests so that
-// write.test.ts (the differential and the rollout shape) and write-items.test.ts (ids, retained lines, rendering)
-// both read it and neither imports the other.
+// differential.test.ts (the differential), write.test.ts (the rollout shape), and write-items.test.ts (ids, retained
+// lines, rendering) all read it and none imports another.
 import { expect } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -187,6 +187,20 @@ export function withSteps(
       ...document.trajectory,
       trajectories: [{ ...root, steps: edit(root.steps) }, ...rest],
     },
+  };
+}
+
+/** The document with its root trajectory replaced by what `edit` returns, the trajectories after it kept. */
+export function withRoot(
+  document: SessionDocument,
+  edit: (root: TrajectoryWithSteps) => TrajectoryWithSteps,
+): SessionDocument {
+  const [root, ...rest] = document.trajectory.trajectories;
+  if (root === undefined) throw new Error("no trajectory");
+
+  return {
+    ...document,
+    trajectory: { ...document.trajectory, trajectories: [edit(root), ...rest] },
   };
 }
 

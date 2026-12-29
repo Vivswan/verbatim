@@ -1,8 +1,8 @@
 // The codex census of GAPS `atif-fields`: every field the ATIF schema offers (tests/harnesses/contract/atif-schema.ts), the
 // editable paths, the required keys, and the leaves under opened objects and lists, is in exactly one list of
 // the page, the one its class in ATIF_FIELDS calls for; a leaf under a holder refused, own, or derived whole rides
-// in the holder's name. Apart from write.test.ts, which holds the differential, so that each file stays readable
-// at its size.
+// in the holder's name. Apart from differential.test.ts, which holds the differential, so that each file stays
+// readable at its size.
 import { expect, test } from "bun:test";
 import { atifFieldsBullets, ownNameOf } from "../../../helpers/gaps_rows.ts";
 import { ATIF_SHAPES, atifFields, censusOf, placementFaults } from "../../contract/atif-schema.ts";

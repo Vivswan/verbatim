@@ -43,7 +43,7 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { refusedFields } from "./refusal-cases.ts";
+import { refusedFields } from "../harness/refusal-cases.ts";
 
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])]);

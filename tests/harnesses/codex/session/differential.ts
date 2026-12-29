@@ -1,7 +1,7 @@
 // One edit of the differential, from the refusal through the reduced write and the read-back: the refusal names
 // every unsupported path at once and matches the expectation model, the one-pass contract holds, the file read
 // back shows the document as reduced, carries its blobs, and derives the same next-turn request. Apart from
-// write.test.ts and write-records.test.ts, which hold the edits, so that each file stays readable at its size.
+// differential.test.ts and write-records.test.ts, which hold the edits, so that each file stays readable at its size.
 import { expect } from "bun:test";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
