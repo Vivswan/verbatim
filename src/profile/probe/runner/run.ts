@@ -22,6 +22,7 @@ import { isMissing, isPresent } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import type { Fence } from "../../store/records.ts";
 import type { ModelStep, ProbeSuite } from "./records.ts";
+import { type Segment, segmentsOf } from "./segments.ts";
 
 // What every reply reports, except the last one before a compact step, which reports the plug-in's own number.
 const BASE_USAGE: Metrics = {
@@ -94,11 +95,6 @@ export interface TurnOutcome {
   readonly sideCalls: readonly Recorded[];
 }
 
-interface Segment {
-  readonly turn: Turn;
-  readonly replies: ModelStep[];
-}
-
 // A runtime prints a code excerpt before the message and a stack after it; the message is the last line that
 // is neither indented nor a frame.
 function failureLine(text: string): string {
@@ -128,33 +124,6 @@ function substituteValue(value: JsonValue, placement: Placement): JsonValue {
 
 function substituteTurn(turn: Turn, placement: Placement): Turn {
   return turn.type === "user" ? { type: "user", text: substitute(turn.text, placement) } : turn;
-}
-
-// A suite is user and compact turns, each followed by the replies the recorder gives until the next turn.
-function segmentsOf(suite: ProbeSuite): Segment[] {
-  const segments: Segment[] = [];
-
-  for (const [index, step] of suite.steps.entries()) {
-    if (step.type === "user" || step.type === "compact") {
-      segments.push({ turn: step, replies: [] });
-      continue;
-    }
-
-    const last = segments.at(-1);
-    if (last === undefined) {
-      throw new Error(`${suite.name}: step ${index + 1} is a model reply before any user turn`);
-    }
-
-    last.replies.push(step);
-  }
-
-  for (const [index, segment] of segments.entries()) {
-    if (segment.turn.type === "user" && segment.replies.length === 0) {
-      throw new Error(`${suite.name}: the user turn at segment ${index + 1} scripts no reply`);
-    }
-  }
-
-  return segments;
 }
 
 // One recorder answer per model step: its text, and its tool calls under ids the harness answers to.

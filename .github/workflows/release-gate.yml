@@ -1,7 +1,7 @@
-# Runs this repository's release acceptance tier: the end-to-end tests, each harness tests/e2e/gate/pins.json names proved
-# against its real binary (tests/e2e/gate/harness.test.ts). The managed ci.yml calls it on the release PR and on a
-# dispatch, where all-green blocks on it; the nightly calls it on the schedule, at the pinned versions and again at
-# latest (docs/all-green.md, "The release-gate hook").
+# Runs this repository's release acceptance tier: the end-to-end tests, each harness tests/e2e/gate/pins.json names
+# proved against its real binary, each other pinned harness's session converted into it (tests/e2e/gate/harness.test.ts).
+# The managed ci.yml calls it on the release PR and on a dispatch, where all-green blocks on it; the nightly calls it on
+# the schedule, at the pinned versions and again at latest (docs/all-green.md, "The release-gate hook").
 #
 # This file is repo-owned, seeded once by the fleet sync and never overwritten by a later sync.
 #
@@ -34,9 +34,10 @@ jobs:
       - id: pins
         run: echo "harnesses=$(jq -c 'keys' tests/e2e/gate/pins.json)" >> "$GITHUB_OUTPUT"
 
-  # One job per harness. The fence is the container: GitHub's Ubuntu image blocks unprivileged bubblewrap, docker is
-  # on it, and prefetch pulls node:24-slim itself. The binaries and the profile cache sit under the runner's temp,
-  # where the provider step finds them after the test.
+  # One job per harness, the subject the test proves; the other pinned harnesses are the sources of its cross
+  # member, their binaries fetched beside the subject's. The fence is the container: GitHub's Ubuntu image blocks
+  # unprivileged bubblewrap, docker is on it, and prefetch pulls node:24-slim itself. The binaries and the profile
+  # cache sit under the runner's temp, where the provider step finds them after the test.
   e2e:
     needs: [matrix]
     strategy:
@@ -47,6 +48,7 @@ jobs:
     timeout-minutes: 60
     env:
       HARNESS: ${{ matrix.harness }}
+      VERBATIM_E2E_HARNESS: ${{ matrix.harness }}
       VERBATIM_E2E_ISOLATE: container
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,26 +61,39 @@ jobs:
           echo "VERBATIM_E2E_BINARIES=$RUNNER_TEMP/harness-binaries" >> "$GITHUB_ENV"
           echo "VERBATIM_E2E_CACHE=$RUNNER_TEMP/verbatim-cache" >> "$GITHUB_ENV"
 
-      # The pins file is the test's one input, narrowed to this job's harness; at latest its pin reads `latest`, which
-      # the test resolves to the newest release.
-      - name: The one pin this job runs
+      # The pins file stays whole, since the cross member converts each other pinned harness's session into this one;
+      # the job's harness is named by VERBATIM_E2E_HARNESS above. At latest its pin alone reads `latest`, which the
+      # test resolves to the newest release; the sources stay at their pins, so what this job proves of them is what
+      # the pins file says.
+      - name: The pin this job runs
         id: pin
         env:
           LATEST: ${{ inputs.latest }}
+          PINS: ${{ hashFiles('tests/e2e/gate/pins.json') }}
         run: |
+          echo "pins=$PINS" >> "$GITHUB_OUTPUT"
           jq --arg harness "$HARNESS" --arg latest "$LATEST" \
-            '{ ($harness): (if $latest == "true" then "latest" else .[$harness] end) }' \
+            'if $latest == "true" then .[$harness] = "latest" else . end' \
             tests/e2e/gate/pins.json > "$RUNNER_TEMP/pins.json"
           mv "$RUNNER_TEMP/pins.json" tests/e2e/gate/pins.json
           echo "version=$(jq -r --arg harness "$HARNESS" '.[$harness]' tests/e2e/gate/pins.json)" >> "$GITHUB_OUTPUT"
 
-      # The binary at a pinned version comes from the Actions cache, keyed by harness and version; latest is fetched
-      # afresh every run, so no cached entry stands in for a newer release.
+      # Every job fetches the same set, the subject's binary and the sources', so one cache entry keyed by the pins
+      # file as committed (hashed above, before the rewrite) serves them all; a changed pin restores the newest entry
+      # of the platform, whose unchanged binaries the test keeps by their version. A latest run restores the entry
+      # and saves none: the pinned sources come from the cache, the subject at latest is resolved anew.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !inputs.latest }}
         with:
           path: ${{ runner.temp }}/harness-binaries
-          key: harness-binary-${{ runner.os }}-${{ runner.arch }}-${{ matrix.harness }}-${{ steps.pin.outputs.version }}
+          key: harness-binaries-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.pins }}
+          restore-keys: harness-binaries-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ inputs.latest }}
+        with:
+          path: ${{ runner.temp }}/harness-binaries
+          key: harness-binaries-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.pins }}
+          restore-keys: harness-binaries-${{ runner.os }}-${{ runner.arch }}-
 
       # The step output the test writes is the version the harness was green at; a skipped harness writes none.
       - name: End to end

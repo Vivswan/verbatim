@@ -663,7 +663,7 @@ function linkMutations(document: SessionDocument): Mutation[] {
 }
 
 // Each trajectory's links as exposed: the parent action and the parent step; a reading gives the step where the
-// given names none, derived from the step holding the call (GAPS "the store's own on read back").
+// given names none, derived from the step holding the call (GAPS "the store's own where the document names none").
 export function linksOf(document: SessionDocument): (string | number | undefined)[][] {
   return document.trajectory.trajectories.map(({ trajectory }) => [
     trajectory.parent_action_id,

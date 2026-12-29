@@ -1110,9 +1110,15 @@ export function refuseLeaves(
   }
 }
 
-// Every holder of the document's own records that carries verbatim's namespace, by the holder's keys: a record the
-// schema gives an extensions map; a payload the schema types as free JSON is the store's own data, with no holder in it.
-function verbatimHolders(value: unknown, keys: readonly FieldKey[]): (readonly FieldKey[])[] {
+/**
+ * Every holder of the document's own records under `value` that carries verbatim's namespace, by the holder's keys
+ * from the document's root (`keys` being `value`'s own): a record the schema gives an extensions map; a payload the
+ * schema types as free JSON is the store's own data, with no holder in it.
+ */
+export function verbatimHolders(
+  value: unknown,
+  keys: readonly FieldKey[],
+): (readonly FieldKey[])[] {
   if (schemaAt(keys) === "free") return [];
   if (Array.isArray(value)) {
     return value.flatMap((item, index) => verbatimHolders(item, [...keys, index]));

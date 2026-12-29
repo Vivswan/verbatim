@@ -65,10 +65,12 @@ function parts(document: AtifTrajectory): ContentPart[] {
   );
 }
 
-// The fields of the ATIF records that reference a blob: a truncation's blob under any modified field of any
-// Modifiable, a media part's source, a skill's source, and an environment's VCS diff. Tool arguments and extension
-// payloads are opaque JSON and never read.
-function documentBlobs(document: AtifTrajectory): Set<Sha256Urn> {
+/**
+ * The digests the document names: a truncation's blob under any modified field of any Modifiable, a media part's
+ * source, a skill's source, and an environment's VCS diff. Tool arguments and extension payloads are opaque JSON and
+ * never read.
+ */
+export function documentBlobs(document: AtifTrajectory): Set<Sha256Urn> {
   const out = new Set<Sha256Urn>();
   for (const owner of modifiables(document)) {
     for (const field of Object.values(owner.modified_fields ?? {}))

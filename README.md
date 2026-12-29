@@ -40,7 +40,7 @@ A settled harness from `resolveHarness` is what the operations that run or read 
 
 `to` refuses by default any field the harness's store cannot carry, naming every such field at once by its path from the root trajectory down (`agent.identifier`, `steps[4].metrics.cost_usd`, `steps[2].extensions["com.example.other"]`, another record whole as `trajectories[1]`) and writing nothing.
 
-`verbatim to <harness> --atif run.atif.jsonl --home H --drop-unsupported` drops exactly those fields, writes the session, and lists each dropped path on stderr. Each harness's `atif-fields` row in [GAPS.md](GAPS.md) names what it cannot carry.
+`verbatim to <harness> --atif run.atif.jsonl --home H --drop-unsupported` drops exactly those fields, writes the session, and lists each dropped path on stderr. Each harness's `atif-fields` row in [GAPS.md](GAPS.md) names what it cannot carry, and its `cross-harness` row counts what it drops of each other harness's fixture session on the way through ATIF.
 
 `request --live` and `--check` write the session the same way and list what they dropped; the library's `to` and `request` results carry those fields as `dropped`.
 

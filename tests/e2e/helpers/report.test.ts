@@ -12,6 +12,7 @@ test("the summary's timing table aggregates each step's own runs and shows no sl
       { step: "prefetch", seconds: 30.94 },
       { step: "to", seconds: 1.04 },
       { step: "to", seconds: 2.5 },
+      { step: "cross", seconds: 4.2 },
     ],
   );
 
@@ -24,5 +25,6 @@ test("the summary's timing table aggregates each step's own runs and shows no sl
     "| request | 0 | 0.0 | - |",
     "| request --live | 0 | 0.0 | - |",
     "| request --check | 0 | 0.0 | - |",
+    "| cross | 1 | 4.2 | 4.2 |",
   ]);
 });

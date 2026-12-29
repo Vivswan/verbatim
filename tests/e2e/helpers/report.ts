@@ -7,12 +7,23 @@ import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import type { Gap, Profile } from "../../../src/profile/store/records.ts";
 
 // The timing table's rows, in its order, every one shown even at 0 runs.
-const STEPS = ["prefetch", "to", "from", "request", "request --live", "request --check"] as const;
+const STEPS = [
+  "prefetch",
+  "to",
+  "from",
+  "request",
+  "request --live",
+  "request --check",
+  "cross",
+] as const;
 
-/** One step of a harness's run; `request` alone is the derived request. */
+/**
+ * One step of a harness's run; `request` alone is the derived request, `cross` the cross member's own: each of its
+ * CLI calls, and each source's probe run, a run of the step too.
+ */
 export type Step = (typeof STEPS)[number];
 
-/** One CLI call: the step it made and its wall-clock seconds. */
+/** One run of a step, a CLI call or the cross member's probe run: the step and its wall-clock seconds. */
 export interface Timing {
   readonly step: Step;
   readonly seconds: number;

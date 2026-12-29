@@ -2,7 +2,7 @@
 // carry. The census (ATIF_FIELDS in edit-anything.ts) puts every field the schema offers in exactly one class:
 // carried by a case of the walk, refused under its shape's or the part bullet, the store's own on read back, or
 // derived by the file; the page is held to the census both ways, and the filled bullet names the carried fields the
-// store fills where the document names none, and only those.
+// store fills where the document names none: carried fields, and a sidechain's two links.
 import { expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -164,9 +164,12 @@ const DERIVED_BULLET = "derived by the file:";
 const PART_BULLET = "on a part:";
 // The carried holders whose leaves are a part's fields, each classified on its own under the part bullet.
 const PART_HOLDERS = ["step.content", "action.output"];
-// The carried fields the store fills where the document names none, as the expectations in edit-anything.ts take
-// them from the reading (withOwn, carriedHeaderWithOwn, and the media cases' blob sizes), record-scoped as the
-// filled bullet names them.
+// The two links a sidechain's reader derives where the document names none (subagent; the step holding its parent
+// call): carried at that value and refused at another, which the census, by name, classes refused.
+const SIDECHAIN_FILLED = ["trajectory.parent_reason", "trajectory.parent_step_id"];
+// The fields the store fills where the document names none, as the expectations in edit-anything.ts take them from
+// the reading (withOwn, carriedHeaderWithOwn, and the media cases' blob sizes), record-scoped as the filled bullet
+// names them: carried fields, and the sidechain's two links.
 const FILLED_FIELDS = [
   "trajectory.start_time",
   "trajectory.agent.model.name",
@@ -179,6 +182,7 @@ const FILLED_FIELDS = [
   "step.action.end_time",
   "step.part.source.size_bytes",
   "step.action.part.source.size_bytes",
+  ...SIDECHAIN_FILLED,
 ];
 
 // The GAPS bullet a field is refused under, and its name there: a part's leaf by its path past the holder, any
@@ -218,8 +222,9 @@ function censusFor(
 // exactly one place: carried, an edit of it driven through to(from()) by a case of edit-anything.ts and read back;
 // refused,
 // named under its shape's or the part bullet; derived by the file; or the store's own, never carried. The filled
-// bullet names carried fields the store answers for where the document names none, and only those. ATIF_FIELDS
-// says the same of every field, and no bullet names a field the schema has not.
+// bullet names the fields the store answers for where the document names none: carried fields, and a sidechain's
+// two links, classed refused since another value is refused. ATIF_FIELDS says the same of every field, and no
+// bullet names a field the schema has not.
 test("every ATIF field is carried by a case, refused in GAPS atif-fields, derived, or the store's own, in exactly one place ATIF_FIELDS agrees with", () => {
   const bullets = atifFieldsBullets("claude-code");
   const census = censusFor(bullets, carriedByCases());
@@ -261,7 +266,10 @@ test("every ATIF field is carried by a case, refused in GAPS atif-fields, derive
     missing: [],
     stale: [],
   });
-  expect(FILLED_FIELDS.filter((name) => !carriedNames.has(name))).toEqual([]);
+  expect(
+    FILLED_FIELDS.filter((name) => !SIDECHAIN_FILLED.includes(name) && !carriedNames.has(name)),
+  ).toEqual([]);
+  expect(SIDECHAIN_FILLED.filter((name) => ATIF_FIELDS[name] !== "refused")).toEqual([]);
 });
 
 // The census goes red through the same path on the lists it guards: a refused field taken out of its bullet is in

@@ -13,9 +13,13 @@ import {
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
 import {
+  blobDefects,
   contentDiff,
+  conversionDefects,
   DURATION_FIELDS,
+  foreignPayloadDefects,
   IDENTITY_FIELDS,
+  lineageDefects,
   readBackDefects,
   withoutIdentity,
 } from "./atif.ts";
@@ -723,3 +727,215 @@ function withImage(source: Record<string, unknown>): AtifTrajectory {
     ],
   };
 }
+
+// The paths of a report's entries, the vocabulary the controls below compare in.
+function paths(entries: readonly { readonly path: string }[]): string[] {
+  return entries.map((leaf) => leaf.path);
+}
+
+// The links by position, since every id is identity: the parent by its index, the parent step and a compaction's
+// bounds by the steps they name, over a record of two steps so a link moved between standing steps is told from
+// one that names no step.
+test("a reading keeps the links by position, a link the given lacks filled only under its own name", () => {
+  const [entry] = DOCUMENT.trajectories;
+  const [step] = entry?.steps ?? [];
+  if (entry === undefined || step === undefined) throw new Error("the covering document is empty");
+
+  // Two steps, the covering one then a plain reply; the covering header names a parent step of its own, which a
+  // child without one leaves out.
+  const second: Step = { source: "agent", content: [{ type: "text", text: "reply" }] };
+  const { parent_step_id: _covering, ...header } = entry.trajectory;
+  const root = (first: number, bounds: readonly [number, number]) => ({
+    ...entry,
+    trajectory: { ...entry.trajectory, first_step_id: first },
+    steps: [
+      {
+        ...step,
+        compaction: { ...step.compaction, step_id_start: bounds[0], step_id_end: bounds[1] },
+      },
+      second,
+    ] as Step[],
+  });
+  const child = (parent: string, parentStep?: number) => ({
+    ...entry,
+    trajectory_id: "child",
+    trajectory: {
+      ...header,
+      parent_trajectory_id: parent,
+      ...(parentStep === undefined ? {} : { parent_step_id: parentStep }),
+    },
+    steps: [second],
+  });
+  const withChild = (parentStep: number | undefined, parent = "traj-1"): AtifTrajectory => ({
+    ...DOCUMENT,
+    trajectories: [root(1, [1, 2]), child(parent, parentStep)],
+  });
+  const given = withChild(2);
+
+  // The same parent by index and the same parent step and bounds by place pass though the store minted every id
+  // afresh and numbers its steps from another first id.
+  const reminted: AtifTrajectory = {
+    ...DOCUMENT,
+    trajectories: [{ ...root(5, [5, 6]), trajectory_id: "minted" }, child("minted", 6)],
+  };
+  expect(lineageDefects(given, reminted)).toEqual([]);
+  // A parent the reading lacks, a parent step moved to the other standing step or to none, a bound moved or
+  // dropped: defects, which readBackDefects carries beside the derived depth that moved with the parent.
+  expect(paths(lineageDefects(given, withChild(2, "traj-9")))).toEqual([
+    "trajectories[1].parent",
+    "trajectories[1].parent_step",
+  ]);
+  expect(paths(lineageDefects(given, withChild(1)))).toEqual(["trajectories[1].parent_step"]);
+  expect(paths(lineageDefects(given, withChild(3)))).toEqual(["trajectories[1].parent_step"]);
+  expect(paths(lineageDefects(given, withChild(undefined)))).toEqual([
+    "trajectories[1].parent_step",
+  ]);
+  const withBounds = (bounds: readonly [number, number]): AtifTrajectory => ({
+    ...DOCUMENT,
+    trajectories: [root(1, bounds)],
+  });
+  expect(paths(lineageDefects(withBounds([1, 2]), withBounds([2, 2])))).toEqual([
+    "trajectories[0].compactions[0].start",
+  ]);
+  expect(paths(lineageDefects(withBounds([1, 2]), withBounds([1, 9])))).toEqual([
+    "trajectories[0].compactions[0].end",
+  ]);
+  expect(paths(readBackDefects(given, withChild(2, "traj-9"), new Set()))).toEqual([
+    "trajectories[1].trajectory.trajectory_depth",
+    "trajectories[1].parent",
+    "trajectories[1].parent_step",
+  ]);
+  // A parent step the store fills where the document names none passes under its own name, and is a defect
+  // otherwise; the content comparison sets the field itself aside as identity, so the lineage alone says it.
+  expect(
+    readBackDefects(withChild(undefined), withChild(2), new Set(["trajectory.parent_step_id"])),
+  ).toEqual([]);
+  expect(paths(readBackDefects(withChild(undefined), withChild(2), new Set()))).toEqual([
+    "trajectories[1].parent_step",
+  ]);
+  // A fill naming no standing step is no fill the rows allow.
+  expect(
+    paths(
+      lineageDefects(withChild(undefined), withChild(3), new Set(["trajectory.parent_step_id"])),
+    ),
+  ).toEqual(["trajectories[1].parent_step"]);
+});
+
+// The given's namespace payloads, which the content comparison sets aside on both sides.
+test("a reading gives back every namespace payload the given holds, under a keyed map as at a record, and every own extension record", () => {
+  const [entry] = DOCUMENT.trajectories;
+  if (entry === undefined) throw new Error("the covering document has no trajectory");
+  const ownRecord = DOCUMENT.extensions.find(
+    (record) => record.extension.namespace === VERBATIM_EXTENSION_NAMESPACE,
+  );
+  if (ownRecord === undefined) throw new Error("the covering document has no own extension record");
+
+  const changedMeta: AtifTrajectory = {
+    ...DOCUMENT,
+    meta: {
+      ...DOCUMENT.meta,
+      extensions: { ...DOCUMENT.meta.extensions, [VERBATIM_EXTENSION_NAMESPACE]: { store: "y" } },
+    },
+  };
+  const changedRedaction: AtifTrajectory = {
+    ...DOCUMENT,
+    trajectories: [
+      {
+        ...entry,
+        trajectory: {
+          ...entry.trajectory,
+          modified_fields: {
+            ...entry.trajectory.modified_fields,
+            arguments: {
+              redactions: [
+                { strategy: "mask", extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { n: 2 } } },
+              ],
+            },
+          },
+        },
+      },
+    ],
+  };
+  expect(foreignPayloadDefects(DOCUMENT, DOCUMENT)).toEqual([]);
+  expect(paths(foreignPayloadDefects(DOCUMENT, changedMeta))).toEqual([
+    `meta.extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`,
+  ]);
+  expect(paths(foreignPayloadDefects(DOCUMENT, changedRedaction))).toEqual([
+    `trajectories[0].trajectory.modified_fields.arguments.redactions[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`,
+  ]);
+  expect(paths(foreignPayloadDefects(DOCUMENT, { ...DOCUMENT, extensions: [] }))).toEqual([
+    `extensions[${DOCUMENT.extensions.indexOf(ownRecord)}]`,
+  ]);
+  // A payload the reading adds where the given has none is the store's own.
+  expect(
+    foreignPayloadDefects(
+      { ...DOCUMENT, meta: { ...DOCUMENT.meta, extensions: { [OTHER]: { kept: true } } } },
+      DOCUMENT,
+    ),
+  ).toEqual([]);
+});
+
+// The bytes behind a digest, which the content comparison reads by digest alone.
+test("a reading carries bytes for every digest its document names, equal to the given's for the same digest", () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  const digest = sha256Urn(bytes);
+  const naming = withImage({ digest, media_type: "image/png", size_bytes: 3 });
+  const carrying = { trajectory: naming, blobs: new Map([[digest, bytes]]) };
+
+  expect(blobDefects(new Map([[digest, bytes]]), carrying)).toEqual([]);
+  expect(blobDefects(new Map(), carrying)).toEqual([]);
+  expect(blobDefects(new Map([[digest, bytes]]), { trajectory: naming, blobs: new Map() })).toEqual(
+    [`${digest}: the reading names it and carries no bytes for it`],
+  );
+  expect(
+    blobDefects(new Map([[digest, bytes]]), {
+      trajectory: naming,
+      blobs: new Map([[digest, new Uint8Array([1, 2, 4])]]),
+    }),
+  ).toEqual([`${digest}: the reading's bytes differ from the given's`]);
+});
+
+// The one law a conversion is held to composes the three: a reading that changed a kept text, swallowed the given's
+// payload, and carries no bytes for a digest it names is caught on all three counts in one report.
+test("conversionDefects reports a changed text, a swallowed namespace payload, and a missing blob together", () => {
+  const bytes = new Uint8Array([7, 8, 9]);
+  const digest = sha256Urn(bytes);
+  const naming = withImage({ digest, media_type: "image/png", size_bytes: 3 });
+  const [entry] = naming.trajectories;
+  if (entry === undefined) throw new Error("the covering document has no trajectory");
+  const given = { trajectory: naming, blobs: new Map([[digest, bytes]]) };
+  // The reading changed the covering step's text (the image step stands before it), took the header's payload as
+  // its own, and carries no bytes.
+  const swallowed = {
+    trajectory: {
+      ...naming,
+      meta: {
+        ...naming.meta,
+        extensions: { ...naming.meta.extensions, [VERBATIM_EXTENSION_NAMESPACE]: { store: "y" } },
+      },
+      trajectories: [
+        {
+          ...entry,
+          steps: entry.steps.map((step, index) =>
+            index === 1
+              ? {
+                  ...step,
+                  content: step.content?.map((part, at) =>
+                    at === 0 && part.type === "text" ? { ...part, text: "u" } : part,
+                  ),
+                }
+              : step,
+          ),
+        },
+      ],
+    },
+    blobs: new Map(),
+  };
+
+  expect(conversionDefects(given, [], given, new Set())).toBeUndefined();
+  const report = conversionDefects(given, [], swallowed, new Set()) ?? "";
+  expect(report).toContain("trajectories[0].steps[1].content[0].text");
+  expect(report).toContain("meta.extensions[");
+  expect(report).toContain(VERBATIM_EXTENSION_NAMESPACE);
+  expect(report).toContain(`${digest}: the reading names it and carries no bytes for it`);
+});

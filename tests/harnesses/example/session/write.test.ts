@@ -24,16 +24,12 @@ import {
   write,
 } from "../../../../src/harnesses/example/session/write.ts";
 import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
+import { asWritten } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { documentWith, exampleProfile, SESSION_ID, sessionWith } from "../harness/fixtures.ts";
 
 const STEPS = [{ source: "user", content: [{ type: "text", text: "Hello." }] }] as const;
 const COUNT_PATH = "steps[7].compaction.tokens_before";
-
-// What the ATIF writer and reader make of a document on their own: the store may add nothing beyond that.
-function normalized(document: AtifTrajectory): AtifTrajectory {
-  return parseAtifV2(writeAtifV2(document)).document;
-}
 
 test("write then read gives the document back as the ATIF pair normalizes it, from the path locate names, with the home noted", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
@@ -46,7 +42,7 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
 
   expect(written).toEqual({ sessionId: SESSION_ID, paths: [locate(target.home, SESSION_ID)] });
   expect(await read(written.paths[0] ?? "")).toEqual({
-    trajectory: normalized(document.trajectory),
+    trajectory: asWritten(document.trajectory),
     blobs,
   });
   const stored = JSON.parse(readFileSync(written.paths[0] ?? "", "utf8"));
@@ -63,7 +59,7 @@ test("a document with no session record is stored under its trajectory id, where
 
   expect(written.sessionId).toBe("traj-example");
   expect(written.paths).toEqual([locate(target.home)]);
-  expect((await read(locate(target.home))).trajectory).toEqual(normalized(document.trajectory));
+  expect((await read(locate(target.home))).trajectory).toEqual(asWritten(document.trajectory));
 });
 
 // A session record with no trajectory under it is nothing to write: the root is asked for first, so the document
@@ -147,7 +143,7 @@ test("a root trajectory id that is not one path segment still writes when a sess
   const written = await write({ trajectory, blobs: new Map() }, exampleProfile(), target);
 
   expect(written).toEqual({ sessionId: SESSION_ID, paths: [locate(target.home, SESSION_ID)] });
-  expect((await read(locate(target.home, SESSION_ID))).trajectory).toEqual(normalized(trajectory));
+  expect((await read(locate(target.home, SESSION_ID))).trajectory).toEqual(asWritten(trajectory));
 });
 
 // The writer keeps a float literal's spelling; a reprint through JSON.parse and JSON.stringify would respell it
@@ -170,7 +166,7 @@ test("the stored text keeps the writer's number spelling, so a session with 1e+2
   expect(JSON.parse(readFileSync(written.paths[0] ?? "", "utf8")).atif).toContain(
     '"cost_usd":1e+20',
   );
-  expect((await read(written.paths[0] ?? "")).trajectory).toEqual(normalized(trajectory));
+  expect((await read(written.paths[0] ?? "")).trajectory).toEqual(asWritten(trajectory));
 });
 
 test("a blob whose key is not the digest of its bytes is refused by name on write", async () => {
@@ -191,7 +187,7 @@ test("the file has no place for a compaction's count: a member carrying one is r
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
   const whole = { trajectory: AFTER_COMPACTION.trajectory, blobs: new Map() };
-  const less = normalized(withoutFields(AFTER_COMPACTION.trajectory, [COUNT_PATH]));
+  const less = asWritten(withoutFields(AFTER_COMPACTION.trajectory, [COUNT_PATH]));
 
   await expect(write(whole, exampleProfile(), target)).rejects.toThrow(
     `example has no place for one field of the trajectory:\n  ${COUNT_PATH}: the example's compaction holds what replaced the history, never a count`,

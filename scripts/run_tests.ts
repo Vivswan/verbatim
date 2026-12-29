@@ -33,7 +33,9 @@ const E2E_FOLDER = "tests/e2e/";
 const HARNESS_FOLDERS = "tests/harnesses/";
 const CORE_GROUP = "core";
 const EXAMPLE = "example";
-const HARNESS_GROUPS = HARNESSES.map((plugin) => plugin.name)
+
+/** The shipped plug-ins' names, sorted: the registry's less the example, each the unit tier's group of its own. */
+export const HARNESS_GROUPS: readonly string[] = HARNESSES.map((plugin) => plugin.name)
   .filter((name) => name !== EXAMPLE)
   .sort();
 

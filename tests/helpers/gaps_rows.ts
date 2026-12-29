@@ -1,7 +1,9 @@
 // The one parser of GAPS.md, read as the page is written: the rows under each harness's lists, and the bullets
 // nested under a row. Both tiers read the rows (the end-to-end job matches a built profile's kinds against them,
 // a plug-in's unstable rules are held to them); the harness tests and the end-to-end tier read the `atif-fields`
-// row's bullets, by their openings and code-span names and by their text.
+// row's bullets, by their openings and code-span names and by their text; the cross-harness test reads the
+// `cross-harness` row's bullets as lines and spells them here from its measurement, so the page and the test share
+// one grammar.
 //
 // The page's grammar: a heading's whole text names a harness or a list, any heading ends the list before it, and
 // one above the harness level ends the section. A row is a top-level item opening with a code span, which names
@@ -12,6 +14,7 @@
 // row, and per bullet, read back in the page's order.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fieldKeys } from "../../src/harnesses/contract/records.ts";
 
 /**
  * The character a bullet's text wraps each code span in, a private-use character no page spells, so a reader of
@@ -44,10 +47,11 @@ const HARNESS_LEVEL = 2;
 // The heading level a list opens at.
 const LIST_LEVEL = 3;
 
-// The row whose bullets the harness tests read, and the list it sits in: a settled kind, as every harness's section
-// and the intro have it.
+// The rows whose bullets the tests read, and the list both sit in: settled kinds, as every harness's section and
+// the intro have them.
 const ATIF_FIELDS_KIND = "atif-fields";
-const ATIF_FIELDS_LIST = "settled";
+const CROSS_HARNESS_KIND = "cross-harness";
+const SETTLED_LIST = "settled";
 
 /** The bullet naming what the store rewrites on read back. */
 export const OWN_BULLET = "the store's own on read back:";
@@ -175,23 +179,33 @@ export function gapRows(harness: string, list: string): Set<string> {
 }
 
 /**
- * The bullets of the harness's `atif-fields` row in this repository's GAPS.md, the settled list's, in the page's
- * order.
+ * The one row of `kind` in the harness's settled list of a page.
  *
- * @throws {Error} GAPS.md has no section for the harness, or its settled list has no `atif-fields` row
+ * @throws {Error} the page has no section for the harness, or its settled list has no such row, or two
  */
-function atifFieldsRow(harness: string): readonly Bullet[] {
-  const lists = rowsUnder(readFileSync(GAPS, "utf8"), harness);
+function settledRowOf(markdown: string, harness: string, kind: string): Row {
+  const lists = rowsUnder(markdown, harness);
   if (lists === undefined) throw new Error(`GAPS.md has no ## ${harness} section`);
 
-  const row = lists.get(ATIF_FIELDS_LIST)?.find((entry) => entry.kind === ATIF_FIELDS_KIND);
-  if (row === undefined) {
+  const rows = (lists.get(SETTLED_LIST) ?? []).filter((row) => row.kind === kind);
+  const [row, ...more] = rows;
+  if (row === undefined || more.length > 0) {
     throw new Error(
-      `GAPS.md ${harness} has no - \`${ATIF_FIELDS_KIND}\` row under ### ${ATIF_FIELDS_LIST}`,
+      `GAPS.md ${harness} has ${rows.length} - \`${kind}\` rows under ### ${SETTLED_LIST}, not one`,
     );
   }
 
-  return row.bullets;
+  return row;
+}
+
+// The one row of `kind` in the harness's settled list in this repository's GAPS.md.
+function settledRow(harness: string, kind: string): Row {
+  return settledRowOf(readFileSync(GAPS, "utf8"), harness, kind);
+}
+
+/** The bullets of the harness's `atif-fields` row, in the page's order. */
+function atifFieldsRow(harness: string): readonly Bullet[] {
+  return settledRow(harness, ATIF_FIELDS_KIND).bullets;
 }
 
 /**
@@ -234,4 +248,148 @@ export function nameDifferences(
     missing: [...computed.difference(listed)],
     stale: [...listed.difference(computed)],
   };
+}
+
+/**
+ * The fields the harness's `atif-fields` row names as the store's own on read back or as filled where the document
+ * names none, each scoped to its record as `record.field`: the set the read-back law lets a reading add.
+ *
+ * @throws {Error} the row has no own bullet, or a name is not scoped to a record
+ */
+export function ownFieldsOf(harness: string): ReadonlySet<string> {
+  const bullets = atifFieldsBullets(harness);
+  const own = bullets.get(OWN_BULLET);
+  if (own === undefined) {
+    throw new Error(`GAPS.md ${harness} atif-fields row has no bullet opening "${OWN_BULLET}"`);
+  }
+
+  const names = [...own, ...(bullets.get(FILLED_BULLET) ?? [])];
+  const bare = names.filter((name) => !name.includes("."));
+  if (bare.length > 0) {
+    throw new Error(`GAPS.md ${harness} own fields are not scoped to a record: ${bare.join(", ")}`);
+  }
+
+  return new Set(names);
+}
+
+// The keys a dropped path is read by: the extensions key under any record, the envelope of another trajectory
+// record, and the steps, whose lists are named by the shape of a field under them.
+const EXTENSIONS = "extensions";
+const TRAJECTORIES = "trajectories";
+const STEPS = "steps";
+// The record kinds the own bullets name a list by, with the two a drop's shape spells its own way: a step, and an
+// output element as an output's part.
+const STEP_KINDS: Readonly<Record<string, string>> = {
+  ...KINDS,
+  steps: "step",
+  output: "output.part",
+};
+const LIST_SEPARATOR = ", ";
+
+/**
+ * What a store dropped of another store's session, as a `cross-harness` bullet counts it: every `extensions` drop
+ * in one count (a record's namespace map, a key under it, or one of the document's extension records); the records
+ * dropped whole by kind (`trajectory`, `step`, `step.part`, `step.action`, `step.action.output.part`); and the
+ * fields by their record-scoped shape (`step.stop_reason`, `step.action.errored`, a header field bare, as
+ * `agent.tools` or `environments.os`), each with its exact count, both lists sorted by name.
+ */
+export interface DroppedSummary {
+  readonly extensions: number;
+  readonly whole: readonly (readonly [kind: string, count: number])[];
+  readonly fields: readonly (readonly [shape: string, count: number])[];
+}
+
+// A path's keys inside its trajectory record: the explicit `trajectories[k]` taken off.
+function insideRecord(keys: readonly (string | number)[]): readonly (string | number)[] {
+  return keys[0] === TRAJECTORIES && typeof keys[1] === "number" ? keys.slice(2) : keys;
+}
+
+// The shape a path's keys spell: under `steps`, each list key by the kind of its elements and every other key as
+// it is; a header path as its keys, indices gone.
+function shapeOf(keys: readonly (string | number)[]): string {
+  const names = keys.filter((key): key is string => typeof key === "string");
+  if (names[0] !== STEPS) return names.join(".");
+
+  return keys
+    .flatMap((key, index) =>
+      typeof key === "number"
+        ? []
+        : [typeof keys[index + 1] === "number" ? (STEP_KINDS[key] ?? key) : key],
+    )
+    .join(".");
+}
+
+function counted(names: readonly string[]): (readonly [string, number])[] {
+  const counts = new Map<string, number>();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+
+  return [...counts].toSorted(([a], [b]) => a.localeCompare(b));
+}
+
+/** The dropped paths summarized as the page counts them; the one summary the test measures and the page is held to. */
+export function summarizeDropped(paths: readonly string[]): DroppedSummary {
+  let extensions = 0;
+  const whole: string[] = [];
+  const fields: string[] = [];
+  for (const path of paths) {
+    const inside = insideRecord(fieldKeys(path));
+    if (inside.includes(EXTENSIONS)) {
+      extensions += 1;
+    } else if (inside.length === 0) {
+      whole.push("trajectory");
+    } else if (typeof inside.at(-1) === "number") {
+      whole.push(shapeOf(inside));
+    } else {
+      fields.push(shapeOf(inside));
+    }
+  }
+
+  return { extensions, whole: counted(whole), fields: counted(fields) };
+}
+
+// A counted name as the parser reads a bullet's code span: between span marks, so a backtick the page spells as
+// text (an escaped one) is no span.
+function renderCounted(list: readonly (readonly [string, number])[]): string {
+  return list
+    .map(([name, count]) => `${SPAN_MARK}${name}${SPAN_MARK} (${count})`)
+    .join(LIST_SEPARATOR);
+}
+
+// The summary as a bullet spells it, read by the parser.
+function renderDroppedSummary(summary: DroppedSummary): string {
+  return [
+    `${summary.extensions} ${EXTENSIONS}`,
+    ...(summary.whole.length === 0 ? [] : [`whole: ${renderCounted(summary.whole)}`]),
+    ...(summary.fields.length === 0 ? [] : [`fields: ${renderCounted(summary.fields)}`]),
+  ].join("; ");
+}
+
+/**
+ * A `cross-harness` bullet as the parser reads it from the page, its code spans between span marks: the source
+ * store, then the summary of what this store drops of its fixture session, or the refusal a pair that cannot
+ * convert gives.
+ */
+export function crossBullet(
+  source: string,
+  outcome: DroppedSummary | { readonly refused: string },
+): string {
+  const summary =
+    "refused" in outcome ? `refused, ${outcome.refused}` : renderDroppedSummary(outcome);
+
+  return `from ${source}: ${summary}`;
+}
+
+/**
+ * The bullets of the harness's `cross-harness` row in a page, each as the parser reads it, its code spans between
+ * span marks, in order.
+ *
+ * @throws {Error} the page has no section for the harness, or its settled list has no such row, or two
+ */
+export function crossHarnessLinesOf(markdown: string, harness: string): string[] {
+  return settledRowOf(markdown, harness, CROSS_HARNESS_KIND).bullets.map((bullet) => bullet.text);
+}
+
+/** The bullets of the harness's `cross-harness` row in this repository's GAPS.md. */
+export function crossHarnessLines(harness: string): string[] {
+  return crossHarnessLinesOf(readFileSync(GAPS, "utf8"), harness);
 }

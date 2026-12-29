@@ -7,6 +7,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AtifTrajectory, Trajectory } from "../../../src/atif/document/records.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
+import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
+import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { DERIVED_HEADER, OWN_HEADER } from "../../../src/harnesses/contract/records.ts";
 
 const FILLED: readonly string[] = [...OWN_HEADER, ...DERIVED_HEADER];
@@ -35,4 +37,9 @@ export function derivedMismatches(header: Trajectory, derived: Trajectory, at: s
   return DERIVED_HEADER.filter(
     (key) => header[key] !== undefined && !isDeepStrictEqual(header[key], derived[key]),
   ).map((key) => (at === "" ? key : `${at}.${key}`));
+}
+
+/** A document as `to` reads it: written as a file by the ATIF layer and parsed back, its derivations filled. */
+export function asWritten(document: AtifTrajectory): AtifTrajectory {
+  return parseAtifV2(writeAtifV2(document)).document;
 }
