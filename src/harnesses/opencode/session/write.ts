@@ -81,6 +81,7 @@ import {
   TABLE_COLUMNS,
   type Table,
   type ToolOutcome,
+  tokensOf,
   toolOutcome,
   unfinishedAs,
   usageAsRead,
@@ -327,19 +328,6 @@ function attachment(
 // The identity of an attachment as the reader recorded it, by the digest its record names.
 function recordedAttachmentIdentity(kept: JsonObject): string {
   return attachmentIdentity(recordedFileDigest(kept), kept.mime, kept.name);
-}
-
-function tokens(step: Step): MessageTokens {
-  const metrics = step.metrics ?? {};
-  const read = metrics.cache_read_tokens ?? 0;
-  const write = metrics.cache_write_tokens ?? 0;
-
-  return {
-    input: (metrics.input_tokens ?? 0) - read - write,
-    output: metrics.output_tokens ?? 0,
-    reasoning: metrics.reasoning_tokens ?? 0,
-    cache: { read, write },
-  };
 }
 
 // The call's status from its outcome; an unanswered call keeps the unfinished state it was read in, the one the
@@ -779,7 +767,7 @@ function usageData(step: Step, record: JsonObject): Record<string, unknown> {
   }
   if (step.metrics === undefined) return {};
 
-  return { cost: step.metrics.cost_usd ?? 0, tokens: tokens(step) };
+  return { cost: step.metrics.cost_usd ?? 0, tokens: tokensOf(step) };
 }
 
 // Whether the response an assistant row recorded is the step's: the model the row writes, the finish, the error,
@@ -974,7 +962,7 @@ function sumUsage(steps: readonly Step[]): SessionUsage {
     (total, step) =>
       step.source === "user"
         ? total
-        : addUsage(total, usageColumns(tokens(step), step.metrics?.cost_usd ?? 0)),
+        : addUsage(total, usageColumns(tokensOf(step), step.metrics?.cost_usd ?? 0)),
     usageColumns(none, 0),
   );
 }

@@ -51,6 +51,7 @@ import {
   ROOT_WITH_PARENT,
   refusal,
   stepKind,
+  tokensOf,
   toolOutcome,
 } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
@@ -199,9 +200,10 @@ interface Rendered {
   readonly reply: boolean;
 }
 
-/** The response the harness measures the prompt by, and whether it ran as this request would. */
+/** The response the harness measures the prompt by: its usage, and whether it ran as this request would. */
 interface Anchor {
   readonly index: number;
+  readonly measured: number;
   readonly matching: boolean;
 }
 
@@ -956,18 +958,6 @@ function renderHistory(
   return rendered;
 }
 
-function usageOf(step: Step | undefined): number {
-  const metrics = step?.metrics ?? {};
-
-  return (
-    (metrics.input_tokens ?? 0) +
-    (metrics.cache_read_tokens ?? 0) +
-    (metrics.cache_write_tokens ?? 0) +
-    (metrics.output_tokens ?? 0) +
-    (metrics.reasoning_tokens ?? 0)
-  );
-}
-
 /** What a response's row names where the step names none: the trajectory's model, and the agent the probe ran as. */
 interface RowDefaults {
   readonly model: string | undefined;
@@ -975,20 +965,20 @@ interface RowDefaults {
   readonly agent: string | undefined;
 }
 
-// A response the provider counted (compaction.ts hasMeasuredPrompt): the pinned provider's, without an error,
-// with prompt tokens. A step without its own model carries the row's defaults.
-function isCounted(step: Step, defaults: RowDefaults): boolean {
+// The prompt's size by a response the provider counted (compaction.ts hasMeasuredPrompt, estimatePrompt): the pinned
+// provider's, without an error, with prompt tokens (promptTokens: the input and both cache counts), measured as the
+// row's five counts added (token-usage.ts total); nothing for any other response. A step without its own model
+// carries the row's defaults.
+function measuredOf(step: Step, defaults: RowDefaults): number | undefined {
   if (step.source !== "agent" || step.error !== undefined || step.metrics === undefined)
-    return false;
+    return undefined;
 
-  const { metrics } = step;
-  const prompt =
-    (metrics.input_tokens ?? 0) +
-    (metrics.cache_read_tokens ?? 0) +
-    (metrics.cache_write_tokens ?? 0);
+  const { input, output, reasoning, cache } = tokensOf(step);
+  const prompt = input + cache.read + cache.write;
   const provider = step.model?.provider ?? defaults.provider ?? PROVIDER_ID;
+  if (prompt <= 0 || provider !== PROVIDER_ID) return undefined;
 
-  return prompt > 0 && provider === PROVIDER_ID;
+  return prompt + output + reasoning;
 }
 
 // A counted response stands for the request's own size only while its model, variant, and agent are this
@@ -1005,7 +995,7 @@ function isMatching(step: Step, model: string, defaults: RowDefaults): boolean {
   );
 }
 
-/** The last counted response after `from`, and whether it ran as this request would. */
+/** The last counted response after `from`, its usage, and whether it ran as this request would. */
 function anchorOf(
   steps: readonly Step[],
   from: number,
@@ -1014,9 +1004,12 @@ function anchorOf(
 ): Anchor | undefined {
   for (let index = steps.length - 1; index > from; index -= 1) {
     const step = steps[index];
-    if (step === undefined || !isCounted(step, defaults)) continue;
+    if (step === undefined) continue;
 
-    return { index, matching: isMatching(step, model, defaults) };
+    const measured = measuredOf(step, defaults);
+    if (measured === undefined) continue;
+
+    return { index, measured, matching: isMatching(step, model, defaults) };
   }
 
   return undefined;
@@ -1026,7 +1019,6 @@ function anchorOf(
 // of what the provider has not counted since, its own results included; with no anchor, the whole request estimated.
 function promptSize(
   rendered: readonly Rendered[],
-  steps: readonly Step[],
   anchor: Anchor | undefined,
   frame: Frame,
 ): PromptSize {
@@ -1044,7 +1036,7 @@ function promptSize(
     .map((entry) => entry.message);
 
   return {
-    measured: usageOf(steps[anchor.index]),
+    measured: anchor.measured,
     estimated: estimateMessages(after),
     matching: anchor.matching,
   };
@@ -1261,7 +1253,7 @@ export function deriveRequest(
     provider: root.trajectory.agent.model?.provider,
     agent: agentOf(profile),
   };
-  const size = promptSize(context, steps, anchorOf(steps, from, model, defaults), frame);
+  const size = promptSize(context, anchorOf(steps, from, model, defaults), frame);
   // A turn whose prompt reached the ceiling opens with the harness's own compaction (runner/llm.ts runStep).
   const due = size.measured + size.estimated >= ceilingOf(CONTEXT_LIMIT);
   const compacting = turnMessage === undefined || due;

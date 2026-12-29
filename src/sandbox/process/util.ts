@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execa } from "execa";
+import { execa, execaSync, type Result, type SyncResult } from "execa";
 import { packageDirectorySync } from "package-directory";
 import { within } from "../../shared/fs.ts";
 import { rootWriter, stopGroup } from "../../shared/temp.ts";
@@ -15,6 +15,15 @@ const MAX_LINK_HOPS = 40;
 
 // Where this module runs: src/sandbox/process/ on a checkout, or the directory of the dist/ bundle it was inlined into.
 const HERE = realpathSync(dirname(fileURLToPath(import.meta.url)));
+
+// An exit code or a signal is an outcome, never a throw, and the caller's env is the whole environment.
+const COLLECT_OPTIONS = {
+  extendEnv: false,
+  stdin: "ignore",
+  stripFinalNewline: false,
+  maxBuffer: Number.POSITIVE_INFINITY,
+  reject: false,
+} as const;
 
 /** The sandbox's own shipped scripts, each named by its path under src/ without the extension. */
 export const SANDBOX_SCRIPTS = {
@@ -43,6 +52,9 @@ export interface CollectOptions {
   /** Whether the command leads a process group of its own, so a stop or the timeout ends what it spawned too. */
   readonly ownGroup?: boolean;
 }
+
+/** A spawn's result as either entry point hands it over, the streams as text under the collector's options. */
+type SpawnOutcome = Result<typeof COLLECT_OPTIONS> | SyncResult<typeof COLLECT_OPTIONS>;
 
 /**
  * The directory holding package.json, whether this module runs from src/ or from the dist/ bundle.
@@ -196,9 +208,33 @@ export function firstLine(text: string): string {
   return text.split("\n").find((line) => line.trim() !== "") ?? "";
 }
 
+function argvOf(argv: readonly string[], caller: string): [string, string[]] {
+  const [command, ...args] = argv;
+  if (command === undefined) throw new Error(`${caller}: empty argv`);
+
+  return [command, args];
+}
+
+// Neither an exit code nor a signal: the command never ran, and the result is execa's error saying why. A command
+// the timeout ended is no success, whatever it exits with on the signal.
+function collectedOf(result: SpawnOutcome): Collected {
+  if (result.exitCode === undefined && result.signal === undefined) throw result;
+
+  const code = result.timedOut ? -1 : (result.exitCode ?? -1);
+
+  return { code, stdout: result.stdout, stderr: result.stderr };
+}
+
+// Execa's synchronous methods do not support killDescendants.
+function spawnOptions(
+  options: Omit<CollectOptions, "ownGroup">,
+): typeof COLLECT_OPTIONS & Pick<CollectOptions, "cwd" | "env" | "timeout"> {
+  return { ...COLLECT_OPTIONS, cwd: options.cwd, env: options.env, timeout: options.timeout };
+}
+
 /**
  * Run `argv` to its end, or to `options.timeout` when it has one, and collect what it wrote; a command that cannot
- * start rejects.
+ * start rejects. One collector with two entry points: `runCollectedSync` is this one on the calling thread.
  *
  * @throws {Error} the command could not be spawned
  */
@@ -206,37 +242,35 @@ export async function runCollected(
   argv: readonly string[],
   options: CollectOptions,
 ): Promise<Collected> {
-  const [command, ...args] = argv;
-  if (command === undefined) throw new Error("runCollected: empty argv");
+  const [command, args] = argvOf(argv, "runCollected");
 
-  // The caller's env is the whole environment, and the streams come back as written and whole. An exit code or a
-  // signal is an outcome, never a throw. The command writes under the sandbox's roots, so a signal stops it before
-  // they go; one group per run, made by the outermost spawn, so a harness the driver spawns inside a fence stays in
-  // the group a signal reaches, where the fence ends the driver before it can stop the harness itself.
+  // The command writes under the sandbox's roots, so a signal stops it before they go; one group per run, made by
+  // the outermost spawn, so a harness the driver spawns inside a fence stays in the group a signal reaches, where
+  // the fence ends the driver before it can stop the harness itself.
   const child = execa(command, args, {
-    cwd: options.cwd,
-    env: options.env,
-    extendEnv: false,
-    stdin: "ignore",
-    stripFinalNewline: false,
-    maxBuffer: Number.POSITIVE_INFINITY,
-    reject: false,
-    timeout: options.timeout,
+    ...spawnOptions(options),
     killDescendants: options.ownGroup === true,
   });
   const writer = rootWriter(child);
   try {
-    const result = await child;
-
-    // Neither an exit code nor a signal: the command never ran, and the result is execa's error saying why.
-    if (result.exitCode === undefined && result.signal === undefined) throw result;
-
-    // A command the timeout ended is no success, whatever it exits with on the signal.
-    const code = result.timedOut ? -1 : (result.exitCode ?? -1);
-
-    return { code, stdout: result.stdout, stderr: result.stderr };
+    return collectedOf(await child);
   } finally {
     if (options.ownGroup === true) stopGroup(child);
     writer[Symbol.dispose]();
   }
+}
+
+/**
+ * The sync entry point of `runCollected`: the command has ended when the caller continues, so there is no group to
+ * lead or stop and no writer to register.
+ *
+ * @throws {Error} the command could not be spawned
+ */
+export function runCollectedSync(
+  argv: readonly string[],
+  options: Omit<CollectOptions, "ownGroup"> & { readonly ownGroup?: never },
+): Collected {
+  const [command, args] = argvOf(argv, "runCollectedSync");
+
+  return collectedOf(execaSync(command, args, spawnOptions(options)));
 }

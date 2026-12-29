@@ -16,7 +16,12 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
-import { realInside, runCollected, SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
+import {
+  realInside,
+  runCollected,
+  runCollectedSync,
+  SANDBOX_SCRIPTS,
+} from "../../../src/sandbox/process/util.ts";
 import { within } from "../../../src/shared/fs.ts";
 
 // The checkout, whose src/sandbox/process/util.ts is copied into each scratch tree and whose node_modules it imports from.
@@ -84,6 +89,16 @@ const ASKED: readonly string[] = [
 // Chains of links to regular.txt, by length; the kernel's limit is where the walk's must be. Under a link to the
 // workspace the kernel counts that link as a hop too, so these run under the workspace itself.
 const CHAINS: readonly number[] = [39, 40, 41];
+
+// The sync entry point behind an async adapter, so one rejection assertion holds a throw from either.
+const COLLECTORS = [
+  { name: "runCollected", collect: runCollected },
+  {
+    name: "runCollectedSync",
+    collect: async (argv: readonly string[], options: Parameters<typeof runCollectedSync>[1]) =>
+      runCollectedSync(argv, options),
+  },
+];
 
 // The corpus: a workspace with a decoy, a sibling directory outside it, and every kind of link between them.
 function corpus(root: string): string {
@@ -196,19 +211,22 @@ test("a checkout holding both trees resolves a shipped script from the tree this
   }
 });
 
-test("a command the timeout ends reads as -1, even one that exits 0 on the signal; one that ends in time keeps its code and streams", async () => {
-  // Builtins alone: the tier's PATH holds no sleep.
-  const trapped = await runCollected(["sh", "-c", 'trap "exit 0" TERM; while :; do :; done'], {
-    cwd: tmpdir(),
-    env: process.env,
-    timeout: 200,
-  });
-  const quick = await runCollected(["sh", "-c", "echo out; echo err >&2; exit 3"], {
-    cwd: tmpdir(),
-    env: process.env,
-    timeout: 5000,
-  });
+test.each(COLLECTORS)(
+  "$name: a command the timeout ends reads as -1, even one that exits 0 on the signal; one that ends in time keeps its code and streams; one that cannot start throws",
+  async ({ collect }) => {
+    const options = { cwd: tmpdir(), env: process.env };
+    // Builtins alone: the tier's PATH holds no sleep.
+    const trapped = await collect(["sh", "-c", 'trap "exit 0" TERM; while :; do :; done'], {
+      ...options,
+      timeout: 200,
+    });
+    const quick = await collect(["sh", "-c", "echo out; echo err >&2; exit 3"], {
+      ...options,
+      timeout: 5000,
+    });
 
-  expect(trapped.code).toBe(-1);
-  expect(quick).toEqual({ code: 3, stdout: "out\n", stderr: "err\n" });
-});
+    expect(trapped.code).toBe(-1);
+    expect(quick).toEqual({ code: 3, stdout: "out\n", stderr: "err\n" });
+    await expect(collect(["verbatim-no-such-command"], options)).rejects.toThrow("ENOENT");
+  },
+);

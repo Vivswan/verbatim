@@ -101,11 +101,13 @@ interface ConversationName {
 }
 
 /**
- * A slot's text as agy prints it, wherever it refers to it: a path slot resolved, since agy prints its cwd and
- * home with no trailing separator and one would leave a double slash in every path built on it; any other value
- * as it is.
+ * A slot's text as agy prints it, wherever it refers to it. A path slot is resolved: agy prints its cwd and home
+ * with no trailing separator, and one would leave a double slash in every path built on it. The git state has no
+ * site: agy writes none into a request, and two tool descriptions spell the word `false` as prose.
  */
 export function slotSite(name: SlotName, value: string): readonly SlotSite[] {
+  if (name === "git") return [];
+
   return [{ before: "", text: name === "cwd" || name === "home" ? resolve(value) : value }];
 }
 

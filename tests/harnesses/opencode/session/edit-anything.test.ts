@@ -1394,6 +1394,10 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
       { input_tokens: 50, output_tokens: 1, cache_read_tokens: 100 },
       "input below the cache counts",
     ),
+    metrics(
+      { input_tokens: 50, output_tokens: 1, reasoning_tokens: 5 },
+      "output below the reasoning count",
+    ),
     metrics({ input_tokens: 0, output_tokens: 0 }, "of zeros"),
     metrics({}, "empty"),
     named(

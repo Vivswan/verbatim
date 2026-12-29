@@ -3,6 +3,7 @@
 // value the machine does not have would make the derived prompt differ from the live one with nothing in the
 // two-run diff to show it.
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync, readFileSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
 import { join, resolve } from "node:path";
@@ -123,7 +124,6 @@ test.each(FOUND)("finds %s", (_name, text, marked, slots) => {
 
 test("the rules name the values from the inputs, and a slot with no value is absent", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
-  mkdirSync(join(scratch.path, ".git"));
 
   expect(slotValues(INPUTS)).toEqual({
     ...VALUES,
@@ -140,9 +140,47 @@ test("the rules name the values from the inputs, and a slot with no value is abs
     date: "2026-01-02",
     os: platform(),
     "os-version": `${type()} ${release()}`,
-    git: "true",
+    git: "false",
     timezone: expect.any(String),
   });
+});
+
+test("the git slot answers as the harnesses' own git call does: true in a repository, a ~ in its configuration, and in a subdirectory of one; false for an empty .git directory, no .git, no git on PATH, and a GIT_DIR of the caller's alone", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
+  const repository = join(scratch.path, "repository");
+  const emptyGit = join(scratch.path, "empty-git");
+  const plain = join(scratch.path, "plain");
+  const withoutGit = join(scratch.path, "without-git");
+  const env = { PATH: process.env.PATH };
+  execFileSync("git", ["init", "-q", repository], { env });
+  // A `~` git expands against HOME, and refuses to expand without one (git 2.56: "failed to expand user dir").
+  execFileSync("git", ["config", "core.excludesFile", "~/example-ignore"], {
+    cwd: repository,
+    env,
+  });
+  mkdirSync(join(repository, "sub"));
+  mkdirSync(join(emptyGit, ".git"), { recursive: true });
+  mkdirSync(plain);
+  mkdirSync(withoutGit);
+  const git = (workspace: string, environment: SlotInputs["env"] = env): string | undefined =>
+    slotValues({ ...INPUTS, workspace, env: environment }).git;
+
+  expect(git(repository)).toBe("true");
+  expect(git(join(repository, "sub"))).toBe("true");
+  expect(git(emptyGit)).toBe("false");
+  expect(git(plain)).toBe("false");
+  expect(git(repository, { PATH: withoutGit })).toBe("false");
+  expect(git(plain, { ...env, GIT_DIR: join(repository, ".git") })).toBe("false");
+
+  // The caller's own environment, not the inputs', which the rule never passes on: a GIT_DIR there must not reach git.
+  const inherited = process.env.GIT_DIR;
+  process.env.GIT_DIR = join(repository, ".git");
+  try {
+    expect(git(plain)).toBe("false");
+  } finally {
+    if (inherited === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = inherited;
+  }
 });
 
 test("filling a slot the request has no value for refuses, naming the rule", () => {

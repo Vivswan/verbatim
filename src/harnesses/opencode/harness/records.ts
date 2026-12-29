@@ -709,9 +709,10 @@ export function recordedUsageOf(record: JsonObject): {
 }
 
 /**
- * A row's usage as ATIF metrics: the store's zero is ATIF's absence for the counts it always writes, and a usage
- * of zeros alone is no usage; the tokens and the cost are each optional on a row (2.6.7), so a cost without
- * tokens is a cost alone.
+ * A row's usage as ATIF metrics, by the ATIF specification's OpenCode formula (Cross-Provider Token Normalization):
+ * the store's disjoint buckets add up to ATIF's inclusive input and output. The store's zero is ATIF's absence for
+ * the counts it always writes, and a usage of zeros alone is no usage; the tokens and the cost are each optional on
+ * a row (2.6.7), so a cost without tokens is a cost alone.
  */
 export function metricsOf(
   tokens: MessageTokens | undefined,
@@ -733,13 +734,32 @@ export function metricsOf(
       ? {}
       : {
           input_tokens: tokens.input + tokens.cache.read + tokens.cache.write,
-          output_tokens: tokens.output,
+          output_tokens: tokens.output + tokens.reasoning,
         };
   if (counted.length === 0 && Object.values(counts).every((count) => count === 0)) {
     return undefined;
   }
 
   return { ...counts, ...Object.fromEntries(counted) };
+}
+
+/**
+ * A step's metrics as a row's tokens, the inverse of `metricsOf`: ATIF's input covers the cache counts and its
+ * output covers reasoning, so the store's input and output are what remains after them. The derive measures the
+ * window by this reading too, so its count is the one the harness reads back from the row.
+ */
+export function tokensOf(step: Step): MessageTokens {
+  const metrics = step.metrics ?? {};
+  const read = metrics.cache_read_tokens ?? 0;
+  const write = metrics.cache_write_tokens ?? 0;
+  const reasoning = metrics.reasoning_tokens ?? 0;
+
+  return {
+    input: (metrics.input_tokens ?? 0) - read - write,
+    output: (metrics.output_tokens ?? 0) - reasoning,
+    reasoning,
+    cache: { read, write },
+  };
 }
 
 /**

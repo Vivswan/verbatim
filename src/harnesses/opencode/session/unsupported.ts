@@ -190,6 +190,8 @@ const BOTH_COUNTS =
   "the row writes input and output tokens, and this record lacks one; its zero would read back as a count";
 const NEGATIVE_INPUT =
   "the row's input column is the input count less the cache counts, which here falls below zero";
+const NEGATIVE_OUTPUT =
+  "the row's output column is the output count less the reasoning count, which here falls below zero";
 const NO_ERROR_LEFT =
   "a failed compaction's row holds its error, and this step's error has no row, so the step has none";
 const STREAMING_INPUT =
@@ -670,8 +672,8 @@ function knownModel(out: Out, model: ModelMetadata | undefined, at: FieldKey[]):
 }
 
 // Why a metrics record goes whole, or nothing: no key with a column, every count zero (which reads back as no
-// usage), a missing input or output count (whose zero would read back), or an input below the cache counts
-// (whose column would be negative).
+// usage), a missing input or output count (whose zero would read back), or an input below the cache counts or an
+// output below the reasoning count (whose column would be negative).
 function metricsWhole(metrics: StepMetrics): string | undefined {
   if (allRefused(metrics, KNOWN.metrics)) return ALL_REFUSED;
   const stale = METRIC_COLUMNS.flatMap((count) => uncarriedValue(metrics[count]) ?? []).at(0);
@@ -683,8 +685,9 @@ function metricsWhole(metrics: StepMetrics): string | undefined {
   if (metrics.input_tokens === undefined || metrics.output_tokens === undefined) return BOTH_COUNTS;
 
   const cached = (metrics.cache_read_tokens ?? 0) + (metrics.cache_write_tokens ?? 0);
+  if (metrics.input_tokens < cached) return NEGATIVE_INPUT;
 
-  return metrics.input_tokens < cached ? NEGATIVE_INPUT : undefined;
+  return metrics.output_tokens < (metrics.reasoning_tokens ?? 0) ? NEGATIVE_OUTPUT : undefined;
 }
 
 // The counts the store writes as columns: a zero cache, reasoning, or cost count reads back as absent, so an

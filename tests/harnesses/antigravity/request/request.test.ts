@@ -10,6 +10,7 @@ import type { Action } from "../../../../src/atif/document/records.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import {
   deriveRequest,
+  slotSite,
   unstableSpan,
   withSkills,
 } from "../../../../src/harnesses/antigravity/request/request.ts";
@@ -18,6 +19,7 @@ import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { findSlots } from "../../../../src/profile/measure/slots.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
@@ -308,6 +310,17 @@ test("the caller's model and date slots win over the trajectory's model and toda
         deriveRequest(document, profile, { type: "user", text: "Hi." }, placement, values),
       ).toThrow(refusal);
     }
+  });
+});
+
+test("the git slot has no site: agy writes no git state, so the word false a tool description spells (Leave false (the default)) stays prose and the build marks no git slot; the control without the site marks it", () => {
+  const text = "Whether to wait for the command. Leave false (the default) unless the user asks.";
+  const values = { git: "false", cwd: "/tmp/probe/work" };
+
+  expect(findSlots(text, values, slotSite)).toEqual({ text, slots: [] });
+  expect(findSlots(text, values)).toEqual({
+    text: "Whether to wait for the command. Leave {git} (the default) unless the user asks.",
+    slots: ["git"],
   });
 });
 

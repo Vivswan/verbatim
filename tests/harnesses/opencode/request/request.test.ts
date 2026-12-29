@@ -4,6 +4,7 @@
 // and the cache mark on the last block. A rule that drifted from the harness's own rendering would make
 // `request --check` report a diff that no unit test had seen first.
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/
 import {
   type ContentPart,
   type Step,
+  type StepMetrics,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
@@ -141,11 +143,12 @@ function withSteps(
   return { blobs, trajectory: { ...document.trajectory, trajectories: [{ ...root, steps }] } };
 }
 
-/** The document with the last agent step as the pinned model's own row counts it: its input tokens set, the row's variant gone. */
+/** The document with the last agent step as the pinned model's own row counts it: its input tokens set, `more` of its metrics over them, the row's variant gone. */
 function counted(
   document: SessionDocument,
   steps: readonly Step[],
   input: number,
+  more: StepMetrics = {},
 ): SessionDocument {
   const last = steps.findLastIndex((step) => step.source === "agent");
   const bumped = steps.map((step, index) => {
@@ -156,7 +159,7 @@ function counted(
 
     return {
       ...step,
-      metrics: { ...step.metrics, input_tokens: input },
+      metrics: { ...step.metrics, input_tokens: input, ...more },
       extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { ...record, model } } },
     };
   });
@@ -580,6 +583,51 @@ test("a user turn whose prompt reached the ceiling opens with the harness's own 
   ]);
 });
 
+test.each([
+  {
+    case: "50000 input, 40000 of them cached",
+    input: 50000,
+    more: { cache_read_tokens: 40000 },
+    due: false,
+  },
+  {
+    case: "the ceiling, 40000 cached",
+    input: 83988,
+    more: { cache_read_tokens: 40000 },
+    due: true,
+  },
+  {
+    case: "the ceiling, all of it written to cache",
+    input: 83988,
+    more: { cache_write_tokens: 83988 },
+    due: true,
+  },
+  {
+    case: "one under the ceiling, 2 of 10 output reasoning",
+    input: 83987,
+    more: { output_tokens: 10, reasoning_tokens: 2 },
+    due: false,
+  },
+  {
+    case: "the ceiling, 2 of 10 output reasoning",
+    input: 83988,
+    more: { output_tokens: 10, reasoning_tokens: 2 },
+    due: true,
+  },
+])(
+  "$case: the row counts as the harness reads it back, ATIF's input covering the cache counts and its output the reasoning, so the compaction is due only at the ceiling (due $due)",
+  async ({ input, more, due }) => {
+    using place = await scratch();
+    const [root] = place.document.trajectory.trajectories;
+    if (root === undefined) throw new Error("the fixture has no trajectory");
+
+    const history = root.steps.slice(0, 6);
+    const turn = { type: "user", text: "And now?" } as const;
+    const request = wire(counted(place.document, history, input, more), turn, place);
+    expect(request.max_tokens).toBe(due ? 3000 : 4000);
+  },
+);
+
 test("a profile without a compaction body refuses a compaction turn by name", async () => {
   using place = await scratch();
   const profile: Profile = { ...PROFILE, request: { ...PROFILE.request, compact: null } };
@@ -797,13 +845,21 @@ test("the shell slot is marked where the shell tool's description names the logi
   );
 });
 
-test("the env block says no for a workspace without a .git entry and yes with one, as the harness printed for a laid repository", async () => {
+test("the env block says no for a workspace without a .git entry and for an empty .git directory, which git rejects, and yes for a repository git accepts and for a subdirectory of it, as the harness asks git itself", async () => {
   using place = await scratch();
-  const plain = wire(place.document, { type: "user", text: "x" }, place);
-  expect(systemText(plain, 2)).toContain("Is directory a git repo: no\n");
+  const turn = { type: "user", text: "x" } as const;
+  const line = (roots: Roots): string => systemText(wire(place.document, turn, roots), 2);
+  expect(line(place)).toContain("Is directory a git repo: no\n");
+
   mkdirSync(join(place.workspace, ".git"));
-  const inRepo = wire(place.document, { type: "user", text: "x" }, place);
-  expect(systemText(inRepo, 2)).toContain("Is directory a git repo: yes\n");
+  expect(line(place)).toContain("Is directory a git repo: no\n");
+
+  execFileSync("git", ["init", "-q", place.workspace], { env: { PATH: process.env.PATH } });
+  expect(line(place)).toContain("Is directory a git repo: yes\n");
+
+  const sub = join(place.workspace, "sub");
+  mkdirSync(sub);
+  expect(line({ ...place, workspace: sub })).toContain("Is directory a git repo: yes\n");
 });
 
 test("a document naming no model anywhere, with no model slot, is refused by the agent model's path", async () => {

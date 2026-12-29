@@ -2,9 +2,9 @@
 // made. The probe finds a value in the live prompt where the plug-in says the harness prints it, by bounded exact
 // match of its spelling right after the text that precedes it, and marks it; the same rule fills the mark at
 // request time, so the derived-vs-live diff is taken after the rule has spoken.
-import { existsSync } from "node:fs";
 import { platform, release, type, version } from "node:os";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
+import { runCollectedSync } from "../../sandbox/process/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import type { ProfileFields, Prompt, SlotName, SlotSite, Span } from "../store/records.ts";
 
@@ -27,8 +27,22 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
     },
   },
   git: {
-    note: "whether the workspace holds a .git entry, as true or false",
-    value: (inputs) => String(existsSync(join(inputs.workspace, ".git"))),
+    note: "whether git sees a work tree at the workspace, as true or false",
+    // What git answers is what the harness prints: git.ts repo.discover runs `git rev-parse` beside the nearest
+    // `.git`. The caller's git variables stay out, as under the fence; a GIT_DIR would answer for another
+    // repository. A home is kept, which a `~` in the repository's configuration needs.
+    value: (inputs) => {
+      try {
+        const result = runCollectedSync(["git", "rev-parse", "--is-inside-work-tree"], {
+          cwd: inputs.workspace,
+          env: { PATH: inputs.env.PATH ?? "", HOME: inputs.home },
+        });
+
+        return String(result.code === 0 && result.stdout.trim() === "true");
+      } catch {
+        return "false";
+      }
+    },
   },
   "token-budget": {
     note: "the context budget the harness reports, in tokens",
