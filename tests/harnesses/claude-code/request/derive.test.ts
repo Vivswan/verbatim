@@ -1,17 +1,24 @@
 // The next-turn request: the profile's live request cloned with its slots filled, the session's own last request
 // taken verbatim where it has one, the new turn placed as the harness places it, and the file-quoting reminders
 // regenerated for the placement. A drift here is exactly the diff `request --check` would print.
+
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import {
+  type Action,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { recordOfAction } from "../../../../src/harnesses/claude-code/session/retained.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import type {
   Placement,
@@ -19,6 +26,14 @@ import type {
   Turn,
 } from "../../../../src/harnesses/contract/records.ts";
 import { localDate } from "../../../../src/profile/measure/slots.ts";
+import { LONG_STEPS } from "../../../../src/profile/probe/suite/long.ts";
+import {
+  agentStep,
+  document as suiteDoc,
+  toolAction,
+  userStep,
+} from "../../../../src/profile/probe/suite/util.ts";
+import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
 import type { SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
@@ -28,6 +43,7 @@ import {
   FULL_SESSION,
   filledProfile,
   profile,
+  SESSION_ID,
   WORKSPACE,
   withScratch,
   writeChecked,
@@ -49,8 +65,12 @@ function foreignDocument(): SessionDocument {
   return { trajectory: readAtifFile(FOREIGN_ATIF).document, blobs: new Map() };
 }
 
+// The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:
+// without the sentence on the summarization request itself, which the harness adds at two user turns or more.
 const COMPACTION_PROMPT =
-  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.";
+  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
+const COMPACTION_PROMPT_ONE_TURN =
+  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
 
 function texts(message: Message | undefined): string[] {
   return (message?.parts ?? [])
@@ -186,7 +206,7 @@ test("the system blocks and tools of a written session come from its own last sh
   });
 });
 
-test("a compaction turn opens a user message with the profile's compaction prompt after a response, or appends it to a waiting user message", async () => {
+test("a compaction turn leaves out the response after the last call's results and appends the prompt to that results message; a waiting user message takes the prompt too", async () => {
   await withScratch((home) => {
     const document = readSession(beforeCompaction(home));
     const request = derive(
@@ -195,11 +215,15 @@ test("a compaction turn opens a user message with the profile's compaction promp
       { home, osHome: home, workspace: WORKSPACE },
       {},
     );
-    const [before, last] = (request.messages ?? []).slice(-2);
-    expect(before?.role).toBe("assistant");
+    // The fixture's last turn ends in a call, its results, and a response: the response stays out of the request
+    // and the prompt joins the results' message, as the harness's compaction leaves the newest round aside.
+    const messages = request.messages ?? [];
+    const last = messages.at(-1);
     expect(last?.role).toBe("user");
-    expect(last?.origin).toEqual({ from: "turn" });
-    expect(texts(last)).toEqual([COMPACTION_PROMPT]);
+    // The result's message names its call alone while it is that one block; with the prompt in it, the step.
+    expect(last?.origin).toEqual({ from: "step", step: 13 });
+    expect(texts(last).at(-1)).toBe(COMPACTION_PROMPT);
+    expect(JSON.stringify(messages)).not.toContain("The folder is missing");
   });
   const foreign = foreignDocument();
   await withScratch((home) => {
@@ -527,6 +551,56 @@ test("after a compaction the conversation restarts with the summary, then the ro
   });
 });
 
+// A boundary that keeps a result row without the row of its call: the result goes without its block, as a call
+// without its result does, so no request carries a result before its call (the pairing holds in both directions).
+test("a result the boundary kept without its call is left out of the request after the compaction", async () => {
+  const document = readSession(FULL_SESSION);
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const compaction = steps.findIndex((step) => step.compaction !== undefined);
+  // The row of the result the boundary keeps, read off its action's record, as the fixture carries it.
+  const answered = steps
+    .flatMap((step) => step.actions ?? [])
+    .find((action) => action.action_id === "toolu_004");
+  const result =
+    answered === undefined ? undefined : recordOfAction(answered)?.entries[0]?.row.uuid;
+  if (typeof result !== "string" || result === "")
+    throw new Error("the fixture lost toolu_004's result row");
+  const kept: SessionDocument = setInUnsafe(
+    document,
+    [
+      "trajectory",
+      "trajectories",
+      0,
+      "steps",
+      compaction,
+      "extensions",
+      VERBATIM_EXTENSION_NAMESPACE,
+      "record",
+      "entries",
+      0,
+      "row",
+      "compactMetadata",
+      "preservedMessages",
+      "uuids",
+    ],
+    [result],
+  );
+  await withScratch((home) => {
+    const request = derive(
+      kept,
+      { type: "user", text: "And now?" },
+      { home, osHome: home, workspace: WORKSPACE },
+      {},
+    );
+    const kinds = (request.messages ?? []).flatMap((message) =>
+      message.parts.map((part) => part.type),
+    );
+    expect(texts(request.messages?.[0])[0]).toStartWith("This session is being continued");
+    expect(kinds).not.toContain("tool_result");
+    expect(kinds).not.toContain("tool_call");
+  });
+});
+
 // The e2e's written members showed it: a compaction on a session the harness opens carries the date alone, after
 // the prompt, none of the reminders a user turn opens with.
 test("a compact turn on a session the harness never opened carries the date alone, after the prompt", async () => {
@@ -791,8 +865,8 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
 });
 
 // A step as the reader keeps it: its one chain row, and the side rows before it; the rows are JSON, as read.
-function kept(row: StoreRow, before: readonly StoreRow[] = []): Step["extensions"] {
-  const record = { entries: [{ line: 0, before, row }] } as unknown as JsonObject;
+function kept(row: StoreRow, before: readonly StoreRow[] = [], line = 0): Step["extensions"] {
+  const record = { entries: [{ line, before, row }] } as unknown as JsonObject;
 
   return { [VERBATIM_EXTENSION_NAMESPACE]: { record } };
 }
@@ -939,5 +1013,324 @@ test("an image block in a reminder the user's message carries names the step and
       ["image", { from: "part", step: 1, part: 0 }],
       ["text", undefined],
     ]);
+  });
+});
+
+// The fixture's document with the root trajectory's steps replaced.
+function withSteps(document: SessionDocument, steps: readonly Step[]): SessionDocument {
+  return setInUnsafe(document, ["trajectory", "trajectories", 0, "steps"], [...steps]);
+}
+
+// The first message's steps of the foreign fixture, before its compaction, opening with `text`; none for an empty history.
+function openingWith(document: SessionDocument, text: string, count = 4): SessionDocument {
+  const steps = document.trajectory.trajectories[0]?.steps.slice(0, count) ?? [];
+  const opened = withSteps(document, steps);
+  if (count === 0) return opened;
+
+  return setInUnsafe(
+    opened,
+    ["trajectory", "trajectories", 0, "steps", 0, "content"],
+    [{ type: "text", text }],
+  );
+}
+
+// Measured on 2.1.353 over four fenced rounds, 18 first texts: the suffix holds for every call of a session and for
+// sessions opening with one text, and changes after a compaction, whose summary is then the first message.
+test("the billing header's version suffix follows the conversation's first message: the measured values for texts, a short text, an empty history, and a compaction summary", async () => {
+  const foreign = foreignDocument();
+  const measured: [string, string][] = [
+    ["Say hello.", "741"],
+    ["Continue.", "6a5"],
+    ["Hi.", "05d"],
+    ["Look at the notes and tidy them.", "d63"],
+  ];
+  const header = (request: Request): string => request.system?.[0]?.text ?? "";
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    for (const [text, suffix] of measured) {
+      const opened = openingWith(foreign, text);
+      const next = derive(opened, { type: "user", text: "Next." }, placement, {});
+      const compact = derive(opened, { type: "compact" }, placement, {});
+      expect(header(next)).toContain(`cc_version=2.1.353.${suffix}; cc_entrypoint=`);
+      expect(header(compact)).toContain(`cc_version=2.1.353.${suffix}; cc_entrypoint=`);
+    }
+
+    const empty = openingWith(foreign, "", 0);
+    const fresh = derive(empty, { type: "user", text: "Say hello." }, placement, {});
+    expect(header(fresh)).toContain("cc_version=2.1.353.741;");
+
+    const compacted = derive(
+      readSession(FULL_SESSION),
+      { type: "user", text: "And now?" },
+      { ...placement, workspace: WORKSPACE },
+      {},
+    );
+    expect(header(compacted)).toContain("cc_version=2.1.353.6d5;");
+  });
+});
+
+// The steps a suite member would carry, with the actions of one step given the harness's row records.
+function withActionRows(
+  steps: readonly Step[],
+  at: number,
+  lines: readonly (number | undefined)[],
+): Step[] {
+  // A result row as the reader retains it: the chain fields, its block without the content the step carries.
+  const recorded = (action: Action, k: number): Action => {
+    const line = lines[k];
+    if (line === undefined) return action;
+
+    const row: StoreRow = {
+      parentUuid: `row-${k - 1}`,
+      isSidechain: false,
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: action.action_id }] },
+      uuid: `row-${k}`,
+      timestamp: "2026-01-02T10:00:02.000Z",
+      sessionId: SESSION_ID,
+      cwd: WORKSPACE,
+      version: "2.1.353",
+      gitBranch: "",
+      userType: "external",
+      entrypoint: "sdk-cli",
+    };
+
+    return { ...action, extensions: kept(row, [], line) as Action["extensions"] };
+  };
+
+  return updateInUnsafe(steps, [at, "actions"], (actions: readonly Action[] = []) =>
+    actions.map(recorded),
+  );
+}
+
+function suiteDocument(id: string, steps: readonly Step[]): SessionDocument {
+  return { trajectory: suiteDoc(id, steps), blobs: new Map() };
+}
+
+// Measured on the probe's session after its own /compact: the command rows the harness writes in the user's voice
+// are user rows its resume never answers, so no synthetic response parts them from the turn.
+test("the harness's own command rows in user steps, the caveat, the command, and its output, await no response, each alone and together; a person's prompt does", async () => {
+  const foreign = foreignDocument();
+  const rows = [
+    userStep(
+      "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>",
+    ),
+    userStep(
+      "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>",
+    ),
+    userStep("<local-command-stdout>Compacted (ctrl+o to see full summary)</local-command-stdout>"),
+  ];
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    const turn: Turn = { type: "user", text: "Next." };
+    const steps = foreign.trajectory.trajectories[0]?.steps.slice(0, 4) ?? [];
+    for (const tail of [...rows.map((row) => [row]), rows]) {
+      const quiet = withSteps(foreign, [...steps, ...tail]);
+      const messages = derive(quiet, turn, placement, {}).messages ?? [];
+      expect(JSON.stringify(messages)).not.toContain("No response requested.");
+      expect(texts(messages.at(-2)).slice(-tail.length - 1)).toEqual([
+        ...tail.map((row) => `${textOf(row)}\n`),
+        "Next.",
+      ]);
+    }
+
+    const asked = withSteps(foreign, [...steps, userStep("Also count the words.")]);
+    expect(JSON.stringify(derive(asked, turn, placement, {}).messages)).toContain(
+      "No response requested.",
+    );
+    // A person's words beside, between, or inside the harness's wrappers are the person's.
+    for (const text of [
+      `${textOf(rows[2])}\nWhy does this differ from\n${textOf(rows[2])}`,
+      "<command-name>/compact</command-name>\nWhy are the arguments empty?\n<command-message>compact</command-message>\n<command-args></command-args>",
+      "<command-name>Which closing tag goes here?</command-args>",
+    ]) {
+      const quoted = withSteps(foreign, [...steps, userStep(text)]);
+      expect(JSON.stringify(derive(quoted, turn, placement, {}).messages)).toContain(
+        "No response requested.",
+      );
+    }
+  });
+});
+
+function textOf(step: Step | undefined): string {
+  const [part] = step?.content ?? [];
+
+  return part?.type === "text" ? part.text : "";
+}
+
+// Prompts of the person's that open like the harness's own text, or carry no text at all, with the blob the image names.
+const PNG = Buffer.from("png");
+const PNG_BLOBS: Blobs = new Map([[sha256Urn(PNG), PNG]]);
+const PNG_PART = {
+  type: "image",
+  source: { media_type: "image/png", digest: sha256Urn(PNG) },
+} as const;
+const PERSONS_PROMPTS: readonly Step[] = [
+  userStep("<div>Fix this tag</div>"),
+  { source: "user", content: [PNG_PART] },
+  // A command row the harness wrote, with an image the person put beside it: the person's.
+  {
+    source: "user",
+    content: [
+      { type: "text", text: "<local-command-stdout>Compacted</local-command-stdout>" },
+      PNG_PART,
+    ],
+  },
+];
+
+// Only the command rows the probe measured are the harness's own: a tagged or image-only prompt of the person's is
+// answered before the next turn, in a plain history and in one that ends in a compaction.
+test("a person's prompt that opens with a tag or carries no text awaits a response, after a compaction too", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    const turn: Turn = { type: "user", text: "Next." };
+    const steps = foreign.trajectory.trajectories[0]?.steps ?? [];
+    for (const prompt of PERSONS_PROMPTS) {
+      const plain = { ...withSteps(foreign, [...steps.slice(0, 4), prompt]), blobs: PNG_BLOBS };
+      const messages = derive(plain, turn, placement, {}).messages ?? [];
+      expect(texts(messages.at(-3))).toEqual(["No response requested."]);
+      expect(texts(messages.at(-2)).at(-1)).toBe("Next.");
+
+      // Right after the fixture's compaction (its fifth step), the prompt joins the summary's message and is
+      // answered before the next turn.
+      const compacted = { ...withSteps(foreign, [...steps.slice(0, 5), prompt]), blobs: PNG_BLOBS };
+      const after = derive(compacted, turn, placement, {}).messages ?? [];
+      const summary = steps[4]?.compaction?.summary ?? "";
+      const joined = after.at(-4)?.parts.at(-1);
+      expect(summary).not.toBe("");
+      expect(texts(after.at(-4))[0]).toStartWith(summary);
+      expect(texts(after.at(-3))).toEqual(["No response requested."]);
+      const seen = joined?.type === "text" ? joined.text : joined?.type;
+      const last = prompt.content?.at(-1);
+      expect(seen).toBe(last?.type === "text" ? last.text : "image");
+    }
+  });
+});
+
+// The same classification decides the situation after the harness's own compaction: such a prompt answered after it
+// makes the next turn one more turn, not a reopening with the date and attribution again.
+test("a tagged or image-only prompt after the harness's own compaction is a turn of the person's: the next turn reopens nothing", async () => {
+  const document = readSession(FULL_SESSION);
+  await withScratch((home) => {
+    const placement = { home, osHome: home, workspace: WORKSPACE };
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    for (const prompt of PERSONS_PROMPTS) {
+      const continued = {
+        ...withSteps(document, [...steps, prompt, agentStep("Fixed.")]),
+        blobs: new Map([...document.blobs, ...PNG_BLOBS]) as Blobs,
+      };
+      const request = derive(continued, { type: "user", text: "Next." }, placement, {});
+      expect(texts(request.messages?.at(-1))).toEqual(["Next."]);
+      expect(JSON.stringify(request.messages)).not.toContain("Attribution for git commits");
+    }
+  });
+});
+
+// The build's two runs once disagreed on the order of two parallel reads' results: the harness sends them in the
+// order it wrote their rows, which is the order the calls finished.
+test("parallel calls' results follow the rows' order where the actions carry one, the call order where they carry none, and one without a row sits at the last recorded line as the writer places it, ties in call order", async () => {
+  const steps = [
+    userStep("Read both."),
+    agentStep("Two at once.", [
+      toolAction("call-1", "read_file", { path: "a.txt" }, "alpha\n"),
+      toolAction("call-2", "read_file", { path: "b.txt" }, "beta\n"),
+      toolAction("call-3", "read_file", { path: "c.txt" }, "gamma\n"),
+    ]),
+    agentStep("All read."),
+  ];
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    const turn: Turn = { type: "user", text: "Next." };
+    const resultsOf = (document: SessionDocument): string[] =>
+      (derive(document, turn, placement, {}).messages?.[2]?.parts ?? []).map((part) =>
+        part.type === "tool_result" ? part.call_id : part.type,
+      );
+    expect(resultsOf(suiteDocument("probe-order", steps))).toEqual(["call-1", "call-2", "call-3"]);
+    expect(resultsOf(suiteDocument("probe-order", withActionRows(steps, 1, [9, 8, 7])))).toEqual([
+      "call-3",
+      "call-2",
+      "call-1",
+    ]);
+    // An edit added call-3 to a recorded response: its row lands at the recorded results' last line, after them.
+    expect(
+      resultsOf(suiteDocument("probe-order", withActionRows(steps, 1, [9, 8, undefined]))),
+    ).toEqual(["call-2", "call-1", "call-3"]);
+    // One added first lands at that line too, before the recorded result there, by call order.
+    expect(
+      resultsOf(suiteDocument("probe-order", withActionRows(steps, 1, [undefined, 8, 9]))),
+    ).toEqual(["call-2", "call-1", "call-3"]);
+  });
+});
+
+// Measured on the with-image member as the store carries it (its image output dropped): the harness strips a call
+// no result answers, and its compaction leaves out the response after that call.
+test("a call without a result goes without its tool_use block; the compaction after it leaves out the response that followed and sends the prompt alone", async () => {
+  const carried: SessionDocument = {
+    trajectory: deleteInUnsafe(WITH_IMAGE.trajectory, [
+      "trajectories",
+      0,
+      "steps",
+      1,
+      "actions",
+      0,
+      "output",
+    ]),
+    blobs: new Map(),
+  };
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    const next = derive(carried, WITH_IMAGE.turn, placement, {});
+    expect(next.messages?.[1]?.parts.map((part) => part.type)).toEqual(["text"]);
+    expect(texts(next.messages?.[2])).toEqual(["A single dot."]);
+
+    const compact = derive(carried, { type: "compact" }, placement, {});
+    // A session the harness opens gets the date alone with its compaction, after the prompt.
+    expect(compact.messages?.map((message) => texts(message)[0]?.slice(0, 14))).toEqual([
+      "What is in dot",
+      "Looking at it.",
+      "CRITICAL: Resp",
+      "Today's date i",
+    ]);
+    const marked = compact.messages?.[1]?.parts[0];
+    expect(marked?.type === "text" ? marked.extras?.cache_control : undefined).toEqual({
+      type: "ephemeral",
+    });
+  });
+});
+
+// Measured on five compactions: the long member's final response stays out of the compaction request and the prompt
+// joins the last results; a user turn after the last call sends the whole history and the prompt on its own.
+test("the compaction request leaves out the response after the last call's results unless a user turn followed that call", async () => {
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch };
+    const tidy = derive(
+      suiteDocument("probe-long", LONG_STEPS),
+      { type: "compact" },
+      placement,
+      {},
+    );
+    // The date the opening compaction carries follows the prompt's message.
+    const last = tidy.messages?.at(-2);
+    expect(
+      last?.parts.map((part) => (part.type === "tool_result" ? part.call_id : part.type)),
+    ).toEqual(["call-5", "call-6", "text"]);
+    expect(texts(last).at(-1)).toBe(COMPACTION_PROMPT_ONE_TURN);
+    expect(texts(tidy.messages?.at(-1))[0]).toStartWith("Today's date is");
+    expect(JSON.stringify(tidy.messages)).not.toContain("The notes are tidy.");
+
+    const continued = derive(
+      suiteDocument("probe-long-continued", [
+        ...LONG_STEPS,
+        userStep("Again."),
+        agentStep("Done."),
+      ]),
+      { type: "compact" },
+      placement,
+      {},
+    );
+    expect(texts(continued.messages?.at(-2))).toEqual([COMPACTION_PROMPT]);
+    expect(JSON.stringify(continued.messages)).toContain("The notes are tidy.");
+    expect(texts(continued.messages?.at(-3))).toEqual(["Done."]);
   });
 });

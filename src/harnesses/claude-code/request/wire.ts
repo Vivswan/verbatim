@@ -15,7 +15,6 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
-import { verbatimExtension } from "../../../atif/document/records.ts";
 import { callsOrigin, type Origin } from "../../../request/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type {
@@ -23,12 +22,18 @@ import type {
   ApiRequestShapeRow,
   Block,
   RenderedRole,
-  RowRecord,
   StoreRow,
-  TrajectoryRecord,
 } from "../harness/records.ts";
-import { resultBlock } from "../session/write.ts";
-import { contentOfParts, responseBlocks } from "../store/parts.ts";
+import {
+  recordOf,
+  recordOfAction,
+  rowKindOf,
+  type TurnRowKind,
+  turnRowOf,
+} from "../session/retained.ts";
+import { sideRowsOf } from "../session/unsupported.ts";
+import { inFileOrder, resultBlock } from "../session/write.ts";
+import { contentOfParts, injectedOf, responseBlocks } from "../store/parts.ts";
 import { unwrapped } from "./blocks.ts";
 
 const TEXT = "text";
@@ -36,14 +41,15 @@ const TOOL_RESULT = "tool_result";
 const TOOL_USE = "tool_use";
 const SYSTEM_TURN_JOINER = "\n\n";
 const NO_RESPONSE = "No response requested.";
-const SYNTHETIC_TEXT =
-  /^(?:<|\[Request interrupted|This session is being continued|The user doesn't want|No response requested|.{0,80} sent a message)/;
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
-
-/** Whether a user text is the harness's own (a command, its output, a reminder, a notice), never a turn of the person's, so its resume gives it no response. */
-export function isSyntheticText(text: string): boolean {
-  return SYNTHETIC_TEXT.test(text);
-}
+// The rows the harness writes around a slash command in the user's voice, each a sequence of wrapped elements and
+// nothing else (measured on /compact: the caveat, the command with its message and args, the output); its resume
+// never answers them.
+const COMMAND_ROWS = [
+  rowPattern(["local-command-caveat"]),
+  rowPattern(["command-name", "command-message", "command-args"]),
+  rowPattern(["local-command-stdout"]),
+];
 
 /** One message as the Messages API takes it; `role` may be `system` under the beta the harness sends with. */
 export interface WireMessage {
@@ -100,6 +106,12 @@ interface Item {
 
   /** A user row the harness would answer on resume: a person's prompt or a tool result, never the harness's own text. */
   readonly awaited: boolean;
+
+  /** A user row the harness marked meta (its own text, a step from elsewhere), never the conversation's first message. */
+  readonly meta: boolean;
+
+  /** A response that made a call, answered or not, which a compaction's request counts its rounds by. */
+  readonly called: boolean;
 }
 
 /** One message as the harness normalized it, with the rows behind it. */
@@ -143,6 +155,31 @@ function originated(message: ComposedMessage): Originated[] {
   return message.content.map((block, at) => ({ block, origin: message.blockOrigins[at] }));
 }
 
+// The call a block names: a call its own id, a result the call's; nothing for any other block.
+function callIdOf(block: Block): string | undefined {
+  if (block.type === TOOL_USE) return String(block.id);
+
+  return block.type === TOOL_RESULT ? String(block.tool_use_id) : undefined;
+}
+
+// The ids the calls and results among `blocks` name, in order.
+function callIdsOf(blocks: readonly Block[]): string[] {
+  return blocks.flatMap((block) => callIdOf(block) ?? []);
+}
+
+// What a message of `blocks` renders of step `step`: the one call or result it is, else the step.
+function responseOrigin(step: number, blocks: readonly Block[]): Origin {
+  const calls = callIdsOf(blocks);
+
+  return callsOrigin(step, calls, blocks.length - calls.length);
+}
+
+// A merged message keeps the owning row's origin; a call's or a result's own names the message only while the
+// message is that block alone, so a prompt joining a result's message moves it to the step's.
+function mergedOrigin(origin: Origin, blocks: readonly Block[]): Origin {
+  return origin.from === "action" ? responseOrigin(origin.step, blocks) : origin;
+}
+
 // Two user contents meet with a newline on the earlier side where text touches text, so neither's opening changes.
 function joinedAtSeam(a: readonly Originated[], b: readonly Originated[]): Originated[] {
   const last = a.at(-1);
@@ -181,12 +218,13 @@ function mergedUser(a: Composed, b: Composed, seam: boolean): Composed {
     );
   const met = seam ? joinedAtSeam(blocksOf(a), blocksOf(b)) : [...blocksOf(a), ...blocksOf(b)];
   const blocks = hoisted(met);
+  const content = blocks.map((entry) => entry.block);
 
   return {
     message: {
       role: "user",
-      content: blocks.map((entry) => entry.block),
-      origin: named.message.origin,
+      content,
+      origin: mergedOrigin(named.message.origin, content),
       blockOrigins: blocks.map((entry) => entry.origin),
     },
     rows: new Set([...a.rows, ...b.rows]),
@@ -212,6 +250,7 @@ function roleOf(item: Item): WireMessage["role"] {
 
 // A system-side piece reaches the model as text alone, so one with none (an image) claims nothing of the turn.
 function sendsNothing(item: Item): boolean {
+  if (item.kind === "assistant" || item.kind === "results") return item.blocks.length === 0;
   if (item.kind !== "attachment") return false;
   if (item.side === null) return true;
 
@@ -282,8 +321,73 @@ function collapsed(walk: readonly Composed[]): Composed[] {
   return out;
 }
 
+// A call no result follows in the conversation as it stands (the result never came; a compaction kept the response
+// and not its results) goes without its block, as the harness strips one before the API sees it (the with-image
+// member, whose image output the writer drops), and a result whose call is gone the same way; a piece left with no
+// block sends nothing, which is unmeasured.
+function paired(items: readonly Item[]): Item[] {
+  // The calls the item beside a response or a results piece answers or makes, so each side keeps its pairs alone.
+  const pairsOf = (item: Item, beside: Item | undefined): ReadonlySet<string> => {
+    const wanted = item.kind === "assistant" ? "results" : "assistant";
+
+    return new Set(beside?.kind === wanted ? callIdsOf(beside.blocks) : []);
+  };
+
+  return items.map((item, at) => {
+    if (item.kind !== "assistant" && item.kind !== "results") return item;
+
+    const paired = pairsOf(item, items[item.kind === "assistant" ? at + 1 : at - 1]);
+    const kept = item.blocks.flatMap((block, part) => {
+      const call = callIdOf(block);
+
+      return call === undefined || paired.has(call)
+        ? [{ block, origin: item.blockOrigins[part] }]
+        : [];
+    });
+    if (kept.length === item.blocks.length) return item;
+
+    const blocks = kept.map((entry) => entry.block);
+
+    return {
+      ...item,
+      blocks,
+      blockOrigins: kept.map((entry) => entry.origin),
+      origin: "step" in item.origin ? responseOrigin(item.origin.step, blocks) : item.origin,
+    };
+  });
+}
+
 function compose(items: readonly Item[]): Composed[] {
-  return collapsed(walked(reordered(items)));
+  return collapsed(walked(reordered(paired(items))));
+}
+
+// The conversation's first message as the harness reads it for the billing header: the first user row it did not
+// mark meta (the summary after a compaction, the turn's own text on an empty history), by its first text.
+function firstTextOf(items: readonly Item[]): string {
+  const first = items.find((item) => item.kind === "user" && !item.meta);
+  const text = first?.blocks.find((block) => block.type === TEXT && typeof block.text === "string");
+
+  return typeof text?.text === "string" ? text.text : "";
+}
+
+// One row's whole text: each element's tag around text that never closes it early, whitespace between the
+// elements, and nothing after the last.
+function rowPattern(elements: readonly string[]): RegExp {
+  const wrapped = elements.map((tag) => `<${tag}>(?:(?!</${tag}>)[\\s\\S])*</${tag}>`);
+
+  return new RegExp(`^${wrapped.join("\\s*")}\\s*$`);
+}
+
+/** A turn of the person's: a user step whose parts are not all command rows of the harness's own, whatever it opens with, one with no text or an image among them. */
+export function isPersonsTurn(step: Step): boolean {
+  const parts = step.content ?? [];
+  const commandRows =
+    parts.length > 0 &&
+    parts.every(
+      (part) => part.type === "text" && COMMAND_ROWS.some((pattern) => pattern.test(part.text)),
+    );
+
+  return step.source === "user" && !commandRows;
 }
 
 // The response the harness's resume gives a user turn it finds unanswered, before the turn that follows.
@@ -311,7 +415,7 @@ class Composer {
     const stepId = stepIdAt(this.#trajectory, index);
     switch (step.source) {
       case "user":
-        this.#items.push(this.#item("user", null, step, stepId, true));
+        this.#items.push(this.#item("user", null, step, stepId, isPersonsTurn(step)));
         return;
       case "agent":
         this.#addAgent(step, stepId);
@@ -323,7 +427,12 @@ class Composer {
     }
   }
 
-  /** What the steps compose, with `turn` added as the harness adds it: the messages, every message seen on the way, and whether the history's tail awaited a response. */
+  /** The history's user turns, the summary after a compaction among them, the harness's own command rows too (whether it counts those is unmeasured, GAPS `compaction-prompt`). */
+  get prompts(): number {
+    return this.#items.filter((item) => item.kind === "user" && !item.meta).length;
+  }
+
+  /** What the steps compose, with `turn` added as the harness adds it: the messages, every message seen on the way, whether the history's tail awaited a response, and the first message's text. */
   finish(turn: TurnItems | undefined): Composition {
     const history = compose(this.#items);
     // A prompt or tool result after the last response awaits one, whether or not a system turn follows it.
@@ -331,12 +440,14 @@ class Composer {
       history.findLastIndex((item) => item.message.role === "assistant") + 1,
     );
     const awaited = tail.some((item) => item.message.role === "user" && item.awaited);
-    const composed = turn === undefined ? history : compose(this.#withTurn(turn, awaited));
+    const items = turn === undefined ? this.#items : this.#withTurn(turn, awaited);
+    const composed = turn === undefined ? history : compose(items);
 
     return {
       messages: composed.map((item) => item.message),
       seen: [...this.#dropped, ...composed].map((item) => item.message),
       awaited,
+      firstText: firstTextOf(items),
     };
   }
 
@@ -354,6 +465,8 @@ class Composer {
         owner: false,
         rows: [],
         awaited: false,
+        meta: false,
+        called: false,
       }),
     );
     const text: Item = {
@@ -365,6 +478,8 @@ class Composer {
       owner: turn.kind === "user",
       rows: [],
       awaited: turn.kind === "user",
+      meta: false,
+      called: false,
     };
     const response: Item[] =
       awaited && turn.kind === "user"
@@ -378,11 +493,28 @@ class Composer {
               owner: true,
               rows: [],
               awaited: false,
+              meta: false,
+              called: false,
             },
           ]
         : [];
 
-    return [...this.#items, ...response, text, ...attachments];
+    return [...this.#history(turn), ...response, text, ...attachments];
+  }
+
+  // What a compaction summarizes: the history less the response after the last call's results when no prompt of the
+  // person's followed that call, so the prompt joins the results' message (five fenced compactions, the build's two
+  // and three probes); a user turn after the last call, or no call at all, sends the whole history.
+  #history(turn: TurnItems): Item[] {
+    if (turn.kind !== "compaction") return this.#items;
+
+    const lastCall = this.#items.findLastIndex((item) => item.called);
+    const after = this.#items.slice(lastCall + 1);
+    const response = after.findIndex((item) => item.kind === "assistant");
+    if (lastCall === -1 || response === -1) return this.#items;
+    if (after.some((item) => item.kind === "user" && item.awaited)) return this.#items;
+
+    return this.#items.toSpliced(lastCall + 1 + response, 1);
   }
 
   #item(
@@ -407,20 +539,22 @@ class Composer {
       owner: kind !== "attachment",
       rows: rowUuids(step),
       awaited,
+      meta: false,
+      called: false,
     };
   }
 
   #addAgent(step: Step, stepId: number): void {
-    const blocks = responseBlocks(step, this.#blobs);
-    const calls = blocks.flatMap((block) =>
-      block.type === TOOL_USE && typeof block.id === "string" ? [block.id] : [],
+    const answered = inRowOrder(
+      step,
+      (step.actions ?? []).filter((action) => action.output !== undefined),
     );
+    const blocks = responseBlocks(step, this.#blobs);
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
-      origin: callsOrigin(stepId, calls, blocks.length - calls.length),
+      origin: responseOrigin(stepId, blocks),
+      called: (step.actions ?? []).length > 0,
     });
-
-    const answered = (step.actions ?? []).filter((action) => action.output !== undefined);
     if (answered.length === 0) return;
 
     const results = answered.map((action) => resultBlockOf(action, this.#blobs));
@@ -428,31 +562,29 @@ class Composer {
       kind: "results",
       side: null,
       blocks: results,
-      origin: callsOrigin(
-        stepId,
-        answered.map((action) => action.action_id),
-        0,
-      ),
+      origin: responseOrigin(stepId, results),
       blockOrigins: results.map(() => undefined),
       owner: true,
       rows: answered.flatMap((action) => rowUuids(action)),
       awaited: true,
+      meta: false,
+      called: false,
     });
   }
 
-  // A user piece awaits a response only in the person's own voice: the harness's own text, and a meta row, which
-  // is what a step from elsewhere becomes, its resume never answers; a reminder is an attachment on its row's side.
+  // A system step sent as a user message is a meta row (what a step from elsewhere becomes) or a compaction
+  // summary, neither of which the harness's resume answers, and a meta row is never the conversation's first
+  // message; a reminder is an attachment on its row's side.
   #addSystem(step: Step, stepId: number): void {
     const content = step.content ?? [];
     const placement = placementOf(step);
     if (content.length === 0 || placement === null) return;
 
     if (placement === "message") {
-      const blocks = blocksOf(content, this.#blobs);
-      const awaited = blocks.some(
-        (block) => typeof block.text === "string" && !isSyntheticText(block.text),
-      );
-      this.#items.push(this.#item("user", null, step, stepId, awaited && !isMetaRow(step), blocks));
+      this.#items.push({
+        ...this.#item("user", null, step, stepId, false),
+        meta: turnKindOf(step) === "meta",
+      });
       return;
     }
 
@@ -466,7 +598,11 @@ class Composer {
     this.#dropped.push(...compose(this.#items));
     const lastAssistant = this.#items.findLastIndex((item) => item.kind === "assistant");
     const kept = this.#items.filter((item) => item.rows.some((uuid) => preserved.has(uuid)));
-    const tail = this.#items.slice(lastAssistant + 1).filter((item) => !kept.includes(item));
+    // A result the boundary did not keep stays behind with its response: the harness sends nothing before its
+    // boundary that the boundary does not name.
+    const tail = this.#items
+      .slice(lastAssistant + 1)
+      .filter((item) => item.kind !== "results" && !kept.includes(item));
     const summaryUuid = summaryRowUuid(step);
     const summary = step.compaction?.summary;
     const summaryItem: Item[] =
@@ -481,11 +617,26 @@ class Composer {
 }
 
 function rowUuids(owner: Step | Action): string[] {
-  const kind = "action_id" in owner ? "action" : "step";
-  const record = verbatimExtension(kind, owner)?.record as RowRecord | undefined;
+  const record = "action_id" in owner ? recordOfAction(owner) : recordOf(owner);
 
   return (record?.entries ?? []).flatMap((entry) =>
     typeof entry.row.uuid === "string" ? [entry.row.uuid] : [],
+  );
+}
+
+// Results go to the model in the order the harness wrote their rows, the order the calls finished (the build's two
+// runs once had the probe's two reads swapped): a recorded result at its line, one without a row at the last line
+// the response's rows and its recorded results reach, as the writer places it, ties in call order.
+function inRowOrder(step: Step, answered: readonly Action[]): Action[] {
+  const lineOf = (action: Action): number | undefined => recordOfAction(action)?.entries[0]?.line;
+  const lines = [
+    ...(recordOf(step)?.entries ?? []).map((entry) => entry.line),
+    ...answered.flatMap((action) => lineOf(action) ?? []),
+  ];
+  const anchor = lines.length === 0 ? undefined : Math.max(...lines);
+
+  return inFileOrder(answered.map((action) => ({ line: lineOf(action) ?? anchor, action }))).map(
+    (entry) => entry.action,
   );
 }
 
@@ -496,8 +647,7 @@ interface CompactMetadata {
 }
 
 function compactMetadataOf(step: Step): CompactMetadata {
-  const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
-  const metadata = record?.entries[0]?.row.compactMetadata;
+  const metadata = recordOf(step)?.entries[0]?.row.compactMetadata;
   const preserved = isJsonObject(metadata) ? metadata.preservedMessages : undefined;
   const uuids = isJsonObject(preserved) ? preserved.uuids : undefined;
   const anchor = isJsonObject(preserved) ? preserved.anchorUuid : undefined;
@@ -511,18 +661,17 @@ function compactMetadataOf(step: Step): CompactMetadata {
 }
 
 function summaryRowUuid(step: Step): string | undefined {
-  const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
-  const uuid = record?.entries[1]?.row.uuid;
+  const uuid = recordOf(step)?.entries[1]?.row.uuid;
 
   return typeof uuid === "string" ? uuid : undefined;
 }
 
-// A step with no row of its own came from elsewhere, and the writer gives it a meta row, as it gives a summary.
-function isMetaRow(step: Step): boolean {
-  const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
-  const row = record?.entries[0]?.row;
+// The row kind a step is in the store: its retained row's, else the one the writer gives it (a meta row for a step
+// from elsewhere, a summary row for one whose mark says summary).
+function turnKindOf(step: Step): TurnRowKind | undefined {
+  const row = recordOf(step)?.entries[0]?.row;
 
-  return row === undefined || row.isMeta === true || row.isCompactSummary === true;
+  return row === undefined ? turnRowOf(step, undefined, injectedOf(step)).kind : rowKindOf(row);
 }
 
 function blocksOf(parts: readonly ContentPart[], blobs: Blobs): Block[] {
@@ -533,8 +682,7 @@ function blocksOf(parts: readonly ContentPart[], blobs: Blobs): Block[] {
 
 // The block as the harness sends it: its own stored block, content and all, where the record kept one.
 function resultBlockOf(action: Action, blobs: Blobs): Block {
-  const record = verbatimExtension("action", action)?.record as RowRecord | undefined;
-  const row = record?.entries[0]?.row;
+  const row = recordOfAction(action)?.entries[0]?.row;
   const content = isJsonObject(row?.message) ? row.message.content : undefined;
   const template =
     Array.isArray(content) && isJsonObject(content[0]) ? (content[0] as Block) : undefined;
@@ -545,8 +693,7 @@ function resultBlockOf(action: Action, blobs: Blobs): Block {
 // Text the harness wrote in the user's voice is a user message of its own, and so is a step from elsewhere, which
 // the writer stores as a meta row; a reminder rides in the user's message or in the system turn, as its row says.
 function placementOf(step: Step): "message" | RenderedRole {
-  const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
-  const row = record?.entries[0]?.row;
+  const row = recordOf(step)?.entries[0]?.row;
   if (row === undefined || row.type === "user") return "message";
 
   const role = row.renderedRole;
@@ -554,41 +701,36 @@ function placementOf(step: Step): "message" | RenderedRole {
   return role === "user" || role === "system" ? role : null;
 }
 
-/** What a trajectory's steps compose: the messages, every message seen on the way, the dropped ones first, and whether the last message is a user turn the harness would answer before taking another. */
+/**
+ * What a trajectory's steps compose: the messages, every message seen on the way, the dropped ones first, whether
+ * the last message is a user turn the harness would answer before taking another, and the first message's text,
+ * which the billing header follows.
+ */
 export interface Composition {
   readonly messages: readonly ComposedMessage[];
   readonly seen: readonly ComposedMessage[];
   readonly awaited: boolean;
+  readonly firstText: string;
 }
 
-/** The messages a trajectory's steps compose, `turn` added as the harness adds a turn when one is given. */
+/** What the history shows before a turn is added: its user turns, which the compaction prompt's wording follows. */
+export interface HistoryFacts {
+  readonly prompts: number;
+}
+
+/** The messages a trajectory's steps compose, with the turn `turnOf` builds from what the history shows, added as the harness adds a turn; the history alone without it. */
 export function composeMessages(
   trajectory: TrajectoryWithSteps,
   blobs: Blobs,
-  turn?: TurnItems,
+  turnOf?: (history: HistoryFacts) => TurnItems,
 ): Composition {
   const composer = new Composer(blobs, trajectory);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
-  return composer.finish(turn);
+  return composer.finish(turnOf?.({ prompts: composer.prompts }));
 }
 
-function rowsBehind(step: Step): {
-  readonly rows: readonly StoreRow[];
-  readonly actions: readonly StoreRow[];
-} {
-  const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
-  const rows = (record?.entries ?? []).flatMap((entry) => entry.before);
-  const actions = (step.actions ?? []).flatMap((action) => {
-    const own = verbatimExtension("action", action)?.record as RowRecord | undefined;
-
-    return (own?.entries ?? []).flatMap((entry) => entry.before);
-  });
-
-  return { rows, actions };
-}
-
-/** The harness's request index carried by a trajectory read from this store; empty for any other. */
+/** The harness's request index carried by a trajectory read from this store, its rows in file order; empty for any other. */
 export function requestIndexOf(trajectory: TrajectoryWithSteps): RequestIndex {
   const requests: ApiRequestRow[] = [];
   const shapes = new Map<string, ApiRequestShapeRow>();
@@ -599,15 +741,7 @@ export function requestIndexOf(trajectory: TrajectoryWithSteps): RequestIndex {
       shapes.set((row as ApiRequestShapeRow).shapeHash, row as ApiRequestShapeRow);
     }
   };
-  for (const step of trajectory.steps) {
-    const behind = rowsBehind(step);
-    for (const row of behind.rows) take(row);
-    for (const row of behind.actions) take(row);
-  }
-  const record = verbatimExtension("trajectory", trajectory.trajectory)?.record as
-    | TrajectoryRecord
-    | undefined;
-  for (const row of record?.after ?? []) take(row);
+  for (const row of sideRowsOf(trajectory)) take(row);
 
   return { requests, shapes };
 }

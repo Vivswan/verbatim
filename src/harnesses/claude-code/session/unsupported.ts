@@ -1500,7 +1500,7 @@ function checkStep(out: Out, step: Step, at: readonly FieldKey[], walk: Walk): v
 // Every side row the trajectory's records carry, in the order the writer emits them: within a step its entries
 // by file line, a result's entry only while its action still carries an output (an unanswered action's rows are
 // never written), each entry's rows before it; then the rows that trailed the file.
-function sideRowsOf(trajectory: TrajectoryWithSteps): StoreRow[] {
+export function sideRowsOf(trajectory: TrajectoryWithSteps): StoreRow[] {
   const rows: StoreRow[] = [];
   for (const step of trajectory.steps) {
     const answered = (step.actions ?? []).filter((action) => action.output !== undefined);

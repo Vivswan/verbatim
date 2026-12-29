@@ -359,32 +359,28 @@ residueOf("claude-code", (residue) => {
   });
 
   // The harness's manual compaction request leaves out the last response, which it preserves verbatim after the
-  // summary; the derived compaction request would too.
-  residue.failing(
-    "compaction-tail",
-    "the derived compaction request leaves out the last response before the prompt",
-    async () => {
-      const before = edited<Step[]>(fixture(), ["trajectories", 0, "steps"], (steps) =>
-        steps.slice(0, LAST_RESPONSE + 1),
+  // summary; the derived compaction request does too (the `compaction-tail` row, settled).
+  test("the derived compaction request leaves out the last response before the prompt", async () => {
+    const before = edited<Step[]>(fixture(), ["trajectories", 0, "steps"], (steps) =>
+      steps.slice(0, LAST_RESPONSE + 1),
+    );
+    await withScratch((home) => {
+      const placement = { home, osHome: home, workspace: WORKSPACE };
+      const request = deriveRequest(
+        before,
+        filledProfile(placement),
+        { type: "compact" },
+        placement,
+        {},
       );
-      await withScratch((home) => {
-        const placement = { home, osHome: home, workspace: WORKSPACE };
-        const request = deriveRequest(
-          before,
-          filledProfile(placement),
-          { type: "compact" },
-          placement,
-          {},
-        );
-        const texts = (request.messages ?? []).flatMap((message) =>
-          message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
-        );
+      const texts = (request.messages ?? []).flatMap((message) =>
+        message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
+      );
 
-        expect(texts).not.toContain(LAST_RESPONSE_TEXT);
-        expect(texts.at(-1)).toStartWith("CRITICAL: Respond with TEXT ONLY.");
-      });
-    },
-  );
+      expect(texts).not.toContain(LAST_RESPONSE_TEXT);
+      expect(texts.at(-1)).toStartWith("CRITICAL: Respond with TEXT ONLY.");
+    });
+  });
 
   // The system turn's agent listing is cloned from the probe; a placement with agents of its own under
   // .claude/agents would list them beside the bundled ones, as the skill listing is computed from the placement's

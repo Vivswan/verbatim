@@ -163,11 +163,13 @@ verbatim request --live        the real binary, exact by construction
 
 | Harness       | `to` (ATIF to session)     | `from` (session to ATIF)   | `request` (next turn)                        |
 | ------------- | -------------------------- | -------------------------- | -------------------------------------------- |
-| `claude-code` | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code) | [`--live`; derived off](GAPS.md#claude-code) |
+| `claude-code` | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code)                   |
 | `codex`       | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)       | [`--live`; derived off](GAPS.md#codex)       |
 | `opencode`    | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived off](GAPS.md#opencode)    |
 | `antigravity` | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived off](GAPS.md#antigravity) |
 
-The gate is the profile a build writes: derived `request` is served while that profile's `open` list is empty and refuses naming its kinds otherwise. GAPS.md records what the builds measured, and every harness's `open` list there holds rows at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
+The gate is the profile a build writes: derived `request` is served while that profile's `open` list is empty and refuses naming its kinds otherwise.
+
+Claude Code's derived request has the shape its build measured under the probe's model name; the two recognized model names probed got another shape (GAPS `model-shape`). GAPS.md records what the builds measured, and every harness's `open` list there holds rows at the versions measured. `--live`, `--check`, and `--map --live` run the real binary, and `--compact` has a live route on all four.
 
 ATIF v2.0 is read and written; v1.8 is read. [GAPS.md](GAPS.md) says, per harness, what is filled by rule, what varies run to run, what is open, and what no run has verified. [CONTRIBUTING.md](https://github.com/Vivswan/verbatim/blob/main/CONTRIBUTING.md) says how to work in the repository and how a harness is added.

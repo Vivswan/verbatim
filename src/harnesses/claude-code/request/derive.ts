@@ -1,16 +1,16 @@
 // The request Claude Code would send at the next turn, built the way the harness builds it: the probe's own live
 // request cloned from the profile the profile module handed over filled, its conversation replaced by the one the
-// steps compose with the turn, the file-quoting reminders regenerated from the placement, and the messages sent
-// in the forms the harness gives them. A session this store wrote names the system blocks and tools of its last
-// request, which stand in for the clone's. Every message names the step it renders, the turn, or the block the
-// harness puts in; the reminders the derive regenerates name their kind, as the reader names the attachment rows
-// they stand for.
+// steps compose with the turn, the file-quoting reminders regenerated from the placement, the billing header's
+// suffix recomputed for the conversation's first message, and the messages sent in the forms the harness gives
+// them. A session this store wrote names the system blocks and tools of its last request, which stand in for the
+// clone's. Every message names the step it renders, the turn, or the block the harness puts in; the reminders the
+// derive regenerates name their kind, as the reader names the attachment rows they stand for.
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { rootTrajectory } from "../../../atif/document/model.ts";
-import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import { verbatimExtension } from "../../../atif/document/records.ts";
+import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type {
   LiveRequests,
   Profile,
@@ -26,18 +26,19 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { messageOf } from "../../../shared/error.ts";
-import type { JsonObject } from "../../../shared/json.ts";
+import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
-import { type Block, configFileOf, PROJECTS_DIR, type RowRecord } from "../harness/records.ts";
+import { type Block, configFileOf, PROJECTS_DIR } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
+import { recordOf } from "../session/retained.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
 import { instructionsText, memoryPath, memoryText, type Values } from "./blocks.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
   type ComposedMessage,
   composeMessages,
-  isSyntheticText,
+  isPersonsTurn,
   type RequestIndex,
   requestIndexOf,
   type TurnAttachment,
@@ -72,6 +73,19 @@ const SYSTEM_PIECE_OPENINGS = [
 const DATE_PIECE = 5;
 const PIECE_SEPARATOR = "\n\n";
 
+// The billing header's version suffix: a sha256 over this salt, which the 2.1.353 binary carries, three characters
+// of the conversation's first message, and the version, cut to three hex digits (GAPS `billing-suffix`).
+const BILLING_SALT = "59cf53e54c78";
+const BILLING_CHARS = [4, 7, 20] as const;
+const BILLING_PAD = "0";
+const BILLING_SUFFIX_LENGTH = 3;
+const BILLING_VERSION = /(cc_version=)(\d+\.\d+\.\d+)\.[0-9a-f]+;/;
+
+// The sentence the compaction prompt's sixth item ends with when the history holds two user turns or more (five
+// such compactions measured, none of seven with one): the probe's compaction had two, so the clone carries it.
+const MULTI_TURN_NOTE = / This summarization request itself [^\n]*/;
+const MULTI_TURN = 2;
+
 /** How the harness meets a turn: a session it has not written yet or one verbatim wrote, the first turn after its own compaction, or one more turn. */
 type Situation = "opening" | "reopening" | "continuing";
 
@@ -85,7 +99,7 @@ interface SystemPiece {
 // opens it afresh, so the derive opens it the same way.
 function harnessOpened(trajectory: TrajectoryWithSteps): boolean {
   return trajectory.steps.some((step) => {
-    const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
+    const record = recordOf(step);
 
     return record?.entries[0]?.row.type === "attachment";
   });
@@ -93,7 +107,7 @@ function harnessOpened(trajectory: TrajectoryWithSteps): boolean {
 
 function entrypointOf(trajectory: TrajectoryWithSteps, fallback: string): string {
   for (const step of trajectory.steps) {
-    const record = verbatimExtension("step", step)?.record as RowRecord | undefined;
+    const record = recordOf(step);
     const entrypoint = record?.entries[0]?.row.entrypoint;
     if (typeof entrypoint === "string") return entrypoint;
   }
@@ -126,14 +140,6 @@ function messagesOf(body: JsonObject): WireMessage[] {
 
 function isReminderOf(block: Block, opening: string): boolean {
   return typeof block.text === "string" && block.text.startsWith(opening);
-}
-
-// A turn of the person's: a user step whose text the harness did not write itself.
-function isPrompt(step: Step): boolean {
-  return (
-    step.source === "user" &&
-    (step.content ?? []).some((part) => part.type === "text" && !isSyntheticText(part.text))
-  );
 }
 
 // The user-side reminders the harness opens a turn with, as the probe's first message carried them, without the two
@@ -179,7 +185,7 @@ function situationOf(trajectory: TrajectoryWithSteps): Situation {
   const compaction = steps.findLastIndex((step) => step.compaction !== undefined);
   if (compaction === -1) return "continuing";
 
-  return steps.slice(compaction + 1).some(isPrompt) ? "continuing" : "reopening";
+  return steps.slice(compaction + 1).some(isPersonsTurn) ? "continuing" : "reopening";
 }
 
 function injected(kind: string): Origin {
@@ -236,14 +242,14 @@ function openingAttachments(
   ];
 }
 
-function promptText(exemplars: LiveRequests): string {
+function promptText(exemplars: LiveRequests, prompts: number): string {
   const last = messagesOf(exemplars.compact ?? {}).at(-1);
   const block = last?.content.at(-1);
   if (last?.role !== "user" || block?.type !== TEXT || typeof block.text !== "string") {
     throw new Error("the profile's compaction request does not end in the compaction prompt");
   }
 
-  return block.text;
+  return prompts < MULTI_TURN ? block.text.replace(MULTI_TURN_NOTE, "") : block.text;
 }
 
 // The turn as the harness adds it: a user turn's text, and with it the opening reminders when the situation calls
@@ -254,6 +260,7 @@ function turnItemsOf(
   trajectory: TrajectoryWithSteps,
   exemplars: LiveRequests,
   placement: Placement,
+  prompts: number,
 ): TurnItems {
   const situation = situationOf(trajectory);
   if (turn.type === "compact") {
@@ -266,7 +273,7 @@ function turnItemsOf(
           )
         : [];
 
-    return { kind: "compaction", text: promptText(exemplars), attachments: date };
+    return { kind: "compaction", text: promptText(exemplars, prompts), attachments: date };
   }
 
   if (situation === "continuing") return { kind: "user", text: turn.text, attachments: [] };
@@ -291,6 +298,33 @@ function ownShape(index: RequestIndex, body: JsonObject): JsonObject {
   return { system: system as unknown as JsonObject[], tools: shape.shape.tools };
 }
 
+// A character the first message lacks hashes as the pad, so a three-letter message has its suffix too (measured).
+function billingSuffix(firstText: string, version: string): string {
+  const picked = BILLING_CHARS.map((at) => firstText[at] ?? BILLING_PAD).join("");
+
+  return createHash("sha256")
+    .update(`${BILLING_SALT}${picked}${version}`)
+    .digest("hex")
+    .slice(0, BILLING_SUFFIX_LENGTH);
+}
+
+// The clone's header carries the probe's suffix; the derived request's follows its own first message.
+function withBillingSuffix(
+  system: JsonValue | undefined,
+  firstText: string,
+): JsonValue | undefined {
+  const [header, ...rest] = Array.isArray(system) ? system : [];
+  if (!isJsonObject(header) || typeof header.text !== "string") return system;
+
+  const text = header.text.replace(
+    BILLING_VERSION,
+    (_match: string, key: string, version: string) =>
+      `${key}${version}.${billingSuffix(firstText, version)};`,
+  );
+
+  return [{ ...header, text }, ...rest];
+}
+
 function withoutCache(block: Block): Block {
   const { cache_control: _cache, ...rest } = block;
 
@@ -309,13 +343,13 @@ function withBreakpoint(messages: readonly ComposedMessage[], at: number): Compo
   });
 }
 
-// The message the compaction prompt stands in: the last user message whose last text is the prompt.
-function promptMessageIndex(messages: readonly ComposedMessage[], prompt: string): number {
-  return messages.findLastIndex((message) => {
-    const last = message.content.at(-1);
-
-    return message.role === "user" && last?.type === TEXT && last.text === prompt;
-  });
+// The message the turn's own text stands in: its own, or the one the compaction prompt joined.
+function turnMessageIndex(messages: readonly ComposedMessage[]): number {
+  return messages.findLastIndex(
+    (message) =>
+      message.origin.from === "turn" ||
+      message.blockOrigins.some((origin) => origin?.from === "turn"),
+  );
 }
 
 // A user or system message of one plain text block goes out as a string; a block that carries anything else (a
@@ -336,15 +370,8 @@ function asSent(message: WireMessage): JsonObject {
 }
 
 // The messages as sent for the turn, the breakpoint on the last message, or before the compaction prompt's.
-function sentMessages(
-  composed: readonly ComposedMessage[],
-  turn: Turn,
-  exemplars: LiveRequests,
-): ComposedMessage[] {
-  const at =
-    turn.type === "compact"
-      ? promptMessageIndex(composed, promptText(exemplars)) - 1
-      : composed.length - 1;
+function sentMessages(composed: readonly ComposedMessage[], turn: Turn): ComposedMessage[] {
+  const at = turn.type === "compact" ? turnMessageIndex(composed) - 1 : composed.length - 1;
 
   return withBreakpoint(composed, at);
 }
@@ -436,15 +463,15 @@ export function deriveRequest(
     model,
     entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
   };
-  const composed = composeMessages(
-    main,
-    document.blobs,
-    turnItemsOf(turn, main, exemplars, placement),
-  ).messages;
-  const messages = sentMessages(composed, turn, exemplars);
+  const composition = composeMessages(main, document.blobs, (history) =>
+    turnItemsOf(turn, main, exemplars, placement, history.prompts),
+  );
+  const messages = sentMessages(composition.messages, turn);
+  const shaped: JsonObject = { ...body, ...ownShape(index, body) };
+  const system = withBillingSuffix(shaped.system, composition.firstText);
   const wire: JsonObject = {
-    ...body,
-    ...ownShape(index, body),
+    ...shaped,
+    ...(system === undefined ? {} : { system }),
     model,
     metadata: metadataOf(values, sessionIdOf(main.trajectory_id)),
     messages: messages.map(asSent),

@@ -54,7 +54,7 @@
       "prefix": "",
       "suffix": ""
     },
-    "compaction_prompt": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block."
+    "compaction_prompt": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user."
   },
   "request": {
     "turn": {
@@ -250,10 +250,26 @@
         },
         {
           "role": "user",
+          "content": "Thanks. What did the notes say?"
+        },
+        {
+          "role": "assistant",
           "content": [
             {
               "type": "text",
-              "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block."
+              "text": "They said: probe notes.",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user."
             }
           ]
         }

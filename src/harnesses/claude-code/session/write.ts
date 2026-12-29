@@ -11,12 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
-import {
-  type Action,
-  type Step,
-  type TrajectoryWithSteps,
-  verbatimExtension,
-} from "../../../atif/document/records.ts";
+import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
@@ -45,7 +40,6 @@ import {
   SUBAGENT_META_KIND,
   SUBAGENT_META_SUFFIX,
   type SubagentMeta,
-  type TrajectoryRecord,
 } from "../harness/records.ts";
 import { composeMessages } from "../request/wire.ts";
 import { type HashedMessage, messageHash, resultDigest } from "../store/hash.ts";
@@ -60,7 +54,15 @@ import {
 } from "../store/parts.ts";
 import { isSidechainOf } from "./identities.ts";
 import { sessionIdOf, sessionPath } from "./locate.ts";
-import { rowKindOf, sidechainDestination, type TurnRowKind, turnRowOf } from "./retained.ts";
+import {
+  recordOf,
+  recordOfAction,
+  recordOfTrajectory,
+  rowKindOf,
+  sidechainDestination,
+  type TurnRowKind,
+  turnRowOf,
+} from "./retained.ts";
 import { unsupportedFields } from "./unsupported.ts";
 
 const RESPONSE_PREFIX = "msg_";
@@ -114,14 +116,6 @@ function insertAfter(
       : [...entries.slice(0, at + 1), [key, value], ...entries.slice(at + 1)];
 
   return Object.fromEntries(placed);
-}
-
-function recordOf(step: Step): RowRecord | undefined {
-  return verbatimExtension("step", step)?.record as RowRecord | undefined;
-}
-
-function recordOfAction(action: Action): RowRecord | undefined {
-  return verbatimExtension("action", action)?.record as RowRecord | undefined;
 }
 
 function exemplarOf(context: Context, kind: ExemplarKind): StoreRow {
@@ -678,7 +672,7 @@ function restoredAgentRows(
 // so a response row that reads back last carries the step's end, unless it is also the first, which carries the
 // start; the chain's clock moves to the last row's time.
 function endedInFileOrder(groups: readonly Emitted[], end: string, chain: Chain): Emitted[] {
-  const ordered = inStepOrder(groups);
+  const ordered = inFileOrder(groups);
   const places = ordered.flatMap((group, at) =>
     group.rows.flatMap((row, index) => (isChainKind(row.type) ? [{ at, index, row }] : [])),
   );
@@ -703,7 +697,8 @@ function endedInFileOrder(groups: readonly Emitted[], end: string, chain: Chain)
   );
 }
 
-// A result without a line of its own sits with its response, after the response's rows and its recorded results. A
+// A result without a line of its own sits with its response, at the last line its rows and recorded results reach,
+// before a recorded result at that line only by call order (the sort is stable). A
 // response with no rows of its own sits at the first of its recorded results' lines, ahead of that result; a
 // result without an end sits at the end of the result before it, or at the step's start.
 function agentRows(step: Step, context: Context, chain: Chain): Emitted[] {
@@ -983,15 +978,11 @@ function settled(
 }
 
 // A step's rows keep the order the file had them in (a result row may have sat between two response rows); rows
-// the step gained have no line and follow the recorded row they were anchored to. Steps follow the step list, so a
-// row never leaves its step for the end of the file.
-function inStepOrder(groups: readonly Emitted[]): Emitted[] {
-  return groups
-    .map((group, sequence) => ({ group, sequence }))
-    .sort(
-      (a, b) => (a.group.line ?? Infinity) - (b.group.line ?? Infinity) || a.sequence - b.sequence,
-    )
-    .map(({ group }) => group);
+// the step gained take the last line the step's rows reach and keep their place among the rows at that line. Steps
+// follow the step list, so a row never leaves its step for the end of the file.
+/** `groups` in the order of the file: by line, one without a line last, ties in the order given. */
+export function inFileOrder<T extends { readonly line?: number }>(groups: readonly T[]): T[] {
+  return groups.toSorted((a, b) => (a.line ?? Infinity) - (b.line ?? Infinity));
 }
 
 function trajectoryRows(trajectory: TrajectoryWithSteps, context: Context): StoreRow[] {
@@ -1003,9 +994,7 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, context: Context): Stor
     emitted.push(...stepRows(step, context, chain));
   }
 
-  const record = verbatimExtension("trajectory", trajectory.trajectory)?.record as
-    | TrajectoryRecord
-    | undefined;
+  const record = recordOfTrajectory(trajectory.trajectory);
   const renamed = new Map(emitted.flatMap((group) => group.renamed ?? []));
   const composed = new Set(composeMessages(trajectory, context.blobs).seen.map(messageHash));
 
@@ -1022,17 +1011,11 @@ export function writeRows(path: string, rows: readonly StoreRow[]): void {
   writeFileSync(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
 }
 
-function recordOfTrajectory(trajectory: TrajectoryWithSteps): TrajectoryRecord | undefined {
-  return verbatimExtension("trajectory", trajectory.trajectory)?.record as
-    | TrajectoryRecord
-    | undefined;
-}
-
 // A recorded sidechain keeps its path under the session's folder, whatever that folder is now named; one from
 // elsewhere lands directly under subagents/, both as `sidechainDestination` resolves them for the walk, which
 // refused a trajectory whose path leaves the folder before any row was built.
 function sidechainFile(trajectory: TrajectoryWithSteps, dir: string): string {
-  const destination = sidechainDestination(trajectory, recordOfTrajectory(trajectory));
+  const destination = sidechainDestination(trajectory, recordOfTrajectory(trajectory.trajectory));
   if (destination === undefined) {
     throw new Error(
       `sidechain ${trajectory.trajectory_id} names no transcript under its session folder, which the walk refuses first`,
@@ -1054,7 +1037,9 @@ function sidechainMeta(
   if (toolUseId === undefined) return undefined;
 
   const base =
-    recordOfTrajectory(trajectory)?.meta ?? context.profile.exemplars[SUBAGENT_META_KIND] ?? {};
+    recordOfTrajectory(trajectory.trajectory)?.meta ??
+    context.profile.exemplars[SUBAGENT_META_KIND] ??
+    {};
 
   return { ...base, toolUseId };
 }
