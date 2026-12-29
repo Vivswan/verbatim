@@ -3,12 +3,12 @@
 // byte, and its walk refuses a changed step of a kind the reader never renders. The header likewise: its record,
 // and whether the reader would produce this very header from it.
 
-import type { Action, Step, Trajectory } from "../../../atif/records.ts";
-import { verbatimExtension } from "../../../atif/records.ts";
-import { isJsonObject } from "../../../json.ts";
-import { DERIVED_HEADER, OWN_HEADER } from "../../records.ts";
-import { type Conversation, STEP_TYPE, type StoredStep } from "../records.ts";
-import { firstDifference } from "./difference.ts";
+import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import { DERIVED_HEADER, OWN_HEADER } from "../../contract/records.ts";
+import { type Conversation, STEP_TYPE, type StoredStep } from "../harness/records.ts";
+import { firstDifference } from "../store/difference.ts";
 import { stepsOf, trajectoryHeader } from "./read.ts";
 import { ran } from "./util.ts";
 

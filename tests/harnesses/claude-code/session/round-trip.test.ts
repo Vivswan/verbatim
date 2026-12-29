@@ -5,11 +5,18 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import permutations from "just-permutations";
-import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/model.ts";
-import { readAtifFile } from "../../../../src/atif/read.ts";
-import type { AtifTrajectory, Step, TrajectoryWithSteps } from "../../../../src/atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/records.ts";
-import { CHAIN_KINDS, type StoreRow } from "../../../../src/harnesses/claude-code/records.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import type {
+  AtifTrajectory,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../../src/atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { readAtifFile } from "../../../../src/atif/v2/read.ts";
+import {
+  CHAIN_KINDS,
+  type StoreRow,
+} from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
@@ -17,8 +24,8 @@ import {
   type SessionDocument,
   UnsupportedFieldsError,
   withoutFields,
-} from "../../../../src/harnesses/records.ts";
-import { expectOnePass } from "../../one-pass.ts";
+} from "../../../../src/harnesses/contract/records.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   chained,
   derivedSession,
@@ -34,7 +41,7 @@ import {
   withoutNamespace,
   withScratch,
   writeChecked,
-} from "../fixtures.ts";
+} from "../harness/fixtures.ts";
 
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])]);

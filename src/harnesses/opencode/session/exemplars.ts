@@ -3,10 +3,10 @@
 // harness's own column values wherever the trajectory says nothing.
 
 import type { DatabaseSync } from "node:sqlite";
-import type { JsonObject } from "../../../json.ts";
-import type { Exemplars } from "../../../profile/records.ts";
-import type { SessionFiles } from "../../records.ts";
-import type { MessageType } from "../records.ts";
+import type { Exemplars } from "../../../profile/store/records.ts";
+import type { JsonObject } from "../../../shared/json.ts";
+import type { SessionFiles } from "../../contract/records.ts";
+import type { MessageType } from "../harness/records.ts";
 import { openStoreCopy } from "./util.ts";
 
 const MESSAGE_KINDS: readonly MessageType[] = ["user", "assistant", "compaction", "idle"];

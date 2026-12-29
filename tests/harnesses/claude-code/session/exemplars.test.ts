@@ -2,7 +2,7 @@
 // and enough kinds that a document from another harness writes under them. An identity left in would leak the
 // probe's own ids into every written session; a kind missing would make the writer refuse a foreign document.
 import { expect, test } from "bun:test";
-import { readAtifFile } from "../../../../src/atif/read.ts";
+import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import { exemplarsOf } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import {
@@ -14,7 +14,7 @@ import {
   WORKSPACE,
   withScratch,
   writeChecked,
-} from "../fixtures.ts";
+} from "../harness/fixtures.ts";
 
 const files = {
   sessionId: SESSION_ID,

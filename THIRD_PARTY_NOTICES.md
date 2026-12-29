@@ -2,7 +2,7 @@
 
 ## ATIF JSON Schemas
 
-The files `src/atif/atif-record.schema.json`, `src/atif/common-defs.schema.json`, and `src/atif/canonical-actions.schema.json` come from the ATIF specification repository at https://github.com/harbor-framework/atif, commit 8fae085020bd737a3fc712cfbcae032cb8433c49, reformatted (parsed and re-serialized, the same JSON value). They are part of this package.
+The files `src/atif/schema/atif-record.schema.json`, `src/atif/schema/common-defs.schema.json`, and `src/atif/schema/canonical-actions.schema.json` come from the ATIF specification repository at https://github.com/harbor-framework/atif, commit 8fae085020bd737a3fc712cfbcae032cb8433c49, reformatted (parsed and re-serialized, the same JSON value). They are part of this package.
 
 They are licensed under the Apache License, Version 2.0, reproduced in full below.
 
@@ -212,7 +212,7 @@ They are licensed under the Apache License, Version 2.0, reproduced in full belo
 
 ## Antigravity conversation store descriptor
 
-The file `src/harnesses/antigravity/session/descriptor.json` is the protobuf schema of the Antigravity CLI's conversation store: the messages and enums its three stored message types reach, compiled by `scripts/build_antigravity_descriptor.ts` from the `.proto` sources of the agy-reader project at https://github.com/mjacobs/agy-reader, commit 8eabeb067b1c5dbe24257b8066829d28ed1029ca, directory `artifacts/proto-snapshots/agy-1.6.4-043f28fec0cb/proto`, into protobufjs's JSON form. It is part of this package. The descriptors were extracted by that project from Google's released agy binary and describe Google's wire format.
+The file `src/harnesses/antigravity/store/descriptor.json` is the protobuf schema of the Antigravity CLI's conversation store: the messages and enums its three stored message types reach, compiled by `scripts/build_antigravity_descriptor.ts` from the `.proto` sources of the agy-reader project at https://github.com/mjacobs/agy-reader, commit 8eabeb067b1c5dbe24257b8066829d28ed1029ca, directory `artifacts/proto-snapshots/agy-1.6.4-043f28fec0cb/proto`, into protobufjs's JSON form. It is part of this package. The descriptors were extracted by that project from Google's released agy binary and describe Google's wire format.
 
 The agy-reader project is licensed under the MIT License, reproduced in full below.
 

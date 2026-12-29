@@ -4,12 +4,12 @@
 // field to needs no rule here; the content the writer always supplies is emptied too, so the probe's words do not
 // ride in the profile; a person's or the model's own message outranks a block the harness wrote.
 
-import type { SessionFiles } from "../../../harnesses/records.ts";
-import type { JsonObject, JsonValue } from "../../../json.ts";
-import { isJsonObject } from "../../../json.ts";
-import type { Exemplars } from "../../../profile/records.ts";
-import type { RolloutLine } from "../records.ts";
-import { readRollout } from "./rollout.ts";
+import type { Exemplars } from "../../../profile/store/records.ts";
+import type { JsonObject, JsonValue } from "../../../shared/json.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import type { SessionFiles } from "../../contract/records.ts";
+import type { RolloutLine } from "../harness/records.ts";
+import { readRollout } from "../store/rollout.ts";
 
 const IDENTITY_KEY =
   /(^|_)id$|^timestamp$|_at$|_at_ms$|^create_time$|^revision$|^cwd$|^runtime_workspace_roots$|_ms$|^duration$/;

@@ -7,8 +7,8 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { isPresent } from "../../../fs.ts";
-import { SESSION_ID_GRAMMAR, SESSION_SUFFIX, SESSIONS_DIR } from "../records.ts";
+import { isPresent } from "../../../shared/fs.ts";
+import { SESSION_ID_GRAMMAR, SESSION_SUFFIX, SESSIONS_DIR } from "../harness/records.ts";
 
 const UP_TO_HOME = SESSIONS_DIR.split(sep).map(() => "..");
 

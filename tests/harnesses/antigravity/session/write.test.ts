@@ -4,31 +4,31 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { readAtifFile } from "../../../../src/atif/read.ts";
 import {
   type Action,
   type Step,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../../src/atif/records.ts";
-import type { Conversation } from "../../../../src/harnesses/antigravity/records.ts";
+} from "../../../../src/atif/document/records.ts";
+import { readAtifFile } from "../../../../src/atif/v2/read.ts";
+import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
-import {
-  readConversation,
-  writeConversation,
-} from "../../../../src/harnesses/antigravity/session/store.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import {
   startConversation,
   writeTrajectory,
 } from "../../../../src/harnesses/antigravity/session/write.ts";
 import {
+  readConversation,
+  writeConversation,
+} from "../../../../src/harnesses/antigravity/store/store.ts";
+import {
   type SessionDocument,
   UnsupportedFieldsError,
   withoutFields,
-} from "../../../../src/harnesses/records.ts";
+} from "../../../../src/harnesses/contract/records.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { expectOnePass } from "../../one-pass.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   CONVERSATION,
   FIXTURES,
@@ -37,7 +37,7 @@ import {
   respellings,
   withoutRecords,
   withScratch,
-} from "../shared.ts";
+} from "../harness/shared.ts";
 
 const ATIF_FIXTURES = join(import.meta.dir, "../../../fixtures/atif");
 

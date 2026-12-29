@@ -7,30 +7,30 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import { UnwritableDocumentError } from "../../../../src/atif/model.ts";
-import { parseAtifV2 } from "../../../../src/atif/read.ts";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../../src/atif/records.ts";
-import { writeAtifV2 } from "../../../../src/atif/write.ts";
-import { HARNESS_NAME, SESSION_TITLE } from "../../../../src/harnesses/opencode/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
-import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
-import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+} from "../../../../src/atif/document/records.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import {
   type SessionDocument,
   UnsupportedFieldsError,
   withoutFields,
-} from "../../../../src/harnesses/records.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/json.ts";
-import type { Profile } from "../../../../src/profile/records.ts";
-import { ACTION_REFUSALS } from "../refusals.ts";
+} from "../../../../src/harnesses/contract/records.ts";
+import { HARNESS_NAME, SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
+import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
+import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { ACTION_REFUSALS } from "../harness/refusals.ts";
 import {
   buildStore,
   fixture,
@@ -38,7 +38,7 @@ import {
   type SchemaFixture,
   stripNamespace,
   tableRows,
-} from "./store.ts";
+} from "../harness/store.ts";
 
 const WORKSPACE = "/home/example/project";
 const TABLES: readonly [string, string][] = [

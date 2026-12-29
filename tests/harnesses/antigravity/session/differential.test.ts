@@ -6,14 +6,17 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import type { ContentPart, Step, Trajectory } from "../../../../src/atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../../src/atif/records.ts";
-import { compareTimestamps } from "../../../../src/atif/util.ts";
+import type { ContentPart, Step, Trajectory } from "../../../../src/atif/document/records.ts";
+import {
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
+} from "../../../../src/atif/document/records.ts";
+import { compareTimestamps } from "../../../../src/atif/document/util.ts";
 import {
   HARNESS_NAME,
   KIND_OF_TYPE,
   STORE_VERSION,
-} from "../../../../src/harnesses/antigravity/records.ts";
+} from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
@@ -21,13 +24,19 @@ import {
   fieldKeys,
   type SessionDocument,
   UnsupportedFieldsError,
-} from "../../../../src/harnesses/records.ts";
-import { isJsonObject } from "../../../../src/json.ts";
-import type { Profile } from "../../../../src/profile/records.ts";
+} from "../../../../src/harnesses/contract/records.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
+import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { derivedOf } from "../../derived.ts";
-import { expectOnePass } from "../../one-pass.ts";
-import { FIXTURES, fixtureDb, profileFixture, respellings, withScratch } from "../shared.ts";
+import { derivedOf } from "../../contract/derived.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
+import {
+  FIXTURES,
+  fixtureDb,
+  profileFixture,
+  respellings,
+  withScratch,
+} from "../harness/shared.ts";
 
 /** The placement every edit is written to. */
 const WORKSPACE = "/home/user/project";

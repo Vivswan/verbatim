@@ -6,15 +6,15 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import { UnwritableDocumentError } from "../../../../src/atif/model.ts";
-import { parseAtifV2 } from "../../../../src/atif/read.ts";
-import type { AtifTrajectory } from "../../../../src/atif/records.ts";
-import { writeAtifV2 } from "../../../../src/atif/write.ts";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import { locate } from "../../../../src/harnesses/example/session/locate.ts";
 import { read } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
-import { documentWith, exampleProfile, SESSION_ID, sessionWith } from "../fixtures.ts";
+import { documentWith, exampleProfile, SESSION_ID, sessionWith } from "../harness/fixtures.ts";
 
 const STEPS = [{ source: "user", content: [{ type: "text", text: "Hello." }] }] as const;
 

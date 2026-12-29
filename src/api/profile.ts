@@ -1,12 +1,12 @@
 // The profile of one harness version, the only thing the conversions read: made to exist by `prefetch`, read by
 // `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
-import type { HarnessRef } from "../harnesses/records.ts";
-import { checkProfile, type Drift } from "../profile/check.ts";
-import { type PrefetchOutcome, prefetch as prefetchProfile } from "../profile/prefetch.ts";
-import { cacheRoot, type Profile } from "../profile/records.ts";
-import { readProfile } from "../profile/store.ts";
+import type { HarnessRef } from "../harnesses/contract/records.ts";
+import { checkProfile, type Drift } from "../profile/build/check.ts";
+import { type PrefetchOutcome, prefetch as prefetchProfile } from "../profile/build/prefetch.ts";
+import { cacheRoot, type Profile } from "../profile/store/records.ts";
+import { readProfile } from "../profile/store/store.ts";
 import type { HarnessId } from "../request/records.ts";
-import type { FenceChoice } from "../sandbox/fence/records.ts";
+import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import {
   harnessId,
   heldBinary,

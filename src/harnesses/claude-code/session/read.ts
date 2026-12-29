@@ -5,7 +5,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import type { Blobs } from "../../../atif/blobs.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
 import {
   type Action,
   ATIF_SCHEMA_VERSION,
@@ -22,12 +22,12 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../atif/records.ts";
-import { messageOf } from "../../../error.ts";
-import { isPresent } from "../../../fs.ts";
-import { isJsonObject, type JsonObject } from "../../../json.ts";
-import { anthropic } from "../../../request/dialects/anthropic.ts";
-import type { SessionDocument } from "../../records.ts";
+} from "../../../atif/document/records.ts";
+import { anthropic } from "../../../request/anthropic.ts";
+import { messageOf } from "../../../shared/error.ts";
+import { isPresent } from "../../../shared/fs.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import type { SessionDocument } from "../../contract/records.ts";
 import {
   type ApiRequestShapeRow,
   type AssistantRow,
@@ -51,12 +51,12 @@ import {
   type SystemRow,
   type TrajectoryRecord,
   type UserRow,
-} from "../records.ts";
+} from "../harness/records.ts";
 
-import { resultDigest } from "./hash.ts";
+import { resultDigest } from "../store/hash.ts";
+import { fragmentFormsOf, identityOf, partsOfContent, type ReadPart } from "../store/parts.ts";
+import { type Line, readRows, StoreError } from "../store/rows.ts";
 import { locateSession } from "./locate.ts";
-import { fragmentFormsOf, identityOf, partsOfContent, type ReadPart } from "./parts.ts";
-import { type Line, readRows, StoreError } from "./rows.ts";
 
 const SUBAGENT_REASON = "subagent";
 

@@ -5,7 +5,7 @@
 // the assignment must finish a set the search cannot. A disagreement is a ruling moved.
 import { expect, test } from "bun:test";
 import seedrandom from "seedrandom";
-import { SESSION_FILE_SUFFIX } from "../../../../src/harnesses/claude-code/records.ts";
+import { SESSION_FILE_SUFFIX } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   type Assignment,
   assigned,

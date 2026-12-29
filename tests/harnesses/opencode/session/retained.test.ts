@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { UnwritableDocumentError } from "../../../../src/atif/model.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -15,30 +15,30 @@ import {
   type Trajectory,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../../src/atif/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
-import { recordFault } from "../../../../src/harnesses/opencode/session/record-schema.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
-import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+} from "../../../../src/atif/document/records.ts";
 import {
   type FieldKey,
   fieldPath,
   type SessionDocument,
   UnsupportedFieldsError,
-} from "../../../../src/harnesses/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/json.ts";
-import type { Profile } from "../../../../src/profile/records.ts";
-import { type AtifShape, atifFields } from "../../atif-schema.ts";
+} from "../../../../src/harnesses/contract/records.ts";
+import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
+import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { recordFault } from "../../../../src/harnesses/opencode/store/record-schema.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import {
   coveredBy,
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
-} from "../../namespace-census.ts";
-import { expectOnePass } from "../../one-pass.ts";
-import { placed } from "../../placed.ts";
-import { foreignDocument, WORKSPACE } from "./foreign.ts";
+} from "../../census/namespace-census.ts";
+import { placed } from "../../census/placed.ts";
+import { type AtifShape, atifFields } from "../../contract/atif-schema.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
+import { foreignDocument, WORKSPACE } from "../harness/foreign.ts";
 import {
   buildStore,
   fixture,
@@ -48,7 +48,7 @@ import {
   stripNamespace,
   tableRows,
   withReasoningRow,
-} from "./store.ts";
+} from "../harness/store.ts";
 
 const PROFILE = fixture<Profile>("profile.json");
 const U1 = "msg_example0000000000000000u1";
@@ -727,7 +727,7 @@ function holderOf(
   };
 }
 
-// The namespace census (tests/harnesses/namespace-census.ts): every holder the ATIF schema gives an extensions
+// The namespace census (tests/harnesses/census/namespace-census.ts): every holder the ATIF schema gives an extensions
 // map, each payload no reader gives back as given under verbatim's namespace, and the one question of the walk's
 // first pass; the reduced document passes the walk.
 test("a payload under verbatim's namespace at every holder the schema gives extensions is named on the first pass", () => {

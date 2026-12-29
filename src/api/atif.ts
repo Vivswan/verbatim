@@ -1,8 +1,7 @@
 // ATIF files as the operations take and give them: a file read into a document with the blobs it names, and a
 // document written as a file or serialized as one. The blob walk is here because the reader's store holds every
 // blob beside the file, and only the ones the document names by digest travel with it.
-import { type Blobs, writeArchive } from "../atif/blobs.ts";
-import type { AtifFile } from "../atif/read.ts";
+import { type Blobs, writeArchive } from "../atif/document/blobs.ts";
 import type {
   AtifTrajectory,
   BlobReference,
@@ -10,9 +9,10 @@ import type {
   MediaPart,
   Modifiable,
   Sha256Urn,
-} from "../atif/records.ts";
-import { writeAtifFile, writeAtifV2 } from "../atif/write.ts";
-import type { SessionDocument } from "../harnesses/records.ts";
+} from "../atif/document/records.ts";
+import type { AtifFile } from "../atif/v2/read.ts";
+import { writeAtifFile, writeAtifV2 } from "../atif/v2/write.ts";
+import type { SessionDocument } from "../harnesses/contract/records.ts";
 
 /** A document to write at a path: `.atif.tar.zst` holds the blobs inside; any other name gets a `blobs/` tree beside it. */
 export interface WriteAtifOptions {

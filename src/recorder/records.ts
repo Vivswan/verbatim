@@ -1,8 +1,9 @@
 // The recorder's records: a turn as the probe scripts it, a call as requests.jsonl keeps it, and the options a
 // server starts with. A turn's usage rides in the neutral Metrics so each dialect's own renderUsage writes it in
 // that provider's wire names, and the probe prescribes one set of numbers for every dialect.
-import type { JsonObject } from "../json.ts";
+
 import type { Dialect, DialectName, HarnessId, Metrics, Request } from "../request/records.ts";
+import type { JsonObject } from "../shared/json.ts";
 
 /** Why the model stopped, in neutral words; each voice spells them in its provider's own. */
 export type StopReason = "end_turn" | "tool_use" | "max_tokens";

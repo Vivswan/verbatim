@@ -1,0 +1,24 @@
+// The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
+
+import type { Harness } from "../../contract/records.ts";
+import { launch } from "../launch/launch.ts";
+import { PROBE } from "../launch/probe.ts";
+import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
+import { exemplars } from "../session/exemplars.ts";
+import { files, pick } from "../session/locate.ts";
+import { readSession } from "../session/read.ts";
+import { mint, write } from "../session/write.ts";
+import { HARNESS_NAME } from "./records.ts";
+
+/** OpenCode: Messages dialect, one SQLite store under the home, headless through `run` and `serve`. */
+export const harness: Harness = {
+  name: HARNESS_NAME,
+  dialect: "anthropic",
+  launch,
+  session: { mint, pick, read: readSession, files, write, exemplars },
+  probe: PROBE,
+  placementPaths,
+  slotSite,
+  unstableSpan,
+  deriveRequest,
+};

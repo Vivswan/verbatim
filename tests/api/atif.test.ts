@@ -2,12 +2,12 @@
 // reference must never be read as one, and a walk that forgets a Modifiable owner drops a truncation blob in silence.
 import { expect, test } from "bun:test";
 import { sessionOf } from "../../src/api/atif.ts";
-import type { AtifFile } from "../../src/atif/read.ts";
 import {
   ATIF_SCHEMA_VERSION,
   type AtifTrajectory,
   type Sha256Urn,
-} from "../../src/atif/records.ts";
+} from "../../src/atif/document/records.ts";
+import type { AtifFile } from "../../src/atif/v2/read.ts";
 
 const MEDIA =
   "urn:sha256:1111111111111111111111111111111111111111111111111111111111111111" as Sha256Urn;

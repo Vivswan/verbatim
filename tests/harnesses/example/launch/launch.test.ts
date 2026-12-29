@@ -1,0 +1,87 @@
+// A fetched binary is what a probe of a pinned version runs: a copy that cannot resolve what it imports, one that
+// a surrounding package.json could turn into CommonJS, one that ignores the endpoint and fallback model its
+// environment names, or one labelled a version it does not report itself, would fail every pinned probe with the
+// harness's own error and no pointer here.
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  EXAMPLE_NAME,
+  EXAMPLE_VERSION,
+} from "../../../../src/harnesses/example/harness/records.ts";
+import { launch } from "../../../../src/harnesses/example/launch/launch.ts";
+import { read } from "../../../../src/harnesses/example/session/read.ts";
+import { write } from "../../../../src/harnesses/example/session/write.ts";
+import { startRecorder } from "../../../../src/recorder/server.ts";
+import { runCollected } from "../../../../src/sandbox/process/util.ts";
+import { exampleProfile, scriptedRequests, sessionWith, textTurn } from "../harness/fixtures.ts";
+
+test("the fetched copy runs on its own, under a CommonJS package.json too: it reaches the endpoint its environment names with the fallback model and grows the session", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launch-test-"));
+  const home = join(scratch.path, "home");
+  const workspace = join(scratch.path, "workspace");
+  const into = join(scratch.path, "into");
+  const log = join(scratch.path, "recorder");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(into, { recursive: true });
+  writeFileSync(join(into, "package.json"), '{ "type": "commonjs" }\n');
+  const written = await write(sessionWith([], null), exampleProfile(), { home, workspace });
+  const session = written.paths[0] ?? "";
+
+  const fetched = await launch.fetch("9.9.9", into);
+  let outcome: Awaited<ReturnType<typeof runCollected>>;
+  {
+    await using recorder = await startRecorder({
+      directory: log,
+      harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
+      turns: [textTurn("Hello.")],
+    });
+    outcome = await runCollected(
+      [process.execPath, fetched.path, `--session=${session}`, "--text=Say hello."],
+      {
+        cwd: workspace,
+        env: { PATH: process.env.PATH, EXAMPLE_ENDPOINT: recorder.url, EXAMPLE_MODEL: "env-model" },
+      },
+    );
+  }
+
+  expect(outcome.stderr).toBe("");
+  expect(outcome.code).toBe(0);
+  expect(scriptedRequests(join(log, "requests.jsonl")).map((request) => request.model)).toEqual([
+    "env-model",
+  ]);
+  expect((await read(session)).trajectory.trajectories[0]?.steps).toHaveLength(2);
+});
+
+test("a fetched launcher is the version it was fetched as by its own account, apart from the shipped script's", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launch-test-"));
+  const fetched = await launch.fetch("9.9.9", scratch.path);
+  const installed = await launch.binary();
+  if (installed === undefined) throw new Error("the shipped script is not here to compare against");
+
+  const [fetchedSays, installedSays] = await Promise.all(
+    [fetched, installed].map(async (binary) => {
+      const result = await runCollected([process.execPath, binary.path, "--version"], {
+        cwd: scratch.path,
+        env: { PATH: process.env.PATH },
+      });
+
+      return result.stdout.trim();
+    }),
+  );
+
+  expect(fetchedSays).toBe("9.9.9");
+  expect(installedSays).not.toBe(fetchedSays);
+});
+
+test.each([[""], ["9 9"], ["../x"]])(
+  "fetch refuses the version %j, which no reference could print",
+  async (version) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launch-test-"));
+
+    await expect(launch.fetch(version, scratch.path)).rejects.toThrow(
+      "malformed harness reference",
+    );
+  },
+);

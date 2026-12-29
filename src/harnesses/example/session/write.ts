@@ -5,13 +5,13 @@
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import writeFileAtomic from "write-file-atomic";
-import { sha256Urn } from "../../../atif/blobs.ts";
-import { rootTrajectory } from "../../../atif/model.ts";
-import type { AtifTrajectory } from "../../../atif/records.ts";
-import { writeAtifV2 } from "../../../atif/write.ts";
-import type { Profile } from "../../../profile/records.ts";
-import type { SessionDocument, SessionFiles, SessionTarget } from "../../records.ts";
-import type { SessionFile } from "../records.ts";
+import { sha256Urn } from "../../../atif/document/blobs.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
+import type { AtifTrajectory } from "../../../atif/document/records.ts";
+import { writeAtifV2 } from "../../../atif/v2/write.ts";
+import type { Profile } from "../../../profile/store/records.ts";
+import type { SessionDocument, SessionFiles, SessionTarget } from "../../contract/records.ts";
+import type { SessionFile } from "../harness/records.ts";
 import { locate } from "./locate.ts";
 
 /**

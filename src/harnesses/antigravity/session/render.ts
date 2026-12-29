@@ -4,9 +4,9 @@
 // in ATIF lingers. The writer builds the conversation from these; the walk renders the same way to see what the
 // reader would give back, before anything is written.
 
-import type { Action, Step } from "../../../atif/records.ts";
-import type { Mutable } from "../../../atif/util.ts";
-import { isJsonObject } from "../../../json.ts";
+import type { Action, Step } from "../../../atif/document/records.ts";
+import type { Mutable } from "../../../atif/document/util.ts";
+import { isJsonObject } from "../../../shared/json.ts";
 import type {
   Conversation,
   ModelUsage,
@@ -14,10 +14,16 @@ import type {
   StepPayload,
   StoredStep,
   StoredToolCall,
-} from "../records.ts";
-import { KIND_OF_TYPE, MODEL_ENUM, STEP_SOURCE, STEP_STATUS, STEP_TYPE } from "../records.ts";
+} from "../harness/records.ts";
+import {
+  KIND_OF_TYPE,
+  MODEL_ENUM,
+  STEP_SOURCE,
+  STEP_STATUS,
+  STEP_TYPE,
+} from "../harness/records.ts";
+import { hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import { unchangedSinceRead } from "./retained.ts";
-import { hasEnumValue, STEP, TRAJECTORY_METADATA } from "./schema.ts";
 import { isoToTimestamp, ran, reasoningOf, textOf } from "./util.ts";
 
 /** ATIF's token counts and the usage fields agy keeps them in. */

@@ -3,14 +3,14 @@
 // as the ATIF writer emitted it, never reparsed and reprinted, so its number spelling survives.
 
 import { readFile } from "node:fs/promises";
-import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
-import { parseAtifV2 } from "../../../atif/read.ts";
-import type { Sha256Urn } from "../../../atif/records.ts";
-import { messageOf } from "../../../error.ts";
-import { isPresent } from "../../../fs.ts";
-import { isJsonObject } from "../../../json.ts";
-import type { SessionDocument } from "../../records.ts";
-import type { SessionFile } from "../records.ts";
+import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
+import type { Sha256Urn } from "../../../atif/document/records.ts";
+import { parseAtifV2 } from "../../../atif/v2/read.ts";
+import { messageOf } from "../../../shared/error.ts";
+import { isPresent } from "../../../shared/fs.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import type { SessionDocument } from "../../contract/records.ts";
+import type { SessionFile } from "../harness/records.ts";
 import { locate } from "./locate.ts";
 
 const DIGEST_PREFIX = "urn:sha256:";

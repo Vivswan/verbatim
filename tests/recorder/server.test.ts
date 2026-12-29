@@ -10,10 +10,9 @@ import { join } from "node:path";
 import * as consumersModule from "node:stream/consumers";
 import { setImmediate } from "node:timers/promises";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
-import type { JsonObject } from "../../src/json.ts";
-import { anthropicVoice } from "../../src/recorder/dialects/anthropic.ts";
-import { openaiChatVoice } from "../../src/recorder/dialects/openai-chat.ts";
-import { openaiResponsesVoice } from "../../src/recorder/dialects/openai-responses.ts";
+import { anthropicVoice } from "../../src/recorder/anthropic.ts";
+import { openaiChatVoice } from "../../src/recorder/openai-chat.ts";
+import { openaiResponsesVoice } from "../../src/recorder/openai-responses.ts";
 import type {
   Answer,
   Recorded,
@@ -23,7 +22,8 @@ import type {
 } from "../../src/recorder/records.ts";
 import { DONE_TURN } from "../../src/recorder/script.ts";
 import type { Recorder } from "../../src/recorder/server.ts";
-import { anthropic } from "../../src/request/dialects/anthropic.ts";
+import { anthropic } from "../../src/request/anthropic.ts";
+import type { JsonObject } from "../../src/shared/json.ts";
 import { fixtures, HARNESS } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
 

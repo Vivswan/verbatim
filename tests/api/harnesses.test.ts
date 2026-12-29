@@ -16,10 +16,10 @@ import {
   request,
   resolveHarness,
 } from "../../src/api/index.ts";
-import { HARNESSES } from "../../src/harnesses/registry.ts";
-import { cacheRoot, keptDir } from "../../src/profile/records.ts";
-import { writeProfile } from "../../src/profile/store.ts";
-import { exampleProfile } from "../profile/profiles.ts";
+import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
+import { cacheRoot, keptDir } from "../../src/profile/store/records.ts";
+import { writeProfile } from "../../src/profile/store/store.ts";
+import { exampleProfile } from "../helpers/profiles.ts";
 
 let cache: string;
 let previousCache: string | undefined;

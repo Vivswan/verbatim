@@ -1,0 +1,210 @@
+// The v1 migration as the spec's reference fixes it: each v1 fixture reads to its hand-written v2 twin, byte for
+// byte, and the files a v1 document names resolve beside it and nowhere else.
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
+import { readAtifFile } from "../../../src/atif/v2/read.ts";
+import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { refusal } from "../../helpers/refusal.ts";
+
+const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
+const V1_FIXTURES = readdirSync(FIXTURES)
+  .filter((name) => name.endsWith(".v1.json"))
+  .sort();
+
+function segment(id: string, next: string | undefined): string {
+  return JSON.stringify({
+    schema_version: "ATIF-v1.8",
+    session_id: "sess-chain",
+    trajectory_id: id,
+    agent: { name: "example-agent", version: "1.0.0" },
+    steps: [{ step_id: 1, timestamp: "2026-05-06T07:00:00Z", source: "user", message: `in ${id}` }],
+    ...(next === undefined ? {} : { continued_trajectory_ref: next }),
+  });
+}
+
+test.each(V1_FIXTURES)("%s reads to its hand-written v2 twin, byte for byte", (name) => {
+  const twin = readFileSync(join(FIXTURES, name.replace(".v1.json", ".atif.jsonl")), "utf8");
+  const read = parseAtifV1(readFileSync(join(FIXTURES, name), "utf8"));
+
+  expect(read.warnings).toEqual([]);
+  expect(writeAtifV2(read.document)).toBe(twin);
+});
+
+// v1 integer fields are held to an integer spelling for the same reason the v2 reader is: JSON.parse has already
+// made 2.0 into 2. A year below 0100 is kept as written; Date.UTC alone would read 0099 as 1999. A leap second
+// is a timestamp only at 23:59 UTC, the one place the v2 schema's date-time format takes it.
+test("v1 timestamps and integers: float spelling refused, year 0099 kept, leap second only at 23:59 UTC", () => {
+  const original = readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8");
+  const at = (timestamp: string): string => original.replace("2026-01-02T10:00:00Z", timestamp);
+
+  expect(
+    refusal(() => parseAtifV1(original.replace('"step_id": 2,', '"step_id": 2.0,'))).message,
+  ).toBe("the document.steps[1].step_id: is not an integer [v1-invalid-step]");
+  expect(
+    refusal(() =>
+      parseAtifV1(original.replace('"step_id": 2,', '"step_id": 2, "llm_call_count": 1.0,')),
+    ).message,
+  ).toBe("the document.steps[1].llm_call_count: is not an integer [v1-invalid-llm-call-count]");
+  expect(
+    parseAtifV1(at("0099-01-02T03:04:05Z")).document.trajectories[0]?.steps[0]?.start_time,
+  ).toBe("0099-01-02T03:04:05Z");
+  expect(
+    parseAtifV1(at("2025-12-31T18:59:60-05:00")).document.trajectories[0]?.steps[0]?.start_time,
+  ).toBe("2025-12-31T23:59:60Z");
+  expect(refusal(() => parseAtifV1(at("2026-01-02T10:00:60Z"))).message).toBe(
+    'the document.steps[0].timestamp: "2026-01-02T10:00:60Z" is not an ISO 8601 timestamp [v1-invalid-step]',
+  );
+});
+
+// An offset past 23:59 is not a timezone, and one that folds the instant out of the years 0000 to 9999 names
+// a UTC time RFC 3339 cannot write; normalizing either would move the step in silence.
+test.each(["2026-01-02T10:00:02+99:99", "0000-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])(
+  "a v1 timestamp %s is refused, not normalized",
+  (timestamp) => {
+    const text = readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8").replace(
+      "2026-01-02T10:00:02Z",
+      timestamp,
+    );
+
+    expect(refusal(() => parseAtifV1(text)).message).toBe(
+      `the document.steps[1].timestamp: "${timestamp}" is not an ISO 8601 timestamp [v1-invalid-step]`,
+    );
+  },
+);
+
+test("a v1 document with a byte order mark reads, with the warning the v2 reader also gives", () => {
+  const read = parseAtifV1(`\uFEFF${readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8")}`);
+
+  expect(read.warnings).toEqual([
+    { rule: "reader-stripped-bom", message: "stripped a UTF-8 byte order mark from the document" },
+  ]);
+  expect(writeAtifV2(read.document)).toBe(
+    readFileSync(join(FIXTURES, "text-turn.atif.jsonl"), "utf8"),
+  );
+});
+
+// outside.json sits one level above the two segments, so a resolver without the parent-segment check would
+// find it: the test is red with that check removed and green with it.
+test("a continuation resolves beside the file, BOM and all; a path that leaves the directory stays unresolved", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "verbatim-atif-v1-"));
+
+  try {
+    mkdirSync(join(scratch, "run"));
+    writeFileSync(join(scratch, "run", "first.json"), segment("seg-1", "second.json"));
+    writeFileSync(
+      join(scratch, "run", "second.json"),
+      `\uFEFF${segment("seg-2", "../outside.json")}`,
+    );
+    writeFileSync(join(scratch, "outside.json"), segment("seg-outside", undefined));
+
+    const read = readAtifFile(join(scratch, "run", "first.json"));
+
+    expect(read.format).toBe("v1-minified");
+    expect(
+      read.document.trajectories.map((entry) => [entry.trajectory_id, entry.steps.length]),
+    ).toEqual([["seg-1", 2]]);
+    expect(read.warnings).toEqual([
+      {
+        rule: "reader-stripped-bom",
+        message: 'stripped a UTF-8 byte order mark from "second.json"',
+      },
+      {
+        rule: "migration-unresolved-external-ref",
+        message: 'seg-1: continued_trajectory_ref "../outside.json" did not resolve',
+      },
+    ]);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+// The migration reference copies a v1 value into a v2 integer field only when it is a JSON integer; 1e18 is
+// a float whose digits the writer would refuse as past 2^53 - 1, so it stays in the v1 extension copy.
+test("a compaction token count spelled as a float is not promoted; the copy keeps it and the writer accepts the result", () => {
+  const text = readFileSync(join(FIXTURES, "compaction-step.v1.json"), "utf8").replace(
+    '"tokens_before": 905',
+    '"tokens_before": 1e18',
+  );
+
+  const read = parseAtifV1(text);
+  const step = read.document.trajectories[0]?.steps[2];
+  const copy = step?.extensions?.["com.harborframework.v1"]?.extra as {
+    context_management: { tokens_before: number };
+  };
+
+  expect(step?.compaction).toEqual({
+    trigger: "compaction",
+    boundary: "replace",
+    summary: "Summary: the user asked to keep going; the agent kept working.",
+    tokens_after: 20,
+  });
+  expect(copy.context_management.tokens_before).toBe(1e18);
+  expect(read.warnings).toEqual([
+    {
+      rule: "migration-unpromoted-non-integer",
+      message:
+        "skipped promoting compaction-step step 3 extra.context_management.tokens_before=1e18 to compaction.tokens_before because it is not a non-negative integer literal",
+    },
+  ]);
+  expect(writeAtifV2(read.document)).toBe(
+    readFileSync(join(FIXTURES, "compaction-step.atif.jsonl"), "utf8")
+      .replace('kept working.","tokens_before":905,', 'kept working.",')
+      .replace(
+        '"boundary":"replace","tokens_before":905',
+        '"boundary":"replace","tokens_before":1e+18',
+      ),
+  );
+});
+
+// Aliases are tried in precedence order; one holding a float is named and passed over, and the next wins.
+test("a metrics.extra alias spelled as a float is passed over with a warning and the next alias is promoted", () => {
+  const text = readFileSync(join(FIXTURES, "tool-action.v1.json"), "utf8").replace(
+    '"cached_tokens": 10,',
+    '"cached_tokens": 10, "extra": { "cache_write_tokens": 5.0, "cache_creation_input_tokens": 3 },',
+  );
+
+  const read = parseAtifV1(text);
+  const metrics = read.document.trajectories[0]?.steps[1]?.metrics;
+
+  expect(metrics?.cache_write_tokens).toBe(3);
+  expect(metrics?.extensions).toEqual({
+    "com.harborframework.v1": {
+      extra: { cache_write_tokens: 5, cache_creation_input_tokens: 3 },
+    },
+  });
+  expect(read.warnings).toEqual([
+    {
+      rule: "migration-unpromoted-non-integer",
+      message:
+        "skipped promoting tool-action step 2 metrics.extra.cache_write_tokens=5.0 to cache_write_tokens because it is not a non-negative integer literal",
+    },
+  ]);
+});
+
+// JSON.parse makes "__proto__" an own key like any other; a merge by assignment would run the inherited setter
+// and drop it, so observation extras are merged as data properties.
+test('an observation extra keyed "__proto__" survives the merge into observation_extra', () => {
+  const text = readFileSync(join(FIXTURES, "tool-action.v1.json"), "utf8").replace(
+    '"extra": { "exit_code": 0 }',
+    '"extra": { "exit_code": 0, "__proto__": { "planted": true } }',
+  );
+
+  const written = writeAtifV2(parseAtifV1(text).document);
+
+  expect(written).toContain('"observation_extra":{"exit_code":0,"__proto__":{"planted":true}}');
+});
+
+// An empty trajectory_id names nothing, as an empty legacy session_id names nothing.
+test("a v1 subagent reference with an empty trajectory_id is refused as naming nothing", () => {
+  const text = readFileSync(join(FIXTURES, "subagent-trajectory.v1.json"), "utf8").replace(
+    '{ "trajectory_id": "worker", "extra"',
+    '{ "trajectory_id": "", "extra"',
+  );
+
+  expect(refusal(() => parseAtifV1(text)).message).toMatch(
+    /names neither trajectory_id nor trajectory_path \[v1-invalid-subagent-ref\]/,
+  );
+});

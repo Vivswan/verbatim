@@ -4,11 +4,11 @@ import { expect, test } from "bun:test";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import { AtifError } from "../../../../src/atif/records.ts";
-import { writeAtifV2 } from "../../../../src/atif/write.ts";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { AtifError } from "../../../../src/atif/document/records.ts";
+import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import { read } from "../../../../src/harnesses/example/session/read.ts";
-import { documentWith } from "../fixtures.ts";
+import { documentWith } from "../harness/fixtures.ts";
 
 test("JSON that is not a session file is refused by name", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-read-test-"));

@@ -12,8 +12,8 @@
 // here before a row is built.
 
 import { isDeepStrictEqual } from "node:util";
-import type { Blobs } from "../../../atif/blobs.ts";
-import { UnwritableDocumentError } from "../../../atif/model.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
+import { UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type {
   Action,
   AgentMetadata,
@@ -24,9 +24,9 @@ import type {
   Step,
   Trajectory,
   TrajectoryWithSteps,
-} from "../../../atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/records.ts";
-import { isJsonObject, type JsonObject } from "../../../json.ts";
+} from "../../../atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   allRefused,
   DERIVED_HEADER,
@@ -45,7 +45,7 @@ import {
   trajectoryKeys,
   type UnsupportedField,
   withoutFields,
-} from "../../records.ts";
+} from "../../contract/records.ts";
 import {
   type ApiRequestShapeRow,
   type Attachment,
@@ -60,17 +60,7 @@ import {
   STORE_VERSION,
   type StoreRow,
   type TrajectoryRecord,
-} from "../records.ts";
-import {
-  checkIdentities,
-  DUPLICATE_ROWS,
-  FileUuids,
-  isSidechainOf,
-  type Refused,
-  refusedOf,
-  refuseWhole,
-  underPath,
-} from "./identities.ts";
+} from "../harness/records.ts";
 import {
   BUILT_KEYS,
   blockIdentities,
@@ -81,7 +71,17 @@ import {
   injectedKindOf,
   injectedOf,
   partKindOf,
-} from "./parts.ts";
+} from "../store/parts.ts";
+import {
+  checkIdentities,
+  DUPLICATE_ROWS,
+  FileUuids,
+  isSidechainOf,
+  type Refused,
+  refusedOf,
+  refuseWhole,
+  underPath,
+} from "./identities.ts";
 import { environmentOf, systemInstructionsOf, toolDefinitionOf } from "./read.ts";
 import {
   partRecordFault,

@@ -1,11 +1,11 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
-    "src/cli/main.ts",
+    "src/cli/app/main.ts",
     "src/api/index.ts",
-    "src/sandbox/inside.ts",
-    "src/sandbox/fence/check.ts",
-    "src/harnesses/example/script.ts",
+    "src/sandbox/process/inside.ts",
+    "src/sandbox/fence/control/check.ts",
+    "src/harnesses/example/launch/script.ts",
     "scripts/*.ts",
     "tests/**/*.test.ts"
   ],

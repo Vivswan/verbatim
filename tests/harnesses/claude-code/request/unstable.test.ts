@@ -3,8 +3,8 @@
 // row fails the end-to-end GAPS check, and a place no grammar holds fails the build naming both runs' slices.
 import { expect, test } from "bun:test";
 import { unstableSpan } from "../../../../src/harnesses/claude-code/request/unstable.ts";
-import { gapRows } from "../../../shared/gaps_rows.ts";
-import { vary } from "../../../shared/variation.ts";
+import { gapRows } from "../../../helpers/gaps_rows.ts";
+import { vary } from "../../../helpers/variation.ts";
 
 test.each([
   {

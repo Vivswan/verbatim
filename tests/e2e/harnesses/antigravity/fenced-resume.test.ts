@@ -4,14 +4,18 @@
 // conversation. Without agy on PATH this skips and says so; a fence that cannot be raised fails loudly.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { harness } from "../../../../src/harnesses/antigravity/harness.ts";
-import { launch } from "../../../../src/harnesses/antigravity/launch.ts";
+import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
+import { launch } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import type { Recorded, ScriptedTurn } from "../../../../src/recorder/records.ts";
-import { fenceHolds } from "../../../../src/sandbox/fence/network.ts";
-import { openSandbox } from "../../../../src/sandbox/run.ts";
-import { fixtureDb, profileFixture, withScratch } from "../../../harnesses/antigravity/shared.ts";
+import { fenceHolds } from "../../../../src/sandbox/fence/control/network.ts";
+import { openSandbox } from "../../../../src/sandbox/process/run.ts";
+import {
+  fixtureDb,
+  profileFixture,
+  withScratch,
+} from "../../../harnesses/antigravity/harness/shared.ts";
 
 const MODEL = "example-model";
 const USAGE = {

@@ -1,0 +1,85 @@
+// The action shapes the store cannot hold, each with the path under its step and the words both the writer and
+// the derivation refuse it by. One table, exercised on both paths, so a shape that slips past one of them while the
+// other refuses it shows up. The edited step is the second of the root trajectory: one action, named by its second
+// part. The writer names the path in the one grammar (the root bare); the derivation spells the step's path itself.
+import type { Action, Step } from "../../../../src/atif/document/records.ts";
+
+/**
+ * One refusal: how to derive the offending step from a sound agent step, the path under it, and why; where the
+ * writer names other paths than the derivation (a call whose result has no text goes whole with its marker, and
+ * the step's one call takes its list, the derivation refusing the part), `writer` lists them.
+ */
+export interface Refusal {
+  readonly name: string;
+  readonly edit: (step: Step) => Step;
+  readonly path: string;
+  readonly why: string;
+  readonly writer?: readonly string[];
+}
+
+function withActions(step: Step, edit: (action: Action) => Action): Step {
+  return { ...step, actions: (step.actions ?? []).map(edit) };
+}
+
+/** The shapes refused by path on write and on derive; `step` is an agent step with at least one named action. */
+export const ACTION_REFUSALS: readonly Refusal[] = [
+  {
+    name: "errored without error details",
+    edit: (step) => withActions(step, (action) => ({ ...action, errored: true })),
+    path: "actions[0].errored",
+    why: "the action is marked errored without error details; the store holds none to invent",
+  },
+  {
+    name: "error details with errored false",
+    edit: (step) =>
+      withActions(step, (action) => ({
+        ...action,
+        errored: false,
+        error: { code: "tool.execution", message: "boom" },
+      })),
+    path: "actions[0].errored",
+    why: "an errored flag of false beside an error; the store holds a failed call by its error and gives the flag back as true",
+  },
+  {
+    name: "a non-text result part",
+    edit: (step) =>
+      withActions(step, (action) => ({ ...action, output: [{ type: "data", data: { a: 1 } }] })),
+    path: "actions[0].output[0]",
+    why: 'the store holds text results only, not a result part of type "data"',
+    writer: ["actions", "content[1]"],
+  },
+  {
+    name: "a non-text result part on a failed call",
+    edit: (step) =>
+      withActions(step, (action) => ({
+        ...action,
+        errored: true,
+        error: { code: "tool.execution", message: "boom" },
+        output: [{ type: "data", data: { a: 1 } }],
+      })),
+    path: "actions[0].output[0]",
+    why: 'the store holds text results only, not a result part of type "data"',
+    writer: ["actions[0].output"],
+  },
+  {
+    name: "an action the content never names",
+    edit: (step) => ({
+      ...step,
+      actions: [
+        ...(step.actions ?? []),
+        { action_id: "call_unnamed", name: "glob", arguments: { pattern: "*" } },
+      ],
+    }),
+    path: "actions[1]",
+    why: "it has no part in the step's content; the store places a call by its part, so an unnamed call has no position",
+  },
+  {
+    name: "a content part naming an action the step lacks",
+    edit: (step) => ({
+      ...step,
+      content: [...(step.content ?? []), { type: "action", action_id: "call_absent" }],
+    }),
+    path: "content[2]",
+    why: "it names action call_absent, which the step does not carry",
+  },
+];

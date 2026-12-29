@@ -9,8 +9,8 @@
 // found for it; GAPS `atif-fields` lists the rest. Every path named is one the CLI can drop, and no path is named
 // under a record refused whole, so a document stripped of what one refusal named is never refused again.
 
-import type { Blobs } from "../../../atif/blobs.ts";
-import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/model.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
+import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type {
   Action,
   AgentMetadata,
@@ -22,8 +22,8 @@ import type {
   StepMetrics,
   StepSource,
   TrajectoryWithSteps,
-} from "../../../atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
+} from "../../../atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import {
   allRefused,
   DERIVED_HEADER,
@@ -42,7 +42,7 @@ import {
   trajectoryKeys,
   type UnsupportedField,
   withoutFields,
-} from "../../records.ts";
+} from "../../contract/records.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -50,17 +50,8 @@ import type {
   PartExtension,
   StepExtension,
   TrajectoryExtension,
-} from "../records.ts";
-import { HARNESS_NAME } from "../records.ts";
-import {
-  assignmentsOf,
-  type Holder,
-  ITEM_INDEX,
-  ITEM_SHIFT,
-  keptItemsOf,
-  UNEXPRESSED_ITEM,
-  unrecorded,
-} from "./assignments.ts";
+} from "../harness/records.ts";
+import { HARNESS_NAME } from "../harness/records.ts";
 import {
   attachedUsageLines,
   inputTexts,
@@ -71,7 +62,16 @@ import {
   planLines,
   slotTime,
   writesTurnContext,
-} from "./plan.ts";
+} from "../store/plan.ts";
+import {
+  assignmentsOf,
+  type Holder,
+  ITEM_INDEX,
+  ITEM_SHIFT,
+  keptItemsOf,
+  UNEXPRESSED_ITEM,
+  unrecorded,
+} from "./assignments.ts";
 import { type RecordKind, recordFault } from "./retained.ts";
 import {
   blockKind,

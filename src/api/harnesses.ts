@@ -8,20 +8,20 @@ import {
   type HarnessRef,
   type Harness as Plugin,
   printHarnessRef,
-} from "../harnesses/records.ts";
-import { HARNESSES } from "../harnesses/registry.ts";
-import { buildProfile } from "../profile/build.ts";
-import { temporaryBinary } from "../profile/prefetch.ts";
-import { cacheRoot, type Profile } from "../profile/records.ts";
+} from "../harnesses/contract/records.ts";
+import { HARNESSES } from "../harnesses/contract/registry.ts";
+import { buildProfile } from "../profile/build/build.ts";
+import { temporaryBinary } from "../profile/build/prefetch.ts";
+import { cacheRoot, type Profile } from "../profile/store/records.ts";
 import {
   keptVersions,
   MissingProfileError,
   readProfile,
   storedVersions,
   writeProfile,
-} from "../profile/store.ts";
+} from "../profile/store/store.ts";
 import type { HarnessId } from "../request/records.ts";
-import type { FenceChoice } from "../sandbox/fence/records.ts";
+import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 
 /** A line of progress an operation reports while it runs: a binary fetched, a profile built on first use. */
 export type Notice = (line: string) => void;

@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { readAtifFile } from "../../../../src/atif/read.ts";
+import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import {
@@ -13,13 +13,17 @@ import {
   reassemble,
   requestIndexOf,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
-import { messageHash } from "../../../../src/harnesses/claude-code/session/hash.ts";
 import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import type { Placement, SessionDocument, Turn } from "../../../../src/harnesses/records.ts";
-import type { SlotValues } from "../../../../src/profile/records.ts";
-import { localDate } from "../../../../src/profile/slots.ts";
-import { anthropic } from "../../../../src/request/dialects/anthropic.ts";
+import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
+import type {
+  Placement,
+  SessionDocument,
+  Turn,
+} from "../../../../src/harnesses/contract/records.ts";
+import { localDate } from "../../../../src/profile/measure/slots.ts";
+import type { SlotValues } from "../../../../src/profile/store/records.ts";
+import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
 import {
   FOREIGN_ATIF,
@@ -29,7 +33,7 @@ import {
   WORKSPACE,
   withScratch,
   writeChecked,
-} from "../fixtures.ts";
+} from "../harness/fixtures.ts";
 
 // The derive as the CLI calls it: the profile filled by the profile module for the placement, the caller's fixed
 // slot values beside it.

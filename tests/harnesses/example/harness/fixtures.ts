@@ -1,0 +1,163 @@
+// What the example harness's tests share, all hand-authored: a profile that captures the script's framing, with
+// the live bodies a probe of it would have kept; a document with one trajectory; the scripted turns the recorder
+// answers with; and the requests a requests.jsonl holds.
+
+import { readFileSync } from "node:fs";
+import {
+  ATIF_SCHEMA_VERSION,
+  type AtifTrajectory,
+  type Step,
+} from "../../../../src/atif/document/records.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import {
+  EXAMPLE_COMPACTION_PROMPT,
+  EXAMPLE_NAME,
+  EXAMPLE_PROMPT,
+  EXAMPLE_TOOLS,
+  EXAMPLE_VERSION,
+} from "../../../../src/harnesses/example/harness/records.ts";
+import {
+  type LiveRequests,
+  type Profile,
+  profileOf,
+} from "../../../../src/profile/store/records.ts";
+import type { Recorded, ScriptedTurn } from "../../../../src/recorder/records.ts";
+import type { Metrics, Request } from "../../../../src/request/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+
+/** The model every test's document names. */
+export const MODEL = "example-model";
+
+/** The session id every test's document carries. */
+export const SESSION_ID = "sess-example";
+
+/** The usage every scripted turn reports; the example's tests do not look at it. */
+export const USAGE: Metrics = {
+  input_tokens: 10,
+  output_tokens: 2,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+  reasoning_tokens: 0,
+};
+
+// The wire the script puts its one tool on, written by hand from the Anthropic Messages tool shape; the live
+// comparison in the sandbox tests is what proves it is what the script sends.
+const LIVE_TOOLS: readonly JsonObject[] = [
+  {
+    name: "read_file",
+    description: "Read a text file by its path under the workspace.",
+    input_schema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+];
+
+/** The live bodies a probe of the bare suite would keep: a user turn and a compaction, the model as its marker. */
+export const LIVE_REQUESTS: LiveRequests = {
+  turn: {
+    model: "{model}",
+    max_tokens: 1024,
+    system: EXAMPLE_PROMPT,
+    tools: LIVE_TOOLS,
+    messages: [{ role: "user", content: "Say hello." }],
+  },
+  compact: {
+    model: "{model}",
+    max_tokens: 1024,
+    system: EXAMPLE_PROMPT,
+    tools: LIVE_TOOLS,
+    messages: [{ role: "user", content: EXAMPLE_COMPACTION_PROMPT }],
+  },
+};
+
+/** A turn that says `text` and stops. */
+export function textTurn(text: string): ScriptedTurn {
+  return { text, tool_calls: [], stop: "end_turn", usage: USAGE };
+}
+
+/** A turn that calls read_file on `path` under the id call_1 and stops for the tool. */
+export function readFileTurn(path: string): ScriptedTurn {
+  return {
+    text: "Reading it.",
+    tool_calls: [{ id: "call_1", name: "read_file", arguments: { path } }],
+    stop: "tool_use",
+    usage: USAGE,
+  };
+}
+
+/** A profile that captured the script's framing from the bare suite, with `request` as the live bodies kept. */
+export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
+  return profileOf(
+    {
+      harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
+      binary: "script.ts",
+      os: "linux 6.0",
+      built_at: "2026-01-02T00:00:00Z",
+      probe_digest: "sha256:0",
+      fence: "none",
+      prompt: { text: EXAMPLE_PROMPT, slots: [], unstable: [] },
+      tools: EXAMPLE_TOOLS,
+      wrapping: {
+        first_turn_prefix: [],
+        first_turn_suffix: [],
+        tool_result: { prefix: "", suffix: "" },
+        compaction_prompt: EXAMPLE_COMPACTION_PROMPT,
+      },
+      request,
+      exemplars: {},
+      side_calls: [],
+    },
+    { slots: [], unstable: [], open: [], unverified: [] },
+  );
+}
+
+/** A document with one session and one trajectory holding `steps`, naming `model`, or no model for null. */
+export function documentWith(steps: readonly Step[], model: string | null = MODEL): AtifTrajectory {
+  const agent =
+    model === null ? { name: "example-agent" } : { name: "example-agent", model: { name: model } };
+
+  return {
+    meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
+    sessions: [{ type: "session", session_id: SESSION_ID, session: {} }],
+    trajectories: [
+      {
+        type: "trajectory",
+        session_id: SESSION_ID,
+        trajectory_id: "traj-example",
+        trajectory: { agent },
+        steps,
+      },
+    ],
+    extensions: [],
+  };
+}
+
+/** A session document over `documentWith`'s trajectory, with no blobs. */
+export function sessionWith(steps: readonly Step[], model: string | null = MODEL): SessionDocument {
+  return { trajectory: documentWith(steps, model), blobs: new Map() };
+}
+
+/** Every record a requests.jsonl holds, in arrival order. */
+export function recordedCalls(log: string): Recorded[] {
+  return readFileSync(log, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line));
+}
+
+/**
+ * The parsed request of every call in a requests.jsonl, each of which must have got a scripted turn.
+ *
+ * @throws {Error} a call got anything but a scripted turn
+ */
+export function scriptedRequests(log: string): Request[] {
+  return recordedCalls(log).map((call) => {
+    if (call.answer !== "scripted") {
+      throw new Error(`a call was answered ${call.answer}, not scripted: ${call.body}`);
+    }
+
+    return call.request;
+  });
+}

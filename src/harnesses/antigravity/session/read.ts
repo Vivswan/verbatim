@@ -19,19 +19,22 @@ import type {
   TextPart,
   Trajectory,
   TrajectoryWithSteps,
-} from "../../../atif/records.ts";
-import { ATIF_SCHEMA_VERSION, VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
-import type { Mutable } from "../../../atif/util.ts";
-import { isPresent } from "../../../fs.ts";
-import { isJsonObject, type JsonObject } from "../../../json.ts";
-import type { SessionDocument } from "../../records.ts";
+} from "../../../atif/document/records.ts";
+import {
+  ATIF_SCHEMA_VERSION,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../atif/document/records.ts";
+import type { Mutable } from "../../../atif/document/util.ts";
+import { isPresent } from "../../../shared/fs.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import type { SessionDocument } from "../../contract/records.ts";
 import type {
   Conversation,
   ErrorDetails,
   StepPayload,
   StoredStep,
   StoredToolCall,
-} from "../records.ts";
+} from "../harness/records.ts";
 import {
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,
@@ -39,9 +42,9 @@ import {
   STEP_STATUS,
   STEP_TYPE,
   STORE_VERSION,
-} from "../records.ts";
+} from "../harness/records.ts";
+import { readConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
-import { readConversation } from "./store.ts";
 import { timestampToIso } from "./util.ts";
 
 const SOURCE_OF: Readonly<Record<string, StepSource>> = {

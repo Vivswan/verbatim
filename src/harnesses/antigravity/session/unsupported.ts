@@ -15,7 +15,7 @@
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe } from "@thi.ng/paths";
-import { rootTrajectory } from "../../../atif/model.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -25,11 +25,11 @@ import type {
   Step,
   Trajectory,
   TrajectoryWithSteps,
-} from "../../../atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/records.ts";
-import { compareTimestamps } from "../../../atif/util.ts";
-import { messageOf } from "../../../error.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../json.ts";
+} from "../../../atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
+import { compareTimestamps } from "../../../atif/document/util.ts";
+import { messageOf } from "../../../shared/error.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   allRefused,
   DERIVED_HEADER,
@@ -50,7 +50,7 @@ import {
   trajectoryKeys,
   type UnsupportedField,
   withoutFields,
-} from "../../records.ts";
+} from "../../contract/records.ts";
 import {
   type Conversation,
   HARNESS_NAME,
@@ -63,13 +63,13 @@ import {
   STORE_VERSION,
   type StoredStep,
   type TrajectoryMetadata,
-} from "../records.ts";
-import { differences } from "./difference.ts";
+} from "../harness/records.ts";
+import { differences } from "../store/difference.ts";
+import { headerRecordFault, stepRecordFault } from "../store/record-schema.ts";
+import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import { stepsOf } from "./read.ts";
-import { headerRecordFault, stepRecordFault } from "./record-schema.ts";
 import { storedStepsOf, wiredSteps } from "./render.ts";
 import { storedRecord, unchangedHeader, unchangedSinceRead } from "./retained.ts";
-import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "./schema.ts";
 import { isoToTimestamp, ran, timestampToIso } from "./util.ts";
 
 /** The enum a stop reason must name. */

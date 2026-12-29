@@ -9,8 +9,8 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { isMissing, isPresent } from "../../../fs.ts";
-import { PROJECTS_DIR, SESSION_ID_GRAMMAR, SESSION_SUFFIX } from "../records.ts";
+import { isMissing, isPresent } from "../../../shared/fs.ts";
+import { PROJECTS_DIR, SESSION_ID_GRAMMAR, SESSION_SUFFIX } from "../harness/records.ts";
 
 const NOT_ALPHANUMERIC = /[^A-Za-z0-9]/g;
 const SLUG_LIMIT = 200;

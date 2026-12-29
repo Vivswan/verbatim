@@ -1,0 +1,389 @@
+// Shared by the three dialects: a reader that takes typed values off a wire object and hands back the keys it did
+// not take (the extras), a writer that puts the neutral fields over the extras, the rule for a provider spelling
+// kept for fidelity, the content and arguments spellings every provider shares, and the data URL form two
+// providers use for an inline image.
+import { isDeepStrictEqual } from "node:util";
+import { isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts";
+import type { Extras, ImageSource, Metrics, Part, Role, TextPart } from "./records.ts";
+
+const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
+
+/**
+ * A run of consecutive content parts, or one part of another kind, in the order the message holds them; a part of
+ * another kind is what separates one run from the next.
+ */
+export type PartRun<C extends Part> =
+  | { readonly kind: "run"; readonly parts: readonly C[] }
+  | { readonly kind: "part"; readonly part: Part };
+
+/** The wire key names of one OpenAI usage object: the two counts and the two detail objects under them. */
+export interface UsageKeys {
+  readonly input: string;
+  readonly output: string;
+  readonly inputDetails: string;
+  readonly outputDetails: string;
+}
+
+/**
+ * Typed reads off one wire object. A read consumes its key; `rest()` is every key no read consumed. A null under an
+ * optional key reads as absent and is not consumed, so it stays in the extras and render reproduces it.
+ */
+export class WireReader {
+  readonly #object: JsonObject;
+  readonly #context: string;
+  readonly #consumed = new Set<string>();
+
+  constructor(value: unknown, context: string) {
+    if (!isJsonObject(value)) throw new Error(`${context}: expected an object`);
+
+    this.#object = value;
+    this.#context = context;
+  }
+
+  /** Marks keys as consumed without reading them: discriminators the neutral kind already carries. */
+  skip(...keys: readonly string[]): void {
+    for (const key of keys) this.#consumed.add(key);
+  }
+
+  #present(key: string): boolean {
+    return this.#object[key] !== undefined && this.#object[key] !== null;
+  }
+
+  /** The value under key, left unconsumed: for choosing how to read it. */
+  peek(key: string): JsonValue | undefined {
+    return this.#object[key];
+  }
+
+  /** The value under key, consumed as is. */
+  value(key: string): JsonValue | undefined {
+    this.#consumed.add(key);
+    return this.#object[key];
+  }
+
+  /** The string under a required key. */
+  string(key: string): string {
+    const value = this.value(key);
+    if (typeof value !== "string") throw new Error(`${this.#context}: ${key} must be a string`);
+
+    return value;
+  }
+
+  /** The number under a required key. */
+  number(key: string): number {
+    const value = this.value(key);
+    if (typeof value !== "number") throw new Error(`${this.#context}: ${key} must be a number`);
+
+    return value;
+  }
+
+  /** The string under an optional key, or none when absent or null. */
+  optionalString(key: string): string | undefined {
+    if (!this.#present(key)) return undefined;
+
+    return this.string(key);
+  }
+
+  /** The number under an optional key, or none when absent or null. */
+  optionalNumber(key: string): number | undefined {
+    if (!this.#present(key)) return undefined;
+
+    return this.number(key);
+  }
+
+  /** The boolean under an optional key, or none when absent or null. */
+  optionalBoolean(key: string): boolean | undefined {
+    if (!this.#present(key)) return undefined;
+
+    const value = this.value(key);
+    if (typeof value !== "boolean") throw new Error(`${this.#context}: ${key} must be a boolean`);
+
+    return value;
+  }
+
+  /** The object under a required key. */
+  object(key: string): JsonObject {
+    const value = this.value(key);
+    if (!isJsonObject(value)) throw new Error(`${this.#context}: ${key} must be an object`);
+
+    return value;
+  }
+
+  /** The object under an optional key, or none when absent or null. */
+  optionalObject(key: string): JsonObject | undefined {
+    if (!this.#present(key)) return undefined;
+
+    return this.object(key);
+  }
+
+  /** The list under a required key; absent, null, or anything but a list refuses. */
+  requiredList(key: string): readonly JsonValue[] {
+    const value = this.value(key);
+    if (!Array.isArray(value)) throw new Error(`${this.#context}: ${key} must be a list`);
+
+    return value;
+  }
+
+  /** The list under an optional key, or none when absent or null; an empty list is a list. */
+  optionalList(key: string): readonly JsonValue[] | undefined {
+    if (!this.#present(key)) return undefined;
+
+    return this.requiredList(key);
+  }
+
+  /**
+   * The list under an optional key the record has no place to mark present-and-empty: an empty one stays in the
+   * extras, which render writes only where the record puts nothing.
+   */
+  listOrExtra(key: string): readonly JsonValue[] {
+    const value = this.peek(key);
+    if (value === undefined || value === null) return [];
+
+    if (!Array.isArray(value)) throw new Error(`${this.#context}: ${key} must be a list`);
+
+    if (value.length > 0) this.#consumed.add(key);
+
+    return value;
+  }
+
+  /** Every key no read consumed, in wire order; built from entries so an own "__proto__" key survives. */
+  rest(): Extras {
+    return Object.fromEntries(
+      Object.entries(this.#object).filter(([key]) => !this.#consumed.has(key)),
+    );
+  }
+}
+
+/** The side a provider role speaks for: assistant, or user for every other role. */
+function neutralRoleOf(role: string): Role {
+  return role === "assistant" ? "assistant" : "user";
+}
+
+/** The neutral role of a wire message; a role outside the neutral pair reads as user and stays in the extras. */
+export function neutralRole(read: WireReader): Role {
+  const role = read.peek("role");
+  if (typeof role !== "string") throw new Error("message: role must be a string");
+
+  if (role !== "user" && role !== "assistant") return "user";
+
+  read.skip("role");
+
+  return role;
+}
+
+/** The value under key taken out of the extras, and the extras without it. */
+export function takeExtra(
+  extras: Extras | undefined,
+  key: string,
+): [JsonValue | undefined, Extras] {
+  const { [key]: value, ...rest } = extras ?? {};
+
+  return [value, rest];
+}
+
+/**
+ * A provider spelling kept in the extras under key, taken out of them: returned while it still reads as the current
+ * neutral value by `agrees`, else none, so a caller's edit of the neutral field wins over the spelling.
+ */
+export function takeRetained(
+  extras: Extras | undefined,
+  key: string,
+  agrees: (kept: JsonValue) => boolean,
+): [JsonValue | undefined, Extras] {
+  const [kept, rest] = takeExtra(extras, key);
+  if (kept === undefined || !agrees(kept)) return [undefined, rest];
+
+  return [kept, rest];
+}
+
+/** The role to write for a message: the provider's own while it still speaks for the neutral role, else that role. */
+export function takeRole(extras: Extras | undefined, role: Role): [string, Extras] {
+  const [kept, rest] = takeRetained(
+    extras,
+    "role",
+    (value) => typeof value === "string" && neutralRoleOf(value) === role,
+  );
+
+  return [typeof kept === "string" ? kept : role, rest];
+}
+
+/** The outer rest with the inner object's rest nested under its key, so render can put each key back where it was. */
+export function nestedRest(outer: WireReader, key: string, inner: WireReader): Extras {
+  const innerRest = inner.rest();
+  if (Object.keys(innerRest).length === 0) return outer.rest();
+
+  return { ...outer.rest(), [key]: innerRest };
+}
+
+/** The extras nested under key, and the others, for render to spread at their two levels. */
+export function splitExtras(extras: Extras | undefined, key: string): [Extras, Extras] {
+  const [inner, outer] = takeExtra(extras, key);
+  if (!isJsonObject(inner)) return [{}, extras ?? {}];
+
+  return [inner, outer];
+}
+
+/** Whether the record carries any extras; `withExtras` never attaches an empty object, and this is the one check. */
+export function hasExtras(record: { readonly extras?: Extras }): boolean {
+  return record.extras !== undefined && Object.keys(record.extras).length > 0;
+}
+
+/** The extras, then the fields with undefined ones dropped written over them, so a field a caller set wins. */
+export function wire(
+  fields: Readonly<Record<string, JsonValue | undefined>>,
+  extras: Extras = {},
+): JsonObject {
+  const defined = Object.entries(fields).filter(
+    (entry): entry is [string, JsonValue] => entry[1] !== undefined,
+  );
+
+  return { ...extras, ...Object.fromEntries(defined) };
+}
+
+/** The record with its undefined fields dropped, so an absent optional never shows as a key. */
+export function compact<T extends object>(record: T): T {
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined)) as T;
+}
+
+/** The content under a required key: bare text as one text part, or a list of blocks each read by parseBlock. */
+export function requiredContent<T>(
+  read: WireReader,
+  key: string,
+  parseBlock: (block: JsonValue) => T,
+): readonly (T | TextPart)[] {
+  if (typeof read.peek(key) === "string") return [{ type: "text", text: read.string(key) }];
+
+  return read.requiredList(key).map(parseBlock);
+}
+
+/** The content under an optional key, or none when absent or null. */
+export function optionalContent<T>(
+  read: WireReader,
+  key: string,
+  parseBlock: (block: JsonValue) => T,
+): readonly (T | TextPart)[] | undefined {
+  if (typeof read.peek(key) === "string") return [{ type: "text", text: read.string(key) }];
+
+  return read.optionalList(key)?.map(parseBlock);
+}
+
+/** A tool call's arguments as the object their JSON text encodes; the text itself stays with the extras. */
+export function parseArguments(text: JsonValue | undefined, context: string): JsonObject {
+  if (typeof text !== "string") throw new Error(`${context}: arguments must be JSON text`);
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${context}: arguments are not JSON`);
+  }
+
+  if (!isJsonObject(parsed)) throw new Error(`${context}: arguments must encode an object`);
+
+  return parsed;
+}
+
+function encodes(text: string, arguments_: JsonObject): boolean {
+  try {
+    return isDeepStrictEqual(JSON.parse(text), arguments_);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The arguments as JSON text, and the extras without the kept text: the provider's own text while it still encodes
+ * the arguments, since a fresh encoding would lose its spacing and any integer past 2^53; a fresh encoding when the
+ * part was built or changed.
+ */
+export function argumentsText(
+  arguments_: JsonObject,
+  extras: Extras | undefined,
+): [string, Extras] {
+  const [kept, rest] = takeRetained(
+    extras,
+    "arguments",
+    (value) => typeof value === "string" && encodes(value, arguments_),
+  );
+
+  return [typeof kept === "string" ? kept : JSON.stringify(arguments_), rest];
+}
+
+/** A data URL becomes inline base64 with its media type; any other URL stays a reference. */
+export function imageSourceFromUrl(url: string): ImageSource {
+  const [, media_type, data] = DATA_URL.exec(url) ?? [];
+  if (media_type === undefined || data === undefined) return { kind: "url", url };
+
+  return { kind: "base64", media_type, data };
+}
+
+/** The image as the URL form two providers take: a data URL for inline base64, the reference as is. */
+export function urlFromImageSource(source: ImageSource): string {
+  if (source.kind === "url") return source.url;
+
+  return `data:${source.media_type};base64,${source.data}`;
+}
+
+/** The text of a content that is one text part carrying nothing else: the one a provider also spells as a bare string. */
+export function bareText(parts: readonly Part[]): string | undefined {
+  const [only] = parts;
+  if (parts.length !== 1 || only === undefined || only.type !== "text") return undefined;
+
+  if (hasExtras(only)) return undefined;
+
+  return only.text;
+}
+
+/** The parts grouped into runs of content parts, every other part standing alone, in order. */
+export function partRuns<C extends Part>(
+  parts: readonly Part[],
+  isContent: (part: Part) => part is C,
+): PartRun<C>[] {
+  const runs: PartRun<C>[] = [];
+  let pending: C[] = [];
+  for (const part of parts) {
+    if (isContent(part)) {
+      pending.push(part);
+      continue;
+    }
+
+    if (pending.length > 0) {
+      runs.push({ kind: "run", parts: pending });
+      pending = [];
+    }
+
+    runs.push({ kind: "part", part });
+  }
+
+  if (pending.length > 0) runs.push({ kind: "run", parts: pending });
+
+  return runs;
+}
+
+/** The metrics of an OpenAI usage object read under the given keys; a missing detail count reads as zero. */
+export function parseOpenaiUsage(value: unknown, keys: UsageKeys): Metrics {
+  const read = new WireReader(value, "usage");
+  const input = new WireReader(read.optionalObject(keys.inputDetails) ?? {}, "usage");
+  const output = new WireReader(read.optionalObject(keys.outputDetails) ?? {}, "usage");
+
+  return {
+    input_tokens: read.number(keys.input),
+    output_tokens: read.number(keys.output),
+    cache_read_tokens: input.optionalNumber("cached_tokens") ?? 0,
+    cache_write_tokens: input.optionalNumber("cache_write_tokens") ?? 0,
+    reasoning_tokens: output.optionalNumber("reasoning_tokens") ?? 0,
+  };
+}
+
+/** The OpenAI usage object under the given keys, in its full shape: Metrics carries no extras to reproduce a sparser one. */
+export function renderOpenaiUsage(metrics: Metrics, keys: UsageKeys): JsonObject {
+  return {
+    [keys.input]: metrics.input_tokens,
+    [keys.output]: metrics.output_tokens,
+    total_tokens: metrics.input_tokens + metrics.output_tokens,
+    [keys.inputDetails]: {
+      cached_tokens: metrics.cache_read_tokens,
+      cache_write_tokens: metrics.cache_write_tokens,
+    },
+    [keys.outputDetails]: { reasoning_tokens: metrics.reasoning_tokens },
+  };
+}

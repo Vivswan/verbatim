@@ -25,7 +25,7 @@ runs:
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 24
-    # dist/cli.js reads the version from the package.json beside it (src/version.ts), so the last line fails the job
+    # dist/cli.js reads the version from the package.json beside it (src/shared/version.ts), so the last line fails the job
     # when the CLI announces any version but the one about to be published.
     - shell: bash
       env:

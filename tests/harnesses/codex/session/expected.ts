@@ -2,9 +2,9 @@
 // refused by, rule by rule, from the ATIF shapes and the store's tables alone (GAPS `atif-fields`). write.test.ts
 // edits every fixture every way the schema allows and holds the writer's refusal to this list.
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
-import type { Blobs } from "../../../../src/atif/blobs.ts";
-import { dataUrlOf, isMediaType } from "../../../../src/atif/data-url.ts";
-import { rootTrajectory } from "../../../../src/atif/model.ts";
+import type { Blobs } from "../../../../src/atif/document/blobs.ts";
+import { dataUrlOf, isMediaType } from "../../../../src/atif/document/data-url.ts";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -14,8 +14,8 @@ import {
   type Step,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../../src/atif/records.ts";
-import { parseTimestamp, utcMs } from "../../../../src/atif/util.ts";
+} from "../../../../src/atif/document/records.ts";
+import { parseTimestamp, utcMs } from "../../../../src/atif/document/util.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -24,8 +24,10 @@ import type {
   PartExtension,
   StepExtension,
   TrajectoryExtension,
-} from "../../../../src/harnesses/codex/records.ts";
-import extension from "../../../../src/harnesses/codex/session/extension.schema.json" with {
+} from "../../../../src/harnesses/codex/harness/records.ts";
+import { recordWritten } from "../../../../src/harnesses/codex/session/unsupported.ts";
+import { blockKind } from "../../../../src/harnesses/codex/session/util.ts";
+import extension from "../../../../src/harnesses/codex/store/extension.schema.json" with {
   type: "json",
 };
 import {
@@ -37,12 +39,10 @@ import {
   planLines,
   slotTime,
   writesTurnContext,
-} from "../../../../src/harnesses/codex/session/plan.ts";
-import rollout from "../../../../src/harnesses/codex/session/rollout.schema.json" with {
+} from "../../../../src/harnesses/codex/store/plan.ts";
+import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" with {
   type: "json",
 };
-import { recordWritten } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { blockKind } from "../../../../src/harnesses/codex/session/util.ts";
 import {
   type FieldKey,
   fieldKeys,
@@ -53,9 +53,9 @@ import {
   type SessionDocument,
   type UnsupportedField,
   withoutFields,
-} from "../../../../src/harnesses/records.ts";
-import { isJsonObject } from "../../../../src/json.ts";
-import { derivedMismatches, derivedOf } from "../../derived.ts";
+} from "../../../../src/harnesses/contract/records.ts";
+import { isJsonObject } from "../../../../src/shared/json.ts";
+import { derivedMismatches, derivedOf } from "../../contract/derived.ts";
 
 export type AtifClass = "carried" | "refused" | "own" | "derived";
 

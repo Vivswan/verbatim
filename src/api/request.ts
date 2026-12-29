@@ -3,15 +3,17 @@
 // runs both and returns what remains between them.
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { modelOf, rootTrajectory } from "../atif/model.ts";
-import { readAtifFile } from "../atif/read.ts";
-import type { Placement, Harness as Plugin, SessionDocument, Turn } from "../harnesses/records.ts";
-import { printHarnessRef } from "../harnesses/records.ts";
-import type { JsonObject } from "../json.ts";
-import { fetchForFence } from "../profile/build.ts";
-import { compareRequests, type Remainder } from "../profile/compare.ts";
-import { runTurn, SUMMARY_TURN } from "../profile/probe/run.ts";
-import type { Profile } from "../profile/records.ts";
+import { modelOf, rootTrajectory } from "../atif/document/model.ts";
+import { readAtifFile } from "../atif/v2/read.ts";
+import type {
+  Placement,
+  Harness as Plugin,
+  SessionDocument,
+  Turn,
+} from "../harnesses/contract/records.ts";
+import { printHarnessRef } from "../harnesses/contract/records.ts";
+import { fetchForFence } from "../profile/build/build.ts";
+import { compareRequests, type Remainder } from "../profile/measure/compare.ts";
 import {
   fillProfile,
   fillPrompt,
@@ -19,11 +21,14 @@ import {
   rendererOf,
   type SlotValues,
   slotValues,
-} from "../profile/slots.ts";
-import { DIALECTS } from "../request/dialects/dialects.ts";
+} from "../profile/measure/slots.ts";
+import { runTurn, SUMMARY_TURN } from "../profile/probe/runner/run.ts";
+import type { Profile } from "../profile/store/records.ts";
+import { DIALECTS } from "../request/dialects.ts";
 import type { DialectName, HarnessId, Request } from "../request/records.ts";
-import type { FenceChoice } from "../sandbox/fence/records.ts";
-import { openSandbox } from "../sandbox/run.ts";
+import type { FenceChoice } from "../sandbox/fence/select/records.ts";
+import { openSandbox } from "../sandbox/process/run.ts";
+import type { JsonObject } from "../shared/json.ts";
 import { sessionOf } from "./atif.ts";
 import {
   harnessId,

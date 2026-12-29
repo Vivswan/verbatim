@@ -6,8 +6,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { MediaPart, Step, TextPart } from "../../../../src/atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/records.ts";
+import type { MediaPart, Step, TextPart } from "../../../../src/atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -15,11 +15,11 @@ import type {
   ReasoningTextPart,
   StepExtension,
   TrajectoryExtension,
-} from "../../../../src/harnesses/codex/records.ts";
+} from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import type { SessionDocument } from "../../../../src/harnesses/records.ts";
-import { PROFILE, WORKSPACE } from "./fixtures.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { PROFILE, WORKSPACE } from "../harness/fixtures.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const META_LINE =

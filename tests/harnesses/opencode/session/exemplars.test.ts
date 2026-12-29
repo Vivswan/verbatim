@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exemplars } from "../../../../src/harnesses/opencode/session/exemplars.ts";
-import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "./store.ts";
+import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
 
 test("every row kind of the probe session comes back blanked, with the schema beside it", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-exemplars-"));

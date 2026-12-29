@@ -5,10 +5,15 @@
 // carries the harness's own request index, which names each sent message by hash; the composition is hashed the
 // same way so the index resolves against it and the two are checked to agree.
 
-import type { Blobs } from "../../../atif/blobs.ts";
-import type { Action, ContentPart, Step, TrajectoryWithSteps } from "../../../atif/records.ts";
-import { verbatimExtension } from "../../../atif/records.ts";
-import { isJsonObject } from "../../../json.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
+import type {
+  Action,
+  ContentPart,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
+import { isJsonObject } from "../../../shared/json.ts";
 import type {
   ApiRequestBlobRow,
   ApiRequestRow,
@@ -18,9 +23,9 @@ import type {
   RowRecord,
   StoreRow,
   TrajectoryRecord,
-} from "../records.ts";
-import { messageHash } from "../session/hash.ts";
-import { contentOfParts, responseBlocks } from "../session/parts.ts";
+} from "../harness/records.ts";
+import { messageHash } from "../store/hash.ts";
+import { contentOfParts, responseBlocks } from "../store/parts.ts";
 import { unwrapped } from "./blocks.ts";
 
 const TEXT = "text";

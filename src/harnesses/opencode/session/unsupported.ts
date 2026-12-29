@@ -8,7 +8,7 @@
 // before anything is named or created.
 
 import { isDeepStrictEqual } from "node:util";
-import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
+import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -22,8 +22,8 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../atif/records.ts";
-import { isJsonObject } from "../../../json.ts";
+} from "../../../atif/document/records.ts";
+import { isJsonObject } from "../../../shared/json.ts";
 import {
   allRefused,
   DERIVED_HEADER,
@@ -43,7 +43,7 @@ import {
   type UnsupportedField,
   withoutDescendants,
   withoutFields,
-} from "../../records.ts";
+} from "../../contract/records.ts";
 import {
   absentAction,
   attachmentIdentity,
@@ -75,8 +75,8 @@ import {
   uncarriedValue,
   unfinishedAs,
   ZERO_AS_ABSENT,
-} from "../records.ts";
-import { type RecordKind, recordFault } from "./record-schema.ts";
+} from "../harness/records.ts";
+import { type RecordKind, recordFault } from "../store/record-schema.ts";
 
 type Out = UnsupportedField[];
 

@@ -4,9 +4,9 @@
 // would spell otherwise voids it. A record that fails names its first fault; the walk refuses it whole.
 
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
-import { type LeafWalk, refuseLeaves, type UnsupportedField } from "../../records.ts";
-import extension from "./extension.schema.json" with { type: "json" };
-import rollout from "./rollout.schema.json" with { type: "json" };
+import { type LeafWalk, refuseLeaves, type UnsupportedField } from "../../contract/records.ts";
+import extension from "../store/extension.schema.json" with { type: "json" };
+import rollout from "../store/rollout.schema.json" with { type: "json" };
 
 // The shared leaf walk over a retained record, under the payload root: every leaf and key held to what JSON gives
 // back as given, each place spelled dotted for the fault.

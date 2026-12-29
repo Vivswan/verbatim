@@ -9,24 +9,24 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import type { Blobs } from "../../../atif/blobs.ts";
-import { rootTrajectory } from "../../../atif/model.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
   type Step,
   type TrajectoryWithSteps,
   verbatimExtension,
-} from "../../../atif/records.ts";
+} from "../../../atif/document/records.ts";
+import type { Profile } from "../../../profile/store/records.ts";
+import { anthropic } from "../../../request/anthropic.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   refusalOf,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
-} from "../../../harnesses/records.ts";
-import { isJsonObject, type JsonObject } from "../../../json.ts";
-import type { Profile } from "../../../profile/records.ts";
-import { anthropic } from "../../../request/dialects/anthropic.ts";
+} from "../../contract/records.ts";
 import {
   type ApiRequestRow,
   ASSISTANT_ROW_FIELDS,
@@ -48,10 +48,9 @@ import {
   SUBAGENT_META_SUFFIX,
   type SubagentMeta,
   type TrajectoryRecord,
-} from "../records.ts";
+} from "../harness/records.ts";
 import { composeMessages } from "../request/wire.ts";
-import { type HashedMessage, messageHash, resultDigest } from "./hash.ts";
-import { sessionPath } from "./locate.ts";
+import { type HashedMessage, messageHash, resultDigest } from "../store/hash.ts";
 import {
   blockIdentities,
   blockOfPart,
@@ -60,7 +59,8 @@ import {
   fragmentSlots,
   injectedOf,
   responseBlocks,
-} from "./parts.ts";
+} from "../store/parts.ts";
+import { sessionPath } from "./locate.ts";
 import { rowKindOf, sidechainDestination, type TurnRowKind, turnRowOf } from "./retained.ts";
 import { unsupportedFields } from "./unsupported.ts";
 

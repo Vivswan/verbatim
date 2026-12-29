@@ -9,7 +9,7 @@ import {
   skillOfText,
   withSkillListing,
 } from "../../../../src/harnesses/claude-code/request/skills.ts";
-import { withScratch } from "../fixtures.ts";
+import { withScratch } from "../harness/fixtures.ts";
 
 const CLONED = [
   "# Environment",

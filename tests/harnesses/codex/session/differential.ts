@@ -3,23 +3,25 @@
 // back shows the document as reduced, carries its blobs, and derives the same next-turn request. Apart from
 // write.test.ts and write-records.test.ts, which hold the edits, so that each file stays readable at its size.
 import { expect } from "bun:test";
-import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import { dataUrlOf } from "../../../../src/atif/data-url.ts";
-import type { Sha256Urn } from "../../../../src/atif/records.ts";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
+import type { Sha256Urn } from "../../../../src/atif/document/records.ts";
 import type {
   ActionExtension,
   CompactionExtension,
   StepExtension,
-} from "../../../../src/harnesses/codex/records.ts";
-import { deriveRequest } from "../../../../src/harnesses/codex/request.ts";
+} from "../../../../src/harnesses/codex/harness/records.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
-import { type SessionDocument, UnsupportedFieldsError } from "../../../../src/harnesses/records.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/json.ts";
-import { openaiResponses } from "../../../../src/request/dialects/openai-responses.ts";
-import { expectOnePass } from "../../one-pass.ts";
-import { expectedUnsupported } from "./expected.ts";
+import {
+  type SessionDocument,
+  UnsupportedFieldsError,
+} from "../../../../src/harnesses/contract/records.ts";
+import { openaiResponses } from "../../../../src/request/openai-responses.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   expectReadsBackAs,
   NEXT_TURN,
@@ -29,7 +31,8 @@ import {
   refusalOf,
   stepsOf,
   writeInto,
-} from "./fixtures.ts";
+} from "../harness/fixtures.ts";
+import { expectedUnsupported } from "./expected.ts";
 
 // The refusals the derivation documents (request.ts); any other error is a defect and propagates.
 const KNOWN_REFUSALS = [

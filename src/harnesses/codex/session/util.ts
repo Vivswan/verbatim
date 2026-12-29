@@ -6,21 +6,24 @@
 
 import { join } from "node:path";
 import { v5, validate } from "uuid";
-import { sha256Urn } from "../../../atif/blobs.ts";
-import { dataUrlOf, isMediaType } from "../../../atif/data-url.ts";
-import type { Sha256Urn, TrajectoryWithSteps } from "../../../atif/records.ts";
-import { type ExtensionRecord, VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
-import { parseTimestamp, utcMs } from "../../../atif/util.ts";
-import type { SessionDocument } from "../../../harnesses/records.ts";
-import type { JsonObject } from "../../../json.ts";
-import { isJsonObject } from "../../../json.ts";
+import { sha256Urn } from "../../../atif/document/blobs.ts";
+import { dataUrlOf, isMediaType } from "../../../atif/document/data-url.ts";
+import type { Sha256Urn, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import {
+  type ExtensionRecord,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../atif/document/records.ts";
+import { parseTimestamp, utcMs } from "../../../atif/document/util.ts";
+import type { JsonObject } from "../../../shared/json.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import type { SessionDocument } from "../../contract/records.ts";
 import {
   type InjectedKind,
   type PartExtension,
   ROLLOUT_FILE_NAME,
   SESSIONS_DIR,
   type TrajectoryExtension,
-} from "../records.ts";
+} from "../harness/records.ts";
 
 const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
 const AGENTS_HEADING = "# AGENTS.md instructions";

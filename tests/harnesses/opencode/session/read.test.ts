@@ -5,14 +5,18 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Blobs } from "../../../../src/atif/blobs.ts";
-import { parseAtifV2 } from "../../../../src/atif/read.ts";
-import { type AtifTrajectory, type Step, verbatimExtension } from "../../../../src/atif/records.ts";
-import { writeAtifV2 } from "../../../../src/atif/write.ts";
+import type { Blobs } from "../../../../src/atif/document/blobs.ts";
+import {
+  type AtifTrajectory,
+  type Step,
+  verbatimExtension,
+} from "../../../../src/atif/document/records.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
-import type { JsonObject } from "../../../../src/json.ts";
-import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "./store.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
 
 const ROOT = "ses_example000000000000000000root";
 const CHILD = "ses_example00000000000000000child";

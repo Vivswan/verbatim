@@ -2,7 +2,7 @@
 // Nothing in the unit tier runs a real harness, so this is the one place a wrong search or a changed version line
 // would show.
 import { expect, test } from "bun:test";
-import { binary } from "../../../../src/harnesses/claude-code/launch.ts";
+import { binary } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 
 const onPath = Bun.which("claude");
 

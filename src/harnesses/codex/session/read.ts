@@ -5,7 +5,7 @@
 // next assistant-side item after an output opens the next step. The lines come parsed and checked from rollout.ts.
 
 import { basename } from "node:path";
-import type { Blobs } from "../../../atif/blobs.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
 import {
   type Action,
   ATIF_SCHEMA_VERSION,
@@ -21,11 +21,11 @@ import {
   type StepSource,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../atif/records.ts";
-import type { Mutable } from "../../../atif/util.ts";
-import type { JsonObject } from "../../../json.ts";
-import { compact } from "../../../request/dialects/util.ts";
-import type { SessionDocument } from "../../records.ts";
+} from "../../../atif/document/records.ts";
+import type { Mutable } from "../../../atif/document/util.ts";
+import { compact } from "../../../request/util.ts";
+import type { JsonObject } from "../../../shared/json.ts";
+import type { SessionDocument } from "../../contract/records.ts";
 import {
   type ActionExtension,
   type BodyLine,
@@ -50,9 +50,9 @@ import {
   type TokenUsageLine,
   type TrajectoryExtension,
   type TurnContextLine,
-} from "../records.ts";
+} from "../harness/records.ts";
+import { readRollout, refusal } from "../store/rollout.ts";
 import { files } from "./locate.ts";
-import { readRollout, refusal } from "./rollout.ts";
 import { blockKind, exitedNonZero, imageSourceOf, parsedObject } from "./util.ts";
 
 const SOURCE_BY_ROLE: Readonly<Record<MessageItem["role"], StepSource>> = {

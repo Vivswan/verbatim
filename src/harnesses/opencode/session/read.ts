@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { type Blobs, sha256Urn } from "../../../atif/blobs.ts";
+import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import type {
   Action,
   ContentPart,
@@ -16,11 +16,14 @@ import type {
   TextPart,
   Timestamp,
   TrajectoryWithSteps,
-} from "../../../atif/records.ts";
-import { ATIF_SCHEMA_VERSION, VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
-import { isPresent } from "../../../fs.ts";
-import { isJsonObject, type JsonObject } from "../../../json.ts";
-import type { SessionDocument } from "../../records.ts";
+} from "../../../atif/document/records.ts";
+import {
+  ATIF_SCHEMA_VERSION,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../atif/document/records.ts";
+import { isPresent } from "../../../shared/fs.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import type { SessionDocument } from "../../contract/records.ts";
 import {
   type AssistantMessageData,
   attachmentKindOf,
@@ -43,7 +46,7 @@ import {
   type ToolResultItem,
   type UserFile,
   type UserMessageData,
-} from "../records.ts";
+} from "../harness/records.ts";
 import { databasePath, openStoreCopy, parseLocation } from "./util.ts";
 
 const BLOBS_DIR = "blobs";

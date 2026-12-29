@@ -6,8 +6,8 @@
 // a caller spells a harness in, and the errors a caller catches by type. Every type a public record's field names is
 // exported beside it, so a caller's own declarations can name what they take from one; the ATIF layer's TextPart and
 // ReasoningPart carry an Atif prefix beside the request's.
-export type { Blobs } from "../atif/blobs.ts";
-export { UnwritableDocumentError } from "../atif/model.ts";
+export type { Blobs } from "../atif/document/blobs.ts";
+export { UnwritableDocumentError } from "../atif/document/model.ts";
 export {
   type Action,
   type ActionExecutor,
@@ -68,7 +68,7 @@ export {
   type TruncationInfo,
   type TruncationStrategy,
   type VcsMetadata,
-} from "../atif/records.ts";
+} from "../atif/document/records.ts";
 export {
   type Binary,
   type Compaction,
@@ -80,13 +80,12 @@ export {
   type UnsupportedField,
   UnsupportedFieldsError,
   type UserTurn,
-} from "../harnesses/records.ts";
-export type { JsonObject, JsonValue } from "../json.ts";
-export type { Drift } from "../profile/check.ts";
-export type { Remainder } from "../profile/compare.ts";
-export type { DiffEntry } from "../profile/diff.ts";
-export type { PrefetchOutcome } from "../profile/prefetch.ts";
-export { TurnExitError } from "../profile/probe/run.ts";
+} from "../harnesses/contract/records.ts";
+export type { Drift } from "../profile/build/check.ts";
+export type { PrefetchOutcome } from "../profile/build/prefetch.ts";
+export type { Remainder } from "../profile/measure/compare.ts";
+export type { DiffEntry } from "../profile/measure/diff.ts";
+export { TurnExitError } from "../profile/probe/runner/run.ts";
 export type {
   ExactProfile,
   Exemplars,
@@ -103,8 +102,8 @@ export type {
   Span,
   ToolResultFraming,
   Wrapping,
-} from "../profile/records.ts";
-export { MissingProfileError } from "../profile/store.ts";
+} from "../profile/store/records.ts";
+export { MissingProfileError } from "../profile/store/store.ts";
 export type {
   DialectName,
   Extras,
@@ -128,7 +127,8 @@ export type {
   ToolCallPart,
   ToolResultPart,
 } from "../request/records.ts";
-export type { FenceChoice } from "../sandbox/fence/records.ts";
+export type { FenceChoice } from "../sandbox/fence/select/records.ts";
+export type { JsonObject, JsonValue } from "../shared/json.ts";
 export {
   type SerializeAtifOptions,
   serializeAtif,

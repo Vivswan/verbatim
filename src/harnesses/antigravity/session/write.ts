@@ -9,11 +9,11 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { rootTrajectory } from "../../../atif/model.ts";
-import type { Trajectory, TrajectoryWithSteps } from "../../../atif/records.ts";
-import { verbatimExtension } from "../../../atif/records.ts";
-import { isJsonObject } from "../../../json.ts";
-import type { Profile } from "../../../profile/records.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
+import type { Trajectory, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
+import type { Profile } from "../../../profile/store/records.ts";
+import { isJsonObject } from "../../../shared/json.ts";
 import {
   type FieldKey,
   fieldPath,
@@ -21,21 +21,21 @@ import {
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
-} from "../../records.ts";
+} from "../../contract/records.ts";
 import type {
   Conversation,
   SideTables,
   StoredStep,
   TrajectoryMetadata,
   TrajectoryRow,
-} from "../records.ts";
-import { EXEMPLAR, HARNESS_NAME, TRAJECTORY_META, UUID_SOURCE } from "../records.ts";
-import { firstDifference } from "./difference.ts";
+} from "../harness/records.ts";
+import { EXEMPLAR, HARNESS_NAME, TRAJECTORY_META, UUID_SOURCE } from "../harness/records.ts";
+import { firstDifference } from "../store/difference.ts";
+import { writeConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
 import { stepsOf, trajectoryHeader } from "./read.ts";
 import { type Identity, storedStepsOf, throughWire } from "./render.ts";
 import { contentOf, isStoredStep, unchangedHeader } from "./retained.ts";
-import { writeConversation } from "./store.ts";
 import { unsupportedFields } from "./unsupported.ts";
 import { isoToTimestamp } from "./util.ts";
 

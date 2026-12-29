@@ -3,9 +3,9 @@
 // harness's store cannot carry is refused by path, every one at once, before anything is written; `dropUnsupported`
 // drops exactly those fields and writes the session, each dropped path in the result. The plug-in knows nothing of
 // the flag: it refuses, and this operation drops.
-import { rootTrajectory } from "../atif/model.ts";
-import { readAtifFile } from "../atif/read.ts";
-import type { AtifTrajectory } from "../atif/records.ts";
+import { rootTrajectory } from "../atif/document/model.ts";
+import type { AtifTrajectory } from "../atif/document/records.ts";
+import { readAtifFile } from "../atif/v2/read.ts";
 import {
   type Harness as Plugin,
   type SessionDocument,
@@ -14,10 +14,10 @@ import {
   type UnsupportedField,
   UnsupportedFieldsError,
   withoutFields,
-} from "../harnesses/records.ts";
-import type { Profile } from "../profile/records.ts";
+} from "../harnesses/contract/records.ts";
+import type { Profile } from "../profile/store/records.ts";
 import type { HarnessId } from "../request/records.ts";
-import type { FenceChoice } from "../sandbox/fence/records.ts";
+import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { sessionOf } from "./atif.ts";
 import {
   harnessId,

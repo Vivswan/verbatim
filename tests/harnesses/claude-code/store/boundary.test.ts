@@ -1,0 +1,242 @@
+// The store boundary: a row from another version, an unknown row kind, a result for no call, and a bad rendered
+// list are each refused by name, and the one session in a home is found with or without its id. A boundary that
+// let one of these through would surface as a wrong document far from its cause.
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  locateSession,
+  projectSlug,
+} from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { FULL_HOME, FULL_SESSION, SESSION_ID, withScratch } from "../harness/fixtures.ts";
+
+const OTHER_ID = "33333333-3333-4333-8333-333333333333";
+
+function row(over: Record<string, unknown>): string {
+  return JSON.stringify({
+    parentUuid: null,
+    isSidechain: false,
+    type: "user",
+    message: { role: "user", content: "hello" },
+    uuid: "00000000-0000-4000-8000-000000000001",
+    timestamp: "2026-03-04T09:00:00.000Z",
+    userType: "external",
+    entrypoint: "cli",
+    cwd: "/home/example/project",
+    sessionId: OTHER_ID,
+    version: "2.1.353",
+    gitBranch: "main",
+    ...over,
+  });
+}
+
+async function withSession(lines: readonly string[], body: (path: string) => void): Promise<void> {
+  await withScratch((home) => {
+    const dir = join(home, "projects", projectSlug("/home/example/project"));
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${OTHER_ID}.jsonl`);
+    writeFileSync(path, `${lines.join("\n")}\n`);
+    body(path);
+  });
+}
+
+test("a row from another store version is refused with both versions named", async () => {
+  await withSession([row({ version: "2.1.300" })], (path) => {
+    expect(() => readSession(path)).toThrow(/version 2\.1\.300.*2\.1\.353/);
+  });
+});
+
+test("an unknown row kind is refused by name", async () => {
+  await withSession([row({}), JSON.stringify({ type: "mystery", sessionId: OTHER_ID })], (path) => {
+    expect(() => readSession(path)).toThrow(/unknown row type mystery/);
+  });
+});
+
+test("a tool result that answers no call is refused with the call id", async () => {
+  const result = row({
+    uuid: "00000000-0000-4000-8000-000000000002",
+    parentUuid: "00000000-0000-4000-8000-000000000001",
+    message: {
+      role: "user",
+      content: [{ tool_use_id: "toolu_404", type: "tool_result", content: "x" }],
+    },
+  });
+  await withSession([row({}), result], (path) => {
+    expect(() => readSession(path)).toThrow(/unknown call toolu_404/);
+  });
+});
+
+test("an attachment whose rendered field is not a fragment list is refused", async () => {
+  const attachment = row({
+    type: "attachment",
+    uuid: "00000000-0000-4000-8000-000000000002",
+    parentUuid: "00000000-0000-4000-8000-000000000001",
+    attachment: { type: "date", date: "2026-03-04" },
+    rendered: "Today's date is 2026-03-04.",
+    renderedRole: "system",
+  });
+  await withSession([row({}), attachment], (path) => {
+    expect(() => readSession(path)).toThrow(/row type attachment lacks a valid rendered/);
+  });
+});
+
+test("an attachment fragment with a key beside its content is refused", async () => {
+  const attachment = row({
+    type: "attachment",
+    uuid: "00000000-0000-4000-8000-000000000002",
+    parentUuid: "00000000-0000-4000-8000-000000000001",
+    attachment: { type: "date", date: "2026-03-04" },
+    rendered: [{ content: "Today's date is 2026-03-04.", extra: 1 }],
+    renderedRole: "system",
+  });
+  await withSession([row({}), attachment], (path) => {
+    expect(() => readSession(path)).toThrow(
+      /row type attachment lacks a valid rendered\[0\]\.extra: not a field of the record/,
+    );
+  });
+});
+
+test("the one session in a home is located with or without its id; an id not written yet has a path; two need the id; none is an error", async () => {
+  expect(locateSession(FULL_HOME)).toBe(FULL_SESSION);
+  expect(locateSession(FULL_HOME, SESSION_ID)).toBe(FULL_SESSION);
+  expect(locateSession(FULL_HOME, OTHER_ID)).toBe(join(FULL_HOME, "projects", `${OTHER_ID}.jsonl`));
+  await withSession([row({})], (path) => {
+    const home = join(path, "..", "..", "..");
+    mkdirSync(join(home, "projects", "-other-work"), { recursive: true });
+    writeFileSync(
+      join(home, "projects", "-other-work", `${SESSION_ID}.jsonl`),
+      `${row({ sessionId: SESSION_ID })}\n`,
+    );
+    expect(() => locateSession(home)).toThrow(/2 sessions.*--id/);
+    expect(locateSession(home, SESSION_ID)).toEndWith(`-other-work/${SESSION_ID}.jsonl`);
+  });
+  await withScratch((empty) => {
+    expect(() => locateSession(empty)).toThrow(/no session under/);
+  });
+});
+
+test("two workspaces alike in their first 200 converted characters get the same cut and a suffix of their own", () => {
+  const one = `/home/example/${"w".repeat(230)}`;
+  const other = `/home/example/${"w".repeat(229)}x`;
+  const [first, second] = [projectSlug(one), projectSlug(other)];
+  expect(first.slice(0, 201)).toBe(`${one.replace(/[^A-Za-z0-9]/g, "-").slice(0, 200)}-`);
+  expect(second.slice(0, 201)).toBe(first.slice(0, 201));
+  expect(second).not.toBe(first);
+  expect(projectSlug("/home/example/project")).toBe("-home-example-project");
+});
+
+test("a session asked for before the harness wrote it has a path under projects/ that does not exist", async () => {
+  await withScratch((home) => {
+    const path = locateSession(home, OTHER_ID);
+    expect(path.startsWith(join(home, "projects"))).toBe(true);
+    expect(path.endsWith(`${OTHER_ID}.jsonl`)).toBe(true);
+    expect(existsSync(path)).toBe(false);
+  });
+});
+
+function response(over: Record<string, unknown>): string {
+  return row({
+    type: "assistant",
+    uuid: "00000000-0000-4000-8000-000000000002",
+    parentUuid: "00000000-0000-4000-8000-000000000001",
+    message: {
+      id: "msg_s1",
+      type: "message",
+      role: "assistant",
+      model: "<synthetic>",
+      content: [{ type: "text", text: "No response requested." }],
+      stop_reason: "stop_sequence",
+      stop_sequence: null,
+      usage: { input_tokens: 0, output_tokens: 0 },
+    },
+    ...over,
+  });
+}
+
+test("a response the harness made up, which carries no apiBlockIndex, reads as one agent step", async () => {
+  await withSession([row({}), response({})], (path) => {
+    const [main] = readSession(path).trajectory.trajectories;
+    expect(main?.steps.map((step) => step.source)).toEqual(["user", "agent"]);
+    expect(main?.steps[1]).toMatchObject({
+      model: { name: "<synthetic>" },
+      content: [{ type: "text", text: "No response requested." }],
+    });
+  });
+});
+
+test("two rows of one response for the same block are refused with the response named", async () => {
+  const second = response({
+    uuid: "00000000-0000-4000-8000-000000000003",
+    parentUuid: "00000000-0000-4000-8000-000000000002",
+    apiBlockIndex: 0,
+  });
+  await withSession([row({}), response({ apiBlockIndex: 0 }), second], (path) => {
+    expect(() => readSession(path)).toThrow(/response msg_s1 has two rows for block 0/);
+  });
+});
+
+test("a second result row for one call is refused at that row", async () => {
+  const call = response({
+    message: {
+      id: "msg_c1",
+      type: "message",
+      role: "assistant",
+      model: "example-model",
+      content: [
+        {
+          type: "tool_use",
+          id: "toolu_dup",
+          name: "Read",
+          input: { file_path: "/home/example/project/notes.txt" },
+        },
+      ],
+      stop_reason: "tool_use",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+    apiBlockIndex: 0,
+  });
+  const result = (uuid: string, parentUuid: string) =>
+    row({
+      uuid,
+      parentUuid,
+      message: {
+        role: "user",
+        content: [{ tool_use_id: "toolu_dup", type: "tool_result", content: "x" }],
+      },
+    });
+  const first = result(
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000002",
+  );
+  const second = result(
+    "00000000-0000-4000-8000-000000000004",
+    "00000000-0000-4000-8000-000000000003",
+  );
+  await withSession([row({}), call, first, second], (path) => {
+    expect(() => readSession(path)).toThrow(/:4: a second result for call toolu_dup/);
+  });
+});
+
+test("a dangling symlink under subagents/ is passed over, not read", async () => {
+  await withSession([row({})], (path) => {
+    const subagents = join(path.replace(".jsonl", ""), "subagents");
+    mkdirSync(subagents, { recursive: true });
+    symlinkSync(join(subagents, "missing-target"), join(subagents, "ghost"));
+    expect(readSession(path).trajectory.trajectories).toHaveLength(1);
+  });
+});
+
+test("a sidechain meta file that is not JSON is refused with its path", async () => {
+  await withSession([row({})], (path) => {
+    const subagents = join(path.replace(".jsonl", ""), "subagents");
+    mkdirSync(subagents, { recursive: true });
+    writeFileSync(
+      join(subagents, "agent-x.jsonl"),
+      `${row({ isSidechain: true, agentId: "x" })}\n`,
+    );
+    writeFileSync(join(subagents, "agent-x.meta.json"), "{not json");
+    expect(() => readSession(path)).toThrow(/agent-x\.meta\.json:1: not JSON/);
+  });
+});

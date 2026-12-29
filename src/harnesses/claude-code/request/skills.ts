@@ -6,8 +6,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
-import type { Placement } from "../../records.ts";
-import { probe } from "../probe.ts";
+import type { Placement } from "../../contract/records.ts";
+import { probe } from "../launch/probe.ts";
 
 /** The personal skills directory under the config directory. */
 export const CONFIG_SKILLS_DIR = "skills";

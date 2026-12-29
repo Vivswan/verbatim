@@ -1,6 +1,6 @@
 // `from`: a session in a harness home in, the ATIF document out. The session store is the harness's, not a
 // version's, so the plug-in alone reads it: no binary is needed, and a version in the reference is not consulted.
-import type { HarnessRef, SessionDocument } from "../harnesses/records.ts";
+import type { HarnessRef, SessionDocument } from "../harnesses/contract/records.ts";
 import { pluginNamed } from "./harnesses.ts";
 
 /**

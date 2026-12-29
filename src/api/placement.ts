@@ -5,16 +5,16 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
-import { isMissing } from "../fs.ts";
 import {
   type HomeRoot,
   isDefaultLayout,
   type Placement,
   type Harness as Plugin,
-} from "../harnesses/records.ts";
-import type { ProbeFile } from "../profile/probe/records.ts";
-import type { HomeLayout } from "../sandbox/records.ts";
-import { within } from "../sandbox/util.ts";
+} from "../harnesses/contract/records.ts";
+import type { ProbeFile } from "../profile/probe/runner/records.ts";
+import type { HomeLayout } from "../sandbox/process/records.ts";
+import { within } from "../sandbox/process/util.ts";
+import { isMissing } from "../shared/fs.ts";
 
 const ROOT_NAMES: Readonly<Record<keyof Placement, string>> = {
   home: "harness home",

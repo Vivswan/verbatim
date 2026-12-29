@@ -1,5 +1,5 @@
-# Runs this repository's release acceptance tier: the end-to-end tests, each harness tests/e2e/pins.json names proved
-# against its real binary (tests/e2e/harness.test.ts). The managed ci.yml calls it on the release PR and on a
+# Runs this repository's release acceptance tier: the end-to-end tests, each harness tests/e2e/gate/pins.json names proved
+# against its real binary (tests/e2e/gate/harness.test.ts). The managed ci.yml calls it on the release PR and on a
 # dispatch, where all-green blocks on it; the nightly calls it on the schedule, at the pinned versions and again at
 # latest (docs/all-green.md, "The release-gate hook").
 #
@@ -14,7 +14,7 @@ on:
   workflow_call:
     inputs:
       latest:
-        description: Run each harness at its newest release instead of the version tests/e2e/pins.json names, and publish the version a green harness resolved to as the artifact pin-<harness>.
+        description: Run each harness at its newest release instead of the version tests/e2e/gate/pins.json names, and publish the version a green harness resolved to as the artifact pin-<harness>.
         type: boolean
         default: false
       provider:
@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: pins
-        run: echo "harnesses=$(jq -c 'keys' tests/e2e/pins.json)" >> "$GITHUB_OUTPUT"
+        run: echo "harnesses=$(jq -c 'keys' tests/e2e/gate/pins.json)" >> "$GITHUB_OUTPUT"
 
   # One job per harness. The fence is the container: GitHub's Ubuntu image blocks unprivileged bubblewrap, docker is
   # on it, and prefetch pulls node:24-slim itself. The binaries and the profile cache sit under the runner's temp,
@@ -68,9 +68,9 @@ jobs:
         run: |
           jq --arg harness "$HARNESS" --arg latest "$LATEST" \
             '{ ($harness): (if $latest == "true" then "latest" else .[$harness] end) }' \
-            tests/e2e/pins.json > "$RUNNER_TEMP/pins.json"
-          mv "$RUNNER_TEMP/pins.json" tests/e2e/pins.json
-          echo "version=$(jq -r --arg harness "$HARNESS" '.[$harness]' tests/e2e/pins.json)" >> "$GITHUB_OUTPUT"
+            tests/e2e/gate/pins.json > "$RUNNER_TEMP/pins.json"
+          mv "$RUNNER_TEMP/pins.json" tests/e2e/gate/pins.json
+          echo "version=$(jq -r --arg harness "$HARNESS" '.[$harness]' tests/e2e/gate/pins.json)" >> "$GITHUB_OUTPUT"
 
       # The binary at a pinned version comes from the Actions cache, keyed by harness and version; latest is fetched
       # afresh every run, so no cached entry stands in for a newer release.

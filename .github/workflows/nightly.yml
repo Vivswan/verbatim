@@ -39,7 +39,7 @@ jobs:
     # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
-  # Every harness green at its newest release moves its line in tests/e2e/pins.json. The pull request the repository
+  # Every harness green at its newest release moves its line in tests/e2e/gate/pins.json. The pull request the repository
   # token opens gets its CI run in an approval-required state, which a maintainer starts from the merge box, as for a
   # branch the fleet's sync pushes.
   pins:
@@ -69,7 +69,7 @@ jobs:
         env:
           PINS: ${{ runner.temp }}/pins
         run: |
-          moved=$(bun scripts/bump_pins.ts "$PINS" tests/e2e/pins.json)
+          moved=$(bun run --silent pins:bump "$PINS" tests/e2e/gate/pins.json)
           echo "moved=$moved" >> "$GITHUB_OUTPUT"
 
       # Only when a pin moved: the action closes an open bump pull request when the branch holds no diff, and a night
@@ -84,7 +84,7 @@ jobs:
           commit-message: "test(e2e): pin ${{ steps.bump.outputs.moved }}"
           title: "test(e2e): pin ${{ steps.bump.outputs.moved }}"
           body: |
-            The nightly's end-to-end tier was green for each harness below at this version, so its pin in tests/e2e/pins.json moves: ${{ steps.bump.outputs.moved }}.
+            The nightly's end-to-end tier was green for each harness below at this version, so its pin in tests/e2e/gate/pins.json moves: ${{ steps.bump.outputs.moved }}.
 
             The run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 

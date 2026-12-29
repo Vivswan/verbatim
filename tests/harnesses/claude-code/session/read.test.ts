@@ -2,15 +2,15 @@
 // read as text, an image without its bytes, a sidechain detached from the call that spawned it) would still produce
 // a valid document.
 import { expect, test } from "bun:test";
-import type { Step } from "../../../../src/atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../../src/atif/records.ts";
-import { writeAtifV2 } from "../../../../src/atif/write.ts";
+import type { Step } from "../../../../src/atif/document/records.ts";
 import {
-  blockOfPart,
-  partsOfContent,
-} from "../../../../src/harnesses/claude-code/session/parts.ts";
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
+} from "../../../../src/atif/document/records.ts";
+import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { AGENT_ID, FULL_SESSION, SESSION_ID, WORKSPACE } from "../fixtures.ts";
+import { blockOfPart, partsOfContent } from "../../../../src/harnesses/claude-code/store/parts.ts";
+import { AGENT_ID, FULL_SESSION, SESSION_ID, WORKSPACE } from "../harness/fixtures.ts";
 
 const HELLO_DIGEST = "urn:sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 

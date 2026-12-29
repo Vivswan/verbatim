@@ -3,7 +3,7 @@
 // answers badly fails here, which is what the test exists to catch.
 import { expect, test } from "bun:test";
 import which from "which";
-import { launch } from "../../../../src/harnesses/codex/launch.ts";
+import { launch } from "../../../../src/harnesses/codex/launch/launch.ts";
 
 const onPath = await which("codex", { nothrow: true });
 

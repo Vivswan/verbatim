@@ -38,7 +38,7 @@ jobs:
         run: bun run knip
 
   # One unit job per group. The list is scripts/run_tests.ts's GROUPS, core and one per harness the registry names,
-  # and tests/run_tests.test.ts pins the two to each other.
+  # and tests/scripts/run_tests.test.ts pins the two to each other.
   unit:
     strategy:
       fail-fast: false
@@ -59,7 +59,7 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
       - name: The ATIF conformance suite the tests read
-        run: bun scripts/fetch_atif_conformance.ts
+        run: bun run conformance
       - name: Test
         run: bun run test --group "$GROUP"
 
@@ -83,9 +83,9 @@ jobs:
       - name: The cli under Node 24
         run: node dist/cli.js --version
       - name: The fence check under Node 24
-        run: node dist/sandbox/fence/check.js
+        run: node dist/sandbox/fence/control/check.js
       - name: The example script under Node 24
-        run: node dist/harnesses/example/script.js --version
+        run: node dist/harnesses/example/launch/script.js --version
       - name: The in-fence driver under Node 24
         # One example turn against the recorder with no fence: exit 0 is the driver's word that the turn ran. $PWD and
         # $RUNNER_TEMP expand unquoted inside the JSON; a hosted runner's paths hold no quote or backslash.
@@ -96,7 +96,7 @@ jobs:
           cat > "$root/input.json" <<EOF
           {
             "harness": "example",
-            "binary": { "path": "$PWD/dist/harnesses/example/script.js", "version": "1.0.0" },
+            "binary": { "path": "$PWD/dist/harnesses/example/launch/script.js", "version": "1.0.0" },
             "model": "example-model",
             "fence": "none",
             "paths": {
@@ -127,4 +127,4 @@ jobs:
             }
           }
           EOF
-          node dist/sandbox/inside.js "$root/input.json" "$root/result.json"
+          node dist/sandbox/process/inside.js "$root/input.json" "$root/result.json"

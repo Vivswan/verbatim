@@ -1,5 +1,5 @@
 // Fetches the pinned ATIF spec commit's conformance suite, schemas, and examples into the gitignored cache that
-// tests/atif/conformance.test.ts reads. The tarball is extracted into a fresh directory beside the cache, only
+// tests/atif/schema/conformance.test.ts reads. The tarball is extracted into a fresh directory beside the cache, only
 // the paths the tests read are kept, and nothing from it is executed.
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -18,7 +18,7 @@ export const ATIF_SPEC_CACHE = resolve(
 );
 
 /** The command a test names when the cache is absent. */
-export const FETCH_COMMAND = "bun scripts/fetch_atif_conformance.ts";
+export const FETCH_COMMAND = "bun run conformance";
 
 const TARBALL = `https://github.com/harbor-framework/atif/archive/${ATIF_SPEC_COMMIT}.tar.gz`;
 const KEPT_PREFIXES = ["conformance/", "spec/v2.0/schema/", "spec/v2.0/examples/"];

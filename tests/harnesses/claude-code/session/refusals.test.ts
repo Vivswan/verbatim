@@ -5,27 +5,30 @@
 // (refusal-cases.ts); a record out of the reader's shape is retained-records.test.ts.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import { rootTrajectory } from "../../../../src/atif/model.ts";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
   ContentPart,
   Step,
   TrajectoryWithSteps,
-} from "../../../../src/atif/records.ts";
-import { CHAIN_KINDS } from "../../../../src/harnesses/claude-code/records.ts";
+} from "../../../../src/atif/document/records.ts";
+import { CHAIN_KINDS } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import {
   blockIdentities,
   blockOfPart,
   identityBlocksOf,
-} from "../../../../src/harnesses/claude-code/session/parts.ts";
-import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
-import { EMPTY_NAMESPACE, type SessionDocument } from "../../../../src/harnesses/records.ts";
-import type { JsonObject } from "../../../../src/json.ts";
-import { expectOnePass } from "../../one-pass.ts";
+} from "../../../../src/harnesses/claude-code/store/parts.ts";
+import {
+  EMPTY_NAMESPACE,
+  type SessionDocument,
+} from "../../../../src/harnesses/contract/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   profile,
   rowsOf,
@@ -35,7 +38,7 @@ import {
   withoutNamespace,
   withScratch,
   writeChecked,
-} from "../fixtures.ts";
+} from "../harness/fixtures.ts";
 import {
   type Case,
   type Edit,

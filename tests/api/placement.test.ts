@@ -8,9 +8,9 @@ import { expect, test } from "bun:test";
 import { accessSync, chmodSync, constants, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { layoutOf, placementLayout, placementOf } from "../../src/api/placement.ts";
-import { harness as example } from "../../src/harnesses/example/harness.ts";
-import type { HomePath, Placement } from "../../src/harnesses/records.ts";
-import { tmpRoot } from "../cli/tmp-root.ts";
+import type { HomePath, Placement } from "../../src/harnesses/contract/records.ts";
+import { harness as example } from "../../src/harnesses/example/harness/harness.ts";
+import { tmpRoot } from "../cli/app/tmp-root.ts";
 
 test("a scratch placement makes its directories, the harness home where the plug-in lays it under the OS home, and removes the root when disposed", async () => {
   using root = tmpRoot("verbatim-placement-");

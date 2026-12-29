@@ -15,14 +15,14 @@ import {
   resolveHarness,
   TurnExitError,
 } from "../../src/api/index.ts";
-import { readAtifFile } from "../../src/atif/read.ts";
-import { writeAtifV2 } from "../../src/atif/write.ts";
-import { withoutFields } from "../../src/harnesses/records.ts";
-import { cacheRoot } from "../../src/profile/records.ts";
-import { readProfile, writeProfile } from "../../src/profile/store.ts";
-import { type Fixture, fixture } from "../cli/commands.ts";
-import { exampleProfile } from "../profile/profiles.ts";
-import { BUILD_CAP } from "../shared/constants.ts";
+import { readAtifFile } from "../../src/atif/v2/read.ts";
+import { writeAtifV2 } from "../../src/atif/v2/write.ts";
+import { withoutFields } from "../../src/harnesses/contract/records.ts";
+import { cacheRoot } from "../../src/profile/store/records.ts";
+import { readProfile, writeProfile } from "../../src/profile/store/store.ts";
+import { type Fixture, fixture } from "../cli/commands/commands.ts";
+import { BUILD_CAP } from "../helpers/constants.ts";
+import { exampleProfile } from "../helpers/profiles.ts";
 
 const TURN = { type: "user", text: "Next." } as const;
 

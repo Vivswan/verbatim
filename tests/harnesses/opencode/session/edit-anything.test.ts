@@ -18,7 +18,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deleteInUnsafe, getInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { sha256Urn } from "../../../../src/atif/blobs.ts";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -29,29 +29,29 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../../src/atif/records.ts";
-import {
-  HARNESS_NAME,
-  isAttachment,
-  PROVIDER_ID,
-  SESSION_TITLE,
-} from "../../../../src/harnesses/opencode/records.ts";
-import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { read } from "../../../../src/harnesses/opencode/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
-import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+} from "../../../../src/atif/document/records.ts";
 import {
   fieldKeys,
   fieldPath,
   type SessionDocument,
   UnsupportedFieldsError,
-} from "../../../../src/harnesses/records.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/json.ts";
-import type { Profile } from "../../../../src/profile/records.ts";
-import { derivedOf } from "../../derived.ts";
-import { expectOnePass } from "../../one-pass.ts";
-import { foreignDocument, PIXEL, WORKSPACE } from "./foreign.ts";
-import { fixture, fixtureDocument, stripNamespace } from "./store.ts";
+} from "../../../../src/harnesses/contract/records.ts";
+import {
+  HARNESS_NAME,
+  isAttachment,
+  PROVIDER_ID,
+  SESSION_TITLE,
+} from "../../../../src/harnesses/opencode/harness/records.ts";
+import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
+import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
+import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { derivedOf } from "../../contract/derived.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
+import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
+import { fixture, fixtureDocument, stripNamespace } from "../harness/store.ts";
 
 const PROFILE = fixture<Profile>("profile.json");
 const STORE_OWNED = new Set(["type", "action_id", "source", "extensions", "digest", "size_bytes"]);

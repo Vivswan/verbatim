@@ -1,0 +1,871 @@
+// What the derived request would get wrong silently: the stored base item sent where Codex sends its own, or
+// under an id other than the one Codex derives from the thread and the text; an item's passthrough leaking into
+// `input`; a compaction's replaced history still present (or a compaction the writer honours and the derivation
+// ignores); the turn item in the wrong shape (an id on the compaction prompt, none on the user's text); the
+// thread id missing from the cache key or the metadata; a slot the caller fixed overridden; a block Codex injects
+// at the turn missing (every block for a trajectory no Codex session wrote, the block whose state moved for a
+// moved placement or another day), or one injected where the world stands; a skills listing or an AGENTS.md text
+// that does not follow the placement's files the way Codex reads them.
+import { expect, test } from "bun:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { validate, version } from "uuid";
+import { ATIF_SCHEMA_VERSION, type Step } from "../../../../src/atif/document/records.ts";
+import { readAtifFile } from "../../../../src/atif/v2/read.ts";
+import { deriveRequest, unstableSpan } from "../../../../src/harnesses/codex/request/request.ts";
+import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import {
+  type Placement,
+  type SessionDocument,
+  withoutFields,
+} from "../../../../src/harnesses/contract/records.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
+import { openaiResponses } from "../../../../src/request/openai-responses.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { gapRows } from "../../../helpers/gaps_rows.ts";
+import { vary } from "../../../helpers/variation.ts";
+
+const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
+const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
+const PROFILE = JSON.parse(readFileSync(join(FIXTURES, "profile.json"), "utf8")) as Profile;
+const PLACEMENT = {
+  home: "/home/example/.codex",
+  osHome: "/home/example",
+  workspace: "/home/example/project",
+};
+const RECORDED = { date: "2026-03-04" };
+const FRESH_THREAD = "00000000-0000-4000-8000-00000000aa01";
+// Codex derives the base item's id as the v5 UUID of the text under the v5 UUID of the thread id in the OID
+// namespace (codex-rs/thread-context-ids); this is that derivation for the fixture's thread and base text.
+const TEXT_TURN_BASE_ID = "msg_3e29260e-b628-5356-a4ee-973587b44ab1";
+const SKILLS_INTRO =
+  "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";
+
+/** Whether `id` is `prefix` followed by a UUID the library accepts, of the given version. */
+function isUuid(id: unknown, expected: number, prefix = ""): boolean {
+  const text = String(id);
+  const uuid = text.slice(prefix.length);
+
+  return text.startsWith(prefix) && validate(uuid) && version(uuid) === expected;
+}
+
+function inputOf(request: ReturnType<typeof deriveRequest>): JsonObject[] {
+  const input = openaiResponses.render(request).input;
+
+  return Array.isArray(input) ? (input as JsonObject[]) : [];
+}
+
+function texts(item: JsonObject | undefined): string[] {
+  const parts = (item?.content as { text?: string }[] | undefined) ?? [];
+
+  return parts.map((part) => part.text ?? "");
+}
+
+function firstText(item: JsonObject | undefined): string | undefined {
+  return texts(item)[0];
+}
+
+function heads(request: ReturnType<typeof deriveRequest>): string[] {
+  return inputOf(request).map((item) => firstText(item)?.slice(0, 20) ?? "");
+}
+
+function metadataOf(request: ReturnType<typeof deriveRequest>): JsonObject {
+  const extras = request.params.extras as JsonObject;
+
+  return extras.client_metadata as JsonObject;
+}
+
+function withSteps(
+  document: SessionDocument,
+  edit: (steps: readonly Step[]) => Step[],
+): SessionDocument {
+  const [root, ...rest] = document.trajectory.trajectories;
+  if (root === undefined) throw new Error("no trajectory");
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [{ ...root, steps: edit(root.steps) }, ...rest],
+    },
+  };
+}
+
+/** A trajectory no Codex session wrote: no steps, no kept rollout. */
+function fresh(id = FRESH_THREAD): SessionDocument {
+  return {
+    trajectory: {
+      meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
+      sessions: [],
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: id,
+          trajectory: { agent: { name: "codex", model: { name: "m" } } },
+          steps: [],
+        },
+      ],
+      extensions: [],
+    },
+    blobs: new Map(),
+  };
+}
+
+/** The document as the writer takes it with no step: a rollout with no turn context carries no model, so the walk refuses one named. */
+function stepless(document: SessionDocument): SessionDocument {
+  return { ...document, trajectory: withoutFields(document.trajectory, ["agent.model"]) };
+}
+
+/** A placement laid under a temp root from `home/...`, `os-home/...`, and `workspace/...` paths, removed on every exit. */
+async function withPlacement<T>(
+  files: Readonly<Record<string, string>>,
+  run: (placement: Placement) => T | Promise<T>,
+): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-codex-request-"));
+  try {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    mkdirSync(join(root, "home"), { recursive: true });
+    mkdirSync(join(root, "os-home"), { recursive: true });
+    mkdirSync(join(root, "workspace"), { recursive: true });
+
+    return await run({
+      home: realpathSync(join(root, "home")),
+      osHome: realpathSync(join(root, "os-home")),
+      workspace: realpathSync(join(root, "workspace")),
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("a user turn at the recorded world: the base item under Codex's derived id, the stored items without passthrough, no injected item, then the turn's item with a fresh id", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const request = deriveRequest(
+    document,
+    PROFILE,
+    { type: "user", text: "Second turn." },
+    PLACEMENT,
+    RECORDED,
+  );
+  const input = inputOf(request);
+
+  expect(request.model).toBe("example-model");
+  expect(request.system).toBeUndefined();
+  expect(request.tools).toHaveLength(2);
+  expect(input).toHaveLength(6);
+  expect(input[0]).toEqual({
+    type: "message",
+    id: TEXT_TURN_BASE_ID,
+    role: "developer",
+    content: [{ type: "input_text", text: "You are an example coding agent." }],
+  });
+  expect(input.slice(1, 5).map((item) => Object.keys(item).sort())).toEqual([
+    ["content", "id", "role", "type"],
+    ["content", "id", "role", "type"],
+    ["content", "id", "role", "type"],
+    ["content", "id", "role", "status", "type"],
+  ]);
+  expect(input[3]).toMatchObject({
+    id: "msg_user_2",
+    content: [{ type: "input_text", text: "Say hello." }],
+  });
+  expect(input[5]).toMatchObject({
+    type: "message",
+    role: "user",
+    content: [{ type: "input_text", text: "Second turn." }],
+  });
+  expect(isUuid(input[5]?.id, 7, "msg_")).toBe(true);
+  expect(request.params.extras).toMatchObject({
+    prompt_cache_key: "00000000-0000-4000-8000-000000000001",
+    parallel_tool_calls: true,
+    client_metadata: {
+      thread_id: "00000000-0000-4000-8000-000000000001",
+      session_id: "00000000-0000-4000-8000-000000000001",
+      originator: "codex_exec",
+    },
+  });
+  expect(validate(String(metadataOf(request)["x-codex-installation-id"]))).toBe(true);
+});
+
+test("a compaction turn: the live compaction body with the prompt item as it is, no tools, no parallel calls", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const request = deriveRequest(document, PROFILE, { type: "compact" }, PLACEMENT, RECORDED);
+  const input = inputOf(request);
+
+  expect(input).toHaveLength(6);
+  expect(input.at(-1)).toEqual({
+    type: "message",
+    role: "user",
+    content: [{ type: "input_text", text: PROFILE.wrapping.compaction_prompt }],
+  });
+  expect(request.tools).toEqual([]);
+  expect(request.params.extras).toMatchObject({ parallel_tool_calls: false });
+});
+
+test("a trajectory no Codex session wrote gets every block Codex injects at the turn: one developer item with the skills and permissions blocks, one user item with the environment block, between the history and the turn", () => {
+  const request = deriveRequest(
+    fresh(),
+    PROFILE,
+    { type: "user", text: "Hi." },
+    PLACEMENT,
+    RECORDED,
+  );
+  const input = inputOf(request);
+
+  expect(input).toHaveLength(4);
+  expect(input[0]).toMatchObject({
+    role: "developer",
+    id: "msg_587033a6-95cc-5357-8330-92e48c5bbf1c",
+    content: [{ type: "input_text", text: "You are an example coding agent." }],
+  });
+  expect(input[1]?.role).toBe("developer");
+  expect(texts(input[1])).toEqual([
+    [
+      "<skills_instructions>",
+      "## Skills",
+      SKILLS_INTRO,
+      "### Skill roots",
+      "- `r0` = `/home/example/.codex/skills/.system`",
+      "### Available skills",
+      "- skill-creator: (file: r0/skill-creator/SKILL.md)",
+      "</skills_instructions>",
+    ].join("\n"),
+    [
+      "<permissions instructions>",
+      "Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.",
+      "Approval policy is currently never.",
+      "</permissions instructions>",
+    ].join("\n"),
+  ]);
+  expect(input[2]?.role).toBe("user");
+  expect(texts(input[2]).map((text) => text.slice(0, 21))).toEqual(["<environment_context>"]);
+  expect(texts(input[2])[0]).toContain("<current_date>2026-03-04</current_date>");
+  expect(input.slice(1, 3).map((item) => isUuid(item.id, 7, "msg_"))).toEqual([true, true]);
+  expect(firstText(input[3])).toBe("Hi.");
+  expect(request.params.extras).toMatchObject({
+    prompt_cache_key: FRESH_THREAD,
+    client_metadata: { thread_id: FRESH_THREAD, session_id: FRESH_THREAD },
+  });
+});
+
+test("a moved home re-injects the skills block alone, a moved workspace nothing at this version, another day the environment block alone", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const derive = (placement: Placement, profile: Profile = PROFILE) =>
+    inputOf(deriveRequest(document, profile, { type: "user", text: "x" }, placement, RECORDED));
+  const injected = (input: JsonObject[]) =>
+    input.slice(5, -1).map((item) => [item.role, ...texts(item).map((text) => text.slice(0, 21))]);
+
+  expect(injected(derive({ ...PLACEMENT, home: "/elsewhere/.codex" }))).toEqual([
+    ["developer", "<skills_instructions>"],
+  ]);
+  expect(derive({ ...PLACEMENT, home: "/elsewhere/.codex" })[5]).toMatchObject({
+    content: [{ text: expect.stringContaining("- `r0` = `/elsewhere/.codex/skills/.system`") }],
+  });
+  // The module hands the derivation a profile filled for the placement; the fixture stands in for that fill.
+  const elsewhere = JSON.parse(
+    JSON.stringify(PROFILE).replaceAll("/home/example/project", "/elsewhere"),
+  ) as Profile;
+  expect(injected(derive({ ...PLACEMENT, workspace: "/elsewhere" }, elsewhere))).toEqual([]);
+
+  const tomorrow = JSON.parse(
+    JSON.stringify(PROFILE).replaceAll("<current_date>2026-03-04", "<current_date>2026-03-05"),
+  ) as Profile;
+  expect(injected(derive(PLACEMENT, tomorrow))).toEqual([["user", "<environment_context>"]]);
+  expect(derive(PLACEMENT, tomorrow)[5]).toMatchObject({
+    content: [{ text: expect.stringContaining("<current_date>2026-03-05</current_date>") }],
+  });
+});
+
+// Measured on the binary with HOME and CODEX_HOME apart: the `.agents/skills` host root is HOME's, and a skill
+// under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.
+test("a real placement: the `.agents/skills` root and its skill come from the OS home, not the harness home's decoy; the home's own skills, AGENTS.md, and installation id from the harness home", async () => {
+  await withPlacement(
+    {
+      "os-home/.agents/skills/tide/SKILL.md": "---\nname: tide\ndescription: Turns.\n---\n",
+      "home/.agents/skills/decoy/SKILL.md": "---\nname: decoy\ndescription: Never listed.\n---\n",
+      "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
+      "home/skills/.system/skill-creator/SKILL.md":
+        "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
+      "home/AGENTS.md": "# Home\n\nBe brief.\n",
+      "home/installation_id": "00000000-0000-4000-8000-0000000000bb",
+      "os-home/AGENTS.md": "# Never read\n",
+      "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
+    },
+    (placement) => {
+      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+      const [, developer, user] = inputOf(request);
+
+      expect(texts(developer)[0]).toBe(
+        [
+          "<skills_instructions>",
+          "## Skills",
+          SKILLS_INTRO,
+          "### Skill roots",
+          `- \`r0\` = \`${placement.home}/skills\``,
+          `- \`r1\` = \`${placement.osHome}/.agents/skills\``,
+          `- \`r2\` = \`${placement.home}/skills/.system\``,
+          `- \`r3\` = \`${placement.workspace}/.agents/skills\``,
+          "### Available skills",
+          "- skill-creator: (file: r2/skill-creator/SKILL.md)",
+          "- greet: (file: r3/greet/SKILL.md)",
+          "- mine: (file: r0/mine/SKILL.md)",
+          "- tide: (file: r1/tide/SKILL.md)",
+          "</skills_instructions>",
+        ].join("\n"),
+      );
+      expect(texts(developer)[0]).not.toContain("decoy");
+      expect(texts(user)[0]).toBe(
+        `# AGENTS.md instructions for ${placement.workspace}\n\n<INSTRUCTIONS>\n# Home\n\nBe brief.\n</INSTRUCTIONS>`,
+      );
+      expect(metadataOf(request)).toMatchObject({
+        "x-codex-installation-id": "00000000-0000-4000-8000-0000000000bb",
+      });
+    },
+  );
+});
+
+test("the placement's files decide the listing (roots in Codex's order, entries by rank, a hidden skill left out), the AGENTS.md text (the home's trimmed before the project-doc marker), and the installation id", async () => {
+  await withPlacement(
+    {
+      "home/AGENTS.md": "# Home\n\nBe brief.\n",
+      "home/installation_id": "00000000-0000-4000-8000-0000000000aa",
+      "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
+      "home/skills/.system/skill-creator/SKILL.md":
+        "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
+      "home/skills/.system/review-agent/SKILL.md":
+        "---\nname: review-agent\ndescription: Review a change.\n---\n",
+      "home/skills/.system/review-agent/agents/openai.yaml":
+        "policy:\n  allow_implicit_invocation: false\n",
+      "workspace/AGENTS.md": "# Project\n\nAnswer in one line.\n",
+      "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
+      "workspace/.agents/skills/zz-dir/SKILL.md":
+        "---\ndescription:   Named   by  its directory.\n---\n",
+    },
+    (placement) => {
+      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+      const [, developer, user] = inputOf(request);
+
+      expect(texts(developer)[0]).toBe(
+        [
+          "<skills_instructions>",
+          "## Skills",
+          SKILLS_INTRO,
+          "### Skill roots",
+          `- \`r0\` = \`${placement.home}/skills\``,
+          `- \`r1\` = \`${placement.home}/skills/.system\``,
+          `- \`r2\` = \`${placement.workspace}/.agents/skills\``,
+          "### Available skills",
+          "- skill-creator: (file: r1/skill-creator/SKILL.md)",
+          "- greet: (file: r2/greet/SKILL.md)",
+          "- zz-dir: (file: r2/zz-dir/SKILL.md)",
+          "- mine: (file: r0/mine/SKILL.md)",
+          "</skills_instructions>",
+        ].join("\n"),
+      );
+      expect(texts(user)[0]).toBe(
+        `# AGENTS.md instructions for ${placement.workspace}\n\n<INSTRUCTIONS>\n# Home\n\nBe brief.\n\n--- project-doc ---\n\n# Project\n\nAnswer in one line.\n\n</INSTRUCTIONS>`,
+      );
+      expect(texts(user)[1]?.startsWith("<environment_context>")).toBe(true);
+      expect(metadataOf(request)).toMatchObject({
+        "x-codex-installation-id": "00000000-0000-4000-8000-0000000000aa",
+        "x-codex-window-id": `${FRESH_THREAD}:0`,
+      });
+    },
+  );
+});
+
+test("a SKILL.md is a skill as Codex's parser accepts it and where its walk finds it: no frontmatter or description is no skill, a `: ` scalar is repaired, a long name is refused, the walk reaches the sixth level and skips hidden ones", async () => {
+  await withPlacement(
+    {
+      "workspace/.agents/skills/bare/SKILL.md": "# No frontmatter\n\nJust prose.\n",
+      "workspace/.agents/skills/mute/SKILL.md": "---\nname: mute\n---\n",
+      "workspace/.agents/skills/blank/SKILL.md": "---\nname: blank\ndescription:\n---\n",
+      "workspace/.agents/skills/aws/SKILL.md":
+        "---\nname: aws\ndescription: Build for AWS: ECS # the deploy path\n---\n",
+      "workspace/.agents/skills/long/SKILL.md": `---\nname: ${"n".repeat(65)}\ndescription: Too long a name.\n---\n`,
+      "workspace/.agents/skills/wide/SKILL.md": `---\nname: ${"\u{1F600}".repeat(33)}\ndescription: Sixty-six code units, thirty-three characters.\n---\n`,
+      "workspace/.agents/skills/meta/SKILL.md":
+        "---\nname: meta\ndescription: Listed.\nmetadata:\n  short-description: Short.\n---\n",
+      "workspace/.agents/skills/scalar-meta/SKILL.md":
+        "---\nname: scalar-meta\ndescription: Refused.\nmetadata: invalid\n---\n",
+      "workspace/.agents/skills/null-meta/SKILL.md":
+        "---\nname: null-meta\ndescription: Refused.\nmetadata:\n---\n",
+      "workspace/.agents/skills/bools/SKILL.md":
+        "---\nname: bools\ndescription: true\nmetadata:\n  short-description: 42\n---\n",
+      "workspace/.agents/skills/plain/SKILL.md": "---\nname: plain\ndescription: Listed.\n---\n",
+      // Codex reads a plain scalar's own text where YAML 1.2 would coerce it: 007 stays 007 (not 7) and 0x10 stays
+      // 0x10 (not 16); a quoted scalar is its value.
+      "workspace/.agents/skills/oo7/SKILL.md": "---\nname: 007\ndescription: 1.50\n---\n",
+      "workspace/.agents/skills/hex/SKILL.md": "---\nname: 0x10\ndescription: true\n---\n",
+      "workspace/.agents/skills/quoted/SKILL.md": '---\nname: "007"\ndescription: "yes"\n---\n',
+      // An alias is followed to its anchor; one to no anchor, under any key, fails Codex's deserializer, so the
+      // skill is refused.
+      "workspace/.agents/skills/aliased/SKILL.md":
+        "---\nname: &label aliased\ndescription: *label\n---\n",
+      "workspace/.agents/skills/dangling/SKILL.md":
+        "---\nname: *missing\ndescription: Refused.\n---\n",
+      "workspace/.agents/skills/stray/SKILL.md":
+        "---\nname: stray\ndescription: Refused too.\nextra: *missing\n---\n",
+      // The walk: a SKILL.md at any level to the sixth below the root counts, named by its directory when the
+      // frontmatter names none; the seventh level and a hidden directory are not entered.
+      "workspace/.agents/skills/team/review/SKILL.md": "---\ndescription: Two levels down.\n---\n",
+      "workspace/.agents/skills/a/b/c/d/e/f/SKILL.md": "---\ndescription: Six levels down.\n---\n",
+      "workspace/.agents/skills/a/b/c/d/e/f/g/SKILL.md":
+        "---\ndescription: Seven levels down.\n---\n",
+      "workspace/.agents/skills/.disabled/SKILL.md":
+        "---\nname: disabled\ndescription: Hidden.\n---\n",
+      // Measured against the binary: a malformed interface file hides nothing; a SKILL.md directory is no skill.
+      "workspace/.agents/skills/broken/SKILL.md":
+        "---\nname: broken\ndescription: A malformed interface file.\n---\n",
+      "workspace/.agents/skills/broken/agents/openai.yaml": "policy: [\n",
+      "workspace/.agents/skills/dirskill/SKILL.md/keep": "",
+    },
+    (placement) => {
+      const [, developer] = inputOf(
+        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+      );
+      const listed = texts(developer)[0]
+        ?.split("\n")
+        .filter((line) => line.startsWith("- ") && line.includes("(file: "));
+
+      // The system root's entry first, then the project root's by name in byte order (the emoji name last), two
+      // of one name by path.
+      expect(listed).toEqual([
+        "- skill-creator: (file: r0/skill-creator/SKILL.md)",
+        "- 007: (file: r1/oo7/SKILL.md)",
+        "- 007: (file: r1/quoted/SKILL.md)",
+        "- 0x10: (file: r1/hex/SKILL.md)",
+        "- aliased: (file: r1/aliased/SKILL.md)",
+        "- aws: (file: r1/aws/SKILL.md)",
+        "- bools: (file: r1/bools/SKILL.md)",
+        "- broken: (file: r1/broken/SKILL.md)",
+        "- f: (file: r1/a/b/c/d/e/f/SKILL.md)",
+        "- meta: (file: r1/meta/SKILL.md)",
+        "- plain: (file: r1/plain/SKILL.md)",
+        "- review: (file: r1/team/review/SKILL.md)",
+        `- ${"\u{1F600}".repeat(33)}: (file: r1/wide/SKILL.md)`,
+      ]);
+    },
+  );
+});
+
+test("a skill reached through a directory symlink is named by its real directory and listed once, under the first root that reaches it; a SKILL.md that is a file symlink is no skill", async () => {
+  await withPlacement(
+    {
+      "shared/deploy/SKILL.md": "---\ndescription: Shared.\n---\n",
+      "shared/apart/SKILL.md": "---\ndescription: Reached by a file symlink alone.\n---\n",
+      "workspace/.agents/skills/own/SKILL.md": "---\nname: own\ndescription: Own.\n---\n",
+    },
+    (placement) => {
+      const shared = join(dirname(placement.home), "shared", "deploy");
+      mkdirSync(join(placement.home, "skills"));
+      symlinkSync(shared, join(placement.home, "skills", "shortcut"));
+      symlinkSync(shared, join(placement.workspace, ".agents", "skills", "twin"));
+      mkdirSync(join(placement.workspace, ".agents", "skills", "filelink"));
+      symlinkSync(
+        join(dirname(shared), "apart", "SKILL.md"),
+        join(placement.workspace, ".agents", "skills", "filelink", "SKILL.md"),
+      );
+      const [, developer] = inputOf(
+        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+      );
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+
+      expect(lines.filter((line) => line.startsWith("- `r"))).toEqual([
+        `- \`r0\` = \`${placement.home}/skills\``,
+        `- \`r1\` = \`${placement.home}/skills/.system\``,
+        `- \`r2\` = \`${placement.workspace}/.agents/skills\``,
+      ]);
+      expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+        "- skill-creator: (file: r1/skill-creator/SKILL.md)",
+        "- own: (file: r2/own/SKILL.md)",
+        "- deploy: (file: r0/shortcut/SKILL.md)",
+      ]);
+    },
+  );
+});
+
+/** The text between the INSTRUCTIONS tags of a fresh thread's AGENTS.md block at a placement. */
+function instructionsAt(placement: Placement): string {
+  const [, , user] = inputOf(
+    deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+  );
+  const block = texts(user)[0] ?? "";
+  const open = "<INSTRUCTIONS>\n";
+
+  return block.slice(block.indexOf(open) + open.length, block.lastIndexOf("\n</INSTRUCTIONS>"));
+}
+
+test("a project document is the first candidate that is a regular file: a directory named AGENTS.override.md falls through to AGENTS.md, and an override beside a directory named AGENTS.md is read", async () => {
+  await withPlacement(
+    { "workspace/AGENTS.override.md/keep": "", "workspace/AGENTS.md": "# Fallback\n" },
+    (placement) => expect(instructionsAt(placement)).toBe("# Fallback\n"),
+  );
+  await withPlacement(
+    { "workspace/AGENTS.override.md": "# Override\n", "workspace/AGENTS.md/keep": "" },
+    (placement) => expect(instructionsAt(placement)).toBe("# Override\n"),
+  );
+});
+
+test("a trajectory id shaped like a UUID that RFC 9562 does not accept (a variant the library rejects) is hashed to a thread id like any other id, so the derivation and the writer never hand it to the namespace", async () => {
+  const document = fresh("11111111-1111-1111-1111-111111111111");
+  const request = deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, {});
+  const key = String((request.params.extras as JsonObject).prompt_cache_key);
+
+  expect(isUuid(key, 5)).toBe(true);
+  expect(key).not.toBe("11111111-1111-1111-1111-111111111111");
+  await withPlacement({}, async (placement) => {
+    expect((await write(stepless(document), PROFILE, placement)).sessionId).toBe(key);
+  });
+});
+
+test("the project documents share Codex's 32768-byte budget: a document of that size goes whole, one byte more is cut at the byte (a split character reads as U+FFFD), and a later document is skipped once the first spent it", async () => {
+  await withPlacement({ "workspace/AGENTS.md": "a".repeat(32_768) }, (placement) => {
+    expect(instructionsAt(placement)).toBe("a".repeat(32_768));
+  });
+  await withPlacement({ "workspace/AGENTS.md": `${"a".repeat(32_767)}bc` }, (placement) => {
+    expect(instructionsAt(placement)).toBe(`${"a".repeat(32_767)}b`);
+  });
+  // The cut falls inside a two-byte character: Codex's lossy decode reads the first byte as U+FFFD.
+  await withPlacement({ "workspace/AGENTS.md": `${"a".repeat(32_767)}\u00e9` }, (placement) => {
+    expect(instructionsAt(placement)).toBe(`${"a".repeat(32_767)}\uFFFD`);
+  });
+  await withPlacement(
+    {
+      "workspace/.git/HEAD": "ref: refs/heads/main\n",
+      "workspace/AGENTS.md": "r".repeat(32_768),
+      "workspace/sub/AGENTS.md": "# Sub\n",
+    },
+    (placement) => {
+      const sub = { ...placement, workspace: join(placement.workspace, "sub") };
+
+      expect(instructionsAt(sub)).toBe("r".repeat(32_768));
+    },
+  );
+});
+
+test("a trajectory id that is a UUID in upper case is the same thread as its lower-case spelling, in the cache key and the base item's id", () => {
+  const derive = (id: string) =>
+    deriveRequest(fresh(id), PROFILE, { type: "user", text: "x" }, PLACEMENT, {});
+  const lower = derive("00000000-0000-4000-8000-0000000000aa");
+  const upper = derive("00000000-0000-4000-8000-0000000000AA");
+
+  expect((upper.params.extras as JsonObject).prompt_cache_key).toBe(
+    "00000000-0000-4000-8000-0000000000aa",
+  );
+  expect(inputOf(upper)[0]?.id).toBe(inputOf(lower)[0]?.id);
+});
+
+test("AGENTS.override.md outranks AGENTS.md, and a project root marked by .git adds the documents from the root down to the workspace, no marker before the first", async () => {
+  await withPlacement(
+    {
+      "workspace/.git/HEAD": "ref: refs/heads/main\n",
+      "workspace/AGENTS.override.md": "# Override\n",
+      "workspace/AGENTS.md": "# Shadowed\n",
+      "workspace/sub/AGENTS.md": "# Sub\n",
+    },
+    (placement) => {
+      const sub = { ...placement, workspace: join(placement.workspace, "sub") };
+      const [, , user] = inputOf(
+        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, sub, {}),
+      );
+
+      expect(texts(user)[0]).toBe(
+        `# AGENTS.md instructions for ${sub.workspace}\n\n<INSTRUCTIONS>\n# Override\n\n\n# Sub\n\n</INSTRUCTIONS>`,
+      );
+    },
+  );
+});
+
+test("a trajectory id that is no UUID becomes the thread the writer names the file by, and the derivation puts the same thread in the cache key", async () => {
+  const document = fresh("probe-fresh");
+  const request = deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, {});
+  const extras = request.params.extras as JsonObject;
+
+  expect(isUuid(extras.prompt_cache_key, 5)).toBe(true);
+  await withPlacement({}, async (placement) => {
+    const written = await write(stepless(document), PROFILE, placement);
+
+    expect(written.sessionId).toBe(String(extras.prompt_cache_key));
+    expect(written.paths[0]).toContain(written.sessionId);
+  });
+});
+
+test("after a kept compaction, input is the base item, the kept history, what came after, the blocks a rollout without world state draws, and the turn", async () => {
+  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const request = deriveRequest(
+    document,
+    PROFILE,
+    { type: "user", text: "Third question." },
+    PLACEMENT,
+    RECORDED,
+  );
+
+  expect(heads(request)).toEqual([
+    "You are an example c",
+    "<skills_instructions",
+    "# AGENTS.md instruct",
+    "First question.",
+    "Another language mod",
+    "Second question.",
+    "Second answer.",
+    "<skills_instructions",
+    "# AGENTS.md instruct",
+    "Third question.",
+  ]);
+  // The history holds an AGENTS.md block and the rollout kept no world state, so Codex, seeing none on disk
+  // now, announces the removal before the environment, in the one user item.
+  expect(texts(inputOf(request)[8]).map((text) => text.split("\n")[0])).toEqual([
+    "# AGENTS.md instructions",
+    "<environment_context>",
+  ]);
+  expect(texts(inputOf(request)[8])[0]).toContain(
+    "The previously provided AGENTS.md instructions no longer apply.",
+  );
+  expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:1");
+});
+
+test("a compaction step the trajectory added, and an edited summary, are honoured the way the writer honours them", async () => {
+  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const added = withSteps(document, (steps) =>
+    steps.map((step, index) =>
+      index === 5 ? { source: "system", compaction: { summary: "Fresh summary." } } : step,
+    ),
+  );
+  const edited = withSteps(document, (steps) =>
+    steps.map((step, index) =>
+      index === 5 ? { ...step, compaction: { summary: "New summary." } } : step,
+    ),
+  );
+  const derived = (turned: SessionDocument) =>
+    heads(deriveRequest(turned, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED));
+
+  expect(derived(added)).toEqual([
+    "You are an example c",
+    "<skills_instructions",
+    "# AGENTS.md instruct",
+    "First question.",
+    "Fresh summary.",
+    "Second question.",
+    "Second answer.",
+    "<skills_instructions",
+    "# AGENTS.md instruct",
+    "Next.",
+  ]);
+  expect(derived(edited)[4]).toBe("New summary.");
+});
+
+test("a rollout of tool calls derives its calls and outputs in file order, arguments as the model wrote them", async () => {
+  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const input = inputOf(
+    deriveRequest(document, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
+  );
+
+  expect(input.map((item) => item.type)).toEqual([
+    "message",
+    "message",
+    "message",
+    "message",
+    "message",
+    "function_call",
+    "function_call_output",
+    "function_call",
+    "function_call_output",
+    "function_call",
+    "function_call",
+    "function_call_output",
+    "function_call_output",
+    "message",
+    "message",
+    "message",
+    "message",
+  ]);
+  expect(input[5]).toMatchObject({
+    name: "exec_command",
+    arguments: '{"cmd":"cat notes.txt"}',
+    call_id: "call_1",
+  });
+  expect(input[12]).toMatchObject({
+    call_id: "call_4",
+    output: [
+      {
+        type: "input_image",
+        image_url: expect.stringMatching(/^data:image\/png;base64,iVBOR/),
+        detail: "high",
+      },
+    ],
+  });
+});
+
+test("the caller's model slot sets the request's model; without one the trajectory's model stands", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const derive = (slots: Parameters<typeof deriveRequest>[4]) =>
+    deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, slots).model;
+
+  expect(derive({ ...RECORDED, model: "slot-model" })).toBe("slot-model");
+  expect(derive(RECORDED)).toBe("example-model");
+});
+
+test("a call whose arguments are not an object, and a base instructions step carrying any other part, are refused by name", async () => {
+  const raw = await read(join(FIXTURES, "raw-arguments.jsonl"));
+  const widened = withSteps(await read(join(FIXTURES, "text-turn.jsonl")), (steps) =>
+    steps.map((step, index) =>
+      index === 0
+        ? { ...step, content: [{ type: "text", text: "A note before." }, ...(step.content ?? [])] }
+        : step,
+    ),
+  );
+
+  expect(() =>
+    deriveRequest(raw, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow('call "call_1" carries arguments that are not a JSON object ([1, 2])');
+  expect(() =>
+    deriveRequest(widened, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
+  ).toThrow("the base instructions step carries parts past the base text");
+});
+
+test("a trajectory from another harness derives: Codex sends its own base text and injects every block, the trajectory's steps between", () => {
+  const foreign: SessionDocument = {
+    trajectory: readAtifFile(join(ATIF_FIXTURES, "compaction-step.atif.jsonl")).document,
+    blobs: new Map(),
+  };
+  const request = deriveRequest(foreign, PROFILE, { type: "user", text: "x" }, PLACEMENT, {});
+  const input = inputOf(request);
+
+  expect(firstText(input[0])).toBe("You are an example coding agent.");
+  expect(input.slice(-3).map((item) => [item.role, firstText(item)?.slice(0, 21)])).toEqual([
+    ["developer", "<skills_instructions>"],
+    ["user", "<environment_context>"],
+    ["user", "x"],
+  ]);
+});
+
+test("the derived base item carries the base step's text once the mirror is dropped, under the id of that text; a mirror that disagrees is refused", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const stepEdited = withSteps(document, (steps) =>
+    steps.map((step, index) =>
+      index === 0
+        ? {
+            ...step,
+            content: [
+              {
+                type: "text",
+                text: "You are an edited agent.",
+                extensions: step.content?.[0]?.extensions,
+              },
+            ],
+          }
+        : step,
+    ),
+  );
+  const [root] = stepEdited.trajectory.trajectories;
+  if (root === undefined) throw new Error("no trajectory");
+
+  const { system_instructions: _mirror, ...agent } = root.trajectory.agent;
+  const mirrorDropped: SessionDocument = {
+    ...stepEdited,
+    trajectory: {
+      ...stepEdited.trajectory,
+      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }],
+    },
+  };
+  const derive = (turned: SessionDocument) =>
+    deriveRequest(turned, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+
+  const [base] = inputOf(derive(mirrorDropped));
+  expect(firstText(base)).toBe("You are an edited agent.");
+  expect(isUuid(base?.id, 5, "msg_")).toBe(true);
+  expect(base?.id).not.toBe(TEXT_TURN_BASE_ID);
+  expect(() => derive(stepEdited)).toThrow("base instructions differ");
+});
+
+test("an edited retained message reaches the derived request through the rebuilt compaction history", async () => {
+  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const edited = withSteps(document, (steps) =>
+    steps.map((step, index) =>
+      index === 3 ? { ...step, content: [{ type: "text", text: "Revised question." }] } : step,
+    ),
+  );
+  const input = inputOf(
+    deriveRequest(edited, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
+  );
+
+  expect(input.slice(0, 7).map((item) => [item.id, firstText(item)?.slice(0, 18)])).toEqual([
+    [expect.stringMatching(/^msg_/), "You are an example"],
+    ["msg_dev_2", "<skills_instructio"],
+    ["msg_ctx_1", "# AGENTS.md instru"],
+    ["msg_user_1", "Revised question."],
+    [expect.stringMatching(/^msg_/), "Another language m"],
+    ["msg_user_2", "Second question."],
+    ["msg_asst_2", "Second answer."],
+  ]);
+  expect(firstText(input.at(-1))).toBe("Next.");
+});
+
+test("a profile whose probe saw no compaction refuses a compaction turn and points at the live path", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const profile = { ...PROFILE, request: { ...PROFILE.request, compact: null } };
+
+  expect(() => deriveRequest(document, profile, { type: "compact" }, PLACEMENT, RECORDED)).toThrow(
+    "no live compaction request; use --live",
+  );
+});
+
+test("a second compaction carries forward what the first retained, and the blocks follow the history", async () => {
+  const document = withSteps(await read(join(FIXTURES, "compaction.jsonl")), (steps) => [
+    ...steps,
+    { source: "system", compaction: { summary: "Second summary." } },
+  ]);
+  const request = deriveRequest(
+    document,
+    PROFILE,
+    { type: "user", text: "Third question." },
+    PLACEMENT,
+    RECORDED,
+  );
+
+  expect(heads(request)).toEqual([
+    "You are an example c",
+    "<skills_instructions",
+    "# AGENTS.md instruct",
+    "First question.",
+    "Another language mod",
+    "Second question.",
+    "Second summary.",
+    "<skills_instructions",
+    "# AGENTS.md instruct",
+    "Third question.",
+  ]);
+  expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:2");
+});
+
+// Nothing measured varies in codex's text (it sends no system prompt, and its per-turn ids ride outside the message
+// texts), so every variation is refused naming both runs' slices until one is measured and named; the ids and
+// clocks another store would name are refused too, since no row under codex's unstable list names them.
+test.each([
+  { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
+  {
+    first: "thread 019b5c2e-7c1a-4a2b-9f3e-0a1b2c3d4e5f started",
+    second: "thread 019b5c2e-7c1a-4a2b-9f3e-ffffffffffff started",
+  },
+  { first: "at 2026-03-04T09:00:07.000Z the run", second: "at 2026-03-04T09:00:12.000Z the run" },
+])("$first against $second is refused with both slices", ({ first, second }) => {
+  expect(() => unstableSpan(vary(first, second))).toThrow("which no rule names");
+});
+
+test("GAPS.md lists no unstable kind for codex, as the empty rule list says", () => {
+  expect(gapRows("codex", "unstable").size).toBe(0);
+});

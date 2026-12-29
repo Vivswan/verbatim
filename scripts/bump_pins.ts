@@ -1,13 +1,13 @@
-// Moves tests/e2e/pins.json to the versions the nightly's green harnesses resolved to: one file per harness under the
+// Moves tests/e2e/gate/pins.json to the versions the nightly's green harnesses resolved to: one file per harness under the
 // artifact directory, named for the harness and holding the version, each pair held to the CLI's reference grammar.
 // The file is rewritten only when a pin moved, and the moved pins are printed as `name@version`, comma separated, for
 // the step's output; nothing is printed when nothing moved. The shell this replaces may nest no construct in another.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseHarnessRef, printHarnessRef } from "../src/harnesses/records.ts";
-import { isJsonObject } from "../src/json.ts";
+import { parseHarnessRef, printHarnessRef } from "../src/harnesses/contract/records.ts";
+import { isJsonObject } from "../src/shared/json.ts";
 
-const USAGE = "usage: bun scripts/bump_pins.ts <artifact directory> <pins file>";
+const USAGE = "usage: bun run pins:bump <artifact directory> <pins file>";
 
 function fail(message: string): never {
   process.stderr.write(`bump_pins: ${message}\n`);

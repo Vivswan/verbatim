@@ -3,7 +3,7 @@
 // in the nearest record's `extras`, and render writes the extras first and the neutral fields over them, so a field
 // a caller set wins over what the provider sent.
 
-import type { JsonObject } from "../json.ts";
+import type { JsonObject } from "../shared/json.ts";
 
 /** Provider keys the neutral fields did not consume, written back under the rendered fields. */
 export type Extras = JsonObject;
@@ -157,7 +157,7 @@ export interface Metrics {
   readonly reasoning_tokens: number;
 }
 
-/** A provider wire format by name: the file stems under `dialects/`, tied to their files by the map keyed on it. */
+/** A provider wire format by name: the stems of the dialect files beside this one, tied to their files by the map keyed on it. */
 export type DialectName = "anthropic" | "openai-responses" | "openai-chat";
 
 /** One provider wire format: its name, where its requests go, and both directions of the body and of usage. */

@@ -8,27 +8,33 @@ import type {
   Extensible,
   Step,
   TrajectoryWithSteps,
-} from "../../../../src/atif/records.ts";
-import { OPAQUE_PATHS } from "../../../../src/harnesses/antigravity/session/difference.ts";
+} from "../../../../src/atif/document/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
+import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
+import { OPAQUE_PATHS } from "../../../../src/harnesses/antigravity/store/difference.ts";
 import {
   readConversation,
   writeConversation,
-} from "../../../../src/harnesses/antigravity/session/store.ts";
-import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
-import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
-import { refusalOf, type SessionDocument } from "../../../../src/harnesses/records.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/json.ts";
+} from "../../../../src/harnesses/antigravity/store/store.ts";
+import { refusalOf, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { atifFields, shaped } from "../../atif-schema.ts";
 import {
   coveredBy,
   extensionHolders,
   NAMESPACE_PAYLOADS,
   namespacePath,
-} from "../../namespace-census.ts";
-import { expectOnePass } from "../../one-pass.ts";
-import { CONVERSATION, FIXTURES, fixtureDb, profileFixture, withScratch } from "../shared.ts";
+} from "../../census/namespace-census.ts";
+import { atifFields, shaped } from "../../contract/atif-schema.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
+import {
+  CONVERSATION,
+  FIXTURES,
+  fixtureDb,
+  profileFixture,
+  withScratch,
+} from "../harness/shared.ts";
 
 const WORKSPACE = "/home/user/project";
 const VERBATIM = "com.github.vivswan.verbatim";

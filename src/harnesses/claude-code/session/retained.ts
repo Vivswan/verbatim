@@ -4,9 +4,14 @@
 // row after its boundary. A sidechain's transcript path is resolved here for the walk and the writer alike.
 
 import { posix } from "node:path";
-import type { Action, Step, Trajectory, TrajectoryWithSteps } from "../../../atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/records.ts";
-import type { FieldKey } from "../../records.ts";
+import type {
+  Action,
+  Step,
+  Trajectory,
+  TrajectoryWithSteps,
+} from "../../../atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
+import type { FieldKey } from "../../contract/records.ts";
 import {
   COMPACT_SUMMARY_KIND,
   META_KIND,
@@ -18,8 +23,8 @@ import {
   SUBAGENT_FILE_PREFIX,
   SUBAGENTS_DIR,
   type TrajectoryRecord,
-} from "../records.ts";
-import { faultOf } from "./schema.ts";
+} from "../harness/records.ts";
+import { faultOf } from "../store/schema.ts";
 
 /** The record kinds a step or an action carries, by the rows the writer restores from them. */
 export type RecordKind = "response" | "compaction" | "person" | "harness" | "result";

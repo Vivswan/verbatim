@@ -5,19 +5,19 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Blobs } from "../../../atif/blobs.ts";
-import { rootTrajectory } from "../../../atif/model.ts";
-import type { TrajectoryWithSteps } from "../../../atif/records.ts";
-import { verbatimExtension } from "../../../atif/records.ts";
-import { messageOf } from "../../../error.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../../harnesses/records.ts";
-import type { JsonObject } from "../../../json.ts";
-import { isJsonObject } from "../../../json.ts";
-import type { LiveRequests, Profile, SlotValues } from "../../../profile/records.ts";
-import { anthropic } from "../../../request/dialects/anthropic.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
+import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
+import type { LiveRequests, Profile, SlotValues } from "../../../profile/store/records.ts";
+import { anthropic } from "../../../request/anthropic.ts";
 import type { Request } from "../../../request/records.ts";
-import { type Block, configFileOf, type RowRecord } from "../records.ts";
-import { messageHash } from "../session/hash.ts";
+import { messageOf } from "../../../shared/error.ts";
+import type { JsonObject } from "../../../shared/json.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import { type Block, configFileOf, type RowRecord } from "../harness/records.ts";
+import { messageHash } from "../store/hash.ts";
 import { instructionsText, memoryPath, memoryText, type Values } from "./blocks.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {

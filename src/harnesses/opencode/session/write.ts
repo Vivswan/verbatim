@@ -25,8 +25,8 @@ import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import type { Blobs } from "../../../atif/blobs.ts";
-import { rootTrajectory, UnwritableDocumentError } from "../../../atif/model.ts";
+import type { Blobs } from "../../../atif/document/blobs.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -37,10 +37,10 @@ import type {
   Step,
   Timestamp,
   TrajectoryWithSteps,
-} from "../../../atif/records.ts";
-import { verbatimExtension } from "../../../atif/records.ts";
-import { isJsonObject, type JsonObject } from "../../../json.ts";
-import type { Profile } from "../../../profile/records.ts";
+} from "../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
+import type { Profile } from "../../../profile/store/records.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   type FieldKey,
   fieldPath,
@@ -49,7 +49,7 @@ import {
   type SessionFiles,
   type SessionTarget,
   trajectoryKeys,
-} from "../../records.ts";
+} from "../../contract/records.ts";
 import {
   attachmentBytes,
   attachmentIdentity,
@@ -84,7 +84,7 @@ import {
   toolOutcome,
   unfinishedAs,
   usageAsRead,
-} from "../records.ts";
+} from "../harness/records.ts";
 import { isRoot, unsupportedFields } from "./unsupported.ts";
 import { checkSchema, databasePath } from "./util.ts";
 

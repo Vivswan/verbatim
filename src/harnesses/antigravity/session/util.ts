@@ -2,9 +2,9 @@
 // kept to the nanosecond so a step read and written back has the same instant, the blob columns as base64, the
 // text of an ATIF step's content, and which actions left a result or a trace.
 
-import type { Action, ContentPart } from "../../../atif/records.ts";
-import { compareTimestamps, elapsedMs, type Mutable } from "../../../atif/util.ts";
-import type { ProtoTimestamp } from "../records.ts";
+import type { Action, ContentPart } from "../../../atif/document/records.ts";
+import { compareTimestamps, elapsedMs, type Mutable } from "../../../atif/document/util.ts";
+import type { ProtoTimestamp } from "../harness/records.ts";
 
 const EPOCH = "1970-01-01T00:00:00Z";
 const FRACTION = /(?<=[Tt ]\d{2}:\d{2}:\d{2})\.(?<digits>\d+)/;

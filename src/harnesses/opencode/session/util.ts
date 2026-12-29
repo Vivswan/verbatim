@@ -5,7 +5,7 @@ import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isPresent } from "../../../fs.ts";
+import { isPresent } from "../../../shared/fs.ts";
 import {
   DATA_DIR,
   DATABASE_FILE,
@@ -13,7 +13,7 @@ import {
   OPENCODE_VERSION,
   TABLE_COLUMNS,
   type Table,
-} from "../records.ts";
+} from "../harness/records.ts";
 
 const LOCATION_SEPARATOR = "#";
 

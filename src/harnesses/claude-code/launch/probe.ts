@@ -1,0 +1,124 @@
+// The probe Claude Code is driven through: one suite per shape the request can take, each a session that touches
+// what the plug-in must reproduce, in this harness's own tool names, ending in its compaction. Tool paths carry
+// `{workspace}`, which the runner fills, because Read and Edit take absolute paths.
+
+import type {
+  ProbeFile,
+  ProbeStep,
+  ProbeSuite,
+  ToolCall,
+} from "../../../profile/probe/runner/records.ts";
+import type { Placement } from "../../contract/records.ts";
+import { PROJECTS_DIR } from "../harness/records.ts";
+import { projectSlug } from "../session/locate.ts";
+
+const NOTES = "{workspace}/notes.txt";
+const SCRIPT = "{workspace}/hello.sh";
+const MISSING = "{workspace}/missing.txt";
+const WORKSPACE_FILES: readonly ProbeFile[] = [
+  { root: "workspace", path: "CLAUDE.md", text: "# Probe project\n\nAnswer tersely.\n" },
+  { root: "workspace", path: "notes.txt", text: "probe notes\n" },
+  { root: "workspace", path: "hello.sh", text: "echo hello\n" },
+];
+const GREET_SKILL: ProbeFile = {
+  root: "workspace",
+  path: ".claude/skills/greet/SKILL.md",
+  text: "---\nname: greet\ndescription: Greets the probe\n---\n\nSay hello to the probe.\n",
+};
+// A second skill under another name and description, so the listing is seen computed, not cloned.
+const TALLY_SKILL: ProbeFile = {
+  root: "workspace",
+  path: ".claude/skills/tally/SKILL.md",
+  text: "---\nname: tally\ndescription: Counts the probe's notes\n---\n\nCount the lines of notes.txt.\n",
+};
+const PLACEMENT_FILES: readonly ProbeFile[] = [...WORKSPACE_FILES, GREET_SKILL];
+const MEMORY_TEXT = "# Memory\n\n- The probe likes short answers.\n";
+
+const FIRST_TURN: readonly ProbeStep[] = [
+  { type: "user", text: "Read notes.txt, run hello.sh, then fix the greeting in it." },
+  { type: "model", text: "Starting with the notes.", tool_calls: [read(NOTES, "probe notes")] },
+  {
+    type: "model",
+    text: "",
+    tool_calls: [
+      {
+        name: "Bash",
+        arguments: { command: "sh hello.sh", description: "Run the greeting script" },
+        expect: { result_contains: "hello" },
+      },
+    ],
+  },
+  { type: "model", text: "", tool_calls: [read(SCRIPT, "echo hello")] },
+  {
+    type: "model",
+    text: "",
+    tool_calls: [
+      {
+        name: "Edit",
+        arguments: { file_path: SCRIPT, old_string: "hello", new_string: "hello, probe" },
+        expect: { result_contains: "has been updated" },
+      },
+    ],
+  },
+  { type: "model", text: "", tool_calls: [read(MISSING, "does not exist")] },
+  {
+    type: "model",
+    text: "Two at once.",
+    tool_calls: [read(NOTES, "probe notes"), read(SCRIPT, "hello, probe")],
+  },
+  { type: "model", text: "The greeting now reads hello, probe.", tool_calls: [] },
+];
+const SECOND_TURN: readonly ProbeStep[] = [
+  { type: "user", text: "Thanks. What did the notes say?" },
+  { type: "model", text: "They said: probe notes.", tool_calls: [] },
+];
+
+function placementFiles(_placement: Placement): readonly ProbeFile[] {
+  return PLACEMENT_FILES;
+}
+
+// The auto-memory file lives under the home in a folder named for the workspace, by the store's own slug rule; this
+// member carries the other skill.
+function filesWithMemory(placement: Placement): readonly ProbeFile[] {
+  const slug = projectSlug(placement.workspace);
+
+  return [
+    ...WORKSPACE_FILES,
+    TALLY_SKILL,
+    { root: "home", path: `${PROJECTS_DIR}/${slug}/memory/MEMORY.md`, text: MEMORY_TEXT },
+  ];
+}
+
+function read(path: string, expect: string): ToolCall {
+  return { name: "Read", arguments: { file_path: path }, expect: { result_contains: expect } };
+}
+
+/** The suites, each a whole session: the plain run, the same run with a memory file, and the run compacted. */
+export const probe: readonly ProbeSuite[] = [
+  {
+    name: "fresh-session",
+    files: placementFiles,
+    steps: [...FIRST_TURN, ...SECOND_TURN],
+  },
+  {
+    name: "with-memory",
+    files: filesWithMemory,
+    steps: [...FIRST_TURN, ...SECOND_TURN],
+  },
+  {
+    name: "after-compaction",
+    files: placementFiles,
+    steps: [
+      ...FIRST_TURN,
+      ...SECOND_TURN,
+      { type: "compact" },
+      {
+        type: "model",
+        text: "Summary: the notes say probe notes; the greeting was fixed.",
+        tool_calls: [],
+      },
+      { type: "user", text: "And after the summary, what is left to do?" },
+      { type: "model", text: "Nothing is left.", tool_calls: [] },
+    ],
+  },
+];

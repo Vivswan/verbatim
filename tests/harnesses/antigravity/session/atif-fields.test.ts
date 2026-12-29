@@ -5,19 +5,19 @@
 // its own, so a field in two shows as two.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import type { AtifTrajectory, Step } from "../../../../src/atif/records.ts";
+import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import {
   CARRIED,
   KNOWN,
   WRITERS_OWN,
 } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
-import { DERIVED_HEADER } from "../../../../src/harnesses/records.ts";
-import { isJsonObject } from "../../../../src/json.ts";
+import { DERIVED_HEADER } from "../../../../src/harnesses/contract/records.ts";
+import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { atifFields, atifPaths, censusOf, placementFaults } from "../../atif-schema.ts";
-import { atifFieldsBullets, expectNames, ownNameOf } from "../../gaps.ts";
-import { FIXTURES, fixtureDb, withScratch } from "../shared.ts";
+import { atifFields, atifPaths, censusOf, placementFaults } from "../../contract/atif-schema.ts";
+import { atifFieldsBullets, expectNames, ownNameOf } from "../../contract/gaps.ts";
+import { FIXTURES, fixtureDb, withScratch } from "../harness/shared.ts";
 
 const OWN_BULLET = "the store's own on read back:";
 const DERIVED_BULLET = "derived by the file:";

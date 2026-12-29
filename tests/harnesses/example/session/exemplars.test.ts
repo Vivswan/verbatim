@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exemplars } from "../../../../src/harnesses/example/session/exemplars.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
-import { exampleProfile, sessionWith } from "../fixtures.ts";
+import { exampleProfile, sessionWith } from "../harness/fixtures.ts";
 
 const STEPS = [
   {

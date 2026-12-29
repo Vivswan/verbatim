@@ -11,16 +11,16 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { v7 } from "uuid";
-import { rootTrajectory } from "../../../atif/model.ts";
-import type { Step, TrajectoryWithSteps } from "../../../atif/records.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
+import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { Profile } from "../../../profile/store/records.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   refusalOf,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
-} from "../../../harnesses/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../json.ts";
-import type { Profile } from "../../../profile/records.ts";
+} from "../../contract/records.ts";
 import {
   type CompactionExtension,
   HARNESS_NAME,
@@ -29,10 +29,10 @@ import {
   type StepExtension,
   type TokenUsage,
   type TrajectoryExtension,
-} from "../records.ts";
-import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "./items.ts";
-import { compareKeys, type Key } from "./placement.ts";
-import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "./plan.ts";
+} from "../harness/records.ts";
+import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
+import { compareKeys, type Key } from "../store/placement.ts";
+import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "../store/plan.ts";
 import { type Admission, admission } from "./unsupported.ts";
 import { baseInstructionsOf, extensionOf, keptExtension, rolloutPath, threadIdOf } from "./util.ts";
 

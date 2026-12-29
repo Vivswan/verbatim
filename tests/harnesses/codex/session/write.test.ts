@@ -8,8 +8,8 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import { UnwritableDocumentError } from "../../../../src/atif/model.ts";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type ContentPart,
@@ -18,13 +18,13 @@ import {
   type Step,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../../src/atif/records.ts";
+} from "../../../../src/atif/document/records.ts";
 import type {
   ActionExtension,
   PartExtension,
   StepExtension,
-} from "../../../../src/harnesses/codex/records.ts";
-import { deriveRequest } from "../../../../src/harnesses/codex/request.ts";
+} from "../../../../src/harnesses/codex/harness/records.ts";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/session/util.ts";
@@ -33,11 +33,15 @@ import {
   type SessionDocument,
   UnsupportedFieldsError,
   withoutFields,
-} from "../../../../src/harnesses/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/json.ts";
-import { ATIF_SHAPES, type AtifShape, atifDef, atifPaths, shaped } from "../../atif-schema.ts";
-import { runCase } from "./differential.ts";
-import { ATIF_FIELDS } from "./expected.ts";
+} from "../../../../src/harnesses/contract/records.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import {
+  ATIF_SHAPES,
+  type AtifShape,
+  atifDef,
+  atifPaths,
+  shaped,
+} from "../../contract/atif-schema.ts";
 import {
   AGENTS_CHECKLIST,
   AGENTS_DIRECTORY_HEADING,
@@ -69,7 +73,9 @@ import {
   without,
   withSteps,
   writeInto,
-} from "./fixtures.ts";
+} from "../harness/fixtures.ts";
+import { runCase } from "./differential.ts";
+import { ATIF_FIELDS } from "./expected.ts";
 
 test.each(ROLLOUTS)(
   "to(from(%s)) is the same bytes when the target workspace is the recorded cwd",

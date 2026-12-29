@@ -13,8 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateIn } from "@thi.ng/paths";
-import { sha256Urn } from "../../../../src/atif/blobs.ts";
-import { rootTrajectory } from "../../../../src/atif/model.ts";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -22,9 +22,9 @@ import type {
   ExtensionRecord,
   Step,
   TrajectoryWithSteps,
-} from "../../../../src/atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/records.ts";
-import type { StoreRow } from "../../../../src/harnesses/claude-code/records.ts";
+} from "../../../../src/atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
@@ -35,8 +35,14 @@ import {
   type SessionDocument,
   UnsupportedFieldsError,
   withoutFields,
-} from "../../../../src/harnesses/records.ts";
-import type { JsonValue } from "../../../../src/json.ts";
+} from "../../../../src/harnesses/contract/records.ts";
+import type { JsonValue } from "../../../../src/shared/json.ts";
+import {
+  coveredBy,
+  extensionHolders,
+  NAMESPACE_PAYLOADS,
+  namespacePath,
+} from "../../census/namespace-census.ts";
 import {
   type AtifField,
   type AtifShape,
@@ -45,16 +51,10 @@ import {
   censusOf,
   placementFaults,
   shaped,
-} from "../../atif-schema.ts";
-import { derivedOf } from "../../derived.ts";
-import { atifFieldsBullets, expectNames, ownNameOf } from "../../gaps.ts";
-import {
-  coveredBy,
-  extensionHolders,
-  NAMESPACE_PAYLOADS,
-  namespacePath,
-} from "../../namespace-census.ts";
-import { expectOnePass } from "../../one-pass.ts";
+} from "../../contract/atif-schema.ts";
+import { derivedOf } from "../../contract/derived.ts";
+import { atifFieldsBullets, expectNames, ownNameOf } from "../../contract/gaps.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   chained,
   derivedSession,
@@ -66,7 +66,7 @@ import {
   withoutNamespace,
   withScratch,
   writeChecked,
-} from "../fixtures.ts";
+} from "../harness/fixtures.ts";
 
 type Json = Record<string, unknown>;
 type Path = readonly (string | number)[];

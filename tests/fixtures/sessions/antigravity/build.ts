@@ -4,8 +4,8 @@
 // reader produces; tests call `buildFixture` into a scratch directory they remove.
 
 import { readFileSync } from "node:fs";
-import type { Conversation } from "../../../../src/harnesses/antigravity/records.ts";
-import { writeConversation } from "../../../../src/harnesses/antigravity/session/store.ts";
+import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
+import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 
 /** Read a JSON conversation fixture. */
 export function readFixture(path: string): Conversation {

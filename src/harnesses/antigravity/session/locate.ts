@@ -5,8 +5,8 @@
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { isMissing, isPresent } from "../../../fs.ts";
-import { CONVERSATION_ID_GRAMMAR, STORE_DIR } from "../records.ts";
+import { isMissing, isPresent } from "../../../shared/fs.ts";
+import { CONVERSATION_ID_GRAMMAR, STORE_DIR } from "../harness/records.ts";
 
 const CONVERSATIONS_DIR = "conversations";
 const DB_SUFFIX = ".db";

@@ -2,9 +2,9 @@
 // stamp them into every written conversation, and one that dropped agy's configuration snapshot would write a
 // user step agy treats as a settings change on every turn.
 import { expect, test } from "bun:test";
-import { EXEMPLAR } from "../../../../src/harnesses/antigravity/records.ts";
+import { EXEMPLAR } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { exemplars } from "../../../../src/harnesses/antigravity/session/exemplars.ts";
-import { fixtureDb, profileFixture, withScratch } from "../shared.ts";
+import { fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
 
 test("the fixture conversation yields one blanked record per kind, matching the profile fixture's", async () => {
   const profile = await profileFixture();

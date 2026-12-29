@@ -8,11 +8,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import which from "which";
-import { launch } from "../../../../src/harnesses/opencode/launch.ts";
+import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import type { Profile } from "../../../../src/profile/records.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
 import {
@@ -21,7 +21,7 @@ import {
   type RowsFixture,
   type SchemaFixture,
   tableRows,
-} from "../../../harnesses/opencode/session/store.ts";
+} from "../../../harnesses/opencode/harness/store.ts";
 
 const BINARY = "opencode";
 const PROFILE = fixture<Profile>("profile.json");

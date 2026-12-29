@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Builds src/harnesses/antigravity/session/descriptor.json: the messages of agy's conversation store, as the
+// Builds src/harnesses/antigravity/store/descriptor.json: the messages of agy's conversation store, as the
 // agy-reader project recovered them from the agy 1.6.4 release binary, compiled into protobufjs's JSON root form.
 // The upstream files are fetched at the pinned commit into a temp directory and parsed; of the whole closure only
 // the types the three stored messages reach are written, as the one file the plug-in loads; the temp directory is
@@ -13,7 +13,7 @@ import { promisify } from "node:util";
 import protobuf from "protobufjs";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const OUT = join(REPO_ROOT, "src", "harnesses", "antigravity", "session", "descriptor.json");
+const OUT = join(REPO_ROOT, "src", "harnesses", "antigravity", "store", "descriptor.json");
 const BIOME = join(REPO_ROOT, "node_modules", ".bin", "biome");
 const UPSTREAM_URL = "https://github.com/mjacobs/agy-reader";
 const UPSTREAM_COMMIT = "8eabeb067b1c5dbe24257b8066829d28ed1029ca";

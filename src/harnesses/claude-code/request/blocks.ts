@@ -4,8 +4,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { Placement } from "../../records.ts";
-import { PROJECTS_DIR } from "../records.ts";
+import type { Placement } from "../../contract/records.ts";
+import { PROJECTS_DIR } from "../harness/records.ts";
 import { projectSlug } from "../session/locate.ts";
 
 const REMINDER_OPEN = "<system-reminder>\n";

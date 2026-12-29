@@ -5,8 +5,8 @@
 
 import { type Dirent, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { isMissing } from "../../../fs.ts";
-import { ROLLOUT_FILE_NAME, SESSIONS_DIR } from "../records.ts";
+import { isMissing } from "../../../shared/fs.ts";
+import { ROLLOUT_FILE_NAME, SESSIONS_DIR } from "../harness/records.ts";
 import { rolloutPath } from "./util.ts";
 
 interface Found {

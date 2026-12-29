@@ -3,10 +3,10 @@
 // kind is its source, since the writer spells a user, an agent, and a system step apart.
 
 import { readFile } from "node:fs/promises";
-import type { JsonObject } from "../../../json.ts";
-import { isJsonObject } from "../../../json.ts";
-import type { Exemplars } from "../../../profile/records.ts";
-import type { SessionFiles } from "../../records.ts";
+import type { Exemplars } from "../../../profile/store/records.ts";
+import type { JsonObject } from "../../../shared/json.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import type { SessionFiles } from "../../contract/records.ts";
 import { splitSessionFile } from "./read.ts";
 
 const IDENTITY_FIELDS: ReadonlySet<string> = new Set([

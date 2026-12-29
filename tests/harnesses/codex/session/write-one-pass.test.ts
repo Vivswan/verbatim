@@ -8,25 +8,24 @@
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { rootTrajectory } from "../../../../src/atif/model.ts";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type ContentPart,
   type OutputContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
-} from "../../../../src/atif/records.ts";
+} from "../../../../src/atif/document/records.ts";
 import type {
   ActionExtension,
   CompactionExtension,
   StepExtension,
-} from "../../../../src/harnesses/codex/records.ts";
+} from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { extensionOf, injectedOpening } from "../../../../src/harnesses/codex/session/util.ts";
-import type { SessionDocument } from "../../../../src/harnesses/records.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/json.ts";
-import { expectOnePass } from "../../one-pass.ts";
-import { runCase } from "./differential.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   baseTextOf,
   FIXTURES,
@@ -38,7 +37,8 @@ import {
   withHome,
   withSteps,
   writeInto,
-} from "./fixtures.ts";
+} from "../harness/fixtures.ts";
+import { runCase } from "./differential.ts";
 
 const UNSPELLED = "a\uD800b";
 

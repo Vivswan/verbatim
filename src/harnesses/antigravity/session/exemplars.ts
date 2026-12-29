@@ -3,12 +3,12 @@
 // `Profile.exemplars`; a trajectory from another harness is written from them, so what agy needs beside the text
 // (its configuration snapshot on a user step, its source metadata on the trajectory) comes from agy itself.
 
-import type { JsonObject } from "../../../json.ts";
-import type { Exemplars } from "../../../profile/records.ts";
-import type { SessionFiles } from "../../records.ts";
-import type { StepKind, StepPayload, StoredStep, TrajectoryMetadata } from "../records.ts";
-import { EXEMPLAR, KIND_OF_TYPE } from "../records.ts";
-import { readConversation } from "./store.ts";
+import type { Exemplars } from "../../../profile/store/records.ts";
+import type { JsonObject } from "../../../shared/json.ts";
+import type { SessionFiles } from "../../contract/records.ts";
+import type { StepKind, StepPayload, StoredStep, TrajectoryMetadata } from "../harness/records.ts";
+import { EXEMPLAR, KIND_OF_TYPE } from "../harness/records.ts";
+import { readConversation } from "../store/store.ts";
 
 // What names the probe run rather than the kind: times, ids, and the text and calls the writer sets itself.
 const BLANKED_METADATA = [

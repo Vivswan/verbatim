@@ -1,6 +1,6 @@
 // The long history: a file read, a shell command, a file edit, a failing tool, and a two-tool turn, so every tool
 // result shape the writer must reproduce is in one session.
-import type { Step } from "../../../atif/records.ts";
+import type { Step } from "../../../atif/document/records.ts";
 import type { SuiteTrajectory } from "./records.ts";
 import { agentStep, document, toolAction, userStep } from "./util.ts";
 

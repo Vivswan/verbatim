@@ -1,0 +1,385 @@
+// Codex's rollout store as codex-cli 0.179.0 writes it: one JSONL file per thread under `sessions/YYYY/MM/DD/`,
+// every line `{timestamp, ordinal, type, payload}`, and a response_item line carrying a Responses API item verbatim
+// plus the thread's own `metadata`. The named keys are the ones a conversion reads; the harness adds more by
+// configuration (git state, reasoning effort, collaboration mode), and the reader carries a line whole.
+
+import type { JsonObject, JsonValue } from "../../../shared/json.ts";
+
+/** The CLI's name for this plug-in and its folder name. */
+export const HARNESS_NAME = "codex";
+
+/** The codex-cli version whose store these shapes describe; a rollout from another version is refused by name. */
+export const CODEX_VERSION = "0.179.0";
+
+/** The provider name the launcher writes into config.toml and the writer into a fresh session_meta. */
+export const MODEL_PROVIDER = "verbatim";
+
+/** The directory under `CODEX_HOME` that holds the rollouts, one subtree per day. */
+export const SESSIONS_DIR = "sessions";
+
+/** The rollout file name: a local-time stamp and the thread's UUID. */
+export const ROLLOUT_FILE_NAME =
+  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
+
+/** The base instructions the thread started with: the text and where it came from. */
+export interface BaseInstructions {
+  readonly text: string;
+  readonly provenance: JsonValue;
+}
+
+/**
+ * The first line of every rollout: the thread's identity, its cwd, and the binary that wrote it. A thread Codex
+ * started records its base instructions here and as its first developer item; a thread started from a seeded line
+ * records them nowhere, Codex sending its prompt on each turn without storing it.
+ */
+export interface SessionMeta {
+  readonly id: string;
+  readonly session_id: string;
+  readonly timestamp: string;
+  readonly cwd: string;
+  readonly runtime_workspace_roots: readonly string[];
+  readonly originator: string;
+  readonly cli_version: string;
+  readonly source: string;
+  readonly thread_source: string;
+  readonly model_provider: string;
+  readonly history_mode: string;
+  readonly account_scoped: boolean;
+  readonly context_window: JsonObject;
+  readonly base_instructions?: BaseInstructions;
+}
+
+/** The settings one turn ran under, written before the turn's first item. */
+export interface TurnContext {
+  readonly turn_id: string;
+  readonly root_turn_id: string;
+  readonly cwd: string;
+  readonly model: string;
+  readonly approval_policy: string;
+  readonly sandbox_policy: JsonObject;
+  readonly permission_profile: JsonObject;
+  readonly summary: string;
+}
+
+/** The key of the metadata Codex attaches to a message item it stored, describing the content as it was. */
+export const PASSTHROUGH_KEY = "internal_chat_message_metadata_passthrough";
+
+/**
+ * The harness's view of the injected context, full or as a delta; kept whole, and folded by the derivation, a full
+ * snapshot replacing and a partial one overlaying, into the world the next turn's blocks are compared against.
+ */
+export interface WorldState {
+  readonly full: boolean;
+  readonly state: JsonObject;
+}
+
+/** A text the user side sent, inside a `message` item. */
+export interface InputTextPart {
+  readonly type: "input_text";
+  readonly text: string;
+}
+
+/** A text the model sent, inside a `message` item. */
+export interface OutputTextPart {
+  readonly type: "output_text";
+  readonly text: string;
+}
+
+/** An image by data URL or URL, inside a `message` item or a tool's output list. */
+export interface InputImagePart {
+  readonly type: "input_image";
+  readonly image_url: string;
+  readonly detail?: string;
+}
+
+/** One part of a `message` item's content. */
+export type MessageContentPart = InputTextPart | OutputTextPart | InputImagePart;
+
+/** The roles a `message` item carries; `developer` is the harness, `user` the person, `assistant` the model. */
+export type MessageRole = "developer" | "user" | "assistant";
+
+/** What the harness attaches to an item it authored; opaque to the model and carried whole. */
+export type Passthrough = JsonObject;
+
+/** The keys every stored item may carry besides its own. */
+interface ItemBase {
+  readonly id?: string;
+  readonly internal_chat_message_metadata_passthrough?: Passthrough;
+}
+
+/** A message from the harness, the user, or the model. */
+export interface MessageItem extends ItemBase {
+  readonly type: "message";
+  readonly role: MessageRole;
+  readonly status?: string;
+  readonly content: readonly MessageContentPart[];
+}
+
+/** The model's call of a function tool, arguments as the JSON text the model wrote. */
+export interface FunctionCallItem extends ItemBase {
+  readonly type: "function_call";
+  readonly call_id: string;
+  readonly name: string;
+  readonly arguments: string;
+  readonly status?: string;
+}
+
+/** What a function call returned: a text, or a list of parts when the tool returned an image. */
+export interface FunctionCallOutputItem extends ItemBase {
+  readonly type: "function_call_output";
+  readonly call_id: string;
+  readonly output: string | readonly MessageContentPart[];
+}
+
+/** The model's call of a freeform tool, its input as the raw text the model wrote. */
+export interface CustomToolCallItem extends ItemBase {
+  readonly type: "custom_tool_call";
+  readonly call_id: string;
+  readonly name: string;
+  readonly input: string;
+  readonly status?: string;
+}
+
+/** What a freeform tool returned. */
+export interface CustomToolCallOutputItem extends ItemBase {
+  readonly type: "custom_tool_call_output";
+  readonly call_id: string;
+  readonly output: string | readonly MessageContentPart[];
+}
+
+/** One summary paragraph of a reasoning item. */
+export interface ReasoningSummaryPart {
+  readonly type: "summary_text";
+  readonly text: string;
+}
+
+/** One raw reasoning text of a reasoning item, present only when the provider returns it; the serializer writes a plain `text` element beside the `reasoning_text` kind. */
+export interface ReasoningTextPart {
+  readonly type: "reasoning_text" | "text";
+  readonly text: string;
+}
+
+/** The model's reasoning: its summary, its text when given, and the provider's encrypted form. */
+export interface ReasoningItem extends ItemBase {
+  readonly type: "reasoning";
+  readonly summary: readonly ReasoningSummaryPart[];
+  readonly content?: readonly ReasoningTextPart[];
+  readonly encrypted_content?: string;
+}
+
+/** Tools added to the thread after it started, as the harness lists them. */
+export interface AdditionalToolsItem extends ItemBase {
+  readonly type: "additional_tools";
+}
+
+/** A Responses API item as the rollout stores it. */
+export type ResponseItem =
+  | MessageItem
+  | FunctionCallItem
+  | FunctionCallOutputItem
+  | CustomToolCallItem
+  | CustomToolCallOutputItem
+  | ReasoningItem
+  | AdditionalToolsItem;
+
+/**
+ * The thread's bookkeeping on a response_item line: its place in the history, who authored it, and for an item
+ * a person or the model wrote, the retained record it came from; a block the harness wrote has none.
+ */
+export interface ResponseItemMetadata {
+  readonly history_sequence?: number;
+  readonly sampled_through_sequence?: number;
+  readonly client_authored?: boolean;
+  readonly retained_source?: JsonObject;
+  readonly user_input_order?: number;
+}
+
+/** An event the harness showed its UI, kept in the rollout; `type` names the kind, the rest is the kind's own. */
+export interface EventMsg {
+  readonly type: string;
+}
+
+/** Token counts in Codex's names; `total_tokens` is the sum of input and output. */
+export interface TokenUsage {
+  readonly input_tokens: number;
+  readonly cached_input_tokens: number;
+  readonly cache_write_input_tokens: number;
+  readonly output_tokens: number;
+  readonly reasoning_output_tokens: number;
+  readonly total_tokens: number;
+}
+
+/** The usage one model response reported, with the turn's and the thread's running totals. */
+export interface TokenUsageRecord {
+  readonly thread_id: string;
+  readonly turn_id: string;
+  readonly session_id: string;
+  readonly root_turn_id: string;
+  readonly response_id: string;
+  readonly model?: string;
+  readonly usage: TokenUsage;
+  readonly turn_token_usage: TokenUsage;
+  readonly thread_token_usage: TokenUsage;
+}
+
+/**
+ * What a compaction left: the summary message the next turn opens with, the items that replace the history
+ * (the harness's blocks, the person's messages, then the summary), and the context window it moved to.
+ */
+export interface Compacted {
+  readonly message: string;
+  readonly replacement_history: readonly ResponseItem[];
+  readonly compaction_response_id: string;
+  readonly window_id: string;
+  readonly previous_window_id: string;
+  readonly first_window_id: string;
+  readonly window_number: number;
+}
+
+/** What every rollout line carries. */
+interface LineBase {
+  readonly timestamp: string;
+  readonly ordinal: number;
+}
+
+/** The first line of the file. */
+export interface SessionMetaLine extends LineBase {
+  readonly type: "session_meta";
+  readonly payload: SessionMeta;
+}
+
+/** The settings of the turn that follows. */
+export interface TurnContextLine extends LineBase {
+  readonly type: "turn_context";
+  readonly payload: TurnContext;
+}
+
+/** The injected context as the harness tracked it. */
+export interface WorldStateLine extends LineBase {
+  readonly type: "world_state";
+  readonly payload: WorldState;
+}
+
+/** One item of the conversation, with the thread's bookkeeping beside it. */
+export interface ResponseItemLine extends LineBase {
+  readonly type: "response_item";
+  readonly payload: ResponseItem;
+  /** Absent when the harness had none: the serializer skips a `None` (rollout_payload.rs, `skip_serializing_if`). */
+  readonly metadata?: ResponseItemMetadata;
+}
+
+/** One UI event. */
+export interface EventMsgLine extends LineBase {
+  readonly type: "event_msg";
+  readonly payload: EventMsg;
+}
+
+/** One response's usage. */
+export interface TokenUsageLine extends LineBase {
+  readonly type: "token_usage_record";
+  readonly payload: TokenUsageRecord;
+}
+
+/** The history replaced by a summary. */
+export interface CompactedLine extends LineBase {
+  readonly type: "compacted";
+  readonly payload: Compacted;
+}
+
+/** Any line of a rollout. */
+export type RolloutLine =
+  | SessionMetaLine
+  | TurnContextLine
+  | WorldStateLine
+  | ResponseItemLine
+  | EventMsgLine
+  | TokenUsageLine
+  | CompactedLine;
+
+/** A block the harness wrote into the conversation, named by the text it opens with. */
+export type InjectedKind =
+  | "base_instructions"
+  | "skills_instructions"
+  | "permissions_instructions"
+  | "agents_md"
+  | "environment_context";
+
+/** A response_item line without its item: when it was written, its place, and the thread's bookkeeping. */
+export interface LineEnvelope {
+  readonly timestamp: string;
+  readonly ordinal: number;
+  readonly metadata?: ResponseItemMetadata;
+}
+
+/**
+ * A stored item as a step keeps it: its envelope and the item whole, as read. The writer renders the step's
+ * parts and compares them with it: while they match, the kept bytes go back as they were; once they differ, the
+ * step renders from its parts with the item's identity alone.
+ */
+export interface KeptItem {
+  readonly line: LineEnvelope;
+  readonly item: JsonObject;
+}
+
+/** The usage record a response wrote, kept on its step: its line's place and the record whole, as read. */
+export interface KeptUsage {
+  readonly line: { readonly timestamp: string; readonly ordinal: number };
+  readonly payload: TokenUsageRecord;
+}
+
+/**
+ * What a step keeps under the verbatim namespace: its items in file order, indexed by its parts and actions, and
+ * the usage record that gave an agent step its metrics and model.
+ */
+export interface StepExtension {
+  readonly items: readonly KeptItem[];
+  readonly usage?: KeptUsage;
+}
+
+/**
+ * What a content part keeps: its item's index in the step (absent on an action's output parts, which belong to
+ * the action's output item) and the block kind when the harness wrote it. The part's own keys past its content
+ * live in the kept item and come back with it while the part is unchanged.
+ */
+export interface PartExtension {
+  readonly item?: number;
+  readonly injected?: { readonly kind: InjectedKind };
+}
+
+/** What an action keeps: its call item's index in the step, and its output item whole. */
+export interface ActionExtension {
+  readonly item: number;
+  readonly output?: KeptItem;
+}
+
+/** What a compaction step keeps: its line's place and the payload whole, as read. */
+export interface CompactionExtension {
+  readonly compacted: {
+    readonly line: { readonly timestamp: string; readonly ordinal: number };
+    readonly payload: Compacted;
+  };
+}
+
+/** A rollout line that is neither an item nor a compaction; these ride on the trajectory in file order. */
+export type ContextLine = TurnContextLine | WorldStateLine | EventMsgLine | TokenUsageLine;
+
+/** What the trajectory keeps: which harness wrote the file, its name, its first line, and every context line. */
+export interface TrajectoryExtension {
+  readonly harness: { readonly name: string; readonly version: string };
+  readonly rollout: {
+    /** The file's name as read; absent once the walk dropped one Codex cannot list. */
+    readonly file?: string;
+    readonly meta: SessionMetaLine;
+    readonly lines: readonly ContextLine[];
+  };
+}
+
+/** A line after the first: an item, a compaction, or a context line. */
+export type BodyLine = ContextLine | ResponseItemLine | CompactedLine;
+
+/** A rollout as read: its session_meta line, then every other line in file order. */
+export interface Rollout {
+  readonly path: string;
+  readonly meta: SessionMetaLine;
+  readonly lines: readonly BodyLine[];
+}

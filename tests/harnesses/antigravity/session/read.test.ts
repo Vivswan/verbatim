@@ -3,12 +3,15 @@
 // expectation and every record against the stored step it came from.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import type { AtifTrajectory, VerbatimTrajectoryExtension } from "../../../../src/atif/records.ts";
-import { verbatimExtension } from "../../../../src/atif/records.ts";
-import type { Conversation } from "../../../../src/harnesses/antigravity/records.ts";
+import type {
+  AtifTrajectory,
+  VerbatimTrajectoryExtension,
+} from "../../../../src/atif/document/records.ts";
+import { verbatimExtension } from "../../../../src/atif/document/records.ts";
+import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
-import { writeConversation } from "../../../../src/harnesses/antigravity/session/store.ts";
-import type { JsonObject } from "../../../../src/json.ts";
+import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import {
   CONVERSATION,
@@ -17,7 +20,7 @@ import {
   fixtureDb,
   withoutRecords,
   withScratch,
-} from "../shared.ts";
+} from "../harness/shared.ts";
 
 // Every record the reader placed, on steps and on actions, back in store order.
 function recordsInOrder(document: AtifTrajectory): unknown[] {

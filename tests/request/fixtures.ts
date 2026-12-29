@@ -3,9 +3,9 @@
 // consecutive same-role messages merged into turns.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import type { JsonObject } from "../../src/json.ts";
-import { compact } from "../../src/request/dialects/util.ts";
 import type { HarnessId, Message, Part, Request, Tool } from "../../src/request/records.ts";
+import { compact } from "../../src/request/util.ts";
+import type { JsonObject } from "../../src/shared/json.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "fixtures", "requests");
 

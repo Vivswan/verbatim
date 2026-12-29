@@ -4,20 +4,23 @@
 // the edits and reasons more than one suite spells.
 import { expect } from "bun:test";
 import { join } from "node:path";
-import { rootTrajectory } from "../../../../src/atif/model.ts";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
   Step,
   TrajectoryWithSteps,
-} from "../../../../src/atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/records.ts";
+} from "../../../../src/atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
-import { type SessionDocument, UnsupportedFieldsError } from "../../../../src/harnesses/records.ts";
-import type { JsonObject } from "../../../../src/json.ts";
-import { expectOnePass } from "../../one-pass.ts";
+import {
+  type SessionDocument,
+  UnsupportedFieldsError,
+} from "../../../../src/harnesses/contract/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   FULL_SESSION,
   profile,
@@ -25,7 +28,7 @@ import {
   withoutNamespace,
   withScratch,
   writeChecked,
-} from "../fixtures.ts";
+} from "../harness/fixtures.ts";
 
 export const NS = VERBATIM_EXTENSION_NAMESPACE;
 export const STORE_VERSION = "2.1.353";

@@ -15,13 +15,13 @@ import {
 } from "node:http";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
-import { messageOf } from "../error.ts";
-import type { JsonObject } from "../json.ts";
-import { parseCount } from "../request/dialects/anthropic.ts";
+import { parseCount } from "../request/anthropic.ts";
 import type { DialectName, HarnessId, Request } from "../request/records.ts";
-import { anthropicVoice, countTokens } from "./dialects/anthropic.ts";
-import { openaiChatVoice } from "./dialects/openai-chat.ts";
-import { openaiResponsesVoice } from "./dialects/openai-responses.ts";
+import { messageOf } from "../shared/error.ts";
+import type { JsonObject } from "../shared/json.ts";
+import { anthropicVoice, countTokens } from "./anthropic.ts";
+import { openaiChatVoice } from "./openai-chat.ts";
+import { openaiResponsesVoice } from "./openai-responses.ts";
 import type { Recorded, RecorderOptions, ScriptedTurn, SseEvent, Stamp, Voice } from "./records.ts";
 import { Script } from "./script.ts";
 

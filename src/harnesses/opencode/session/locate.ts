@@ -5,8 +5,8 @@
 // it, are here too.
 
 import type { DatabaseSync } from "node:sqlite";
-import { isPresent } from "../../../fs.ts";
-import { DATABASE_SIDECARS } from "../records.ts";
+import { isPresent } from "../../../shared/fs.ts";
+import { DATABASE_SIDECARS } from "../harness/records.ts";
 import { databasePath, openStoreCopy, printLocation } from "./util.ts";
 
 const SESSION_BY_ID = "SELECT id FROM session_v2 WHERE id = ?";

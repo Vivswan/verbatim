@@ -6,7 +6,7 @@ import {
   spanNamer,
   type UnstableRule,
   UUID_PATTERN,
-} from "../../../profile/unstable.ts";
+} from "../../../profile/measure/unstable.ts";
 
 const UNSTABLE_RULES: readonly UnstableRule[] = [
   { pattern: UUID_PATTERN, kind: "uuid" },

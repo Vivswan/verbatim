@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import which from "which";
-import { HARNESSES } from "../src/harnesses/registry.ts";
+import { HARNESSES } from "../src/harnesses/contract/registry.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const LAUNCHER_MARK = "VERBATIM_TEST_LAUNCHER";

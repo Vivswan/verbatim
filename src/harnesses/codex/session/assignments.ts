@@ -4,16 +4,16 @@
 // shifts; read again after each index that goes, since the part then joins another run, until they settle. The
 // holders' records as the rules read them live here too, since the plan dereferences them as the writer does.
 
-import type { Action, ContentPart, Step } from "../../../atif/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/records.ts";
+import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import type {
   ActionExtension,
   CompactionExtension,
   KeptItem,
   PartExtension,
   StepExtension,
-} from "../records.ts";
-import { planItems } from "./plan.ts";
+} from "../harness/records.ts";
+import { planItems } from "../store/plan.ts";
 import { extensionOf } from "./util.ts";
 
 /** A holder of an extensions map, whose record under verbatim's namespace the rules read or strip. */

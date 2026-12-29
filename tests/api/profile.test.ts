@@ -13,8 +13,8 @@ import {
   type ResolvedHarness,
   resolveHarness,
 } from "../../src/api/index.ts";
-import { type Fixture, fixture } from "../cli/commands.ts";
-import { BUILD_CAP } from "../shared/constants.ts";
+import { type Fixture, fixture } from "../cli/commands/commands.ts";
+import { BUILD_CAP } from "../helpers/constants.ts";
 
 const EXAMPLE = { name: "example" };
 

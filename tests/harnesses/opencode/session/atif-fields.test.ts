@@ -6,17 +6,17 @@
 // document the differential edits. The fallback bullet names the carried fields the store fills where the
 // document names none, and only those.
 import { expect, test } from "bun:test";
-import type { AtifTrajectory, Step } from "../../../../src/atif/records.ts";
+import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { KNOWN } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import {
   ATIF_SHAPES,
   atifFields,
   censusOf,
   placementFaults as countFaults,
-} from "../../atif-schema.ts";
-import { atifFieldsBullets, ownNameOf } from "../../gaps.ts";
-import { foreignDocument } from "./foreign.ts";
-import { fixtureDocument, withReasoningRow } from "./store.ts";
+} from "../../contract/atif-schema.ts";
+import { atifFieldsBullets, ownNameOf } from "../../contract/gaps.ts";
+import { foreignDocument } from "../harness/foreign.ts";
+import { fixtureDocument, withReasoningRow } from "../harness/store.ts";
 
 type AtifClass = "carried" | "refused" | "own" | "derived";
 

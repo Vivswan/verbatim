@@ -1,8 +1,8 @@
 // Bundles what the package ships: the programs it runs as processes (the bin and the sandbox's scripts), one file
-// each for node with every import inlined, at the paths src/sandbox/util.ts resolves a shipped script by;
+// each for node with every import inlined, at the paths src/sandbox/process/util.ts resolves a shipped script by;
 // the library entry the same way, without the program banner; and the library's type declarations, tsc's own emit
-// over the entry's closure under dist/types/. The version is not in a bundle: src/version.ts reads the
-// package.json one level up at run time.
+// over the entry's closure under dist/types/. The version is not in a bundle: src/shared/version.ts reads the
+// package.json above it at run time, one level up from the bundle and two from the checkout.
 import {
   chmodSync,
   existsSync,
@@ -14,9 +14,9 @@ import {
   statSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { EXAMPLE_SCRIPT } from "../src/harnesses/example/records.ts";
-import { SANDBOX_SCRIPTS } from "../src/sandbox/util.ts";
-import { pathsUnder } from "../tests/shared/paths_under.ts";
+import { EXAMPLE_SCRIPT } from "../src/harnesses/example/harness/records.ts";
+import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
+import { pathsUnder } from "../tests/helpers/paths_under.ts";
 
 const REPO_ROOT = realpathSync(resolve(import.meta.dir, ".."));
 const SRC = join(REPO_ROOT, "src");
@@ -108,7 +108,7 @@ if (named === undefined) {
 await bundle(
   outdir,
   PROGRAM_ENTRIES,
-  { [CLI_ENTRY]: 'import "./cli/main.ts";\n' },
+  { [CLI_ENTRY]: 'import "./cli/app/main.ts";\n' },
   "#!/usr/bin/env node",
 );
 await bundle(

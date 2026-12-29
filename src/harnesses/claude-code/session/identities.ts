@@ -4,15 +4,15 @@
 // step then writes fresh rows, the sidechain under its own id), a sidechain left with no transcript to write whole.
 
 import { munkres } from "munkres";
-import type { AtifTrajectory, Step, TrajectoryWithSteps } from "../../../atif/records.ts";
+import type { AtifTrajectory, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import {
   type FieldKey,
   fieldPath,
   refuseField,
   trajectoryKeys,
   type UnsupportedField,
-} from "../../records.ts";
-import { type RowRecord, SESSION_FILE_SUFFIX } from "../records.ts";
+} from "../../contract/records.ts";
+import { type RowRecord, SESSION_FILE_SUFFIX } from "../harness/records.ts";
 import { recordKeys, recordOfTrajectory, sidechainDestination } from "./retained.ts";
 
 type Out = UnsupportedField[];

@@ -6,9 +6,9 @@ import { readFileSync } from "node:fs";
 import { readFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { from, resolveHarness, serializeAtif, to, writeAtif } from "../../src/api/index.ts";
-import { readAtifFile } from "../../src/atif/read.ts";
-import { type Fixture, fixture } from "../cli/commands.ts";
-import { BUILD_CAP } from "../shared/constants.ts";
+import { readAtifFile } from "../../src/atif/v2/read.ts";
+import { type Fixture, fixture } from "../cli/commands/commands.ts";
+import { BUILD_CAP } from "../helpers/constants.ts";
 
 const EXAMPLE = { name: "example" };
 

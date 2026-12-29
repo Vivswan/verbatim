@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { locate } from "../../../../src/harnesses/antigravity/session/locate.ts";
-import { withScratch } from "../shared.ts";
+import { withScratch } from "../harness/shared.ts";
 
 const STORE = ".gemini/antigravity-cli/conversations";
 

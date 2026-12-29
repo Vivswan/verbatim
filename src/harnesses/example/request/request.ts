@@ -1,0 +1,195 @@
+// The request the example sends at a turn. The script assembles it from the trajectory and its own framing; the
+// derivation clones the live body the profile captured, recomputing the parts that vary (the model, the prompt for
+// the placement, the messages) through the same mapping. Both end in the dialect's own parse of its rendering, so
+// what comes back carries the spelling the wire will have (a lone text as a bare string, a listed one with its
+// type marker) and equals what the recorder keeps of the live call.
+
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { rootTrajectory } from "../../../atif/document/model.ts";
+import type { Action, AtifTrajectory, ContentPart, Step } from "../../../atif/document/records.ts";
+import { spanNamer } from "../../../profile/measure/unstable.ts";
+import type { Profile, SlotValues } from "../../../profile/store/records.ts";
+import { anthropic } from "../../../request/anthropic.ts";
+import type { Message, Part, Request, ToolResultPart } from "../../../request/records.ts";
+import { isPresent } from "../../../shared/fs.ts";
+import type { JsonObject } from "../../../shared/json.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import {
+  AGENTS_FILE,
+  EXAMPLE_MAX_TOKENS,
+  type Framing,
+  LOCAL_COMMAND_PREFIX,
+} from "../harness/records.ts";
+
+/** The example reads nothing under either home: its prompt takes the workspace's AGENTS.md alone. */
+export function placementPaths(): readonly HomePath[] {
+  return [];
+}
+
+/** The model a document's root trajectory names, or none; a document with no trajectory has no model. */
+export function modelOf(document: AtifTrajectory): string | undefined {
+  return document.trajectories.length === 0
+    ? undefined
+    : rootTrajectory(document).trajectory.agent.model?.name;
+}
+
+/** The prompt for a workspace: the base, then the workspace's AGENTS.md after a blank line when it has one. */
+export function promptFor(base: string, workspace: string): string {
+  const agents = resolve(workspace, AGENTS_FILE);
+
+  return isPresent(agents) ? `${base}\n\n${readFileSync(agents, "utf8")}` : base;
+}
+
+// An empty user text is refused here, where it is named, rather than posted as a message with no content.
+function userMessage(text: string, what: string): Message {
+  if (text === "") throw new Error(`${what} has no text`);
+
+  return { role: "user", parts: [{ type: "text", text }] };
+}
+
+function textOf(parts: readonly ContentPart[] | undefined): string {
+  return (parts ?? [])
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+}
+
+function resultOf(action: Action): ToolResultPart {
+  const result: ToolResultPart = {
+    type: "tool_result",
+    call_id: action.action_id,
+    parts: [{ type: "text", text: textOf(action.output) }],
+  };
+
+  return action.errored === true ? { ...result, is_error: true } : result;
+}
+
+// The calls come from the step's actions, whether or not its content marks them; the results follow in one user
+// message, as the provider wants them. A step with neither text nor calls sends nothing: the provider advises
+// against replaying an empty response.
+function agentMessages(step: Step): Message[] {
+  const text = textOf(step.content);
+  const parts: Part[] = text === "" ? [] : [{ type: "text", text }];
+  const results: ToolResultPart[] = [];
+  for (const action of step.actions ?? []) {
+    const callArguments = (action.arguments ?? {}) as JsonObject;
+    parts.push({
+      type: "tool_call",
+      id: action.action_id,
+      name: action.name,
+      arguments: callArguments,
+    });
+    if (action.output !== undefined) results.push(resultOf(action));
+  }
+
+  const messages: Message[] = parts.length === 0 ? [] : [{ role: "assistant", parts }];
+  if (results.length > 0) messages.push({ role: "user", parts: results });
+
+  return messages;
+}
+
+// A compaction step restarts the history: its summary is the first user message of what follows.
+function historyOf(steps: readonly Step[]): Message[] {
+  let messages: Message[] = [];
+  for (const step of steps) {
+    if (step.source === "user") {
+      messages.push(userMessage(textOf(step.content), "a user step"));
+    } else if (step.source === "agent") {
+      messages.push(...agentMessages(step));
+    } else if (step.compaction?.summary !== undefined) {
+      messages = [userMessage(step.compaction.summary, "a compaction summary")];
+    }
+  }
+
+  return messages;
+}
+
+/**
+ * The messages of a request: the document's history, then the turn when there is one, a user turn as its text,
+ * a compaction as the compaction prompt; no turn means the history ends on a tool result.
+ *
+ * @throws {Error} the document has no trajectory, or a user text, summary, or turn is empty
+ */
+export function messagesFor(
+  document: AtifTrajectory,
+  turn: Turn | undefined,
+  compactionPrompt: string,
+): Message[] {
+  const messages = historyOf(rootTrajectory(document).steps);
+  if (turn?.type === "user") messages.push(userMessage(turn.text, "the user turn"));
+  if (turn?.type === "compact")
+    messages.push(userMessage(compactionPrompt, "the compaction prompt"));
+
+  return messages;
+}
+
+function namedModel(document: AtifTrajectory): string {
+  const model = modelOf(document);
+  if (model === undefined) throw new Error("the trajectory names no model");
+
+  return model;
+}
+
+/**
+ * The request the script sends for a document, framed with its own constants.
+ *
+ * @throws {Error} the document has no trajectory or names no model
+ */
+export function requestOf(
+  document: AtifTrajectory,
+  framing: Framing,
+  turn: Turn | undefined,
+): Request {
+  const assembled: Request = {
+    harness: framing.harness,
+    model: namedModel(document),
+    system: [{ text: framing.prompt }],
+    tools: framing.tools,
+    messages: messagesFor(document, turn, framing.compactionPrompt),
+    params: { max_tokens: EXAMPLE_MAX_TOKENS },
+  };
+
+  return anthropic.parse(anthropic.render(assembled), framing.harness);
+}
+
+/**
+ * The request the example would send next: the profile's live body for that kind of turn, with the model (the
+ * caller's when fixed, else the trajectory's), the prompt for the placement, and the messages recomputed. The
+ * example's prompt carries no other slot, and its document carries no media, so nothing else of `slots` or the
+ * blobs is read.
+ *
+ * @throws {Error} the trajectory has no trajectory record, no model is named by the slots or the trajectory, or the
+ *   profile holds no compaction request to clone for a compaction turn
+ */
+export function deriveRequest(
+  document: SessionDocument,
+  profile: Profile,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues,
+): Request {
+  if (turn.type === "user" && turn.text.startsWith(LOCAL_COMMAND_PREFIX)) {
+    throw new Error(
+      `the example answers ${JSON.stringify(turn.text)} itself and makes no model call, so there is no request to derive`,
+    );
+  }
+
+  const live = turn.type === "compact" ? profile.request.compact : profile.request.turn;
+  if (live === null) throw new Error("the profile holds no compaction request to clone");
+
+  const cloned: Request = {
+    ...anthropic.parse(live, profile.harness),
+    model: slots.model ?? namedModel(document.trajectory),
+    system: [{ text: promptFor(profile.prompt.text, placement.workspace) }],
+    messages: messagesFor(document.trajectory, turn, profile.wrapping.compaction_prompt),
+  };
+
+  return anthropic.parse(anthropic.render(cloned), profile.harness);
+}
+
+/**
+ * The example's prompt and messages never vary between two runs, so a place that did is a defect of the script:
+ * with no rule, the namer refuses every variation, quoting both runs' slices.
+ */
+export const unstableSpan = spanNamer([]);

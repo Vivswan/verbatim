@@ -7,9 +7,9 @@ import type {
   OutputContentPart,
   Step,
   TrajectoryWithSteps,
-} from "../../../atif/records.ts";
-import { ATIF_SCHEMA_VERSION } from "../../../atif/records.ts";
-import type { JsonObject } from "../../../json.ts";
+} from "../../../atif/document/records.ts";
+import { ATIF_SCHEMA_VERSION } from "../../../atif/document/records.ts";
+import type { JsonObject } from "../../../shared/json.ts";
 
 const START_MS = Date.UTC(2026, 0, 2, 10, 0, 0);
 const SECOND_MS = 1000;

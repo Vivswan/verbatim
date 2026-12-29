@@ -4,11 +4,11 @@
 // shape ride along because they carry the version's own system prompt; nothing else of the probe's is kept.
 
 import { readFileSync } from "node:fs";
-import { messageOf } from "../../../error.ts";
-import type { SessionFiles } from "../../../harnesses/records.ts";
-import type { JsonObject } from "../../../json.ts";
-import { isJsonObject } from "../../../json.ts";
-import type { Exemplars } from "../../../profile/records.ts";
+import type { Exemplars } from "../../../profile/store/records.ts";
+import { messageOf } from "../../../shared/error.ts";
+import type { JsonObject } from "../../../shared/json.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import type { SessionFiles } from "../../contract/records.ts";
 import {
   type AttachmentRow,
   type Block,
@@ -19,8 +19,8 @@ import {
   SUBAGENT_META_KIND,
   SUBAGENT_META_SUFFIX,
   type UserRow,
-} from "../records.ts";
-import { readRows, StoreError } from "./rows.ts";
+} from "../harness/records.ts";
+import { readRows, StoreError } from "../store/rows.ts";
 
 const ATTACHMENT_PREFIX = "attachment:";
 const USER_KIND = "user";
