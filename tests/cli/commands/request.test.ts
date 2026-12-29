@@ -61,109 +61,113 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   [
     "no --atif",
     ["--turn", "x"],
-    /^verbatim request: usage: verbatim request <harness>\[@<version>\] --atif .*\[--check \| --live\] \[--isolate <fence>\]/,
+    /^verbatim request: required option '--atif <file>' not specified/,
   ],
-  ["neither --turn nor --compact", ["--atif", "ATIF"], /one of --turn <text> or --compact/],
+  [
+    "neither --turn nor --compact",
+    ["--atif", "ATIF"],
+    /^verbatim request: one of --turn <text> or --compact is required\nSee: verbatim request --help$/m,
+  ],
   [
     "both --turn and --compact",
     ["--atif", "ATIF", "--turn", "x", "--compact"],
-    /one of --turn <text> or --compact/,
+    /option '--compact' cannot be used with option '--turn <text>'/,
   ],
   [
     "an unknown --as",
     ["--atif", "ATIF", "--turn", "x", "--as", "xml"],
-    /--as takes one of neutral, wire, anthropic/,
+    /option '--as <shape>' argument 'xml' is invalid\. Allowed choices are neutral, wire, anthropic/,
   ],
   [
     "a malformed --date",
     ["--atif", "ATIF", "--turn", "x", "--date", "yesterday"],
-    /--date takes a calendar day as YYYY-MM-DD, not yesterday/,
+    /option '--date <YYYY-MM-DD>' argument 'yesterday' is invalid\. a calendar day is YYYY-MM-DD/,
   ],
   [
     "a --date the calendar lacks",
     ["--atif", "ATIF", "--turn", "x", "--date", "2026-02-30"],
-    /--date takes a calendar day as YYYY-MM-DD, not 2026-02-30/,
+    /option '--date <YYYY-MM-DD>' argument '2026-02-30' is invalid\. a calendar day is YYYY-MM-DD/,
   ],
   [
     "--check with --live",
     ["--atif", "ATIF", "--turn", "x", "--check", "--live"],
-    /--check runs both; drop --live/,
+    /option '--check' cannot be used with option '--live'/,
   ],
   [
     "--check with --as",
     ["--atif", "ATIF", "--turn", "x", "--check", "--as", "wire"],
-    /--check prints the remainder, not a request; drop --as/,
+    /option '--check' cannot be used with option '--as <shape>'/,
   ],
   [
     "--check with --as neutral, the shape the printed request defaults to",
     ["--atif", "ATIF", "--turn", "x", "--check", "--as", "neutral"],
-    /--check prints the remainder, not a request; drop --as/,
+    /option '--check' cannot be used with option '--as <shape>'/,
   ],
   [
     "--check with --map",
     ["--atif", "ATIF", "--turn", "x", "--check", "--map"],
-    /--check names the step beside each difference itself; drop --map/,
+    /option '--check' cannot be used with option '--map'/,
   ],
   [
     "--map with --as",
     ["--atif", "ATIF", "--turn", "x", "--map", "--as", "wire"],
-    /--map prints the mapping, not a request; drop --as/,
+    /option '--map' cannot be used with option '--as <shape>'/,
   ],
 ];
 
-// Two faults at once, and which the command names first: the harness settles before any flag is parsed, the flags
-// are parsed in the order the command always had (the fence, the date, the turn, the shape), every flag is parsed
-// before any file or profile is read, and the --check conflicts come before everything.
+// Two faults at once, and which the command names first: the line parses whole, in commander's order (a wrong value
+// as it is read, then a required flag missing, then a conflict), before the action runs; the action checks the turn,
+// which the parser cannot require, then settles the harness, and only then reads a file or a profile.
 const FIRST_ERRORS: readonly [name: string, args: string[], stderr: RegExp][] = [
   [
-    "an unknown harness before a missing turn",
+    "a missing turn before an unknown harness",
     ["nope", "--atif", "ATIF"],
-    /^verbatim request: unknown harness "nope"/,
+    /^verbatim request: one of --turn <text> or --compact is required/,
   ],
   [
-    "the --check and --live conflict before a missing --atif",
+    "a missing --atif before the --check and --live conflict",
     ["example", "--check", "--live"],
-    /^verbatim request: --check runs both; drop --live/,
+    /^verbatim request: required option '--atif <file>' not specified/,
   ],
   [
     "a wrong --isolate before a missing file",
     ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x", "--isolate", "bad"],
-    /^verbatim request: --isolate takes one of /,
+    /^verbatim request: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
   [
     "a missing turn before a missing file",
-    ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--as", "xml"],
+    ["example", "--atif", "/nonexistent/missing.atif.jsonl"],
     /^verbatim request: one of --turn <text> or --compact/,
   ],
   [
     "a wrong --as before a missing file",
     ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x", "--as", "xml"],
-    /^verbatim request: --as takes one of /,
+    /^verbatim request: option '--as <shape>' argument 'xml' is invalid/,
   ],
   [
     "a wrong --date before a missing file",
     ["example", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x", "--date", "yesterday"],
-    /^verbatim request: --date takes a calendar day/,
+    /^verbatim request: option '--date <YYYY-MM-DD>' argument 'yesterday' is invalid/,
   ],
   [
     "a wrong --as before a missing profile",
     ["example@9.9.9", "--atif", "ATIF", "--turn", "x", "--as", "xml"],
-    /^verbatim request: --as takes one of /,
+    /^verbatim request: option '--as <shape>' argument 'xml' is invalid/,
   ],
   [
     "a wrong --date before a missing turn",
     ["example", "--atif", "ATIF", "--date", "yesterday"],
-    /^verbatim request: --date takes a calendar day/,
+    /^verbatim request: option '--date <YYYY-MM-DD>' argument 'yesterday' is invalid/,
   ],
   [
-    "a wrong --date before a wrong --as",
-    ["example", "--atif", "ATIF", "--turn", "x", "--date", "yesterday", "--as", "xml"],
-    /^verbatim request: --date takes a calendar day/,
-  ],
-  [
-    "a missing turn before a wrong --as",
+    "a wrong --as before a missing turn",
     ["example", "--atif", "ATIF", "--as", "xml"],
-    /^verbatim request: one of --turn <text> or --compact/,
+    /^verbatim request: option '--as <shape>' argument 'xml' is invalid/,
+  ],
+  [
+    "an unknown harness before a missing file",
+    ["nope", "--atif", "/nonexistent/missing.atif.jsonl", "--turn", "x"],
+    /^verbatim request: unknown harness "nope"/,
   ],
 ];
 
@@ -641,7 +645,9 @@ test("a wrong --as is refused before a profile is built: the cache stays empty",
   );
 
   expect(outcome.code).toBe(2);
-  expect(outcome.stderr).toMatch(/^verbatim request: --as takes one of /);
+  expect(outcome.stderr).toMatch(
+    /^verbatim request: option '--as <shape>' argument 'xml' is invalid/,
+  );
   expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
 });
 

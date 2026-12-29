@@ -50,17 +50,17 @@ test(
   BUILD_CAP,
 );
 
-// Two faults at once: the harness settles before the fence is parsed, and the fence before the profile is read.
+// Two faults at once: the line parses whole before the harness settles, and the harness before the profile is read.
 test.each([
   [
-    "an unknown harness before a wrong --isolate",
+    "a wrong --isolate before an unknown harness",
     "nope",
-    /^verbatim profile check: unknown harness "nope"/,
+    /^verbatim profile check: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
   [
     "a wrong --isolate before a missing profile",
     "example@9.9.9",
-    /^verbatim profile check: --isolate takes one of /,
+    /^verbatim profile check: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
 ])("two faults at once: %s", async (_name, harness, stderr) => {
   const outcome = await verbatim("profile", "check", harness, "--isolate", "bad");

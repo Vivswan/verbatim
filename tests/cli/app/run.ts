@@ -16,8 +16,12 @@ export async function verbatimWith(
   env: Readonly<Record<string, string>>,
   ...args: string[]
 ): Promise<Outcome> {
+  // Colors are the terminal's; a test reads plain text whatever the launcher's shell set, and bun warns when both
+  // variables stand, so the forcing one goes.
+  const inherited = { ...process.env };
+  delete inherited.FORCE_COLOR;
   const child = Bun.spawn(["bun", ENTRY, ...args], {
-    env: { ...process.env, ...env },
+    env: { ...inherited, NO_COLOR: "1", ...env },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",

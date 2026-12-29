@@ -28,7 +28,7 @@ const DEPTHS: readonly Depth[] = [
 ];
 
 // One statement per line and the rule that names it, or none, spelled from one depth. Allowed at every depth:
-// node's builtins and their subpaths, and the spellings of a sibling and of the CLI's two folders, as a static
+// node's builtins and their subpaths, commander and its companion typings, and the spellings of a sibling and of the CLI's two folders, as a static
 // import, a re-export, an export-star, a side-effect import, or a dynamic import; the rule matches spellings, so
 // `../app/*` and `../commands/*` read as the CLI's own folders from its depth and as nothing that exists from
 // another. Allowed from the CLI's depth and named from the others: the entry and a shared module. Named by
@@ -42,10 +42,12 @@ function rows({ up, reaches }: Depth): readonly [line: string, named: string | u
   return [
     ['import { parseArgs } from "node:util";', undefined],
     ['import { readFile } from "node:fs/promises";', undefined],
+    ['import { Command } from "commander";', undefined],
+    ['export * from "@commander-js/extra-typings";', undefined],
     [`import { to } from "${up}api/index.ts";`, library],
     [`import type { JsonObject } from "${up}shared/json.ts";`, library],
     ['import { EXIT_OK } from "./records.ts";', undefined],
-    ['import { runProfileShow } from "../commands/profile-show.ts";', undefined],
+    ['import { profileShowCommand } from "../commands/profile-show.ts";', undefined],
     ['import { EXIT_USAGE as ABOVE } from "../app/records.ts";', undefined],
     ['export { EXIT_USAGE } from "./records.ts";', undefined],
     ['export * from "./records.ts";', undefined],
@@ -72,7 +74,7 @@ function rows({ up, reaches }: Depth): readonly [line: string, named: string | u
     [`// import { y } from "${up}atif/read.ts";`, undefined],
     ['const USAGE = "usage: verbatim from <harness> --home <dir>";', undefined],
     [
-      "console.log(parseArgs, readFile, to, EXIT_OK, runProfileShow, ABOVE, lazy, parseHarnessRef, run, Ajv, Ajv2020, paths, test, required, builtin, future, settle, dotted, detoured, USAGE);",
+      "console.log(parseArgs, readFile, Command, to, EXIT_OK, profileShowCommand, ABOVE, lazy, parseHarnessRef, run, Ajv, Ajv2020, paths, test, required, builtin, future, settle, dotted, detoured, USAGE);",
       undefined,
     ],
     ["export type { JsonObject, Harness, Profile };", undefined],

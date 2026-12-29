@@ -45,6 +45,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
+    "@commander-js/extra-typings": "15.1.0",
     "@types/bun": "1.5.0",
     "@types/node": "24.19.5",
     "@types/seedrandom": "3.0.8",
@@ -53,6 +54,7 @@
     "eventsource-parser": "4.1.4",
     "just-permutations": "2.2.1",
     "knip": "6.57.0",
+    "leven": "4.1.0",
     "seedrandom": "3.0.5",
     "typescript": "7.1.2"
   },
@@ -60,6 +62,7 @@
     "@thi.ng/paths": "5.2.52",
     "ajv": "8.21.0",
     "ajv-formats": "3.0.1",
+    "commander": "15.1.0",
     "diff": "10.0.1",
     "execa": "10.2.1",
     "munkres": "2.1.1",

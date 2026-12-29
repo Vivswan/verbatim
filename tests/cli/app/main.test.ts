@@ -1,120 +1,58 @@
-// The CLI's contract with callers outside src/: the npm-build hook reads the --version line, the README names
-// commands and flags that must exist in --help, and scripts rely on exit 2 for every refusal.
+// The CLI's contract with callers outside src/: the npm-build hook reads the --version line, scripts rely on exit 2
+// for every refusal and on a usage error naming its command, and a wrong flag is refused before any binary is
+// probed, whichever harness stands on the line.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
 import manifest from "../../../package.json" with { type: "json" };
-import { verbatim } from "./run.ts";
+import { labelOf, tree } from "../../../src/cli/app/help.ts";
+import { program } from "../../../src/cli/app/program.ts";
+import { nonsenseClaude } from "./nonsense-claude.ts";
+import { verbatim, verbatimWith } from "./run.ts";
+import { tmpRoot } from "./tmp-root.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
-const README = readFileSync(resolve(REPO_ROOT, "README.md"), "utf8");
-const FLAG = /^--[a-z-]+$/;
+const ISOLATE_REFUSED =
+  /option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /;
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
-  [
-    "a leaf command, which names an unknown harness before it opens a file",
-    ["request", "nope", "--atif", "run.atif.jsonl"],
-    /^verbatim request: unknown harness "nope"/m,
-  ],
   [
     "a nested leaf command, which parses its own line",
     ["profile", "show", "codex", "--frobnicate"],
-    /^verbatim profile show: .*--frobnicate/m,
+    /^verbatim profile show: unknown option '--frobnicate'\nSee: verbatim profile show --help\n$/,
   ],
-  ["a branch with no leaf", ["profile"], /^verbatim profile: choose one of show, check$/m],
-  ["an unknown command", ["frobnicate"], /^verbatim: unknown command "frobnicate"/],
-  ["a lone dash", ["-"], /^verbatim: unknown command "-"/],
-  ["an unknown top-level option", ["--frobnicate"], /^verbatim: .*--frobnicate/],
-  ["a top-level option given a value", ["--version=1"], /^verbatim: .*--version/],
+  [
+    "an unknown command",
+    ["frobnicate"],
+    /^verbatim: unknown command 'frobnicate'\nSee: verbatim --help\n$/,
+  ],
+  ["a lone dash", ["-"], /^verbatim: unknown command '-'/],
+  ["an unknown top-level option", ["--frobnicate"], /^verbatim: unknown option '--frobnicate'/],
+  [
+    "a top-level option given a value",
+    ["--version=1"],
+    /^verbatim: unknown option '--version=1'\n\(Did you mean --version\?\)/,
+  ],
   [
     "--version after a command, which is that command's to refuse",
-    ["to", "x", "--version"],
-    /^verbatim to: Unknown option '--version'/m,
+    ["to", "x", "--atif", "f", "--home", "h", "--version"],
+    /^verbatim to: unknown option '--version'/m,
+  ],
+  [
+    "a flag of the command where a value belongs, which commander would otherwise take as the value",
+    ["from", "example", "--home", "--tar"],
+    /^verbatim from: option '--home <dir>' argument '--tar' is invalid\. a flag of this command, not a value\nSee: verbatim from --help\n$/,
+  ],
+  [
+    "a flag of the command as the turn text",
+    ["request", "example", "--atif", "f", "--turn", "--compact"],
+    /^verbatim request: option '--turn <text>' argument '--compact' is invalid\. a flag of this command, not a value/,
   ],
 ];
 
-interface TreeLine {
-  readonly depth: number;
-  readonly label: string;
-}
-
-// A code span or a code-block line `verbatim <word> ...` names a command and its flags; a code span whose first word
-// is a command named that way (`request --live`) adds flags to it. Bun's markdown renderer finds the spans and the
-// blocks, whatever fence or indentation the page uses.
-function documentedCommands(readme: string): Map<string, Set<string>> {
-  const commands = new Map<string, Set<string>>();
-  const spans: string[] = [];
-  const blockLines: string[] = [];
-
-  Bun.markdown.render(readme, {
-    codespan: (children) => {
-      spans.push(children);
-      return children;
-    },
-    code: (children) => {
-      blockLines.push(...children.split("\n"));
-      return children;
-    },
-  });
-
-  const invoked = [...spans, ...blockLines]
-    .filter((text) => text.startsWith("verbatim "))
-    .map((text) => text.slice("verbatim ".length).split(/\s+/));
-
-  for (const [word = "", ...rest] of invoked) {
-    if (word.startsWith("-")) continue;
-    const flags = commands.get(word) ?? new Set<string>();
-    for (const token of rest) if (FLAG.test(token)) flags.add(token);
-    commands.set(word, flags);
-  }
-  for (const span of spans) {
-    const [word = "", ...rest] = span.split(/\s+/);
-    for (const token of rest) if (FLAG.test(token)) commands.get(word)?.add(token);
-  }
-
-  return commands;
-}
-
-// A tree line's label starts after its connector, four columns per level, and ends at the two-space gap before
-// its note, so a flag named in a note never counts as documented.
-function treeLine(line: string): TreeLine | undefined {
-  const column = line.match(/^(?:[|` ]|-- )*/)?.[0].length ?? 0;
-  if (column === 0 || column % 4 !== 0) return undefined;
-
-  return { depth: column / 4 - 1, label: line.slice(column).split(/ {2,}/)[0] ?? "" };
-}
-
-// One top-level command's subtree: its own label, then every deeper line until the next top-level one.
-function branchOf(help: string, command: string): string[] {
-  const lines = help.split("\n").map(treeLine);
-  const start = lines.findIndex(
-    (line) => line?.depth === 0 && line.label.split(" ")[0] === command,
-  );
-  if (start === -1) return [];
-
-  const branch: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line === undefined || line.depth === 0) break;
-    branch.push(line.label);
-  }
-
-  return [lines[start]?.label ?? "", ...branch];
-}
-
-// Every documented command absent from the help, and every documented flag absent from its command's subtree.
-function missingFromHelp(readme: string, help: string): string[] {
-  const missing: string[] = [];
-
-  for (const [command, flags] of documentedCommands(readme)) {
-    const branch = branchOf(help, command);
-    if (branch.length === 0) missing.push(command);
-    for (const flag of flags) {
-      if (!branch.some((label) => label.split(/\s+/).includes(flag)))
-        missing.push(`${command} ${flag}`);
-    }
-  }
-
-  return missing;
-}
+// Three runners, each with a wrong fence beside a harness whose probe would run were the harness looked up first.
+const RUNNERS: readonly [name: string, args: string[]][] = [
+  ["to", ["to", "claude-code", "--atif", "f", "--home", "h", "--isolate", "bad"]],
+  ["request", ["request", "claude-code", "--atif", "f", "--turn", "x", "--isolate", "bad"]],
+  ["profile check", ["profile", "check", "claude-code", "--isolate", "bad"]],
+];
 
 test("--version prints `verbatim <package.json version>`, the line the npm-build hook compares", async () => {
   expect(await verbatim("--version")).toEqual({
@@ -124,35 +62,48 @@ test("--version prints `verbatim <package.json version>`, the line the npm-build
   });
 });
 
-test("--help lists every command and flag the README documents, under that command", async () => {
-  const outcome = await verbatim("--help");
+test("--help lists every leaf under its group with its exit codes, and no command prints the same on stderr with exit 2", async () => {
+  const [helped, bare] = await Promise.all([verbatim("--help"), verbatim()]);
 
-  expect(outcome.code).toBe(0);
-  expect(outcome.stderr).toBe("");
-  expect(outcome.stdout).toContain("\nverbatim\n");
-  expect(documentedCommands(README).size).toBeGreaterThan(0);
-  expect(missingFromHelp(README, outcome.stdout)).toEqual([]);
+  expect(helped.code).toBe(0);
+  expect(helped.stderr).toBe("");
+  expect(helped.stdout).toMatch(/^Session:\n {2}to <harness> {2,}/m);
+  expect(helped.stdout).toMatch(/^Profile:\n(.*\n)* {2}profile check <harness> {2,}/m);
+  expect(helped.stdout).toMatch(/^Exit codes:\n {2}0 {2}done\n {2}1 {2}.*\n {2}2 {2}.*\n$/m);
+  expect(bare).toEqual({ code: 2, stdout: "", stderr: helped.stdout });
 });
 
-test("the README check fires on a command, a flag in a fence, and a flag in a span the help lacks", async () => {
-  const { stdout } = await verbatim("--help");
-  const readme = [
-    "Run `verbatim request <harness>` or `verbatim nope <harness>`; `request --live` and `request --unknown` exist.",
-    "```bash",
-    'verbatim request claude-code --atif run.atif.jsonl --missing "x"',
-    "```",
-    "~~~sh",
-    "verbatim tilde --fenced",
-    "~~~",
-  ].join("\n");
+test("a bare branch prints its own help on stderr and exits 2", async () => {
+  const [bare, helped] = await Promise.all([verbatim("profile"), verbatim("profile", "--help")]);
 
-  expect(missingFromHelp(readme, stdout).sort()).toEqual([
-    "nope",
-    "request --missing",
-    "request --unknown",
-    "tilde",
-    "tilde --fenced",
-  ]);
+  expect(helped.code).toBe(0);
+  expect(helped.stdout).toMatch(/^Profile:\n {2}show <harness> .*\n {2}check <harness> /m);
+  expect(bare).toEqual({ code: 2, stdout: "", stderr: helped.stdout });
+});
+
+// The page is the tree's own `--help` pages, so each is compared with what that command prints by itself.
+test("--full-help prints the root's --help, then every command's --help under its label, in the tree's order", async () => {
+  const commands = tree(program()).slice(1);
+  const page = await verbatim("--full-help");
+  const own = await Promise.all(
+    commands.map((command) => verbatim(...labelOf(command).split(" ").slice(1), "--help")),
+  );
+  const root = await verbatim("--help");
+  let at = 0;
+
+  expect(page.code).toBe(0);
+  expect(page.stderr).toBe("");
+  expect(root.code).toBe(0);
+  expect(page.stdout).toStartWith(root.stdout);
+  commands.forEach((command, index) => {
+    const label = `\n${labelOf(command)}\n`;
+    const found = page.stdout.indexOf(label, at);
+    const after = page.stdout.slice(found + label.length).replace(/^-+\n/, "");
+
+    expect([labelOf(command), own[index]?.code, found > at]).toEqual([labelOf(command), 0, true]);
+    expect(after.startsWith(own[index]?.stdout ?? "?")).toBe(true);
+    at = found + label.length;
+  });
 });
 
 test.each(REFUSALS)("%s exits 2 and says why on stderr", async (_name, args, stderr) => {
@@ -163,8 +114,38 @@ test.each(REFUSALS)("%s exits 2 and says why on stderr", async (_name, args, std
   expect(outcome.stderr).toMatch(stderr);
 });
 
-test("no command prints the same tree --help prints, on stderr, and exits 2", async () => {
-  const [bare, helped] = await Promise.all([verbatim(), verbatim("--help")]);
+// The control for the flag-as-value refusal: a value that starts with a dash and is no flag of the command passes
+// the parse, and the line fails later, on the home it names.
+test("a value starting with a dash that is not a flag of the command is a value", async () => {
+  const outcome = await verbatim("from", "example", "--home", "-x", "--id", "a");
 
-  expect(bare).toEqual({ code: 2, stdout: "", stderr: helped.stdout });
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toMatch(/^verbatim from: no example session a under -x/);
 });
+
+// The whole line parses before a command's action settles the harness, so a wrong flag is named before any binary
+// is probed: the planted `claude` leaves no mark. The control runs the same harness with the flags right: the
+// probe runs, leaves its mark, and fails as it should.
+test.each(RUNNERS)(
+  "%s: a wrong --isolate beside a harness whose probe would fail exits 2 naming the flag, and spawns nothing",
+  async (_name, args) => {
+    using root = tmpRoot("verbatim-parse-first-");
+    const { env: path, marker } = nonsenseClaude(root.path);
+    const env = { ...path, XDG_CACHE_HOME: root.path };
+
+    const refused = await verbatimWith(env, ...args);
+
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toMatch(ISOLATE_REFUSED);
+    expect(existsSync(marker)).toBe(false);
+
+    const probed = await verbatimWith(
+      env,
+      ...args.filter((arg) => arg !== "--isolate" && arg !== "bad"),
+    );
+
+    expect(probed.code).toBe(2);
+    expect(probed.stderr).not.toMatch(ISOLATE_REFUSED);
+    expect(existsSync(marker)).toBe(true);
+  },
+);

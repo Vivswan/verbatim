@@ -1,6 +1,7 @@
-// What every command shares: the one place a command's failure becomes a stderr line and an exit code, the notice
-// line an operation reports while it runs, the lines a command lists what its write dropped by, the parse of the
-// `--isolate` flag, and the spelling of a failed probe.
+// What every command shares: the action that turns a body's failure into a stderr line and an exit code, the lines
+// a command lists what its write dropped by, the notice line an operation reports while it runs, the `<harness>`
+// argument and the `--isolate` option as every command spells them, and the spelling of a failed probe.
+import { Argument, CommanderError, type CommandUnknownOpts, Option } from "commander";
 import {
   droppedBefore,
   type FenceChoice,
@@ -8,37 +9,45 @@ import {
   type UnsupportedField,
   UnwritableDocumentError,
 } from "../../api/index.ts";
+import { labelOf } from "./help.ts";
 import { EXIT_DRIFT, EXIT_USAGE } from "./records.ts";
 
-const FENCES: readonly FenceChoice[] = ["auto", "bwrap", "unshare", "container", "none"];
 const NOTICES_GIVEN = new Set<string>();
 
-/** The option every runner takes. */
-export const ISOLATE_OPTION = { isolate: { type: "string" } } as const;
+// What `--isolate` accepts: a fence by name, or the first that works here.
+const FENCES: readonly FenceChoice[] = ["auto", "bwrap", "unshare", "container", "none"];
 
-/** Each field a command's write dropped, one `verbatim <command>: dropped <path>: <why>` line on stderr. */
-export function reportDropped(command: string, fields: readonly UnsupportedField[]): void {
+/** The flags a command's line declares, as its action receives them. */
+export type FlagsOf<Line extends () => CommandUnknownOpts> = ReturnType<ReturnType<Line>["opts"]>;
+
+/** Each field a command's write dropped, one `<label>: dropped <path>: <why>` line on stderr. */
+export function reportDropped(label: string, fields: readonly UnsupportedField[]): void {
   for (const field of fields) {
-    process.stderr.write(`verbatim ${command}: dropped ${field.path}: ${field.why}\n`);
+    process.stderr.write(`${label}: dropped ${field.path}: ${field.why}\n`);
   }
 }
 
 /**
- * Run a command's body; any error it throws is printed as `verbatim <name>: <message>`, after the fields a write
- * dropped before the error, when it carries them: a document no drop makes writable exits as a refusal does, since the input is at fault,
- * and any other error as a usage refusal.
- *
- * @returns the body's exit code, 1 after an unwritable document, or 2 after a refusal
+ * The action of a leaf command: run its body, print any error it throws under the command's own label, after the
+ * fields a write dropped before it when the error carries them, and leave the exit code on the process. A usage
+ * error the body raises through the command is commander's, printed already and left to the entry; a document no
+ * drop makes writable exits 1, as the store's own refusal does, since the input is at fault; any other error
+ * exits 2, a refusal.
  */
-export async function runCommand(name: string, body: () => Promise<number>): Promise<number> {
-  try {
-    return await body();
-  } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    reportDropped(name, droppedBefore(error));
-    process.stderr.write(`verbatim ${name}: ${error.message}\n`);
-    return error instanceof UnwritableDocumentError ? EXIT_DRIFT : EXIT_USAGE;
-  }
+export function action<Args extends unknown[]>(
+  command: CommandUnknownOpts,
+  body: (...args: Args) => Promise<number>,
+): (...args: Args) => Promise<void> {
+  return async (...args) => {
+    try {
+      process.exitCode = await body(...args);
+    } catch (error) {
+      if (error instanceof CommanderError || !(error instanceof Error)) throw error;
+      reportDropped(labelOf(command), droppedBefore(error));
+      process.stderr.write(`${labelOf(command)}: ${error.message}\n`);
+      process.exitCode = error instanceof UnwritableDocumentError ? EXIT_DRIFT : EXIT_USAGE;
+    }
+  };
 }
 
 /** A notice line on stderr, prefixed as the tool's; a line already given in this process is not repeated. */
@@ -55,16 +64,16 @@ export function probeFailures(statuses: readonly HarnessStatus[]): string[] {
   );
 }
 
-/**
- * The fence `--isolate` names; `auto` when absent.
- *
- * @throws {Error} the value is not a fence name
- */
-export function fenceChoice(value: string | undefined): FenceChoice {
-  if (value === undefined) return "auto";
-  const found = FENCES.find((fence) => fence === value);
-  if (found === undefined)
-    throw new Error(`--isolate takes one of ${FENCES.join(", ")}, not ${value}`);
+/** The `<harness>` argument of a command that settles a version: `prefetch` alone settles `@latest`. */
+export function harnessArgument(): Argument<"<harness>"> {
+  return new Argument("<harness>", "<name>[@<version>]; the installed version when none is named");
+}
 
-  return found;
+/** The `--isolate <fence>` option every runner takes; commander admits the fence names alone and defaults to auto. */
+export function isolateOption(
+  around: string,
+): Option<"--isolate <fence>", undefined, "auto", undefined, false, FenceChoice> {
+  return new Option("--isolate <fence>", `the fence around ${around}`)
+    .choices(FENCES)
+    .default("auto");
 }

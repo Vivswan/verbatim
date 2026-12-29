@@ -1,5 +1,5 @@
 // `profile show`: the stored profile of one harness version, section by section, as a person reads it.
-import { parseArgs } from "node:util";
+import { Command, type CommandUnknownOpts } from "commander";
 import {
   type Gap,
   type Profile,
@@ -11,13 +11,12 @@ import {
   type Tool,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
-import { runCommand } from "../app/util.ts";
+import { action, harnessArgument } from "../app/util.ts";
 
-const USAGE = "usage: verbatim profile show <harness>[@<version>]";
 const LABEL_WIDTH = 18;
 
 function row(label: string, value: string): string {
-  return `  ${label}${" ".repeat(Math.max(1, LABEL_WIDTH - label.length))}${value}\n`;
+  return `  ${label.padEnd(LABEL_WIDTH - 1)} ${value}\n`;
 }
 
 function toolLine(tool: Tool): string {
@@ -83,16 +82,21 @@ export function renderProfile(profile: Profile): string {
   ].join("");
 }
 
-/** Print the stored profile the reference names. */
-export async function runProfileShow(args: readonly string[]): Promise<number> {
-  return runCommand("profile show", async () => {
-    const { positionals } = parseArgs({ args: [...args], strict: true, allowPositionals: true });
-    const [text, ...extra] = positionals;
-    if (text === undefined || extra.length > 0) throw new Error(USAGE);
+async function runProfileShow(text: string): Promise<number> {
+  const harness = await resolveHarness({ harness: parseHarnessRef(text) });
+  process.stdout.write(renderProfile(await profileShow({ harness })));
 
-    const harness = await resolveHarness({ harness: parseHarnessRef(text) });
-    process.stdout.write(renderProfile(await profileShow({ harness })));
+  return EXIT_OK;
+}
 
-    return EXIT_OK;
-  });
+/** The `profile show` command: print the stored profile the reference names. */
+export function profileShowCommand(): CommandUnknownOpts {
+  const command = new Command("show")
+    .summary("print the stored profile, section by section")
+    .description(
+      "Print the stored profile of a harness version as a person reads it: its header, the prompt with its slots, the tools, the wrapping, the request shapes, the exemplars, the side calls, and the gaps.",
+    )
+    .addArgument(harnessArgument());
+
+  return command.action(action(command, runProfileShow));
 }

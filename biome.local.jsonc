@@ -63,12 +63,18 @@
       "includes": ["src/api/index.ts"],
       "linter": { "rules": { "performance": { "noBarrelFile": "off" } } }
     },
-    // A command parses its arguments and calls the library: a module under src/cli/ imports node's builtins, its
-    // own two folders (src/cli/app/ and src/cli/commands/), the library's entry, and the shared modules under src/shared/,
-    // nothing else. The rule matches specifiers, so the list allows exactly those spellings from the CLI's one depth
-    // and denies every other, a new top-level folder, a shallower or deeper CLI module, an api module behind the entry, and a
-    // dot-normalized path included; the bun ban above is folded in, and noCommonJs holds beside it because the
-    // installed biome 2.6.11's patterns do not read a require() call, as its paths option does.
+    // The ambient module that puts commander's companion typings under its name is the one form its README gives:
+    // an export-all inside the declaration, which no bundle ever loads.
+    {
+      "includes": ["src/cli/app/commander.d.ts"],
+      "linter": { "rules": { "performance": { "noReExportAll": "off" } } }
+    },
+    // A command parses its arguments and calls the library: a module under src/cli/ imports node's builtins,
+    // commander and its companion typings, its own two folders (src/cli/app/ and src/cli/commands/), the library's entry, and the shared modules
+    // under src/shared/, nothing else. The rule matches specifiers, so the list allows exactly those spellings from the
+    // CLI's one depth and denies every other, a new top-level folder, a shallower or deeper CLI module, an api module
+    // behind the entry, and a dot-normalized path included; the bun ban above is folded in, and noCommonJs holds beside
+    // it because the installed biome 2.6.11's patterns do not read a require() call, as its paths option does.
     // tests/lint/cli_imports.test.ts plants each form.
     {
       "includes": ["src/cli/**"],
@@ -84,6 +90,8 @@
                       "**",
                       "!node:*",
                       "!node:*/**",
+                      "!commander",
+                      "!@commander-js/extra-typings",
                       "!./*",
                       "!../app/*",
                       "!../commands/*",
@@ -93,7 +101,7 @@
                       "!../../shared/json.ts",
                       "!../../shared/version.ts"
                     ],
-                    "message": "A command parses its arguments and calls the library: import node's builtins, a sibling, the other CLI folder, src/api/index.ts, or a shared module under src/shared/, nothing else."
+                    "message": "A command parses its arguments and calls the library: import node's builtins, commander and its companion typings, a sibling, the other CLI folder, src/api/index.ts, or a shared module under src/shared/, nothing else."
                   }
                 ]
               }

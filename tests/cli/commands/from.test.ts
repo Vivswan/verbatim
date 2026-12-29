@@ -102,9 +102,13 @@ test("from reads through the plug-in alone: a version with no binary and no prof
   expect(outcome.stdout).toBe(await readFile(fx.atif("fresh"), "utf8"));
 });
 
-// Two faults at once: the usage line comes before the harness is looked up, and the harness before the home is read.
+// Two faults at once: the line parses whole before the harness is looked up, and the harness before the home is read.
 test.each([
-  ["the usage line before an unknown harness", ["nope"], /^verbatim from: usage: verbatim from /],
+  [
+    "a missing --home before an unknown harness",
+    ["nope"],
+    /^verbatim from: required option '--home <dir>' not specified/,
+  ],
   [
     "an unknown harness before a missing home",
     ["nope", "--home", "/nonexistent"],
@@ -124,7 +128,5 @@ test("without --id the newest session is read, and a missing --home is a usage r
   expect(newest.code).toBe(0);
   expect(newest.stdout).toBe(await readFile(fx.atif("long"), "utf8"));
   expect(usage.code).toBe(2);
-  expect(usage.stderr).toMatch(
-    /^verbatim from: usage: verbatim from <harness>\[@<version>\] --home <dir>/,
-  );
+  expect(usage.stderr).toMatch(/^verbatim from: required option '--home <dir>' not specified/);
 });

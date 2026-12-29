@@ -14,14 +14,16 @@
 //   VERBATIM_E2E_ISOLATE    the fence the build runs under; auto when absent, container on a hosted runner
 //   VERBATIM_E2E_BINARIES   where a fetched binary lives, one folder per <name>@<pin>
 //   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
+
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { createCommand } from "commander";
 import { modelOf } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
-import { fenceChoice } from "../../../src/cli/app/util.ts";
+import { isolateOption } from "../../../src/cli/app/util.ts";
 import {
   type Binary,
   type Harness,
@@ -65,7 +67,13 @@ const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const PINS_FILE = join(import.meta.dir, "pins.json");
 const GAPS = readFileSync(join(REPO_ROOT, "GAPS.md"), "utf8");
 const CI = process.env.CI === "true";
-const ISOLATE = fenceChoice(process.env.VERBATIM_E2E_ISOLATE);
+// The fence the build runs under, read as the CLI's own --isolate reads it, so a wrong name is refused here, before
+// any binary is found or fetched, where the CLI's own refusal would come after both.
+const ISOLATE = createCommand()
+  .exitOverride()
+  .addOption(isolateOption("the build").env("VERBATIM_E2E_ISOLATE"))
+  .parse([], { from: "user" })
+  .opts().isolate;
 const HOME = process.env.HOME ?? "";
 const SCRATCH = join(HOME, "e2e");
 const HARNESS_TIMEOUT_MS = 30 * 60 * 1000;

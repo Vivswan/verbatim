@@ -12,16 +12,11 @@ import { exampleProfile } from "../../helpers/profiles.ts";
 import { verbatimWith } from "../app/run.ts";
 
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
+  ["no reference", [], /^verbatim profile show: missing required argument 'harness'$/m],
   [
-    "no reference",
-    [],
-    /^verbatim profile show: usage: verbatim profile show <harness>\[@<version>\]$/m,
-  ],
-  ["two references", ["a", "b"], /^verbatim profile show: usage:/m],
-  [
-    "two faults at once: the usage line before an unknown harness",
-    ["nope", "extra"],
-    /^verbatim profile show: usage:/m,
+    "two references",
+    ["a", "b"],
+    /^verbatim profile show: too many arguments for 'show'\. Expected 1 argument but got 2: a, b\.$/m,
   ],
   ["a malformed reference", ["Example@1"], /^verbatim profile show: malformed harness reference/m],
   [

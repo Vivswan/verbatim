@@ -1,7 +1,6 @@
 // `harnesses` is how a user learns what to type after `prefetch`: a plug-in missing from the table, a profile on
 // disk reported absent, or a kept binary not listed would each send them to the wrong command.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { cacheRoot, keptDir } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { exampleProfile } from "../../helpers/profiles.ts";
+import { nonsenseClaude } from "../app/nonsense-claude.ts";
 import { verbatimWith } from "../app/run.ts";
 
 let cache: string;
@@ -50,13 +50,8 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
 // A `claude` on PATH whose --version prints no version fails one probe; the rows before and after it still print,
 // its own row says so, and the command refuses after the table naming the failure.
 test("a probe that fails between two that succeed still prints every row, then refuses naming it", async () => {
-  const bin = join(cache, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho nonsense\n");
-  chmodSync(join(bin, "claude"), 0o755);
-
   const outcome = await verbatimWith(
-    { XDG_CACHE_HOME: cache, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    { XDG_CACHE_HOME: cache, ...nonsenseClaude(cache).env },
     "harnesses",
   );
   const lines = outcome.stdout.split("\n").filter((line) => line !== "");

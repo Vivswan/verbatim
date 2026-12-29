@@ -1,9 +1,9 @@
 // `request`: the request a harness sends at the next turn, printed in the shape asked for: derived, the real
 // binary's with --live, with --check the remainder between the two, each difference headed by the step it came
-// from, or with --map where every message of the derived or the live request came from instead of the request.
-// --live and --check write the session less what the store refuses and list each dropped path on stderr, as
-// `to --drop-unsupported` does.
-import { parseArgs } from "node:util";
+// from where it has one, or with --map where every message of the derived or the live request came from instead of
+// the request. --live and --check write the session less what the store refuses and list each dropped path on
+// stderr, as `to --drop-unsupported` does.
+import { Command, type CommandUnknownOpts, InvalidArgumentError, Option } from "commander";
 import {
   type CalendarDay,
   CalendarDayError,
@@ -22,54 +22,81 @@ import {
   TurnExitError,
   withDropped,
 } from "../../api/index.ts";
+import { labelOf } from "../app/help.ts";
 import { EXIT_DRIFT, EXIT_OK } from "../app/records.ts";
-import { fenceChoice, ISOLATE_OPTION, notice, reportDropped, runCommand } from "../app/util.ts";
+import {
+  action,
+  type FlagsOf,
+  harnessArgument,
+  isolateOption,
+  notice,
+  reportDropped,
+} from "../app/util.ts";
 
-const USAGE =
-  "usage: verbatim request <harness>[@<version>] --atif <file> (--turn <text> | --compact) [--home <dir>] [--os-home <dir>] [--workspace <dir>] [--model <id>] [--date <YYYY-MM-DD>] [--as <shape> | --map] [--check | --live] [--isolate <fence>]";
 const SHAPES = ["neutral", "wire", "anthropic", "openai-responses", "openai-chat"] as const;
-const OPTIONS = {
-  atif: { type: "string" },
-  turn: { type: "string" },
-  compact: { type: "boolean" },
-  home: { type: "string" },
-  "os-home": { type: "string" },
-  workspace: { type: "string" },
-  model: { type: "string" },
-  date: { type: "string" },
-  as: { type: "string" },
-  map: { type: "boolean" },
-  check: { type: "boolean" },
-  live: { type: "boolean" },
-  ...ISOLATE_OPTION,
-} as const;
 
 type Shape = (typeof SHAPES)[number];
 
-/** What a request prints as: the request in a shape, or the map of where its messages came from. */
-type Output = { readonly kind: "request"; readonly shape: Shape } | { readonly kind: "map" };
-
-function shapeOf(value: string): Shape {
-  const found = SHAPES.find((shape) => shape === value);
-  if (found === undefined) throw new Error(`--as takes one of ${SHAPES.join(", ")}, not ${value}`);
-
-  return found;
-}
-
-function outputOf(as: string | undefined, map: boolean | undefined): Output {
-  if (map === true && as !== undefined) {
-    throw new Error("--map prints the mapping, not a request; drop --as");
+// The library states the fact; commander names the flag beside it.
+function dateOf(text: string): CalendarDay {
+  try {
+    return calendarDay(text);
+  } catch (error) {
+    if (!(error instanceof CalendarDayError)) throw error;
+    throw new InvalidArgumentError("a calendar day is YYYY-MM-DD");
   }
-  if (map === true) return { kind: "map" };
-
-  return { kind: "request", shape: shapeOf(as ?? "neutral") };
 }
 
-function turnOf(text: string | undefined, compact: boolean | undefined): Turn {
-  if (text !== undefined && compact !== true) return { type: "user", text };
-  if (text === undefined && compact === true) return { type: "compact" };
+function line() {
+  return new Command("request")
+    .summary("the request the harness sends at the next turn")
+    .description(
+      "Derive the request the harness would send to the model at the next turn, from its profile; --live runs the real binary instead, --check prints what differs between the two, and --map prints where each message came from.",
+    )
+    .usage("<harness> --atif <file> (--turn <text> | --compact) [options]")
+    .addArgument(harnessArgument())
+    .optionsGroup("Input:")
+    .requiredOption("--atif <file>", "the trajectory so far")
+    .option("--turn <text>", "the next user turn")
+    .addOption(new Option("--compact", "a compaction in place of a user turn").conflicts("turn"))
+    .optionsGroup("Placement:")
+    .option("--home <dir>", "the harness's own home (default: its place under --os-home)")
+    .option("--os-home <dir>", "HOME as the harness reads it (default: a new temp directory)")
+    .option("--workspace <dir>", "the session's cwd (default: a new temp directory)")
+    .optionsGroup("Slots:")
+    .option("--model <id>", "the model slot (default: the trajectory's)")
+    .addOption(
+      new Option("--date <YYYY-MM-DD>", "the date slot (default: today)").argParser(dateOf),
+    )
+    .optionsGroup("Output:")
+    .addOption(
+      new Option("--as <shape>", "the request's shape; wire is the body the provider receives")
+        .choices(SHAPES)
+        .default("neutral"),
+    )
+    .addOption(
+      new Option("--map", "where each message came from, instead of the request").conflicts("as"),
+    )
+    .addOption(
+      new Option(
+        "--check",
+        "derived against live, each difference headed by its step where it has one; exit 1 on any",
+      ).conflicts(["as", "map", "live"]),
+    )
+    .optionsGroup("Run:")
+    .option("--live", "the real binary inside the fence, instead of the derivation")
+    .addOption(isolateOption("--live, --check, and the profile built on first use"));
+}
 
-  throw new Error(`one of --turn <text> or --compact; ${USAGE}`);
+type Flags = FlagsOf<typeof line>;
+
+// One of the two, which commander cannot require by itself, so the command raises the usage error as commander
+// would; both at once is the conflict commander names.
+function turnOf(flags: Flags, command: CommandUnknownOpts): Turn {
+  if (flags.turn !== undefined) return { type: "user", text: flags.turn };
+  if (flags.compact === true) return { type: "compact" };
+
+  return command.error("one of --turn <text> or --compact is required");
 }
 
 // Wire is the body as sent; the other shapes print for reading.
@@ -78,40 +105,6 @@ function render(result: RequestResult, shape: Shape): string {
   if (shape === "wire") return result.body.endsWith("\n") ? result.body : `${result.body}\n`;
 
   return `${JSON.stringify(renderRequest({ request: result.request, dialect: shape }), null, 2)}\n`;
-}
-
-// The usage line and the conflicts between --check and the flags of a printed request, before anything runs.
-function referenceOf(
-  positionals: readonly string[],
-  values: {
-    readonly check?: boolean;
-    readonly live?: boolean;
-    readonly as?: string;
-    readonly map?: boolean;
-  },
-): string {
-  const [name, ...extra] = positionals;
-  if (name === undefined || extra.length > 0) throw new Error(USAGE);
-  if (values.check === true && values.live === true)
-    throw new Error("--check runs both; drop --live");
-  if (values.check === true && values.as !== undefined) {
-    throw new Error("--check prints the remainder, not a request; drop --as");
-  }
-  if (values.check === true && values.map === true) {
-    throw new Error("--check names the step beside each difference itself; drop --map");
-  }
-
-  return name;
-}
-
-// The library states the fact; the flag that answers it is the command's to name.
-function dateOf(text: string): CalendarDay {
-  try {
-    return calendarDay(text);
-  } catch (error) {
-    if (!(error instanceof CalendarDayError)) throw error;
-    throw new Error(`--date takes a calendar day as YYYY-MM-DD, not ${error.text}`);
-  }
 }
 
 // A live turn that fails is reported under the command's own label, under --check as under --live.
@@ -125,63 +118,58 @@ function withFlag(error: unknown): unknown {
   return error;
 }
 
-/** Print the next request, derived or live, the map of where its messages came from, or the diff between the two. */
-export async function runRequest(args: readonly string[]): Promise<number> {
-  return runCommand("request", async () => {
-    const { values, positionals } = parseArgs({
-      args: [...args],
-      options: OPTIONS,
-      strict: true,
-      allowPositionals: true,
-    });
-    const name = referenceOf(positionals, values);
+// Commander has read the whole line and named any wrong flag or conflict; the turn is the one rule it cannot hold,
+// so it is checked first, then the harness settles, and only then is anything read, built, or run.
+async function runRequest(
+  text: string,
+  flags: Flags,
+  command: CommandUnknownOpts,
+): Promise<number> {
+  const turn = turnOf(flags, command);
+  const harness = await resolveHarness({ harness: parseHarnessRef(text) });
+  const options = {
+    harness,
+    atif: flags.atif,
+    turn,
+    home: flags.home,
+    osHome: flags.osHome,
+    workspace: flags.workspace,
+    model: flags.model,
+    date: flags.date,
+    isolate: flags.isolate,
+    notice,
+  };
+  try {
+    if (flags.check === true) {
+      const remainder = await requestCheck(options);
+      reportDropped(labelOf(command), remainder.dropped);
+      process.stdout.write(remainder.report);
 
-    // The reference settles first, then every flag is parsed in the order the command always had (the fence, the
-    // date, the turn, the shape), and only then is anything read, built, or run: an unknown harness is named before
-    // a wrong flag, and a wrong flag before a missing file or profile.
-    const harness = await resolveHarness({ harness: parseHarnessRef(name) });
-    const isolate = fenceChoice(values.isolate);
-    if (values.atif === undefined) throw new Error(USAGE);
-    const date = values.date === undefined ? undefined : dateOf(values.date);
-    const turn = turnOf(values.turn, values.compact);
-    const output = outputOf(values.as, values.map);
-    const options = {
-      harness,
-      atif: values.atif,
-      turn,
-      home: values.home,
-      osHome: values["os-home"],
-      workspace: values.workspace,
-      model: values.model,
-      date,
-      isolate,
-      notice,
-    };
-    try {
-      if (values.check === true) {
-        const remainder = await requestCheck(options);
-        reportDropped("request", remainder.dropped);
-        process.stdout.write(remainder.report);
+      return remainder.entries.length === 0 ? EXIT_OK : EXIT_DRIFT;
+    }
 
-        return remainder.entries.length === 0 ? EXIT_OK : EXIT_DRIFT;
-      }
-
-      const live = values.live === true;
-      if (output.kind === "map") {
-        const map = await requestMap({ ...options, live });
-        reportDropped("request", map.dropped);
-        process.stdout.write(map.report);
-
-        return EXIT_OK;
-      }
-
-      const result = await request({ ...options, live });
-      reportDropped("request", result.dropped);
-      process.stdout.write(render(result, output.shape));
+    const live = flags.live === true;
+    if (flags.map === true) {
+      const map = await requestMap({ ...options, live });
+      reportDropped(labelOf(command), map.dropped);
+      process.stdout.write(map.report);
 
       return EXIT_OK;
-    } catch (error) {
-      throw withFlag(error);
     }
-  });
+
+    const result = await request({ ...options, live });
+    reportDropped(labelOf(command), result.dropped);
+    process.stdout.write(render(result, flags.as));
+
+    return EXIT_OK;
+  } catch (error) {
+    throw withFlag(error);
+  }
+}
+
+/** The `request` command: print the next request, derived or live, the map of where its messages came from, or the diff between the two. */
+export function requestCommand(): CommandUnknownOpts {
+  const command = line();
+
+  return command.action(action(command, runRequest));
 }

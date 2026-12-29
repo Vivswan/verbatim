@@ -94,13 +94,17 @@ test("the workspace defaults to the trajectory's cwd when it names one, else the
   expect(unnamed.stdout).toContain(`workspace ${process.cwd()} (the process's)`);
 });
 
-// Two faults at once: the harness settles before the fence is parsed, and the fence before the profile is read.
+// Two faults at once: the line parses whole before the harness settles, and the harness before the profile is read.
 test.each([
-  ["an unknown harness before a wrong --isolate", "nope", /^verbatim to: unknown harness "nope"/],
+  [
+    "a wrong --isolate before an unknown harness",
+    "nope",
+    /^verbatim to: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
+  ],
   [
     "a wrong --isolate before a missing profile",
     "example@9.9.9",
-    /^verbatim to: --isolate takes one of /,
+    /^verbatim to: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
 ])("two faults at once: %s", async (_name, harness, stderr) => {
   const outcome = await verbatim(
@@ -122,9 +126,7 @@ test("a missing --home or --atif is a usage refusal with exit 2", async () => {
   const outcome = await verbatim("to", "example", "--atif", fx.atif("fresh"));
 
   expect(outcome.code).toBe(2);
-  expect(outcome.stderr).toMatch(
-    /^verbatim to: usage: verbatim to <harness>\[@<version>\] --atif <file> --home <dir> \[--workspace <dir>\] \[--drop-unsupported\] \[--isolate <fence>\]/,
-  );
+  expect(outcome.stderr).toMatch(/^verbatim to: required option '--home <dir>' not specified/);
 });
 
 // What a codex rollout carries of a document, which the round trip must hand back whole; only what the store

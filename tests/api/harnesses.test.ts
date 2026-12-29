@@ -4,7 +4,7 @@
 // machine, carrying the installed binary when it is of that version, and refuses what only `prefetch` settles; a
 // settled record edited to name another version beside its binary is refused by type before anything runs.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ import {
 import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
 import { cacheRoot, keptDir } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
+import { nonsenseClaude } from "../cli/app/nonsense-claude.ts";
 import { exampleProfile } from "../helpers/profiles.ts";
 
 let cache: string;
@@ -49,12 +50,8 @@ test("harnesses lists the registry in order with each binary's state: the exampl
 // A `claude` on PATH whose --version prints no version fails claude-code's probe; the listing still reports the
 // example before it and codex after it, and the failure is that row's state with the probe's message.
 test("a probe that fails between two that succeed is one row's state, not the listing's end", async () => {
-  const bin = join(cache, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho nonsense\n");
-  chmodSync(join(bin, "claude"), 0o755);
   const previousPath = process.env.PATH;
-  process.env.PATH = `${bin}:${previousPath ?? ""}`;
+  process.env.PATH = nonsenseClaude(cache).env.PATH;
   try {
     const statuses = await harnesses();
 

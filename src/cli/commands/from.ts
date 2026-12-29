@@ -1,6 +1,6 @@
 // `from`: a session in a harness home in, ATIF out, as NDJSON or, with --tar, as the archive, to a file or to
 // stdout. The flag decides the format; a file name whose suffix disagrees with it is refused rather than guessed.
-import { parseArgs } from "node:util";
+import { Command, type CommandUnknownOpts } from "commander";
 import {
   from,
   parseHarnessRef,
@@ -9,17 +9,29 @@ import {
   writeAtif,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
-import { runCommand } from "../app/util.ts";
+import { action, type FlagsOf } from "../app/util.ts";
 
-const USAGE =
-  "usage: verbatim from <harness>[@<version>] --home <dir> [--id <session-id>] [--out <file>] [--tar]";
 const ARCHIVE_SUFFIX = ".atif.tar.zst";
-const OPTIONS = {
-  home: { type: "string" },
-  id: { type: "string" },
-  out: { type: "string" },
-  tar: { type: "boolean" },
-} as const;
+
+function line() {
+  return new Command("from")
+    .summary("a session in a harness home in, ATIF out")
+    .description(
+      "Read a session from a harness home and print it as ATIF, or write it with --out: NDJSON, or with --tar the .atif.tar.zst archive. The flag decides the format; a file name whose suffix disagrees with it is refused.",
+    )
+    .usage("<harness> --home <dir> [options]")
+    .argument(
+      "<harness>",
+      "<name>[@<version>]; the plug-in alone reads a session, so no version is settled",
+    )
+    .requiredOption("--home <dir>", "the harness's home holding the session")
+    .option(
+      "--id <session-id>",
+      "the session to read (default: the one the harness resumes when told nothing)",
+    )
+    .option("--out <file>", "write the file and print its path (default: stdout)")
+    .option("--tar", `the ${ARCHIVE_SUFFIX} archive instead of NDJSON`);
+}
 
 // To stdout when no file is named; a named file takes the format the flag says, and a suffix that disagrees with
 // it is refused rather than guessed.
@@ -41,25 +53,20 @@ function emit(out: string | undefined, archive: boolean, document: SessionDocume
   process.stdout.write(`${out}\n`);
 }
 
-/** Read a session and print or write it as ATIF. */
-export async function runFrom(args: readonly string[]): Promise<number> {
-  return runCommand("from", async () => {
-    const { values, positionals } = parseArgs({
-      args: [...args],
-      options: OPTIONS,
-      strict: true,
-      allowPositionals: true,
-    });
-    const [name, ...extra] = positionals;
-    if (name === undefined || extra.length > 0 || values.home === undefined) throw new Error(USAGE);
-
-    const document = await from({
-      harness: parseHarnessRef(name),
-      home: values.home,
-      id: values.id,
-    });
-    emit(values.out, values.tar === true, document);
-
-    return EXIT_OK;
+async function runFrom(text: string, flags: FlagsOf<typeof line>): Promise<number> {
+  const document = await from({
+    harness: parseHarnessRef(text),
+    home: flags.home,
+    id: flags.id,
   });
+  emit(flags.out, flags.tar === true, document);
+
+  return EXIT_OK;
+}
+
+/** The `from` command: read a session and print or write it as ATIF. */
+export function fromCommand(): CommandUnknownOpts {
+  const command = line();
+
+  return command.action(action(command, runFrom));
 }

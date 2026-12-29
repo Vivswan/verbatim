@@ -1,7 +1,7 @@
 // `harnesses`: one line per plug-in with the version installed, the versions a profile exists for, and the
-// versions `prefetch --keep` left a binary for. A binary that fails its probe is that line's state, every line still
+// versions `prefetch --keep` left a build for. A binary that fails its probe is that line's state, every line still
 // prints, and the command then refuses naming the failure.
-import { parseArgs } from "node:util";
+import { Command, type CommandUnknownOpts } from "commander";
 import {
   type BinaryState,
   type HarnessId,
@@ -11,7 +11,7 @@ import {
   inventory,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
-import { probeFailures, runCommand } from "../app/util.ts";
+import { action, probeFailures } from "../app/util.ts";
 
 function listed(label: string, versions: readonly string[], none: string): string {
   return versions.length === 0 ? none : `${label} ${versions.join(" ")}`;
@@ -39,19 +39,26 @@ function describe(status: HarnessStatus, cache: Inventory, width: number): strin
   return `${columns.filter((column) => column !== "").join("  ")}\n`;
 }
 
-/** Print the plug-in table; takes no arguments. */
-export async function runHarnesses(args: readonly string[]): Promise<number> {
-  return runCommand("harnesses", async () => {
-    parseArgs({ args: [...args], options: {}, strict: true, allowPositionals: false });
-    const statuses = await harnesses();
-    const cache = await inventory();
-    const width = Math.max(...statuses.map((status) => status.name.length), 0);
+async function runHarnesses(): Promise<number> {
+  const statuses = await harnesses();
+  const cache = await inventory();
+  const width = Math.max(...statuses.map((status) => status.name.length), 0);
 
-    for (const status of statuses) process.stdout.write(describe(status, cache, width));
+  for (const status of statuses) process.stdout.write(describe(status, cache, width));
 
-    const failed = probeFailures(statuses);
-    if (failed.length > 0) throw new Error(failed.join("; "));
+  const failed = probeFailures(statuses);
+  if (failed.length > 0) throw new Error(failed.join("; "));
 
-    return EXIT_OK;
-  });
+  return EXIT_OK;
+}
+
+/** The `harnesses` command: print the plug-in table; takes no arguments. */
+export function harnessesCommand(): CommandUnknownOpts {
+  const command = new Command("harnesses")
+    .summary("every plug-in: the version installed, the profiles stored, the builds kept")
+    .description(
+      "One line per plug-in: the version installed on this machine, the versions a profile is stored for, and the versions `prefetch --keep` kept a build for. A binary whose probe fails is that line's state, and the command exits 2 after the table naming it.",
+    );
+
+  return command.action(action(command, runHarnesses));
 }

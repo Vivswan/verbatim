@@ -1,11 +1,12 @@
 // `prefetch` is what the README tells a user to run first: a profile not reported where it was written, a kept
 // binary not reported, or a reference that fetches when the version is installed would each mislead the next step.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUILD_CAP } from "../../helpers/constants.ts";
+import { nonsenseClaude } from "../app/nonsense-claude.ts";
 import { verbatimWith } from "../app/run.ts";
 
 let cache: string;
@@ -54,24 +55,23 @@ test(
   2 * BUILD_CAP,
 );
 
-// Two faults at once: every reference is parsed before anything runs, and the fence is parsed once before the
-// first reference is prefetched or, with none named, before any binary is probed. The middle case pins the order
-// chosen when the command moved behind the library: the fence is parsed before the library names an unknown harness.
+// Two faults at once: the line parses whole, the fence included, before any reference is read, and every reference
+// is read before the first is prefetched or, with none named, before any binary is probed.
 test.each([
   [
-    "a malformed reference before a wrong --isolate",
+    "a wrong --isolate before a malformed reference",
     ["Bad@1"],
-    /^verbatim prefetch: malformed harness reference/,
+    /^verbatim prefetch: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
   [
-    "a wrong --isolate before an unknown harness (the chosen order)",
+    "a wrong --isolate before an unknown harness",
     ["nope"],
-    /^verbatim prefetch: --isolate takes one of /,
+    /^verbatim prefetch: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
   [
     "a wrong --isolate before a later unknown harness",
     ["example@9.9.9", "nope"],
-    /^verbatim prefetch: --isolate takes one of /,
+    /^verbatim prefetch: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
   ],
 ])("two faults at once: %s", async (_name, refs, stderr) => {
   const outcome = await verbatimWith(
@@ -86,21 +86,13 @@ test.each([
   expect(outcome.stderr).toMatch(stderr);
 });
 
-// A `claude` on PATH whose --version prints no version, so that one probe fails.
-function withNonsenseClaude(): Record<string, string> {
-  const bin = join(cache, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho nonsense\n");
-  chmodSync(join(bin, "claude"), 0o755);
-
-  return { XDG_CACHE_HOME: cache, PATH: `${bin}:${process.env.PATH ?? ""}` };
-}
-
 // A plain prefetch, which would otherwise build the example's profile, refuses before building anything when a
 // probe failed, since that harness may well be installed.
 test("a plain prefetch refuses when a probe failed, and builds nothing", async () => {
-  const outcome = await verbatimWith(withNonsenseClaude(), "prefetch");
+  const claude = nonsenseClaude(cache);
+  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache, ...claude.env }, "prefetch");
 
+  expect(existsSync(claude.marker)).toBe(true);
   expect(outcome.code).toBe(2);
   expect(outcome.stdout).toBe("");
   expect(outcome.stderr).toMatch(/^verbatim prefetch: claude-code: .*not a version/);
@@ -110,10 +102,19 @@ test("a plain prefetch refuses when a probe failed, and builds nothing", async (
 // The same binary with a wrong --isolate: the flag is named before any binary is probed. The test above is the
 // control, the probe's failure reaching the user once the flags pass.
 test("a plain prefetch names a wrong --isolate before probing any binary", async () => {
-  const outcome = await verbatimWith(withNonsenseClaude(), "prefetch", "--isolate", "bad");
+  const claude = nonsenseClaude(cache);
+  const outcome = await verbatimWith(
+    { XDG_CACHE_HOME: cache, ...claude.env },
+    "prefetch",
+    "--isolate",
+    "bad",
+  );
 
+  expect(existsSync(claude.marker)).toBe(false);
   expect(outcome.code).toBe(2);
-  expect(outcome.stderr).toMatch(/^verbatim prefetch: --isolate takes one of /);
+  expect(outcome.stderr).toMatch(
+    /^verbatim prefetch: option '--isolate <fence>' argument 'bad' is invalid\. Allowed choices are /,
+  );
   expect(outcome.stderr).not.toMatch(/not a version/);
   expect(existsSync(join(cache, "verbatim"))).toBe(false);
 });
