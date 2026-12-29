@@ -7,10 +7,14 @@
 // derived off, and the diff a check prints, each leaf headed by the step it came from.
 //
 // The step is the alignment's: every message and system block of a request placed in the trajectory, by the origin
-// a derive wrote on it, for a request read off the wire by the derived request's origin at the same index where one
-// is at hand, the two hold as many messages and system blocks, and the message agrees with it in side and calls,
-// else by the action ids and the order (the steps the compactions replaced passed over: the range each names, else
-// all before it); the one function the check and `--map` both read.
+// a derive wrote on it, for a request read off the wire by the origin of the derived request's message it pairs
+// with by sequence where a derived request is at hand (the one with its signature, side, part kinds, calls, and
+// text; else the one that agrees in side, part kinds, and calls, wherever it sits when the calls are not empty and
+// in its gap when they are, the closest in text first; a message a derived message of its side left over in the
+// same gap stands against, by its call or its text, is placed by what it carries; one nothing stands against has
+// no step; a system block pairs by its text alone, the same, else the closest in its gap with something in
+// common), else by the action ids and the order (the steps the compactions replaced passed over: the range each
+// names, else all before it); the one function the check and `--map` both read.
 
 import { stepIdAt } from "../../atif/document/model.ts";
 import type { CompactionInfo, Step, TrajectoryWithSteps } from "../../atif/document/records.ts";
@@ -19,9 +23,7 @@ import {
   type Dialect,
   type Message,
   type Origin,
-  type Part,
   type Request,
-  type Role,
   type SystemBlock,
   type SystemOrigin,
   type WireSite,
@@ -30,6 +32,19 @@ import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import type { Gap, Span } from "../store/records.ts";
 import { type DiffEntry, renderDiff, structuralDiff } from "./diff.ts";
+import { type Pair, pairBySequence, type Score } from "./pair.ts";
+import {
+  agrees,
+  callIds,
+  closeness,
+  hasSignal,
+  hasWords,
+  isResults,
+  messageSide,
+  type Side,
+  Signed,
+  sameSignature,
+} from "./signature.ts";
 import type { FilledPrompt } from "./slots.ts";
 import { matchesShape, type StableShape, stableShape } from "./unstable.ts";
 
@@ -42,8 +57,9 @@ const PATHS_SHOWN = 3;
 // The spaces between a map row's path and its place.
 const MAP_GUTTER = 2;
 
-// The roles a provider gives the harness's own messages; the dialects keep them in the extras.
-const HARNESS_ROLES: ReadonlySet<string> = new Set(["system", "developer"]);
+// The score of a claim by a call the trajectory holds: above every claim by text, which is at most 4, one and
+// the rank of a text holding the reference's whole.
+const HELD_CALL = 5;
 
 // The compaction boundary ATIF names for one that keeps the steps before it.
 const APPEND = "append";
@@ -358,9 +374,6 @@ export function printMap(alignment: Alignment): string {
   return rows.map(([path, place]) => `${path.padEnd(width)}${place}\n`).join("");
 }
 
-/** Whose message: the user's, the model's, or the harness's own (a system or developer message on the wire). */
-type Side = Role | "harness";
-
 // The side a step's message is on: a user step and a compaction's summary are the user's, the model's reply the
 // assistant's, a system step with content the harness's; a system step with nothing to send renders no message.
 function sideOf(step: Step): Side | undefined {
@@ -368,14 +381,6 @@ function sideOf(step: Step): Side | undefined {
   if (step.source === "user" || step.compaction?.summary !== undefined) return "user";
 
   return (step.content ?? []).length > 0 ? "harness" : undefined;
-}
-
-// The side a wire message is on: the role the provider gave it, which the harness's own messages keep in the
-// extras, since the neutral form reads every role but the assistant's as the user's.
-function messageSide(message: Message): Side {
-  const kept = message.extras?.role;
-
-  return typeof kept === "string" && HARNESS_ROLES.has(kept) ? "harness" : message.role;
 }
 
 // Whether a step of one side can be what a message of the other renders: its own side, and for a message with the
@@ -426,26 +431,14 @@ function replacedBy(trajectory: TrajectoryWithSteps): ReadonlySet<number> {
   );
 }
 
-// The call a part names: a call's id, a result's call id, and the `call_id` of an item the neutral form carries
-// whole (the Responses API's custom tool call and its output).
-function callIdOf(part: Part): string | undefined {
-  if (part.type === "tool_call") return part.id;
-  if (part.type === "tool_result") return part.call_id;
-  if (part.type === "opaque" && typeof part.body.call_id === "string") return part.body.call_id;
-
-  return undefined;
-}
-
-function callIds(message: Message): string[] {
-  return message.parts.flatMap((part) => callIdOf(part) ?? []);
-}
-
-// A result: a tool result, or an item carried whole that answers a call, carrying its `call_id` and an `output`
-// as the Responses API's two output items do.
-function isResult(part: Part): boolean {
-  if (part.type === "tool_result") return true;
-
-  return part.type === "opaque" && typeof part.body.call_id === "string" && "output" in part.body;
+// The step index each action of the trajectory belongs to, by action id: built once per alignment, read by the
+// walk and by the standing claims.
+function actionSteps(trajectory: TrajectoryWithSteps): ReadonlyMap<string, number> {
+  return new Map(
+    trajectory.steps.flatMap((step, index) =>
+      (step.actions ?? []).map((action): [string, number] => [action.action_id, index]),
+    ),
+  );
 }
 
 // What a message holding calls or results renders, by the one rule the derives name a message by.
@@ -468,13 +461,9 @@ class Placer {
   #cursor = 0;
   #run: number | undefined;
 
-  constructor(trajectory: TrajectoryWithSteps) {
+  constructor(trajectory: TrajectoryWithSteps, actions: ReadonlyMap<string, number>) {
     this.#trajectory = trajectory;
-    this.#byAction = new Map(
-      trajectory.steps.flatMap((step, index) =>
-        (step.actions ?? []).map((action): [string, number] => [action.action_id, index]),
-      ),
-    );
+    this.#byAction = actions;
     this.#replaced = replacedBy(trajectory);
   }
 
@@ -485,7 +474,7 @@ class Placer {
   // with no content takes no step of its own. What no step is left for is placed nowhere.
   place(message: Message): Origin | undefined {
     const side = messageSide(message);
-    if (side !== "assistant") this.#run = undefined;
+    this.#close(message, side);
     if (message.origin !== undefined) {
       if ("step" in message.origin) {
         this.#settle(message, side, message.origin.step - stepIdAt(this.#trajectory, 0));
@@ -500,11 +489,7 @@ class Placer {
 
       return pinnedOrigin(message, stepIdAt(this.#trajectory, pinned));
     }
-    if (message.parts.length > 0 && message.parts.every(isResult)) {
-      this.#run = undefined;
-
-      return undefined;
-    }
+    if (isResults(message)) return undefined;
     if (side === "assistant" && this.#run !== undefined) return this.#stepOrigin(this.#run);
     if (side === "assistant" && message.parts.length === 0) return undefined;
 
@@ -522,13 +507,26 @@ class Placer {
     return { from: "step", step: stepIdAt(this.#trajectory, index) };
   }
 
+  // A message the reference holds nothing for takes no step and moves the walk nowhere, but ends the model's run
+  // as a placed message of its kind would: one from another side, or one that is only results.
+  pass(message: Message): undefined {
+    this.#close(message, messageSide(message));
+
+    return undefined;
+  }
+
+  // What ends the model's run, placed or passed over alike: a message from another side, or one that is only
+  // results; its own message placed at a step opens or continues the run again (`#settle`).
+  #close(message: Message, side: Side): void {
+    if (side !== "assistant" || isResults(message)) this.#run = undefined;
+  }
+
   // A message placed at a step moves the walk the same way whether its origin, its calls, or the order put it
   // there: the step taken, the cursor on it, and the model's run opened or continued there by its own message,
   // ended by its results.
   #settle(message: Message, side: Side, index: number): void {
     this.#take(index);
-    const results = message.parts.length > 0 && message.parts.every(isResult);
-    this.#run = side === "assistant" && !results ? index : undefined;
+    this.#run = side === "assistant" && !isResults(message) ? index : undefined;
   }
 
   // The next step fitting the message's side that the order has not taken and no compaction replaced, from the
@@ -549,33 +547,26 @@ class Placer {
   }
 }
 
+/** A message as the walk reads it: placed, by the origin it carries or by what it carries, or extra, one the reference holds nothing for, which has no step. */
+type Reading =
+  | { readonly kind: "placed"; readonly message: Message }
+  | { readonly kind: "extra"; readonly message: Message };
+
 function placedMessages(
-  messages: readonly Message[],
+  readings: readonly Reading[],
   trajectory: TrajectoryWithSteps,
+  actions: ReadonlyMap<string, number>,
 ): (Origin | undefined)[] {
-  const placer = new Placer(trajectory);
+  const placer = new Placer(trajectory, actions);
 
-  return messages.map((message) => placer.place(message));
-}
-
-// Two messages are the same message of the conversation when they are on one side and name the same calls in
-// order; what they say may differ, as the check's diff shows.
-function agrees(message: Message, named: Message): boolean {
-  const calls = callIds(message);
-  const namedCalls = callIds(named);
-
-  return (
-    messageSide(message) === messageSide(named) &&
-    calls.length === namedCalls.length &&
-    calls.every((id, at) => id === namedCalls[at])
+  return readings.map((reading) =>
+    reading.kind === "extra" ? placer.pass(reading.message) : placer.place(reading.message),
   );
 }
 
-// A live message takes the reference message's origin at its index where the two agree, and its parts' own
-// where the two hold as many parts; where they disagree it keeps its own placement, so the map shows it.
-function referencedMessage(message: Message, named: Message | undefined): Message {
-  if (named === undefined || !agrees(message, named)) return message;
-
+// A live message read through the reference message it pairs with: its origin, and its parts' own where the two
+// hold as many parts.
+function referencedMessage(message: Message, named: Message): Message {
   const parts =
     named.parts.length === message.parts.length
       ? message.parts.map((part, at) => ({ ...part, origin: named.parts[at]?.origin }))
@@ -584,43 +575,127 @@ function referencedMessage(message: Message, named: Message | undefined): Messag
   return { ...message, origin: named.origin, parts };
 }
 
-// A request read off the wire takes the derived request's origins at the same index, as the check's diff pairs
-// them, while the two hold as many messages and system blocks and message for message where the two agree; a
-// derived request that is off is no reference.
-function referenced(request: Request, reference: Request): Request | undefined {
-  const messages = request.messages ?? [];
-  const system = request.system ?? [];
-  const named = reference.messages ?? [];
-  if (messages.length !== named.length || system.length !== (reference.system ?? []).length) {
-    return undefined;
-  }
+// A text claim's score: one and the live text's closeness rank to the reference's, the token ratio breaking a tie.
+function byText(live: Signed, named: Signed): Score {
+  const [rank, ratio] = closeness(live.sign.text, named.sign.text);
 
-  return {
-    ...request,
-    system: system.map((block, index) => ({ ...block, origin: reference.system?.[index]?.origin })),
-    messages: messages.map((message, index) => referencedMessage(message, named[index])),
-  };
+  return [1 + rank, ratio];
+}
+
+// A call id is identity: a spare live message agreeing with a spare reference message in side, part kinds, and
+// calls, at least one, is that message wherever each sits, the closest in text first.
+function messageIdentity(live: Signed, named: Signed): Score | undefined {
+  return agrees(live.sign, named.sign) && live.sign.calls.length > 0
+    ? byText(live, named)
+    : undefined;
+}
+
+// The affinity of a spare live message for a spare reference message of its gap: none unless the two agree in
+// side, part kinds, and calls and the live one carries a signal (a call, or a canonical text with a word in it);
+// among those (an exact match having anchored already), the closer text, so an edited message keeps its step over
+// a block put in beside it.
+function messageAffinity(live: Signed, named: Signed): Score | undefined {
+  return agrees(live.sign, named.sign) && hasSignal(live.sign) ? byText(live, named) : undefined;
+}
+
+// How strongly a spare live message claims a reference message of its side left over in its gap: a call the
+// trajectory holds above any text, the one claim a message that is only results makes (the walk then pins it by
+// that call), then a canonical text with a word in it by its closeness; one with neither (an empty item, or
+// punctuation alone) claims nothing.
+function standing(
+  live: Signed,
+  named: Signed,
+  actions: ReadonlyMap<string, number>,
+): Score | undefined {
+  if (live.sign.side !== named.sign.side) return undefined;
+  if (live.sign.calls.some((id) => actions.has(id))) return [HELD_CALL];
+  if (isResults(live.message) || !hasWords(live.sign.text)) return undefined;
+
+  return byText(live, named);
+}
+
+// How the walk reads a paired message: through the reference message, its origin and its parts' own; a
+// disagreeing one by what it carries; an extra one as having no step.
+function readingOf(pair: Pair<Signed>): Reading {
+  switch (pair.kind) {
+    case "paired":
+      return {
+        kind: "placed",
+        message: referencedMessage(pair.live.message, pair.reference.message),
+      };
+    case "disagreeing":
+      return { kind: "placed", message: pair.live.message };
+    case "extra":
+      return { kind: "extra", message: pair.live.message };
+  }
+}
+
+// How the walk reads each message: placed by what it carries without a reference; with one, placed through the
+// reference message it pairs with by sequence (the one with its signature, else the one agreeing in side, part
+// kinds, and calls, wherever it sits when the calls are not empty, else the most affine one left over in its gap,
+// a signal required), placed by what it carries where a reference message of its side left over in the same gap
+// stands against it (a held call, a result by such a call alone, else a text), and extra, which has no step, where
+// nothing stands against it.
+function readingsOf(
+  request: Request,
+  reference: Request | undefined,
+  actions: ReadonlyMap<string, number>,
+): Reading[] {
+  const messages = request.messages ?? [];
+  if (reference === undefined) return messages.map((message) => ({ kind: "placed", message }));
+
+  const sign = (message: Message): Signed => new Signed(message);
+
+  return pairBySequence((reference.messages ?? []).map(sign), messages.map(sign), {
+    same: (named, live) => sameSignature(named.sign, live.sign),
+    identity: messageIdentity,
+    affinity: messageAffinity,
+    stands: (live, named) => standing(live, named, actions),
+  }).map(readingOf);
+}
+
+// A system block takes the origin of the reference block it pairs with by sequence: the same text, else the
+// closest one left over in its gap with something in common, nothing in common being no pair; one the reference
+// holds nothing for names nothing.
+function systemOrigins(
+  request: Request,
+  reference: Request | undefined,
+): (SystemOrigin | undefined)[] {
+  const system = request.system ?? [];
+  if (reference === undefined) return system.map((block) => block.origin);
+
+  return pairBySequence(reference.system ?? [], system, {
+    same: (named, block) => named.text === block.text,
+    affinity: (block, named) => {
+      const [rank, ratio] = closeness(block.text, named.text);
+
+      return rank === 0 ? undefined : [rank, ratio];
+    },
+  }).map((pair) => (pair.kind === "paired" ? pair.reference.origin : undefined));
 }
 
 /**
  * Where every system block and message of `request` came from in `trajectory`: the origin a derive wrote on it;
- * else, for a request read off the wire, the derived `reference`'s origin at the same index, while the two hold as
- * many messages and system blocks and where the message agrees with it in side and calls, else the step its calls
- * and results name, or the next step of its side in order; a system block names its origin or nothing.
+ * else, for a request read off the wire, the origin of the derived `reference`'s message it pairs with by sequence
+ * (the one with its signature; else the one agreeing in side, part kinds, and calls, wherever it sits when the
+ * calls are not empty and in its gap when they are, the closest in text first), the step its
+ * calls and results name or the next of its side in order where a reference message of its side left over in the
+ * same gap stands against it (a call the trajectory holds first, a result by such a call alone, then a text by its
+ * closeness; an empty item claims nothing) and without a reference, and no step where nothing stands against it;
+ * a system block by its text alone, the same, else the closest in its gap, nothing standing against a block.
  */
 export function alignRequest(
   request: Request,
   trajectory: TrajectoryWithSteps,
   reference?: Request,
 ): Alignment {
-  const placed = reference === undefined ? undefined : referenced(request, reference);
-  const own = placed ?? request;
-  const messages = own.messages ?? [];
+  const actions = actionSteps(trajectory);
+  const readings = readingsOf(request, reference, actions);
 
   return {
-    system: (own.system ?? []).map((block) => block.origin),
-    messages: placedMessages(messages, trajectory),
-    parts: messages.map((message) => message.parts.map((part) => part.origin)),
+    system: systemOrigins(request, reference),
+    messages: placedMessages(readings, trajectory, actions),
+    parts: readings.map(({ message }) => message.parts.map((part) => part.origin)),
   };
 }
 

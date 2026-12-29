@@ -337,8 +337,7 @@ export async function request(options: RequestOptions): Promise<RequestResult> {
 
 // The derived request for the placement a live turn ran in, as the reference a live map reads; a derive the
 // plug-in refuses leaves the live request to its calls and its order, and says so. (An inexact profile is no
-// refusal here: a derive that is off still pairs with the live request while the two hold as many messages and
-// system blocks, message for message where they agree in side and calls.)
+// refusal here: a derive that is off still pairs with the live request wherever the two hold the same messages.)
 function referenceFor(run: Prepared, placement: Placement): Request | undefined {
   try {
     return derive(run, placement);
@@ -361,9 +360,9 @@ async function liveMapped(run: Prepared): Promise<Mapped> {
 
 /**
  * Where each system block and message of the request came from: the derived request's by the origins its derive
- * wrote on it; with `live` the real binary's, through the derived request for the same placement while the two hold
- * as many messages and system blocks, message for message where the two agree in side and calls, else by the
- * action ids it carries and its order. With `live`, a derived request the plug-in cannot build is no error:
+ * wrote on it; with `live`, the real binary's through the derived request for the same placement, as
+ * `alignRequest` pairs the two by sequence (a message the derived request holds nothing for has no step), and by
+ * the action ids it carries and its order without one. A derived request the plug-in cannot build is no error:
  * `notice` says so and the live request is mapped by its calls and its order.
  *
  * @throws as `request`

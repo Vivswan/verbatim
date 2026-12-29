@@ -16,7 +16,13 @@ import type { FilledPrompt } from "../../../src/profile/measure/slots.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
 import { agentStep, toolAction, userStep } from "../../../src/profile/probe/suite/util.ts";
 import { DIALECTS } from "../../../src/request/dialects.ts";
-import type { Dialect, Message, Origin, Request } from "../../../src/request/records.ts";
+import type {
+  Dialect,
+  Message,
+  Origin,
+  Request,
+  SystemBlock,
+} from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 
 const ANTHROPIC = DIALECTS.anthropic;
@@ -954,7 +960,7 @@ test("a call preserved from before a compaction never lets a later message take 
   ]);
 });
 
-test("a live request takes a derived reference's origins by index, its parts' own places included, while the two agree in length, and falls back to the order when they do not", () => {
+test("a live request takes the origins of the derived reference messages it pairs with, its parts' own places included; a reference holding none of them leaves every message without a step", () => {
   const reference: Request = {
     ...LIVE,
     system: [{ text: "Session abc. Be brief.", origin: { from: "prompt" } }],
@@ -1145,4 +1151,612 @@ test("a reference origin taken moves the walk as placing the message live would:
 
   expect(alignRequest(live, twoAgentSteps).messages).toEqual(placed);
   expect(alignRequest(live, twoAgentSteps, reference).messages).toEqual(placed);
+});
+
+test("a live block the reference lacks pairs with nothing and shifts nothing: a reminder prepended, a block in the middle, a block missing, and a text that changed each leave the rest as the derived map has it", () => {
+  const prompt: SystemBlock = { text: "Session abc. Be brief.", origin: { from: "prompt" } };
+  const open: Message = { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] };
+  const next: Message = { role: "user", parts: [{ type: "text", text: "Next." }] };
+  const reference: Request = {
+    ...DERIVED,
+    system: [prompt],
+    messages: [
+      { ...open, origin: { from: "step", step: 1 } },
+      { ...CALL, origin: { from: "step", step: 2 } },
+      { ...RESULT, origin: { from: "action", step: 2, action: "call_1" } },
+      { ...next, origin: { from: "turn" } },
+    ],
+  };
+  const derivedMap = alignRequest(reference, TRAJECTORY).messages;
+  const reminder: Message = { role: "user", parts: [{ type: "text", text: "<reminder/>" }] };
+  const mapOf = (messages: Message[], system: SystemBlock[] = [{ text: prompt.text }]) =>
+    alignRequest({ ...DERIVED, system, messages }, TRAJECTORY, reference);
+
+  expect(derivedMap).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "action", step: 2, action: "call_1" },
+    { from: "turn" },
+  ]);
+  expect(mapOf([reminder, open, CALL, RESULT, next]).messages).toEqual([undefined, ...derivedMap]);
+  expect(mapOf([open, CALL, reminder, RESULT, next]).messages).toEqual([
+    derivedMap[0],
+    derivedMap[1],
+    undefined,
+    derivedMap[2],
+    derivedMap[3],
+  ]);
+  expect(mapOf([open, RESULT, next]).messages).toEqual([
+    derivedMap[0],
+    derivedMap[2],
+    derivedMap[3],
+  ]);
+  expect(
+    mapOf([{ role: "user", parts: [{ type: "text", text: "Open notes.md" }] }, CALL, RESULT, next])
+      .messages,
+  ).toEqual(derivedMap);
+  expect(
+    mapOf([open, CALL, RESULT, next], [{ text: "<extra/>" }, { text: "Session xyz. Be brief." }])
+      .system,
+  ).toEqual([undefined, { from: "prompt" }]);
+  // A reminder and an edited text together: the closer text keeps the step, the reminder has none.
+  expect(
+    mapOf([
+      reminder,
+      { role: "user", parts: [{ type: "text", text: "Open notes.md" }] },
+      CALL,
+      RESULT,
+      next,
+    ]).messages,
+  ).toEqual([undefined, ...derivedMap]);
+  // A block with nothing in common with the prompt is no pair for it.
+  expect(mapOf([open, CALL, RESULT, next], [{ text: "0000" }]).system).toEqual([undefined]);
+});
+
+test("a message the reference holds nothing for ends the model's run as a placed one would: an output with an unknown call, and a reminder inside the run", () => {
+  const open: Message = { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] };
+  const reading: Message = { role: "assistant", parts: [{ type: "text", text: "Reading." }] };
+  const done: Message = { role: "assistant", parts: [{ type: "text", text: "It says Milk." }] };
+  const output: Message = {
+    role: "assistant",
+    parts: [
+      { type: "opaque", body: { type: "custom_tool_call_output", call_id: "unknown", output: "" } },
+    ],
+  };
+  const reminder: Message = { role: "user", parts: [{ type: "text", text: "<reminder/>" }] };
+  const placed = (named: Message, origin: Origin): Message => ({ ...named, origin });
+
+  // The output's unknown call is no claim on the reference's call, so it is extra, and being only results it ends
+  // the run; the text after it stands against the call and takes the walk's next agent step.
+  const opened: Message[] = [
+    placed(open, { from: "step", step: 1 }),
+    placed(reading, { from: "step", step: 2 }),
+  ];
+  const callReference: Request = {
+    ...DERIVED,
+    messages: [
+      ...opened,
+      placed(
+        {
+          role: "assistant",
+          parts: [{ type: "tool_call", id: "x", name: "read_file", arguments: { path: "x" } }],
+        },
+        { from: "action", step: 2, action: "x" },
+      ),
+    ],
+  };
+  expect(
+    alignRequest({ ...DERIVED, messages: [open, reading, output, done] }, TRAJECTORY, callReference)
+      .messages,
+  ).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    undefined,
+    { from: "step", step: 3 },
+  ]);
+
+  // A reminder inside the run ends it: a text after it that disagrees with the reference's call takes the walk's
+  // next agent step, not the run's.
+  const laterCall: Request = {
+    ...DERIVED,
+    messages: [
+      ...opened,
+      placed(
+        {
+          role: "assistant",
+          parts: [{ type: "tool_call", id: "y", name: "read_file", arguments: { path: "y" } }],
+        },
+        { from: "action", step: 3, action: "y" },
+      ),
+    ],
+  };
+  expect(
+    alignRequest(
+      {
+        ...DERIVED,
+        messages: [
+          open,
+          reading,
+          reminder,
+          { ...done, parts: [{ type: "text", text: "Changed." }] },
+        ],
+      },
+      TRAJECTORY,
+      laterCall,
+    ).messages,
+  ).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    undefined,
+    { from: "step", step: 3 },
+  ]);
+
+  // A reminder inside the run ends it; the text after it pairs with its own reference message.
+  const textReference: Request = {
+    ...DERIVED,
+    messages: [
+      placed(open, { from: "step", step: 1 }),
+      placed(reading, { from: "step", step: 2 }),
+      placed(done, { from: "step", step: 3 }),
+    ],
+  };
+  expect(
+    alignRequest(
+      { ...DERIVED, messages: [open, reading, reminder, done] },
+      TRAJECTORY,
+      textReference,
+    ).messages,
+  ).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    undefined,
+    { from: "step", step: 3 },
+  ]);
+});
+
+test("disagreement is settled within the gap between two anchors: a developer block before the first anchor cannot stand in for a call after it, and takes no system step either", () => {
+  const custom = (id: string, origin?: Origin): Message => ({
+    role: "assistant",
+    parts: [
+      { type: "opaque", body: { type: "custom_tool_call", call_id: id, name: "x", input: "" } },
+    ],
+    ...(origin === undefined ? {} : { origin }),
+  });
+  const both: Message = { role: "user", parts: [{ type: "text", text: "Both." }] };
+  const developer: Message = {
+    role: "user",
+    parts: [{ type: "text", text: "Be brief." }],
+    extras: { role: "developer" },
+  };
+  const steps = [
+    userStep("Both."),
+    agentStep("Doing both.", [
+      toolAction("a", "x", { input: "" }, "done"),
+      toolAction("b", "x", { input: "" }, "done"),
+    ]),
+  ];
+  const plain: TrajectoryWithSteps = { ...TRAJECTORY, steps };
+  const led: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [{ source: "system", content: [{ type: "text", text: "Be brief." }] }, ...steps],
+  };
+  const referenceAt = (first: number): Request => ({
+    ...DERIVED,
+    messages: [
+      { ...both, origin: { from: "step", step: first } },
+      custom("a", { from: "action", step: first + 1, action: "a" }),
+    ],
+  });
+  const live: Request = { ...DERIVED, messages: [developer, both, custom("b")] };
+
+  expect(alignRequest(live, plain, referenceAt(1)).messages).toEqual([
+    undefined,
+    { from: "step", step: 1 },
+    { from: "action", step: 2, action: "b" },
+  ]);
+  expect(alignRequest(live, led, referenceAt(2)).messages).toEqual([
+    undefined,
+    { from: "step", step: 2 },
+    { from: "action", step: 3, action: "b" },
+  ]);
+
+  // Within the gap, a call the trajectory holds claims the standing reference before an empty item does, which
+  // claims nothing and is extra.
+  const empty: Message = { role: "assistant", parts: [] };
+  expect(
+    alignRequest({ ...DERIVED, messages: [both, empty, custom("b")] }, plain, referenceAt(1))
+      .messages,
+  ).toEqual([{ from: "step", step: 1 }, undefined, { from: "action", step: 2, action: "b" }]);
+
+  // A held call outranks any text, the reference's own text word for word included, and a call the trajectory
+  // lacks beside that text.
+  const doing: Message = { role: "assistant", parts: [{ type: "text", text: "Doing both." }] };
+  const textAndCall: Request = {
+    ...DERIVED,
+    messages: [
+      { ...both, origin: { from: "step", step: 1 } },
+      {
+        role: "assistant",
+        parts: [
+          ...doing.parts,
+          { type: "tool_call", id: "a", name: "x", arguments: { input: "" } },
+        ],
+        origin: { from: "step", step: 2 },
+      },
+    ],
+  };
+  const expected: (Origin | undefined)[] = [
+    { from: "step", step: 1 },
+    undefined,
+    { from: "action", step: 2, action: "b" },
+  ];
+  const unknownCall: Message = {
+    role: "assistant",
+    parts: [
+      ...doing.parts,
+      { type: "tool_call", id: "unknown", name: "x", arguments: { input: "" } },
+    ],
+  };
+  expect(
+    alignRequest({ ...DERIVED, messages: [both, doing, custom("b")] }, plain, textAndCall).messages,
+  ).toEqual(expected);
+  expect(
+    alignRequest({ ...DERIVED, messages: [both, unknownCall, custom("b")] }, plain, textAndCall)
+      .messages,
+  ).toEqual(expected);
+  // A held call before the anchor and a different reference call after it sit in different gaps: nothing stands
+  // against the live call, which has no step.
+  expect(
+    alignRequest({ ...DERIVED, messages: [custom("b"), both] }, plain, referenceAt(1)).messages,
+  ).toEqual([undefined, { from: "step", step: 1 }]);
+});
+
+test("a text pairs within its gap only, a call id pairs wherever it sits: a reminder never takes the origin of a reference message dropped or rewritten in another gap, and an empty item never takes a rewritten text's step", () => {
+  const open: Message = { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] };
+  const next: Message = { role: "user", parts: [{ type: "text", text: "Next." }] };
+  const reminder: Message = { role: "user", parts: [{ type: "text", text: "<reminder/>" }] };
+  const placed = (named: Message, origin: Origin): Message => ({ ...named, origin });
+  const reference: Request = {
+    ...DERIVED,
+    messages: [
+      placed(open, { from: "step", step: 1 }),
+      placed(CALL, { from: "step", step: 2 }),
+      placed(RESULT, { from: "action", step: 2, action: "call_1" }),
+      placed(next, { from: "turn" }),
+    ],
+  };
+  const mapOf = (messages: Message[], named: Request = reference) =>
+    alignRequest({ ...DERIVED, messages }, TRAJECTORY, named).messages;
+  const head: Origin[] = [
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "action", step: 2, action: "call_1" },
+  ];
+
+  // The turn dropped from the live request: the reminder before the first anchor does not take its origin.
+  expect(mapOf([reminder, open, CALL, RESULT])).toEqual([undefined, ...head]);
+  // The turn rewritten: it pairs within its gap by side and calls; the reminder still takes nothing.
+  const wrapped: Message = { role: "user", parts: [{ type: "text", text: "<ctx>Next.</ctx>" }] };
+  expect(mapOf([reminder, open, CALL, RESULT, wrapped])).toEqual([
+    undefined,
+    ...head,
+    { from: "turn" },
+  ]);
+  // A reference call and a second user step after the anchors: the reminder takes neither; the live text stands
+  // against the call in its gap and takes the walk's next agent step.
+  const later: Request = {
+    ...DERIVED,
+    messages: [
+      ...(reference.messages ?? []).slice(0, 3),
+      placed(
+        {
+          role: "assistant",
+          parts: [{ type: "tool_call", id: "x", name: "read_file", arguments: { path: "x" } }],
+        },
+        { from: "action", step: 3, action: "x" },
+      ),
+      placed(
+        { role: "user", parts: [{ type: "text", text: "Second." }] },
+        { from: "step", step: 4 },
+      ),
+    ],
+  };
+  const talk: Message = { role: "assistant", parts: [{ type: "text", text: "It says Milk." }] };
+  expect(mapOf([reminder, open, CALL, RESULT, talk], later)).toEqual([
+    undefined,
+    ...head,
+    { from: "step", step: 3 },
+  ]);
+  // An empty item ahead of a rewritten text carries no signal: the text keeps its step.
+  const rewritten: Request = {
+    ...DERIVED,
+    messages: [placed(open, { from: "step", step: 1 }), placed(talk, { from: "step", step: 2 })],
+  };
+  const empty: Message = { role: "assistant", parts: [] };
+  const other: Message = { role: "assistant", parts: [{ type: "text", text: "Rewritten." }] };
+  expect(mapOf([open, empty, other], rewritten)).toEqual([
+    { from: "step", step: 1 },
+    undefined,
+    { from: "step", step: 2 },
+  ]);
+});
+
+test("a message is told by its signature: a wrapped text is closer than an unrelated one, identity ties break by text, a call and its output never pair, and an empty item is no reasoning item", () => {
+  const open: Message = { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] };
+  const next: Message = { role: "user", parts: [{ type: "text", text: "Next." }] };
+  const reminder: Message = { role: "user", parts: [{ type: "text", text: "<reminder/>" }] };
+  const placed = (named: Message, origin: Origin): Message => ({ ...named, origin });
+  const mapOf = (messages: Message[], named: Request) =>
+    alignRequest({ ...DERIVED, messages }, TRAJECTORY, named).messages;
+  const step = (at: number): Origin => ({ from: "step", step: at });
+
+  // A reminder and a wrapped turn in one gap against the turn: the wrapped text is the closer.
+  const turned: Request = {
+    ...DERIVED,
+    messages: [
+      placed(open, step(1)),
+      placed(CALL, step(2)),
+      placed(RESULT, { from: "action", step: 2, action: "call_1" }),
+      placed(next, { from: "turn" }),
+    ],
+  };
+  const wrapped: Message = { role: "user", parts: [{ type: "text", text: "<ctx>Next.</ctx>" }] };
+  expect(mapOf([open, CALL, RESULT, reminder, wrapped], turned)).toEqual([
+    step(1),
+    step(2),
+    { from: "action", step: 2, action: "call_1" },
+    undefined,
+    { from: "turn" },
+  ]);
+
+  // Two live messages with one call id against one reference message: the closer text is that message.
+  const calling = (text: string): Message => ({
+    role: "assistant",
+    parts: [
+      { type: "text", text },
+      { type: "tool_call", id: "a", name: "read_file", arguments: { path: "notes.txt" } },
+    ],
+  });
+  const read: Request = {
+    ...DERIVED,
+    messages: [placed(open, step(1)), placed(calling("Read notes"), step(2))],
+  };
+  expect(mapOf([calling("Retry"), open, calling("Read notes.")], read)).toEqual([
+    undefined,
+    step(1),
+    step(2),
+  ]);
+
+  // A call and its output carry one call id and no text, and are told apart by their kinds: the live output
+  // pairs with the reference's output wherever each sits, never with the call.
+  const call: Message = {
+    role: "assistant",
+    parts: [
+      { type: "opaque", body: { type: "custom_tool_call", call_id: "a", name: "x", input: "" } },
+    ],
+  };
+  const output: Message = {
+    role: "assistant",
+    parts: [
+      { type: "opaque", body: { type: "custom_tool_call_output", call_id: "a", output: "" } },
+    ],
+  };
+  const mid: Message = { role: "assistant", parts: [{ type: "text", text: "Mid." }] };
+  const called: Request = {
+    ...DERIVED,
+    messages: [
+      placed(open, step(1)),
+      placed(call, step(2)),
+      placed(mid, step(3)),
+      placed(output, { from: "action", step: 2, action: "a" }),
+    ],
+  };
+  expect(mapOf([output, open, mid], called)).toEqual([
+    { from: "action", step: 2, action: "a" },
+    step(1),
+    step(3),
+  ]);
+
+  // An empty item and a reasoning item differ in kind: the empty one anchors nothing and is extra.
+  const reasoning: Message = {
+    role: "assistant",
+    parts: [{ type: "reasoning", text: "Thinking." }],
+  };
+  const thought: Request = {
+    ...DERIVED,
+    messages: [placed(open, step(1)), placed(reasoning, step(2))],
+  };
+  expect(mapOf([open, { role: "assistant", parts: [] }, reasoning], thought)).toEqual([
+    step(1),
+    undefined,
+    step(2),
+  ]);
+});
+
+test("a call and its output never pair anywhere, a scattered match is no match, and an edited reasoning text keeps its step", () => {
+  const open: Message = { role: "user", parts: [{ type: "text", text: "Open notes.txt" }] };
+  const placed = (named: Message, origin: Origin): Message => ({ ...named, origin });
+  const step = (at: number): Origin => ({ from: "step", step: at });
+  const mapOf = (messages: Message[], named: Request) =>
+    alignRequest({ ...DERIVED, messages }, TRAJECTORY, named).messages;
+
+  // A call the trajectory lacks against its output in one gap: the kinds differ, so the output inherits nothing.
+  const call: Message = {
+    role: "assistant",
+    parts: [
+      { type: "opaque", body: { type: "custom_tool_call", call_id: "a", name: "x", input: "" } },
+    ],
+  };
+  const output: Message = {
+    role: "assistant",
+    parts: [
+      { type: "opaque", body: { type: "custom_tool_call_output", call_id: "a", output: "" } },
+    ],
+  };
+  expect(
+    mapOf([open, output], { ...DERIVED, messages: [placed(open, step(1)), placed(call, step(2))] }),
+  ).toEqual([step(1), undefined]);
+
+  // Scattered characters and a substring inside a word are no match: the wrapped text holds the turn's tokens
+  // whole, the others only its letters.
+  const user = (text: string): Message => ({ role: "user", parts: [{ type: "text", text }] });
+  const run = user("run");
+  const wrapped = user("<ctx>run</ctx>");
+  for (const other of [user("remember to use notes"), user("trunk")]) {
+    expect(
+      mapOf([open, other, wrapped], {
+        ...DERIVED,
+        messages: [placed(open, step(1)), placed(run, { from: "turn" })],
+      }),
+    ).toEqual([step(1), undefined, { from: "turn" }]);
+  }
+
+  // One measure for a wrapper and a partial overlap: the wrapper holds every token of the turn, the overlap one
+  // of two; on messages and on system blocks alike.
+  const twoWords: Request = {
+    ...DERIVED,
+    system: [{ text: "run now", origin: { from: "prompt" } }],
+    messages: [placed(open, step(1)), placed(user("run now"), { from: "turn" })],
+  };
+  const wrapper = "<context_wrapper>run now</context_wrapper>";
+  expect(mapOf([open, user("stop now"), user(wrapper)], twoWords)).toEqual([
+    step(1),
+    undefined,
+    { from: "turn" },
+  ]);
+  expect(
+    alignRequest(
+      { ...DERIVED, system: [{ text: "stop now" }, { text: wrapper }], messages: [open] },
+      TRAJECTORY,
+      twoWords,
+    ).system,
+  ).toEqual([undefined, { from: "prompt" }]);
+
+  // A token is a word in any script or one punctuation character: a wrapped word pairs with its prompt whatever
+  // the script, and a text's own punctuation never merges with a wrapper's, so "a." and "run?" lose to the wrapper.
+  expect(
+    alignRequest(
+      { ...DERIVED, system: [{ text: "<ctx>\u6d4b\u8bd5</ctx>" }], messages: [open] },
+      TRAJECTORY,
+      { ...DERIVED, system: [{ text: "\u6d4b\u8bd5", origin: { from: "prompt" } }], messages: [] },
+    ).system,
+  ).toEqual([{ from: "prompt" }]);
+  const dotted: Request = {
+    ...DERIVED,
+    messages: [placed(open, step(1)), placed(user("Next."), { from: "turn" })],
+  };
+  for (const other of [user("a."), user("run?")]) {
+    expect(mapOf([open, other, user("<ctx>Next.</ctx>")], dotted)).toEqual([
+      step(1),
+      undefined,
+      { from: "turn" },
+    ]);
+  }
+
+  // Punctuation bounds containment and carries no share: dots alone have no word to pair by, the wrapped turn has
+  // its word; and an orphan mark before a word is its own token, so the word still pairs.
+  const dots: Request = {
+    ...DERIVED,
+    messages: [placed(open, step(1)), placed(user("Next..."), { from: "turn" })],
+  };
+  expect(mapOf([open, user("..."), user("<ctx>Next...</ctx>")], dots)).toEqual([
+    step(1),
+    undefined,
+    { from: "turn" },
+  ]);
+  expect(
+    alignRequest({ ...DERIVED, system: [{ text: "\uFE0Fhello" }], messages: [open] }, TRAJECTORY, {
+      ...DERIVED,
+      system: [{ text: "hello", origin: { from: "prompt" } }],
+      messages: [],
+    }).system,
+  ).toEqual([{ from: "prompt" }]);
+
+  // A wrapper of the whole text outranks a text that merely shares its words, whatever the length ratio says.
+  const wrapping: [reference: string, sharer: string][] = [
+    ["test...", "<test>ok</test>"],
+    ["run now", "now?"],
+    ["set a reminder please", "<reminder/>"],
+  ];
+  for (const [text, sharer] of wrapping) {
+    const whole: Request = {
+      ...DERIVED,
+      messages: [placed(open, step(1)), placed(user(text), { from: "turn" })],
+    };
+    expect(mapOf([open, user(sharer), user(`<ctx>${text}</ctx>`)], whole)).toEqual([
+      step(1),
+      undefined,
+      { from: "turn" },
+    ]);
+  }
+
+  // Containment is directional and by tokens: a wrapper of the reference outranks a fragment of it, whatever the
+  // ratio says, and whitespace around the reference changes nothing.
+  const directional: [reference: string, fragment: string, wrapper: string][] = [
+    ["run now", "now", "<ctx>run now</ctx>"],
+    ["run the tests now", "run the tests", "<ctx>run the tests now</ctx>"],
+    ["    run\n    now\n", "   now   ", "[run now]"],
+  ];
+  for (const [text, fragment, wrapper] of directional) {
+    const whole: Request = {
+      ...DERIVED,
+      messages: [placed(open, step(1)), placed(user(text), { from: "turn" })],
+    };
+    expect(mapOf([open, user(fragment), user(wrapper)], whole)).toEqual([
+      step(1),
+      undefined,
+      { from: "turn" },
+    ]);
+  }
+
+  // A wordless text matches by equality alone: punctuation that the reference holds, or that holds it, pairs
+  // with nothing, on a system block and on a message alike.
+  expect(
+    alignRequest(
+      {
+        ...DERIVED,
+        system: [{ text: "---" }, { text: "Session --- Be brief. (live)" }],
+        messages: [open],
+      },
+      TRAJECTORY,
+      {
+        ...DERIVED,
+        system: [{ text: "Session --- Be brief.", origin: { from: "prompt" } }],
+        messages: [],
+      },
+    ).system,
+  ).toEqual([undefined, { from: "prompt" }]);
+  expect(
+    mapOf([open, user("?"), user("<ctx>Why?</ctx>")], {
+      ...DERIVED,
+      messages: [placed(open, step(1)), placed(user("Why?"), { from: "turn" })],
+    }),
+  ).toEqual([step(1), undefined, { from: "turn" }]);
+
+  // A result whose call the trajectory holds stands by that call and is pinned to it, never paired with the call.
+  const held: TrajectoryWithSteps = {
+    ...TRAJECTORY,
+    steps: [
+      userStep("Open notes.txt"),
+      agentStep("Reading.", [toolAction("a", "read_file", { path: "x" }, "Milk")]),
+    ],
+  };
+  expect(
+    alignRequest({ ...DERIVED, messages: [open, output] }, held, {
+      ...DERIVED,
+      messages: [placed(open, step(1)), placed(call, step(2))],
+    }).messages,
+  ).toEqual([step(1), { from: "action", step: 2, action: "a" }]);
+
+  // A reasoning text is the signal of a reasoning item: edited, it still pairs within its gap.
+  const thinking = (text: string): Message => ({
+    role: "assistant",
+    parts: [{ type: "reasoning", text }],
+  });
+  expect(
+    mapOf([open, thinking("Thinking carefully.")], {
+      ...DERIVED,
+      messages: [placed(open, step(1)), placed(thinking("Thinking."), step(2))],
+    }),
+  ).toEqual([step(1), step(2)]);
 });

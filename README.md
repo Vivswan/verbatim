@@ -98,7 +98,11 @@ Every message and system block of a derived request names what it was rendered f
 
 `request --map` (`requestMap` in the library) prints that mapping instead of the request: a line per system block, per message, and per part with a place of its own.
 
-With `--live` it maps the real binary's request back through the derived request for the same placement, while the two hold as many messages and system blocks, message for message where the two agree in side and calls. A message that disagrees, and every message when the counts differ, is placed by its call ids and the order:
+With `--live` it maps the real binary's request back through the derived request for the same placement, each message by the derived one it pairs with in sequence: the same message, else the one agreeing in side, part kinds, and calls (anywhere when it has calls, in its gap when it has none), the closest in text first.
+
+A live message with no such pair maps by its call ids and the order where a derived message of its side left over in the same gap stands against it (a call the trajectory holds claims it first, a result by such a call alone, then a text by its closeness; an empty item claims nothing), and has no step where nothing does.
+
+System blocks pair by sequence by their texts alone, the same, else the closest in the gap, none with nothing in common, and nothing stands against a block. Without a derived request every message maps by its call ids and the order:
 
 ```text
 system[0]    the profile's prompt
