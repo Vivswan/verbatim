@@ -2,7 +2,7 @@
 // then "~0" escapes undone in that order, nothing percent-decoded (the fragment form decodes once before it is
 // handed here), the empty pointer the whole document and "/" the empty key.
 import { expect, test } from "bun:test";
-import { pointerSegments } from "../../src/atif/schema/validate.ts";
+import { pointerSegments } from "../../../src/atif/schema/validate.ts";
 
 const CASES: readonly [pointer: string, segments: string[]][] = [
   ["", []],
