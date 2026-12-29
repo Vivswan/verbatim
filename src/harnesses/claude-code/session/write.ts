@@ -349,15 +349,12 @@ function exposedCounts(usage: JsonObject): Counts {
   };
 }
 
-// A field set to `value`, or removed where the count is gone; `value` undefined with the key absent is a no-op.
-function withCount(usage: JsonObject, key: string, value: number | undefined): JsonObject {
-  if (value === undefined) {
-    const { [key]: _gone, ...rest } = usage;
-
-    return rest as JsonObject;
-  }
-
-  return { ...usage, [key]: value };
+function withField<T extends object>(
+  holder: T,
+  path: string | readonly (string | number)[],
+  value: unknown,
+): T {
+  return value === undefined ? deleteInUnsafe(holder, path) : setInUnsafe(holder, path, value);
 }
 
 // The recorded usage with the counts that differ from the record's reading rewritten: the uncached input from the
@@ -373,18 +370,18 @@ function editedUsage(base: JsonObject, was: Counts, now: Counts): JsonObject {
     output_tokens: now.output_tokens ?? 0,
   };
   if (now.cache_read_tokens !== was.cache_read_tokens) {
-    usage = withCount(usage, "cache_read_input_tokens", now.cache_read_tokens);
+    usage = withField(usage, "cache_read_input_tokens", now.cache_read_tokens);
   }
 
   if (now.cache_write_tokens !== was.cache_write_tokens) {
-    usage = withCount(usage, "cache_creation_input_tokens", now.cache_write_tokens);
+    usage = withField(usage, "cache_creation_input_tokens", now.cache_write_tokens);
   }
 
   if (now.reasoning_tokens === was.reasoning_tokens) return usage;
 
   const details = isJsonObject(usage.output_tokens_details) ? usage.output_tokens_details : {};
-  const kept = withCount(details, "thinking_tokens", now.reasoning_tokens);
-  usage = withCount(usage, "output_tokens_details", undefined);
+  const kept = withField(details, "thinking_tokens", now.reasoning_tokens);
+  usage = withField(usage, "output_tokens_details", undefined);
 
   return Object.keys(kept).length === 0 ? usage : { ...usage, output_tokens_details: kept };
 }
@@ -836,10 +833,7 @@ function settledReferences(
     const settledValue = field.list
       ? (Array.isArray(value) ? value : []).flatMap((uuid) => follow(uuid) ?? [])
       : follow(value);
-    out =
-      settledValue === undefined
-        ? deleteInUnsafe(out, field.path)
-        : setInUnsafe(out, field.path, settledValue);
+    out = withField(out, field.path, settledValue);
   }
 
   return out;
@@ -971,9 +965,7 @@ function sourced(row: StoreRow, holders: ReadonlyMap<string, string>): StoreRow 
 
   const holder = holders.get(String(block[RESULT_CALL_FIELD]));
 
-  return holder === undefined
-    ? deleteInUnsafe(row, RESULT_SOURCE_FIELD)
-    : setInUnsafe(row, RESULT_SOURCE_FIELD, holder);
+  return withField(row, RESULT_SOURCE_FIELD, holder);
 }
 
 // The one pass that settles every cross-row reference from the final rows: a result's source is the row that holds
@@ -1015,7 +1007,7 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, context: Context): Stor
   };
   const emitted: Emitted[] = [];
   for (const step of trajectory.steps) {
-    emitted.push(...inStepOrder(stepRows(step, context, chain)));
+    emitted.push(...stepRows(step, context, chain));
   }
 
   const record = verbatimExtension("trajectory", trajectory.trajectory)?.record as
