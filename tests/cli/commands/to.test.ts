@@ -11,6 +11,7 @@ import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { withoutFields } from "../../../src/harnesses/contract/records.ts";
+import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot, type Profile } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
@@ -414,3 +415,29 @@ test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.4
     }
   },
 );
+
+// The example's one refusal through the command: the member's compaction count is dropped and listed once, and the
+// session reads back as the member less that path, the file having no place for it.
+test("to example --drop-unsupported on after-compaction lists the compaction count once and from reads the member back less it", async () => {
+  const home = join(fx.work, "home-example-drop");
+  const path = "steps[7].compaction.tokens_before";
+  const less = parseAtifV2(
+    writeAtifV2(withoutFields(AFTER_COMPACTION.trajectory, [path])),
+  ).document;
+
+  const dropped = await verbatim(
+    "to",
+    "example",
+    "--atif",
+    fx.atif("after-compaction"),
+    "--home",
+    home,
+    "--drop-unsupported",
+  );
+  const back = await verbatim("from", "example", "--home", home, "--id", "probe-after-compaction");
+
+  expect(dropped.code).toBe(0);
+  expect(droppedPaths(dropped.stderr)).toEqual([path]);
+  expect(back.code).toBe(0);
+  expect(parseAtifV2(back.stdout).document).toEqual(less);
+});

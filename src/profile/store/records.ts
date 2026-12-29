@@ -110,12 +110,16 @@ export interface Gap {
   readonly note: string;
 }
 
-/** The four gap lists; `Open` is empty for an exact profile and non-empty for the rest. */
+/**
+ * The five gap lists, GAPS.md's own; `Open` is empty for an exact profile and non-empty for the rest. `settled`
+ * holds what the build dropped by design (the paths a writer refused of a suite member) and never decides the shape.
+ */
 export interface Gaps<Open extends readonly Gap[] = readonly Gap[]> {
   readonly slots: readonly Gap[];
   readonly unstable: readonly Gap[];
   readonly open: Open;
   readonly unverified: readonly Gap[];
+  readonly settled: readonly Gap[];
 }
 
 /** What the probe established about a harness version, before the gaps decide which profile shape it is. */

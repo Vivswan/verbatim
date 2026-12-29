@@ -44,7 +44,7 @@ A harness is one folder under `src/harnesses/`, its mirror under `tests/harnesse
 
 1. Copy `src/harnesses/example/` to `src/harnesses/<name>/`, and `tests/harnesses/example/` to `tests/harnesses/<name>/`, leaving the four README.md files behind: they describe the template. Fill the four folders and their tests; a store with files of its own gets a fifth folder, `store/`.
 2. Add one import and one entry to `src/harnesses/contract/registry.ts`: `import { harness as <name> } from "../<name>/harness/harness.ts"`. A guard test fails on the harness's name in any `.ts` file under `src/` outside its own folder and the registry, comments included.
-3. Add its section to [GAPS.md](GAPS.md) with the four lists, in the row grammar its introduction states, and its row to the README's harness table.
+3. Add its section to [GAPS.md](GAPS.md) with the five lists, in the row grammar its introduction states, and its row to the README's harness table.
 4. `bun run check`. Add the harness's name to the unit matrix in `.github/workflows/checks.yml`, so its tests run as their own job (`tests/scripts/run_tests.test.ts` fails until the matrix and the launcher's groups agree). Pin its version in `tests/e2e/gate/pins.json`, and the end-to-end tier in the checks table above runs it there, as its own job.
 
 The layout test holds the shape:

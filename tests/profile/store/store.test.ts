@@ -107,6 +107,11 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     /is not a profile: must NOT have additional properties/,
   ],
   [
+    "a profile without a settled list",
+    JSON.stringify({ ...exampleProfile(), gaps: { ...exampleProfile().gaps, settled: undefined } }),
+    /is not a profile at \/gaps: must have required property 'settled'/,
+  ],
+  [
     "a profile whose gap entries lack a note",
     JSON.stringify({
       ...exampleProfile(),

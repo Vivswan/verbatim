@@ -4,17 +4,21 @@
 // captured turn, and every trajectory of the writer's suite written through the plug-in, and comparing with the
 // live capture after the slot rules fill the marks; a message text the two runs disagreed on (a wall clock stamped
 // into the turn) is unstable where it sits, as a prompt span is, each span widened to the token the plug-in's
-// grammar owns.
+// grammar owns. A suite member the writer refuses by path is written less those paths, which settle in the profile
+// once per member, so derived_exact is judged on what was written.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { modelOf, rootTrajectory } from "../../atif/document/model.ts";
-import type {
-  Binary,
-  Placement,
-  Harness as Plugin,
-  SessionDocument,
-  SessionFiles,
-  Turn,
+import type { AtifTrajectory } from "../../atif/document/records.ts";
+import {
+  type Binary,
+  type DroppedWrite,
+  documentKeys,
+  type Placement,
+  type Harness as Plugin,
+  type SessionDocument,
+  type Turn,
+  writeLessRefused,
 } from "../../harnesses/contract/records.ts";
 import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
@@ -23,7 +27,7 @@ import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
-import type { JsonObject } from "../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../shared/json.ts";
 import { alignRequest, compareRequests, type UnstablePart } from "../measure/compare.ts";
 import {
   fillProfile,
@@ -84,6 +88,10 @@ const COMPACTION_KIND = "compaction";
 const SESSION_KIND = "session";
 const WRITER_KIND = "writer";
 const DERIVE_KIND = "derive";
+const ATIF_FIELDS_KIND = "atif-fields";
+
+// The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
+const TRAJECTORIES_KEY = "trajectories";
 
 /** What a build runs with. */
 export interface BuildInput {
@@ -132,6 +140,12 @@ interface PairedTurn {
   readonly turn: CapturedTurn;
   readonly label: string;
   readonly parts: readonly VariedPart[];
+}
+
+/** What one suite member leaves in the profile: its open gaps, and the paths dropped from it, settled. */
+interface MemberGaps {
+  readonly open: readonly Gap[];
+  readonly settled: readonly Gap[];
 }
 
 function excerpt(text: string): string {
@@ -493,15 +507,71 @@ function messageVariation(paired: readonly PairedTurn[]): Gap[] {
   );
 }
 
+// Where a walk of the document meets a field: at each key its index in the list or its place among the holder's
+// own keys, the root trajectory record (at `root`) before every other; a path the document does not hold is
+// refused by name.
+function positionsOf(document: AtifTrajectory, root: number, path: string): number[] {
+  const keys = documentKeys(document, path);
+  const positions: number[] = [];
+  let holder: unknown = document;
+  for (const key of keys) {
+    if (Array.isArray(holder) && typeof key === "number" && key < holder.length) {
+      positions.push(key);
+    } else if (isJsonObject(holder) && typeof key === "string" && Object.hasOwn(holder, key)) {
+      positions.push(Object.keys(holder).indexOf(key));
+    } else {
+      throw new Error(`the document holds nothing at ${path}`);
+    }
+    holder = (holder as Record<string | number, unknown>)[key];
+  }
+
+  if (keys[0] === TRAJECTORIES_KEY && keys[1] === root) positions[1] = -1;
+
+  return positions;
+}
+
+// The earlier first, a prefix before what extends it.
+function comparePositions(a: readonly number[], b: readonly number[]): number {
+  for (const [depth, value] of a.entries()) {
+    const other = b[depth];
+    if (other === undefined) return 1;
+    if (value !== other) return value - other;
+  }
+
+  return a.length === b.length ? 0 : -1;
+}
+
+/**
+ * The paths in document order, each field once, spelled bare where it is the root's: as a walk of `document` meets
+ * them, the root trajectory record first and an ancestor before what it holds.
+ *
+ * @throws {Error} a path the document does not hold
+ */
+export function inDocumentOrder(document: AtifTrajectory, paths: readonly string[]): string[] {
+  const root = document.trajectories.indexOf(rootTrajectory(document));
+  const once = new Map<string, { readonly path: string; readonly positions: number[] }>();
+  for (const path of paths) {
+    const positions = positionsOf(document, root, path);
+    const at = JSON.stringify(positions);
+    const bare = !path.startsWith(`${TRAJECTORIES_KEY}[`);
+    if (!once.has(at) || bare) once.set(at, { path, positions });
+  }
+
+  return [...once.values()]
+    .sort((a, b) => comparePositions(a.positions, b.positions))
+    .map((entry) => entry.path);
+}
+
 // The writer's suite: each trajectory written through the plug-in, continued live by its next turn and a
-// compaction, and derived from the trajectory as given for the turn and as the harness then holds it for the
-// compaction, which is what `request` and `to` do. A throw from the writer is the plug-in refusing a path its
-// store cannot carry: this member's gap, not the build's failure.
+// compaction, and derived from the trajectory as written for the turn and as the harness then holds it for the
+// compaction, which is what `request` and `to` do. The paths the writer refused are dropped first and settled once
+// per member, so the turns and the derive judge what was written; any other throw from the writer is this member's
+// open gap, not the build's failure.
 async function writerGaps(
   input: BuildInput,
   draft: Profile,
   entry: SuiteTrajectory,
-): Promise<Gap[]> {
+): Promise<MemberGaps> {
   const model = modelOf(entry.trajectory) ?? PROBE_MODEL;
   await using sandbox = await openSandbox({
     harness: input.plugin,
@@ -518,15 +588,26 @@ async function writerGaps(
     osHome: sandbox.osHome,
     workspace: sandbox.workspace,
   };
-  const given: SessionDocument = { trajectory: entry.trajectory, blobs: new Map() };
-  let written: SessionFiles;
+  const whole: SessionDocument = { trajectory: entry.trajectory, blobs: new Map() };
+  let member: DroppedWrite;
   try {
-    written = await input.plugin.session.write(given, draft, placement);
+    member = await writeLessRefused(input.plugin, whole, draft, placement);
   } catch (error) {
-    return [{ kind: WRITER_KIND, note: `writer ${entry.name}: ${messageOf(error)}` }];
+    const note = `writer ${entry.name}: ${messageOf(error)}`;
+
+    return { open: [{ kind: WRITER_KIND, note }], settled: [] };
   }
 
-  const gaps: Gap[] = [];
+  const { written, document: given } = member;
+  const dropped = inDocumentOrder(
+    whole.trajectory,
+    member.dropped.map((field) => field.path),
+  );
+  const settled: Gap[] =
+    dropped.length === 0
+      ? []
+      : [{ kind: ATIF_FIELDS_KIND, note: `writer ${entry.name}: ${dropped.join(", ")}` }];
+  const open: Gap[] = [];
 
   for (const turn of [entry.turn, { type: "compact" } as const satisfies Turn]) {
     const before =
@@ -538,17 +619,17 @@ async function writerGaps(
     try {
       outcome = await runTurn(sandbox, turn, written.sessionId, [SUMMARY_TURN], label);
     } catch (error) {
-      gaps.push({ kind: SESSION_KIND, note: messageOf(error) });
+      open.push({ kind: SESSION_KIND, note: messageOf(error) });
       break;
     }
 
     const first = outcome.calls[0];
     if (first === undefined) {
-      gaps.push({ kind: SESSION_KIND, note: `${label}: the harness made no model call` });
+      open.push({ kind: SESSION_KIND, note: `${label}: the harness made no model call` });
       break;
     }
 
-    gaps.push(
+    open.push(
       ...turnGaps(
         input,
         draft,
@@ -560,7 +641,7 @@ async function writerGaps(
     );
   }
 
-  return gaps;
+  return { open, settled };
 }
 
 /**
@@ -640,11 +721,17 @@ export async function buildProfile(input: BuildInput): Promise<Profile> {
     unstable: [...spanGaps(prompt.text, promptNamed, "prompt"), ...messageVariation(paired)],
     open: [],
     unverified: [...reading.unverified, ...compactionGaps(first.captures)],
+    settled: [],
   };
   const draft = profileOf(fields, known);
 
   const open = [...probeGaps(input, draft, paired)];
-  for (const entry of SUITE_TRAJECTORIES) open.push(...(await writerGaps(input, draft, entry)));
+  const settled: Gap[] = [];
+  for (const entry of SUITE_TRAJECTORIES) {
+    const member = await writerGaps(input, draft, entry);
+    open.push(...member.open);
+    settled.push(...member.settled);
+  }
 
-  return profileOf(fields, { ...known, open: unique(open) });
+  return profileOf(fields, { ...known, open: unique(open), settled: unique(settled) });
 }

@@ -109,7 +109,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       exemplars: {},
       side_calls: [],
     },
-    { slots: [], unstable: [], open: [], unverified: [] },
+    { slots: [], unstable: [], open: [], unverified: [], settled: [] },
   );
 }
 

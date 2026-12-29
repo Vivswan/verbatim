@@ -11,7 +11,9 @@ import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { withoutFields } from "../../../src/harnesses/contract/records.ts";
+import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { LONG_STEPS } from "../../../src/profile/probe/suite/long.ts";
+import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import {
   agentStep,
   document,
@@ -21,6 +23,7 @@ import {
 import { cacheRoot, profileOf } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
+import { droppedPaths } from "../../helpers/dropped.ts";
 import { exampleProfile } from "../../helpers/profiles.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 import { type Fixture, fixture } from "./commands.ts";
@@ -174,9 +177,13 @@ afterAll(async () => {
   await fx[Symbol.asyncDispose]();
 });
 
-test.each(["fresh", "long", "after-compaction", "with-image", "with-subagent"])(
-  "%s: the derived wire body equals the live one, and --check prints nothing with exit 0",
-  async (name) => {
+// A live turn runs on the session as the example's store carries it: the paths its writer refuses (after-compaction's
+// count) are dropped and listed once on stderr, as `to --drop-unsupported` lists them, and --check judges the two
+// on that one history; the derived request alone writes nothing and lists nothing.
+test.each(SUITE_TRAJECTORIES.map((entry) => [entry.name, entry.trajectory] as const))(
+  "%s: the derived wire body equals the live one, --check prints nothing with exit 0, and the live run lists what the example refuses, once",
+  async (name, member) => {
+    const refused = unsupportedFields(member).map((field) => field.path);
     const turn = ["--atif", fx.atif(name), "--turn", "Next."];
     const derived = await verbatim("request", "example", ...turn, "--as", "wire");
     const live = await verbatim("request", "example", ...turn, "--as", "wire", "--live");
@@ -190,11 +197,16 @@ test.each(["fresh", "long", "after-compaction", "with-image", "with-subagent"])(
       "--check",
     );
 
-    expect(derived.code).toBe(0);
+    expect(derived).toMatchObject({ code: 0, stderr: "" });
     expect(live.code).toBe(0);
     expect(derived.stdout).toBe(live.stdout);
     expect(check).toMatchObject({ code: 0, stdout: "" });
     expect(compaction).toMatchObject({ code: 0, stdout: "" });
+    expect([live, check, compaction].map((run) => droppedPaths(run.stderr))).toEqual([
+      refused,
+      refused,
+      refused,
+    ]);
   },
   60_000,
 );

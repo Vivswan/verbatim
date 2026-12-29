@@ -1,6 +1,8 @@
 // `request`: the request a harness sends at the next turn, printed in the shape asked for: derived, the real
 // binary's with --live, with --check the remainder between the two, each difference headed by the step it came
 // from, or with --map where every message of the derived or the live request came from instead of the request.
+// --live and --check write the session less what the store refuses and list each dropped path on stderr, as
+// `to --drop-unsupported` does.
 import { parseArgs } from "node:util";
 import {
   type CalendarDay,
@@ -19,7 +21,7 @@ import {
   TurnExitError,
 } from "../../api/index.ts";
 import { EXIT_DRIFT, EXIT_OK } from "../app/records.ts";
-import { fenceChoice, ISOLATE_OPTION, notice, runCommand } from "../app/util.ts";
+import { fenceChoice, ISOLATE_OPTION, notice, reportDropped, runCommand } from "../app/util.ts";
 
 const USAGE =
   "usage: verbatim request <harness>[@<version>] --atif <file> (--turn <text> | --compact) [--home <dir>] [--os-home <dir>] [--workspace <dir>] [--model <id>] [--date <YYYY-MM-DD>] [--as <shape> | --map] [--check | --live] [--isolate <fence>]";
@@ -154,6 +156,7 @@ export async function runRequest(args: readonly string[]): Promise<number> {
     try {
       if (values.check === true) {
         const remainder = await requestCheck(options);
+        reportDropped("request", remainder.dropped);
         process.stdout.write(remainder.report);
 
         return remainder.entries.length === 0 ? EXIT_OK : EXIT_DRIFT;
@@ -161,12 +164,16 @@ export async function runRequest(args: readonly string[]): Promise<number> {
 
       const live = values.live === true;
       if (output.kind === "map") {
-        process.stdout.write((await requestMap({ ...options, live })).report);
+        const map = await requestMap({ ...options, live });
+        reportDropped("request", map.dropped);
+        process.stdout.write(map.report);
 
         return EXIT_OK;
       }
 
-      process.stdout.write(render(await request({ ...options, live }), output.shape));
+      const result = await request({ ...options, live });
+      reportDropped("request", result.dropped);
+      process.stdout.write(render(result, output.shape));
 
       return EXIT_OK;
     } catch (error) {

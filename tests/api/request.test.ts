@@ -1,7 +1,7 @@
 // `request` through the library: the model defaults to the trajectory's and a caller's wins, the body is the request
-// rendered through the plug-in's dialect, `requestCheck` names the version beside the remainder, and a date exists
-// only as `calendarDay` parses it.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+// rendered through the plug-in's dialect, `requestCheck` names the version beside the remainder, a live write drops
+// what the store refuses and the result lists it, and a date exists only as `calendarDay` parses it.
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -16,9 +16,11 @@ import {
   resolveHarness,
   TurnExitError,
 } from "../../src/api/index.ts";
+import type { AtifTrajectory } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../src/atif/v2/write.ts";
 import { withoutFields } from "../../src/harnesses/contract/records.ts";
+import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../src/profile/store/store.ts";
 import { type Fixture, fixture } from "../cli/commands/commands.ts";
@@ -26,6 +28,13 @@ import { BUILD_CAP } from "../helpers/constants.ts";
 import { exampleProfile } from "../helpers/profiles.ts";
 
 const TURN = { type: "user", text: "Next." } as const;
+
+// Every compaction count a document holds, in step order.
+function tokenCounts(document: AtifTrajectory): number[] {
+  return document.trajectories
+    .flatMap((entry) => entry.steps ?? [])
+    .flatMap((step) => step.compaction?.tokens_before ?? []);
+}
 
 let fx: Fixture;
 let example: ResolvedHarness;
@@ -111,6 +120,31 @@ test("a profile whose derivation is inexact rejects a derived request with Inexa
     await writeProfile(root, exact);
   }
 });
+
+// The example store carries no compaction token count, so the after-compaction member is the planted drop: the live
+// write drops that one field and the result lists it as `to` would; the check derives from the document as written,
+// which the example's derivation would not show (it never reads the count), so the document handed to it is
+// observed, the file read back the control; a derived request, which writes nothing, drops nothing.
+test(
+  "a live request and a check drop what the example's store refuses and list it, the check deriving from the document as written; a derived request drops nothing",
+  async () => {
+    const atif = fx.atif("after-compaction");
+    const live = await request({ harness: example, atif, turn: TURN, live: true });
+    expect(live.dropped.map((field) => field.path)).toEqual(["steps[7].compaction.tokens_before"]);
+
+    using derives = spyOn(exampleHarness, "deriveRequest");
+    const checked = await requestCheck({ harness: example, atif, turn: TURN });
+    const derivedFrom = derives.mock.calls.map(([session]) => tokenCounts(session.trajectory));
+    expect(checked.dropped).toEqual(live.dropped);
+    expect(checked.entries).toEqual([]);
+    expect(tokenCounts(readAtifFile(atif).document)).toHaveLength(1);
+    expect(derivedFrom).toEqual([[]]);
+
+    const derived = await request({ harness: example, atif, turn: TURN });
+    expect(derived.dropped).toEqual([]);
+  },
+  BUILD_CAP,
+);
 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn.
 test("a live turn that exits non-zero rejects with TurnExitError", async () => {

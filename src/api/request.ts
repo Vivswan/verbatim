@@ -1,7 +1,7 @@
 // `request`: the request a harness sends at the next turn. Derived clones the profile and fills the slots, allowed
-// only when the profile is exact; `live` runs the real binary in the sandbox on the written session; `requestCheck`
-// runs both and returns what remains between them; `requestMap` returns where every block and message of the
-// derived or the live request came from.
+// only when the profile is exact; `live` runs the real binary in the sandbox on the written session, less the fields
+// its store refuses, which the result lists as `to` does; `requestCheck` runs both and returns what remains between
+// them; `requestMap` returns where every block and message of the derived or the live request came from.
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { modelOf, rootTrajectory } from "../atif/document/model.ts";
@@ -11,8 +11,9 @@ import type {
   Harness as Plugin,
   SessionDocument,
   Turn,
+  UnsupportedField,
 } from "../harnesses/contract/records.ts";
-import { printHarnessRef } from "../harnesses/contract/records.ts";
+import { printHarnessRef, writeLessRefused } from "../harnesses/contract/records.ts";
 import { fetchForFence } from "../profile/build/build.ts";
 import {
   type Alignment,
@@ -79,26 +80,32 @@ export interface RequestOptions {
 /** What a check runs with: a request's inputs; the check runs both paths itself. */
 export type RequestCheckOptions = Omit<RequestOptions, "live">;
 
-/** The request: in the neutral shape, and as the wire body, the live bytes or the derived request rendered through the plug-in's dialect. */
+/**
+ * The request: in the neutral shape, and as the wire body, the live bytes or the derived request rendered through
+ * the plug-in's dialect; `dropped` is what the live write dropped, as `to` lists it, nothing for a derived request.
+ */
 export interface RequestResult {
   readonly harness: HarnessId;
   readonly request: Request;
   readonly body: string;
+  readonly dropped: readonly UnsupportedField[];
 }
 
-/** What a check found for the version it ran for: what remains between derived and live, and the report. */
+/** What a check found for the version it ran for: what remains between derived and live, the report, and what the live write dropped. */
 export interface RequestCheckResult extends Remainder {
   readonly harness: HarnessId;
+  readonly dropped: readonly UnsupportedField[];
 }
 
 /** What a map runs with: a request's inputs; `live` maps the real binary's request, else the derived one. */
 export type RequestMapOptions = RequestOptions;
 
-/** Where every system block and message of the request came from: the alignment, and the rows a reader scans. */
+/** Where every system block and message of the request came from: the alignment, and the rows a reader scans. `dropped` is what the live write dropped, as `request` lists it. */
 export interface RequestMapResult {
   readonly harness: HarnessId;
   readonly alignment: Alignment;
   readonly report: string;
+  readonly dropped: readonly UnsupportedField[];
 }
 
 /** A neutral request and the provider shape to render it in. */
@@ -132,15 +139,19 @@ interface Live {
   readonly body: string;
 }
 
+/** The live capture: the request, the placement it ran in, the session as written, and what the write dropped. */
 interface Captured {
   readonly live: Live;
   readonly placement: Placement;
+  readonly session: SessionDocument;
+  readonly dropped: readonly UnsupportedField[];
 }
 
 /** What a map aligns: the request, and for a live one the derived request it is read through, where there is one. */
 interface Mapped {
   readonly request: Request;
   readonly reference: Request | undefined;
+  readonly dropped: readonly UnsupportedField[];
 }
 
 /** The text is not a day of the calendar as YYYY-MM-DD; `text` is what was given. */
@@ -223,18 +234,13 @@ function valuesIn(placement: Placement, settings: Settings): SlotValues {
 }
 
 // The plug-in is handed the profile with its measured fields filled, so what it clones is filled and the document's
-// own words, which may spell a marker, are never touched.
-function derive(run: Prepared, placement: Placement): Request {
+// own words, which may spell a marker, are never touched. The session is the caller's: the document read, or under a
+// check the document as the live write left it.
+function derive(run: Prepared, session: SessionDocument, placement: Placement): Request {
   const values = valuesIn(placement, run.settings);
   const filled = fillProfile(run.profile, values, rendererOf(run.plugin));
 
-  return run.plugin.deriveRequest(
-    run.settings.session,
-    filled,
-    run.settings.turn,
-    placement,
-    values,
-  );
+  return run.plugin.deriveRequest(session, filled, run.settings.turn, placement, values);
 }
 
 function refuseInexact(run: Prepared): void {
@@ -245,10 +251,10 @@ function refuseInexact(run: Prepared): void {
 }
 
 // The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
-// plug-in reads), the session written into the sandbox's home, one turn taken, the first scripted call kept. The
-// binary and the sandbox go on the caller's stack, so a comparison that follows reads the placement the turn ran in.
-// A harness home the caller named apart from its default place is laid apart from the OS home, as the caller has
-// it, so a file under the OS home's default tree never lands on one of its files.
+// plug-in reads), the session written into the sandbox's home less what the store's writer refuses, one turn taken,
+// the first scripted call kept. The binary and the sandbox go on the caller's stack, so a comparison that follows
+// reads the placement the turn ran in. A harness home the caller named apart from its default place is laid apart
+// from the OS home, as the caller has it, so a file under the OS home's default tree never lands on one of its files.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
   const { resolved, plugin, profile, settings, fence, notice } = run;
   await fetchForFence(fence, notice);
@@ -278,7 +284,12 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     osHome: sandbox.osHome,
     workspace: sandbox.workspace,
   };
-  const written = await plugin.session.write(settings.session, profile, placement);
+  const { written, document, dropped } = await writeLessRefused(
+    plugin,
+    settings.session,
+    profile,
+    placement,
+  );
   const outcome = await runTurn(
     sandbox,
     settings.turn,
@@ -291,14 +302,19 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     throw new Error(`the harness made no model call for this ${settings.turn.type} turn`);
   }
 
-  return { live: { request: first.request, body: first.body }, placement };
+  return {
+    live: { request: first.request, body: first.body },
+    placement,
+    session: document,
+    dropped,
+  };
 }
 
 async function liveRequest(run: Prepared): Promise<RequestResult> {
   await using stack = new AsyncDisposableStack();
-  const { live } = await captureLive(run, stack);
+  const { live, dropped } = await captureLive(run, stack);
 
-  return { harness: harnessId(run.resolved), ...live };
+  return { harness: harnessId(run.resolved), ...live, dropped };
 }
 
 // Derived: allowed only from an exact profile, in the placement given, the rest of it empty temp directories; the
@@ -310,24 +326,25 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
     osHome: run.settings.osHome,
     workspace: run.settings.workspace,
   });
-  const request = derive(run, placement);
+  const request = derive(run, run.settings.session, placement);
 
   return {
     harness: harnessId(run.resolved),
     request,
     body: JSON.stringify(DIALECTS[run.plugin.dialect].render(request)),
+    dropped: [],
   };
 }
 
 /**
  * The request the harness sends at the turn, derived from the profile or, with `live`, captured from the real binary.
- *
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
  * @throws {MissingModelError} the trajectory names no model and `model` was not given
  * @throws {InexactProfileError} derived, and the profile's derivation is inexact
- * @throws {UnwritableDocumentError} the document holds no trajectory
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or no drop makes it writable for the store
+ * @throws {WriteAfterDropError} live, and the write less the fields the writer refused failed
  * @throws {TurnExitError} the live turn exited non-zero
- * @throws {Error} the harness names no plug-in, the profile is missing, or the live turn made no model call
+ * @throws {Error} no plug-in, no profile, no model call in the live turn, or a refusal of a path the document lacks
  */
 export async function request(options: RequestOptions): Promise<RequestResult> {
   const run = await prepare(options);
@@ -335,12 +352,17 @@ export async function request(options: RequestOptions): Promise<RequestResult> {
   return options.live === true ? liveRequest(run) : derivedRequest(run);
 }
 
-// The derived request for the placement a live turn ran in, as the reference a live map reads; a derive the
-// plug-in refuses leaves the live request to its calls and its order, and says so. (An inexact profile is no
-// refusal here: a derive that is off still pairs with the live request wherever the two hold the same messages.)
-function referenceFor(run: Prepared, placement: Placement): Request | undefined {
+// The derived request for the placement a live turn ran in and the document as its write left it, as the reference
+// a live map reads; a derive the plug-in refuses leaves the live request to its calls and its order, and says so.
+// (An inexact profile is no refusal here: a derive that is off still pairs with the live request wherever the two
+// hold the same messages.)
+function referenceFor(
+  run: Prepared,
+  session: SessionDocument,
+  placement: Placement,
+): Request | undefined {
   try {
-    return derive(run, placement);
+    return derive(run, session, placement);
   } catch (error) {
     run.notice(
       `the derived request could not be built, so the live one is mapped by its calls and its order: ${messageOf(error)}`,
@@ -353,9 +375,9 @@ function referenceFor(run: Prepared, placement: Placement): Request | undefined 
 // The real binary's request, and the derived one for the same placement where the plug-in builds it.
 async function liveMapped(run: Prepared): Promise<Mapped> {
   await using stack = new AsyncDisposableStack();
-  const { live, placement } = await captureLive(run, stack);
+  const { live, placement, session, dropped } = await captureLive(run, stack);
 
-  return { request: live.request, reference: referenceFor(run, placement) };
+  return { request: live.request, reference: referenceFor(run, session, placement), dropped };
 }
 
 /**
@@ -372,7 +394,7 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
   const mapped: Mapped =
     options.live === true
       ? await liveMapped(run)
-      : { request: (await derivedRequest(run)).request, reference: undefined };
+      : { request: (await derivedRequest(run)).request, reference: undefined, dropped: [] };
   const alignment = alignRequest(
     mapped.request,
     rootTrajectory(run.settings.session.trajectory),
@@ -383,16 +405,17 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
     harness: harnessId(run.resolved),
     alignment,
     report: printMap(alignment),
+    dropped: mapped.dropped,
   };
 }
 
 /**
  * Both paths in the placement the live turn ran in, and what remains between them. One live run is all there is
  * here, so no message text is known to vary; the build's two runs are what decide that.
- *
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
  * @throws {MissingModelError} the trajectory names no model and `model` was not given
- * @throws {UnwritableDocumentError} the document holds no trajectory
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or no drop makes it writable for the store
+ * @throws {WriteAfterDropError} the write less the fields the writer refused failed
  * @throws {TurnExitError} the live turn exited non-zero
  * @throws {Error} as `request` with `live`
  */
@@ -400,8 +423,8 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   const run = await prepare(options);
 
   await using stack = new AsyncDisposableStack();
-  const { live, placement } = await captureLive(run, stack);
-  const derived = derive(run, placement);
+  const { live, placement, session, dropped } = await captureLive(run, stack);
+  const derived = derive(run, session, placement);
   const remainder = compareRequests(
     derived,
     live,
@@ -411,7 +434,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
     alignRequest(derived, rootTrajectory(run.settings.session.trajectory)),
   );
 
-  return { harness: harnessId(run.resolved), ...remainder };
+  return { harness: harnessId(run.resolved), ...remainder, dropped };
 }
 
 /** The request in a provider's wire shape. */

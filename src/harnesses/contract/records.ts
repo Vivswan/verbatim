@@ -32,6 +32,7 @@ import type {
   Variation,
 } from "../../profile/store/records.ts";
 import type { DialectName, Request } from "../../request/records.ts";
+import { messageOf } from "../../shared/error.ts";
 import { isJsonObject } from "../../shared/json.ts";
 
 const REF_GRAMMAR =
@@ -832,6 +833,74 @@ function strip(
  */
 export function withoutFields(document: AtifTrajectory, paths: readonly string[]): AtifTrajectory {
   return paths.length === 0 ? document : strip(document, keysOfPaths(document, paths)).document;
+}
+
+/**
+ * The write failed after the refused fields were dropped: what was dropped, the failure as `cause`, and the message
+ * the caller reads, the cause's own or, for a second refusal, the writer's defect spelled out.
+ */
+export class WriteAfterDropError extends Error {
+  readonly dropped: readonly UnsupportedField[];
+
+  constructor(dropped: readonly UnsupportedField[], cause: unknown, message: string) {
+    super(message, { cause });
+    this.name = "WriteAfterDropError";
+    this.dropped = dropped;
+  }
+}
+
+/** What a write less the writer's refusal came to: the files, the document as written, and the fields dropped. */
+export interface DroppedWrite {
+  readonly written: SessionFiles;
+  readonly document: SessionDocument;
+  readonly dropped: readonly UnsupportedField[];
+}
+
+/**
+ * Write the document through the store less what its writer refuses: whole when the writer takes it, else less
+ * exactly the paths the refusal named, the one drop `to --drop-unsupported`, `request --live`, and the build share.
+ *
+ * @throws {Error} the writer's defect: a refusal naming a path the document does not hold, before any drop
+ * @throws {WriteAfterDropError} the write less the dropped fields failed, a second refusal as the writer's defect
+ * @throws whatever else the first write throws, as it throws it
+ */
+export async function writeLessRefused(
+  plugin: Pick<Harness, "name" | "session">,
+  document: SessionDocument,
+  profile: Profile,
+  target: SessionTarget,
+): Promise<DroppedWrite> {
+  let refusal: UnsupportedFieldsError;
+  try {
+    const written = await plugin.session.write(document, profile, target);
+
+    return { written, document, dropped: [] };
+  } catch (error) {
+    if (!(error instanceof UnsupportedFieldsError)) throw error;
+    refusal = error;
+  }
+
+  const absent = refusal.paths.filter(
+    (path) => !holds(document.trajectory, documentKeys(document.trajectory, path)),
+  );
+  if (absent.length > 0) {
+    throw new Error(
+      `the ${plugin.name} writer refused ${absent.join(", ")}, which the document does not hold, a defect of that writer`,
+    );
+  }
+
+  const reduced = { ...document, trajectory: withoutFields(document.trajectory, refusal.paths) };
+  try {
+    const written = await plugin.session.write(reduced, profile, target);
+
+    return { written, document: reduced, dropped: refusal.fields };
+  } catch (error) {
+    const message =
+      error instanceof UnsupportedFieldsError
+        ? `the ${plugin.name} writer refused again after dropping what it named, which is a defect of that writer: ${error.paths.join(", ")}`
+        : messageOf(error);
+    throw new WriteAfterDropError(refusal.fields, error, message);
+  }
 }
 
 // Each trajectory record's header as the ATIF layer derives it from the steps and the lineage alone, by index; a

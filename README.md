@@ -42,6 +42,8 @@ A settled harness from `resolveHarness` is what the operations that run or read 
 
 `verbatim to <harness> --atif run.atif.jsonl --home H --drop-unsupported` drops exactly those fields, writes the session, and lists each dropped path on stderr. Each harness's `atif-fields` row in [GAPS.md](GAPS.md) names what it cannot carry.
 
+`request --live` and `--check` write the session the same way and list what they dropped; the library's `to` and `request` results carry those fields as `dropped`.
+
 Hand-written example, shortened:
 
 ```bash

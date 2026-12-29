@@ -1,7 +1,9 @@
 // The example harness's constants and shapes: its name and version, the environment it reads, where it keeps
-// sessions, and the prompt, tools, and compaction prompt its script sends, which a profile built from it captures.
+// sessions, the prompt, tools, and compaction prompt its script sends, which a profile built from it captures, and
+// the shape its file spells a document in.
 
 import { join } from "node:path";
+import type { AtifTrajectory, Step } from "../../../atif/document/records.ts";
 import type { FunctionTool, HarnessId, Tool } from "../../../request/records.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 
@@ -73,4 +75,27 @@ export interface Framing {
   readonly prompt: string;
   readonly tools: readonly Tool[];
   readonly compactionPrompt: string;
+}
+
+// A step as the file spells it: its compaction without the count the script never measures.
+function storedStep(step: Step): Step {
+  if (step.compaction?.tokens_before === undefined) return step;
+
+  const { tokens_before: _count, ...compaction } = step.compaction;
+
+  return { ...step, compaction };
+}
+
+/**
+ * The document as the file spells it, written and read alike: every step's compaction without `tokens_before`,
+ * the one field the writer refuses (`unsupportedFields`), so a document that passes the walk is spelled as given.
+ */
+export function storedTrajectory(trajectory: AtifTrajectory): AtifTrajectory {
+  return {
+    ...trajectory,
+    trajectories: trajectory.trajectories.map((record) => ({
+      ...record,
+      steps: record.steps.map(storedStep),
+    })),
+  };
 }

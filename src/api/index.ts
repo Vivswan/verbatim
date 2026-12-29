@@ -80,6 +80,7 @@ export {
   type UnsupportedField,
   UnsupportedFieldsError,
   type UserTurn,
+  WriteAfterDropError,
 } from "../harnesses/contract/records.ts";
 export type { Drift } from "../profile/build/check.ts";
 export type { PrefetchOutcome } from "../profile/build/prefetch.ts";
@@ -186,5 +187,4 @@ export {
   to,
   type Workspace,
   type WorkspaceSource,
-  WriteAfterDropError,
 } from "./to.ts";

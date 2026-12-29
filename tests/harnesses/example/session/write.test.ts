@@ -1,7 +1,10 @@
 // The session store's round trip is what the conversion tests of the example lean on: a document reshaped beyond
 // what the ATIF writer itself normalizes, its text reprinted on the way (which respells numbers), its blobs lost,
 // altered, or stored under a digest they do not hash to, a file placed where locate does not look, or a session named
-// by anything but the document's own id would each break a resume that the writer said it set up.
+// by anything but the document's own id would each break a resume that the writer said it set up. The one field the
+// writer refuses, a compaction's count, must be one the file cannot hold, since the example is the template every
+// plug-in copies: a refusal of a field the file kept, or a file that kept a refused field, would make the specimen
+// a lie, and the build's settled gap for the suite's after-compaction member rests on it.
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,12 +14,21 @@ import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts"
 import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
+import { withoutFields, writeLessRefused } from "../../../../src/harnesses/contract/records.ts";
+import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
 import { locate } from "../../../../src/harnesses/example/session/locate.ts";
-import { read } from "../../../../src/harnesses/example/session/read.ts";
-import { write } from "../../../../src/harnesses/example/session/write.ts";
+import { parseSessionFile, read } from "../../../../src/harnesses/example/session/read.ts";
+import {
+  renderSessionFile,
+  unsupportedFields,
+  write,
+} from "../../../../src/harnesses/example/session/write.ts";
+import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import { documentWith, exampleProfile, SESSION_ID, sessionWith } from "../harness/fixtures.ts";
 
 const STEPS = [{ source: "user", content: [{ type: "text", text: "Hello." }] }] as const;
+const COUNT_PATH = "steps[7].compaction.tokens_before";
 
 // What the ATIF writer and reader make of a document on their own: the store may add nothing beyond that.
 function normalized(document: AtifTrajectory): AtifTrajectory {
@@ -114,4 +126,34 @@ test("a blob whose key is not the digest of its bytes is refused by name on writ
   await expect(write(document, exampleProfile(), target)).rejects.toThrow(
     `blob ${wrongKey} does not hash to its digest`,
   );
+});
+
+test("the file has no place for a compaction's count: a member carrying one is refused by path before any write, reads back less that path once written through the drop, and a file spelled with the count reads back without it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
+  const target = { home: join(scratch.path, "home"), workspace: join(scratch.path, "workspace") };
+  const whole = { trajectory: AFTER_COMPACTION.trajectory, blobs: new Map() };
+  const less = normalized(withoutFields(AFTER_COMPACTION.trajectory, [COUNT_PATH]));
+
+  await expect(write(whole, exampleProfile(), target)).rejects.toThrow(
+    `example has no place for one field of the trajectory:\n  ${COUNT_PATH}: the example's compaction holds what replaced the history, never a count`,
+  );
+  expect(existsSync(target.home)).toBe(false);
+  expect(expectOnePass(unsupportedFields, whole.trajectory, "example").paths).toEqual([COUNT_PATH]);
+  expect(renderSessionFile({ home: target.home, document: whole })).not.toContain("tokens_before");
+
+  const { written, dropped } = await writeLessRefused(example, whole, exampleProfile(), target);
+
+  expect(dropped.map((field) => field.path)).toEqual([COUNT_PATH]);
+  expect((await read(written.paths[0] ?? "")).trajectory).toEqual(less);
+
+  // The control: the plain ATIF writer keeps the count, so the loss above is the file's shape and not the member's;
+  // a file spelled that way reads back in the file's shape all the same, the count gone.
+  const kept = JSON.stringify({
+    home: target.home,
+    atif: writeAtifV2(whole.trajectory),
+    blobs: {},
+  });
+
+  expect(writeAtifV2(whole.trajectory)).toContain("tokens_before");
+  expect(parseSessionFile(kept, "kept").document.trajectory).toEqual(less);
 });

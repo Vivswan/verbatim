@@ -8,14 +8,12 @@ import {
   resolveHarness,
   type ToResult,
   to,
-  type UnsupportedField,
   UnsupportedFieldsError,
   type WorkspaceSource,
-  WriteAfterDropError,
 } from "../../api/index.ts";
 import { messageOf } from "../../shared/error.ts";
 import { EXIT_DRIFT, EXIT_OK } from "../app/records.ts";
-import { fenceChoice, ISOLATE_OPTION, notice, runCommand } from "../app/util.ts";
+import { fenceChoice, ISOLATE_OPTION, notice, reportDropped, runCommand } from "../app/util.ts";
 
 const USAGE =
   "usage: verbatim to <harness>[@<version>] --atif <file> --home <dir> [--workspace <dir>] [--drop-unsupported] [--isolate <fence>]";
@@ -34,21 +32,14 @@ const SOURCES: Readonly<Record<WorkspaceSource, string>> = {
   process: "the process's",
 };
 
-function reportDropped(fields: readonly UnsupportedField[]): void {
-  for (const field of fields) {
-    process.stderr.write(`verbatim to: dropped ${field.path}: ${field.why}\n`);
-  }
-}
-
 /**
- * A failed write as the command reports it: what was dropped first, as it always was, then the store's refusal
- * with the flag that drops; anything else, the writer's own error included, is the runner's to print.
+ * A failed write as the command reports it: the store's refusal with the flag that drops; anything else, a failure
+ * after the drop included, is the runner's to print, the dropped fields first.
  *
  * @returns exit 1
  * @throws the error, when it is not the store's refusal
  */
 function failed(error: unknown): number {
-  if (error instanceof WriteAfterDropError) reportDropped(error.dropped);
   if (!(error instanceof UnsupportedFieldsError)) throw error;
 
   process.stderr.write(
@@ -94,7 +85,7 @@ export async function runTo(args: readonly string[]): Promise<number> {
       return failed(error);
     }
 
-    reportDropped(result.dropped);
+    reportDropped("to", result.dropped);
     process.stdout.write(
       `${printHarnessRef(result.harness)} session ${result.sessionId} under ${values.home}, workspace ${result.workspace.path} (${SOURCES[result.workspace.source]})\n`,
     );

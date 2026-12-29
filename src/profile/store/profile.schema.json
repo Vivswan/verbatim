@@ -152,7 +152,7 @@
     "gaps": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["slots", "unstable", "open", "unverified"],
+      "required": ["slots", "unstable", "open", "unverified", "settled"],
       "properties": {
         "slots": {
           "$ref": "#/$defs/gapList"
@@ -164,6 +164,9 @@
           "$ref": "#/$defs/gapList"
         },
         "unverified": {
+          "$ref": "#/$defs/gapList"
+        },
+        "settled": {
           "$ref": "#/$defs/gapList"
         }
       }

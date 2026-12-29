@@ -43,3 +43,15 @@ test("a tool definition that changed and a gap list that changed are both drift"
     "tools[0].parameters",
   ]);
 });
+
+test("a settled gap that appeared is drift of the settled list alone: derived_exact stays as it was", () => {
+  const stored = exampleProfile();
+  const settled = { kind: "atif-fields", note: "writer fresh: steps[1].stop_reason" };
+  const rebuilt = exampleProfile({}, [], [settled]);
+
+  const drift = profileDrift(stored, rebuilt);
+
+  expect(drift.entries.map((entry) => entry.path)).toEqual(["gaps.settled"]);
+  expect(drift.report).toContain("--- gaps.settled\tstored\n+++ gaps.settled\trebuilt\n");
+  expect(drift.report).toContain('+    "note": "writer fresh: steps[1].stop_reason"\n');
+});

@@ -42,7 +42,8 @@ afterEach(async () => {
 });
 
 test("every section carries its data: header, prompt with slots, tools, wrapping, request, exemplars, gaps", () => {
-  const text = renderProfile(exampleProfile({}, ["system"]));
+  const settled = { kind: "atif-fields", note: "writer fresh: steps[1].stop_reason" };
+  const text = renderProfile(exampleProfile({}, ["system"], [settled]));
   const section = (name: string): string => text.split(`\n${name}`)[1]?.split("\n\n")[0] ?? "";
 
   expect(text).toStartWith("example@1.0.0\n");
@@ -58,6 +59,7 @@ test("every section carries its data: header, prompt with slots, tools, wrapping
   expect(section("exemplars")).toMatch(/kinds\s+user/);
   expect(section("gaps")).toMatch(/open\s+system: system differs/);
   expect(section("gaps")).toMatch(/unstable\s+-/);
+  expect(section("gaps")).toMatch(/settled\s+atif-fields: writer fresh: steps\[1\]\.stop_reason/);
 });
 
 test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => {

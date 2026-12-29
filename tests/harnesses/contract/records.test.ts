@@ -1,7 +1,7 @@
 // A printed reference is the file name a profile is cached under. A parse that let a path separator or a second "@"
 // through, or a print that spelled a ref differently from the input, would scatter the cache under names no later
 // lookup finds. The grammar's accepted and refused forms, as one case table each.
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { join } from "node:path";
 import type {
   AtifTrajectory,
@@ -38,9 +38,14 @@ import {
   UnsupportedFieldsError,
   underLimit,
   unlimited,
+  WriteAfterDropError,
   withoutFields,
+  writeLessRefused,
 } from "../../../src/harnesses/contract/records.ts";
+import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import { exampleProfile } from "../../helpers/profiles.ts";
 import { freeJsonPositions } from "./atif-schema.ts";
 
 const ROUND_TRIPS = [
@@ -1450,3 +1455,70 @@ test("withoutFields takes an emptied extensions map by its position, and leaves 
     arguments: { extensions: {} },
   });
 });
+
+// The one drop every command and the build share: a writer that refuses a path the document does not hold has a
+// defect, which the helper names before any drop or second write; otherwise a false drop would be listed and the
+// document written unchanged.
+test("writeLessRefused refuses a refusal naming a path the document does not hold, by writer and path, and asks the writer once", async () => {
+  const asked: number[] = [];
+  const stub = {
+    name: "stub",
+    session: {
+      ...example.session,
+      write: async () => {
+        asked.push(asked.length);
+        if (asked.length === 1) {
+          throw new UnsupportedFieldsError("stub", [
+            { path: "steps[99].a", why: "a field no member has" },
+          ]);
+        }
+
+        return { sessionId: "stub", paths: [] };
+      },
+    },
+  };
+  const document = { trajectory: FRESH.trajectory, blobs: new Map() };
+
+  await expect(
+    writeLessRefused(stub, document, exampleProfile(), {
+      home: "/home/user/h",
+      workspace: "/home/user/w",
+    }),
+  ).rejects.toThrow(
+    "the stub writer refused steps[99].a, which the document does not hold, a defect of that writer",
+  );
+  expect(asked).toEqual([0]);
+});
+
+// A write that fails once the named fields are dropped names what was dropped beside the failure, so a caller lists
+// the drop before the error as `to` does: the failure is the cause, kept whole, and the message is its own, or for a
+// writer that refuses again (its own defect) the defect spelled out; the second refusal names another path than the
+// first, so the fields reported are the drop's.
+const AGAIN = new UnsupportedFieldsError("stub", [{ path: "agent.version", why: "planted again" }]);
+const FULL = new Error("the home is full");
+
+test.each([
+  [
+    "a second refusal",
+    AGAIN,
+    "the stub writer refused again after dropping what it named, which is a defect of that writer: agent.version",
+  ],
+  ["a failure that is no refusal", FULL, "the home is full"],
+])(
+  "writeLessRefused wraps %s after the drop in WriteAfterDropError with the dropped fields, the failure its cause",
+  async (_name, failure, message) => {
+    const refused = [{ path: "agent.model", why: "planted" }];
+    const write = mock<typeof example.session.write>()
+      .mockRejectedValueOnce(new UnsupportedFieldsError("stub", refused))
+      .mockRejectedValue(failure);
+    const stub = { name: "stub", session: { ...example.session, write } };
+    const document = { trajectory: FRESH.trajectory, blobs: new Map() };
+
+    const failing = writeLessRefused(stub, document, exampleProfile(), {
+      home: "/home/user/h",
+      workspace: "/home/user/w",
+    });
+    await expect(failing).rejects.toBeInstanceOf(WriteAfterDropError);
+    await expect(failing).rejects.toMatchObject({ dropped: refused, cause: failure, message });
+  },
+);

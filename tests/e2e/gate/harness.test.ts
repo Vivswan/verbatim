@@ -3,9 +3,10 @@
 // trajectory less the fields the store named (the suite is one set for every harness, so a store meets fields it
 // has no home for; tests/harnesses/contract/suite-fields.test.ts pins which, per harness, each named in GAPS.md), and `to`
 // then `from` a session the harness itself wrote; `request` runs derived, `--live`, and `--check` over the suite as
-// the store carries it, the last comparing the first two; and every gap kind the profile reports must have a row
-// under that harness in GAPS.md. What ran, what differed, and the seconds each step took go to the job summary. A
-// harness whose binary cannot be fetched is skipped locally and fails in CI, the reason in the test's name either way.
+// the store carries it, the last comparing the first two; every gap kind the profile reports must have a row under
+// that harness in GAPS.md, and every path it settled must be a field that harness's `atif-fields` row says the store
+// refuses. What ran, what differed, and the seconds each step took go to the job summary. A harness whose binary
+// cannot be fetched is skipped locally and fails in CI, the reason in the test's name either way.
 //
 // Four variables shape a run, each read once below; what a run makes otherwise lives under the launcher's scratch
 // HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/preload.ts refuses any other HOME):
@@ -38,11 +39,16 @@ import { openSandbox } from "../../../src/sandbox/process/run.ts";
 import { firstLine } from "../../../src/sandbox/process/util.ts";
 import { isJsonObject } from "../../../src/shared/json.ts";
 import { type Outcome, verbatimWith } from "../../cli/app/run.ts";
-import { atifFieldsBullets } from "../../harnesses/contract/gaps.ts";
+import {
+  atifFieldsBullets,
+  FILLED_BULLET,
+  OWN_BULLET,
+  refusedBullets,
+} from "../../harnesses/contract/gaps.ts";
 import { droppedPaths } from "../../helpers/dropped.ts";
 import { readBackDefects } from "../helpers/atif.ts";
 import { pathWith, resolveBinary } from "../helpers/binary.ts";
-import { gapKindVerdicts } from "../helpers/gaps.ts";
+import { gapKindVerdicts, settledFieldVerdicts } from "../helpers/gaps.ts";
 import { pinsOf } from "../helpers/pins.ts";
 import {
   failed,
@@ -66,8 +72,6 @@ const HARNESS_TIMEOUT_MS = 30 * 60 * 1000;
 const MODEL = "probe-model";
 const SESSION_TURN = { type: "user", text: "Say hello." } as const;
 const GIVEN_AND_BACK = { labels: { before: "given", after: "read back" } } as const;
-const OWN_BULLET = "the store's own on read back:";
-const FILLED_BULLET = "the store's own where the document names none:";
 const READINGS = { labels: { before: "first reading", after: "second reading" } } as const;
 const HELLO: ScriptedTurn = {
   text: "Hello.",
@@ -492,6 +496,7 @@ for (const subject of SUBJECTS) {
           );
           verdicts.push(...(await requestRuns(cli, ref, profile, probe.carried)));
           verdicts.push(...gapKindVerdicts(profile, GAPS));
+          verdicts.push(...settledFieldVerdicts(profile, refusedBullets(subject.plugin.name)));
         }
       } finally {
         publishSummary(renderSummary(title, profile, verdicts, timings));

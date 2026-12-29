@@ -1,19 +1,18 @@
 // `to`: a trajectory in, the harness's own session out, written into a home laid out so the harness's resume finds
 // it. The workspace the session claims is the one given, else the trajectory's cwd, else the process's. A field the
 // harness's store cannot carry is refused by path, every one at once, before anything is written; `dropUnsupported`
-// drops exactly those fields and writes the session, each dropped path in the result. The plug-in knows nothing of
-// the flag: it refuses, and this operation drops.
+// drops exactly those fields through the drop every write shares and writes the session, each dropped path in the
+// result. The plug-in knows nothing of the flag: it refuses, and this operation drops.
 import { rootTrajectory } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
 import { readAtifFile } from "../atif/v2/read.ts";
 import {
+  type DroppedWrite,
   type Harness as Plugin,
   type SessionDocument,
-  type SessionFiles,
   type SessionTarget,
   type UnsupportedField,
-  UnsupportedFieldsError,
-  withoutFields,
+  writeLessRefused,
 } from "../harnesses/contract/records.ts";
 import type { Profile } from "../profile/store/records.ts";
 import type { HarnessId } from "../request/records.ts";
@@ -57,22 +56,6 @@ export interface ToResult {
   readonly dropped: readonly UnsupportedField[];
 }
 
-/** The write failed after the refused fields were dropped: what was dropped, and the failure as `cause`. */
-export class WriteAfterDropError extends Error {
-  readonly dropped: readonly UnsupportedField[];
-
-  constructor(dropped: readonly UnsupportedField[], cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.name = "WriteAfterDropError";
-    this.dropped = dropped;
-  }
-}
-
-interface Written {
-  readonly files: SessionFiles;
-  readonly dropped: readonly UnsupportedField[];
-}
-
 function workspaceOf(given: string | undefined, document: AtifTrajectory): Workspace {
   if (given !== undefined) return { path: given, source: "given" };
 
@@ -83,8 +66,7 @@ function workspaceOf(given: string | undefined, document: AtifTrajectory): Works
 }
 
 /**
- * The session written, the fields the writer refused dropped first when asked; a writer that refuses again after
- * dropping what it named is reported as defective.
+ * The session written, the fields the writer refused dropped first when asked, through the drop every write shares.
  *
  * @throws {UnsupportedFieldsError} the writer refused and dropping was not asked for
  * @throws {WriteAfterDropError} the write after the drop failed, the defective second refusal included
@@ -95,30 +77,12 @@ async function written(
   profile: Profile,
   placement: SessionTarget,
   drop: boolean,
-): Promise<Written> {
-  let refusal: UnsupportedFieldsError;
-  try {
-    return { files: await plugin.session.write(session, profile, placement), dropped: [] };
-  } catch (error) {
-    if (!(error instanceof UnsupportedFieldsError) || !drop) throw error;
-    refusal = error;
-  }
+): Promise<DroppedWrite> {
+  if (drop) return writeLessRefused(plugin, session, profile, placement);
 
-  const dropped = { ...session, trajectory: withoutFields(session.trajectory, refusal.paths) };
-  try {
-    return {
-      files: await plugin.session.write(dropped, profile, placement),
-      dropped: refusal.fields,
-    };
-  } catch (error) {
-    const cause =
-      error instanceof UnsupportedFieldsError
-        ? new Error(
-            `the ${plugin.name} writer refused again after dropping what it named, which is a defect of that writer: ${error.paths.join(", ")}`,
-          )
-        : error;
-    throw new WriteAfterDropError(refusal.fields, cause);
-  }
+  const files = await plugin.session.write(session, profile, placement);
+
+  return { written: files, document: session, dropped: [] };
 }
 
 /**
@@ -141,7 +105,7 @@ export async function to(options: ToOptions): Promise<ToResult> {
   const profile = await profileFor(options.harness, options.isolate ?? "auto", notice);
   const workspace = workspaceOf(options.workspace, session.trajectory);
   const placement = { home: options.home, workspace: workspace.path };
-  const { files, dropped } = await written(
+  const { written: files, dropped } = await written(
     plugin,
     session,
     profile,

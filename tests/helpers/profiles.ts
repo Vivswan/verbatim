@@ -1,6 +1,6 @@
 // One hand-authored profile every profile test starts from, with one-field overrides, so a test shows only the
 // field it is about.
-import type { Profile, ProfileFields } from "../../src/profile/store/records.ts";
+import type { Gap, Profile, ProfileFields } from "../../src/profile/store/records.ts";
 import { profileOf } from "../../src/profile/store/records.ts";
 
 /** The fields of a profile for `example@1.0.0` whose probe found the cwd, model, and date slots. */
@@ -42,10 +42,11 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   side_calls: [],
 };
 
-/** A profile from the example fields, exact unless an open gap is given. */
+/** A profile from the example fields, exact unless an open gap is given, with the settled gaps given. */
 export function exampleProfile(
   overrides: Partial<ProfileFields> = {},
   open: string[] = [],
+  settled: Gap[] = [],
 ): Profile {
   return profileOf(
     { ...EXAMPLE_FIELDS, ...overrides },
@@ -54,6 +55,7 @@ export function exampleProfile(
       unstable: [],
       open: open.map((kind) => ({ kind, note: `${kind} differs` })),
       unverified: [],
+      settled,
     },
   );
 }

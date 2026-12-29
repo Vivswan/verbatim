@@ -1,6 +1,7 @@
 // Reading a session file: the home note, the ATIF text, and the blobs beside it, the text parsed through the ATIF
-// reader so a document that would not validate is refused here, by rule and line, not downstream. The text is kept
-// as the ATIF writer emitted it, never reparsed and reprinted, so its number spelling survives.
+// reader so a document that would not validate is refused here, by rule and line, not downstream, and given back in
+// the file's shape (a compaction without its count), the one the serializer writes. The text is kept as the ATIF
+// writer emitted it, never reparsed and reprinted, so its number spelling survives.
 
 import { readFile } from "node:fs/promises";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
@@ -10,7 +11,7 @@ import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
-import type { SessionFile } from "../harness/records.ts";
+import { type SessionFile, storedTrajectory } from "../harness/records.ts";
 import { locate } from "./locate.ts";
 
 const DIGEST_PREFIX = "urn:sha256:";
@@ -77,7 +78,7 @@ function blobsOf(table: Readonly<Record<string, string>>, path: string): Blobs {
 export function parseSessionFile(text: string, path: string): SessionFile {
   const { home, atif, blobs } = splitSessionFile(text, path);
   const document: SessionDocument = {
-    trajectory: parseAtifV2(atif).document,
+    trajectory: storedTrajectory(parseAtifV2(atif).document),
     blobs: blobsOf(blobs, path),
   };
 

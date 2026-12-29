@@ -79,6 +79,7 @@ export function renderProfile(profile: Profile): string {
     gapRows("unstable", gaps.unstable),
     gapRows("open", gaps.open),
     gapRows("unverified", gaps.unverified),
+    gapRows("settled", gaps.settled),
   ].join("");
 }
 

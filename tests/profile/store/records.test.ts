@@ -38,7 +38,13 @@ const FIELDS: ProfileFields = {
   exemplars: {},
   side_calls: [],
 };
-const CLOSED: Gaps<readonly []> = { slots: [], unstable: [], open: [], unverified: [] };
+const CLOSED: Gaps<readonly []> = {
+  slots: [],
+  unstable: [],
+  open: [],
+  unverified: [],
+  settled: [],
+};
 const OPEN: Gaps<readonly [Gap]> = {
   ...CLOSED,
   open: [{ kind: "first-turn block", note: "a block the derived path does not reproduce" }],

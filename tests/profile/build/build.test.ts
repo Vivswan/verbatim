@@ -2,10 +2,19 @@
 // derive that disagrees with the live request still marked exact, a dialect mismatch passed over, or a live
 // request body stored without its slot markers would each hand every conversion a wrong profile with nothing
 // else to notice, a writer's or a derive's refusal of one turn would abort the build instead of standing as that
-// member's gap, and an unstable span named by a kind of the build's own instead of the plug-in's would have no row
-// in GAPS.md to match.
+// member's gap, a writer's typed refusal by path would open the member instead of settling the paths dropped from
+// it, and an unstable span named by a kind of the build's own instead of the plug-in's would have no row in
+// GAPS.md to match.
 import { beforeAll, expect, test } from "bun:test";
-import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
+import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
+import {
+  type Binary,
+  type Harness,
+  type SessionDocument,
+  type Turn,
+  UnsupportedFieldsError,
+  withoutFields,
+} from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_COMPACTION_PROMPT,
@@ -15,21 +24,47 @@ import {
 import {
   type BuildInput,
   buildProfile,
+  inDocumentOrder,
   namedSpans,
   variedParts,
 } from "../../../src/profile/build/build.ts";
 import type { SlotValues } from "../../../src/profile/measure/slots.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
-import { LONG } from "../../../src/profile/probe/suite/long.ts";
-import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
+import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
-import type { NamedSpan, Profile, Variation } from "../../../src/profile/store/records.ts";
+import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
+import type { Gap, NamedSpan, Profile, Variation } from "../../../src/profile/store/records.ts";
 import type { Request } from "../../../src/request/records.ts";
+import { settledFieldVerdicts } from "../../e2e/helpers/gaps.ts";
+import { refusedBullets } from "../../harnesses/contract/gaps.ts";
 import { BUILD_CAP } from "../../helpers/constants.ts";
+import { gapRows } from "../../helpers/gaps_rows.ts";
 
-const SUITE_NAMES = new Map(SUITE_TRAJECTORIES.map((entry) => [entry.trajectory, entry.name]));
+// The members by their root id: the document a writer gets after a drop is a copy, so identity names nothing.
+const SUITE_NAMES = new Map(
+  SUITE_TRAJECTORIES.map((entry) => [entry.trajectory.trajectories[0]?.trajectory_id, entry.name]),
+);
 const REFUSAL = "trajectory.status is not a field this store carries";
 const DERIVE_REFUSAL = "a compaction that keeps nothing is unmeasured";
+// The one path the example refuses of the suite, after-compaction's count, which every build of it settles.
+const COUNT_PATH = "steps[7].compaction.tokens_before";
+const SETTLED = { kind: "atif-fields", note: `writer after-compaction: ${COUNT_PATH}` };
+// A refusal a writer repeats after its path is dropped, and one naming a path the member does not hold: the
+// writer's defects, as the shared drop names them.
+const DEFECT_PATH = "steps[0].start_time";
+const DEFECT = `the example writer refused again after dropping what it named, which is a defect of that writer: ${DEFECT_PATH}`;
+const ABSENT_PATH = "steps[99].a";
+const ABSENT = `the example writer refused ${ABSENT_PATH}, which the document does not hold, a defect of that writer`;
+// How the logged writer is asked when nothing of its own refuses: once per member, twice for the one the example
+// refuses, the second time less the count.
+const ASKED = [
+  "fresh",
+  "long",
+  "after-compaction",
+  "after-compaction",
+  "with-image",
+  "with-subagent",
+];
 // A plug-in whose one grammar is a clock, built from the production classifier.
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 const clockNaming = { unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]) };
@@ -60,27 +95,56 @@ function exactBuild(): Promise<Profile> {
   return exactBuilt;
 }
 
-// The example's writer with the members it was asked for logged by name, refusing the one given the way a
-// plug-in refuses by path what its store cannot carry.
-function loggedWriter(refused?: SuiteTrajectory): {
+/** What a derive was handed: the document's root id, the turn, and the document. */
+interface DeriveAsk {
+  readonly id: string | undefined;
+  readonly turn: Turn["type"];
+  readonly document: SessionDocument;
+}
+
+/** A writer case: how the logged writer refuses by member name, and what the build then holds. */
+interface WriterCase {
+  readonly case: string;
+  readonly refuse: (member: string | undefined) => void;
+  readonly exact: boolean;
+  readonly open: readonly Gap[];
+  readonly asked: readonly string[];
+}
+
+function memberOf(document: SessionDocument): string | undefined {
+  return SUITE_NAMES.get(document.trajectory.trajectories[0]?.trajectory_id);
+}
+
+// The example with its writer and its derive logging what they were asked, the writer refusing as `refuse` says
+// for the member's name before the example's own writer runs.
+function loggedPlugin(refuse: WriterCase["refuse"]): {
   plugin: Harness;
   asked: (string | undefined)[];
+  derived: DeriveAsk[];
 } {
   const asked: (string | undefined)[] = [];
+  const derived: DeriveAsk[] = [];
   const plugin: Harness = {
     ...example,
     session: {
       ...example.session,
       write: async (document, profile, target) => {
-        asked.push(SUITE_NAMES.get(document.trajectory));
-        if (document.trajectory === refused?.trajectory) throw new Error(REFUSAL);
+        const member = memberOf(document);
+        asked.push(member);
+        refuse(member);
 
         return example.session.write(document, profile, target);
       },
     },
+    deriveRequest: (document, profile, turn, placement, slots) => {
+      const id = document.trajectory.trajectories[0]?.trajectory_id;
+      derived.push({ id, turn: turn.type, document });
+
+      return example.deriveRequest(document, profile, turn, placement, slots);
+    },
   };
 
-  return { plugin, asked };
+  return { plugin, asked, derived };
 }
 
 // The example's derive refusing every compaction by name, the way a plug-in refuses a turn its rules cannot derive.
@@ -134,6 +198,18 @@ test.concurrent(
     expect(profile.probe_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(profile.gaps.open).toEqual([]);
     expect(profile.gaps.unstable).toEqual([]);
+    expect(profile.gaps.settled).toEqual([SETTLED]);
+    // The example's GAPS.md section, held to the build as the end-to-end tier holds the real harnesses': a row
+    // under `### settled` for each settled kind, naming the path under its record.
+    expect(
+      profile.gaps.settled.filter((gap) => !gapRows("example", "settled").has(gap.kind)),
+    ).toEqual([]);
+    expect(settledFieldVerdicts(profile, refusedBullets("example"))).toEqual([
+      {
+        label: "GAPS.md example atif-fields: the row lists what settled for after-compaction",
+        ok: true,
+      },
+    ]);
   },
   BUILD_CAP,
 );
@@ -187,32 +263,133 @@ test.concurrent(
   BUILD_CAP,
 );
 
-test.concurrent.each([
+const WRITER_CASES: readonly WriterCase[] = [
   {
-    case: "a writer that refuses one suite member by path is that member's one open gap, naming the path, and the members after it still run",
-    refused: LONG,
+    case: "a writer error that is no typed refusal is that member's open gap of the writer kind, naming the message; the members after it still run",
+    refuse: (member) => {
+      if (member === "long") throw new Error(REFUSAL);
+    },
     exact: false,
     open: [{ kind: "writer", note: `writer long: ${REFUSAL}` }],
+    asked: ASKED,
   },
   {
-    case: "the same logged writer with no refusal builds exact and is asked for every member: the control for the refusal",
-    refused: undefined,
+    case: "a typed refusal the writer repeats after its path is dropped is the writer's defect: that member's open gap, the drop tried once",
+    refuse: (member) => {
+      if (member === "long") {
+        throw new UnsupportedFieldsError("example", [
+          { path: DEFECT_PATH, why: "a start the file never keeps" },
+        ]);
+      }
+    },
+    exact: false,
+    open: [{ kind: "writer", note: `writer long: ${DEFECT}` }],
+    asked: [
+      "fresh",
+      "long",
+      "long",
+      "after-compaction",
+      "after-compaction",
+      "with-image",
+      "with-subagent",
+    ],
+  },
+  {
+    case: "a typed refusal naming a path the member does not hold is the writer's defect: that member's open gap, nothing dropped, no second ask",
+    refuse: (member) => {
+      if (member === "long") {
+        throw new UnsupportedFieldsError("example", [
+          { path: ABSENT_PATH, why: "a field no member has" },
+        ]);
+      }
+    },
+    exact: false,
+    open: [{ kind: "writer", note: `writer long: ${ABSENT}` }],
+    asked: ASKED,
+  },
+  {
+    case: "the logged writer refusing nothing of its own builds exact: the control, asked once per member and twice for the one the example refuses",
+    refuse: () => {},
     exact: true,
     open: [],
+    asked: ASKED,
   },
-])(
+];
+
+// In every case the example's own refusal settles after-compaction's count, never opening the member, and the
+// turns run on the reduced member: the user turn derives from the member less the count, and the compaction from
+// the snapshot the harness wrote after that turn, two steps longer and still without one.
+test.concurrent.each(WRITER_CASES)(
   "$case",
-  async ({ refused, exact, open }) => {
-    const { plugin, asked } = loggedWriter(refused);
+  async ({ refuse, exact, open, asked: expected }) => {
+    const { plugin, asked, derived } = loggedPlugin(refuse);
 
     const profile = await buildProfile(input(plugin));
 
     expect(profile.derived_exact).toBe(exact);
-    expect(profile.gaps.open).toEqual(open);
-    expect(asked).toEqual(SUITE_TRAJECTORIES.map((entry) => entry.name));
+    expect([...profile.gaps.open]).toEqual([...open]);
+    expect(profile.gaps.settled).toEqual([SETTLED]);
+    expect(asked).toEqual([...expected]);
+
+    const [userTurn, compaction, ...more] = derived.filter(
+      (ask) => ask.id === "probe-after-compaction",
+    );
+    const given = AFTER_COMPACTION.trajectory.trajectories[0]?.steps ?? [];
+    const snapshot = compaction?.document.trajectory.trajectories[0]?.steps ?? [];
+
+    expect([userTurn?.turn, compaction?.turn, more]).toEqual(["user", "compact", []]);
+    expect(userTurn?.document.trajectory).toEqual(
+      withoutFields(AFTER_COMPACTION.trajectory, [COUNT_PATH]),
+    );
+    expect(snapshot).toHaveLength(given.length + 2);
+    expect(snapshot.flatMap((step) => step.compaction?.tokens_before ?? [])).toEqual([]);
   },
   BUILD_CAP,
 );
+
+test("the dropped paths are noted in document order whatever order the writer named them: a record's header before its steps, an ancestor before what it holds, the root bare before a child under trajectories[k]", () => {
+  const named = [
+    "trajectories[1].steps[0].end_time",
+    "steps[1].stop_reason",
+    "steps[1].content[1]",
+    "steps[1]",
+    "agent.version",
+    "steps[1].actions[0].canonical",
+    "steps[0].end_time",
+  ];
+
+  expect(inDocumentOrder(WITH_SUBAGENT.trajectory, named)).toEqual([
+    "agent.version",
+    "steps[0].end_time",
+    "steps[1]",
+    "steps[1].content[1]",
+    "steps[1].actions[0].canonical",
+    "steps[1].stop_reason",
+    "trajectories[1].steps[0].end_time",
+  ]);
+});
+
+test("the root trajectory record is noted first when the document lists it after a child, a field spelled bare and under trajectories[k] is noted once and bare, and a path the document does not hold is refused by name", () => {
+  const flipped: AtifTrajectory = {
+    ...WITH_SUBAGENT.trajectory,
+    trajectories: WITH_SUBAGENT.trajectory.trajectories.toReversed(),
+  };
+  const named = [
+    "trajectories[0].steps[0].end_time",
+    "trajectories[1].steps[1].stop_reason",
+    "steps[1].stop_reason",
+    "steps[0].end_time",
+  ];
+
+  expect(inDocumentOrder(flipped, named)).toEqual([
+    "steps[0].end_time",
+    "steps[1].stop_reason",
+    "trajectories[0].steps[0].end_time",
+  ]);
+  expect(() => inDocumentOrder(flipped, ["steps[99].a"])).toThrow(
+    "the document holds nothing at steps[99].a",
+  );
+});
 
 test.concurrent(
   "a profile that cannot be filled fails the build with the fill's own error, never as a derive gap; the exact build, whose renderer answers, is the control",

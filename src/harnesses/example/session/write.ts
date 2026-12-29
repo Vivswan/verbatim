@@ -1,6 +1,8 @@
 // Writing a session file: the document as the ATIF writer serializes it, kept as that text, its blobs beside it as
 // base64 by digest, and the home it was written under, named by the session id the document carries. The writer
-// validates on the way out, so a session the reader would refuse is never written.
+// validates on the way out, so a session the reader would refuse is never written. The file's compaction record
+// has no count: the script never measures one, so the serializer leaves `tokens_before` out, and the writer refuses
+// it rather than lose it, the template's specimen of the contract every store fills.
 
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -10,9 +12,34 @@ import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
 import { writeAtifV2 } from "../../../atif/v2/write.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import type { SessionDocument, SessionFiles, SessionTarget } from "../../contract/records.ts";
-import type { SessionFile } from "../harness/records.ts";
+import {
+  refusalOf,
+  refuseField,
+  type SessionDocument,
+  type SessionFiles,
+  type SessionTarget,
+  trajectoryKeys,
+  type UnsupportedField,
+} from "../../contract/records.ts";
+import { EXAMPLE_NAME, type SessionFile, storedTrajectory } from "../harness/records.ts";
 import { locate } from "./locate.ts";
+
+const NO_COUNT = "the example's compaction holds what replaced the history, never a count";
+
+/** Every field of the document the example's file has no place for: a compaction's `tokens_before`, by its path. */
+export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] {
+  const out: UnsupportedField[] = [];
+  for (const [index, record] of document.trajectories.entries()) {
+    const at = trajectoryKeys(document, index);
+    for (const [position, step] of record.steps.entries()) {
+      if (step.compaction?.tokens_before === undefined) continue;
+
+      refuseField(out, [...at, "steps", position, "compaction", "tokens_before"], NO_COUNT);
+    }
+  }
+
+  return out;
+}
 
 /**
  * The id a document's session goes by: its first session record's id, else its root trajectory's id; the root is
@@ -27,7 +54,7 @@ export function sessionIdOf(trajectory: AtifTrajectory): string {
 }
 
 /**
- * Serialize a session file.
+ * Serialize a session file: the document as the file spells it, a compaction's count left out.
  *
  * @throws {Error} a blob does not hash to the digest it sits under
  * @throws {AtifError} the document would not read back as valid ATIF
@@ -41,7 +68,7 @@ export function renderSessionFile(file: SessionFile): string {
       return [digest, Buffer.from(bytes).toString("base64")];
     }),
   );
-  const atif = writeAtifV2(file.document.trajectory);
+  const atif = writeAtifV2(storedTrajectory(file.document.trajectory));
 
   return `${JSON.stringify({ home: file.home, atif, blobs }, null, 2)}\n`;
 }
@@ -49,6 +76,8 @@ export function renderSessionFile(file: SessionFile): string {
 /**
  * Write the document as a session under the target home.
  *
+ * @throws {UnsupportedFieldsError} a compaction step carries `tokens_before`, every such step at once by its path,
+ *   before anything is written
  * @throws {UnwritableDocumentError} the document holds no trajectory
  * @throws {Error} the session id is not one path segment, a blob does not hash to its digest, or the file could
  *   not be written
@@ -59,6 +88,9 @@ export async function write(
   _profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
+  const refused = refusalOf(EXAMPLE_NAME, document.trajectory, unsupportedFields);
+  if (refused !== undefined) throw refused;
+
   const sessionId = sessionIdOf(document.trajectory);
   const path = locate(target.home, sessionId);
   await mkdir(dirname(path), { recursive: true });

@@ -1,9 +1,10 @@
 // The fidelity suite is one set of trajectories for every harness, so each store meets fields it has no home for.
 // What `to` refuses per member and per plug-in is pinned here, as the file `to` reads it (hydrated), since the
-// end-to-end tier drops exactly these paths and round-trips the rest (each harness's GAPS `writer` row says them
-// in words); and the member less those paths must pass the walk and write, since a second refusal after dropping
-// what the writer named is a defect of that writer. The table is a snapshot of the suite's members against the
-// writers' tables: a change to either moves it.
+// end-to-end tier drops exactly these paths and round-trips the rest (each harness's GAPS `atif-fields` row names
+// them under the record they sit on); the build, writing the in-memory members, settles the same paths less the
+// derived header fields (`status`, `final_metrics`) the file alone declares; and the member less those paths must
+// pass the walk and write, since a second refusal after dropping what the writer named is a defect of that writer.
+// The table is a snapshot of the suite's members against the writers' tables: a change to either moves it.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

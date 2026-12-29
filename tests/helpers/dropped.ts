@@ -1,14 +1,16 @@
-// The paths `to` prints, one `<path>: <why>` line each (the refusal's indented lines, the `verbatim to: dropped`
-// lines of a drop), read back in the path grammar: the path is the shortest prefix before a ": " that the grammar
-// accepts, since a key in quotes may spell ": " itself and no token of the grammar opens with a colon.
+// The paths a command prints, one `<path>: <why>` line each (the refusal's indented lines, the `verbatim <command>:
+// dropped` lines of a drop by `to` or `request`), read back in the path grammar: the path is the shortest prefix
+// before a ": " that the grammar accepts, since a key in quotes may spell ": " itself and no token of the grammar
+// opens with a colon.
 import { fieldKeys } from "../../src/harnesses/contract/records.ts";
 
-const DROPPED = /^verbatim to: dropped (?<rest>.*)$/s;
+const DROPPED = /^verbatim [a-z]+: dropped (?<rest>.*)$/s;
 const REFUSED = /^ {2}(?<rest>.*)$/s;
 const LINE_BREAK = /\r?\n/;
 const SEPARATOR = ": ";
 
-function isPath(text: string): boolean {
+/** Whether the text is a path in the field-path grammar. */
+export function isPath(text: string): boolean {
   try {
     fieldKeys(text);
 

@@ -1,12 +1,77 @@
 // The promise GAPS.md's intro makes: every kind a built profile reports has a row, "- `kind` ...", under that
 // harness's `## <name>` heading, in the `### <list>` the profile reports it in. A kind with no such row is a verdict
-// that fails. The rows are read by the parser both tiers share, tests/helpers/gaps_rows.ts.
+// that fails. A settled `atif-fields` gap names the paths the build dropped from a suite member, and the harness's
+// `atif-fields` row must name each among the bullets that say what the store refuses, one way each: a field by
+// its key in backticks inside a clause whose head names the field's record ("on a step:"), a record dropped whole
+// by a clause saying its kind and "whole" ("every trajectory record but the root, whole"); prose never counts. A
+// path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
+// tests/helpers/gaps_rows.ts.
+import { fieldKeys } from "../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
+import { isPath } from "../../helpers/dropped.ts";
 import { rowKindsUnder } from "../../helpers/gaps_rows.ts";
 import { type Verdict, verdict } from "./report.ts";
 
 // The lists a profile's gaps come in, each a `### <list>` under the harness's heading.
-const LISTS = ["slots", "unstable", "open", "unverified"] as const;
+const LISTS = ["slots", "unstable", "open", "unverified", "settled"] as const;
+
+// The kind the build settles a member's dropped paths under, and its note: the member, then the paths, one at least.
+const ATIF_FIELDS = "atif-fields";
+const NOTE = /^writer (?<member>\S+): (?<paths>.+)$/s;
+const PATH_SEPARATOR = ", ";
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const BACKTICKED = /`([^`]*)`/g;
+const CLAUSE = /[;:]/;
+const WHOLE = /\bwhole\b/i;
+const POSSESSIVE = /\b([A-Za-z]+)'s\b/g;
+const OPENING = /(?<=^|; |\band )on (?:a|an|the) /g;
+
+// The record a bare header field sits on.
+const ROOT_RECORD = "trajectories";
+
+// What a bullet's opening ("on a step:") or its prose calls the record a key holds; a content element is a part, or
+// a marker when it names a call. The own bullets' dotted spelling (tests/harnesses/gaps.ts) is another vocabulary,
+// which keeps `environments` and `extensions` as keys, so the two agree on three lists and stay apart.
+const RECORD_WORDS: Readonly<Record<string, readonly string[]>> = {
+  trajectories: ["trajectory", "trajectory record"],
+  steps: ["step"],
+  content: ["part", "marker"],
+  output: ["output", "part"],
+  actions: ["action", "call"],
+  extensions: ["extension", "extension record"],
+  sessions: ["session", "session record"],
+  agent: ["agent"],
+  model: ["model"],
+  metrics: ["metrics"],
+  compaction: ["compaction"],
+  error: ["error"],
+  environments: ["environment"],
+  meta: ["document", "header"],
+};
+
+// Every word a bullet's opening may name a record by.
+const KIND_WORDS = Object.values(RECORD_WORDS).flat();
+
+/** One clause of a bullet: its text, and its head, up to its first backticked name, which names its record. */
+interface Clause {
+  readonly head: string;
+  readonly text: string;
+}
+
+/**
+ * How a path reads in a row: the key of what it drops, the words a failure names it by, the key and the words of
+ * the record it sits on (which scope it to the clauses about that record), the words of the records above that
+ * one (which a possessive opening, "on a step's model:", names), and, for a record dropped whole (a path ending in
+ * an index), what the rows call one of its list.
+ */
+interface FieldNames {
+  readonly key: string;
+  readonly words: string;
+  readonly holder: string;
+  readonly record: readonly string[];
+  readonly above: readonly string[];
+  readonly kinds?: readonly string[];
+}
 
 /** One verdict per kind the profile reports in each list: ok when GAPS.md has its row under the harness's list. */
 export function gapKindVerdicts(profile: Profile, markdown: string): Verdict[] {
@@ -32,4 +97,158 @@ export function gapKindVerdicts(profile: Profile, markdown: string): Verdict[] {
       ),
     );
   });
+}
+
+// The paths a note lists, joined by ", ", which a quoted key may spell itself: each path is the shortest run of
+// pieces the grammar accepts.
+function pathsOf(listed: string): string[] {
+  const paths: string[] = [];
+  let pending = "";
+  for (const piece of listed.split(PATH_SEPARATOR)) {
+    pending = pending === "" ? piece : `${pending}${PATH_SEPARATOR}${piece}`;
+    if (!isPath(pending)) continue;
+
+    paths.push(pending);
+    pending = "";
+  }
+
+  if (pending !== "") {
+    throw new Error(`no path in the grammar closes the settled note ${JSON.stringify(listed)}`);
+  }
+
+  return paths;
+}
+
+// A path drops its last identifier's field, or, ending in an index, a record of that list whole; the record a
+// field sits on is the nearest identifier before it the rows call a record (`source.uri` sits on a part), the
+// trajectory record for a bare header field; a quoted key after the identifier is an entry of it.
+function namesOf(path: string): FieldNames {
+  const keys = fieldKeys(path);
+  const identifiers = keys.filter(
+    (key): key is string => typeof key === "string" && IDENTIFIER.test(key),
+  );
+  const key = identifiers.at(-1) ?? path;
+  const whole = typeof keys.at(-1) === "number";
+  const records = identifiers
+    .slice(0, whole ? undefined : -1)
+    .filter((name) => name in RECORD_WORDS);
+  const holder = records.at(-1) ?? ROOT_RECORD;
+  const record = RECORD_WORDS[holder] ?? [holder];
+  const above = [ROOT_RECORD, ...records.slice(0, -1)].flatMap((name) => RECORD_WORDS[name] ?? []);
+  if (!whole) return { key, words: key.replaceAll("_", " "), holder, record, above };
+
+  return { key, words: `a ${record[0]} whole`, holder, record, above, kinds: record };
+}
+
+function word(text: string): RegExp {
+  return new RegExp(`\\b${RegExp.escape(text)}\\b(?!')`, "i");
+}
+
+// A bullet's clauses: one opens at the bullet's start, and one at each "on a ..." phrase standing at the start,
+// after a semicolon, or after "and" ("on a step: ...; on a compaction step: ...", "on a step, ..., and on a
+// compaction, ..."), found with the backticked names masked so a key spells no opening; a clause's head runs to
+// its first backticked name, so it carries the record words alone, and a head naming no record is about no record
+// in particular.
+function clausesOf(bullet: string): Clause[] {
+  const masked = bullet.replace(BACKTICKED, (span) => " ".repeat(span.length));
+  const starts = [...new Set([0, ...[...masked.matchAll(OPENING)].map((match) => match.index)])];
+
+  return starts.flatMap((start, index) => {
+    const text = bullet.slice(start, starts[index + 1]);
+    const tick = text.indexOf("`");
+
+    return text.trim() === "" ? [] : [{ head: tick === -1 ? text : text.slice(0, tick), text }];
+  });
+}
+
+function opens(clause: Clause): boolean {
+  return KIND_WORDS.some((kind) => word(kind).test(clause.head));
+}
+
+// Whether a clause's head names the path's record. A possessive record ("on a step's model:") names the record
+// under that one, so the possessor must sit above the path's record (a person's step is a step); a head naming an
+// output ("on an output part:") is about a call's output, not a step's content, though both are parts.
+function names(head: string, field: FieldNames): boolean {
+  const output = field.holder === "content" && word("output").test(head);
+  const owners = [...head.matchAll(POSSESSIVE)]
+    .map((match) => match[1] ?? "")
+    .filter((owner) => KIND_WORDS.some((kind) => word(kind).test(owner)));
+  const nested = owners.every((owner) => field.above.some((kind) => word(kind).test(owner)));
+
+  return !output && nested && field.record.some((kind) => word(kind).test(head));
+}
+
+// A record dropped whole is said so: its kind and "whole" in one clause of the prose, between the bullet's colons
+// and semicolons, or the kind in any clause once the opening itself says whole ("whole: a step ...").
+function saysWhole(prose: string, kinds: readonly string[]): boolean {
+  const [opening = "", ...rest] = prose.split(CLAUSE);
+  const clauses = WHOLE.test(opening)
+    ? [opening, ...rest.map((clause) => `${clause} whole`)]
+    : [opening, ...rest];
+
+  return clauses.some(
+    (clause) => WHOLE.test(clause) && kinds.some((kind) => word(kind).test(clause)),
+  );
+}
+
+/**
+ * Whether the bullets name what the path drops, clause by clause. A field: its key in backticks, bare or as the
+ * last segment of a scoped key (`source.uri`), inside a clause whose head names the field's record. A record
+ * dropped whole: a clause saying the record's kind and "whole" together, about that record or about no record in
+ * particular. Prose names nothing.
+ */
+export function bulletsName(bullets: readonly string[], path: string): boolean {
+  const field = namesOf(path);
+  const clauses = bullets.flatMap(clausesOf);
+  if (field.kinds !== undefined) {
+    const kinds = field.kinds;
+
+    return clauses.some(
+      (clause) =>
+        (!opens(clause) || names(clause.head, field)) &&
+        saysWhole(clause.text.replace(BACKTICKED, " "), kinds),
+    );
+  }
+
+  const named = new RegExp(`(?:^|\\.)${RegExp.escape(field.key)}$`);
+
+  return clauses.some(
+    (clause) =>
+      opens(clause) &&
+      names(clause.head, field) &&
+      [...clause.text.matchAll(BACKTICKED)].some((match) => named.test(match[1] ?? "")),
+  );
+}
+
+/**
+ * One verdict per settled `atif-fields` gap, a member each: ok when `refused`, the bullets of the harness's
+ * `atif-fields` row that say what the store refuses, name every path; a failure names each path they do not, with
+ * the words the row would say it in.
+ *
+ * @throws {Error} a note is not the build's `writer <member>: <paths>`
+ */
+export function settledFieldVerdicts(profile: Profile, refused: readonly string[]): Verdict[] {
+  const { name } = profile.harness;
+
+  return profile.gaps.settled
+    .filter((gap) => gap.kind === ATIF_FIELDS)
+    .map((gap) => {
+      const match = NOTE.exec(gap.note);
+      if (match?.groups === undefined) {
+        throw new Error(
+          `a settled ${ATIF_FIELDS} note is not the build's: ${JSON.stringify(gap.note)}`,
+        );
+      }
+
+      const { member = "", paths = "" } = match.groups;
+      const unlisted = pathsOf(paths).filter((path) => !bulletsName(refused, path));
+      const words = [...new Set(unlisted.map((path) => namesOf(path).words))].join(", ");
+
+      return verdict(
+        `GAPS.md ${name} ${ATIF_FIELDS}: the row lists what settled for ${member}`,
+        unlisted.length === 0
+          ? undefined
+          : `the profile settled ${unlisted.join(", ")} for ${member}; no refused bullet of the ${ATIF_FIELDS} row under ## ${name} names ${words}`,
+      );
+    });
 }
