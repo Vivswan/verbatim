@@ -57,7 +57,8 @@ export function harnessesCommand(): CommandUnknownOpts {
   const command = new Command("harnesses")
     .summary("every plug-in: the version installed, the profiles stored, the builds kept")
     .description(
-      "One line per plug-in: the version installed on this machine, the versions a profile is stored for, and the versions `prefetch --keep` kept a build for. A binary whose probe fails is that line's state, and the command exits 2 after the table naming it.",
+      "One line per plug-in: the version installed on this machine, the versions a profile is stored for, and the versions `prefetch --keep` kept a build for. " +
+        "A binary whose probe fails is that line's state, and the command exits 2 after the table naming it.",
     );
 
   return command.action(action(command, runHarnesses));

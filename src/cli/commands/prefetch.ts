@@ -15,7 +15,8 @@ function line() {
   return new Command("prefetch")
     .summary("build the profile of a harness version ahead of its first use")
     .description(
-      "Make the profile of a harness version exist ahead of its first `to` or `request`: the binary is the installed one or is fetched, the profile is built from two runs in the fence, and a fetched binary is removed once the profile exists. With no reference, every installed harness.",
+      "Make the profile of a harness version exist ahead of its first `to` or `request`: the binary is the installed one or is fetched, the profile is built from two runs in the fence, " +
+        "and a fetched binary is removed once the profile exists. With no reference, every installed harness.",
     )
     .argument(
       "[harness...]",
