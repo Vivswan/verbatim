@@ -58,6 +58,14 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
+      # The suite comes from the Actions cache on a hit and from GitHub on a miss, so GitHub's bad minute is met on a
+      # cold cache alone, where the script retries. The key is the script's content, since the pin and the kept paths
+      # both live there. Moving either starts a cold cache instead of serving a stale suite.
+      - name: The ATIF conformance suite from the Actions cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/atif-conformance
+          key: atif-conformance-${{ hashFiles('scripts/fetch_atif_conformance.ts') }}
       - name: The ATIF conformance suite the tests read
         run: bun run conformance
       - name: Test

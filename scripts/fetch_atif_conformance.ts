@@ -1,9 +1,13 @@
 // Fetches the pinned ATIF spec commit's conformance suite, schemas, and examples into the gitignored cache that
-// tests/atif/schema/conformance.test.ts reads. The tarball is extracted into a fresh directory beside the cache, only
-// the paths the tests read are kept, and nothing from it is executed.
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+// tests/atif/schema/conformance.test.ts reads. The tarball is extracted into a fresh directory beside the cache. Only
+// the paths the tests read are kept. Nothing from it is executed. The cache is one directory per commit, landed whole
+// by one rename. Its presence is the mark that the suite is there, locally and after checks.yml restores it from the
+// Actions cache. GitHub answers a bad minute with a 504, so a 5xx or a network failure is asked again.
+import { existsSync, mkdirSync, mkdtempDisposableSync, renameSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { extract } from "tar";
+import { messageOf } from "../src/shared/error.ts";
 
 /** The harbor-framework/atif commit the ATIF module is built against. */
 export const ATIF_SPEC_COMMIT = "8fae085020bd737a3fc712cfbcae032cb8433c49";
@@ -20,8 +24,21 @@ export const ATIF_SPEC_CACHE = resolve(
 /** The command a test names when the cache is absent. */
 export const FETCH_COMMAND = "bun run conformance";
 
+/** How many times the tarball is asked for before a 5xx or a network failure is refused. */
+export const ATTEMPTS = 4;
+
 const TARBALL = `https://github.com/harbor-framework/atif/archive/${ATIF_SPEC_COMMIT}.tar.gz`;
 const KEPT_PREFIXES = ["conformance/", "spec/v2.0/schema/", "spec/v2.0/examples/"];
+const BACKOFF_MS = 1000;
+
+/**
+ * How a failed attempt is handled: the wait before the second attempt, doubled before each later one, and where
+ * the failure is told.
+ */
+interface Retry {
+  readonly backoffMs: number;
+  readonly report: (line: string) => void;
+}
 
 // GitHub archives wrap the tree in one top-level directory; the filter sees the path before `strip` removes it.
 function kept(path: string): boolean {
@@ -30,26 +47,52 @@ function kept(path: string): boolean {
   return KEPT_PREFIXES.some((prefix) => inner.startsWith(prefix));
 }
 
-async function fetchSuite(): Promise<void> {
-  if (existsSync(ATIF_SPEC_CACHE)) {
-    process.stdout.write(`${ATIF_SPEC_CACHE} is already present\n`);
-    return;
-  }
+// One request: the bytes, or the transient failure to ask again, a 5xx or the network failing before or during the
+// body. Any other status is refused at once: a 404 says the pin is wrong, not that GitHub is busy.
+async function request(url: string): Promise<Uint8Array | string> {
+  const response = await fetch(url).catch(messageOf);
+  if (typeof response === "string") return response;
+  if (response.status >= 500) return `HTTP ${response.status}`;
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
 
-  const response = await fetch(TARBALL);
-  if (!response.ok) throw new Error(`${TARBALL}: HTTP ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-
-  mkdirSync(dirname(ATIF_SPEC_CACHE), { recursive: true });
-  const staging = mkdtempSync(join(dirname(ATIF_SPEC_CACHE), "staging-"));
-  try {
-    await extract({ input: bytes, cwd: staging, strip: 1, strict: true, filter: kept });
-    renameSync(staging, ATIF_SPEC_CACHE);
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
-
-  process.stdout.write(`${ATIF_SPEC_CACHE}\n`);
+  return response.bytes().catch(messageOf);
 }
 
-if (import.meta.main) await fetchSuite();
+/** The tarball's bytes, asked for up to ATTEMPTS times; the last failure is thrown naming the URL and the status. */
+async function tarballBytes(url: string, retry: Retry): Promise<Uint8Array> {
+  for (let attempt = 1; ; attempt++) {
+    const answer = await request(url);
+    if (typeof answer !== "string") return answer;
+    if (attempt === ATTEMPTS) throw new Error(`${url}: ${answer} after ${ATTEMPTS} attempts`);
+
+    const wait = retry.backoffMs * 2 ** (attempt - 1);
+    retry.report(`${url}: ${answer}; attempt ${attempt} of ${ATTEMPTS}, the next in ${wait} ms`);
+    await sleep(wait);
+  }
+}
+
+/**
+ * Lands the suite from the archive at `url` in the directory `cache`, unless it is already there: true when it was
+ * fetched, false when it was present.
+ */
+export async function fetchSuite(url: string, cache: string, retry: Retry): Promise<boolean> {
+  if (existsSync(cache)) return false;
+
+  const bytes = await tarballBytes(url, retry);
+  mkdirSync(dirname(cache), { recursive: true });
+  using staging = mkdtempDisposableSync(join(dirname(cache), "staging-"));
+  await extract({ input: bytes, cwd: staging.path, strip: 1, strict: true, filter: kept });
+  renameSync(staging.path, cache);
+
+  return true;
+}
+
+if (import.meta.main) {
+  const report = (line: string): void => {
+    process.stderr.write(`${line}\n`);
+  };
+  const fetched = await fetchSuite(TARBALL, ATIF_SPEC_CACHE, { backoffMs: BACKOFF_MS, report });
+  process.stdout.write(
+    fetched ? `${ATIF_SPEC_CACHE}\n` : `${ATIF_SPEC_CACHE} is already present\n`,
+  );
+}
