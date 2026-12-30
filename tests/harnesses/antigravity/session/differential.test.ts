@@ -6,6 +6,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { cartesianProduct } from "es-toolkit";
 import type { ContentPart, Step, Trajectory } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
@@ -162,6 +163,9 @@ interface Mutation {
 
 type Outcome = "refused" | "survives";
 
+/** One class of edit: its mutations of a step, run as a test of their own per conversation. */
+type MutationClass = (step: Step) => Generator<Mutation>;
+
 /**
  * What a header edit must do: survive with the record the reader retained kept (`retained`) or taken from the
  * exemplar (`rendered`), or be refused on its own branch.
@@ -198,23 +202,14 @@ interface Edit {
 
 type Path = readonly (string | number)[];
 
-// The path library's immutable reads and updates, as the contract's own drop uses them: the value at a path, a
-// leaf replaced, a value set where its records may not exist yet (each missing one created on the way), and a
-// key removed; the input is left alone and the rest shared.
-function at(value: unknown, path: Path): unknown {
-  return getInUnsafe(value, [...path]);
-}
-
-function withValue<T>(value: T, path: Path, replace: (leaf: unknown) => unknown): T {
-  return setInUnsafe(value, [...path], replace(at(value, path))) as T;
-}
-
-function withAdded<T>(value: T, path: Path, added: unknown): T {
-  return setInUnsafe(value, [...path], added) as T;
+// The path library's immutable updates: a value set at a path (each record missing on the way created), and a key
+// removed; the input is left alone and the rest shared.
+function withAt<T>(value: T, path: Path, leaf: unknown): T {
+  return setInUnsafe(value, path, leaf) as T;
 }
 
 function withoutKey<T>(value: T, path: Path): T {
-  return deleteInUnsafe(value, [...path]) as T;
+  return deleteInUnsafe(value, path) as T;
 }
 
 function fixed(path: Path, key: string): boolean {
@@ -298,7 +293,7 @@ function keepsReferences(step: Step, path: Path): boolean {
   if (head === "actions" && path.length === 1) return false;
   if (head === "actions" && path.length === 2) return false;
   if (head === "content" && path.length === 2) {
-    const part = at(step, path) as ContentPart;
+    const part = getInUnsafe(step, path) as ContentPart;
 
     return part.type !== "action";
   }
@@ -306,19 +301,30 @@ function keepsReferences(step: Step, path: Path): boolean {
   return true;
 }
 
-// Every leaf set to each of its edit values, and every optional key deleted alone.
-function* fieldMutations(step: Step): Generator<Mutation> {
-  const fieldOf = (path: Path): string => String(path[path.length - 1]);
+function fieldOf(path: Path): string {
+  return String(path[path.length - 1]);
+}
+
+// Every leaf whose field `chosen` admits set to each of its edit values.
+// The sets are too many for one test, so the classes cut them at the time fields, a family of their own.
+function* setMutations(step: Step, chosen: (field: string) => boolean): Generator<Mutation> {
   for (const path of leaves(step, [])) {
-    for (const { value, outcome } of edits(at(step, path), fieldOf(path))) {
+    const field = fieldOf(path);
+    if (!chosen(field)) continue;
+
+    for (const { value, outcome } of edits(getInUnsafe(step, path), field)) {
       yield {
         name: `set ${path.join(".")} to ${JSON.stringify(value)}`,
         path,
-        step: withValue(step, path, () => value),
+        step: withAt(step, path, value),
         ...(outcome === undefined ? {} : { outcome }),
       };
     }
   }
+}
+
+// Every optional key deleted alone.
+function* deletions(step: Step): Generator<Mutation> {
   for (const path of keys(step, [])) {
     if (keepsReferences(step, path)) {
       yield { name: `delete ${path.join(".")}`, path, step: withoutKey(step, path) };
@@ -354,20 +360,14 @@ function* shapeMutations(step: Step): Generator<Mutation> {
     yield {
       name: "reverse parts",
       path: ["content"],
-      step: { ...step, content: [...content].reverse() },
+      step: { ...step, content: content.toReversed() },
     };
   }
   for (const [index, action] of (step.actions ?? []).entries()) {
     if (action.output === undefined) continue;
 
-    const { output: _removed, ...pending } = action;
-    const actions = [...(step.actions ?? [])];
-    actions[index] = pending;
-    yield {
-      name: `remove output of ${action.action_id}`,
-      path: ["actions", index, "output"],
-      step: { ...step, actions },
-    };
+    const path: Path = ["actions", index, "output"];
+    yield { name: `remove output of ${action.action_id}`, path, step: withoutKey(step, path) };
   }
 }
 
@@ -384,13 +384,8 @@ function* emptiedAndDoubled(step: Step): Generator<Mutation> {
     for (const key of ["error", "arguments"] as const) {
       if (action[key] === undefined) continue;
 
-      const actions = [...(step.actions ?? [])];
-      actions[index] = { ...action, [key]: {} };
-      yield {
-        name: `empty actions.${index}.${key}`,
-        path: ["actions", index, key],
-        step: { ...step, actions },
-      };
+      const path: Path = ["actions", index, key];
+      yield { name: `empty actions.${index}.${key}`, path, step: withAt(step, path, {}) };
     }
   }
   const content = step.content ?? [];
@@ -401,11 +396,10 @@ function* emptiedAndDoubled(step: Step): Generator<Mutation> {
 
   for (const signature of ["Yg==", "!!!"]) {
     const second: ContentPart = { type: "reasoning", reasoning: { text: "second", signature } };
-    const added = [...content.slice(0, signed + 1), second, ...content.slice(signed + 1)];
     yield {
       name: `second signature ${signature}`,
       path: ["content", signed + 1, "reasoning", "signature"],
-      step: { ...step, content: added },
+      step: { ...step, content: content.toSpliced(signed + 1, 0, second) },
       outcome: "refused",
     };
   }
@@ -416,7 +410,7 @@ function* unknownMutations(step: Step): Generator<Mutation> {
   const added = (path: Path, value: unknown): Mutation => ({
     name: `add ${path.join(".")}`,
     path,
-    step: withAdded(step, path, value),
+    step: withAt(step, path, value),
     outcome: "refused",
   });
   for (const [path, value] of UNKNOWN_STEP) yield added(path, value);
@@ -444,11 +438,10 @@ function* unknownMutations(step: Step): Generator<Mutation> {
 
 // A time respelled to its own instant is no edit: the writer keeps the retained record, whatever the step's kind.
 function respelledTime(step: Step, mutation: Mutation): boolean {
-  const key = String(mutation.path[mutation.path.length - 1]);
-  if (!TIME_KEYS.has(key)) return false;
+  if (!TIME_KEYS.has(fieldOf(mutation.path))) return false;
 
-  const before = at(step, mutation.path);
-  const after = at(mutation.step, mutation.path);
+  const before = getInUnsafe(step, mutation.path);
+  const after = getInUnsafe(mutation.step, mutation.path);
 
   return (
     typeof before === "string" &&
@@ -467,43 +460,25 @@ function unrendered(step: Step): boolean {
   return typeof type === "string" && !(type in KIND_OF_TYPE);
 }
 
-function* mutationsOf(step: Step): Generator<Mutation> {
-  const all = [
-    ...fieldMutations(step),
-    ...shapeMutations(step),
-    ...emptiedAndDoubled(step),
-    ...unknownMutations(step),
-  ];
-
-  yield* unrendered(step)
-    ? all.map((one) => (respelledTime(step, one) ? one : { ...one, outcome: "refused" as const }))
-    : all;
+function* mutationsOf(step: Step, generate: MutationClass): Generator<Mutation> {
+  const refuses = unrendered(step);
+  for (const one of generate(step)) {
+    yield refuses && !respelledTime(step, one) ? { ...one, outcome: "refused" } : one;
+  }
 }
 
 function withStep(document: SessionDocument, index: number, step: Step): SessionDocument {
-  const [trajectory] = document.trajectory.trajectories;
-  if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+  if (document.trajectory.trajectories[0] === undefined)
+    throw new Error("the fixture has no trajectory");
 
-  const steps = [...trajectory.steps];
-  steps[index] = step;
-
-  return {
-    ...document,
-    trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
-  };
+  return withAt(document, ["trajectory", "trajectories", 0, "steps", index], step);
 }
 
 function withHeader(document: SessionDocument, header: Trajectory): SessionDocument {
-  const [trajectory] = document.trajectory.trajectories;
-  if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+  if (document.trajectory.trajectories[0] === undefined)
+    throw new Error("the fixture has no trajectory");
 
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...trajectory, trajectory: header }],
-    },
-  };
+  return withAt(document, ["trajectory", "trajectories", 0, "trajectory"], header);
 }
 
 // The value with verbatim's extensions gone, and an extensions record left empty gone with them.
@@ -548,10 +523,10 @@ function signatures(step: Step): (string | undefined)[] {
 function expectAsGiven(back: unknown, given: unknown, label: string): void {
   let aligned = back;
   for (const [path, text] of times(given, [])) {
-    const read = at(back, path);
+    const read = getInUnsafe(back, path);
     expect(typeof read, `${label}: ${path.join(".")}`).toBe("string");
     expect(compareTimestamps(text, read as string), `${label}: ${path.join(".")}`).toBe(0);
-    aligned = withValue(aligned, path, () => text);
+    aligned = withAt(aligned, path, text);
   }
   expect(stripped(aligned), label).toEqual(stripped(given));
 }
@@ -699,9 +674,24 @@ async function attempted(
   return false;
 }
 
-test.each(CONVERSATIONS)(
-  "every edit of a %s step alone survives the store, or is refused on its own branch",
-  async (name, build) => {
+/** The classes of edit, a test each per conversation: one test of every edit outran the store cap. */
+const CLASSES: readonly (readonly [string, MutationClass])[] = [
+  ["time edits", (step) => setMutations(step, (field) => TIME_KEYS.has(field))],
+  ["value edits", (step) => setMutations(step, (field) => !TIME_KEYS.has(field))],
+  ["deletions", deletions],
+  ["part and output edits", shapeMutations],
+  ["emptied records and second signatures", emptiedAndDoubled],
+  ["unknown-field additions", unknownMutations],
+];
+
+/** Each class of edit over each conversation. */
+const STEP_CASES = cartesianProduct(CONVERSATIONS, CLASSES).map(
+  ([[name, build], [kind, generate]]) => [name, kind, build, generate] as const,
+);
+
+test.each(STEP_CASES)(
+  "every %s step's %s, each alone, survive the store or are refused on their own branch",
+  async (name, kind, build, generate) => {
     const profile = profileFixture();
     let cases = 0;
     let refusals = 0;
@@ -709,7 +699,7 @@ test.each(CONVERSATIONS)(
       const document = await readTrajectory(build(dir));
       const steps = document.trajectory.trajectories[0]?.steps ?? [];
       for (const [index, step] of steps.entries()) {
-        for (const mutation of mutationsOf(step)) {
+        for (const mutation of mutationsOf(step, generate)) {
           cases += 1;
           const label = `${name} step ${index}: ${mutation.name}`;
           const refused = await attempted(
@@ -725,8 +715,9 @@ test.each(CONVERSATIONS)(
       }
     });
 
-    expect(cases).toBeGreaterThan(50);
-    console.log(`differential cases (${name}): ${cases}, refused: ${refusals}`);
+    // Each class yields cases on either conversation, so a generator gone vacuous fails here.
+    expect(cases, `${name}: ${kind}`).toBeGreaterThan(5);
+    console.log(`differential cases (${name}, ${kind}): ${cases}, refused: ${refusals}`);
   },
 );
 
@@ -845,7 +836,7 @@ function* headerAdditions(fixture: HeaderFixture): Generator<HeaderEdit> {
     yield {
       name: `add trajectory.${path.join(".")}`,
       path,
-      header: withAdded(fixture.header, path, value),
+      header: withAt(fixture.header, path, value),
       outcome: "refused",
     };
   }
@@ -864,13 +855,13 @@ function* headerDerivations(fixture: HeaderFixture): Generator<HeaderEdit> {
     yield {
       name: `add trajectory.${key} as the file derives it`,
       path: [key],
-      header: withAdded(fixture.header, [key], derived[key]),
+      header: withAt(fixture.header, [key], derived[key]),
       outcome: "retained",
     };
     yield {
       name: `add trajectory.${key} as the file does not derive it`,
       path: [key],
-      header: withAdded(fixture.header, [key], other[key]),
+      header: withAt(fixture.header, [key], other[key]),
       outcome: "refused",
     };
   }
