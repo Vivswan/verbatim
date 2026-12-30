@@ -24,7 +24,7 @@ import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { takesPdf, wireOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import {
   agentBuilt,
-  boundMedia,
+  prepared,
   replayOf,
   userBuilt,
 } from "../../../../src/harnesses/opencode/request/render.ts";
@@ -161,7 +161,7 @@ export function shapes(messages: readonly JsonObject[]): string[] {
   );
 }
 
-// What 2.6.7 replays under Responses follows runner/to-llm-message.ts and protocols/open-responses.ts at the tag:
+// What 2.7.0 replays under Responses follows runner/to-llm-message.ts and protocols/open-responses.ts at the tag:
 // a part's native item id and encrypted reasoning only from the model that produced them, on the parts still as
 // read, never on the last part of a cut response; consecutive texts grouped by item id and phase; an image at
 // detail auto. Chat (protocols/openai-chat.ts) joins texts into one string: a user's and the model's with
@@ -357,7 +357,7 @@ export function fixtureImage(document: SessionDocument): ContentPart {
   return image;
 }
 
-// The oracle for the ported rules: @opencode/core 2.6.7's own builders (session/runner/to-llm-message.ts,
+// The oracle for the ported rules: @opencode/core 2.7.0's own builders (session/runner/to-llm-message.ts,
 // session/model-request.ts unsupportedParts, session/compaction.ts estimatePart) over the rows the writer writes,
 // which the derive must equal message for message. The package runs under bun alone (its closure carries Bun-only
 // code), so it serves the tests and not src.
@@ -467,11 +467,11 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
     const [root] = document.trajectory.trajectories;
     if (root === undefined) throw new Error(`${entry.name}: the document has no trajectory`);
 
-    return boundMedia(
+    return prepared(
       root.steps.flatMap((step, index) => {
         const where = `steps[${index}]`;
         if (step.source === "user") {
-          const made = userBuilt(step, index + 1, document.blobs, where, entry.model);
+          const made = userBuilt(step, index + 1, document.blobs, where);
 
           return made === undefined ? [] : [made];
         }
@@ -485,6 +485,7 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
 
         return [...(assistant === undefined ? [] : [assistant]), ...results];
       }),
+      entry.model,
     );
   };
   const theirs = coreBoundMedia(

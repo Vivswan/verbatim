@@ -1,17 +1,21 @@
-// A step as the harness itself builds it for the model (runner/to-llm-message.ts), in @opencode/ai 2.6.7's own
-// message vocabulary, which that package's request compiler then spells for the dialect (compileRequest, measured
-// byte-equal to every fenced live request of the three families). What a response replays of its parts follows
-// the same source: a cut response withholds the native data of its last part where that part is a text and drops
-// the calls it never ran, and native data follows the model that produced it. Each message is counted as the
-// harness estimates it (compaction.ts estimatePart): every text on its own, a reasoning row's text, an image and a
-// pdf at their flat rates.
+// A step as the harness itself builds it for the model (runner/to-llm-message.ts), in @opencode/ai 2.7.0's own
+// message vocabulary, which that package's request compiler then spells for the dialect (request.ts reaches it
+// through `ai.generate` under a capturing transport; measured byte-equal to every fenced live request of the three
+// families at 2.6.7 and to the probe's at 2.7.0). What a response replays of its parts follows the same source: a
+// cut response withholds the native data of its last part where that part is a text and drops the calls it never
+// ran, and native data follows the model that produced it. Each message is counted as the harness estimates it
+// (compaction.ts estimatePart): every text on its own, a reasoning row's text, an image and a pdf at their flat
+// rates, a file inside a tool result by its mime. The media pass (prepared) runs as the harness's does, over every
+// message and in its order: a person's and a response's media, and the files inside a response's or a tool
+// message's content result, each the model takes or the harness's text in its place, then the budgets.
 //
-// @opencode/core 2.6.7 exports these rules themselves (session/runner/to-llm-message.ts toLLMMessages and
+// @opencode/core 2.7.0 exports these rules themselves (session/runner/to-llm-message.ts toLLMMessages and
 // userContent, session/model-request.ts unsupportedParts, boundMedia and outputLimit, session/compaction.ts
-// estimatePart); inlined for node its session modules weigh 11.6 MB and the bundle fails to import under node 24
-// (Bun-only code in their closure), so those rules are ported here from the tagged source and the package serves
-// as the oracle in the tests, which run under bun. Its mime and pdf modules import under node on their own, so the
-// media checks call them.
+// estimatePart); bundled alone for node at 2.7.0, runner/to-llm-message.ts weighs 7.8 MB and fails to import under
+// node 24 (the bundle carries jsonc-parser's UMD build, whose `require("./impl/format")` node cannot resolve), and
+// session/compaction.ts and model-request.ts fail the same way, so those rules are ported here from the tagged
+// source and the package serves as the oracle in the tests, which run under bun. Its mime, pdf, token, recent-text,
+// session schema and subagent-completion modules import under node on their own, so the code calls them.
 
 import { win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +80,8 @@ const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024;
 const IMAGE_BYTES_TARGET = 15 * 1024 * 1024;
 const AUDIO_VIDEO_TRIGGER = { bytes: 60 * 1024 * 1024, count: 4 };
 const AUDIO_VIDEO_TARGET = { bytes: 30 * 1024 * 1024, count: 2 };
+// A file's data URI, whose base64 the media pass reads (session/model-request.ts replaceMedia).
+const DATA_URI = /^data:[^,]*;base64,/i;
 const IMAGE_REMOVED =
   "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]";
 
@@ -90,6 +96,8 @@ const ABORTED = "aborted";
 
 /** A canonical message, as `Message.make` builds one. */
 export type Canonical = ReturnType<typeof Message.make>;
+
+type CanonicalPart = Canonical["content"][number];
 
 type Native = NonNullable<TextPart["native"]>;
 type UserPart = TextPart | MediaPartInput;
@@ -112,7 +120,7 @@ export interface RowDefaults {
   readonly pinned: string;
 }
 
-/** A person's attachment as the store holds it beside its bytes (2.6.7 prompt.ts FileAttachment): the record the reader kept, else the part alone. */
+/** A person's attachment as the store holds it beside its bytes (2.7.0 prompt.ts FileAttachment): the record the reader kept, else the part alone. */
 interface StoredFile {
   readonly data: string;
   readonly mime: string;
@@ -134,19 +142,25 @@ function estimateMedia(mime: string, base64Length: number): number {
   return 0;
 }
 
-// The bytes a media part counts for, in its estimate and in the bound: its base64 length (session/model-request.ts
-// mediaBytes).
-function base64Length(media: MediaPartInput["media"]): number {
+// The bytes a media part counts for, in its estimate and in the bound (session/model-request.ts mediaBytes): its
+// base64 length, a bytes source as the length its base64 would have, a remote one nothing.
+function mediaBytes(media: MediaPartInput["media"]): number {
   const { source } = media;
+  if (source.type === "base64") return source.data.length;
+  if (source.type === "bytes") return Math.ceil(source.data.byteLength / 3) * 4;
 
-  return source.type === "base64" ? source.data.length : 0;
+  return 0;
 }
 
 // A result as the harness counts it (compaction.ts estimatePart).
 function estimateResult(result: ToolResultPart["result"]): number {
   if (result.type === "content") {
     return result.value.reduce(
-      (sum, item) => sum + (item.type === "text" ? estimateTokens(item.text) : 0),
+      (sum, item) =>
+        sum +
+        (item.type === "text"
+          ? estimateTokens(item.text)
+          : estimateMedia(item.mime, item.uri.length)),
       0,
     );
   }
@@ -156,22 +170,27 @@ function estimateResult(result: ToolResultPart["result"]): number {
   );
 }
 
-// A part as the harness counts it (compaction.ts estimatePart).
-function estimatePart(part: UserPart | AssistantPart): number {
+// A part as the harness counts it (compaction.ts estimatePart): a provider compaction's own part by its text, an
+// effort note and a tool change as nothing.
+function estimatePart(part: CanonicalPart): number {
   switch (part.type) {
     case "text":
     case "reasoning":
       return estimateTokens(part.text);
     case "media":
-      return estimateMedia(part.media.source.mediaType ?? "", base64Length(part.media));
+      return estimateMedia(part.media.source.mediaType ?? "", mediaBytes(part.media));
     case "tool-call":
       return estimateTokens(`${part.name}${JSON.stringify(part.input) ?? ""}`);
     case "tool-result":
       return estimateResult(part.result);
+    case "compaction":
+      return estimateTokens(part.text ?? "");
+    default:
+      return 0;
   }
 }
 
-function estimateContent(parts: readonly (UserPart | AssistantPart)[]): number {
+function estimateContent(parts: readonly CanonicalPart[]): number {
   return parts.reduce((sum, part) => sum + estimatePart(part), 0);
 }
 
@@ -188,50 +207,72 @@ function modalityOf(mime: string): string | undefined {
   return mime === PDF_MIME ? "pdf" : undefined;
 }
 
-/**
- * A media part as the harness sends it once it has checked the model takes it (session/model-request.ts
- * unsupportedMedia, the checks the core package's own mime and pdf modules): an image's bytes are validated as
- * base64 and sniffed, a sniffed type standing in for the declared one and a type that is no image refused; a
- * modality the model's input lacks is refused; a pdf that needs a password is refused; each refusal is the
- * harness's own error text, named by the file where it has a name, else by the modality. A pdf is taken by the
- * models the catalog gives it to (takesPdf); no model here takes audio or video.
- */
-function supportedMedia(part: MediaPartInput, pdf: boolean): UserPart {
-  const { source } = part.media;
-  const declared = Mime.essence(source.mediaType ?? "");
-  const modality = modalityOf(declared);
-  if (modality === undefined) return part;
+/** A media as the harness's media pass sees one (session/model-request.ts replaceMedia): its mime, its name, its inline bytes where it has them, and a read of the bytes. */
+interface SeenMedia {
+  readonly mime: string;
+  readonly name: string | undefined;
+  readonly inline: Inline | undefined;
+  readonly data: () => Uint8Array | undefined;
+}
 
-  const label = part.filename ? `"${part.filename}"` : modality;
-  const image = modality === "image" && source.type === "base64" ? imageBytes(source.data) : {};
-  if ("error" in image)
-    return text(`ERROR: Cannot read ${label} (${image.error}). Inform the user.`);
+/** What the pass makes of a media: the harness's text in its place, the mime it sniffed, or nothing. */
+type MediaUpdate = string | { readonly mime: string } | undefined;
+
+/**
+ * Whether the model takes a media, as the harness checks it (session/model-request.ts unsupportedMedia, the checks
+ * the core package's own mime and pdf modules): an image's bytes are validated as base64 and sniffed, a sniffed
+ * type standing in for the declared one and a type that is no image refused; a modality the model's input lacks
+ * is refused; a pdf that needs a password is refused; each refusal is the harness's own error text, named by the
+ * file where it has a name, else by the modality. A pdf is taken by the models the catalog gives it to (takesPdf);
+ * no model here takes audio or video.
+ */
+function unsupportedMedia(media: SeenMedia, pdf: boolean): MediaUpdate {
+  const declared = Mime.essence(media.mime);
+  const modality = modalityOf(declared);
+  if (modality === undefined) return undefined;
+
+  const label = media.name ? `"${media.name}"` : modality;
+  const image = modality === "image" && media.inline !== undefined ? imageBytes(media.inline) : {};
+  if ("error" in image) return `ERROR: Cannot read ${label} (${image.error}). Inform the user.`;
 
   const inputs = ["text", "image", ...(pdf ? ["pdf"] : [])];
   if (!inputs.some((input) => input.startsWith(modality))) {
-    return text(
-      `ERROR: Cannot read ${label} (this model does not support ${modality} input). Inform the user.`,
-    );
+    return `ERROR: Cannot read ${label} (this model does not support ${modality} input). Inform the user.`;
   }
-  if (
-    modality === "pdf" &&
-    source.type === "base64" &&
-    Pdf.needsPassword(Buffer.from(source.data, "base64"))
-  ) {
-    return text(
-      `ERROR: Cannot read ${part.filename ? `"${part.filename}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`,
-    );
+  const bytes = modality === "pdf" ? media.data() : undefined;
+  if (bytes !== undefined && Pdf.needsPassword(bytes)) {
+    return `ERROR: Cannot read ${media.name ? `"${media.name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`;
   }
-  if (image.mime === undefined || image.mime === declared || source.type !== "base64") return part;
 
-  return { ...part, media: Media.base64(source.data, image.mime) };
+  return image.mime === undefined || image.mime === declared ? undefined : { mime: image.mime };
 }
 
-// An image's bytes checked as the harness checks them (mime.ts): base64 that decodes, and a signature that is an
-// image's where one is sniffed, which then names the type.
-function imageBytes(data: string): { readonly error: string } | { readonly mime?: string } {
-  if (!Mime.isValidBase64(data)) return { error: "the image data is empty or not valid base64" };
-  const detected = Mime.detectMediaFromBase64(data);
+/** A media part's inline bytes as the harness reads them (model-request.ts replaceMedia): base64 text or bytes; a remote source has none. */
+type Inline =
+  | { readonly kind: "base64"; readonly data: string }
+  | { readonly kind: "bytes"; readonly data: Uint8Array };
+
+function inlineOf(source: MediaPartInput["media"]["source"]): Inline | undefined {
+  if (source.type === "base64") return { kind: "base64", data: source.data };
+  if (source.type === "bytes") return { kind: "bytes", data: source.data };
+
+  return undefined;
+}
+
+function bytesOf(inline: Inline): Uint8Array {
+  return inline.kind === "bytes" ? inline.data : Buffer.from(inline.data, "base64");
+}
+
+// An image's bytes checked as the harness checks them (mime.ts): base64 that decodes, or bytes that are not empty,
+// and a signature that is an image's where one is sniffed, which then names the type.
+function imageBytes(inline: Inline): { readonly error: string } | { readonly mime?: string } {
+  const valid =
+    inline.kind === "base64" ? Mime.isValidBase64(inline.data) : inline.data.byteLength > 0;
+  if (!valid) return { error: "the image data is empty or not valid base64" };
+  const detected =
+    inline.kind === "base64"
+      ? Mime.detectMediaFromBase64(inline.data)
+      : Mime.detectMedia(inline.data.subarray(0, 64));
   if (detected !== undefined && !detected.startsWith("image/")) {
     return { error: `unsupported image format: ${detected}` };
   }
@@ -406,23 +447,19 @@ function userTexts(step: Step): string[] {
 
 /**
  * A person's turn as the harness builds it (runner/to-llm-message.ts userContent): the activated skills' texts,
- * its own text unless empty, then its attachments, each media the model takes or the harness's error text in its
- * place; nothing where all that is empty, as the harness sends no message for it.
+ * its own text unless empty, then its attachments; nothing where all that is empty, as the harness sends no message
+ * for it. Whether the model takes each media is `prepared`'s question, asked of every message alike.
  */
 export function userBuilt(
   step: Step,
   stepId: number,
   blobs: Blobs,
   where: string,
-  model: string,
 ): Built | undefined {
-  const pdf = takesPdf(model);
   const content: UserPart[] = [
     ...skillTexts(step).map(text),
     ...userTexts(step).map(text),
-    ...attachmentsContent(storedFiles(step, blobs, where)).map((part) =>
-      part.type === "media" ? supportedMedia(part, pdf) : part,
-    ),
+    ...attachmentsContent(storedFiles(step, blobs, where)),
   ];
   if (content.length === 0) return undefined;
 
@@ -431,6 +468,11 @@ export function userBuilt(
     estimate: estimateContent(content),
     naming: { fixed: { from: "step", step: stepId } },
   };
+}
+
+/** A message as the harness kept it, counted as it counts it, under a fixed origin: a provider compaction's window message. */
+export function canonicalBuilt(message: Canonical, origin: Origin): Built {
+  return { message, estimate: estimateContent(message.content), naming: { fixed: origin } };
 }
 
 /** A message of one text under a fixed origin: the turn, a compaction prompt, a checkpoint. */
@@ -814,56 +856,144 @@ function cutBefore(sizes: readonly number[], trigger: Budget, target: Budget): n
   return cut;
 }
 
-// The built messages with the media of one kind beyond the bound replaced by its note, the oldest first.
+/** One media as the budgets count it: its mime and the bytes it weighs. */
+interface CountedMedia {
+  readonly mime: string;
+  readonly size: number;
+}
+
+// The media a part counts for the budgets (session/model-request.ts forEachMedia): a media part by its bytes, each
+// file inside a content result by its data URI's length, a remote one as nothing.
+function countedMedia(part: CanonicalPart): CountedMedia[] {
+  if (part.type === "media") {
+    return [{ mime: part.media.source.mediaType ?? "", size: mediaBytes(part.media) }];
+  }
+  if (part.type !== "tool-result" || part.result.type !== "content") return [];
+
+  return part.result.value.flatMap((item) =>
+    item.type === "file"
+      ? [{ mime: item.mime, size: item.uri.startsWith("data:") ? item.uri.length : 0 }]
+      : [],
+  );
+}
+
+// The built messages with the media of one kind beyond the bound replaced by its note, the oldest first
+// (session/model-request.ts bound).
 function boundKind(
   history: readonly Built[],
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
 ): Built[] {
-  const mimeOf = (part: MediaPartInput) => part.media.source.mediaType ?? "";
-  const media = history.flatMap((built) =>
-    built.message.content.flatMap((part) =>
-      part.type === "media" && matches(mimeOf(part)) ? [part] : [],
-    ),
-  );
-  const sizes = media.map((part) => base64Length(part.media));
+  const sizes = history
+    .flatMap((built) => built.message.content.flatMap(countedMedia))
+    .filter((media) => matches(media.mime))
+    .map((media) => media.size);
   const cut = cutBefore(sizes, trigger, target);
   if (cut === 0) return [...history];
 
   let position = 0;
 
-  return history.map((built) => {
-    let changed = false;
-    const content = built.message.content.map((part) => {
-      if (part.type !== "media" || !matches(mimeOf(part))) return part;
-      const at = position;
-      position += 1;
-      // Remote media in the trimmed prefix only helps satisfy a count limit.
-      if (at >= cut || (trigger.count === undefined && sizes[at] === 0)) return part;
-      changed = true;
+  return replaceMedia(history, (media) => {
+    if (!matches(media.mime)) return undefined;
+    const at = position;
+    position += 1;
+    // Remote media in the trimmed prefix only helps satisfy a count limit.
+    if (at >= cut || (trigger.count === undefined && sizes[at] === 0)) return undefined;
 
-      return text(removedNote(mimeOf(part), part.filename));
+    return removedNote(media.mime, media.name);
+  });
+}
+
+/** A text or a file inside a tool's content result (@opencode/schema Tool.Content). */
+type ContentItem = Extract<ToolResultPart["result"], { type: "content" }>["value"][number];
+
+// The harness's media pass over every message (session/model-request.ts replaceMedia): a person's and a response's
+// media parts, and the files inside a response's or a tool message's content result, each read as a SeenMedia; a
+// text in place of the media where the pass says so, the sniffed mime where it names one; a changed message is
+// counted again.
+function replaceMedia(
+  history: readonly Built[],
+  replace: (media: SeenMedia) => MediaUpdate,
+): Built[] {
+  const mediaPart = (part: MediaPartInput): CanonicalPart => {
+    const { source } = part.media;
+    const inline = inlineOf(source);
+    const update = replace({
+      mime: source.mediaType ?? "",
+      name: part.filename,
+      inline,
+      data: () => (inline === undefined ? undefined : bytesOf(inline)),
     });
-    if (!changed) return built;
-    const message = Message.make({ ...built.message, content } as Parameters<
-      typeof Message.make
-    >[0]);
+    if (update === undefined) return part;
+    if (typeof update === "string") return text(update);
+    if (inline === undefined) return part;
+
+    // The asset rebuilt from its source under the sniffed mime keeps its info and native data (Media.from).
+    return { ...part, media: Media.from({ ...source, mediaType: update.mime }, part.media) };
+  };
+  const fileItem = (item: ContentItem): ContentItem => {
+    if (item.type !== "file") return item;
+    const base64 = DATA_URI.test(item.uri) ? item.uri.slice(item.uri.indexOf(",") + 1) : undefined;
+    const update = replace({
+      mime: item.mime,
+      name: item.name,
+      inline: base64 === undefined ? undefined : { kind: "base64", data: base64 },
+      data: () => (base64 === undefined ? undefined : Buffer.from(base64, "base64")),
+    });
+    if (update === undefined) return item;
+    if (typeof update === "string") return { type: "text", text: update };
+    if (base64 === undefined) return { ...item, mime: update.mime };
+
+    return { ...item, mime: update.mime, uri: `data:${update.mime};base64,${base64}` };
+  };
+  const resultPart = (part: CanonicalPart): CanonicalPart => {
+    if (part.type !== "tool-result" || part.result.type !== "content") return part;
+    const { result } = part;
+    const value = result.value.map(fileItem);
+
+    return value.every((item, index) => item === result.value[index])
+      ? part
+      : { ...part, result: { ...result, value } };
+  };
+
+  return history.map((built) => {
+    const { message } = built;
+    if (message.role === "system") return built;
+    const content = message.content.map((part) => {
+      if (part.type === "media") return mediaPart(part);
+
+      return part.type === "tool-result" ? resultPart(part) : part;
+    });
+    if (content.every((part, index) => part === message.content[index])) return built;
 
     return {
       ...built,
-      message,
-      estimate: estimateContent(content as readonly (UserPart | AssistantPart)[]),
+      message: Message.make({ ...message, content } as Parameters<typeof Message.make>[0]),
+      estimate: estimateContent(content),
     };
   });
 }
 
+// Each media the model takes, or the harness's error text in its place (session/model-request.ts
+// unsupportedParts): the one check every message gets, a replayed window's as much as a step's.
+function unsupportedParts(history: readonly Built[], pdf: boolean): Built[] {
+  return replaceMedia(history, (media) => unsupportedMedia(media, pdf));
+}
+
 /**
- * The built messages within the harness's media budgets (session/model-request.ts boundMedia): the images' base64
- * bytes cut back from 25 MiB to 15 MiB, audio and video from 60 MiB or four items to 30 MiB or two, the oldest
- * first, each removed one replaced by the harness's note.
+ * The built messages as the harness prepares every request's (session/model-request.ts prepare): each media
+ * the model takes or the harness's error text in its place, then the media budgets; a step's message and a
+ * replayed window's message alike.
  */
-export function boundMedia(history: readonly Built[]): Built[] {
+export function prepared(history: readonly Built[], model: string): Built[] {
+  return boundMedia(unsupportedParts(history, takesPdf(model)));
+}
+
+// The built messages within the harness's media budgets (session/model-request.ts boundMedia): the images' base64
+// bytes cut back from 25 MiB to 15 MiB, audio and video from 60 MiB or four items to 30 MiB or two, the oldest
+// first, each removed one replaced by the harness's note.
+function boundMedia(history: readonly Built[]): Built[] {
   const kindOf = (mime: string) => modalityOf(Mime.essence(mime));
 
   return boundKind(

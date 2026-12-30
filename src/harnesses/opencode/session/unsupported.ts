@@ -157,7 +157,7 @@ const UNREACHABLE =
   "an OpenCode session is the root trajectory and the sessions under it; this one hangs on nothing the reader walks";
 const DUPLICATE_ID =
   "the store keys a session by its id, and a record the reader walks already carries this one";
-const MESSAGE_ID_FORM = `the store brands a message id with ${MESSAGE_ID_PREFIX} (2.6.7); this one opens otherwise`;
+const MESSAGE_ID_FORM = `the store brands a message id with ${MESSAGE_ID_PREFIX} (2.7.0); this one opens otherwise`;
 const DUPLICATE_MESSAGE_ID =
   "the store keys a message row by its id, and a row written before this one already carries it; without it the writer mints one";
 const REPEATED_PART_PLACE =
@@ -191,7 +191,7 @@ const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASO
 const NO_RESULT_LEFT =
   "the store holds a completed call's result as one or more texts, and this call's result holds none; the call goes with its marker";
 const UNANSWERED =
-  `the store holds a call as ${UNFINISHED_STATES.join(", ")}, completed, or error (2.6.7); ` +
+  `the store holds a call as ${UNFINISHED_STATES.join(", ")}, completed, or error (2.7.0); ` +
   "a call with neither a result nor an error, and no record of an unfinished state (streaming with its input text, or running), is none of these, so it goes with its marker";
 const FAILED_EMPTY_RESULT =
   "a failed call's result is its texts or none; a list with no text in it would read back as none";
@@ -206,7 +206,7 @@ const NO_ERROR_LEFT =
   "a failed compaction's row holds its error, and this step's error has no row, so the step has none";
 const STREAMING_INPUT =
   "the store read this call while its input still streamed and holds that text under the record; a streaming state takes no object, and the call has no result to complete it with";
-const RUNNING_USAGE = "a running compaction row holds the summary so far and no usage (2.6.7)";
+const RUNNING_USAGE = "a running compaction row holds the summary so far and no usage (2.7.0)";
 const EMPTY_ACTIONS =
   "an empty list of calls has no row of its own; the reader gives a message with no tool parts no list at all";
 const ALL_CALLS_GO =
@@ -216,9 +216,9 @@ const EMPTY_CONTENT =
 const EMPTY_ARGUMENTS =
   "the store writes a call with no arguments as an empty input, and the reader gives none back for one; name none";
 const DATA_UNION =
-  "the store's parts are text, reasoning (with a text), and tool (2.6.7); a data part is the reader's word for a reasoning row, and this payload is no such row";
+  "the store's parts are text, reasoning (with a text), and tool (2.7.0); a data part is the reader's word for a reasoning row, and this payload is no such row";
 const REASONING_TIME =
-  "a reasoning row's time holds a created instant in milliseconds and an optional completed one (2.6.7)";
+  "a reasoning row's time holds a created instant in milliseconds and an optional completed one (2.7.0)";
 const CALL_ORDER =
   "the store places calls in their markers' order, a call no part names after the content, which the reader gives back; this call stands elsewhere in the list, so it goes with its marker";
 const UNCARRIED_COUNT = "a count the columns would give back changed goes with its record";
@@ -226,7 +226,7 @@ const NO_COMPACTION_LEFT =
   "every key of the compaction goes, and a system step without a compaction has no row";
 const NON_RECORD_PAYLOAD =
   "verbatim's namespace here holds the record the reader wrote, and this value is no record";
-const NATIVE_OBJECT = "a reasoning row's native replay data is an object (2.6.7)";
+const NATIVE_OBJECT = "a reasoning row's native replay data is an object (2.7.0)";
 // The keys the reader writes under verbatim's namespace: a record on a step, an agent step's text or data part,
 // and a call; the harness beside the record on a trajectory header; nothing anywhere else.
 const RECORD_ONLY = ["record"] as const;
@@ -240,7 +240,7 @@ const HARNESS_SHAPE =
   "the reader writes the harness as a record of its name and version; this value is no such record";
 const HARNESS_RECORD = `the reader writes the harness as {name: ${JSON.stringify(HARNESS_NAME)}, version: <the session row's>}; another name, or a version that is no string, is no such record, and the reader gives the row's own back`;
 const NO_KEYS = [] as const;
-// The keys a reasoning row carries (2.6.7 AssistantReasoning).
+// The keys a reasoning row carries (2.7.0 AssistantReasoning).
 const REASONING_KEYS = ["type", "text", "native", "time"];
 function duplicateMarker(id: string): string {
   return `the store places a call by one marker, and an earlier part of the step already names action ${id}`;
@@ -320,7 +320,7 @@ function knownAttachment(out: Out, part: MediaPart, at: FieldKey[], blobs: Blobs
 }
 
 // A data part is the reader's word for a reasoning row, the one row kind of the store's part union (text,
-// reasoning with a text, tool; 2.6.7) the reader has no part for; a payload of any other shape has no row, so the
+// reasoning with a text, tool; 2.7.0) the reader has no part for; a payload of any other shape has no row, so the
 // part goes whole, and a key the row lacks goes by its path. The row's native replay data describes the text the
 // row had, as a text part's does: left beside another text, it is refused by its path; a text the store would
 // give back changed takes the part with it.
@@ -364,7 +364,7 @@ function refuseStaleReasoningNative(
   }
 }
 
-// A text row's native replay data lives under the record alone and describes the text the row had (2.6.7 replays
+// A text row's native replay data lives under the record alone and describes the text the row had (2.7.0 replays
 // it beside the text on the same model and credential): beside an edited text it goes by its path, as a reasoning
 // row's does.
 function refuseStaleTextNative(
@@ -477,7 +477,7 @@ function knownOutput(out: Out, action: Action, at: FieldKey[], failed: boolean):
 }
 
 // Whether the call stays unanswered as the store read it, in the one unfinished state named: no result, no
-// error the store can hold, and a record in that state (streaming only with its input text, 2.6.7).
+// error the store can hold, and a record in that state (streaming only with its input text, 2.7.0).
 function unansweredAs(action: Action, state: (typeof UNFINISHED_STATES)[number]): boolean {
   const error = action.error === undefined ? undefined : errorGone(action.error, []);
   const errorStays = action.error !== undefined && error === undefined;
@@ -587,7 +587,7 @@ function knownUserStep(out: Out, step: Step, at: FieldKey[], blobs: Blobs): void
 }
 
 // Why a call goes whole with its marker, or nothing, judged on what the drops leave: an error the store can hold
-// keeps a failed call; else a result with text keeps a completed one, one without text goes (2.6.7 holds a
+// keeps a failed call; else a result with text keeps a completed one, one without text goes (2.7.0 holds a
 // completed result as a non-empty list), and no result at all goes unless the store read the call in an
 // unfinished state, the one state it has for such a call.
 function callGoes(action: Action): string | undefined {
@@ -1075,7 +1075,7 @@ function reachable(document: AtifTrajectory): Reach {
   return { root, walked, unspelled };
 }
 
-// The store keys a message row by its id and brands it with msg_ (2.6.7); the ids a trajectory's records name
+// The store keys a message row by its id and brands it with msg_ (2.7.0); the ids a trajectory's records name
 // (a step's, its idle rows', the header's leading idle rows') are the ones the writer inserts, in its order
 // (recordedMessageIds), so one another row already carries, or one opening otherwise, is refused by its path (an
 // edited id is a document edit; without it the writer mints one); a step refused whole gets nothing named beneath,

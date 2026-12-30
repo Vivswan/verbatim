@@ -39,10 +39,10 @@ export const TABLES: readonly [string, string][] = [
 /** The profile the fixture store was built with, under the current probe digest so it reads as current. */
 export const PROFILE: Profile = fixtureProfile(harness);
 
-/** The same fixture's bodies in the Responses shape, as 2.6.7 sends them under a gpt id (one fenced build per family). */
+/** The same fixture's bodies in the Responses shape, as 2.7.0 sends them under a gpt id (one fenced build per family). */
 export const RESPONSES_PROFILE = fixture<Profile>("profile-responses.json");
 
-/** The same fixture's bodies in the Chat Completions shape, as 2.6.7 sends them under a gemini id. */
+/** The same fixture's bodies in the Chat Completions shape, as 2.7.0 sends them under a gemini id. */
 export const CHAT_PROFILE = fixture<Profile>("profile-chat.json");
 
 // The fixture's message ids the tests edit by.
@@ -52,7 +52,7 @@ export const A1 = "msg_example0000000000000000a1";
 /** A GIF89a header, base64, with no image data behind it: an attachment's bytes unlike the fixture's PNG. */
 export const SECOND_PIXEL = "R0lGODlhAQABAAAAACw=";
 
-// The fixture's attachment as 2.6.7's media reference: its bytes, their hash, and the mention naming it.
+// The fixture's attachment as 2.7.0's media reference: its bytes, their hash, and the mention naming it.
 const MEDIA_BYTES = new Uint8Array(Buffer.from(SECOND_PIXEL, "base64"));
 export const MEDIA_HASH = createHash("sha256").update(MEDIA_BYTES).digest("hex");
 export const MENTION = { start: 0, end: 8, text: "@dot.png" };
@@ -130,7 +130,7 @@ export function tableRows(
 }
 
 /**
- * A reasoning row on the fixture's third response (2.6.7 AssistantReasoning), which the fixture's rows lack: the
+ * A reasoning row on the fixture's third response (2.7.0 AssistantReasoning), which the fixture's rows lack: the
  * one row kind the reader gives back as a data part.
  */
 export const REASONING_ROW = {
@@ -310,7 +310,7 @@ export function withBlob(database: string): void {
   writeFileSync(join(dirname(database), "blobs", MEDIA_HASH), MEDIA_BYTES);
 }
 
-/** The model-switched row 2.6.7 stores on a resume under another model, hand authored to its measured shape: the time, the model moved to, the one before. */
+/** The model-switched row 2.7.0 stores on a resume under another model, hand authored to its measured shape: the time, the model moved to, the one before. */
 export function switchedRow(sessionId: string, seq: number): Record<string, unknown> {
   return {
     id: "msg_example0000000000000000m1",

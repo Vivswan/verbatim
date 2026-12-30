@@ -88,13 +88,13 @@ test("the document validates and carries the root and the child as sibling traje
     const root = document.trajectories[0]?.trajectory;
     expect(root?.agent).toEqual({
       name: "opencode",
-      version: "2.6.7",
+      version: "2.7.0",
       model: { name: "example-model", provider: "anthropic" },
     });
     expect(root?.environments).toEqual([{ cwd: "/home/example/project" }]);
     expect(verbatimExtension("trajectory", root ?? {})?.harness).toEqual({
       name: "opencode",
-      version: "2.6.7",
+      version: "2.7.0",
     });
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -285,7 +285,7 @@ test("a call result item of a kind this plug-in has no part for is refused by na
   }
 });
 
-// 2.6.7 has a message's tokens and cost each optional, and an attachment's name: a row still streaming, or
+// 2.7.0 has a message's tokens and cost each optional, and an attachment's name: a row still streaming, or
 // interrupted, carries no usage, one may carry a cost alone, and a file no name; the reader gives back what the
 // row has and nothing of its own.
 test("an assistant row without usage reads back without metrics, one with a cost alone as that cost, and an attachment without a name without a filename", async () => {
@@ -331,7 +331,7 @@ test("an assistant row without usage reads back without metrics, one with a cost
   }
 });
 
-// 2.6.7 holds a streaming call's input as the text received so far, where ATIF's arguments are an object: the
+// 2.7.0 holds a streaming call's input as the text received so far, where ATIF's arguments are an object: the
 // text stays under the record with the tool's name, and the action carries no arguments; a message with no tool
 // parts has no calls, not an empty list of them.
 test("a streaming call reads back without arguments, its input text and tool name under the record, and a message without tool parts without a list of calls", async () => {
@@ -364,7 +364,7 @@ test("a streaming call reads back without arguments, its input text and tool nam
   }
 });
 
-// 2.6.7 has a user row's files list, an attachment's description and mention, and a text part's native replay data
+// 2.7.0 has a user row's files list, an attachment's description and mention, and a text part's native replay data
 // optional: a row without files is a text alone and keeps no list under its record, an attachment's own keys and a
 // text part's ride under the record, so the writer can put them back.
 test("a user row without files reads as its text alone, and an attachment's description and mention and a text part's native data ride under the record", async () => {
@@ -435,7 +435,7 @@ test("a user row without files reads as its text alone, and an attachment's desc
   }
 });
 
-// 2.6.7 writes a message's items into the row's own `content` when part rows are off, and keeps such rows from
+// 2.7.0 writes a message's items into the row's own `content` when part rows are off, and keeps such rows from
 // older stores: they read as the parts the rows would be, each record marking the item's index in place of a
 // row ordinal; a call with an empty input has no arguments, a message with no parts no content, and a session's
 // usage columns ride under its record as read (a fork's start at zero while its messages carry usage).

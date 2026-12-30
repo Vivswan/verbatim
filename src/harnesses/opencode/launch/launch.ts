@@ -10,7 +10,7 @@
 // writer titles every session it writes for the same reason.
 //
 // Every run turn goes to the config's model pin; the compact route follows the stored model instead (GAPS
-// `compact-model`). 2.6.7 continues a session on its row's model, else its newest assistant message's where a
+// `compact-model`). 2.7.0 continues a session on its row's model, else its newest assistant message's where a
 // configured provider serves it, and fails on a row's model none serves, which a session converted from another
 // harness may name.
 //

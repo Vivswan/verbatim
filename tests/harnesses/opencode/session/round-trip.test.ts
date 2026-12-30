@@ -322,7 +322,7 @@ test("a failed call keeps the text it produced beside its error", async () => {
   }
 });
 
-// 2.6.7 holds a call as streaming, running, completed, or error: a call with neither a result nor an error has
+// 2.7.0 holds a call as streaming, running, completed, or error: a call with neither a result nor an error has
 // no state unless the store read it in an unfinished one, which is written back as read; the step's one call
 // takes its list with it, since the reader gives no empty list back.
 test("a call with neither output nor error is refused with its marker, and one the store read as running is written back running", async () => {
@@ -381,7 +381,7 @@ test("a call with neither output nor error is refused with its marker, and one t
   }
 });
 
-// 2.6.7 holds a streaming call's input as the text received so far: a call read in that state is written back
+// 2.7.0 holds a streaming call's input as the text received so far: a call read in that state is written back
 // with that text under the record, and ATIF's object arguments beside it have no row.
 test("a call read while its input streamed is written back streaming with that text, and arguments beside it are refused by their path", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-streaming-"));
@@ -433,7 +433,7 @@ test("a call read while its input streamed is written back streaming with that t
   }
 });
 
-// A row's tokens and cost are each optional (2.6.7): a row with neither writes back with neither, one with a cost
+// A row's tokens and cost are each optional (2.7.0): a row with neither writes back with neither, one with a cost
 // and no tokens writes back so, since the record keeps each as read while the step's metrics are what they read as.
 test("a row's usage comes back in the shape it had: none for none, a cost without tokens as such", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-usage-"));
@@ -476,7 +476,7 @@ test("a row's usage comes back in the shape it had: none for none, a cost withou
   }
 });
 
-// A compaction row read as running holds the summary so far and no usage (2.6.7): it is written back in that
+// A compaction row read as running holds the summary so far and no usage (2.7.0): it is written back in that
 // shape, and a record naming a state the store lacks is refused by its path.
 // The rows' bytes are the round-trip law of this store (the first test above), so the keys are pinned in the store's
 // order, not compared as values.
@@ -538,7 +538,7 @@ test("a running compaction row is written back running without usage, its keys i
   }
 });
 
-// 2.6.7 has these keys optional on a row: a text part's native replay data, a tool part's executed flag, an
+// 2.7.0 has these keys optional on a row: a text part's native replay data, a tool part's executed flag, an
 // assistant row's finish and rawFinish each on its own, a compaction row's metadata in every state and its model,
 // a user row's files list, and an attachment's description and mention. An unchanged row comes back byte for byte,
 // each of them present or absent as it was.
@@ -802,7 +802,7 @@ test("an unchanged assistant row with no usage keeps its credential, native data
   }
 });
 
-// 2.6.7 admits a uri source beside inline bytes (prompt.ts): the source comes back as read, whatever its type.
+// 2.7.0 admits a uri source beside inline bytes (prompt.ts): the source comes back as read, whatever its type.
 test("an attachment's uri source comes back as read beside its inline bytes", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-uri-source-"));
   try {
@@ -823,7 +823,7 @@ test("an attachment's uri source comes back as read beside its inline bytes", as
   }
 });
 
-// 2.6.7 declares the session row's path and idle_outcome and the project row's name, icon_color, and commands
+// 2.7.0 declares the session row's path and idle_outcome and the project row's name, icon_color, and commands
 // nullable (session/sql.ts, project/sql.ts), so a null there is a value the row comes back with; the exemplar's
 // values fill a document from elsewhere alone.
 test("a session row's and its project row's null columns come back null, and a document from elsewhere takes the exemplar's", async () => {
@@ -884,7 +884,7 @@ test("a session row's and its project row's null columns come back null, and a d
   ]);
 });
 
-// 2.6.7 writes a message row's time_created column as its data's instant on insert and on both creation rewrites
+// 2.7.0 writes a message row's time_created column as its data's instant on insert and on both creation rewrites
 // (projector.ts), and the writer keeps both time columns as read while the step names a start that is the instant
 // its data read, so a store whose creation column differs, even past its update column, comes back as it was; an
 // edited start moves the creation and floors the update at it, a start edited onto the creation column included,

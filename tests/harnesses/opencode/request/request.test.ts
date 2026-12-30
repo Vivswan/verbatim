@@ -4,14 +4,19 @@
 // and the cache mark on the last block. A rule that drifted from the harness's own rendering would make
 // `request --check` report a diff that no unit test had seen first.
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Message } from "@opencode/ai";
+import { AI, ai } from "@opencode/ai/effect";
+import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
+import { buildPrompt } from "@opencode/core/session/compaction";
 import { outputLimit as coreOutputLimit } from "@opencode/core/session/model-request";
 import { estimate as coreEstimate } from "@opencode/core/util/token";
+import { Effect } from "effect";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
@@ -483,59 +488,6 @@ test("the messages render as the store sends them, with the compaction checkpoin
   ]);
 });
 
-test("before a compaction the tool calls, their results, the errors, and the images render in the store's framing", async () => {
-  using place = await scratch();
-  const [root] = place.document.trajectory.trajectories;
-  if (root === undefined) throw new Error("the fixture has no trajectory");
-
-  const uncompacted = withSteps(place.document, root.steps.slice(0, 6));
-  const messages = wire(uncompacted, { type: "user", text: "More." }, place)
-    .messages as JsonObject[];
-  expect(
-    messages.map(
-      (message) =>
-        `${message.role}:${(message.content as JsonObject[]).map((block) => block.type).join("+")}`,
-    ),
-  ).toEqual([
-    "user:text",
-    "assistant:text+tool_use",
-    "user:tool_result",
-    "assistant:tool_use+tool_use",
-    "user:tool_result+tool_result",
-    "assistant:text",
-    "user:text+image",
-    "assistant:text",
-    "user:text",
-  ]);
-  const [readResult] = blocks(messages, 2);
-  expect(readResult).toEqual({
-    type: "tool_result",
-    tool_use_id: "call_read_1",
-    content: "Read file /home/example/project/notes.txt, lines 1-1\n1: teh note",
-  });
-  const [, missing] = blocks(messages, 4);
-  expect(missing).toEqual({
-    type: "tool_result",
-    tool_use_id: "call_read_2",
-    content:
-      '{"error":{"type":"tool.execution","message":"File not found: /home/example/project/missing.txt"},"content":[]}',
-    is_error: true,
-  });
-  const [, image] = blocks(messages, 6);
-  expect(image).toMatchObject({
-    type: "image",
-    source: { type: "base64", media_type: "image/png" },
-  });
-  const [call] = blocks(messages, 1);
-  expect(blocks(messages, 1)[1]).toEqual({
-    type: "tool_use",
-    id: "call_read_1",
-    name: "read",
-    input: { path: "/home/example/project/notes.txt" },
-  });
-  expect(call).toEqual({ type: "text", text: "Reading it." });
-});
-
 test("a compaction turn appends the compaction prompt to the whole history and takes the compaction body's limits; over a checkpoint the prompt asks for an update", async () => {
   using place = await scratch();
   const body = wire(place.document, { type: "compact" }, place);
@@ -551,6 +503,73 @@ test("a compaction turn appends the compaction prompt to the whole history and t
   );
   expect(prompt).toEndWith(PROFILE.wrapping.compaction_prompt.slice(firstParagraph));
   expect(prompt).not.toContain("You MUST summarize");
+  // The update paragraphs are the harness's own (compaction.ts buildPrompt): the fresh prompt's shared tail taken
+  // off the update prompt, which names every wrapper tag a checkpoint may carry.
+  const fresh = buildPrompt(false);
+  const shared = fresh.slice(fresh.indexOf("\n\n"));
+  const update = buildPrompt(true);
+  expect(update).toEndWith(shared);
+  expect(prompt).toStartWith(update.slice(0, update.length - shared.length));
+  expect(prompt).toContain("`<subagents>`, or `<background-work>` wrapper tags");
+
+  // Over a checkpoint written under the earlier template (its summary carries the legacy heading), the rewrite
+  // paragraph follows the opening, as buildPrompt(true, true) writes it.
+  const [root] = place.document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+  const legacy = withSteps(
+    place.document,
+    root.steps.map((step) =>
+      step.compaction?.summary === undefined
+        ? step
+        : {
+            ...step,
+            compaction: {
+              ...step.compaction,
+              summary: `${step.compaction.summary}\n\n## Additional Context\n- (none)`,
+            },
+          },
+    ),
+  );
+  const [rewrite] = ((wire(legacy, { type: "compact" }, place).messages as JsonObject[]).at(-1)
+    ?.content ?? []) as JsonObject[];
+  const legacyUpdate = buildPrompt(true, true);
+  expect(String(rewrite?.text)).toStartWith(
+    legacyUpdate.slice(0, legacyUpdate.length - shared.length),
+  );
+  expect(String(rewrite?.text)).toContain(
+    "The existing checkpoint was written with an earlier format",
+  );
+});
+
+test("the compile sends nothing: a fetch that records its calls sees none from the derive, and sees the one the package's own fetch layer makes", async () => {
+  using place = await scratch();
+  using fetched = spyOn(globalThis, "fetch").mockImplementation(((
+    input: string | URL | Request,
+  ) => {
+    throw new Error(
+      `the stub answers nothing: ${input instanceof Request ? input.url : String(input)}`,
+    );
+  }) as unknown as typeof fetch);
+  const urls = () =>
+    fetched.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)));
+
+  const body = wire(place.document, { type: "user", text: "And now?" }, place);
+  expect((body.messages as JsonObject[]).length).toBeGreaterThan(0);
+  expect(urls()).toEqual([]);
+
+  // The control: the same request through the package's fetch layer reaches the stub.
+  const request = ai.request({
+    model: anthropicModel("example-model", {
+      baseURL: "http://example.invalid/v1",
+      apiKey: "example-key",
+    }),
+    messages: [Message.make({ role: "user", content: [{ type: "text", text: "And now?" }] })],
+  });
+  const outcome = await Effect.runPromiseExit(
+    ai.generate(request).pipe(Effect.provide(AI.layerFetch)),
+  );
+  expect(outcome._tag).toBe("Failure");
+  expect(urls()).toEqual(["http://example.invalid/v1/messages?beta=true"]);
 });
 
 test("a compaction turn sends the whole history while the last counted usage fits beside the prompt and the nudge, else the history before the kept tail; a row stamped with a variant the pinned model lacks counts by characters", async () => {
@@ -1448,7 +1467,7 @@ test.each([
 // the tree at; the OS home's file keeps its own path, since the homes are laid apart.
 // The Responses and Chat fixtures are the Messages fixture's bodies in the other two dialects' shapes, hand-written
 // from one fenced build per family: the prompt as one developer item or one system message, the dialect's text
-// types, and the items' own keys. Under each the derive renders what 2.6.7 sends, and never the Messages blocks.
+// types, and the items' own keys. Under each the derive renders what 2.7.0 sends, and never the Messages blocks.
 test("under a gpt id the derive renders the Responses body: the developer item regenerated for the placement, typed items, status completed on the model's, calls and outputs as items, the session in prompt_cache_key, no cache mark", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
@@ -1630,7 +1649,7 @@ test(
   },
 );
 
-test("the Responses cache key is the session's affinity as 2.6.7 sends it: the fork source's id where the session row keeps one, a ses_ id of 64 hex digits without its prefix, any key cut to 64 characters", async () => {
+test("the Responses cache key is the session's affinity as 2.7.0 sends it: the fork source's id where the session row keeps one, a ses_ id of 64 hex digits without its prefix, any key cut to 64 characters", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");

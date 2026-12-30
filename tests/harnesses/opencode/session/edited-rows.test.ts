@@ -364,7 +364,7 @@ test("a step without a start time takes the session's creation for the row and t
   }
 });
 
-// A completed compaction row's model, credential, and native data are that state's alone (2.6.7): a step edited
+// A completed compaction row's model, credential, and native data are that state's alone (2.7.0): a step edited
 // into a failed or a running compaction takes none of them along, while the row's metadata comes back in any state.
 test("a completed compaction edited into a failed one keeps the row's metadata and none of the completed-only fields, and its record restated running is refused while it keeps them", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-compaction-state-"));
@@ -539,7 +539,7 @@ const renameCall =
     ),
   });
 
-// One of 2.6.7's optional row keys: where the fixture row gets it (`seed`), the edit that changes the value the
+// One of 2.7.0's optional row keys: where the fixture row gets it (`seed`), the edit that changes the value the
 // store binds it to (`change`), the keys the row names (each asserted), and whether they go with that change
 // (`bound`) or ride on any edit.
 interface OwnKey {
@@ -752,7 +752,7 @@ const OWN_KEYS: readonly OwnKey[] = [
   },
 ];
 
-// The law behind every optional key of 2.6.7's rows: an unchanged row comes back byte for byte, key order included,
+// The law behind every optional key of 2.7.0's rows: an unchanged row comes back byte for byte, key order included,
 // and a key the store binds to a value goes with that value's edit while an annotation it binds to nothing rides on
 // any edit. One unchanged and one changed case per key.
 test.each(OWN_KEYS.map((own) => [own.name, own] as const))("%s", async (_name, own) => {
@@ -800,7 +800,7 @@ async function writtenLessNamed(
 
 const A1_TEXT_NATIVE = fieldPath("steps", 1, "content", 0, ...RECORD_KEYS, "native");
 
-// A text row's native replay data describes the text the row had (2.6.7 replays it beside the text on the same
+// A text row's native replay data describes the text the row had (2.7.0 replays it beside the text on the same
 // model and credential), so beside an edited text it would stand in for that text's: the walk names it by its path,
 // as it names a reasoning part's, and the row less it writes the text alone while an unchanged text keeps its own.
 test("an edited text part's native data is refused by its path, and the row less it writes while an unchanged text keeps its own", async () => {
@@ -905,7 +905,7 @@ test("a deleted neighbour's record never stands in: the surviving attachment, an
   }
 });
 
-// The session row's model carries a variant (2.6.7) the agent's model has no field for: it comes back while the
+// The session row's model carries a variant (2.7.0) the agent's model has no field for: it comes back while the
 // agent's model is the one the row read, and goes with a moved model.
 test("a session's model variant rides while the agent's model is the row's, and goes with a moved model", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-session-variant-"));
@@ -997,7 +997,7 @@ test("swapping a message's parts is a change: the response's bound keys go and t
   }
 });
 
-// A row of a kind the reader has no part for (a reasoning row, 2.6.7) is a data part whose payload is the row's;
+// A row of a kind the reader has no part for (a reasoning row, 2.7.0) is a data part whose payload is the row's;
 // its native replay data describes the text the row had, so beside an edited text the walk refuses it by its path,
 // as a text part's goes with its text, and the row unchanged comes back byte for byte.
 test("a reasoning row's native replay data is refused beside an edited text, and rides on the text as read", async () => {
@@ -1043,7 +1043,7 @@ test("a reasoning row's native replay data is refused beside an edited text, and
   }
 });
 
-// 2.6.7 stamps a part row's update column apart from the completion mark in its data: an unchanged call keeps
+// 2.7.0 stamps a part row's update column apart from the completion mark in its data: an unchanged call keeps
 // the column as recorded, and an edited end moves it.
 test("an unchanged call keeps its row's update time apart from its completion mark, and an edited end moves it", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-part-updated-"));
@@ -1104,7 +1104,7 @@ test("a user row keeps the store's key order unchanged and takes the writer's on
 const CHILD_SESSION = "ses_example00000000000000000child";
 const CHILD_A = "msg_example00000000000000child2";
 
-// 2.6.7 writes a message's items into the row's own `content` with part rows off, and keeps such rows from older
+// 2.7.0 writes a message's items into the row's own `content` with part rows off, and keeps such rows from older
 // stores: an unchanged row comes back as it was, items inline and no part rows; an edited one takes part rows and
 // an empty `content`, as the harness writes a new message.
 test("an assistant row holding its content inline comes back as read, and takes part rows once edited", async () => {
@@ -1164,7 +1164,7 @@ test("an assistant row holding its content inline comes back as read, and takes 
   }
 });
 
-// A forked session's usage columns start at zero while its copied messages carry their usage (2.6.7 projector),
+// A forked session's usage columns start at zero while its copied messages carry their usage (2.7.0 projector),
 // so the columns are no sum of the steps: they come back as read, moved by what a step's usage changed, a
 // deleted step's usage coming off, and never below zero.
 test("a session's usage columns come back as read, moved by what the steps' usage changed, never below zero", async () => {
@@ -1300,7 +1300,7 @@ test("an attachment's record is matched by its bytes once its media reference is
   }
 });
 
-// 2.6.7 stores a model-switched message when a session is resumed under another model (the pin a run passes); the
+// 2.7.0 stores a model-switched message when a session is resumed under another model (the pin a run passes); the
 // reader keeps it as a turn row on the step before it, with no step of its own, and the writer gives it back as
 // read, so a moved store reads and rides.
 test("a model-switched row a moved resume stored reads back, rides on the step before it, and rewrites as read", async () => {
@@ -1425,7 +1425,7 @@ const SWITCHED = switchedRow("ses_example000000000000000000root", 29);
 // The same row sequenced before the first prompt (the store orders rows by seq), so it leads the session.
 const LEADING = { ...SWITCHED, seq: 4, time_created: 1736935200900, time_updated: 1736935200900 };
 // Each shape a model-switched row takes, and whether the plug-in refuses it: a switch of provider or of model is
-// kept (2.6.7 replays it as nothing); one within a model, its variant changed or kept, is refused.
+// kept (2.7.0 replays it as nothing); one within a model, its variant changed or kept, is refused.
 const SWITCHES = [
   { name: "a switch of provider", row: SWITCHED, refused: false },
   {
@@ -1445,7 +1445,7 @@ const SWITCHES = [
   },
 ];
 
-// A model-switched row within one provider and model is one the reader refuses (2.6.7 replays it as an effort
+// A model-switched row within one provider and model is one the reader refuses (2.7.0 replays it as an effort
 // note this plug-in has no step for), so the walk names it by its path with the reader's reason and `to` drops
 // the row alone, never writing one the reader would refuse back: beside a surviving idle row on a step; as the
 // header's only leading row, where the drop empties the list and the fold takes the key, which the schema lets go;

@@ -45,12 +45,12 @@ const NOT_CHAT: readonly RegExp[] = [/text-embedding/, /gpt-image/, /-decisions(
 const CHAT_FAMILY = /gemini|gpt-[34](?![0-9])/;
 const RESPONSES_FAMILY = /gpt-[0-9]|grok|mai-/;
 
-// 2.6.7 hides edit and write behind patch under a gpt- id that is not a gpt-4 or an oss one (tool/model-policy.ts).
+// 2.7.0 hides edit and write behind patch under a gpt- id that is not a gpt-4 or an oss one (tool/model-policy.ts).
 const PATCH_FAMILY = /gpt-/;
 const PATCH_EXEMPT = /oss|gpt-4/;
 
 // The models whose bundled catalog entry declares pdf input: the `anthropic` row of the catalog the installed
-// @opencode/core 2.6.7 ships (`models-dev/bundled`, the gzip-and-base64 text its `base` carries), every id with
+// @opencode/core 2.7.0 ships (`models-dev/bundled`, the gzip-and-base64 text its `base` carries), every id with
 // `pdf` among the input modalities. The config entry overlays that row, so such a model takes a pdf as
 // a document block (anthropic-messages.ts); a model outside the catalog starts from the default capabilities, text
 // and image (schema/model.ts), and gets the harness's error text for one. The list is data read off that catalog,
@@ -113,10 +113,10 @@ export const COMPACTION_REASONS = ["auto", "manual"] as const;
 /** The finish words an assistant message may carry, the pinned package's own tuple; the harness refuses a message with any other on resume, and so does the writer. */
 export const MESSAGE_FINISHES = FinishReason.literals;
 
-/** The tool states a call sits in before it ran to an end (2.6.7); a call read in one is written back in it. */
+/** The tool states a call sits in before it ran to an end (2.7.0); a call read in one is written back in it. */
 export const UNFINISHED_STATES = ["streaming", "running"] as const;
 
-/** The states a compaction row holds (2.6.7): running with the summary so far, completed, or failed with its error. */
+/** The states a compaction row holds (2.7.0): running with the summary so far, completed, or failed with its error. */
 export const COMPACTION_STATES = ["running", "completed", "failed"] as const;
 
 /** Why an errored flag without an error has no row. */
@@ -149,12 +149,12 @@ export const ZERO_AS_ABSENT = [
 /** The counts the store's columns hold, as ATIF names them: the four above, and the two every usage carries. */
 export const METRIC_COLUMNS = [...ZERO_AS_ABSENT, "input_tokens", "output_tokens"] as const;
 
-/** The prefix every message row id opens with; 2.6.7 brands the id so. */
+/** The prefix every message row id opens with; 2.7.0 brands the id so. */
 export const MESSAGE_ID_PREFIX = "msg_";
 
 /**
  * The session row's usage columns, which the harness adds up as its messages settle; a forked session starts them
- * at zero while it copies the settled messages with their usage (2.6.7 projector.ts), so they are no sum of the
+ * at zero while it copies the settled messages with their usage (2.7.0 projector.ts), so they are no sum of the
  * steps and come back as read, moved only by what the steps' usage changed.
  */
 export const SESSION_USAGE_COLUMNS = [
@@ -180,12 +180,12 @@ export const ENCODING: EncodingLimits = { strings: "wellFormed", times: "millise
 
 /**
  * The key a part's record carries in place of a row ordinal when the reader took the part from the assistant
- * row's own `content` (a row with no part rows, which 2.6.7 writes with part rows off and keeps from older stores):
+ * row's own `content` (a row with no part rows, which 2.7.0 writes with part rows off and keeps from older stores):
  * the item's index in that list.
  */
 export const INLINE_PART = "inline";
 
-/** What a stored file's reference to the store's blob directory opens with; the lowercase hex SHA-256 follows (2.6.7). */
+/** What a stored file's reference to the store's blob directory opens with; the lowercase hex SHA-256 follows (2.7.0). */
 export const MEDIA_PREFIX = "media:";
 
 /** A stored file's reference to the bytes in the store's blob directory, whole: the prefix and the hex hash. */
@@ -352,7 +352,7 @@ export interface SessionRow {
 
 /**
  * The message kinds a session holds that the reader maps: `idle` closes each turn, `compaction` records a summary
- * or its failure, and `model-switched` marks a resume on another model (2.6.7 stores one, its data the time, the
+ * or its failure, and `model-switched` marks a resume on another model (2.7.0 stores one, its data the time, the
  * model moved to, the one before where the session had one, and the metadata any message may carry, and replays
  * a switch to another model as nothing, a switch of variant alone as an effort note); the reader keeps the last
  * two kinds as turn rows on the step before them, a variant switch refused as the kinds not read are.
@@ -405,7 +405,7 @@ export interface MessageModel {
 }
 
 // The keys every attachment entry carries besides its bytes: the mime, and the optional name, description, and
-// mention (2.6.7 prompt.ts); the source is the prompt's own record of where the file came from.
+// mention (2.7.0 prompt.ts); the source is the prompt's own record of where the file came from.
 interface UserFileOwn {
   readonly mime: string;
   readonly source: JsonObject;
@@ -415,7 +415,7 @@ interface UserFileOwn {
 }
 
 /**
- * An attachment on a user message as the store holds it (2.6.7, core stored.ts): its bytes inline as base64, or
+ * An attachment on a user message as the store holds it (2.7.0, core stored.ts): its bytes inline as base64, or
  * a media reference (`uri`) to the store's blob directory in their place, one or the other.
  */
 export type UserFile =
@@ -423,7 +423,7 @@ export type UserFile =
 
 /**
  * A user message's `data`: the text as typed and the attachments it came with, when any; the files, agents,
- * skills, and metadata are optional (2.6.7).
+ * skills, and metadata are optional (2.7.0).
  */
 export interface UserMessageData {
   readonly metadata?: JsonObject;
@@ -436,7 +436,7 @@ export interface UserMessageData {
 
 /**
  * An assistant message's `data`; the later `time` marks are absent while the message streams, and the metadata,
- * credential, snapshot, native data, retry, finish, raw finish, cost, tokens, and error are each optional (2.6.7).
+ * credential, snapshot, native data, retry, finish, raw finish, cost, tokens, and error are each optional (2.7.0).
  */
 export interface AssistantMessageData {
   readonly metadata?: JsonObject;
@@ -469,7 +469,7 @@ interface CompactionBase {
 }
 
 /**
- * A compaction message's `data` in one of the three states 2.6.7 holds (session-message.ts): running with the
+ * A compaction message's `data` in one of the three states 2.7.0 holds (session-message.ts): running with the
  * summary received so far; completed with the summary, the model that wrote it, its credential and native replay
  * data, and what the call cost; failed with the error and the cost.
  */
@@ -491,14 +491,14 @@ export type CompactionMessageData =
       readonly tokens?: MessageTokens;
     });
 
-/** A text part's `data`: the text, and its native replay data where the provider gave some (2.6.7). */
+/** A text part's `data`: the text, and its native replay data where the provider gave some (2.7.0). */
 export interface TextPartData {
   readonly type: "text";
   readonly text: string;
   readonly native?: JsonObject;
 }
 
-/** A file item in a call's result (2.6.7 tool.ts): the store admits it beside text; this plug-in has no part for it. */
+/** A file item in a call's result (2.7.0 tool.ts): the store admits it beside text; this plug-in has no part for it. */
 export interface ToolFileResult {
   readonly type: "file";
   readonly mime: string;
@@ -510,7 +510,7 @@ export interface ToolFileResult {
 export type ToolResultItem = TextPartData | ToolFileResult;
 
 /**
- * A tool part's state in one of the four 2.6.7 holds (session-message.ts): streaming with the input text received
+ * A tool part's state in one of the four 2.7.0 holds (session-message.ts): streaming with the input text received
  * so far (a string, not an object), running with its input, its metadata, and any extra data, completed with its
  * result items, and error with the error and any result beside it.
  */
@@ -536,7 +536,7 @@ export type ToolState =
       readonly metadata?: JsonObject;
     };
 
-/** A tool part's `data`: the call and its result in one record; the executed flag and the native replay data are optional (2.6.7). */
+/** A tool part's `data`: the call and its result in one record; the executed flag and the native replay data are optional (2.7.0). */
 export interface ToolPartData {
   readonly type: "tool";
   readonly id: string;
@@ -626,7 +626,7 @@ export function summaryOutcome(step: Step): CompactionOutcome {
 /**
  * What a compaction step records: a summary and no error is a completed one, or a running one while its record
  * says so (the summary received so far); an error and no summary a failed one; a step with both is refused at its
- * error, and one with neither whole, since no row holds it (2.6.7).
+ * error, and one with neither whole, since no row holds it (2.7.0).
  */
 export function compactionOutcomeOf(step: Step, where: string): CompactionOutcome | Refused {
   const summary = step.compaction?.summary;
@@ -784,8 +784,8 @@ export function storedToolState(action: Action): JsonObject {
 
 /**
  * The unfinished state a stored tool state names, or nothing: streaming only with the input text received so far
- * (2.6.7 holds a streaming input as a string), running only with an input object and the metadata the state
- * requires (2.6.7 ToolStateRunning).
+ * (2.7.0 holds a streaming input as a string), running only with an input object and the metadata the state
+ * requires (2.7.0 ToolStateRunning).
  */
 export function unfinishedAs(state: JsonObject): (typeof UNFINISHED_STATES)[number] | undefined {
   if (state.status === "streaming")
@@ -830,7 +830,7 @@ export function recordedUsageOf(record: JsonObject): {
  * A row's usage as ATIF metrics, by the ATIF specification's OpenCode formula (Cross-Provider Token Normalization):
  * the store's disjoint buckets add up to ATIF's inclusive input and output. The store's zero is ATIF's absence for
  * the counts it always writes, and a usage of zeros alone is no usage; the tokens and the cost are each optional on
- * a row (2.6.7), so a cost without tokens is a cost alone.
+ * a row (2.7.0), so a cost without tokens is a cost alone.
  */
 export function metricsOf(
   tokens: MessageTokens | undefined,
@@ -987,7 +987,7 @@ export function idleRecords(entry: TrajectoryWithSteps): IdleEntry[] {
 }
 
 /**
- * Whether a model-switched row switches within one provider and model: the one switch 2.6.7 replays by its
+ * Whether a model-switched row switches within one provider and model: the one switch 2.7.0 replays by its
  * variants (an effort note where the session resumes on that model and both variants are ones it knows, absent,
  * default, persistent or a named effort, else nothing; modelSwitched in runner/to-llm-message.ts), where a switch
  * of provider or model replays as nothing.
@@ -1005,7 +1005,7 @@ export function switchesWithinModel(data: JsonObject): boolean {
 
 /** Why a model-switched row within one provider and model is refused, after its subject (the message, the row). */
 export const WITHIN_MODEL_SWITCH =
-  "switches within one provider and model, which 2.6.7 replays as an effort note where the session resumes on that model and both variants are ones it knows; this plug-in has no step for the note";
+  "switches within one provider and model, which 2.7.0 replays as a system message carrying an effort part where the session resumes on that model and both variants are ones it knows; this plug-in has no step for the note";
 
 /**
  * Every message row id the trajectory's records spell, an empty one included, in the order the writer inserts the
@@ -1103,7 +1103,7 @@ function dialectOf(id: string): DialectName {
 }
 
 /**
- * The wire a model string runs through. Measured on 2.6.7 with one fenced build per family, and the catalog row the
+ * The wire a model string runs through. Measured on 2.6.7 and again on 2.7.0 with one fenced build per family, and the catalog row the
  * binary carries for the endpoint routes the same way: claude under Messages, gpt-5 and later, grok and mai under
  * Responses, gemini and the gpt-3 and gpt-4 ids under Chat Completions.
  *

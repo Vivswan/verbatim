@@ -347,7 +347,7 @@ function rowData(
   return Object.fromEntries([...rendered, ...own]);
 }
 
-// A column the store binds to nothing, as the record read it, a null included where 2.6.7 declares the column
+// A column the store binds to nothing, as the record read it, a null included where 2.7.0 declares the column
 // nullable; the exemplar's value where the record has no such key, and null where neither has one.
 function recordedColumn<T extends string | number | null>(
   kept: JsonObject,
@@ -384,7 +384,7 @@ function text(step: Step): string {
 
 // An attachment in the store's inline form, its bytes from the blobs. The record the reader kept for this very
 // attachment (the same bytes, mime, and name) comes back as read, the bytes in their place and the source as the
-// row had it, whatever its type (2.6.7 admits a uri source beside inline bytes); another attachment is rendered
+// row had it, whatever its type (2.7.0 admits a uri source beside inline bytes); another attachment is rendered
 // from the part with an inline source.
 function attachment(
   part: MediaPart,
@@ -393,19 +393,22 @@ function attachment(
   where: string,
 ): Record<string, unknown> {
   const data = Buffer.from(attachmentBytes(part, blobs, where)).toString("base64");
-  const fresh = {
-    data,
+
+  return overStored(kept ?? {}, { data, ...attachmentFields(part, kept) }, FILE_KEYS);
+}
+
+// The fields a file row names an attachment by: its mime, the source the reader kept, else inline, and its name.
+function attachmentFields(part: MediaPart, kept: JsonObject | undefined): Record<string, unknown> {
+  return {
     mime: part.source.media_type,
     source: isJsonObject(kept?.source) ? kept.source : { type: "inline" },
     ...(part.source.filename === undefined ? {} : { name: part.source.filename }),
   };
-
-  return overStored(kept ?? {}, fresh, FILE_KEYS);
 }
 
 // The call's state: as its record read it, for the call the record read; else rendered from the ATIF alone,
 // its status, input, text result, and error. A streaming state keeps the input text the record read (the walk
-// refused an object beside it); a running state carries metadata (2.6.7), the record's or an empty one.
+// refused an object beside it); a running state carries metadata (2.7.0), the record's or an empty one.
 function toolState(call: Call): Record<string, unknown> {
   const { outcome, status, input, state, unchanged } = call;
   if (unchanged) return state;
@@ -437,7 +440,7 @@ function toolTime(action: Action, recorded: unknown, fallback: number): Record<s
 
 // A call's row data written over the record's while the call is the one the record read (its native replay
 // data, its executed flag as the row had it, its state and times as read where they stand); an edited call is
-// rendered from the ATIF alone, its executed flag the exemplar's as for a call from elsewhere (2.6.7 has the flag
+// rendered from the ATIF alone, its executed flag the exemplar's as for a call from elsewhere (2.7.0 has the flag
 // optional).
 function toolData(
   action: Action,
@@ -489,7 +492,7 @@ function inlineAsRead(record: JsonObject, identities: readonly JsonObject[]): bo
 }
 
 // Whether parts are the items their row held inline (each placed by an inline index), so the row's own content
-// list is theirs; parts from rows leave it empty, as 2.6.7 writes it beside rows.
+// list is theirs; parts from rows leave it empty, as 2.7.0 writes it beside rows.
 function placedInline(identities: readonly JsonObject[]): boolean {
   return (
     identities.length > 0 &&
@@ -548,7 +551,7 @@ function partData(
 
 // A part row's times. A part is created before its call runs, so the recorded creation stands while it precedes
 // the action's start and follows a start edited to before it; the recorded update stands while the call's end is
-// the one the row recorded (the harness stamps the column apart from the completion mark, 2.6.7), and follows an
+// the one the row recorded (the harness stamps the column apart from the completion mark, 2.7.0), and follows an
 // edited end.
 function partTimes(
   identity: JsonObject,
@@ -603,7 +606,7 @@ function partRows(
   return rows;
 }
 
-// A step's row's time columns as read while the step names a start that is the instant its data read (2.6.7
+// A step's row's time columns as read while the step names a start that is the instant its data read (2.7.0
 // writes the creation column as the data's instant on insert and on both creation rewrites, and a fork copies
 // it; projector.ts); an edited or absent start moves the creation and floors the update at it, as a part row's does.
 function stepTimes(record: JsonObject, start: Timestamp | undefined, created: number): RowTimes {
@@ -720,7 +723,7 @@ function callOf(action: Action, where: string): Call {
   return { stored, state, outcome, status, input, unchanged };
 }
 // The call's executed flag as the row carries it: the record's while the call is the one the record read, else
-// the exemplar's as for a call from elsewhere (2.6.7 has the flag optional).
+// the exemplar's as for a call from elsewhere (2.7.0 has the flag optional).
 function executedFlag(stored: JsonObject | undefined, exemplar: JsonObject): boolean | undefined {
   const flag = stored === undefined ? (exemplar.executed ?? false) : stored.executed;
 
@@ -763,7 +766,7 @@ export function callInput(action: Action, where: string): Pick<Call, "status" | 
 }
 
 // A user row's data over the row's: the attachments in the step's order, each over the record it takes
-// (attachmentPlacements), and the `files` list only where the step has some or the row had one (2.6.7 has it
+// (attachmentPlacements), and the `files` list only where the step has some or the row had one (2.7.0 has it
 // optional).
 function userData(
   step: Step,
@@ -835,7 +838,7 @@ function errorData(step: Step, recorded: unknown, where: string): JsonObject | u
 // A row's usage, cost then tokens: the record's own, each where the row carried one, while the step's metrics are
 // what that usage reads as (usageAsRead: the carried counts, or none beside a usage of zeros or none), so a cost
 // without tokens or a usage of zeros comes back as it was; else from the step's metrics, and none for a step with
-// none (2.6.7 has both optional).
+// none (2.7.0 has both optional).
 function usageData(step: Step, record: JsonObject): Record<string, unknown> {
   const read = recordedUsageOf(record);
   if (usageAsRead(step)) {
@@ -874,8 +877,8 @@ function responseAsRead(
 
 // An assistant row's data, in the row's key order where it had one, and whether the row is still the response it
 // read; the keys bound to the response as read go with a changed one. A step on the finish its row had keeps the
-// raw finish as read (2.6.7 has both optional); an edited finish takes the raw word. The row's `content` stands
-// while the parts are the items it held inline, and empties once they take rows, as 2.6.7 writes it.
+// raw finish as read (2.7.0 has both optional); an edited finish takes the raw word. The row's `content` stands
+// while the parts are the items it held inline, and empties once they take rows, as 2.7.0 writes it.
 function assistantData(
   step: Step,
   record: JsonObject,
@@ -915,7 +918,61 @@ function assistantData(
   };
 }
 
-// A compaction row in the state the step's outcome names (2.6.7), in the row's key order where it had one:
+/**
+ * The fields of a compaction row the derive keeps with the summary: all of them while the step's summary is the
+ * row's, else the row less the credential and native data, which belong to the summary the row recorded (the
+ * writer's own rule, shared with the derive).
+ */
+export function compactionRetained(step: Step, record: JsonObject): JsonObject {
+  const read = rowFields(record);
+
+  return step.compaction?.summary === read.summary ? read : omit(read, COMPACTION_BOUND);
+}
+
+/**
+ * A step as the row the recent part of a checkpoint reads (recent-text.ts messageToText): a person's text, skills
+ * and attachments as the row holds them, a response's parts as their rows hold them, a compaction its kind alone.
+ * The identity a row's columns carry is not among what the recent part reads, so none is minted.
+ */
+export function recentRow(
+  step: Step,
+  record: JsonObject,
+  profile: Profile,
+  where: string,
+): Record<string, unknown> {
+  const kind = stepKind(step, where);
+  if (kind === "user") {
+    // The recent part names an attachment by its fields alone, so its bytes are never read.
+    const files = attachmentPlacements(step).map(({ part, kept }) =>
+      attachmentFields(part, kept?.record),
+    );
+
+    return {
+      type: "user",
+      text: text(step),
+      ...(record.skills === undefined ? {} : { skills: record.skills }),
+      ...(files.length === 0 ? {} : { files }),
+    };
+  }
+  if (kind === "agent") {
+    namedActions(step, where);
+    const content = partPlacements(step).map(({ part, slot, action, call }) =>
+      partData(
+        part,
+        action,
+        profile,
+        0,
+        action === undefined ? `${where}.content[${slot}]` : `${where}.actions[${call}]`,
+      ),
+    );
+
+    return { type: "assistant", content };
+  }
+
+  return { type: "compaction" };
+}
+
+// A compaction row in the state the step's outcome names (2.7.0), in the row's key order where it had one:
 // running holds the summary so far and no usage, completed the summary with the model, credential, and native
 // data its row kept and the usage, failed the error and the usage; the row's metadata comes back as read in every
 // state, and a field of another state never does.
@@ -931,8 +988,7 @@ function compactionData(
   const errored = errorData(step, error, where);
   const summary = step.compaction?.summary;
   const reason = step.compaction?.trigger ?? "auto";
-  // The credential and native data belong to the summary the row recorded; an edited summary takes neither.
-  const stored = summary === read.summary ? read : omit(read, COMPACTION_BOUND);
+  const stored = compactionRetained(step, record);
   const completedOnly = Object.fromEntries(
     Object.entries({ model, credentialID: stored.credentialID, native: stored.native }).filter(
       ([, value]) => value !== undefined,
@@ -1062,7 +1118,7 @@ function recordedUsage(value: unknown): SessionUsage | undefined {
 
 // The session row's usage columns: the ones it had, moved by what the steps' usage changed since the rows were
 // read (the messages' usage as read, a deleted step's included, against the steps' now; a forked session's
-// columns start at zero while its copied messages carry theirs, 2.6.7, so the columns are no sum of the steps),
+// columns start at zero while its copied messages carry theirs, 2.7.0, so the columns are no sum of the steps),
 // never below zero, since the harness counts up alone; the steps' sum alone for a session from elsewhere.
 function sessionUsage(steps: readonly Step[], record: JsonObject): SessionUsage {
   const now = sumUsage(steps);
@@ -1080,7 +1136,7 @@ function sessionUsage(steps: readonly Step[], record: JsonObject): SessionUsage 
   ) as unknown as SessionUsage;
 }
 
-// The session's model as the row spells it: the record's whole, as read (its variant included, 2.6.7), while the
+// The session's model as the row spells it: the record's whole, as read (its variant included, 2.7.0), while the
 // agent's model is the one it read, else the agent's alone.
 function sessionModel(
   model: ModelMetadata,

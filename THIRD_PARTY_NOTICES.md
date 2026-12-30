@@ -351,10 +351,10 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `@effect/platform-node-shared`                      | 4.1.0              | MIT           |
 | `@effect/sql-sqlite-node`                           | 4.1.0              | MIT           |
 | `@nodable/entities`                                 | 3.1.0              | MIT           |
-| `@opencode/ai`                                      | 2.6.7              | MIT           |
-| `@opencode/core`                                    | 2.6.7              | MIT           |
-| `@opencode/schema`                                  | 2.6.7              | MIT           |
-| `@opencode/util`                                    | 2.6.7              | MIT           |
+| `@opencode/ai`                                      | 2.7.0              | MIT           |
+| `@opencode/core`                                    | 2.7.0              | MIT           |
+| `@opencode/schema`                                  | 2.7.0              | MIT           |
+| `@opencode/util`                                    | 2.7.0              | MIT           |
 | `@sec-ant/readable-stream`                          | 0.4.1              | MIT           |
 | `@silvia-odwyer/photon-node`                        | 0.3.4              | Apache-2.0    |
 | `@sindresorhus/is`                                  | 4.6.0              | MIT           |
@@ -592,21 +592,21 @@ SOFTWARE.
 
 The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@nodable/entities/v/3.1.0.
 
-### @opencode/ai 2.6.7
+### @opencode/ai 2.7.0
 
-The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/ai/v/2.6.7.
+The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/ai/v/2.7.0.
 
-### @opencode/core 2.6.7
+### @opencode/core 2.7.0
 
-The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/core/v/2.6.7.
+The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/core/v/2.7.0.
 
-### @opencode/schema 2.6.7
+### @opencode/schema 2.7.0
 
-The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/schema/v/2.6.7.
+The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/schema/v/2.7.0.
 
-### @opencode/util 2.6.7
+### @opencode/util 2.7.0
 
-The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/util/v/2.6.7.
+The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/util/v/2.7.0.
 
 ### @sec-ant/readable-stream 0.4.1
 

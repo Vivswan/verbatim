@@ -41,7 +41,7 @@ test("every row kind of the probe session comes back blanked, with the schema be
       id: null,
       directory: null,
       title: null,
-      version: "2.6.7",
+      version: "2.7.0",
       idle_outcome: "succeeded",
     });
     expect(found.project).toMatchObject({

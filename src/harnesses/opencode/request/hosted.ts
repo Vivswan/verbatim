@@ -1,4 +1,4 @@
-// The provider items a Responses result replays as, declared as @opencode/ai 2.6.7 declares them with effect's
+// The provider items a Responses result replays as, declared as @opencode/ai 2.7.0 declares them with effect's
 // Schema: the protocol's HostedToolItem (dist/protocols/open-responses.js lines 64 to 100: web_search_call,
 // file_search_call, code_interpreter_call, mcp_call) and the OpenAI adapter's own union (dist/protocols/
 // openai-responses.js lines 62 to 100: the four persistent-reasoning items, the four video items, computer_call,

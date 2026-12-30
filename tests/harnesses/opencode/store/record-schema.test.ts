@@ -93,10 +93,10 @@ test("every record the reader emits for the fixture passes its kind's schema, a 
   ]);
 });
 
-// Shapes 2.6.7 writes that the fixture's rows do not show: a call's error with what the provider gave, an
+// Shapes 2.7.0 writes that the fixture's rows do not show: a call's error with what the provider gave, an
 // attachment read through a media reference (its bytes' digest under `data` as for inline bytes, the reference
 // beside it until the walk names it), and a row's parts held inline.
-test("the shapes 2.6.7 writes past the fixture's pass their kind's schema", async () => {
+test("the shapes 2.7.0 writes past the fixture's pass their kind's schema", async () => {
   const document = await fixtureDocument();
   const [entry] = document.trajectory.trajectories;
   const steps = entry?.steps ?? [];
@@ -167,8 +167,8 @@ test("a record off the reader's shape fails with the schema's first error as the
     const { model: _model, cost: _cost, tokens: _tokens, ...bare } = compaction;
     const cases: readonly [RecordKind, JsonObject, string][] = [
       ["session", { ...session, metadata: { a: 1 } }, "/metadata must be string,null"],
-      // Every root is closed to the keys the reader writes: a user row carries no usage (2.6.7 User), a session
-      // record no key past its columns and the reader's additions, an assistant row no key past 2.6.7's.
+      // Every root is closed to the keys the reader writes: a user row carries no usage (2.7.0 User), a session
+      // record no key past its columns and the reader's additions, an assistant row no key past 2.7.0's.
       ["user", { ...user, cost: 3, tokens: {} }, "/ must NOT have additional properties"],
       ["session", { ...session, extra: 1 }, "/ must NOT have additional properties"],
       ["assistant", { ...assistant, cost_usd: 1 }, "/ must NOT have additional properties"],
@@ -177,7 +177,7 @@ test("a record off the reader's shape fails with the schema's first error as the
         { ...idled, idle: [{ ...(idled.idle as JsonObject[])[0], extra: 1 }] },
         "/idle/0 must NOT have additional properties",
       ],
-      // The objects within a record are closed to their 2.6.7 keys: a file source is inline or a uri, a mention a
+      // The objects within a record are closed to their 2.7.0 keys: a file source is inline or a uri, a mention a
       // span, a retry an attempt with its error, a snapshot its ids and files.
       [
         "user",
@@ -231,7 +231,7 @@ test("a record off the reader's shape fails with the schema's first error as the
         { ordinal: 1, time_created: 1, type: "text", text: "t" },
         "/ must have required property 'time_updated'",
       ],
-      // A stored result is one item or more, completed or beside an error (2.6.7 NonEmptyArray).
+      // A stored result is one item or more, completed or beside an error (2.7.0 NonEmptyArray).
       [
         "tool",
         { ...tool, state: { status: "completed", input: {}, content: [] } },
@@ -253,7 +253,7 @@ test("a record off the reader's shape fails with the schema's first error as the
         '/content/0 value of tag "type" must be in oneOf',
       ],
       // An attachment's `data` is its bytes' digest, the reader's spelling for inline bytes and for a resolved
-      // media reference alike: the bytes themselves, a reference with no digest, or a reference off 2.6.7's
+      // media reference alike: the bytes themselves, a reference with no digest, or a reference off 2.7.0's
       // grammar is no record the reader wrote.
       ["user", { ...user, files: [{ ...file, data: PIXEL }] }, "/files/0/data must match pattern"],
       [
@@ -266,7 +266,7 @@ test("a record off the reader's shape fails with the schema's first error as the
         { ...user, files: [{ ...file, data: DIGEST, uri: "file:///dot.png" }] },
         "/files/0/uri must match pattern",
       ],
-      // A call's error is the session error 2.6.7 records: its status an HTTP one, its keys those alone.
+      // A call's error is the session error 2.7.0 records: its status an HTTP one, its keys those alone.
       [
         "tool",
         { ...tool, state: { status: "error", input: {}, error: { ...errored, status: 42 } } },
@@ -277,7 +277,7 @@ test("a record off the reader's shape fails with the schema's first error as the
         { ...tool, state: { status: "error", input: {}, error: { ...errored, code: "x" } } },
         "/state/error must NOT have additional properties",
       ],
-      // An inline item is one of the three parts 2.6.7 holds, with that part's keys.
+      // An inline item is one of the three parts 2.7.0 holds, with that part's keys.
       [
         "assistant",
         { ...assistant, parts: 1, content: [{ type: "tool" }] },
@@ -288,7 +288,7 @@ test("a record off the reader's shape fails with the schema's first error as the
         { ...assistant, parts: 1, content: [{ type: "file", uri: "x" }] },
         '/content/0 value of tag "type" must be in oneOf',
       ],
-      // A running compaction row holds the summary so far and no usage (2.6.7 CompactionRunning).
+      // A running compaction row holds the summary so far and no usage (2.7.0 CompactionRunning).
       [
         "compaction",
         { ...bare, status: "running", summary: "", cost: 3 },

@@ -589,7 +589,7 @@ function userCases(document: SessionDocument, at: number, index: number, step: S
   cases.push(
     images.length > 0 ? arranged("image deleted", texts) : arranged("image appended", withImage),
   );
-  // The store holds an attachment of any mime (2.6.7), each read back as the kind its mime names: a text file, a
+  // The store holds an attachment of any mime (2.7.0), each read back as the kind its mime names: a text file, a
   // sound, and a clip appended come back as the document, audio, and video parts they are, and the store fills a
   // document's size from its bytes as it does an image's.
   const note = new Uint8Array(Buffer.from("a note\n"));
@@ -630,7 +630,7 @@ function userCases(document: SessionDocument, at: number, index: number, step: S
     attached("video attachment appended", "video", "video/mp4"),
     attached("document attachment appended without its size", "document", "application/pdf", false),
   );
-  // The store's attachment name is optional (2.6.7), so an image without a filename comes back without one.
+  // The store's attachment name is optional (2.7.0), so an image without a filename comes back without one.
   cases.push(
     arranged(
       "image filename deleted",
@@ -1040,7 +1040,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     };
   };
   const withStatus = (step: Step, status: string): Step => withRecord(step, { status });
-  // A running compaction row holds the summary so far and no usage, model, credential, or native data (2.6.7),
+  // A running compaction row holds the summary so far and no usage, model, credential, or native data (2.7.0),
   // so a completed record restated as running sheds those keys with the status; one keeping them is a shape off
   // the reader's, which record-schema.test.ts and retained.test.ts pin.
   const asRunning = (step: Step): Step => {
@@ -1117,7 +1117,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
       edited(shape.agent, (step) => withFirstAction(step, (action) => ({ ...action, output: [] }))),
       [firstCall, `${agent}.content[${shape.marker}]`],
     ),
-    // The store holds a running call with its metadata (2.6.7): a record naming the state without it is no state
+    // The store holds a running call with its metadata (2.7.0): a record naming the state without it is no state
     // the store holds, so the call is as unanswered as one with no record.
     named(
       `${agent} call left running as read without metadata`,

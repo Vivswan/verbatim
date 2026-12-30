@@ -3,7 +3,7 @@
 // hand-authored coverage document reaching every object the record schema declares that the other two do not),
 // each given an extra key, an empty map in its place, and a value of another type, and the walk's first pass must
 // name the mutation by the object's path, one above it, or the planted key's own, nothing on a second pass. The
-// objects 2.6.7 leaves free are the exception, each with the mutations that are values there: the walk names
+// objects 2.7.0 leaves free are the exception, each with the mutations that are values there: the walk names
 // nothing, and the record reads back with the planted value. Where the ATIF field is the truth (a call's input,
 // the baseline its arguments are judged by; a data part's record, a copy of its data; an assistant row's inline
 // list, replay data the parts' own records outrank), a planted value is named or comes back as the store's own.
@@ -59,7 +59,7 @@ setDefaultTimeout(STORE_CAP);
 const EXTRA = "an extra key";
 const EMPTY = "an empty map in place of the object";
 const ANOTHER = "a value of another type in place of the object";
-// The objects 2.6.7 leaves free, by the key they sit under, with the mutations that are values there: a row's
+// The objects 2.7.0 leaves free, by the key they sit under, with the mutations that are values there: a row's
 // metadata and native replay data (records of anything), a durable call's data (any JSON), and a snapshot whose
 // keys are each optional.
 const FREE: Readonly<Record<string, readonly string[]>> = {
@@ -83,7 +83,7 @@ const C1 = "msg_example0000000000000000c1";
 const C2 = "msg_example0000000000000000c2";
 const CHILD2 = "msg_example00000000000000child2";
 const MENTION = { start: 0, end: 8, text: "@explore" };
-// The error a provider leaves with what it said (2.6.7 session-error.ts), the one shape with a response body.
+// The error a provider leaves with what it said (2.7.0 session-error.ts), the one shape with a response body.
 const OVERLOADED = {
   type: "overloaded",
   message: "retry",
@@ -215,7 +215,7 @@ function dataOf(row: Row): JsonObject {
   return row.data as JsonObject;
 }
 
-// The fixture's rows with every row shape 2.6.7 writes that the fixture and the foreign document lack, hand
+// The fixture's rows with every row shape 2.7.0 writes that the fixture and the foreign document lack, hand
 // authored: a reasoning row with time and native data; a prompt with metadata, mentions, and a file from a uri;
 // an idle row with metadata and an error; a response with metadata, a snapshot, native data, and a retry; calls
 // with native data, running, and streaming; compactions running and completed; a text row with native data; and

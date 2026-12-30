@@ -1,4 +1,4 @@
-// The retained records against the 2.6.7 row shapes and the writer's reuse of them: an assistant row's inline
+// The retained records against the 2.7.0 row shapes and the writer's reuse of them: an assistant row's inline
 // items held to the part union and reused only while they are the step's parts, a usage on a row kind without
 // one, a call's error as the provider gave it, the reader's own copies of what a record shares with the
 // trajectory, and the walk's one pass over a compaction that empties and a call doomed by its name.
@@ -74,7 +74,7 @@ const RESPONSE_BOUND = {
   snapshot: { start: "snap_1" },
   retry: { attempt: 1, at: 1736935202000, error: { type: "x", message: "m" } },
 };
-// The error a rate-limited provider leaves on a call (2.6.7 session-error.ts), past the type and message.
+// The error a rate-limited provider leaves on a call (2.7.0 session-error.ts), past the type and message.
 const RATE_LIMITED = {
   type: "rate_limit",
   message: "retry",
@@ -168,7 +168,7 @@ async function refusedPaths(document: SessionDocument, home: string): Promise<st
   return (thrown as UnsupportedFieldsError).paths;
 }
 
-// The fixture rows with the first response's parts moved into its row's own content, as 2.6.7 writes a message
+// The fixture rows with the first response's parts moved into its row's own content, as 2.7.0 writes a message
 // with part rows off.
 function inlineRows(extra: JsonObject = {}): RowsFixture {
   const rows = fixture<RowsFixture>("session.json");
@@ -192,7 +192,7 @@ function emptiedFirstResponse(document: SessionDocument, content: JsonObject[]):
   });
 }
 
-test("an inline item off the 2.6.7 part union takes the record whole, and the step less it writes and reads back empty", async () => {
+test("an inline item off the 2.7.0 part union takes the record whole, and the step less it writes and reads back empty", async () => {
   const given = emptiedFirstResponse(await fixtureDocument(), [{ type: "tool" }]);
   const at = rootSteps(given).findIndex(stepWithId(A1));
   const { paths, reduced } = onePass(given, "inline item off the union");
@@ -800,7 +800,7 @@ test("a key inside the header's harness goes by its path, and a harness that is 
     };
   };
   const namespace = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`;
-  const extra = withHarness({ name: "opencode", version: "2.6.7", extra: 1 });
+  const extra = withHarness({ name: "opencode", version: "2.7.0", extra: 1 });
   const { paths, reduced } = onePass(extra, "harness extra key");
   expect(paths).toEqual([`${namespace}.harness.extra`]);
   await inScratch("harness-extra", async (root) => {
@@ -815,7 +815,7 @@ test("a key inside the header's harness goes by its path, and a harness that is 
       back.trajectory.trajectories[0]?.trajectory.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
     expect(isJsonObject(payload) ? payload.harness : undefined).toEqual({
       name: "opencode",
-      version: "2.6.7",
+      version: "2.7.0",
     });
   });
   expect(onePass(withHarness("bad"), "harness no record").paths).toEqual([`${namespace}.harness`]);
@@ -824,7 +824,7 @@ test("a key inside the header's harness goes by its path, and a harness that is 
   const others: JsonValue[] = [
     {},
     { name: "opencode" },
-    { name: { extra: 1 }, version: "2.6.7" },
+    { name: { extra: 1 }, version: "2.7.0" },
     { name: "opencode", version: 2 },
     { name: "other", version: "2.6.7" },
   ];
@@ -868,7 +868,7 @@ test("a header record off the schema beside a harness name the store's text cann
             extensions: {
               [VERBATIM_EXTENSION_NAMESPACE]: {
                 ...own,
-                harness: { name: "opencode\ud800", version: "2.6.7" },
+                harness: { name: "opencode\ud800", version: "2.7.0" },
                 record: { ...record, metadata: { bad: 1 } },
               },
             },

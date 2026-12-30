@@ -119,7 +119,7 @@ interface Attachment {
   readonly record: JsonObject;
 }
 
-// An attachment's bytes: inline as base64, or under a media reference to the store's blob directory (2.6.7 keeps
+// An attachment's bytes: inline as base64, or under a media reference to the store's blob directory (2.7.0 keeps
 // a file's bytes at <data>/blobs/<sha256 hex> and names them `media:<hex>`); a reference whose blob file the store
 // lacks is refused by name, since no row says what the bytes were.
 function fileBytes(file: UserFile, store: StoreReader): Uint8Array {
@@ -170,7 +170,7 @@ function attachmentOf(
 }
 
 // The row's data rides under the record in its key order, each attachment as its record, so the writer puts an
-// unchanged row back as it was; a row without a `files` list (2.6.7 has it optional) keeps none.
+// unchanged row back as it was; a row without a `files` list (2.7.0 has it optional) keeps none.
 function userStep(row: MessageRow, blobs: Map<Sha256Urn, Uint8Array>, store: StoreReader): Step {
   const data = JSON.parse(row.data) as UserMessageData;
   const attachments = (data.files ?? []).map((file) => attachmentOf(file, blobs, store));
@@ -268,7 +268,7 @@ function partsOf(items: readonly PartItem[]): AssistantParts {
   return { content, actions };
 }
 
-// A message's parts: its part rows, or, where it has none, the items its own `content` holds (2.6.7 writes a
+// A message's parts: its part rows, or, where it has none, the items its own `content` holds (2.7.0 writes a
 // message so with part rows off, and keeps one an older store wrote), each marked by its index there in place of
 // a row's ordinal, so the writer puts an unchanged row back with them in place and gives an edited one part rows.
 function assistantParts(rows: readonly PartRow[], inline: readonly JsonObject[]): AssistantParts {
@@ -298,13 +298,13 @@ function stepError(error: JsonObject): { code?: string; message: string } {
   return typeof error.type === "string" ? { code: error.type, message } : { message };
 }
 
-// A message's inline items, each a part 2.6.7 writes (InlineItem) before the reader takes it by its type; the
-// list, an item off the union, and inline items beside part rows (2.6.7 appends an older store's after the rows)
+// A message's inline items, each a part 2.7.0 writes (InlineItem) before the reader takes it by its type; the
+// list, an item off the union, and inline items beside part rows (2.7.0 appends an older store's after the rows)
 // are each refused naming the message, never read as a data part or crashed on.
 function inlineItems(row: MessageRow, content: unknown, rows: number): readonly JsonObject[] {
   if (!Array.isArray(content)) {
     throw new Error(
-      `message ${row.id} holds no list of inline items under content (2.6.7 writes one, empty where the parts are rows)`,
+      `message ${row.id} holds no list of inline items under content (2.7.0 writes one, empty where the parts are rows)`,
     );
   }
   if (rows > 0 && content.length > 0) {
@@ -316,7 +316,7 @@ function inlineItems(row: MessageRow, content: unknown, rows: number): readonly 
     const fault = inlineItemFault(item);
     if (fault !== undefined) {
       throw new Error(
-        `message ${row.id} holds an inline item at content[${index}] that is no 2.6.7 part (${fault}); this plug-in reads a text, a reasoning, or a tool with its state and time`,
+        `message ${row.id} holds an inline item at content[${index}] that is no 2.7.0 part (${fault}); this plug-in reads a text, a reasoning, or a tool with its state and time`,
       );
     }
   }
@@ -374,7 +374,7 @@ function compactionStep(row: MessageRow): Step {
   return { ...step, extensions: ext({ ...rowIdentity(row), ...(data as unknown as JsonObject) }) };
 }
 
-// The usage the session's message rows carry, summed as the session's columns count it (2.6.7 adds each settled
+// The usage the session's message rows carry, summed as the session's columns count it (2.7.0 adds each settled
 // message's tokens and cost), so the writer can move the columns by what a step's usage changed.
 function messagesUsage(rows: readonly MessageRow[]): JsonObject {
   const total = {
@@ -403,7 +403,7 @@ function messagesUsage(rows: readonly MessageRow[]): JsonObject {
 
 // A turn row's record: the row's identity and data; a model-switched row carries its type, since an idle row is
 // the kind the list is named for. A switch within one provider and model (switchesWithinModel, the walk's rule
-// too) is refused as the kinds not read are: 2.6.7 replays it as an effort note this plug-in does not derive,
+// too) is refused as the kinds not read are: 2.7.0 replays it as a system message with an effort part this plug-in does not derive,
 // where a switch of provider or model replays as nothing.
 function turnRowRecord(row: MessageRow): JsonObject {
   const data = JSON.parse(row.data) as JsonObject;
@@ -464,8 +464,8 @@ function trajectoryOf(
   const { id, parent_id, directory, title, version, model, time_created, ...rest } = row;
   const parsedModel = model === null ? undefined : (JSON.parse(model) as JsonObject);
   const sequence = store.sequence(id);
-  // The row's model whole (its variant included, 2.6.7), so the writer can tell an agent model still the row's;
-  // its usage columns as read, since a fork's are no sum of its steps (2.6.7 starts them at zero).
+  // The row's model whole (its variant included, 2.7.0), so the writer can tell an agent model still the row's;
+  // its usage columns as read, since a fork's are no sum of its steps (2.7.0 starts them at zero).
   const record: JsonObject = {
     ...rest,
     ...(parsedModel === undefined ? {} : { model: parsedModel }),

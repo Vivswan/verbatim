@@ -637,7 +637,7 @@ test(
   STORE_CAP,
 );
 
-// 2.6.7 may store a user file as a reference to its blob directory (media:<sha256>, the bytes at <data>/blobs/<hash>):
+// 2.7.0 may store a user file as a reference to its blob directory (media:<sha256>, the bytes at <data>/blobs/<hash>):
 // the reader takes the bytes from that file, the reference stays under the record and is refused by its path (its
 // store behavior in a default run is unmeasured), and a reference without its blob file is refused by name.
 // Builds or writes the fixture store.

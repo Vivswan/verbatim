@@ -1,4 +1,4 @@
-// The probe suite in the harness's own vocabulary: every tool call names a tool the 2.6.7 request lists under the
+// The probe suite in the harness's own vocabulary: every tool call names a tool the 2.7.0 request lists under the
 // model and spells its arguments as that tool's schema does, file paths are absolute through the workspace
 // placeholder, the compaction is answered with the template the harness checks, and the two members differ in the
 // placement text the prompt quotes. A wrong name runs under a repair note, a wrong key fails as invalid arguments, a
@@ -16,7 +16,7 @@ import type {
 } from "../../../../src/profile/probe/runner/records.ts";
 import { PROBE_MODEL } from "../../../../src/profile/store/records.ts";
 
-// The tool names and required keys as the 2.6.7 request lists them, and the headings of its compaction template,
+// The tool names and required keys as the 2.7.0 request lists them, and the headings of its compaction template,
 // copied from the probe's evidence: the test guards the probe against a renamed tool, a wrong key, or a dropped
 // heading, not against the harness changing them.
 const TOOLS: Readonly<Record<string, readonly string[]>> = {

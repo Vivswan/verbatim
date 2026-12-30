@@ -2,7 +2,7 @@
 // buckets to ATIF's inclusive counts; a reader or writer that passed a bucket through unchanged would still round
 // trip, and misreport every step with cached input or reasoning. The wire a model string takes follows two
 // external facts the source cannot express: the routes the endpoint serves each family under (measured by one
-// fenced build per family and the host's own route table), and 2.6.7's tool gating by the id (tool/model-policy.ts).
+// fenced build per family and the host's own route table), and 2.7.0's tool gating by the id (tool/model-policy.ts).
 
 import { expect, test } from "bun:test";
 import { gunzipSync } from "node:zlib";

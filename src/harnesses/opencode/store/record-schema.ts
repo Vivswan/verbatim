@@ -1,10 +1,10 @@
 // The extension record the opencode reader keeps under verbatim's namespace, as one JSON Schema: a row's identity
 // and its `data` as the reader emits them, each definition the type of the same name in ../harness/records.ts (the row
-// shapes 2.6.7 declares). The walk validates every retained record against it before anything dereferences one,
+// shapes 2.7.0 declares). The walk validates every retained record against it before anything dereferences one,
 // so a record that is not the reader's shape is refused whole at its path, its error nearest the value's own shape
 // (src/shared/ajv.ts) the reason.
 //
-// Hand-written: @opencode/schema 2.6.7 types the API's objects (Session.Info, SessionMessage.User), not these records,
+// Hand-written: @opencode/schema 2.7.0 types the API's objects (Session.Info, SessionMessage.User), not these records,
 // which carry the row's columns (seq, time_created) and the reader's own keys; UserFile names the input it refuses.
 
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
@@ -19,10 +19,10 @@ export type RecordKind =
   "session" | "user" | "assistant" | "compaction" | "text" | "reasoning" | "tool";
 
 const NUMBER = { type: "number" } as const;
-/** The furthest instant in milliseconds a Date represents, either way; 2.6.7 decodes a message's, a part's, and a session's times into one. */
+/** The furthest instant in milliseconds a Date represents, either way; 2.7.0 decodes a message's, a part's, and a session's times into one. */
 export const INSTANT_LIMIT = 8640000000000000;
 // Such an instant: whole milliseconds within that range, so the reader's ISO spelling never throws past the
-// message's name. A project's times are plain counts (2.6.7 project.ts Project.Time, non-negative integers).
+// message's name. A project's times are plain counts (2.7.0 project.ts Project.Time, non-negative integers).
 const TIME = { type: "integer", minimum: -INSTANT_LIMIT, maximum: INSTANT_LIMIT } as const;
 const NULLABLE_TIME = {
   type: ["integer", "null"],
@@ -31,16 +31,16 @@ const NULLABLE_TIME = {
 } as const;
 const COUNT = { type: "integer", minimum: 0 } as const;
 const NULLABLE_COUNT = { type: ["integer", "null"], minimum: 0 } as const;
-// An integer column 2.6.7 declares without a bound this reader could establish.
+// An integer column 2.7.0 declares without a bound this reader could establish.
 const NULLABLE_INTEGER = { type: ["integer", "null"] } as const;
 const STRING = { type: "string" } as const;
-// The one open shape: the objects 2.6.7 leaves free (a row's metadata, native replay data, a durable call's
-// data, a call's input), which the writer gives back as read; every other object is closed to its 2.6.7 keys.
+// The one open shape: the objects 2.7.0 leaves free (a row's metadata, native replay data, a durable call's
+// data, a call's input), which the writer gives back as read; every other object is closed to its 2.7.0 keys.
 const OBJECT = { type: "object" } as const;
 const NULLABLE_STRING = { type: ["string", "null"] } as const;
 const NULLABLE_NUMBER = { type: ["number", "null"] } as const;
 // The bytes' digest the reader keeps under an attachment's `data`, the ATIF schema's own definition, and the media
-// reference 2.6.7 may store beside it (`media:` and the lowercase hex SHA-256, MEDIA_REF).
+// reference 2.7.0 may store beside it (`media:` and the lowercase hex SHA-256, MEDIA_REF).
 const SHA256_URN = commonDefs.$defs.Sha256Urn;
 const MEDIA_REFERENCE = { type: "string", pattern: MEDIA_REF.source } as const;
 
@@ -62,7 +62,7 @@ const PART_IDENTITY = {
     { required: ["inline"], not: { anyOf: ROW_IDENTITY.map((key) => ({ required: [key] })) } },
   ],
 } as const;
-// The three items of 2.6.7's part union (session-message.ts AssistantContent), each as a part row's data and as
+// The three items of 2.7.0's part union (session-message.ts AssistantContent), each as a part row's data and as
 // an item an assistant row holds inline where it has no part rows.
 const TEXT_ITEM = {
   properties: { type: { const: "text" }, text: STRING, native: OBJECT },
@@ -96,7 +96,7 @@ const MESSAGE_SHARED = {
   metadata: OBJECT,
   idle: { type: "array", items: { $ref: "#/$defs/IdleMessage" } },
 } as const;
-// What a compaction row carries in every state (2.6.7 CompactionBase), and the usage the settled states may.
+// What a compaction row carries in every state (2.7.0 CompactionBase), and the usage the settled states may.
 const COMPACTION_SHARED = {
   ...MESSAGE_SHARED,
   time: { $ref: "#/$defs/Created" },
@@ -156,7 +156,7 @@ export const RECORD_SCHEMA = {
       required: ["created"],
       additionalProperties: false,
     },
-    // Where a prompt's file came from (2.6.7 prompt.ts FileSource): inline, or a uri.
+    // Where a prompt's file came from (2.7.0 prompt.ts FileSource): inline, or a uri.
     FileSource: {
       type: "object",
       discriminator: { propertyName: "type" },
@@ -173,7 +173,7 @@ export const RECORD_SCHEMA = {
         },
       ],
     },
-    // An @-mention's span in the prompt (2.6.7 prompt.ts PromptMention).
+    // An @-mention's span in the prompt (2.7.0 prompt.ts PromptMention).
     Mention: {
       type: "object",
       properties: { start: NUMBER, end: NUMBER, text: STRING },
@@ -198,7 +198,7 @@ export const RECORD_SCHEMA = {
       additionalProperties: false,
     },
     // A turn row the reader hangs on the step before it: an idle row (how the turn ended), or the model-switched
-    // row 2.6.7 stores on a resume under another model, which carries its kind.
+    // row 2.7.0 stores on a resume under another model, which carries its kind.
     IdleMessage: {
       oneOf: [
         {
@@ -230,7 +230,7 @@ export const RECORD_SCHEMA = {
         },
       ],
     },
-    // A result's text declares type and text alone (2.6.7 tool.ts TextContent), unlike an assistant text's native.
+    // A result's text declares type and text alone (2.7.0 tool.ts TextContent), unlike an assistant text's native.
     ToolResultItem: {
       type: "object",
       discriminator: { propertyName: "type" },
@@ -247,7 +247,7 @@ export const RECORD_SCHEMA = {
         },
       ],
     },
-    // The error 2.6.7 records on a failed call (session-error.ts): its type and message, and the provider's status,
+    // The error 2.7.0 records on a failed call (session-error.ts): its type and message, and the provider's status,
     // response body, and retry delay where it gave them; the reader gives the type and message back and keeps
     // the rest under the record.
     SessionError: {
@@ -277,7 +277,7 @@ export const RECORD_SCHEMA = {
         { ...TOOL_ITEM, additionalProperties: false },
       ],
     },
-    // The four states 2.6.7 holds a call in (session-message.ts).
+    // The four states 2.7.0 holds a call in (session-message.ts).
     ToolState: {
       type: "object",
       discriminator: { propertyName: "status" },
@@ -298,7 +298,7 @@ export const RECORD_SCHEMA = {
           additionalProperties: false,
         },
         {
-          // A completed result is one item or more (2.6.7 NonEmptyArray), as is a failed call's where it has one.
+          // A completed result is one item or more (2.7.0 NonEmptyArray), as is a failed call's where it has one.
           properties: {
             status: { const: "completed" },
             input: OBJECT,
@@ -428,7 +428,7 @@ export const RECORD_SCHEMA = {
       ],
       additionalProperties: false,
     },
-    // A user row carries no usage and no model (2.6.7 User), so a key past these is another row's.
+    // A user row carries no usage and no model (2.7.0 User), so a key past these is another row's.
     user: {
       type: "object",
       properties: {
@@ -436,7 +436,7 @@ export const RECORD_SCHEMA = {
         time: { $ref: "#/$defs/Created" },
         text: STRING,
         files: { type: "array", items: { type: "object", $ref: "#/$defs/UserFile" } },
-        // The agents and skills @-mentioned in the prompt (2.6.7 prompt.ts).
+        // The agents and skills @-mentioned in the prompt (2.7.0 prompt.ts).
         agents: {
           type: "array",
           items: {
@@ -474,7 +474,7 @@ export const RECORD_SCHEMA = {
         model: { $ref: "#/$defs/MessageModel" },
         credentialID: STRING,
         content: { type: "array", items: { $ref: "#/$defs/InlineItem" } },
-        // The snapshot's ids and files are each optional (2.6.7), so an empty snapshot is a value.
+        // The snapshot's ids and files are each optional (2.7.0), so an empty snapshot is a value.
         snapshot: {
           type: "object",
           properties: { start: STRING, end: STRING, files: { type: "array", items: STRING } },
@@ -500,7 +500,7 @@ export const RECORD_SCHEMA = {
       required: [...MESSAGE_IDENTITY.required, "parts", "time", "agent", "model", "content"],
       additionalProperties: false,
     },
-    // A compaction row in one of its three states (2.6.7), told apart by the status word, each closed to that
+    // A compaction row in one of its three states (2.7.0), told apart by the status word, each closed to that
     // state's keys: running holds the summary so far and no usage, completed the summary with the model, credential,
     // and native data that wrote it and the usage, failed the error and the usage.
     compaction: {
@@ -586,7 +586,7 @@ export function isReasoningTime(time: unknown): boolean {
 }
 
 /**
- * Why an assistant row's inline item is no part 2.6.7 writes (`InlineItem`: a text, a reasoning, or a tool with its
+ * Why an assistant row's inline item is no part 2.7.0 writes (`InlineItem`: a text, a reasoning, or a tool with its
  * state and time), or nothing when it is one; the reader refuses such an item naming its message.
  */
 export function inlineItemFault(item: unknown): string | undefined {

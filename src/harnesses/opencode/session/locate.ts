@@ -13,7 +13,7 @@ import { BLOBS_DIR, type MessageModel } from "../harness/records.ts";
 import { databasePath, openStoreCopy, printLocation, sessionModelOf } from "./util.ts";
 
 const SESSION_BY_ID = "SELECT model FROM session_v2 WHERE id = ?";
-// The newest assistant message's model, the harness's next candidate when the row names none (2.6.7 session/store.ts
+// The newest assistant message's model, the harness's next candidate when the row names none (2.7.0 session/store.ts
 // lastModel), taken where a configured provider serves it (session/runner/model.ts).
 const NEWEST_ASSISTANT_MODEL =
   "SELECT json_extract(data, '$.model') AS model FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1";

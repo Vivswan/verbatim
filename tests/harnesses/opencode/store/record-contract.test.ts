@@ -180,7 +180,7 @@ test("a session usage column rides as read while the steps' usage is as read, a 
   expect(at(counted, column)).toBe(1004);
 });
 
-// An assistant row's inline items are held to the 2.6.7 union before the reader takes one by its type: a tool
+// An assistant row's inline items are held to the 2.7.0 union before the reader takes one by its type: a tool
 // item lacking its state, or an item of another type, is refused naming the message that holds it, never a plain
 // error or a data part.
 test("reader-inline: an inline tool item without its state, and an inline item of a type outside the union, are refused naming their message", async () => {
