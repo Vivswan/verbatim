@@ -1,6 +1,6 @@
-// The next-turn request derived from a trajectory: the probe's live request cloned from the profile, which
-// arrives with its slots filled, with only what varies by the placement's files and the trajectory recomputed by
-// rule. The skill listing and the instruction sections take the placement's files, the messages come from the
+// The next-turn request derived from a trajectory: the probe's live request cloned from the profile as built, its
+// slots filled here and its structure cut in the marked text, with only what varies by the placement's files and
+// the trajectory recomputed by rule. The skill listing and the instruction sections take the placement's files, the messages come from the
 // trajectory the way the store renders them, in the neutral parts the model's dialect renders, and under the
 // Messages dialect the last block carries the cache mark the harness puts there. A compaction, asked for or due at
 // the turn, follows 2.7.0's own rules (compaction.ts, recent-text.ts): the prompt measured by the last counted
@@ -9,6 +9,7 @@
 
 import {
   type Dirent,
+  existsSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -16,17 +17,25 @@ import {
   type Stats,
   statSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { SkillFile } from "@opencode/core/config/plugin/skill-file";
 import { PermissionPolicy } from "@opencode/core/permission/policy";
 import { kept as keptStored, messageToText } from "@opencode/core/session/recent-text";
 import { Permission } from "@opencode/schema/permission";
 import { FSUtil } from "@opencode/util/fs-util";
+import { containsDirectory, sameDirectory } from "@opencode/util/path";
 import { Option, Schema } from "effect";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, Trajectory, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
+import {
+  type FilledProfile,
+  fillProfile,
+  fillSpliced,
+  fillText,
+  type Splice,
+} from "../../../profile/measure/slots.ts";
 import type {
   LiveRequest,
   Profile,
@@ -41,7 +50,14 @@ import {
   type Request,
   withOrigins,
 } from "../../../request/records.ts";
-import { ancestorDirectories, repositoryRoot, within } from "../../../shared/fs.ts";
+import { runCollectedSync } from "../../../sandbox/process/util.ts";
+import {
+  ancestorDirectories,
+  GIT_MARKER,
+  type RepositoryMarker,
+  repositoryDirectories,
+  within,
+} from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
@@ -147,12 +163,16 @@ const SKILL_ENTRY =
   /<skill>\s*<id>([\s\S]*?)<\/id>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>\s*<\/skill>/g;
 const SKILL_FILE = "SKILL.md";
 const DATE_PREFIX = "Today's date: ";
+const WORKSPACE_ROOT_PREFIX = "Workspace root folder: ";
 // The instruction filenames, the block's shape and the size limit as the harness has them (instruction-discovery.ts
 // filenames and render, session/instructions.ts MAX_BYTES): those exports sit behind core's whole module graph, in
 // which jsonc-parser's CommonJS build requires paths the bundle does not carry, so the built CLI would not start.
 const INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
 const INSTRUCTIONS_PREFIX = "Instructions from: ";
 const INSTRUCTION_MAX_BYTES = 512 * 1024;
+// The marks a project is found by (project.ts Project.resolve), the first found walking up deciding.
+const HG_MARKER: RepositoryMarker = { name: ".hg" };
+const PROJECT_MARKERS: readonly RepositoryMarker[] = [GIT_MARKER, HG_MARKER];
 // Where 2.7.0 looks under the user home and up from the workspace (config/discovery.ts, config/plugin/skill.ts,
 // config/plugin/instruction.ts): the XDG config directory, the two compatibility trees, and the project folder; the
 // harness home holds the store alone.
@@ -249,11 +269,27 @@ interface Skill {
   readonly advertised: boolean;
 }
 
-/** One instruction file as the block lists it: its path under the claim, and its text. */
+/** One instruction file as the block lists it: its path under the name its root gives it, and its text. */
 interface InstructionFile {
   readonly path: string;
   readonly content: string;
 }
+
+/** Where an instruction file would be read, and the path the harness names it by. */
+interface InstructionCandidate {
+  readonly file: string;
+  readonly named: string;
+}
+
+/** The project the workspace sits in (project.ts Project.resolve): its directory on this host, the path the harness names it by, and the version control it is under, which the git line follows. */
+interface Project {
+  readonly root: string;
+  readonly named: string;
+  readonly vcs: "git" | "hg" | undefined;
+}
+
+/** The project's directory and version control, before naming. */
+type ProjectRoot = Pick<Project, "root" | "vcs">;
 
 /** The prompt's texts and the live body's tools: what the harness's character estimate counts beyond the messages. */
 interface Frame {
@@ -294,6 +330,15 @@ interface Entry {
   readonly step: number;
   readonly text: string;
   readonly input: boolean;
+}
+
+/** What a system block is regenerated from: the placement with its roots real, the project it sits in, the request's model, the session's rules, and every slot value. */
+interface Regenerated {
+  readonly placement: Placement;
+  readonly project: Project;
+  readonly model: string;
+  readonly policy: PermissionPolicy.Policy;
+  readonly slots: SlotValues;
 }
 
 // Date.toUTCString() spells the weekday, the month, and the padded day and year as toDateString() does, from the
@@ -396,9 +441,38 @@ function liveRequest(profile: Profile, kind: Turn["type"]): LiveRequest {
   return structuredClone(live);
 }
 
-// The project the harness places the workspace in: the nearest directory up from it holding a repository, else itself.
-function projectRootOf(workspace: string): string {
-  return repositoryRoot(workspace) ?? workspace;
+/** Every directory from `start` upward, nearest first, through `stop`, the stop compared as the harness compares directories (session/instructions.ts ancestors, sameDirectory). */
+function ancestorsThrough(start: string, stop: string): string[] {
+  const directories = ancestorDirectories(start);
+  const at = directories.findIndex((directory) => sameDirectory(directory, stop));
+
+  return at === -1 ? directories : directories.slice(0, at + 1);
+}
+
+// The project the harness places the workspace in (project.ts Project.resolve): the nearest `.git` or `.hg` up from
+// it, a file or a directory. A `.git` counts where git sees a repository there (git.repo.discover runs `git
+// rev-parse`), its top level the project under git; one git does not read, an empty `.git`, leaves the workspace
+// its own project under no version control. An `.hg` counts as it stands. The caller's git variables stay out, as
+// the git slot keeps them.
+function projectRootOf(tree: string, userHome: string): ProjectRoot {
+  const [root = tree] = repositoryDirectories(tree, PROJECT_MARKERS);
+  if (!existsSync(join(root, GIT_MARKER.name))) {
+    return existsSync(join(root, HG_MARKER.name))
+      ? { root, vcs: "hg" }
+      : { root: tree, vcs: undefined };
+  }
+
+  try {
+    const result = runCollectedSync(["git", "rev-parse", "--show-toplevel"], {
+      cwd: root,
+      env: { PATH: process.env.PATH ?? "", HOME: userHome },
+    });
+    if (result.code !== 0) return { root: tree, vcs: undefined };
+
+    return { root: resolve(result.stdout.replace(/\r?\n$/, "")), vcs: "git" };
+  } catch {
+    return { root: tree, vcs: undefined };
+  }
 }
 
 type EntryKind = "file" | "directory" | "other";
@@ -584,14 +658,14 @@ function probeSkillIds(placement: Placement, model: string): Set<string> {
   return ids;
 }
 
-/** The listing the placement and the session's rules give under the model, or nothing when no skill is listed, where the harness drops the guidance whole. */
-function renderSkills(
-  listing: string,
-  placement: Placement,
-  model: string,
-  policy: PermissionPolicy.Policy,
-): string | undefined {
+// The listing rebuilt from the marked one, read filled since it holds no path and a marker may stand where the
+// model string met a tag or an id: the built-in entries are kept, the probe's own dropped, the placement's added,
+// each listed while the session's rules allow it; nothing when no skill is listed, where the harness drops the
+// guidance whole.
+function renderSkills(marked: string, site: Regenerated): string | undefined {
+  const { placement, model, policy, slots } = site;
   const probeIds = probeSkillIds(placement, model);
+  const listing = fillText(marked, slots, slotSite);
   const kept: Skill[] = [BROWSER_SKILL];
   for (const match of listing.matchAll(SKILL_ENTRY)) {
     const [, id = "", name = "", description = ""] = match;
@@ -635,30 +709,42 @@ function realPlacement(placement: Placement): Placement {
 }
 
 // The instruction candidates in the harness's order (config/plugin/instruction.ts), over a placement whose roots
-// are real: the global group first, the config directory's AGENTS.md else the home's .claude/CLAUDE.md; then one
-// group per directory from the workspace up, nearest first, AGENTS.md before CLAUDE.md, through the user home when
-// the workspace sits under it and through the project root otherwise.
-function instructionCandidates(placement: Placement): string[][] {
-  const { userHome: home, tree: workspace } = placement;
-  const stop = within(home, workspace) ? home : projectRootOf(workspace);
+// are real: the global group first, the config directory's AGENTS.md else the home's .claude/CLAUDE.md, each named
+// as the filesystem canonicalizes it (globalFiles resolves each); then one group per directory from the workspace
+// up, nearest first, AGENTS.md before CLAUDE.md, through the user home when it holds the workspace and through the
+// project root otherwise, none under a project that does not hold the workspace (a work tree git places elsewhere;
+// containsDirectory). A file of the tree's is named under the claim, every other by its own path.
+function instructionCandidates(placement: Placement, project: Project): InstructionCandidate[][] {
+  const { userHome: home, tree } = placement;
+  const directories = containsDirectory(project.root, tree)
+    ? ancestorsThrough(tree, containsDirectory(home, tree) ? home : project.root)
+    : [];
+  const ofHome = (name: string): InstructionCandidate => {
+    const file = FSUtil.resolve(join(home, name));
+
+    return { file, named: file };
+  };
+  const ofDirectory = (dir: string, name: string): InstructionCandidate => ({
+    file: join(dir, name),
+    named:
+      dir === tree ? claimedPath(placement, { root: "workspace", path: name }) : join(dir, name),
+  });
 
   return [
-    GLOBAL_INSTRUCTIONS.map((name) => join(home, name)),
-    ...ancestorDirectories(workspace, stop).map((dir) =>
-      INSTRUCTION_NAMES.map((name) => join(dir, name)),
-    ),
+    GLOBAL_INSTRUCTIONS.map(ofHome),
+    ...directories.map((dir) => INSTRUCTION_NAMES.map((name) => ofDirectory(dir, name))),
   ];
 }
 
-/** The instruction files as the harness lists them: the first readable candidate of each group, named under the claim. */
-function instructionFiles(placement: Placement): InstructionFile[] {
+/** The instruction files as the harness lists them: the first readable candidate of each group, under the name its root gives it. */
+function instructionFiles(placement: Placement, project: Project): InstructionFile[] {
   const files: InstructionFile[] = [];
-  for (const names of instructionCandidates(placement)) {
-    for (const path of names) {
-      const content = instructionText(path);
+  for (const names of instructionCandidates(placement, project)) {
+    for (const { file, named } of names) {
+      const content = instructionText(file);
       if (content === undefined) continue;
 
-      files.push({ path: claimedPath(placement, path), content });
+      files.push({ path: named, content });
       break;
     }
   }
@@ -671,11 +757,12 @@ function instructionFiles(placement: Placement): InstructionFile[] {
  * stay in the tree and the laid roots. The global group is read through the laid home on both sides, so only the
  * per-directory groups are judged, by the tree alone. A skill root is exempt only as one of the laid home roots.
  */
-function readAboveTree(placement: Placement): string | undefined {
+function readAboveTree(placement: Placement, project: Project): string | undefined {
   const { tree, userHome: home } = placement;
-  const [, ...perDirectory] = instructionCandidates(placement);
+  const [, ...perDirectory] = instructionCandidates(placement, project);
   const instruction = perDirectory
     .flat()
+    .map((candidate) => candidate.file)
     .filter((path) => !within(tree, path))
     .find((path) => instructionText(path) !== undefined);
   if (instruction !== undefined) return instruction;
@@ -688,8 +775,8 @@ function readAboveTree(placement: Placement): string | undefined {
 }
 
 // The block as the harness renders it (instruction-discovery.ts render), then the separator before the date line.
-function renderInstructions(placement: Placement): string {
-  const files = instructionFiles(placement);
+function renderInstructions(placement: Placement, project: Project): string {
+  const files = instructionFiles(placement, project);
   if (files.length === 0) return "";
 
   const block = files
@@ -699,31 +786,59 @@ function renderInstructions(placement: Placement): string {
   return `${block}\n\n`;
 }
 
-/** The injected block kinds, each regenerated by its rule: the catalog's namespace list and the skill listing from the session's rules, the placement and the model, then the instruction files. */
-function fillInjected(
-  text: string,
-  placement: Placement,
-  model: string,
-  policy: PermissionPolicy.Policy,
-): string {
-  const listed = fillNamespaces(text, policy);
-  // The date line is looked for after the skills block, where it stands: a filled slot before it (the cwd) may spell
-  // the prefix itself.
-  const open = listed.indexOf(SKILLS_OPEN);
-  const close = listed.indexOf(SKILLS_CLOSE);
-  const date = close < 0 ? -1 : listed.indexOf(DATE_PREFIX, close);
-  if (open < 0 || close < open || date < close) return listed;
+// The project the workspace sits in, as the harness names it (builtins.ts, location.project.directory): the
+// workspace itself under the claim, a directory above the tree by its own path. The placement arrives with its
+// roots real.
+function projectOf(placement: Placement): Project {
+  const project = projectRootOf(placement.tree, placement.userHome);
+  const named =
+    project.root === placement.tree
+      ? claimedPath(placement, { root: "workspace", path: "" })
+      : project.root;
 
-  const listingEnd = close + SKILLS_CLOSE.length;
-  const skills = renderSkills(listed.slice(open, listingEnd), placement, model, policy);
-  const tail = `${renderInstructions(placement)}${listed.slice(date)}`;
-  if (skills !== undefined) return `${listed.slice(0, open)}${skills}\n\n${tail}`;
+  return { ...project, named };
+}
 
-  // The guidance is one instruction source, absent whole when its list is empty (instructions/index.ts renderInitial).
-  const guidance = listed.lastIndexOf(SKILL_GUIDANCE_HEAD, open);
-  if (guidance === -1) throw refusal(PERMISSION_PATH, NO_GUIDANCE);
+/**
+ * A marked system block filled, the catalog's namespace list, the skill listing, the instruction files, and the
+ * workspace root regenerated from the placement and the session's rules in place: the boundaries are found in the
+ * marked text, where no filled value (the cwd in the instruction paths between the skills and the date) can spell
+ * one, and the regenerated text never passes through the fill. The workspace root line carries the project's
+ * directory, which the probe's own workspace was.
+ */
+function fillInjected(block: string, site: Regenerated): string {
+  const { placement, project, policy, slots } = site;
+  // The namespace list's lines carry no value, so the browser line enters the marked block as it is.
+  const marked = fillNamespaces(block, policy);
+  const splices: Splice[] = [];
+  // The date line is looked for after the skills block, where it stands.
+  const open = marked.indexOf(SKILLS_OPEN);
+  const close = open < 0 ? -1 : marked.indexOf(SKILLS_CLOSE, open);
+  const date = close < 0 ? -1 : marked.indexOf(DATE_PREFIX, close);
+  if (date >= 0) {
+    const listingEnd = close + SKILLS_CLOSE.length;
+    const skills = renderSkills(marked.slice(open, listingEnd), site);
+    const instructions = renderInstructions(placement, project);
+    if (skills === undefined) {
+      // The guidance is one instruction source, absent whole when its list is empty (instructions/index.ts
+      // renderInitial).
+      const guidance = marked.lastIndexOf(SKILL_GUIDANCE_HEAD, open);
+      if (guidance === -1) throw refusal(PERMISSION_PATH, NO_GUIDANCE);
+      splices.push({ from: guidance, to: date, text: instructions });
+    } else {
+      splices.push({ from: open, to: date, text: `${skills}\n\n${instructions}` });
+    }
+  }
 
-  return `${listed.slice(0, guidance)}${tail}`;
+  const rootLine = marked.indexOf(WORKSPACE_ROOT_PREFIX);
+  if (rootLine >= 0) {
+    const from = rootLine + WORKSPACE_ROOT_PREFIX.length;
+    const lineEnd = marked.indexOf("\n", from);
+    splices.push({ from, to: lineEnd < 0 ? marked.length : lineEnd, text: project.named });
+  }
+  splices.sort((a, b) => a.from - b.from);
+
+  return fillSpliced(marked, splices, slots, slotSite);
 }
 
 function stepPath(index: number, ...keys: FieldKey[]): string {
@@ -1128,7 +1243,11 @@ function compactionHistory(input: CompactionInput, prompt: string): CompactionPl
  *
  * @throws {Error} nothing since the latest checkpoint has a text to summarize, so the harness makes no call
  */
-function compactionMessages(input: CompactionInput, profile: Profile): CompactionPlan {
+function compactionMessages(
+  input: CompactionInput,
+  profiles: FilledProfile,
+  slots: SlotValues,
+): CompactionPlan {
   const { rows, from, entries } = input;
   if (entries.length === 0) {
     throw refusal(
@@ -1140,9 +1259,10 @@ function compactionMessages(input: CompactionInput, profile: Profile): Compactio
   }
 
   const prompt = compactionPrompt(
-    profile,
+    profiles,
     from >= 0,
     (rows.steps[from]?.compaction?.summary ?? "").includes(LEGACY_HEADING),
+    slots,
   );
   const { messages, sized } = compactionHistory(input, prompt);
 
@@ -1156,18 +1276,24 @@ function compactionMessages(input: CompactionInput, profile: Profile): Compactio
  * The compaction prompt: the profile's, or, once the history holds a checkpoint, the harness's update paragraphs
  * in place of the profile prompt's first paragraph, as the probe saw it sent over a written checkpoint; over a
  * checkpoint whose summary carries the earlier template's heading, the rewrite paragraph follows the opening
- * (compaction.ts buildPrompt), which no probe measured.
+ * (compaction.ts buildPrompt), which no probe measured. The paragraph is cut in the marked prompt and the rest
+ * filled, as every piece of the profile's own text is.
  */
-function compactionPrompt(profile: Profile, overCheckpoint: boolean, legacy: boolean): string {
-  const prompt = profile.wrapping.compaction_prompt;
-  if (!overCheckpoint) return prompt;
+function compactionPrompt(
+  profiles: FilledProfile,
+  overCheckpoint: boolean,
+  legacy: boolean,
+  slots: SlotValues,
+): string {
+  if (!overCheckpoint) return profiles.filled.wrapping.compaction_prompt;
 
-  const tail = prompt.indexOf(PARAGRAPH_BREAK);
+  const marked = profiles.marked.wrapping.compaction_prompt;
+  const tail = marked.indexOf(PARAGRAPH_BREAK);
   const preamble = [UPDATE_OPENING, ...(legacy ? [LEGACY_REWRITE] : []), UPDATE_REST].join(
     PARAGRAPH_BREAK,
   );
 
-  return `${preamble}${tail === -1 ? "" : prompt.slice(tail)}`;
+  return `${preamble}${tail === -1 ? "" : fillText(marked.slice(tail), slots, slotSite)}`;
 }
 
 function agentOf(profile: Profile): string | undefined {
@@ -1182,34 +1308,27 @@ function isDeveloper(message: Message): boolean {
 }
 
 // A developer message with its texts' skill listing and instruction sections regenerated in place.
-function promptMessage(
-  message: Message,
-  placement: Placement,
-  model: string,
-  policy: PermissionPolicy.Policy,
-): Message {
+function promptMessage(message: Message, site: Regenerated): Message {
   const parts = message.parts.map((part) =>
-    part.type === "text"
-      ? { ...part, text: fillInjected(part.text, placement, model, policy) }
-      : part,
+    part.type === "text" ? { ...part, text: fillInjected(part.text, site) } : part,
   );
 
   return { ...message, parts };
 }
 
-// A live body for a turn kind: as sent, parsed by the model's dialect, and its prompt regenerated for the placement,
-// in the system blocks where the dialect carries them (every block is the profile's prompt), else in the leading
-// developer messages, which the derived messages then open with.
+// A live request for a turn kind: its filled body parsed by the model's dialect under its head as sent, so the
+// dialect refuses a malformed body first, and its tools narrowed by the session's rules; its prompt regenerated from
+// the marked body's, in the system blocks where the dialect carries them (every block is the profile's prompt), else
+// in the leading developer messages, which the derived messages then open with.
 function cloneLive(
-  profile: Profile,
+  profiles: FilledProfile,
   kind: Turn["type"],
-  placement: Placement,
+  site: Regenerated,
   harness: { readonly name: string; readonly version: string },
-  model: string,
-  policy: PermissionPolicy.Policy,
 ): Cloned {
-  const live = liveRequest(profile, kind);
-  const parsed = DIALECTS[wireOf(model).dialect].parse(live.body, harness, live);
+  const dialect = DIALECTS[wireOf(site.model).dialect];
+  const live = liveRequest(profiles.filled, kind);
+  const parsed = dialect.parse(live.body, harness, live);
   // The tools the session's rules leave (keptTool); the compiler marks the last one for the cache itself.
   const request =
     parsed.tools === undefined
@@ -1217,20 +1336,22 @@ function cloneLive(
       : {
           ...parsed,
           tools: parsed.tools.filter(
-            (tool) => tool.type !== "function" || keptTool(tool.name, policy),
+            (tool) => tool.type !== "function" || keptTool(tool.name, site.policy),
           ),
         };
+  const markedLive = liveRequest(profiles.marked, kind);
+  const marked = dialect.parse(markedLive.body, harness, markedLive);
   // Absent where the body carried no system key, as Responses bodies do, so the render writes none back.
-  const system = request.system?.map((block) => ({
+  const system = marked.system?.map((block) => ({
     ...block,
-    text: fillInjected(block.text, placement, model, policy),
+    text: fillInjected(block.text, site),
     origin: { from: "prompt" } as const,
   }));
-  const messages = request.messages ?? [];
+  const messages = marked.messages ?? [];
   const leading = messages.findIndex((message) => !isDeveloper(message));
   const prompt = messages
     .slice(0, leading === -1 ? messages.length : leading)
-    .map((message) => promptMessage(message, placement, model, policy));
+    .map((message) => promptMessage(message, site));
 
   return {
     request,
@@ -1257,9 +1378,9 @@ function frameOf(live: Cloned): Frame {
 
 /**
  * The request OpenCode would send for the next turn of a session document.
- * @param profile - the profile with its measured fields filled for this request, as the caller hands it
+ * @param profile - the profile as built, its slots marked; the derive fills it for the request
  * @param placement - the user home and workspace whose instruction files and skills the request quotes
- * @param slots - the values the caller fixed; `model` stands in for the trajectory's
+ * @param slots - every value for the request, the caller's fixed ones among them; `model` stands in for the trajectory's
  * @returns the request in the neutral shape, its messages in the parts the model's dialect renders
  * @throws {UnwritableDocumentError} what the document gives no request for, spelled by path as the writer does: no
  *   trajectory, a parented root, no root or slot model, an uncarriable step, part, or blob, an unmeasured compaction
@@ -1286,15 +1407,26 @@ export function deriveRequest(
   }
 
   const placed = realPlacement(placement);
-  const above = readAboveTree(placed);
+  const policy = policyOf(sessionRules(root.trajectory));
+  // The git line follows the project the harness resolves (builtins.ts, location.vcs), not the slot's own git call:
+  // a workspace under an `.hg` inside a git work tree reads `no`. A host without git keeps the slot's absence, so
+  // the fill refuses rather than the project decision guessing.
+  const project = projectOf(placed);
+  const above = readAboveTree(placed, project);
   if (above !== undefined) {
     throw new Error(
       `the harness reads ${above} above the workspace ${placed.tree}, which the fence does not carry: name a workspace with no instruction file or skill root above it`,
     );
   }
 
-  const harness = { name: HARNESS_NAME, version: profile.harness.version };
-  const policy = policyOf(sessionRules(root.trajectory));
+  const values: SlotValues = {
+    ...slots,
+    model,
+    ...(slots.git === undefined ? {} : { git: String(project.vcs === "git") }),
+  };
+  const filled = fillProfile(profile, values, slotSite);
+  const profiles: FilledProfile = { marked: profile, filled };
+  const harness = { name: HARNESS_NAME, version: filled.harness.version };
   const { steps } = root;
   const { dialect, provider: pinned } = wireOf(model);
   const languageModel = languageModelOf(dialect, model);
@@ -1304,22 +1436,31 @@ export function deriveRequest(
       agentModel === undefined
         ? undefined
         : modelSpelling(agentModel.name, agentModel.provider, fieldPath("agent")),
-    agent: agentOf(profile),
+    agent: agentOf(filled),
     pinned,
   };
   const key = metadataKeyOf(languageModel);
-  const { rendered, boundary } = renderHistory({ root, blobs, model, key, defaults, profile });
-  const live = cloneLive(profile, turn.type, placed, harness, model, policy);
+  const { rendered, boundary } = renderHistory({
+    root,
+    blobs,
+    model,
+    key,
+    defaults,
+    profile: filled,
+  });
+  const site: Regenerated = { placement: placed, project, model, policy, slots: values };
+  const live = cloneLive(profiles, turn.type, site, harness);
   const { chosen, history, maxTokens } = turnHistory({
     rendered,
-    rows: { steps, profile },
+    rows: { steps, profile: filled },
     boundary,
     model,
     turn,
     live,
-    compact: () => cloneLive(profile, "compact", placed, harness, model, policy),
+    compact: () => cloneLive(profiles, "compact", site, harness),
     anchor: (from) => anchorOf(steps, from, model, defaults),
-    profile,
+    profiles,
+    slots: values,
   });
   const ids = sessionIdsOf(root);
   const head = headOf(chosen.head, ids, writtenProjectId(root, placed));
@@ -1340,7 +1481,7 @@ export function deriveRequest(
   );
 }
 
-/** What a turn's history is decided from: the rendered steps, the turn, the live body of its kind and the compaction body's maker, the anchor finder, and the profile. */
+/** What a turn's history is decided from: the rendered steps, the turn, the live body of its kind and the compaction body's maker, the anchor finder, and the profile as built beside its fill, with the slot values. */
 interface TurnInput {
   readonly rendered: readonly Rendered[];
   readonly rows: StepRows;
@@ -1350,7 +1491,8 @@ interface TurnInput {
   readonly live: Cloned;
   readonly compact: () => Cloned;
   readonly anchor: (from: number) => Anchor | undefined;
-  readonly profile: Profile;
+  readonly profiles: FilledProfile;
+  readonly slots: SlotValues;
 }
 
 /** What a turn sends: the live body it clones, its messages within the media bound, and the output limit fitted to the prompt. */
@@ -1366,7 +1508,7 @@ interface TurnPlan {
 // harness's own compaction (runner/llm.ts runStep), as a compaction turn does, the limit fitted to the request it
 // sends with the summary's floor (compaction.ts fitOutput).
 function turnHistory(input: TurnInput): TurnPlan {
-  const { rendered, rows, boundary, model, turn, live, profile } = input;
+  const { rendered, rows, boundary, model, turn, live, profiles, slots } = input;
   const from = boundary?.index ?? -1;
   // An empty turn text makes no canonical message, as an empty user row makes none (to-llm-message.ts userContent).
   const turnBuilt =
@@ -1401,7 +1543,8 @@ function turnHistory(input: TurnInput): TurnPlan {
   const entries = entriesSince(rows, from, turnText);
   const plan = compactionMessages(
     { rendered: context, rows, from, entries, model, size, frame: frameOf(chosen) },
-    profile,
+    profiles,
+    slots,
   );
 
   return {

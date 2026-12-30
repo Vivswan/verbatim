@@ -45,10 +45,11 @@ import {
   derive,
   FULL_SESSION,
   FULL_TREE,
-  filledProfile,
+  fixtureValues,
   foreignDocument,
   PIECES,
   placementsUnder,
+  profile,
   recordStep,
   reference,
   referenceBlock,
@@ -94,8 +95,8 @@ function withSnapshot(
 }
 
 // A profile built under another model, its preamble and its prompt marked so the source of each block shows.
-function otherModelProfile(placement: Placement): Profile {
-  const filled = filledProfile(placement, { model: "other-model" });
+function otherModelProfile(): Profile {
+  const filled = profile();
   const marks = [undefined, " Other preamble.", " Other model."];
   const system = (filled.request.turn.body.system as JsonObject[]).map((block, at) =>
     marks[at] === undefined ? block : { ...block, text: `${String(block.text)}${marks[at]}` },
@@ -137,15 +138,18 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
       throw new Error("the fixture lost its snapshot rows");
     const sections = ["\nSection one, as the latest snapshot row says.", "# Second\nSection two."];
     const document = withSnapshot(read, latest, sections);
-    const ownProfile = {
-      ...filledProfile(placement, { model: SESSION_MODEL }),
-      model: SESSION_MODEL,
-    };
+    const ownProfile = { ...profile(), model: SESSION_MODEL };
     const texts = (request: Request): string[] => request.system?.map((block) => block.text) ?? [];
     const names = (request: Request): (string | undefined)[] =>
       (request.tools ?? []).map((tool) => (tool.type === "function" ? tool.name : tool.type));
 
-    const own = deriveRequest(document, ownProfile, turn, placement, {});
+    const own = deriveRequest(
+      document,
+      ownProfile,
+      turn,
+      placement,
+      fixtureValues(placement, { model: SESSION_MODEL }),
+    );
     expect(texts(own)[0]).toStartWith("x-anthropic-billing-header: cc");
     expect(texts(own).slice(1)).toEqual([
       "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
@@ -164,7 +168,13 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     expect(names(own)).toEqual(["Read", "Bash"]);
     expect(own.params).toMatchObject({ max_tokens: 32000, stream: true });
 
-    const other = deriveRequest(document, otherModelProfile(placement), turn, placement, {});
+    const other = deriveRequest(
+      document,
+      otherModelProfile(),
+      turn,
+      placement,
+      fixtureValues(placement, { model: "other-model" }),
+    );
     expect(texts(other).slice(1)).toEqual([
       "You are a Claude agent, built on Anthropic's Claude Agent SDK. Other preamble.",
       sections.join("\n\n"),
@@ -172,26 +182,32 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     expect(names(other)).toEqual(["Read", "Bash"]);
     const compact = deriveRequest(
       document,
-      otherModelProfile(placement),
+      otherModelProfile(),
       { type: "compact" },
       placement,
-      {},
+      fixtureValues(placement, { model: "other-model" }),
     );
     expect(texts(compact).at(-1)).toBe(sections.join("\n\n"));
 
     const earlier = deriveRequest(
       withSnapshot(read, first, ["Not this one."]),
-      otherModelProfile(placement),
+      otherModelProfile(),
       turn,
       placement,
-      {},
+      fixtureValues(placement, { model: "other-model" }),
     );
     expect(texts(earlier).at(-1)).toBe(
       "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
     );
 
     for (const noRow of [foreignDocument(), await readSession(FULL_SESSION)]) {
-      const fresh = deriveRequest(noRow, otherModelProfile(placement), turn, placement, {});
+      const fresh = deriveRequest(
+        noRow,
+        otherModelProfile(),
+        turn,
+        placement,
+        fixtureValues(placement, { model: "other-model" }),
+      );
       expect(texts(fresh).at(-1)).toEndWith(" Other model.");
       expect(fresh.system?.at(-1)?.origin).toEqual({ from: "prompt" });
       expect(names(fresh)).toEqual(["Read", "Bash"]);
@@ -209,7 +225,13 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
       snapshotTool("Bash", "Runs, as the snapshot says.", { command: { type: "string" } }),
       snapshotTool("Read", "Reads, as the snapshot says."),
     ]);
-    const swapped = deriveRequest(named, otherModelProfile(placement), turn, placement, {});
+    const swapped = deriveRequest(
+      named,
+      otherModelProfile(),
+      turn,
+      placement,
+      fixtureValues(placement, { model: "other-model" }),
+    );
     expect(names(swapped)).toEqual(["Read", "Bash"]);
     expect(descriptions(swapped)).toEqual([
       "Reads, as the snapshot says.",
@@ -219,23 +241,44 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
       type: "function",
       parameters: { type: "object", properties: { command: { type: "string" } } },
     });
-    expect(descriptions(deriveRequest(named, ownProfile, turn, placement, {}))).toEqual([
-      "Reads, as the snapshot says.",
-      "Runs, as the snapshot says.",
-    ]);
+    expect(
+      descriptions(
+        deriveRequest(
+          named,
+          ownProfile,
+          turn,
+          placement,
+          fixtureValues(placement, { model: SESSION_MODEL }),
+        ),
+      ),
+    ).toEqual(["Reads, as the snapshot says.", "Runs, as the snapshot says."]);
     // An empty tools list reads as a row without tools (measured: the string's own, tool search on, nothing added).
-    const emptied = deriveRequest(toolRow([]), ownProfile, turn, placement, {});
+    const emptied = deriveRequest(
+      toolRow([]),
+      ownProfile,
+      turn,
+      placement,
+      fixtureValues(placement, { model: SESSION_MODEL }),
+    );
     expect(toolLines(emptied)).toEqual(
-      toolLines(deriveRequest(read, ownProfile, turn, placement, {})),
+      toolLines(
+        deriveRequest(
+          read,
+          ownProfile,
+          turn,
+          placement,
+          fixtureValues(placement, { model: SESSION_MODEL }),
+        ),
+      ),
     );
     expect(toolLines(emptied).some((line) => line.endsWith("(deferred)"))).toBe(false);
     // A row lacking both own tools draws each deferred at its place after the row's leading extra.
     const lackingBoth = deriveRequest(
       toolRow([snapshotTool("Grep", "Searches.")]),
-      otherModelProfile(placement),
+      otherModelProfile(),
       turn,
       placement,
-      {},
+      fixtureValues(placement, { model: "other-model" }),
     );
     expect(
       (lackingBoth.tools ?? []).map((tool) =>
@@ -249,12 +292,24 @@ test("the prompt block and the named tools are the latest prompt_snapshot row's 
     const partials: JsonObject[] = [{ name: "Read" }, { name: "Read", schema: { name: "Read" } }];
     for (const partial of partials) {
       expect(() =>
-        deriveRequest(toolRow([partial]), otherModelProfile(placement), turn, placement, {}),
+        deriveRequest(
+          toolRow([partial]),
+          otherModelProfile(),
+          turn,
+          placement,
+          fixtureValues(placement, { model: "other-model" }),
+        ),
       ).toThrow("tools without a whole definition");
     }
 
     expect(() =>
-      deriveRequest(withSnapshot(read, latest, "not a list"), ownProfile, turn, placement, {}),
+      deriveRequest(
+        withSnapshot(read, latest, "not a list"),
+        ownProfile,
+        turn,
+        placement,
+        fixtureValues(placement, { model: SESSION_MODEL }),
+      ),
     ).toThrow("latest prompt_snapshot row");
   });
 });
@@ -309,13 +364,19 @@ test("the identity block is the latest prompt_snapshot row's cliPrefix where it 
     const [first, latest] = snapshotSteps(read);
     if (first === undefined || latest === undefined)
       throw new Error("the fixture lost its snapshot rows");
-    const profile = otherModelProfile(placement);
+    const profile = otherModelProfile();
     const sdk =
       "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.";
     const cli = "You are Claude Code, Anthropic's official CLI for Claude.";
     const turns: readonly Turn[] = [{ type: "user", text: "And now?" }, { type: "compact" }];
     const derive = (document: SessionDocument, turn: Turn): Request =>
-      deriveRequest(document, profile, turn, placement, {});
+      deriveRequest(
+        document,
+        profile,
+        turn,
+        placement,
+        fixtureValues(placement, { model: "other-model" }),
+      );
     // Each case: the row the field goes on, its value, and the sentence replayed, none for the string's own.
     const cases: readonly (readonly [string, number, string, string | undefined])[] = [
       ["the SDK sentence", latest, sdk, sdk],
@@ -398,8 +459,8 @@ async function snapshotRowFixture(
 
 // The fixture profile under the session's own model, its turn body's tools replaced by `tools`; the compaction
 // body keeps the fixture's two.
-function ownProfileOf(placement: Placement, tools: readonly JsonObject[]): Profile {
-  const fixture = { ...filledProfile(placement, { model: SESSION_MODEL }), model: SESSION_MODEL };
+function ownProfileOf(tools: readonly JsonObject[]): Profile {
+  const fixture = { ...profile(), model: SESSION_MODEL };
 
   return {
     ...fixture,
@@ -423,9 +484,17 @@ test(
       const { placement, rowOf } = await snapshotRowFixture(home);
       const turn = { type: "user", text: "And now?" } as const;
       const ownTools = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool);
-      const own = ownProfileOf(placement, ownTools);
+      const own = ownProfileOf(ownTools);
       const sent = (names: readonly string[]): string[] =>
-        toolLines(deriveRequest(rowOf(names), own, turn, placement, {}));
+        toolLines(
+          deriveRequest(
+            rowOf(names),
+            own,
+            turn,
+            placement,
+            fixtureValues(placement, { model: SESSION_MODEL }),
+          ),
+        );
 
       // Each case: the row's order, then the list the harness sends for it.
       const cases: [string, readonly string[], readonly string[]][] = [
@@ -485,7 +554,7 @@ test(
         own,
         turn,
         placement,
-        {},
+        fixtureValues(placement, { model: SESSION_MODEL }),
       );
       expect(announced(lackingBash)).toEqual([
         "The following tools just became available and are ready to use:\nBash",
@@ -502,7 +571,17 @@ test(
         extras: { role: "system" },
         origin: { from: "injected", kind: "system-turn" },
       });
-      expect(announced(deriveRequest(rowOf(["Agent"]), own, turn, placement, {}))).toEqual([
+      expect(
+        announced(
+          deriveRequest(
+            rowOf(["Agent"]),
+            own,
+            turn,
+            placement,
+            fixtureValues(placement, { model: SESSION_MODEL }),
+          ),
+        ),
+      ).toEqual([
         "The following tools just became available and are ready to use:\nBash\nWrite",
         [block("Bash", false), block("Write", true)],
         [
@@ -532,7 +611,13 @@ test(
           },
         },
       };
-      const combined = deriveRequest(rowOf(["Write", "Agent"]), switchedOwn, turn, placement, {});
+      const combined = deriveRequest(
+        rowOf(["Write", "Agent"]),
+        switchedOwn,
+        turn,
+        placement,
+        fixtureValues(placement, {}),
+      );
       const [text, ...blocks] = (combined.messages ?? []).at(-1)?.parts ?? [];
       const pieces = text?.type === "text" ? text.text.split("\n\n") : [];
       expect(pieces).toHaveLength(4);
@@ -548,7 +633,13 @@ test(
       // The compaction request's announcement is unmeasured, as is the reminders layout's, so both refuse by name
       // (the compaction body's own tools are the fixture's two).
       expect(() =>
-        deriveRequest(rowOf(["Write", "Agent"]), own, { type: "compact" }, placement, {}),
+        deriveRequest(
+          rowOf(["Write", "Agent"]),
+          own,
+          { type: "compact" },
+          placement,
+          fixtureValues(placement, { model: SESSION_MODEL }),
+        ),
       ).toThrow(
         "lacks Read, Bash of the model string's own tools, which the harness announces on a user turn; what the compaction request carries is unmeasured",
       );
@@ -566,7 +657,13 @@ test(
         },
       };
       expect(() =>
-        deriveRequest(rowOf(["Write", "Agent"]), remindersOwn, turn, placement, {}),
+        deriveRequest(
+          rowOf(["Write", "Agent"]),
+          remindersOwn,
+          turn,
+          placement,
+          fixtureValues(placement, { model: SESSION_MODEL }),
+        ),
       ).toThrow("the announcement's place under the reminders layout is unmeasured");
       const wrappedTurns = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date].map(wrapped));
       const wrappedOwn = {
@@ -583,7 +680,13 @@ test(
         },
       };
       expect(() =>
-        deriveRequest(rowOf(["Write", "Agent"]), wrappedOwn, turn, placement, {}),
+        deriveRequest(
+          rowOf(["Write", "Agent"]),
+          wrappedOwn,
+          turn,
+          placement,
+          fixtureValues(placement, { model: SESSION_MODEL }),
+        ),
       ).toThrow("the announcement's place under the wrapped-system-turns layout is unmeasured");
       expect(() => sent(["Agent", "Bash", "DeferredToolPlaceholder", "Write"])).toThrow(
         "names DeferredToolPlaceholder",
@@ -604,7 +707,13 @@ test(
         },
       };
       expect(() =>
-        deriveRequest(rowOf(["Agent", "Bash", "Write"]), opaque, turn, placement, {}),
+        deriveRequest(
+          rowOf(["Agent", "Bash", "Write"]),
+          opaque,
+          turn,
+          placement,
+          fixtureValues(placement, { model: SESSION_MODEL }),
+        ),
       ).toThrow("without a name");
     });
   },
@@ -638,7 +747,7 @@ test(
       // it; its deferred listing is the fixture's, WebFetch alone; its beta set carries the advanced-tool-use beta
       // between the fixture's two.
       const placeholder = { ...ownTool("DeferredToolPlaceholder"), defer_loading: true };
-      const searchOn = ownProfileOf(placement, [
+      const searchOn = ownProfileOf([
         ...["Agent", "Bash", "ToolSearch"].map(ownTool),
         placeholder,
         ownTool("Write"),
@@ -675,7 +784,7 @@ test(
       });
       const own = memberOf(["Agent", "Bash", "WebFetch", "Write"]);
       const requestOf = (names: readonly string[], under: Profile = own): Request =>
-        deriveRequest(rowOf(names), under, turn, placement, {});
+        deriveRequest(rowOf(names), under, turn, placement, fixtureValues(placement, {}));
       // Each tool_call's `caller` key: its value where the key is present, "absent" where the block has none.
       const callers = (request: Request): JsonValue[] =>
         (request.messages ?? []).flatMap((message) =>
@@ -860,7 +969,7 @@ test(
       const turn = { type: "user", text: "And now?" } as const;
       // The compaction body's tools are the turn body's too, so a compaction turn reads the same own list.
       const withTools = (tools: readonly JsonObject[]): Profile => {
-        const profile = ownProfileOf(placement, tools);
+        const profile = ownProfileOf(tools);
         const { compact } = profile.request;
 
         return {
@@ -877,7 +986,14 @@ test(
         profile = own,
         at: Turn = turn,
         document = read,
-      ): Request => deriveRequest(rowOf(names, document), profile, at, placement, {});
+      ): Request =>
+        deriveRequest(
+          rowOf(names, document),
+          profile,
+          at,
+          placement,
+          fixtureValues(placement, { model: SESSION_MODEL }),
+        );
       const sent = (...args: Parameters<typeof requestOf>): string[] =>
         toolLines(requestOf(...args));
       // The whole message sequence, the turn's own rows included; the tools are compared apart.
@@ -1123,7 +1239,13 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
     const systemTurnOf = (request: Request): string | undefined =>
       texts((request.messages ?? []).at(-1))[0];
 
-    const off = deriveRequest(snapshotOnly([unknown]), own, turn, placement, {});
+    const off = deriveRequest(
+      snapshotOnly([unknown]),
+      own,
+      turn,
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(texts((off.messages ?? []).at(-2))[0]).toStartWith("<system-reminder>\nAttribution");
     expect(systemTurnOf(off)).toBe(
       [PIECES.environment, PIECES.model, PIECES.agents, PIECES.skills, PIECES.date].join("\n\n"),
@@ -1137,7 +1259,13 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
     const onRow = ownNames
       .filter((name) => name !== "DeferredToolPlaceholder")
       .map((name) => snapshotTool(name, `${name}, as the row says.`));
-    const on = deriveRequest(snapshotOnly(onRow), own, turn, placement, {});
+    const on = deriveRequest(
+      snapshotOnly(onRow),
+      own,
+      turn,
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(systemTurnOf(on)).toBe(
       [
         PIECES.environment,
@@ -1159,7 +1287,9 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
         snapshotRow(tools),
         agentStep("Hello."),
       ]);
-    expect(() => deriveRequest(withDelta([unknown]), own, turn, placement, {})).toThrow(
+    expect(() =>
+      deriveRequest(withDelta([unknown]), own, turn, placement, fixtureValues(placement, {})),
+    ).toThrow(
       "what the opening carries with tool search off after the deferred listing moved is unmeasured",
     );
     // The rows since the last boundary alone count (GAPS `reopening-rows`): the delta row before a boundary beside
@@ -1177,11 +1307,19 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
         userStep("Again."),
         agentStep("Hello again."),
       ]);
-    expect(() => deriveRequest(acrossBoundary(false), own, turn, placement, {})).not.toThrow();
-    expect(() => deriveRequest(acrossBoundary(true), own, turn, placement, {})).toThrow(
+    expect(() =>
+      deriveRequest(acrossBoundary(false), own, turn, placement, fixtureValues(placement, {})),
+    ).not.toThrow();
+    expect(() =>
+      deriveRequest(acrossBoundary(true), own, turn, placement, fixtureValues(placement, {})),
+    ).toThrow(
       "what the opening carries with tool search off after the deferred listing moved is unmeasured",
     );
-    expect(systemTurnOf(deriveRequest(withDelta(onRow), own, turn, placement, {}))).toBe(
+    expect(
+      systemTurnOf(
+        deriveRequest(withDelta(onRow), own, turn, placement, fixtureValues(placement, {})),
+      ),
+    ).toBe(
       [
         [DEFERRED_HEADING, ...DEFERRED_NAMES.filter((name) => name !== "WebFetch")].join("\n"),
         PIECES.agents,
@@ -1227,7 +1365,7 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
         agentStep("Loaded."),
       ]);
     const sent = (document: SessionDocument, where = placement, profile = own): string[] =>
-      toolLines(deriveRequest(document, profile, turn, where, {}));
+      toolLines(deriveRequest(document, profile, turn, where, fixtureValues(where, {})));
     const ownLine = (name: string): string => `${name}: ${name} (own)`;
     const recordLine = (name: string): string => `${name}: ${name}, as the record says. (deferred)`;
     const lines = (names: readonly string[]): string[] =>
@@ -1372,7 +1510,13 @@ test("the todo switch lists the four Task tools in name order, or TodoWrite besi
     set(files.fixtureUser, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
     expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(/stored listing gains the tools/);
     expect(() =>
-      deriveRequest(foreign, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
+      deriveRequest(
+        foreign,
+        lab.profile,
+        { type: "compact" },
+        lab.fixturePlacement,
+        fixtureValues(lab.fixturePlacement, {}),
+      ),
     ).toThrow(/on a compaction/);
     set(files.fixtureUser, undefined);
     set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1", CLAUDE_CODE_ENABLE_TASKS: "0" }));
@@ -1389,7 +1533,13 @@ test("the todo switch lists the four Task tools in name order, or TodoWrite besi
     );
     set(files.user, env({ CLAUDE_CODE_ENABLE_TASKS: "0" }));
     expect(() =>
-      deriveRequest(foreign, listed, { type: "user", text: "Next." }, lab.placement, {}),
+      deriveRequest(
+        foreign,
+        listed,
+        { type: "user", text: "Next." },
+        lab.placement,
+        fixtureValues(lab.placement, {}),
+      ),
     ).toThrow(files.user);
   });
 });
@@ -1428,7 +1578,13 @@ test("a bare deny rule removes its tool from the tools and the listing, a comman
     expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(files.fixtureUser);
     for (const document of [lab.stored(), foreign]) {
       expect(() =>
-        deriveRequest(document, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
+        deriveRequest(
+          document,
+          lab.profile,
+          { type: "compact" },
+          lab.fixturePlacement,
+          fixtureValues(lab.fixturePlacement, {}),
+        ),
       ).toThrow(files.fixtureUser);
     }
 
@@ -1438,7 +1594,13 @@ test("a bare deny rule removes its tool from the tools and the listing, a comman
     for (const settings of [env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }), { maxEffortLevel: "low" }]) {
       set(files.fixtureUser, settings);
       expect(() =>
-        deriveRequest(foreign, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
+        deriveRequest(
+          foreign,
+          lab.profile,
+          { type: "compact" },
+          lab.fixturePlacement,
+          fixtureValues(lab.fixturePlacement, {}),
+        ),
       ).toThrow(/unmeasured on a compaction's request/);
     }
     set(files.fixtureUser, undefined);
@@ -1486,9 +1648,9 @@ test("an MCP deny rule passes a request carrying no MCP tool and refuses by file
       },
     };
     const turn = { type: "user", text: "Next." } as const;
-    expect(() => deriveRequest(foreign, withMcp, turn, placement, {})).toThrow(
-      "an MCP rule beside a request carrying an MCP tool",
-    );
+    expect(() =>
+      deriveRequest(foreign, withMcp, turn, placement, fixtureValues(placement, {})),
+    ).toThrow("an MCP rule beside a request carrying an MCP tool");
     const deferredMcp = systemTurnsProfile(
       [
         ...CONTEXT_PIECES.map((piece) =>
@@ -1499,11 +1661,15 @@ test("an MCP deny rule passes a request carrying no MCP tool and refuses by file
       CONTROL,
       COMPACT_CONTROL,
     );
-    expect(() => deriveRequest(foreign, deferredMcp, turn, placement, {})).toThrow(
-      "an MCP rule beside a request carrying an MCP tool",
-    );
+    expect(() =>
+      deriveRequest(foreign, deferredMcp, turn, placement, fixtureValues(placement, {})),
+    ).toThrow("an MCP rule beside a request carrying an MCP tool");
     set(files.user, undefined);
-    expect(() => deriveRequest(foreign, withMcp, turn, placement, {})).not.toThrow();
-    expect(() => deriveRequest(foreign, deferredMcp, turn, placement, {})).not.toThrow();
+    expect(() =>
+      deriveRequest(foreign, withMcp, turn, placement, fixtureValues(placement, {})),
+    ).not.toThrow();
+    expect(() =>
+      deriveRequest(foreign, deferredMcp, turn, placement, fixtureValues(placement, {})),
+    ).not.toThrow();
   });
 });

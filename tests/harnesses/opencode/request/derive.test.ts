@@ -1,5 +1,5 @@
-// The derived request against the profile fixture, filled the way the CLI and the build fill it: each slot by its
-// rule, the skill listing and the instruction sections regenerated from the placement, the messages rendered the
+// The derived request against the profile fixture, handed over as built with every slot value as the CLI and the
+// build hand them, the skill listing and the instruction sections regenerated from the placement, the messages rendered the
 // way the store sends them (bare string results, JSON error results, image blocks, the compaction checkpoint),
 // and the cache mark on the last block. A rule that drifted from the harness's own rendering would make
 // `request --check` report a diff that no unit test had seen first.
@@ -23,6 +23,9 @@ import { Hash } from "@opencode/util/hash";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+
+import { modelOf } from "../../../../src/atif/document/model.ts";
+
 import {
   type ContentPart,
   type Sha256Urn,
@@ -36,7 +39,7 @@ import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { deriveRequest, slotSite } from "../../../../src/harnesses/opencode/request/derive.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
-import { findSlots } from "../../../../src/profile/measure/slots.ts";
+import { findSlots, localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
@@ -442,14 +445,18 @@ test("the temp site spells the harness's child as the kernel will: a linked chil
   );
 });
 
-test("the skill listing and the instruction sections come from the placement, the probe's own skill dropped", async () => {
+test("the skill listing and the instruction sections come from the placement, the probe's own skill dropped, a description with a bare colon read as the harness retries it", async () => {
   using place = await scratch();
+  const deploy = join(place.workspace, ".opencode", "skill", "deploy");
+  mkdirSync(deploy, { recursive: true });
+  writeFileSync(join(deploy, "SKILL.md"), "---\nname: deploy\ndescription: Deploy: safely\n---\n");
   const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
   const listing = long.slice(
     long.indexOf("<available_skills>"),
     long.indexOf("</available_skills>"),
   );
   expect([...listing.matchAll(/<id>([^<]*)<\/id>/g)].map((match) => match[1])).toEqual([
+    "deploy",
     "example-skill",
     "opencode",
     "report",
@@ -457,6 +464,7 @@ test("the skill listing and the instruction sections come from the placement, th
   expect(listing).toContain(
     "<name>Example Skill</name>\n    <description>Marks the example session</description>",
   );
+  expect(listing).toContain("<name>deploy</name>\n    <description>Deploy: safely</description>");
   const expected = `</available_skills>\n\nInstructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `;
   expect(long).toContain(expected);
 });
@@ -1208,36 +1216,69 @@ test("rules denying every skill against a prompt whose guidance lacks its openin
   ).not.toThrow();
 });
 
-test("the instruction files: the config directory's AGENTS.md, else the home's .claude/CLAUDE.md; the workspace's AGENTS.md before its CLAUDE.md, a file past 512 KiB passed over; one above the workspace is refused by its path", async () => {
+test(
+  "the instruction files: the config directory's AGENTS.md, else the home's .claude/CLAUDE.md; the workspace's AGENTS.md before its CLAUDE.md, a file past 512 KiB passed over; one above the workspace is refused by its path",
+  async () => {
+    using place = await scratch();
+    writeFileSync(join(place.workspace, "CLAUDE.md"), "# Claude\n\nSecond.\n");
+
+    const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+    expect(long).toContain(
+      `Instructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
+    );
+
+    rmSync(join(place.userHome, ".config", "opencode", "AGENTS.md"));
+    mkdirSync(join(place.userHome, ".claude"), { recursive: true });
+    writeFileSync(join(place.userHome, ".claude", "CLAUDE.md"), "# Home\n\nThe global fallback.\n");
+    writeFileSync(join(place.workspace, "AGENTS.md"), "x".repeat(512 * 1024 + 1));
+    const fallen = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+    expect(fallen).toContain(
+      `Instructions from: ${place.userHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/CLAUDE.md\n# Claude\n\nSecond.\n\n\nToday's date: `,
+    );
+    expect(fallen).not.toContain(`${place.workspace}/AGENTS.md`);
+
+    // A workspace under a repository root reads the root's file on this host and none in the fence, so the derive
+    // refuses by the first file it would read there: the oversized AGENTS.md is passed over here as in the listing.
+    const sub = join(place.workspace, "sub");
+    // Under Project.resolve an empty `.git` leaves the workspace its own project, so the root is a repository here.
+    execFileSync("git", ["init", "-q", place.workspace], {
+      env: { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    mkdirSync(sub, { recursive: true });
+    const nested = { ...place, workspace: sub };
+    expect(() => wire(place.document, { type: "user", text: "x" }, nested)).toThrow(
+      new RegExp(
+        `reads ${RegExp.escape(place.workspace)}/CLAUDE\\.md above the workspace ${RegExp.escape(sub)}(?![\\w./-])`,
+      ),
+    );
+  },
+  GIT_CAP,
+);
+
+// The profile arrives marked, its model leaf `{model}`, and the derive fills it: with no model among the slot values
+// the trajectory's model is the fill, so no marker survives in the request; a fixed model is the fill instead.
+test("slot values carrying no model fill the profile's model marker with the trajectory's model, a fixed one with that", async () => {
   using place = await scratch();
-  writeFileSync(join(place.workspace, "CLAUDE.md"), "# Claude\n\nSecond.\n");
+  const placement = placementOf(place);
+  const turn = { type: "user", text: "x" } as const;
+  const { model: _unfixed, ...values } = slotValues({
+    ...placement,
+    temp: place.temp,
+    model: "unused",
+    date: localDate(),
+    env: process.env,
+  });
+  const named = modelOf(place.document.trajectory);
+  const own = deriveRequest(place.document, PROFILE, turn, placement, values);
+  const fixed = deriveRequest(place.document, PROFILE, turn, placement, {
+    ...values,
+    model: "other-model",
+  });
 
-  const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
-  expect(long).toContain(
-    `Instructions from: ${place.userHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
-  );
-
-  rmSync(join(place.userHome, ".config", "opencode", "AGENTS.md"));
-  mkdirSync(join(place.userHome, ".claude"), { recursive: true });
-  writeFileSync(join(place.userHome, ".claude", "CLAUDE.md"), "# Home\n\nThe global fallback.\n");
-  writeFileSync(join(place.workspace, "AGENTS.md"), "x".repeat(512 * 1024 + 1));
-  const fallen = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
-  expect(fallen).toContain(
-    `Instructions from: ${place.userHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/CLAUDE.md\n# Claude\n\nSecond.\n\n\nToday's date: `,
-  );
-  expect(fallen).not.toContain(`${place.workspace}/AGENTS.md`);
-
-  // A workspace under a repository root reads the root's file on this host and none in the fence, so the derive
-  // refuses by the first file it would read there: the oversized AGENTS.md is passed over here as in the listing.
-  const sub = join(place.workspace, "sub");
-  mkdirSync(join(place.workspace, ".git"), { recursive: true });
-  mkdirSync(sub, { recursive: true });
-  const nested = { ...place, workspace: sub };
-  expect(() => wire(place.document, { type: "user", text: "x" }, nested)).toThrow(
-    new RegExp(
-      `reads ${RegExp.escape(place.workspace)}/CLAUDE\\.md above the workspace ${RegExp.escape(sub)}(?![\\w./-])`,
-    ),
-  );
+  expect(named).toBeDefined();
+  expect(own.model).toBe(named ?? "");
+  expect(JSON.stringify(own)).not.toContain("{model}");
+  expect(fixed.model).toBe("other-model");
 });
 
 test("a caller's fixed slot values win over the rules, and today's date is the default", async () => {
@@ -1310,6 +1351,18 @@ test(
     rmSync(join(place.workspace, "AGENTS.md"));
     rmSync(join(place.workspace, ".opencode"), { recursive: true });
     expect(line({ ...place, workspace: sub })).toContain("Is directory a git repo: yes\n");
+
+    // A host that cannot run git has no value for the slot, and the fill refuses by its rule: the fenced harness
+    // answers with the image's own git, so a guessed `no` would be a wrong line.
+    const withoutGit = join(place.workspace, "without-git");
+    mkdirSync(withoutGit);
+    const path = process.env.PATH;
+    process.env.PATH = withoutGit;
+    try {
+      expect(() => line(place)).toThrow("no value for the git slot");
+    } finally {
+      process.env.PATH = path;
+    }
   },
   GIT_CAP,
 );
@@ -1966,3 +2019,148 @@ test(
     ]);
   },
 );
+
+// The date line is looked for after the skills block, and the instruction paths between the two carry the cwd: a
+// recorded cwd that spells the date prefix moved the cut into its own path, and one the skills' closing tag spells
+// (`/available_skills` inside `</available_skills>`) hid the tag from a search that passed over the cwd's spelling.
+// The request derived under such a cwd must be the one derived under a plain cwd, the path aside.
+test.each(["/home/example/Today's date: x/project", "/available_skills"])(
+  "a workspace %j leaves the prompt's structure where it stands",
+  async (workspace) => {
+    using place = await scratch();
+    const plain = { ...place, workspace: "/home/example/project", tree: place.workspace };
+    const planted = { ...plain, workspace };
+    const turn = { type: "user", text: "x" } as const;
+
+    const control = JSON.stringify(wire(place.document, turn, plain));
+    const rendered = JSON.stringify(wire(place.document, turn, planted));
+
+    expect(rendered).toContain(workspace);
+    expect(rendered).toBe(control.replaceAll(plain.workspace, workspace));
+  },
+);
+
+// The build marks every spelling of a slot's value, so a model string equal to the probe skill's id leaves
+// `<id>{model}</id>` on its entry; the listing is read filled, so the entry is still the probe's and goes. The
+// control is the same derivation under a model string that overlaps nothing.
+test("a model string equal to the probe skill's id drops the entry as the plain model string does", async () => {
+  using place = await scratch();
+  const control = "opencode-control-1";
+  const planted = JSON.parse(
+    JSON.stringify(PROFILE).replaceAll("probe-skill", "{model}"),
+  ) as Profile;
+  const turn = { type: "user", text: "x" } as const;
+
+  // The head's trace context is minted per request, so the two are compared without it.
+  const minted = ["b3", "traceparent"];
+  const plain = JSON.stringify({
+    ...derive(place.document, turn, place, { model: control }),
+    headers: omit(derive(place.document, turn, place, { model: control }).headers, minted),
+  });
+  const derived = derive(place.document, turn, place, { model: "probe-skill" }, planted);
+  const marked = JSON.stringify({ ...derived, headers: omit(derived.headers, minted) });
+
+  expect(JSON.stringify(PROFILE)).toContain("<id>probe-skill</id>");
+  expect(marked).not.toContain("<id>probe-skill</id>");
+  expect(marked).toBe(plain.replaceAll(control, "probe-skill"));
+});
+
+// The project is what Project.resolve finds, and it bounds the walk the derive refuses from: a `.git` git reads,
+// whose top level is the project, so the repository's file above the workspace is read and refused; an `.hg`
+// nearer than it, as it stands, and an empty `.git`, which git does not read, bound the walk below that file; a
+// work tree git places elsewhere is a project that does not hold the workspace, so no directory is walked
+// (instruction.ts containsDirectory). The root folder line names the project, and the git line follows the same
+// decision, `no` under the `.hg` where git itself still sees the work tree above. The workspace's skill folder goes
+// first, a skill root above the workspace being refused on its own.
+test(
+  "the project bounds the instruction walk and names the root folder: an empty .git, a nearer .hg, and a work tree placed elsewhere leave the repository's file above the workspace unread; the repository's own root has it read and refused",
+  async () => {
+    using place = await scratch();
+    const sub = join(place.workspace, "sub");
+    const nested = { ...place, workspace: sub, tree: sub };
+    const turn = { type: "user", text: "x" } as const;
+    const env = { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" };
+    const envText = (roots: Roots): string => systemText(wire(place.document, turn, roots), 2);
+    mkdirSync(sub);
+    rmSync(join(place.workspace, ".opencode"), { recursive: true });
+
+    mkdirSync(join(place.workspace, ".git"));
+    expect(envText(nested)).toContain(
+      `Working directory: ${sub}\n  Workspace root folder: ${sub}\n  Is directory a git repo: no\n`,
+    );
+
+    rmSync(join(place.workspace, ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", place.workspace], { env });
+    expect(() => wire(place.document, turn, nested)).toThrow(
+      `the harness reads ${place.workspace}/AGENTS.md above the workspace ${sub}, which the fence does not carry`,
+    );
+
+    const vendor = join(place.workspace, "vendor");
+    const inner = join(vendor, "sub");
+    mkdirSync(join(vendor, ".hg"), { recursive: true });
+    mkdirSync(inner);
+    expect(envText({ ...nested, workspace: inner, tree: inner })).toContain(
+      `Working directory: ${inner}\n  Workspace root folder: ${vendor}\n  Is directory a git repo: no\n`,
+    );
+
+    const elsewhere = join(place.userHome, "elsewhere");
+    mkdirSync(elsewhere);
+    execFileSync("git", ["config", "core.worktree", elsewhere], { cwd: place.workspace, env });
+    expect(envText(nested)).toContain(
+      `Working directory: ${sub}\n  Workspace root folder: ${elsewhere}\n  Is directory a git repo: yes\n`,
+    );
+  },
+  GIT_CAP,
+);
+
+// instruction.ts resolves the OS home and the start before containsDirectory, so an OS home spelled through a
+// linked parent (a scratch under /var on macOS) still bounds the walk; compared as spelled against the real tree,
+// the home was never an ancestor and the walk passed it to the project root, quoting a file above the home.
+test("an OS home spelled through a linked parent still bounds the instruction walk", async () => {
+  using place = await scratch();
+  const root = dirname(place.userHome);
+  const real = join(root, "real");
+  const link = join(root, "link");
+  mkdirSync(join(real, "os-home", "project"), { recursive: true });
+  symlinkSync(real, link);
+  execFileSync("git", ["init", "-q"], {
+    cwd: real,
+    env: { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" },
+  });
+  writeFileSync(join(real, "AGENTS.md"), "# Above home\n\nNever quoted.\n");
+  writeFileSync(join(real, "os-home", "project", "AGENTS.md"), PLACEMENT);
+  const tree = join(real, "os-home", "project");
+  const linked = {
+    ...place,
+    userHome: join(link, "os-home"),
+    workspace: join(link, "os-home", "project"),
+    tree,
+  };
+  const direct = { ...place, userHome: join(real, "os-home"), workspace: tree, tree };
+  const turn = { type: "user", text: "x" } as const;
+
+  const control = systemText(wire(place.document, turn, direct), 2);
+  const planted = systemText(wire(place.document, turn, linked), 2);
+
+  expect(control).toContain(`Instructions from: ${tree}/AGENTS.md\n${PLACEMENT}`);
+  expect(control).not.toContain("# Above home");
+  expect(planted).toContain(`Instructions from: ${linked.workspace}/AGENTS.md\n${PLACEMENT}`);
+  expect(planted).not.toContain("# Above home");
+});
+
+// instruction.ts resolves each global file (globalFiles), so a global AGENTS.md that is a link is quoted under the
+// file it reaches; named as spelled, the quote named the link.
+test("a global instruction file that is a link is quoted under the file it reaches", async () => {
+  using place = await scratch();
+  const spelled = join(place.userHome, ".config", "opencode", "AGENTS.md");
+  const reached = join(place.userHome, "rules", "AGENTS.md");
+  mkdirSync(dirname(reached));
+  writeFileSync(reached, MEMORY);
+  rmSync(spelled);
+  symlinkSync(reached, spelled);
+
+  const text = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+
+  expect(text).toContain(`Instructions from: ${reached}\n${MEMORY}`);
+  expect(text).not.toContain(`Instructions from: ${spelled}\n`);
+});

@@ -361,38 +361,63 @@ test("withoutFields takes an emptied extensions map by its position, and leaves 
   });
 });
 
-// A derive reads a file under the tree and names it where the harness has it; a home laid inside the tree is still
-// the home's, as the sandbox lays the homes apart from the workspace, and a tree inside a home is still the tree.
-test("claimedPath names a tree file under the workspace, a home's file inside the tree and any path outside it as they are, and the tree's files when the tree sits inside a home", () => {
-  const homeInside = {
+// A derive names a file by the root it read it under, never by where its path sits: a tree that is the OS home, or a
+// home inside the tree at a rule directory, holds two roots' files under one path, and a claim by path alone gave
+// the home's name to a file read as the tree's.
+test("claimedPath names a file by its root: the tree's under the workspace as spelled, a home's under that home, where the tree is the OS home or the home sits inside the tree alike", () => {
+  const apart = {
     home: "/t/home/.h",
     userHome: "/t/home",
     workspace: "/home/example/project",
     tree: "/t",
   };
-  expect(claimedPath(homeInside, "/t/src/CLAUDE.md")).toBe("/home/example/project/src/CLAUDE.md");
-  expect(claimedPath(homeInside, "/t/home/.h/skills/a/SKILL.md")).toBe(
+  expect(claimedPath(apart, { root: "workspace", path: "src/CLAUDE.md" })).toBe(
+    "/home/example/project/src/CLAUDE.md",
+  );
+  expect(claimedPath(apart, { root: "workspace", path: "" })).toBe("/home/example/project");
+  expect(claimedPath(apart, { root: "home", path: "skills/a/SKILL.md" })).toBe(
     "/t/home/.h/skills/a/SKILL.md",
   );
-  expect(claimedPath(homeInside, "/t/home/notes.md")).toBe("/t/home/notes.md");
-  expect(claimedPath(homeInside, "/elsewhere/AGENTS.md")).toBe("/elsewhere/AGENTS.md");
+  expect(claimedPath(apart, { root: "userHome", path: "notes.md" })).toBe("/t/home/notes.md");
 
-  const treeInside = {
-    home: "/o/.h",
+  const treeIsHome = {
+    home: "/t/.claude",
+    userHome: "/t",
+    workspace: "/home/example/project",
+    tree: "/t",
+  };
+  expect(claimedPath(treeIsHome, { root: "workspace", path: ".claude/skills/a/SKILL.md" })).toBe(
+    "/home/example/project/.claude/skills/a/SKILL.md",
+  );
+  expect(claimedPath(treeIsHome, { root: "home", path: "skills/a/SKILL.md" })).toBe(
+    "/t/.claude/skills/a/SKILL.md",
+  );
+  expect(claimedPath(treeIsHome, { root: "userHome", path: ".claude/skills/a/SKILL.md" })).toBe(
+    "/t/.claude/skills/a/SKILL.md",
+  );
+
+  const homeInside = {
+    home: "/t/.claude",
     userHome: "/o",
     workspace: "/home/example/project",
-    tree: "/o/proj",
+    tree: "/t",
   };
-  expect(claimedPath(treeInside, "/o/proj/AGENTS.md")).toBe("/home/example/project/AGENTS.md");
-  expect(claimedPath(treeInside, "/o/.h/config.toml")).toBe("/o/.h/config.toml");
+  expect(claimedPath(homeInside, { root: "workspace", path: ".claude/skills/x/SKILL.md" })).toBe(
+    "/home/example/project/.claude/skills/x/SKILL.md",
+  );
+  expect(claimedPath(homeInside, { root: "home", path: "skills/x/SKILL.md" })).toBe(
+    "/t/.claude/skills/x/SKILL.md",
+  );
 
   // The claim is named as spelled: a recorded cwd of `/bin/..` denotes `/usr` on a host whose `/bin` is a link,
   // and the harness prints it as recorded, so no normalization touches it; the tree itself is the workspace.
   const spelled = { home: "/h", userHome: "/h", workspace: "/bin/..", tree: "/usr" };
-  expect(claimedPath(spelled, "/usr/CLAUDE.md")).toBe("/bin/../CLAUDE.md");
-  expect(claimedPath(spelled, "/usr")).toBe("/bin/..");
+  expect(claimedPath(spelled, { root: "workspace", path: "CLAUDE.md" })).toBe("/bin/../CLAUDE.md");
+  expect(claimedPath(spelled, { root: "workspace", path: "" })).toBe("/bin/..");
   const slashed = { ...spelled, workspace: "/from/atif/" };
-  expect(claimedPath(slashed, "/usr/CLAUDE.md")).toBe("/from/atif/CLAUDE.md");
+  expect(claimedPath(slashed, { root: "workspace", path: "CLAUDE.md" })).toBe(
+    "/from/atif/CLAUDE.md",
+  );
 });
 
 // The inverse of claimedPath: a path spelled under the workspace's recorded spelling is read under the tree,

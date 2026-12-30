@@ -21,7 +21,6 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { takesPdf, wireOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/opencode/request/derive.ts";
 import {
@@ -32,12 +31,7 @@ import {
 } from "../../../../src/harnesses/opencode/request/render.ts";
 import { exemplarOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
-import {
-  fillProfile,
-  localDate,
-  rendererOf,
-  slotValues,
-} from "../../../../src/profile/measure/slots.ts";
+import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
@@ -109,7 +103,7 @@ export type Roots = Pick<Scratch, "home" | "userHome" | "workspace" | "temp"> & 
   readonly tree?: string;
 };
 
-/** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile filled with them. */
+/** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile as built beside them. */
 export function derive(
   document: SessionDocument,
   turn: Parameters<typeof deriveRequest>[2],
@@ -133,9 +127,7 @@ export function derive(
     }),
     ...slots,
   };
-  const filled = fillProfile(profile, values, rendererOf(harness));
-
-  return deriveRequest(document, filled, turn, placement, values);
+  return deriveRequest(document, profile, turn, placement, values);
 }
 
 export function wire(

@@ -21,6 +21,8 @@ import {
   fillProfile,
   fillPrompt,
   fillSlots,
+  fillSpliced,
+  fillText,
   findSlots,
   localDate,
   type MarkingValues,
@@ -1367,6 +1369,29 @@ test("the git slot answers true under an user home, or a harness home, whose glo
     slotValues({ ...INPUTS, tree: repository, home, userHome, env: { PATH: process.env.PATH } })
       .git,
   ).toBe("true");
+});
+
+// A derive cuts the prompt it clones at the words its harness prints around what it regenerates; a recorded cwd
+// may spell those words, so the cut is made in the marked text and the pieces filled around the splice, whose own
+// text, a file the placement holds, never passes through the fill. The spellings are the renderer's (the git
+// state as `no`).
+test("a marked text is filled around its splices: the profile's words filled, a splice's text as given, the splices held in order", () => {
+  const values = { cwd: "/work/<skills>", git: "false" };
+  const render = sitesWith("repo: ");
+  const marked = "cwd {cwd}\n<skills>\n- old ({cwd}/a)\n</skills>\nrepo: {git}\n";
+  const listing = marked.indexOf("<skills>\n") + "<skills>\n".length;
+  const close = marked.indexOf("</skills>");
+  const splice = { from: listing, to: close, text: "- new ({cwd}/b)\n" };
+
+  expect(fillText("cwd {cwd} repo: {git}", values, render)).toBe("cwd /work/<skills> repo: no");
+  expect(fillSpliced(marked, [splice], values, render)).toBe(
+    "cwd /work/<skills>\n<skills>\n- new ({cwd}/b)\n</skills>\nrepo: no\n",
+  );
+  expect(fillSpliced(marked, [], values, render)).toBe(fillText(marked, values, render));
+  expect(() =>
+    fillSpliced(marked, [{ from: close, to: close, text: "" }, splice], values, render),
+  ).toThrow("out of order or overlaps");
+  expect(() => fillText("{shell}", values, render)).toThrow("no value for the shell slot");
 });
 
 // A build marks the probe's prompt with the values the rules found; a slot the harness prints whose rule found

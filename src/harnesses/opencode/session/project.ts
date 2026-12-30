@@ -1,10 +1,10 @@
 // The project id 2.6.7 resolves for a directory (packages/core/src/project.ts resolve and gitDiscover, git.ts): the
 // session row's project_id and the request's x-opencode-project header carry it, so the writer and the derive spell
 // it by one rule. git runs as the harness runs it, without the network: the configured origin is read as text.
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { FSUtil } from "@opencode/util/fs-util";
+import { Hash } from "@opencode/util/hash";
 import {
   GIT_DIRECTORIES_ARGS,
   type GitDirectories,
@@ -50,8 +50,9 @@ interface GitResult {
   readonly text: string;
 }
 
+// The id the harness mints for a root: its own `Hash.fast` over the kind-prefixed value (project.ts in the vendor's core).
 function digest(kind: string, value: string): string {
-  return createHash("sha1").update(`${kind}:${value}`).digest("hex");
+  return Hash.fast(`${kind}:${value}`);
 }
 
 // What git answers, or nothing where it cannot run (no git on PATH).

@@ -1172,8 +1172,8 @@ function unique<T extends UnverifiedGap>(gaps: readonly T[]): T[] {
 // judged under the resumed history; a turn of the continuous run under the continuous one, the derive reading the
 // session before the turn as a hand would have written it (`authored`), since that process's own request is the
 // oracle of what one process sends. A throw from the derive is the plug-in refusing a turn its rules cannot
-// derive: this member's gap, as a writer's refusal is, not the build's failure; the profile is filled before the
-// derive is asked, so a fill that fails keeps its own failure.
+// derive: this member's gap, as a writer's refusal is, not the build's failure; the values are held to the draft's
+// markers before the derive is asked, so a fill that fails keeps its own failure.
 function turnGaps(
   input: BuildInput,
   draft: Profile,
@@ -1186,14 +1186,14 @@ function turnGaps(
   // The requested string, as `request` fills: the wire's model may be the harness's rewriting of it.
   const values = valuesOf(turn, label);
   const render = rendererOf(input.plugin);
-  const filled = fillProfile(draft, values, render, rulesOf(input.plugin));
+  fillProfile(draft, values, render, rulesOf(input.plugin));
   const document =
     history === "continuous"
       ? { ...turn.before, trajectory: authored(turn.before.trajectory) }
       : turn.before;
   let derived: Request;
   try {
-    derived = input.plugin.deriveRequest(document, filled, turn.turn, placement, values, history);
+    derived = input.plugin.deriveRequest(document, draft, turn.turn, placement, values, history);
   } catch (error) {
     return [{ kind: DERIVE_KIND, note: `${label}: ${messageOf(error)}`, history }];
   }

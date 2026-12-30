@@ -51,18 +51,15 @@ import type {
   SessionFiles,
   Turn,
 } from "../../../../src/harnesses/contract/records.ts";
-import {
-  fillProfile,
-  localDate,
-  rendererOf,
-  slotValues,
-} from "../../../../src/profile/measure/slots.ts";
+
+import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import {
   agentStep,
   document as suiteDoc,
   toolAction,
   userStep,
 } from "../../../../src/profile/probe/suite/util.ts";
+
 import type { LiveRequest, Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { History, Message, Request, TextPart } from "../../../../src/request/records.ts";
@@ -505,11 +502,6 @@ export function fixtureValues(placement: Placement, fixed: SlotValues = {}): Slo
     ...recorded,
     ...fixed,
   };
-}
-
-/** The fixture profile with its slots filled for `placement`, as the profile module hands it to the derive. */
-export function filledProfile(placement: Placement, fixed: SlotValues = {}): Profile {
-  return fillProfile(profile(), fixtureValues(placement, fixed), rendererOf(harness));
 }
 
 /** Runs `body` with a scratch directory that is removed on every path. */
@@ -1221,8 +1213,8 @@ interface PendingRows {
 }
 
 /**
- * The derive as the CLI calls it: the profile filled by the profile module for the placement, and the same values
- * beside it, the caller's fixed ones among them.
+ * The derive as the CLI calls it: the profile as built, and every value for the placement beside it, the caller's
+ * fixed ones among them.
  */
 export function derive(
   document: SessionDocument,
@@ -1231,14 +1223,12 @@ export function derive(
   slots: SlotValues = {},
   history: History = "resumed",
 ): Request {
-  const values = fixtureValues(placement, slots);
-
   return deriveRequest(
     document,
-    filledProfile(placement, values),
+    profile(),
     turn,
     placement,
-    values,
+    fixtureValues(placement, slots),
     history,
   );
 }
@@ -1394,7 +1384,8 @@ export async function settingsLab(scratch: string): Promise<SettingsLab> {
     files: { ...files, fixtureUser: join(scratch, "settings.json") },
     set,
     env: (variables) => ({ env: variables }),
-    at: (document, where = placement) => deriveRequest(document, controlled, turn, where, {}),
+    at: (document, where = placement) =>
+      deriveRequest(document, controlled, turn, where, fixtureValues(where, {})),
     controls: (request) =>
       controlsOf(request).filter((control): control is JsonValue => control !== undefined),
     toolNames: (request) =>

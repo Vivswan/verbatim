@@ -24,7 +24,9 @@ import {
   DEFERRED_NAMES,
   DELTA_ROW,
   FULL_SESSION,
+  FULL_SLOTS,
   FULL_TREE,
+  fixtureValues,
   listingRows,
   NOTE_ROW,
   PIECES,
@@ -132,7 +134,13 @@ test("a switch announces the model piece, the never-listed deferred names, the n
     const [first = "", ...rest] = DEFERRED_NAMES;
     const deferred = PIECES.deferred;
 
-    const announced = deriveRequest(document, switched, TURN, fixturePlacement, {});
+    const announced = deriveRequest(
+      document,
+      switched,
+      TURN,
+      fixturePlacement,
+      fixtureValues(fixturePlacement, {}),
+    );
     const [user, system] = (announced.messages ?? []).slice(-2);
     expect(texts(user)).toEqual([
       attributionAgain(PROFILE_ATTRIBUTION_LINES.commit),
@@ -144,7 +152,13 @@ test("a switch announces the model piece, the never-listed deferred names, the n
     ]);
 
     const carried = withRows(document, [DELTA_ROW, NOTE_ROW]);
-    const own = deriveRequest(carried, underSessionModel(switched), TURN, fixturePlacement, {});
+    const own = deriveRequest(
+      carried,
+      underSessionModel(switched),
+      TURN,
+      fixturePlacement,
+      fixtureValues(fixturePlacement, {}),
+    );
     expect(texts(own.messages?.at(-2))).toEqual([UNFINISHED, "Next."]);
     expect(texts(own.messages?.at(-1))).toEqual([PIECES.budget]);
 
@@ -152,7 +166,15 @@ test("a switch announces the model piece, the never-listed deferred names, the n
       { type: "deferred_tools_delta", addedNames: [first], removedNames: [] },
     ]);
     expect(
-      texts(deriveRequest(listed, switched, TURN, fixturePlacement, {}).messages?.at(-1)),
+      texts(
+        deriveRequest(
+          listed,
+          switched,
+          TURN,
+          fixturePlacement,
+          fixtureValues(fixturePlacement, {}),
+        ).messages?.at(-1),
+      ),
     ).toEqual([
       [PIECES.model, [DEFERRED_HEADING, ...rest].join("\n"), PIECES.autoMode, PIECES.budget].join(
         "\n\n",
@@ -161,10 +183,24 @@ test("a switch announces the model piece, the never-listed deferred names, the n
 
     const noted = withRows(document, [NOTE_ROW]);
     expect(
-      texts(deriveRequest(noted, switched, TURN, fixturePlacement, {}).messages?.at(-1)),
+      texts(
+        deriveRequest(
+          noted,
+          switched,
+          TURN,
+          fixturePlacement,
+          fixtureValues(fixturePlacement, {}),
+        ).messages?.at(-1),
+      ),
     ).toEqual([[PIECES.model, deferred, PIECES.budget].join("\n\n")]);
 
-    const compact = deriveRequest(document, switched, { type: "compact" }, fixturePlacement, {});
+    const compact = deriveRequest(
+      document,
+      switched,
+      { type: "compact" },
+      fixturePlacement,
+      fixtureValues(fixturePlacement, {}),
+    );
     expect(JSON.stringify(compact.messages)).not.toContain(PIECES.model);
     expect(JSON.stringify(compact.messages)).not.toContain("Attribution for git commits");
 
@@ -176,7 +212,7 @@ test("a switch announces the model piece, the never-listed deferred names, the n
       switched,
       TURN,
       fixturePlacement,
-      {},
+      fixtureValues(fixturePlacement, {}),
     );
     expect(texts(reopened.messages?.at(-1))).toEqual([
       [
@@ -290,7 +326,13 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
       );
       const document = withRows(await readSession(await beforeCompaction(scratch)), rows);
 
-      const request = deriveRequest(document, own, TURN, fixturePlacement, {});
+      const request = deriveRequest(
+        document,
+        own,
+        TURN,
+        fixturePlacement,
+        fixtureValues(fixturePlacement, {}),
+      );
       const [user, turn] = (request.messages ?? []).slice(-2);
       expect(texts(turn)).toEqual([[...system, PIECES.budget].join("\n\n")]);
       expect(texts(user)).toEqual(
@@ -330,9 +372,13 @@ test("a workspace skill the skill_listing row lacks draws the heading and the ad
     ];
     const turnOf = (...contents: readonly string[]): string[] =>
       texts(
-        deriveRequest(withRows(document, rows(...contents)), own, TURN, placement, {}).messages?.at(
-          -1,
-        ),
+        deriveRequest(
+          withRows(document, rows(...contents)),
+          own,
+          TURN,
+          placement,
+          fixtureValues(placement, FULL_SLOTS),
+        ).messages?.at(-1),
       );
     const skill = (name: string, description: string): void => {
       mkdirSync(join(tree, ".claude", "skills", name), { recursive: true });
@@ -485,7 +531,7 @@ test.each<{ name: string; rows: readonly JsonObject[]; switched: boolean; system
       switched ? profile : underSessionModel(profile),
       TURN,
       fixturePlacement,
-      {},
+      fixtureValues(fixturePlacement, {}),
     );
     expect(texts(request.messages?.at(-1))).toEqual([[...system, PIECES.budget].join("\n\n")]);
   });
@@ -515,7 +561,7 @@ test("under the reminders layout the cut listing and the tools' withdrawal share
       remindersProfile(SESSION_MODEL),
       TURN,
       fixturePlacement,
-      {},
+      fixtureValues(fixturePlacement, {}),
     );
     expect(texts(request.messages?.at(-1))).toEqual([
       wrapped(
@@ -539,7 +585,7 @@ test("under the reminders layout the cut listing and the tools' withdrawal share
 test("a withdrawal with no listing in the profile's opening or on the turn after the harness's own compaction refuses by name; an MCP name among the gone takes the MCP heading and leads, and a named server's name is not withdrawn", async () => {
   await withScratch(async (scratch) => {
     const { fixturePlacement } = placementsUnder(scratch);
-    const values = {};
+    const values = fixtureValues(fixturePlacement, {});
     const pieces = [...CONTEXT_PIECES, PIECES.autoMode, PIECES.budget, PIECES.date];
     const full = underSessionModel(systemTurnsProfile(pieces));
     const without = (kind: keyof typeof PIECES) =>
@@ -700,7 +746,15 @@ test("a loaded MCP tool of a gone server draws the removal notice, names with le
         recorded,
       );
     const block = (session: SessionDocument): string =>
-      texts(deriveRequest(session, full, TURN, fixturePlacement, {}).messages?.at(-1)).join("\n\n");
+      texts(
+        deriveRequest(
+          session,
+          full,
+          TURN,
+          fixturePlacement,
+          fixtureValues(fixturePlacement, {}),
+        ).messages?.at(-1),
+      ).join("\n\n");
     const alpha = "mcp__example__alpha";
     const upper = "mcp__example__Beta";
     const gamma = "mcp__example__gamma";

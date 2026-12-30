@@ -3,7 +3,7 @@
 // worktree's root is its main repository's. The repository is discovered from the supplied tree, whose files the
 // harness has at the workspace, and every path git metadata names is read in the harness's coordinates.
 import { existsSync, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { directoryStandsAt, repositoryDirectories, within } from "../../../shared/fs.ts";
 import { claimedPath, laidPath, type Placement } from "../../contract/records.ts";
 
@@ -41,10 +41,21 @@ function gitMetadata(path: string): string | undefined {
   return readFileSync(path, "utf8").trim();
 }
 
+// A host path as the harness sees it inside the fence: one under the laid tree is spelled under the claimed
+// workspace, except under a home that sits inside the tree, which is laid at its own path; any other path as given.
+function claimed(placement: Placement, path: string): string {
+  const { tree } = placement;
+  if (!within(tree, path)) return path;
+  const homes = [placement.home, placement.userHome];
+  if (homes.some((home) => home !== tree && within(tree, home) && within(home, path))) return path;
+
+  return claimedPath(placement, { root: "workspace", path: relative(tree, path) });
+}
+
 // A path git metadata names, resolved beside the file that names it in the harness's coordinates (a relative
 // target walks from the claimed path, never from the laid tree's place on this host) and laid where that falls.
 function namedBeside(placement: Placement, file: string, target: string): string {
-  return laidPath(placement, resolve(dirname(claimedPath(placement, file)), target));
+  return laidPath(placement, resolve(dirname(claimed(placement, file)), target));
 }
 
 // The directory a `.git` file names (`read_gitdir_file`): its text opens with `gitdir:`, the rest, trimmed and not
@@ -133,9 +144,6 @@ export function trustLookup(placement: Placement): string[] {
   const root = trustRoot(placement);
 
   return [
-    ...new Set([
-      placement.workspace,
-      ...(root === undefined ? [] : [claimedPath(placement, root)]),
-    ]),
+    ...new Set([placement.workspace, ...(root === undefined ? [] : [claimed(placement, root)])]),
   ];
 }

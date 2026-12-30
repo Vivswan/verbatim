@@ -1,6 +1,7 @@
-// The next-turn Chat Completions request as agy would send it. The profile arrives with its measured fields filled
-// for this request, so its live request is the base: its wire body is parsed, and only what the trajectory and the
-// placement decide is recomputed, each by one rule here. The rules are what the fenced probes showed; the
+// The next-turn Chat Completions request as agy would send it. The profile arrives as built, its slots marked, and
+// is filled here, so its live request is the base: its wire body is parsed, the system prompt cut in the marked
+// text, and only what the trajectory and the placement decide is recomputed, each by one rule here. The rules are
+// what the fenced probes showed; the
 // tests' profile fixture holds the exemplar of each block they produce. A compaction is the `/compact` turn: the
 // history behind the compaction body's opening message, that turn, the notice, and agy's summary instruction, both
 // taken from the profile's compaction body.
@@ -8,7 +9,13 @@
 import { resolve, sep } from "node:path";
 import { sortBy, unionBy, uniq } from "es-toolkit";
 import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
-import { localDate } from "../../../profile/measure/slots.ts";
+import {
+  fillProfile,
+  fillSpliced,
+  fillText,
+  localDate,
+  type Splice,
+} from "../../../profile/measure/slots.ts";
 import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
 import { openaiChat } from "../../../request/openai-chat.ts";
 import {
@@ -22,13 +29,7 @@ import {
 } from "../../../request/records.ts";
 import { splitExtras } from "../../../request/util.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import {
-  claimedPath,
-  type HomePath,
-  type Placement,
-  type SessionDocument,
-  type Turn,
-} from "../../contract/records.ts";
+import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import {
   COMPACT_TURN,
   compactCommandOf,
@@ -80,7 +81,8 @@ const OS_USER_LABEL = "The USER's OS version is ";
 const OS_TOOL_LABEL = "Operating System: ";
 const SHELL_LABEL = "Shell: ";
 const SKILL_LINE = /^- (?<name>.*?) \((?<path>.*?)\): (?<description>.*)$/;
-const USER_RULES_SPAN = /<user_rules>\n[\s\S]*?<\/user_rules>\n/;
+const USER_RULES_OPEN = "<user_rules>\n";
+const USER_RULES_CLOSE = "</user_rules>\n";
 
 // Once the last reply agy itself recorded reported more tokens than this, prompt and completion together (the
 // prompt as the gateway counted it, cache reads included), agy drops the first user message from a compaction
@@ -99,6 +101,13 @@ const COMPACTION_OPENING = "compaction-opening";
 const COMPACTION_INSTRUCTION = "compaction-instruction";
 const LOCAL_DATE = /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})$/;
 const UUID_IN_TEXT = new RegExp(UUID_SOURCE, "gi");
+
+/** What the placement puts into the prompt: its skill roots' names and skills, and its rules block, none without rules. */
+interface PlacementContent {
+  readonly roots: readonly string[];
+  readonly skills: readonly Skill[];
+  readonly rules: string | undefined;
+}
 
 /** The conversation the prompt names: the probe's own ids as the profile's prompt spells them, and the one to write. */
 interface ConversationName {
@@ -216,43 +225,47 @@ function skillLine(skill: Skill): string {
 }
 
 /**
- * The prompt with its skills list rebuilt: the lines under a root the placement's discovery reads (`roots`) are
- * the probe placement's own and are replaced by `skills`; every other line is the binary's own and is kept unless
- * a placement skill shares its name, which takes its place; all sorted by name. Every path is resolved as the roots
- * are, so a kept line never carries the separator a filled slot brought. Pure: the placement's roots and skills
- * are read by the derive and handed in.
+ * The skills list's splice over the marked prompt: the lines under a root the placement's discovery reads
+ * (`roots`) are the probe placement's own and go; `skills` take their place beside the binary's own lines, a
+ * placement skill named like a built-in one taking that line's place, all by name. A line is read marked and its
+ * fields filled one by one, so a value spelling the line's grammar is a value. Every path is resolved as the roots
+ * are, so a kept line never carries the separator a filled slot brought. None for a prompt without a listing. Pure:
+ * the roots, the skills, and the values are handed in.
+ *
+ * @throws {Error} the listing has no closing tag
  */
-export function withSkills(
-  prompt: string,
+export function skillsSplice(
+  marked: string,
   roots: readonly string[],
   skills: readonly Skill[],
-): string {
-  const header = prompt.indexOf(SKILLS_HEADER);
-  if (header === -1) return prompt;
+  slots: SlotValues,
+): Splice | undefined {
+  const header = marked.indexOf(SKILLS_HEADER);
+  if (header === -1) return undefined;
 
   const listStart = header + SKILLS_HEADER.length;
-  const close = prompt.indexOf(SKILLS_CLOSE, listStart);
+  const close = marked.indexOf(SKILLS_CLOSE, listStart);
   if (close === -1) throw new Error("the system prompt's skills block has no closing tag");
 
+  const fill = (text: string): string => fillText(text, slots, slotSite);
   const own = roots.map((root) => `${resolve(root)}${sep}`);
-  const lines = prompt.slice(listStart, close).split("\n");
   const listed: Skill[] = [];
   const rest: string[] = [];
-  for (const line of lines) {
+  for (const line of marked.slice(listStart, close).split("\n")) {
     const groups = SKILL_LINE.exec(line)?.groups;
     if (groups === undefined) {
-      rest.push(line);
+      rest.push(fill(line));
       continue;
     }
 
-    const path = resolve(groups.path as string);
-    if (!own.some((root) => path.startsWith(root))) {
-      listed.push({
-        name: groups.name as string,
-        path,
-        description: groups.description as string,
-      });
-    }
+    const path = resolve(fill(groups.path as string));
+    if (own.some((root) => path.startsWith(root))) continue;
+
+    listed.push({
+      name: fill(groups.name as string),
+      path,
+      description: fill(groups.description as string),
+    });
   }
   // A placement skill named like a built-in one replaces it (measured on 1.6.5 and 1.6.6 with a workspace
   // `antigravity-guide` and a config `swarm_pane` listed in the built-ins' place).
@@ -261,19 +274,44 @@ export function withSkills(
     ["name"],
   ).map(skillLine);
 
-  return `${prompt.slice(0, listStart)}${[...sorted, ...rest].join("\n")}${prompt.slice(close)}`;
+  return { from: listStart, to: close, text: [...sorted, ...rest].join("\n") };
 }
 
-// The placement's rules go into one block right after the skills, in place of the probe's; none means no block.
-function withUserRules(prompt: string, placement: Placement): string {
-  const block = rulesBlock(placement);
-  const stripped = prompt.replace(USER_RULES_SPAN, "");
-  if (block === undefined) return stripped;
-  if (!stripped.includes(SKILLS_CLOSE)) {
-    throw new Error("the system prompt has no skills block to put the user rules after");
+// The rules' splices over the marked prompt: the placement's block, when it has rules, goes right after the skills
+// block's closing tag; the probe's own block, its opening tag's line through its closing tag's, goes.
+function rulesSplices(marked: string, block: string | undefined): Splice[] {
+  const splices: Splice[] = [];
+  if (block !== undefined) {
+    const close = marked.indexOf(SKILLS_CLOSE);
+    if (close === -1) {
+      throw new Error("the system prompt has no skills block to put the user rules after");
+    }
+
+    const after = close + SKILLS_CLOSE.length;
+    splices.push({ from: after, to: after, text: block });
   }
 
-  return stripped.replace(SKILLS_CLOSE, () => `${SKILLS_CLOSE}${block}`);
+  const open = marked.indexOf(USER_RULES_OPEN);
+  const end = open === -1 ? -1 : marked.indexOf(USER_RULES_CLOSE, open);
+  if (end !== -1) splices.push({ from: open, to: end + USER_RULES_CLOSE.length, text: "" });
+
+  return splices;
+}
+
+/**
+ * A marked system prompt rebuilt for the placement: its skills list and its rules block regenerated in place, the
+ * rest the profile's own words filled. Every boundary is found in the marked text, where no filled value can spell
+ * one, and the regenerated text is spliced in past the fill, so a path or a description spelling a tag moves nothing.
+ */
+function rebuiltPrompt(marked: string, content: PlacementContent, slots: SlotValues): string {
+  const skills = skillsSplice(marked, content.roots, content.skills, slots);
+  const splices = [
+    ...(skills === undefined ? [] : [skills]),
+    ...rulesSplices(marked, content.rules),
+  ];
+  splices.sort((a, b) => a.from - b.from || a.to - b.to);
+
+  return fillSpliced(marked, splices, slots, slotSite);
 }
 
 // agy sends its system prompt as a content list of one text part; a block whose text is rewritten keeps that
@@ -320,25 +358,23 @@ function withConversation(text: string, conversation: ConversationName | undefin
   );
 }
 
-// Every block is the profile's prompt, its skills list and its rule files rewritten in place.
+// Every block is the profile's prompt as marked, its skills list and its rule files rewritten in place and the
+// rest filled.
 function systemBlocks(
-  blocks: readonly SystemBlock[],
+  marked: readonly SystemBlock[],
   placement: Placement,
   conversation: ConversationName | undefined,
+  slots: SlotValues,
 ): SystemBlock[] {
-  // The roots are read under the tree and named under the workspace, as the prompt's own lines name them.
-  const named = (path: string): string => claimedPath(placement, path);
-  const skills = placementSkills(placement).map((skill) => ({ ...skill, path: named(skill.path) }));
-  const roots = skillRoots(placement).map(named);
+  const roots = skillRoots(placement);
+  const content: PlacementContent = {
+    roots: roots.map((root) => root.named),
+    skills: placementSkills(roots),
+    rules: rulesBlock(placement),
+  };
 
-  return blocks.map((block) => ({
-    ...withText(
-      block,
-      withConversation(
-        withUserRules(withSkills(block.text, roots, skills), placement),
-        conversation,
-      ),
-    ),
+  return marked.map((block) => ({
+    ...withText(block, withConversation(rebuiltPrompt(block.text, content, slots), conversation)),
     origin: { from: "prompt" },
   }));
 }
@@ -553,17 +589,19 @@ export function deriveRequest(
     steps.length === 0
       ? []
       : [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
-  const bodies = parsedRequests(profile);
-  const generations = keptGenerations(trajectory, profile);
+  // The profile is filled once for everything cloned from it; the marked bodies serve the cuts alone.
+  const filled = fillProfile(profile, slots, slotSite);
+  const bodies = parsedRequests(filled);
+  const generations = keptGenerations(trajectory, filled);
   // agy prints a model by its label where it gives one (`model-labels`), so the blocks compare and print that name.
   const display = modelDisplayOf(model);
-  const settings = settingsChangeOf(profile, display);
+  const settings = settingsChangeOf(filled, display);
   const history = historyMessages(trajectory, generations, {
     display,
     change: settings,
     now,
     callExtras: replayedCallExtras(bodies),
-    exemplar: exemplarPlaceholder(profile),
+    exemplar: exemplarPlaceholder(filled),
   });
   const change = turnSettingsChange(history.lastUnderCurrent, display, settings);
   // agy compacts only a conversation it generated in: `/compact` on another goes as a plain turn (measured on a
@@ -574,7 +612,9 @@ export function deriveRequest(
     pastBound(bodies, lastReported(generations, history.written), model);
   const compacting = generations.calls.length > 0 && (kind.kind === "command" || over);
   const turnText = compacting ? kind.text : plainText(turn);
-  const base = baseOf(bodies, compacting ? { type: "compact" } : turn);
+  const cloned: Turn = compacting ? { type: "compact" } : turn;
+  const base = baseOf(bodies, cloned);
+  const marked = baseOf(parsedRequests(profile), cloned);
   const frame = compacting ? compactionFrame(base) : undefined;
   const kept =
     frame?.opening !== undefined && over ? trimmed(history, frame.opening) : history.messages;
@@ -584,11 +624,11 @@ export function deriveRequest(
     ...notice,
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
-  const conversation = conversationNameOf(profile, conversationIdOf(trajectory));
+  const conversation = conversationNameOf(filled, conversationIdOf(trajectory));
   const request = {
     ...base,
     model: bodyModelOf(generations.calls, display, base.model),
-    system: systemBlocks(base.system ?? [], placement, conversation),
+    system: systemBlocks(marked.system ?? [], placement, conversation, slots),
     messages,
   };
 

@@ -5,7 +5,7 @@
 // own root.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { uniqBy } from "es-toolkit";
 import { parse as parseYaml } from "yaml";
 import { messageOf } from "../../../shared/error.ts";
@@ -68,11 +68,17 @@ export const HOME_PATHS: readonly HomePath[] = [
   ...PERSONAL_SKILL_ROOTS,
 ].map((path) => ({ root: "home", path }));
 
-/** One skill as the prompt lists it: the frontmatter's name and description, and the SKILL.md path. */
+/** One skill as the prompt lists it: the frontmatter's name and description, and the SKILL.md path as agy names it. */
 export interface Skill {
   readonly name: string;
   readonly path: string;
   readonly description: string;
+}
+
+/** A skill root: the directory the derive reads on this host, and the path agy names the skills under it by. */
+export interface SkillRoot {
+  readonly path: string;
+  readonly named: string;
 }
 
 /** One rule as agy renders it: the tag of its block and the text inside, or a conditional rule's path and description. */
@@ -92,9 +98,9 @@ interface FolderRules {
   readonly conditional: ConditionalRule[];
 }
 
-/** A rule folder's file once read: its trigger and description from the frontmatter, its body without it. */
+/** A rule folder's file once read: its name in the folder, its trigger and description from the frontmatter, its body without it. */
 interface ModularRule {
-  readonly path: string;
+  readonly name: string;
   readonly trigger: string | undefined;
   readonly description: string;
   readonly body: string;
@@ -153,7 +159,7 @@ function modularRules(dir: string): ModularRule[] {
       const { fields, body } = frontmatterOf(path, readFileSync(path, "utf8"));
 
       return {
-        path,
+        name,
         trigger: typeof fields.trigger === "string" ? fields.trigger : undefined,
         description: typeof fields.description === "string" ? fields.description : "",
         body: capped(body),
@@ -165,23 +171,40 @@ function ruleBlock(rule: Rule): string {
   return `<RULE[${rule.tag}]>\n${rule.text}\n</RULE[${rule.tag}]>\n`;
 }
 
-// The rule files among `files` a directory holds, each a block under the tag `tagOf` gives its path.
-function fileRules(dir: string, files: readonly string[], tagOf: (path: string) => string): Rule[] {
-  return files.flatMap((file) => {
-    const path = join(dir, file);
-    const text = readRule(path);
+// A path under a repository directory as agy names it: the tree's under the workspace the session claims, where the
+// run shows the tree; a directory's above the tree by its own path. The home's paths never come here, so a home
+// inside the tree keeps its own name.
+function namedUnder(placement: Placement, directory: string, path: string): string {
+  if (directory !== resolve(placement.tree)) return join(directory, path);
 
-    return text === undefined ? [] : [{ tag: tagOf(path), text }];
+  return claimedPath(placement, { root: "workspace", path });
+}
+
+// The rule files among `files` a directory holds, each a block under the tag `tagOf` gives its path in the directory.
+function fileRules(dir: string, files: readonly string[], tagOf: (file: string) => string): Rule[] {
+  return files.flatMap((file) => {
+    const text = readRule(join(dir, file));
+
+    return text === undefined ? [] : [{ tag: tagOf(file), text }];
   });
 }
 
-function folderRulesOf(folders: readonly string[]): FolderRules {
+// The rule folders under a directory, each file named by `named` from its path in the directory: the always-on
+// rules as blocks, the model-decision rules for the conditional list.
+function folderRulesOf(
+  dir: string,
+  folders: readonly string[],
+  named: (path: string) => string,
+): FolderRules {
   const always: Rule[] = [];
   const conditional: ConditionalRule[] = [];
-  for (const rule of folders.flatMap(modularRules)) {
-    if (rule.trigger === ALWAYS_ON) always.push({ tag: rule.path, text: rule.body });
-    if (rule.trigger === MODEL_DECISION) {
-      conditional.push({ path: rule.path, description: rule.description });
+  for (const folder of folders) {
+    for (const rule of modularRules(join(dir, folder))) {
+      const path = named(join(folder, rule.name));
+      if (rule.trigger === ALWAYS_ON) always.push({ tag: path, text: rule.body });
+      if (rule.trigger === MODEL_DECISION) {
+        conditional.push({ path, description: rule.description });
+      }
     }
   }
 
@@ -190,27 +213,30 @@ function folderRulesOf(folders: readonly string[]): FolderRules {
 
 // The home's files under one tag; then, down the directories from the repository root, each one's AGENTS.md and
 // GEMINI.md, the directory above's rule folders, and its own `.agents` files; the last directory's rule folders and
-// the home's close the list (measured with three directories, a file at every location in each).
+// the home's close the list (measured with three directories, a file at every location in each). Each file is read
+// under the tree and named by the root it was read under.
 function placementRules(
-  home: string,
+  placement: Placement,
   directories: readonly string[],
 ): { readonly blocks: Rule[]; readonly conditional: ConditionalRule[] } {
+  const home = resolve(placement.home);
   const blocks = fileRules(home, GLOBAL_RULE_FILES, () => GLOBAL_RULE_TAG);
   const conditional: ConditionalRule[] = [];
   const folders = directories.map((dir) =>
-    folderRulesOf(SCOPED_RULE_DIRS.map((folder) => join(dir, folder))),
+    folderRulesOf(dir, SCOPED_RULE_DIRS, (path) => namedUnder(placement, dir, path)),
   );
   const take = (folder: FolderRules | undefined): void => {
     blocks.push(...(folder?.always ?? []));
     conditional.push(...(folder?.conditional ?? []));
   };
   for (const [index, dir] of directories.entries()) {
-    blocks.push(...fileRules(dir, RULE_FILES, (path) => path));
+    const named = (file: string): string => namedUnder(placement, dir, file);
+    blocks.push(...fileRules(dir, RULE_FILES, named));
     take(folders[index - 1]);
-    blocks.push(...fileRules(dir, DOT_AGENTS_RULE_FILES, (path) => path));
+    blocks.push(...fileRules(dir, DOT_AGENTS_RULE_FILES, named));
   }
   take(folders.at(-1));
-  take(folderRulesOf([join(home, GLOBAL_RULE_DIR)]));
+  take(folderRulesOf(home, [GLOBAL_RULE_DIR], (path) => join(home, path)));
 
   return { blocks, conditional };
 }
@@ -221,42 +247,39 @@ function placementRules(
  * home's folder rules, then the model-decision rules as a conditional list.
  */
 export function rulesBlock(placement: Placement): string | undefined {
-  const home = resolve(placement.home);
   const directories = repositoryDirectories(placement.tree, REPOSITORY_MARKERS);
-  const rules = placementRules(home, directories);
+  const rules = placementRules(placement, directories);
   if (rules.blocks.length === 0 && rules.conditional.length === 0) return undefined;
 
-  // The files are read under the tree and named as the harness names them, under the workspace.
-  const named = (path: string): string => claimedPath(placement, path);
-  const listed = rules.conditional.map(
-    (rule) => `- file://${named(rule.path)}: ${rule.description}\n`,
-  );
+  const listed = rules.conditional.map((rule) => `- file://${rule.path}: ${rule.description}\n`);
   const tail = listed.length === 0 ? "" : `${CONDITIONAL_PREAMBLE}${listed.join("")}\n`;
-  const blocks = rules.blocks.map((rule) => ruleBlock({ ...rule, tag: named(rule.tag) })).join("");
+  const blocks = rules.blocks.map(ruleBlock).join("");
 
   return `<user_rules>\n${RULES_PREAMBLE}${blocks}${tail}</user_rules>\n`;
 }
 
 // A skill's name and description are its SKILL.md frontmatter; a missing name falls back to the folder, a missing
 // description is listed empty (measured).
-function skillOf(dir: string, path: string): Skill {
-  const { fields } = frontmatterOf(path, readFileSync(path, "utf8"));
+function skillOf(dir: string, file: string, named: string): Skill {
+  const { fields } = frontmatterOf(file, readFileSync(file, "utf8"));
 
   return {
     name: typeof fields.name === "string" ? fields.name : dir,
-    path,
+    path: named,
     description: typeof fields.description === "string" ? fields.description : "",
   };
 }
 
-// The skill folders one level under a root, each with its SKILL.md.
-function skillsUnder(root: string): Skill[] {
-  if (!existsSync(root)) return [];
+// The skill folders one level under a root, each with its SKILL.md, named under the root's own name.
+function skillsUnder(root: SkillRoot): Skill[] {
+  if (!existsSync(root.path)) return [];
 
   const skills: Skill[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    const path = join(root, entry.name, SKILL_FILE);
-    if (entry.isDirectory() && existsSync(path)) skills.push(skillOf(entry.name, path));
+  for (const entry of readdirSync(root.path, { withFileTypes: true })) {
+    const file = join(root.path, entry.name, SKILL_FILE);
+    if (!entry.isDirectory() || !existsSync(file)) continue;
+
+    skills.push(skillOf(entry.name, file, [root.named, entry.name, SKILL_FILE].join(sep)));
   }
 
   return skills;
@@ -264,21 +287,22 @@ function skillsUnder(root: string): Skill[] {
 
 /**
  * The skill roots of a placement in precedence order: the CLI's roots under the home, each directory's from the
- * repository root down to the workspace, then the personal roots under the home.
+ * repository root down to the workspace, then the personal roots under the home; each with the path agy names it by.
  */
-export function skillRoots(placement: Placement): string[] {
+export function skillRoots(placement: Placement): SkillRoot[] {
   const home = resolve(placement.home);
+  const ofHome = (root: string): SkillRoot => ({ path: join(home, root), named: join(home, root) });
+  const scoped = repositoryDirectories(placement.tree, REPOSITORY_MARKERS).flatMap((dir) =>
+    SCOPED_SKILL_ROOTS.map((root) => ({
+      path: join(dir, root),
+      named: namedUnder(placement, dir, root),
+    })),
+  );
 
-  return [
-    ...CLI_SKILL_ROOTS.map((root) => join(home, root)),
-    ...repositoryDirectories(placement.tree, REPOSITORY_MARKERS).flatMap((dir) =>
-      SCOPED_SKILL_ROOTS.map((root) => join(dir, root)),
-    ),
-    ...PERSONAL_SKILL_ROOTS.map((root) => join(home, root)),
-  ];
+  return [...CLI_SKILL_ROOTS.map(ofHome), ...scoped, ...PERSONAL_SKILL_ROOTS.map(ofHome)];
 }
 
-/** The skills the placement holds, one per name, the first root in precedence keeping a shared name. */
-export function placementSkills(placement: Placement): Skill[] {
-  return uniqBy(skillRoots(placement).flatMap(skillsUnder), (skill) => skill.name);
+/** The skills under `roots`, one per name, the first root in precedence keeping a shared name. */
+export function placementSkills(roots: readonly SkillRoot[]): Skill[] {
+  return uniqBy(roots.flatMap(skillsUnder), (skill) => skill.name);
 }

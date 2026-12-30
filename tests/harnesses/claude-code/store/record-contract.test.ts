@@ -40,7 +40,7 @@ import {
 } from "../../census/record-contract.ts";
 import {
   FULL_SESSION,
-  filledProfile,
+  fixtureValues,
   foreignDocument,
   PER_TURN_CONTROL_SESSION,
   PER_TURN_CONTROL_SESSION_ID,
@@ -356,10 +356,10 @@ test("an agent under the workspace's .claude/agents is listed in the derived sys
     const placement = { home, userHome: home, workspace, tree: workspace };
     const request = deriveRequest(
       foreign,
-      filledProfile(placement),
+      profile(),
       { type: "user", text: "Next." },
       placement,
-      {},
+      fixtureValues(placement),
     );
     const system = (request.messages ?? []).find((message) => message.extras?.role === "system");
     const text = (system?.parts ?? [])
@@ -627,10 +627,10 @@ test("compaction-tail: the derived compaction request keeps the last response af
     const placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const request = deriveRequest(
       before,
-      filledProfile(placement),
+      profile(),
       { type: "compact" },
       placement,
-      {},
+      fixtureValues(placement),
     );
     const texts = (request.messages ?? []).flatMap((message) =>
       message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),

@@ -89,21 +89,21 @@ export interface PlacementPath {
 }
 
 /**
- * The path the harness names for `path`: one of the tree's files is named under the workspace, where the run shows
- * the tree; any other path as it is. A file under a home that sits inside the tree is the home's, not the tree's,
- * since the homes are laid apart from it.
+ * The path the harness names for a placement path's file: the workspace's under the workspace as the session spells
+ * it, where the run shows the tree; a home's under that home. The root the file was read under decides, never where
+ * its path also sits, since a tree that is the OS home, or a home inside the tree, holds two roots' files under one path.
  */
-export function claimedPath(placement: Placement, path: string): string {
-  const { tree, workspace } = placement;
-  if (!within(tree, path)) return path;
+export function claimedPath(placement: Placement, file: PlacementPath): string {
+  if (file.root !== "workspace") return join(placement[file.root], file.path);
 
-  const homes = [placement.home, placement.userHome];
-  if (homes.some((home) => home !== tree && within(tree, home) && within(home, path))) return path;
+  return spelledUnder(placement.workspace, file.path);
+}
 
-  const under = relative(tree, path);
-  if (under === "") return workspace;
+/** `path` under `base` as the harness spells it: the base as given (a claim is never normalized), one separator between, the base alone for an empty path. */
+export function spelledUnder(base: string, path: string): string {
+  if (path === "") return base;
 
-  return workspace.endsWith(sep) ? `${workspace}${under}` : `${workspace}${sep}${under}`;
+  return base.endsWith(sep) ? `${base}${path}` : `${base}${sep}${path}`;
 }
 
 /**

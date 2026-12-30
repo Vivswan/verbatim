@@ -67,8 +67,9 @@ export type SlotName =
   | "temp";
 
 /**
- * The slot values the caller fixes: the CLI's `--date` and `--model`; the sandbox's cwd and home come through the
- * placement. The plug-in fills every slot absent here by its own rule, and `date` defaults to today's local date.
+ * Every slot's value for one request, by the rules and the caller's fixed ones (the CLI's `--date` and `--model`),
+ * handed to the plug-in beside the profile it fills with them. A slot whose rule found no value (the shell with no
+ * SHELL, git with no git on the host) is absent, and a fill that needs it refuses by its name.
  */
 export type SlotValues = Partial<Record<SlotName, string>>;
 

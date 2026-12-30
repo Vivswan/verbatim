@@ -14,6 +14,7 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { textOf } from "../../../atif/document/util.ts";
+import { fillProfile } from "../../../profile/measure/slots.ts";
 import { spanNamer } from "../../../profile/measure/unstable.ts";
 import type {
   LiveRequest,
@@ -227,7 +228,7 @@ export function requestOf(
 }
 
 /**
- * The request the example would send next: the profile's live request for that kind of turn, its head as
+ * The request the example would send next: the profile's live request for that kind of turn, filled, its head as
  * measured, with the model (the caller's when fixed, else the trajectory's), the prompt for the placement, and the
  * messages recomputed, each naming the step it renders. The example's prompt carries no other slot, and its
  * document carries no media, so nothing else of `slots` or the blobs is read.
@@ -249,17 +250,19 @@ export function deriveRequest(
     );
   }
 
-  const live = bodyOf(profile.request, turn, history);
+  const model = slots.model ?? namedModel(document.trajectory);
+  const filled = fillProfile(profile, { ...slots, model }, slotSite);
+  const live = bodyOf(filled.request, turn, history);
 
   const cloned: Request = {
-    ...anthropic.parse(live.body, profile.harness, live),
-    model: slots.model ?? namedModel(document.trajectory),
-    system: [{ text: promptFor(profile.prompt.text, placement.tree), origin: { from: "prompt" } }],
-    messages: messagesFor(document.trajectory, turn, profile.wrapping.compaction_prompt),
+    ...anthropic.parse(live.body, filled.harness, live),
+    model,
+    system: [{ text: promptFor(filled.prompt.text, placement.tree), origin: { from: "prompt" } }],
+    messages: messagesFor(document.trajectory, turn, filled.wrapping.compaction_prompt),
   };
 
   return withOrigins(
-    anthropic.parse(anthropic.render(cloned), profile.harness, cloned),
+    anthropic.parse(anthropic.render(cloned), filled.harness, cloned),
     originsOf(cloned),
   );
 }

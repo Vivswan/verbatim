@@ -1,6 +1,7 @@
 // The derived request is served as what agy would send; a rule that drifted from agy's wrapping of a user turn, a
 // tool result, the rule files, or the skills list would pass every other test and only show as a live diff. The
-// profile reaches the derive filled, as the CLI and the build hand it, so every test fills the fixture first.
+// profile reaches the derive as built with every slot value, as the CLI and the build hand them, so every test
+// hands the fixture over with its values.
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -15,7 +16,10 @@ import type {
   SideRow,
   StepPayload,
 } from "../../../../src/harnesses/antigravity/harness/records.ts";
-import { deriveRequest, withSkills } from "../../../../src/harnesses/antigravity/request/derive.ts";
+import {
+  deriveRequest,
+  skillsSplice,
+} from "../../../../src/harnesses/antigravity/request/derive.ts";
 import {
   generationsOf,
   readTrajectory,
@@ -191,13 +195,13 @@ test("the skills rebuild at the filesystem root drops the placement's own line a
       description: "A skill that sorts last by name.",
     };
     const atRootWorkspace = `<skills>\nAvailable skills:\n${GUIDE_SPELLED}\n${PROBE_AT_ROOT}\n</skills>\n`;
-    expect(withSkills(atRootWorkspace, ["//.agents/skills"], [zeta])).toBe(
-      `<skills>\nAvailable skills:\n${GUIDE_SPELLED}\n- zeta-skill (/.agents/skills/zeta-skill/SKILL.md): A skill that sorts last by name.\n</skills>\n`,
+    expect(skillsSplice(atRootWorkspace, ["//.agents/skills"], [zeta], {})?.text).toBe(
+      `${GUIDE_SPELLED}\n- zeta-skill (/.agents/skills/zeta-skill/SKILL.md): A skill that sorts last by name.\n`,
     );
 
     const atRootHome = `<skills>\nAvailable skills:\n${GUIDE_AT_ROOT}\n- probe-skill (/repo/example/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n</skills>\n`;
-    expect(withSkills(atRootHome, ["/repo/example/.agents/skills"], [])).toBe(
-      `<skills>\nAvailable skills:\n${GUIDE_SPELLED}\n</skills>\n`,
+    expect(skillsSplice(atRootHome, ["/repo/example/.agents/skills"], [], {})?.text).toBe(
+      `${GUIDE_SPELLED}\n`,
     );
 
     for (const spy of reads) expect(spy).toHaveBeenCalledTimes(0);
@@ -1043,13 +1047,14 @@ test("a placement skill named like a built-in one replaces the built-in's line",
   };
 
   expect(
-    withSkills(
+    skillsSplice(
       `<skills>\nAvailable skills:\n${builtIn}\n</skills>\n`,
       ["/repo/example/.agents/skills"],
       [ours],
-    ),
+      {},
+    )?.text,
   ).toBe(
-    "<skills>\nAvailable skills:\n- antigravity-guide (/repo/example/.agents/skills/antigravity-guide/SKILL.md): The workspace's own guide.\n</skills>\n",
+    "- antigravity-guide (/repo/example/.agents/skills/antigravity-guide/SKILL.md): The workspace's own guide.\n",
   );
 });
 
@@ -2612,5 +2617,86 @@ test("a start finer than a millisecond prints the local time of the second its d
     const control = lineFor("2026-03-04T14:00:02.999Z");
     expect(control).toMatch(/:02[+-]\d{2}:\d{2}$/);
     expect(lineFor("2026-03-04T14:00:02.999999999Z")).toBe(control);
+  });
+});
+
+// The prompt names the cwd before its skills block, inside the block's lines, and in the rules' tags; a recorded
+// cwd that spells a boundary (one the block's tags end in a line break, so the cwd holds one), one a tag spells
+// (`/skills` inside `</skills>`), or one spelling a listed line's own grammar (`): `) moved the cut or cut the path
+// under a search over the filled text. The request derived under such a cwd must be the one derived under a plain
+// cwd, the path aside; a skill whose description is the closing tag moves the rules block no more than the cwd does.
+test.each([
+  "/home/example/Available skills:\n/project",
+  "/home/example/</skills>\n/project",
+  "/home/example/<user_rules>\n/project",
+  "/home/example/</user_rules>\n/project",
+  "/skills",
+  "/user_rules",
+  "/home/example/): folder/project",
+])("a workspace %j leaves the skills block and the rules where they stand", async (workspace) => {
+  const fixture = profileFixture();
+  await withScratch(async (dir) => {
+    const tree = placementIn(dir, true);
+    const tagged = join(tree.tree, ".agents", "skills", "tag-skill");
+    mkdirSync(tagged, { recursive: true });
+    writeFileSync(join(tagged, "SKILL.md"), "---\nname: tag-skill\ndescription: </skills>\n---\n");
+    const document = await readTrajectory(fixtureDb(dir));
+    const plain = { ...tree, workspace: "/home/example/project" };
+    const planted = { ...plain, workspace };
+    const escaped = (placement: Placement): string =>
+      JSON.stringify(placement.workspace).slice(1, -1);
+    const derived = (placement: Placement): Request => {
+      const { profile, values } = filledFor(fixture, document, placement);
+
+      return deriveRequest(document, profile, SAY_HELLO, placement, values);
+    };
+
+    const control = derived(plain);
+    const request = derived(planted);
+    const system = request.system?.[0]?.text ?? "";
+
+    expect(system).toContain(
+      `- tag-skill (${workspace}/.agents/skills/tag-skill/SKILL.md): </skills>`,
+    );
+    expect(system).toContain("</skills>\n<user_rules>\n");
+    // Every listed line stands before the rules block, the last by name included: rules put after the
+    // description's own closing tag would stand between two lines.
+    const rules = system.indexOf("</skills>\n<user_rules>\n");
+    for (const line of ["- tag-skill (", "- zeta-skill ("]) {
+      expect(system.indexOf(line)).toBeGreaterThanOrEqual(0);
+      expect(system.indexOf(line)).toBeLessThan(rules);
+    }
+    expect(JSON.stringify(request)).toBe(
+      JSON.stringify(control).replaceAll(escaped(plain), escaped(planted)),
+    );
+  });
+});
+
+// The build marks every spelling of a slot's value, so a model string equal to the probe skill's name leaves
+// `{model}` in its listing line's name and path; the line's fields are read filled, so the line is still the probe
+// placement's own and goes, and the placement's skill of that name is listed once. The control is the same
+// derivation under a model string that overlaps nothing.
+test("a model string equal to the probe skill's name lists the skill as the plain model string does", async () => {
+  const fixture = profileFixture();
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const document = await readTrajectory(fixtureDb(dir));
+    const { profile, values } = filledFor(fixture, document, placement, { model: "agy-control-1" });
+    const planted = JSON.parse(
+      JSON.stringify(profile).replaceAll("probe-skill", "{model}"),
+    ) as Profile;
+
+    const control = JSON.stringify(
+      normalized(deriveRequest(document, profile, SAY_HELLO, placement, values), placement),
+    );
+    const marked = JSON.stringify(
+      normalized(
+        deriveRequest(document, planted, SAY_HELLO, placement, { ...values, model: "probe-skill" }),
+        placement,
+      ),
+    );
+
+    expect(control.split("- probe-skill (")).toHaveLength(2);
+    expect(marked).toBe(control.replaceAll("agy-control-1", "probe-skill"));
   });
 });

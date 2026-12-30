@@ -1,16 +1,23 @@
 // What the derived request would get wrong silently: a skills listing or an AGENTS.md text that does not follow
 // the placement's files the way Codex reads them.
 
+// Measured on the binary with HOME and CODEX_HOME apart: the `.agents/skills` host root is HOME's, and a skill
+// under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.
+
 import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import { PROFILE } from "../harness/fixtures.ts";
 import {
   FRESH_THREAD,
   fresh,
   inputOf,
   metadataOf,
+  PLACEMENT,
+  RECORDED,
   requestFor,
   SKILLS_INTRO,
   texts,
@@ -218,42 +225,6 @@ test("a SKILL.md is a skill as Codex's parser accepts it and where its walk find
   );
 });
 
-test("a skill reached through a directory symlink is named by its real directory and listed once, under the first root that reaches it; a SKILL.md that is a file symlink is no skill", async () => {
-  await withPlacement(
-    {
-      "shared/deploy/SKILL.md": "---\ndescription: Shared.\n---\n",
-      "shared/apart/SKILL.md": "---\ndescription: Reached by a file symlink alone.\n---\n",
-      "workspace/.agents/skills/own/SKILL.md": "---\nname: own\ndescription: Own.\n---\n",
-    },
-    async (placement) => {
-      const shared = join(dirname(placement.home), "shared", "deploy");
-      mkdirSync(join(placement.home, "skills"));
-      symlinkSync(shared, join(placement.home, "skills", "shortcut"));
-      symlinkSync(shared, join(placement.workspace, ".agents", "skills", "twin"));
-      mkdirSync(join(placement.workspace, ".agents", "skills", "filelink"));
-      symlinkSync(
-        join(dirname(shared), "apart", "SKILL.md"),
-        join(placement.workspace, ".agents", "skills", "filelink", "SKILL.md"),
-      );
-      const [, developer] = inputOf(
-        await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
-      );
-      const lines = texts(developer)[0]?.split("\n") ?? [];
-
-      expect(lines.filter((line) => line.startsWith("- `r"))).toEqual([
-        `- \`r0\` = \`${placement.home}/skills\``,
-        `- \`r1\` = \`${placement.home}/skills/.system\``,
-        `- \`r2\` = \`${placement.workspace}/.agents/skills\``,
-      ]);
-      expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
-        "- skill-creator: (file: r1/skill-creator/SKILL.md)",
-        "- own: (file: r2/own/SKILL.md)",
-        "- deploy: (file: r0/shortcut/SKILL.md)",
-      ]);
-    },
-  );
-});
-
 /** The text between the INSTRUCTIONS tags of a fresh thread's AGENTS.md block at a placement. */
 async function instructionsAt(placement: Placement): Promise<string> {
   const [, , user] = inputOf(
@@ -382,3 +353,258 @@ test("a repository skill root and the project document are read under the tree a
     },
   );
 });
+
+// The skills listing through the derive, as the fence lays the roots and the skills: a root read at its target
+// and named as the harness sees it inside the fence, a link out of a laid tree reaching a copy, the exemplar's
+// lines cut marked and read filled, and a root the walk cannot read listing nothing. The discovery itself is
+// src/harnesses/codex/request/skills.ts.
+
+// The fence lays what a link out of a root's laid tree reaches as a copy at the link's place: a nameless skill
+// reached so is named by the link's own directory and listed under each root that reaches it, and a SKILL.md
+// that is a file link out of the tree is a regular file there, so a skill; a file link kept inside the tree is no
+// skill, as Codex follows no file link.
+test("a skill reached from two roots through links out of their trees is listed under each by the link's name; a SKILL.md linked from outside the tree is a skill, one linked inside it none", async () => {
+  await withPlacement(
+    {
+      "shared/deploy/SKILL.md": "---\ndescription: Shared.\n---\n",
+      "shared/apart/SKILL.md": "---\ndescription: Reached by a file symlink alone.\n---\n",
+      "workspace/.agents/skills/own/SKILL.md": "---\nname: own\ndescription: Own.\n---\n",
+    },
+    (placement) => {
+      const shared = join(dirname(placement.home), "shared", "deploy");
+      mkdirSync(join(placement.home, "skills"));
+      symlinkSync(shared, join(placement.home, "skills", "shortcut"));
+      symlinkSync(shared, join(placement.workspace, ".agents", "skills", "twin"));
+      mkdirSync(join(placement.workspace, ".agents", "skills", "filelink"));
+      symlinkSync(
+        join(dirname(shared), "apart", "SKILL.md"),
+        join(placement.workspace, ".agents", "skills", "filelink", "SKILL.md"),
+      );
+      mkdirSync(join(placement.workspace, ".agents", "skills", "inlink"));
+      symlinkSync(
+        "../own/SKILL.md",
+        join(placement.workspace, ".agents", "skills", "inlink", "SKILL.md"),
+      );
+      const [, developer] = inputOf(
+        deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+      );
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+
+      expect(lines.filter((line) => line.startsWith("- `r"))).toEqual([
+        `- \`r0\` = \`${placement.home}/skills\``,
+        `- \`r1\` = \`${placement.home}/skills/.system\``,
+        `- \`r2\` = \`${placement.workspace}/.agents/skills\``,
+      ]);
+      expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+        "- skill-creator: (file: r1/skill-creator/SKILL.md)",
+        "- filelink: (file: r2/filelink/SKILL.md)",
+        "- own: (file: r2/own/SKILL.md)",
+        "- twin: (file: r2/twin/SKILL.md)",
+        "- shortcut: (file: r0/shortcut/SKILL.md)",
+      ]);
+    },
+  );
+});
+
+// Inside the fence a tree that is the user home shows its `.agents/skills` twice, at the workspace and at the home,
+// and Codex lists two roots with the skill under each; a derive that told the roots apart by host directory
+// listed one. A skill the root reaches through a link into the tree is the tree's own file at the workspace and a
+// copy at the home, two files again; a derive that told skills apart by host path listed one.
+test("a tree that is the user home lists its .agents/skills as the home's root and as the workspace's, each skill under each, one reached through a link into the tree included", async () => {
+  await withPlacement(
+    {
+      "user-home/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
+      "user-home/shared/team/SKILL.md": "---\nname: team\ndescription: Shared.\n---\n",
+    },
+    (placement) => {
+      symlinkSync("../../shared/team", join(placement.userHome, ".agents", "skills", "team"));
+      const treeIsHome = {
+        ...placement,
+        tree: placement.userHome,
+        workspace: "/home/example/project",
+      };
+
+      const request = deriveRequest(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        treeIsHome,
+        {},
+      );
+      const block = inputOf(request)
+        .flatMap((item) => (item.role === "developer" ? texts(item) : []))
+        .join("\n");
+
+      expect(block).toContain(`= \`${placement.userHome}/.agents/skills\``);
+      expect(block).toContain("= `/home/example/project/.agents/skills`");
+      expect(block.match(/^- greet: /gm)).toHaveLength(2);
+      expect(block.match(/^- team: /gm)).toHaveLength(2);
+    },
+  );
+});
+
+// A home root the fence lays as a copy keeps its configured path: two configured roots linked to one directory
+// outside both are two roots inside the fence, each with the skill, where a derive that named them by their host
+// target kept one.
+test("two home roots linked to one directory outside them are two roots, named by their configured paths, the skill under each", async () => {
+  await withPlacement(
+    { "shared/deploy/SKILL.md": "---\nname: deploy\ndescription: Shared.\n---\n" },
+    (placement) => {
+      const shared = join(dirname(placement.home), "shared");
+      symlinkSync(shared, join(placement.home, "skills"));
+      mkdirSync(join(placement.userHome, ".agents"));
+      symlinkSync(shared, join(placement.userHome, ".agents", "skills"));
+
+      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+      const block = inputOf(request)
+        .flatMap((item) => (item.role === "developer" ? texts(item) : []))
+        .join("\n");
+
+      expect(block).toContain(`= \`${placement.home}/skills\``);
+      expect(block).toContain(`= \`${placement.userHome}/.agents/skills\``);
+      expect(block).not.toContain(shared);
+      expect(block.match(/^- deploy: /gm)).toHaveLength(2);
+    },
+  );
+});
+
+// The skills block's lines are cut off the marked exemplar and each read filled: cut filled, a recorded cwd
+// spelling an entry line added a skill no root holds; read marked, a home holding a line break failed the root
+// line and a home Codex has not run in listed no system skill.
+test("a workspace spelling a skills entry line adds no skill, a home spelling a line break keeps the system skill", async () => {
+  const marked = JSON.parse(
+    JSON.stringify(PROFILE)
+      .replaceAll("/home/example/project", "{cwd}")
+      .replaceAll("/home/example/.codex", "{home}"),
+  ) as Profile;
+  const cwd = "/repo/\n- fake: (file: r0/fake/SKILL.md)\n/sub";
+  const home = "/home/ex\nample/.codex";
+
+  const request = deriveRequest(
+    fresh(),
+    marked,
+    { type: "user", text: "Hi." },
+    { ...PLACEMENT, home, workspace: cwd },
+    { ...RECORDED, cwd, home },
+  );
+  const block = inputOf(request)
+    .flatMap((item) => (item.role === "developer" ? texts(item) : []))
+    .join("\n");
+
+  expect(block).toContain(`- \`r0\` = \`${home}/skills/.system\``);
+  expect(block).toContain("- skill-creator: (file: r0/skill-creator/SKILL.md)");
+  expect(block).not.toContain("- fake:");
+});
+
+// The build marks every spelling of a slot's value, so a model string equal to the system skill's name leaves
+// `- {model}:` on the exemplar's entry; the lines are read filled, so a home Codex has not run in still lists the
+// skill. The control is the same derivation under a model string that overlaps nothing.
+test("a model string equal to the system skill's name lists the skill as the plain model string does", () => {
+  const control = "codex-control-1";
+  const planted = JSON.parse(
+    JSON.stringify(PROFILE).replaceAll("skill-creator", "{model}"),
+  ) as Profile;
+  const turn = { type: "user", text: "Hi." } as const;
+
+  const plain = deriveRequest(fresh(), PROFILE, turn, PLACEMENT, { ...RECORDED, model: control });
+  const marked = deriveRequest(fresh(), planted, turn, PLACEMENT, {
+    ...RECORDED,
+    model: "skill-creator",
+  });
+
+  // The texts alone: each derivation mints its own message ids.
+  const plainTexts = JSON.stringify(inputOf(plain).map(texts));
+  expect(plainTexts).toContain("- skill-creator: (file: r0/skill-creator/SKILL.md)");
+  expect(JSON.stringify(inputOf(marked).map(texts))).toBe(
+    plainTexts.replaceAll(control, "skill-creator"),
+  );
+});
+
+// A placement may spell the tree with a trailing separator; the skill root under it is still the workspace's and
+// named under the claim, where the tree read as spelled held nothing and the root kept the host path.
+test("a tree spelled with a trailing separator names its skill root under the workspace", async () => {
+  await withPlacement(
+    { "workspace/.agents/skills/alpha/SKILL.md": "---\nname: alpha\ndescription: A.\n---\n" },
+    (placement) => {
+      const claimed = { ...placement, workspace: "/home/example/project" };
+      const block = (tree: string): string =>
+        texts(
+          inputOf(
+            deriveRequest(
+              fresh(),
+              PROFILE,
+              { type: "user", text: "Hi." },
+              { ...claimed, tree },
+              {},
+            ),
+          )[1],
+        )[0] ?? "";
+
+      expect(block(placement.tree)).toContain("= `/home/example/project/.agents/skills`");
+      expect(block(`${placement.tree}/`)).toBe(block(placement.tree));
+    },
+  );
+});
+
+// Codex canonicalizes a root's path inside the fence (`loader/host.rs`), so a system root that is a link to a
+// sibling inside the home's `skills` is named by the sibling, as its skills are.
+test("a system root linked to a sibling inside the home's skills is named by the sibling", async () => {
+  await withPlacement(
+    {
+      "home/skills/.hidden-sys/skill-creator/SKILL.md":
+        "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
+    },
+    (placement) => {
+      symlinkSync(
+        join(placement.home, "skills", ".hidden-sys"),
+        join(placement.home, "skills", ".system"),
+      );
+      const block =
+        texts(
+          inputOf(deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}))[1],
+        )[0] ?? "";
+
+      expect(block).toContain(`= \`${placement.home}/skills/.hidden-sys\``);
+      expect(block).not.toContain(`= \`${placement.home}/skills/.system\``);
+      expect(block).toContain("- skill-creator: (file: r0/skill-creator/SKILL.md)");
+    },
+  );
+});
+
+// Codex reads a root's identity through `canonicalize_for_skill_identity`, which falls back to the path as given on
+// any error (`loader/host.rs`); where `skills` under the home is a regular file its system-skill install fails
+// (`host_service.rs`) and a walk error is an empty discovery (`loader/discovery.rs`): such a root lists nothing and
+// refuses nothing, where an absent home root alone lists the system skills a first run installs.
+const UNREADABLE_ROOTS: readonly {
+  laid: string;
+  files: Readonly<Record<string, string>>;
+  roots: number;
+  systemSkill: boolean;
+}[] = [
+  {
+    laid: "a regular file where the home's skills and the workspace's .agents stand",
+    files: { "home/skills": "a file", "workspace/.agents": "a file" },
+    roots: 0,
+    systemSkill: false,
+  },
+  { laid: "a loop at the root", files: {}, roots: 1, systemSkill: true },
+];
+test.each(UNREADABLE_ROOTS)(
+  "$laid lists no skill under it and refuses nothing",
+  async ({ laid, files, roots, systemSkill }) => {
+    await withPlacement(files, (placement) => {
+      if (laid === "a loop at the root") {
+        mkdirSync(join(placement.workspace, ".agents"));
+        symlinkSync("skills", join(placement.workspace, ".agents", "skills"));
+      }
+
+      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {});
+      const block = texts(inputOf(request)[1])[0] ?? "";
+
+      expect(block.match(/^- `r\d+` = /gm) ?? []).toHaveLength(roots);
+      expect(block.includes("- skill-creator: (file: r0/skill-creator/SKILL.md)")).toBe(
+        systemSkill,
+      );
+    });
+  },
+);

@@ -35,6 +35,7 @@ import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import { type FilledProfile, fillProfile } from "../../../profile/measure/slots.ts";
 import type {
   LiveRequest,
   Profile,
@@ -55,7 +56,7 @@ import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
-import { type TrajectoryExtension, writtenProvider } from "../harness/records.ts";
+import { type ContextLine, type TrajectoryExtension, writtenProvider } from "../harness/records.ts";
 import { launchedProvider } from "../launch/launch.ts";
 import {
   type CatalogUpdate,
@@ -445,7 +446,8 @@ interface DerivedFrom {
   readonly document: SessionDocument;
   readonly trajectory: TrajectoryWithSteps;
   readonly history: readonly OriginatedItem[];
-  readonly profile: Profile;
+  readonly profiles: FilledProfile;
+  readonly slots: SlotValues;
   readonly placement: Placement;
   readonly configured: ConfiguredSettings;
 }
@@ -474,7 +476,7 @@ function checkedDelta(
   }
 
   checkStoredBase(stored, turn.model, turn.incremental);
-  const world = profileWorld(from.profile);
+  const world = profileWorld(from.profiles.filled);
   const catalog = catalogUpdates(
     turn.opening.declaration,
     world.top_level_tools,
@@ -528,12 +530,13 @@ function deltaBlocks(
   from: DerivedFrom,
   opened = false,
 ): Omit<Delta, "catalog"> {
-  const { profile, placement, configured, history } = from;
+  const { profiles, slots, placement, configured, history } = from;
+  const profile = profiles.filled;
   // A project the `projects` table marks untrusted loads no project document (`load_project_instructions` returns
   // before reading), whatever the budget.
   const untrusted = projectTrust(configured.projects, trustLookup(placement)) === "untrusted";
   const skills = configured.skillsListing
-    ? skillsBlock(profile, placement, {
+    ? skillsBlock(profiles, placement, slots, slotSite, {
         budget: skillsBudget(configured, catalogWindow(profile)),
         untrusted,
         path: configured.path,
@@ -1029,13 +1032,37 @@ function turnIds(threadId: string, minted: Minted, replay: Reconstruction): Turn
   };
 }
 
+/** The fill for a request: `named` the model the trajectory or the last kept turn context names (none where neither does), which seeded the fill with the profile's own where absent. */
+interface RequestFill {
+  readonly profiles: FilledProfile;
+  readonly named: string | undefined;
+}
+
+// The model is a slot of the live body, so the fill is seeded before the body is chosen: with the caller's, the
+// trajectory's, or the last kept turn context's model (the one in effect when the trajectory names none), else
+// the one the profile was built for, which a marked leaf then spells as the live body did.
+function requestFill(
+  profile: Profile,
+  slots: SlotValues,
+  document: SessionDocument,
+  context: readonly ContextLine[],
+): RequestFill {
+  const readModel = context.findLast((entry) => entry.type === "turn_context")?.payload.model;
+  const named = modelOf(document.trajectory) ?? readModel;
+  const seed = slots.model ?? named ?? profile.model;
+  const filled = fillProfile(profile, { ...slots, model: seed }, slotSite);
+
+  return { profiles: { marked: profile, filled }, named };
+}
+
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
  * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest, and
  * the head names the thread as the body's client metadata does.
  *
- * @param slots - the caller's fixed slot values; `model` defaults to the trajectory's, then the last kept turn
- * context's (the model in effect when the trajectory names none), then the live request's
+ * @param profile - as built, its slots marked; the derive fills it with `slots` and the model it settles
+ * @param slots - `model` defaults to the trajectory's, then the last kept turn context's, then the chosen live
+ *   body's as sent (a marked leaf filled with the profile's own)
  * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named: the
  * walk admits the document first, the one way to the item builder
  * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
@@ -1052,35 +1079,37 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
 ): Request {
-  const { steps, baseText } = admitted(document, profile, new Date().toISOString());
-  const trajectory: AdmittedTrajectory = { ...rootTrajectory(document.trajectory), steps };
+  const root = rootTrajectory(document.trajectory);
+  const kept = keptExtension(document, root.trajectory_id);
+  const context = kept?.rollout.lines ?? [];
+  const { profiles, named } = requestFill(profile, slots, document, context);
+  const { filled } = profiles;
+  const { steps, baseText } = admitted(document, filled, new Date().toISOString());
+  const trajectory: AdmittedTrajectory = { ...root, steps };
   const config = homeConfig(placement);
   const configured = configuredSettings(config);
   const threadId = threadIdOf(trajectory.trajectory_id);
-  const kept = keptExtension(document, trajectory.trajectory_id);
-  const context = kept?.rollout.lines ?? [];
   const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
-  const builder = new ItemBuilder(profile, { id: threadId, steps: trajectory.steps, context });
-  const readModel = context.findLast((entry) => entry.type === "turn_context")?.payload.model;
-  const settledModel = modelOf(document.trajectory) ?? readModel;
+  const builder = new ItemBuilder(filled, { id: threadId, steps: trajectory.steps, context });
   // The history is restored before the usage is seeded and the turn chosen (`apply_rollout_reconstruction`, then
   // `last_token_info_from_rollout`, session/mod.rs L2043-2070), so a rolled-back turn's reasoning counts for nothing.
-  const replay = replayOf({ plan, trajectory, builder, kept, profile, model: settledModel });
+  const replay = replayOf({ plan, trajectory, builder, kept, profile: filled, model: named });
   const recordedUnder = kept?.rollout.meta.payload.id;
   const resumed = resumeState(
     trajectory,
     plan.lines,
     typeof recordedUnder === "string" ? [threadId, recordedUnder] : [threadId],
-    profile,
+    filled,
     replay.retainedReasoning,
   );
   const unreported = unreportedItems(replay.history.map((entry) => entry.item));
   const asked = askedTurn(turn, resumed, configured, unreported);
-  const { live, liveInput, settled } = settledLive(profile, asked, configured, resumed.record);
+  const { live, liveInput, settled } = settledLive(filled, asked, configured, resumed.record);
+  // The model the request asks for: the caller's, the named one, else the chosen live body's as sent.
+  const model = slots.model ?? named ?? String(settled.wire.model ?? "");
   // The turn's id and its creation time are minted once: the metadata and every fresh item's passthrough carry them.
   const minted: Minted = { shape: settled.shape, turnId: v7(), createTime: Date.now() / 1000 };
   const opening = openingOf(liveInput);
-  const model = slots.model ?? settledModel ?? String(settled.wire.model ?? "");
   const history = sentHistory(replay.history, minted.shape);
   const window = windowOf(trajectory, history);
   // An incremental window of the lite route carries the persisted pair as history and compares its stored
@@ -1088,19 +1117,19 @@ export function deriveRequest(
   const carried = opening.declaration !== undefined && window === "incremental";
   const text = instructionsOf(document, trajectory, opening, baseText);
   const stored = replay.world;
-  refuseUnmeasuredResume(trajectory, kept, profile, config, model);
+  refuseUnmeasuredResume(trajectory, kept, filled, config, model);
   const switched = switchFor(
     document,
     trajectory,
-    profile,
+    filled,
     { replay, window, opening, history, prompt: text.prompt },
     model,
     asked,
   );
-  const injected = turnInjected(asked, profile, minted, switched, !replay.reference, () =>
+  const injected = turnInjected(asked, filled, minted, switched, !replay.reference, () =>
     checkedDelta(
       stored,
-      { document, trajectory, history, profile, placement, configured },
+      { document, trajectory, history, profiles, slots, placement, configured },
       { carried, behind: replay, model, opening, incremental: text.incremental },
     ),
   );
@@ -1120,7 +1149,7 @@ export function deriveRequest(
   ]);
   const body = requestBody(settled.wire, input, {
     ids: turnIds(threadId, minted, replay),
-    originator: threadOriginator(kept, profile),
+    originator: threadOriginator(kept, filled),
     home: placement.home,
     model,
     compaction: asked.type === "compact",
@@ -1130,7 +1159,7 @@ export function deriveRequest(
 
   const head = headOf(live, body.client_metadata, threadId);
 
-  return originated(openaiResponses.parse(body, profile.harness, head), input);
+  return originated(openaiResponses.parse(body, filled.harness, head), input);
 }
 
 // The parsed request with each message's origin and each part's, in input order.

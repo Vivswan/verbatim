@@ -50,6 +50,7 @@ import {
   FULL_HOME,
   FULL_SESSION,
   FULL_SIDECHAIN,
+  fixtureValues,
   foreignDocument,
   fullHomeWith,
   MIXED_STRINGS_SESSION,
@@ -2484,7 +2485,7 @@ test("a turn's effort is the response rows' perTurnEffort where the key is there
       );
 
       const rendered = anthropic.render(
-        deriveRequest(read, controlled, turn, placement, {}),
+        deriveRequest(read, controlled, turn, placement, fixtureValues(placement, {})),
       ) as JsonObject;
       const controls = (rendered.messages as JsonObject[]).flatMap((message) =>
         message.output_config === undefined ? [] : [message.output_config],

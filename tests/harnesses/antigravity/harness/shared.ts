@@ -1,7 +1,7 @@
 // Shared by the antigravity tests: the fixture paths, a scratch directory removed on every path, the fixture
-// database built into it, a hand-authored ATIF fixture parsed, the profile filled as the derive is handed it, the
-// record extensions stripped from a document so the ATIF fields can be compared on their own, and a document with
-// its steps replaced.
+// database built into it, a hand-authored ATIF fixture parsed, the profile and the values as the derive is handed
+// them, the record extensions stripped from a document so the ATIF fields can be compared on their own, and a
+// document with its steps replaced.
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,12 +19,7 @@ import type {
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import {
-  fillProfile,
-  localDate,
-  rendererOf,
-  slotValues,
-} from "../../../../src/profile/measure/slots.ts";
+import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
@@ -62,8 +57,8 @@ export function profileFixture(): Profile {
   return fixtureProfile(harness);
 }
 
-/** A profile filled for one request, and the slot values it was filled by, which the derive is handed as well. */
-export interface FilledProfile {
+/** A profile as the derive takes it, and every slot value for one request, handed beside it. */
+export interface Fill {
   readonly profile: Profile;
   readonly values: SlotValues;
 }
@@ -75,8 +70,8 @@ export interface FixedSlots {
 }
 
 /**
- * `profile` filled for a request on `document` in `placement`, as the CLI and the build hand it to the derive: the
- * caller's model and date, else the document's model and today, through the slot rules.
+ * `profile` as the derive takes it, with every value for a request on `document` in `placement`, as the CLI and
+ * the build hand them: the caller's model and date, else the document's model and today, through the slot rules.
  *
  * @throws {Error} neither the slots nor the document name a model
  */
@@ -85,7 +80,7 @@ export function filledFor(
   document: SessionDocument,
   placement: Placement,
   slots: FixedSlots = {},
-): FilledProfile {
+): Fill {
   const model = slots.model ?? modelOf(document.trajectory);
   if (model === undefined) throw new Error("the document names no model; give one in the slots");
 
@@ -97,7 +92,7 @@ export function filledFor(
     env: process.env,
   });
 
-  return { profile: fillProfile(profile, values, rendererOf(harness)), values };
+  return { profile, values };
 }
 
 function withoutRecord<T extends Extensible>(owner: T): T {

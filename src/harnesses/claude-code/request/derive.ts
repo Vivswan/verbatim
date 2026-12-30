@@ -1,6 +1,6 @@
 // The request Claude Code would send at the next turn, built the way the harness builds it: the probe's own live
-// request cloned from the profile the profile module handed over filled, its conversation replaced by the one the
-// steps compose with the turn, the file-quoting reminders and the git status regenerated from the placement, the
+// request cloned from the profile as built and filled here, its opening's pieces cut in the marked text, its
+// conversation replaced by the one the steps compose with the turn, the file-quoting reminders and the git status regenerated from the placement, the
 // billing header's suffix recomputed for the conversation's first message, the messages sent in the forms the
 // harness gives them, and the HTTP head (the query, the headers with their betas) as the probe sent it under the
 // string, less the advanced-tool-use beta under a resume with tool search off (GAPS `beta-header`). The
@@ -34,6 +34,7 @@ import { projectPathToHash } from "cc-session-io";
 import { difference, partition, union, uniqBy } from "es-toolkit";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import { fillProfile, fillText } from "../../../profile/measure/slots.ts";
 import type {
   LiveRequest,
   LiveRequests,
@@ -1019,6 +1020,15 @@ function openingPieces(messages: readonly WireMessage[], layout: Layout): System
     .join(PIECE_SEPARATOR);
 
   return layout === "wrapped-system-turns" ? wrappedPieces(text) : systemPieces(text);
+}
+
+// The opening's pieces cut in the marked turn body under its layout, where a recorded cwd cannot spell an opening
+// or a listing's heading (the environment piece carries it before every later opening), each filled once cut.
+function markedPieces(marked: LiveRequest, layout: Layout, slots: SlotValues): SystemPiece[] {
+  return openingPieces(bodyMessages(marked.body), layout).map((piece) => ({
+    ...piece,
+    text: fillText(piece.text, slots, slotSite),
+  }));
 }
 
 // The task reminder's text, from the probe's last user turn, which drew it under a model whose task tools are on;
@@ -2169,10 +2179,11 @@ function compositionOf(inputs: TurnInputs): HistoryComposition {
 
 /**
  * The request the harness would send next for `document`, at `turn`, placed in `placement`, the steps the
- * harness never wrote met as `history` says. `profile` arrives with its slots filled by the profile module and was
- * built under the model string the request names, so its turn body carries the `model` the harness sends for that
- * string, the layout the derive composes in, and the per-turn control; `slots` holds the run's values, which a
- * resume compares the session's rows against; an image's bytes come from the document's blobs.
+ * harness never wrote met as `history` says. `profile` arrives as built, its slots marked, and was built under the
+ * model string the request names, so its turn body carries the `model` the harness sends for that string, the
+ * layout the derive composes in, and the per-turn control; `slots` holds every value for the request, the caller's
+ * fixed ones among them, which a resume compares the session's rows against; an image's bytes come from the
+ * document's blobs.
  *
  * @throws {Error} no main trajectory, a compaction request with no prompt or whose history holds no response, a
  *   compacted session under a compaction prompt of another wording, an image naming a blob the document lacks,
@@ -2288,27 +2299,28 @@ function composeRequest(
   const main = rootTrajectory(document.trajectory);
   refuseAutoMode(main);
 
-  const written = mainFileRows(document, profile, placement);
+  const filled = fillProfile(profile, slots, slotSite);
+  const written = mainFileRows(document, filled, placement);
   const answers = firstAnswers(written.rows);
   const opened = openedAt(main, history);
 
-  const settings = requestSettings(placement, profile.model);
+  const settings = requestSettings(placement, filled.model);
   refuseUnrenderable(settings);
 
   const since = sinceCompaction(main.steps);
   const snapshot = snapshotOf(main, settings.mcpServers);
   refuseUnseenServers(settings.mcpServers, snapshot, since);
-  const exemplars = exemplarsOf(profile, opened, turn);
+  const exemplars = exemplarsOf(filled, opened, turn);
   // The live request of the turn's kind: its body is cloned in the rendering (`requestOf`), and its head goes out
   // as measured, less the advanced-tool-use beta under a resume with tool search off (`headOf`).
   const live = liveExemplarOf(exemplars, turn);
   const { body } = live;
-  const model = String(body.model ?? profile.model);
+  const model = String(body.model ?? filled.model);
   const turnMessages = bodyMessages(exemplars.turn.body);
   const layout: Layout = layoutOf(turnMessages);
-  // The probe's turn body is read once here for every reader: the opening's pieces under its layout, and the
-  // deferred listing as the settings leave it.
-  const pieces = openingPieces(turnMessages, layout);
+  // The probe's turn body is read once here for every reader: the opening's pieces under its layout, cut in the
+  // marked body, and the deferred listing as the settings leave it.
+  const pieces = markedPieces(exemplarsOf(profile, opened, turn).turn, layout, slots);
   const deferred = deferredListingOf(pieces, settings);
   const { inline, resume, loaded } = resumeOf(
     main,
@@ -2353,6 +2365,6 @@ function composeRequest(
       snapshot,
       answers,
     },
-    profile,
+    filled,
   );
 }

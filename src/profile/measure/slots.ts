@@ -6,7 +6,7 @@
 // to a tag name marked away would lose the derive its boundary.
 import { realpathSync } from "node:fs";
 import { platform, release, type, version } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, relative } from "node:path";
 import { mapValues, sortBy, uniq, uniqBy } from "es-toolkit";
 import { memoize } from "es-toolkit/compat";
 import type { Harness as Plugin } from "../../harnesses/contract/harness.ts";
@@ -23,6 +23,7 @@ import {
   gitEnvironment,
   runCollectedSync,
 } from "../../sandbox/process/util.ts";
+import { within } from "../../shared/fs.ts";
 import {
   type JsonKeys,
   type JsonObject,
@@ -34,6 +35,7 @@ import {
 import {
   type LiveRequest,
   memberNameOf,
+  type Profile,
   type ProfileFields,
   type Prompt,
   type RequestKeys,
@@ -338,6 +340,19 @@ export interface SlotMatch {
   readonly end: number;
 }
 
+/** A span of a marked text that text of the request's own making stands in for, which the fill never walks. */
+export interface Splice {
+  readonly from: number;
+  readonly to: number;
+  readonly text: string;
+}
+
+/** A profile as a derive reads it: as built, its slots marked, and filled for the request; the derive clones from `filled` and locates the structure it regenerates in `marked`, where no value can spell a boundary. */
+export interface FilledProfile {
+  readonly marked: Profile;
+  readonly filled: Profile;
+}
+
 function marker(name: SlotName, form?: string): string {
   return form === undefined ? `{${name}}` : `{${name}:${form}}`;
 }
@@ -542,7 +557,13 @@ export function projectOf(inputs: ProjectInputs): string {
   const repository = repositoryOf(inputs);
   if (repository === undefined) return inputs.workspace;
 
-  return claimedPath({ ...inputs, tree: repository.tree }, projectRoot(repository.directories));
+  const root = projectRoot(repository.directories);
+  if (!within(repository.tree, root)) return root;
+
+  return claimedPath(
+    { ...inputs, tree: repository.tree },
+    { root: "workspace", path: relative(repository.tree, root) },
+  );
 }
 
 /** The IANA zone this process resolves dates in, from TZ or the system: the one the sandbox hands the harness as TZ. */
@@ -1072,9 +1093,54 @@ export function undeclaredSiteGap(site: UndeclaredSite): UndeclaredSiteGap {
 }
 
 /**
- * The profile with every measured field filled for one request: what `deriveRequest` is handed, so the plug-in
- * clones filled text and no filler ever walks the document's own words, which may spell a marker themselves. The
- * prompt's unstable spans move to the filled offsets and its slot list is empty, since nothing is left to fill.
+ * A profile text with its markers filled, the slots it marks read off the text itself: what a derive fills piece by
+ * piece around the structure it regenerates, having located that structure in the marked text.
+ *
+ * @throws {Error} a marked slot has no value here, or an empty one, or is one the harness never prints
+ */
+export function fillText(
+  text: string,
+  values: SlotValues,
+  render: SlotRenderer = sameText,
+): string {
+  return fillSlots({ text, slots: slotsMarkedIn(text) }, values, render);
+}
+
+/**
+ * A marked text filled, each splice's text standing where its span of the marked text stood: the text between the
+ * splices is the profile's and is filled, a splice's text is the request's own and is not.
+ *
+ * @param splices - in text order, none overlapping another
+ * @throws {Error} a marked slot has no value here, or an empty one, or is one the harness never prints; the
+ *   splices are out of order or overlap
+ */
+export function fillSpliced(
+  marked: string,
+  splices: readonly Splice[],
+  values: SlotValues,
+  render: SlotRenderer = sameText,
+): string {
+  let out = "";
+  let at = 0;
+  for (const splice of splices) {
+    if (splice.from < at || splice.to < splice.from) {
+      throw new Error(
+        `a splice at ${splice.from}..${splice.to} is out of order or overlaps another`,
+      );
+    }
+
+    out += fillText(marked.slice(at, splice.from), values, render) + splice.text;
+    at = splice.to;
+  }
+
+  return out + fillText(marked.slice(at), values, render);
+}
+
+/**
+ * The profile with every measured field filled for one request: what a derive clones from, the profile as built
+ * beside it for locating structure, so no filler ever walks the document's own words, which may spell a marker
+ * themselves. The prompt's unstable spans move to the filled offsets and its slot list is empty, since nothing is
+ * left to fill.
  *
  * @throws {Error} a slot the profile marks has no value here, or an empty one
  */

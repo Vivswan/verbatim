@@ -67,7 +67,7 @@ import {
   FULL_SESSION,
   FULL_SLOTS,
   FULL_TREE,
-  filledProfile,
+  fixtureValues,
   foreignDocument,
   fullHomeWith,
   kept,
@@ -1235,7 +1235,7 @@ test("a reminders-layout profile opens a document from elsewhere as wrapped bloc
       remindersProfile("claude-sonnet-4-5"),
       turn,
       placement,
-      {},
+      fixtureValues(placement, { model: "claude-sonnet-4-5" }),
     );
     const opening = nine.messages?.at(-1);
     // The wire role: the neutral record keeps `system` in extras, its own roles being user and assistant.
@@ -1262,7 +1262,7 @@ test("a reminders-layout profile opens a document from elsewhere as wrapped bloc
       remindersProfile("claude-sonnet-4-5"),
       turn,
       placement,
-      {},
+      fixtureValues(placement, { model: "claude-sonnet-4-5" }),
     );
     const dueTexts = texts(ten.messages?.at(-1));
     expect(dueTexts[5]).toBe(wrapped(PIECES.task));
@@ -1336,8 +1336,15 @@ function resultMessages(request: Request): string[][] {
 test("a session read from several-block rows, and the one `to` writes from it, derive the request the same session read from one row per block derives, for the main trajectory and for the sidechain", async () => {
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
-    const own = { ...filledProfile(placement, { model: ROWS_MODEL }), model: ROWS_MODEL };
-    const derive = (document: SessionDocument) => deriveRequest(document, own, TURN, placement, {});
+    const own = { ...profile(), model: ROWS_MODEL };
+    const derive = (document: SessionDocument) =>
+      deriveRequest(
+        document,
+        own,
+        TURN,
+        placement,
+        fixtureValues(placement, { model: ROWS_MODEL }),
+      );
     const several = await readSession(SEVERAL_BLOCK_SESSION);
     const control = await readSession(await oneBlockSession(join(home, "control")));
     const written = await writeChecked(several, profile(), {
@@ -1381,7 +1388,7 @@ test("a text after a result the boundary preserves derives after the compaction,
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
     const given = await readSession(await fullHomeWith(join(home, "given"), "main", rows));
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
@@ -1415,7 +1422,7 @@ test("a text after a result the boundary does not preserve stays behind with it 
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
     const given = await readSession(await fullHomeWith(join(home, "given"), "main", rows));
     const written = await writeChecked(given, profile(), {
       home: join(home, "written"),
@@ -1451,7 +1458,7 @@ test("a result whose content the harness left out derives with no parts, as the 
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
     const partsOf = (document: SessionDocument) =>
       (derive(document).messages ?? [])
         .flatMap((message) => message.parts)
@@ -1481,7 +1488,7 @@ test("a fresh result with an empty output derives an empty list before writing a
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
     const partsOf = (document: SessionDocument) =>
       (derive(document).messages ?? [])
         .flatMap((message) => message.parts)
@@ -1525,7 +1532,7 @@ test("the own-rows session derives as the harness resumes it: the flagged row dr
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
     const read = await readSession(OWN_ROWS_SESSION);
     const cut = (count: number): SessionDocument =>
       edited(read, ["trajectories", 0, "steps"], (steps: readonly Step[]) => steps.slice(0, count));
@@ -1597,7 +1604,7 @@ test("the derive answers a call with the first result row in the file for it: th
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
     const forked = await readSession(FORKED_SESSION);
     const sent = derive(forked);
     expect(resultMessages(sent)).toEqual([["toolu_701", "toolu_702"], ["toolu_703"]]);
@@ -1635,7 +1642,7 @@ test("the first result row in the written file answers its call: a carried row's
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
     const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
     const chain = (over: Record<string, unknown>): Row =>
       ({
@@ -1786,7 +1793,7 @@ test("the first result row in the written file answers its call: a carried row's
       );
     // Each result row the writer lays out, as the harness reads the file: its call and the text it answers with.
     const laidOut = (document: SessionDocument): [string, unknown][] =>
-      mainFileRows(document, filledProfile(placement), placement).rows.flatMap((row) => {
+      mainFileRows(document, profile(), placement).rows.flatMap((row) => {
         const content = isJsonObject(row.message) ? row.message.content : undefined;
 
         return Array.isArray(content)
@@ -1841,7 +1848,7 @@ test("a response whose text follows its calls derives with the text first, as th
   await withScratch(async (home) => {
     const placement: Placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
-      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+      deriveRequest(document, profile(), TURN, placement, fixtureValues(placement, {}));
     // Each assistant message's parts: a call as its id, any other part as its kind.
     const responseParts = (request: Request) =>
       (request.messages ?? [])
@@ -2020,10 +2027,10 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
     };
     const derived = deriveRequest(
       document,
-      filledProfile(placement),
+      profile(),
       { type: "user", text: "Next." },
       placement,
-      {},
+      fixtureValues(placement, {}),
     );
     const messages = anthropic.render(derived).messages as JsonObject[];
     expect(

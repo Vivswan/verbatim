@@ -376,12 +376,13 @@ export interface Harness {
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
    * are read from `placement` by the plug-in's own rules, each from the root the harness reads it under; the sandbox
-   * and the CLI pass those directories. `profile` arrives filled for the request, and `slots` holds the values it
-   * was filled with, every slot resolved for the request: the rules' answers for the placement (the git state among
-   * them) with the caller's fixed ones over them (the CLI's `--date` and `--model`), as the CLI, the build, and the
-   * test helpers pass them; the plug-in reads the answers it renders by. The derive reads an image's bytes from
-   * `document.blobs` by digest, since the wire carries them inline. `history` says how the harness met the steps
-   * that carry none of its rows; a plug-in whose `continuousHistory` is not derived is handed `resumed` alone.
+   * and the CLI pass those directories. `profile` arrives as built, its slots marked: the plug-in fills what it
+   * clones (`fillProfile`, with its own `slotSite`) and cuts the structure it regenerates in the marked text, where
+   * no value can spell a boundary, filling the pieces around it (`fillText`, `fillSpliced`). `slots` holds every
+   * value for the request, the rules' answers for the placement with the caller's fixed ones over them (the CLI's
+   * `--date` and `--model`). The derive reads an image's bytes from `document.blobs` by digest, since the wire
+   * carries them inline. `history` says how the harness met the steps that carry none of its rows; a plug-in whose
+   * `continuousHistory` is not derived is handed `resumed` alone.
    */
   deriveRequest(
     document: SessionDocument,

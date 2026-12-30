@@ -89,7 +89,6 @@ import {
   FULL_SESSION,
   FULL_SLOTS,
   FULL_TREE,
-  filledProfile,
   fixtureValues,
   foreignDocument,
   fullHomeWith,
@@ -532,17 +531,17 @@ test("a compaction after the harness's own boundary carries the instruction and 
 
     // A profile whose compaction prompt lacks either sentence the passage joins is another version's wording.
     const values = fixtureValues(placement);
-    const filled = filledProfile(placement, values);
-    if (filled.request.compact === null) throw new Error("the fixture profile has no compaction");
+    const marked = profile();
+    if (marked.request.compact === null) throw new Error("the fixture profile has no compaction");
     const anchors = [
       "List ALL user messages that are not tool results",
       "The next context cannot see what happened here",
     ];
     for (const anchor of anchors) {
-      const compact = mapStrings(filled.request.compact, (text) =>
+      const compact = mapStrings(marked.request.compact, (text) =>
         text.replaceAll(anchor, "elsewhere"),
       ) as LiveRequest;
-      const plain: Profile = { ...filled, request: { ...filled.request, compact } };
+      const plain: Profile = { ...marked, request: { ...marked.request, compact } };
       expect(
         () => deriveRequest(stored, plain, { type: "compact" }, placement, values),
         anchor,
@@ -2020,9 +2019,21 @@ test("the billing header's version suffix follows the conversation's first messa
     const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
     for (const [version, text, suffix] of measured) {
       const opened = openingWith(foreign, text);
-      const profile = headerAt(filledProfile(placement), version);
-      const next = deriveRequest(opened, profile, { type: "user", text: "Next." }, placement, {});
-      const compact = deriveRequest(opened, profile, { type: "compact" }, placement, {});
+      const versioned = headerAt(profile(), version);
+      const next = deriveRequest(
+        opened,
+        versioned,
+        { type: "user", text: "Next." },
+        placement,
+        fixtureValues(placement, {}),
+      );
+      const compact = deriveRequest(
+        opened,
+        versioned,
+        { type: "compact" },
+        placement,
+        fixtureValues(placement, {}),
+      );
       expect(header(next)).toContain(`cc_version=${version}.${suffix}; cc_entrypoint=`);
       expect(header(compact)).toContain(`cc_version=${version}.${suffix}; cc_entrypoint=`);
     }
@@ -2030,10 +2041,10 @@ test("the billing header's version suffix follows the conversation's first messa
     const empty = openingWith(foreign, "", 0);
     const fresh = deriveRequest(
       empty,
-      headerAt(filledProfile(placement), "2.1.353"),
+      headerAt(profile(), "2.1.353"),
       { type: "user", text: "Say hello." },
       placement,
-      {},
+      fixtureValues(placement, {}),
     );
     expect(header(fresh)).toContain("cc_version=2.1.353.741;");
 
@@ -2042,10 +2053,10 @@ test("the billing header's version suffix follows the conversation's first messa
     for (const [version, suffix] of summaries) {
       const compacted = deriveRequest(
         session,
-        headerAt(filledProfile(full), version),
+        headerAt(profile(), version),
         { type: "user", text: "And now?" },
         full,
-        {},
+        fixtureValues(full, {}),
       );
       expect(header(compacted)).toContain(`cc_version=${version}.${suffix};`);
     }
@@ -2104,7 +2115,15 @@ test("the task reminder's count restarts after a task call's row, counting the b
     const turn = { type: "user", text: "Next." } as const;
     const profile = remindersProfile("claude-sonnet-4-5");
     const lastTexts = (document: SessionDocument): string[] =>
-      texts(deriveRequest(document, profile, turn, placement, {}).messages?.at(-1));
+      texts(
+        deriveRequest(
+          document,
+          profile,
+          turn,
+          placement,
+          fixtureValues(placement, { model: "claude-sonnet-4-5" }),
+        ).messages?.at(-1),
+      );
     const listed = wrapped(`${PIECES.task}\n\nHere are the existing tasks:\n\n#1. [pending] Count`);
 
     expect(lastTexts(afterTaskCall(8)).filter((text) => text.includes("task tools"))).toEqual([]);
@@ -2147,7 +2166,13 @@ test("the per-turn control a profile's system message carries goes on the system
     );
 
     // An empty history: the turn's own message comes first and the context system turn follows it, its text kept.
-    const opening = deriveRequest(suiteDocument("empty-doc", []), controlled, turn, placement, {});
+    const opening = deriveRequest(
+      suiteDocument("empty-doc", []),
+      controlled,
+      turn,
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(wireRoles(opening)).toEqual(["user", "system"]);
     expect(controlsOf(opening)).toEqual([undefined, CONTROL]);
     expect(texts(opening.messages?.[1])[0]).toStartWith(PIECES.environment);
@@ -2155,7 +2180,13 @@ test("the per-turn control a profile's system message carries goes on the system
 
     // A history verbatim wrote: the response follows the first prompt, so a content-less message stands between;
     // the unanswered result draws the harness's own response before the turn.
-    const history = deriveRequest(conversation(1), controlled, turn, placement, {});
+    const history = deriveRequest(
+      conversation(1),
+      controlled,
+      turn,
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(wireRoles(history)).toEqual([
       "user",
       "system",
@@ -2178,7 +2209,7 @@ test("the per-turn control a profile's system message carries goes on the system
       controlled,
       { type: "user", text: "And now?" },
       fixturePlacement,
-      {},
+      fixtureValues(fixturePlacement, {}),
     );
     expect(texts(reopened.messages?.[0])[0]).toStartWith("This session is being continued");
     expect(wireRoles(reopened).slice(0, 3)).toEqual(["user", "system", "assistant"]);
@@ -2190,7 +2221,13 @@ test("the per-turn control a profile's system message carries goes on the system
     // The compaction prompt: the inserted message carries the compaction body's control and nothing else; the cache
     // mark stays on the message before the prompt's, past the inserted one; the date follows the prompt as its own
     // system turn.
-    const compact = deriveRequest(conversation(1), controlled, { type: "compact" }, placement, {});
+    const compact = deriveRequest(
+      conversation(1),
+      controlled,
+      { type: "compact" },
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(wireRoles(compact)).toEqual(["user", "system", "assistant", "user", "system"]);
     expect(wireMessagesOf(compact)[1]).toEqual({
       role: "system",
@@ -2209,7 +2246,7 @@ test("the per-turn control a profile's system message carries goes on the system
       systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]),
       turn,
       placement,
-      {},
+      fixtureValues(placement, {}),
     );
     expect(wireRoles(plain)).toEqual(["user", "assistant", "user", "assistant", "user", "system"]);
     expect(controlsOf(plain)).toEqual(Array(6).fill(undefined));
@@ -2233,7 +2270,13 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       const tail = `${note}\n\n${PIECES.date}`;
 
       const opening = texts(
-        deriveRequest(conversation(1), noted, turn, placement, {}).messages?.at(-1),
+        deriveRequest(
+          conversation(1),
+          noted,
+          turn,
+          placement,
+          fixtureValues(placement, {}),
+        ).messages?.at(-1),
       );
       expect(opening).toHaveLength(1);
       expect(opening[0]).toStartWith(PIECES.environment);
@@ -2245,13 +2288,19 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
         underSessionModel(noted),
         { type: "user", text: "And now?" },
         fixturePlacement,
-        {},
+        fixtureValues(fixturePlacement, {}),
       );
       expect(texts(reopened.messages?.at(-1))).toHaveLength(1);
       expect(texts(reopened.messages?.at(-1))[0]).toStartWith(PIECES.model);
       expect(texts(reopened.messages?.at(-1))[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
-      const compact = deriveRequest(conversation(1), noted, { type: "compact" }, placement, {});
+      const compact = deriveRequest(
+        conversation(1),
+        noted,
+        { type: "compact" },
+        placement,
+        fixtureValues(placement, {}),
+      );
       expect(texts(compact.messages?.at(-1))).toEqual([PIECES.date]);
 
       const continuing = deriveRequest(
@@ -2259,7 +2308,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
         underSessionModel(noted),
         turn,
         fixturePlacement,
-        {},
+        fixtureValues(fixturePlacement, {}),
       );
       expect((continuing.messages ?? []).flatMap(texts).join("\n")).not.toContain(note);
     });
@@ -2281,7 +2330,13 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
     const tail = `${PIECES.autoMode}\n\n${PIECES.budget}\n\n${PIECES.date}`;
 
     const opening = texts(
-      deriveRequest(conversation(1), noteFirst, turn, placement, {}).messages?.at(-1),
+      deriveRequest(
+        conversation(1),
+        noteFirst,
+        turn,
+        placement,
+        fixtureValues(placement, {}),
+      ).messages?.at(-1),
     );
     expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
@@ -2290,7 +2345,7 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
       underSessionModel(noteFirst),
       { type: "user", text: "And now?" },
       fixturePlacement,
-      {},
+      fixtureValues(fixturePlacement, {}),
     );
     expect(texts(reopened.messages?.at(-1))[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
@@ -2299,7 +2354,7 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
       underSessionModel(noteFirst),
       turn,
       fixturePlacement,
-      {},
+      fixtureValues(fixturePlacement, {}),
     );
     expect(texts(continuing.messages?.at(-1))).toEqual([PIECES.budget]);
   });
@@ -2323,7 +2378,15 @@ test("a profile whose system turn wraps each piece in a reminder sends the syste
     ];
     const turn = { type: "user", text: "Next." } as const;
     const lastTexts = (profile: Profile): string[] =>
-      texts(deriveRequest(conversation(1), profile, turn, placement, {}).messages?.at(-1));
+      texts(
+        deriveRequest(
+          conversation(1),
+          profile,
+          turn,
+          placement,
+          fixtureValues(placement, {}),
+        ).messages?.at(-1),
+      );
 
     expect(lastTexts(systemTurnsProfile(pieces.map(wrapped)))).toEqual([
       pieces.map(wrapped).join("\n\n"),
@@ -2359,7 +2422,10 @@ test("a response's reasoning parts go out as stored under its row's own model st
       ...(model === undefined ? {} : { model: { name: model } }),
     });
     const reasoning = (document: SessionDocument, profile: Profile): number[] => {
-      return (deriveRequest(document, profile, turn, placement, {}).messages ?? [])
+      return (
+        deriveRequest(document, profile, turn, placement, fixtureValues(placement, {})).messages ??
+        []
+      )
         .filter((message) => message.role === "assistant")
         .map((message) => message.parts.filter((part) => part.type === "reasoning").length);
     };
@@ -2450,7 +2516,13 @@ test("an unrendered auto_mode_rules row goes out first in its message under the 
     const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]);
     const turn = { type: "user", text: "Next." } as const;
 
-    const withRules = deriveRequest(openedByHarness(true), profile, turn, placement, {});
+    const withRules = deriveRequest(
+      openedByHarness(true),
+      profile,
+      turn,
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(texts(withRules.messages?.[0])).toEqual([
       wrapped(`## Auto mode rules\n${RULES_TEXT}`),
       wrapped(INSTRUCTIONS_TEXT),
@@ -2461,7 +2533,13 @@ test("an unrendered auto_mode_rules row goes out first in its message under the 
     expect(texts(withRules.messages?.[1])).toEqual([`${PIECES.environment}\n\n${PIECES.date}`]);
 
     // The control: without the row, the list is the two reminders, the seam still on the second.
-    const without = deriveRequest(openedByHarness(false), profile, turn, placement, {});
+    const without = deriveRequest(
+      openedByHarness(false),
+      profile,
+      turn,
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(texts(without.messages?.[0])).toEqual([
       wrapped(INSTRUCTIONS_TEXT),
       `${wrapped(GIT_CONTEXT)}\n`,
@@ -2469,7 +2547,13 @@ test("an unrendered auto_mode_rules row goes out first in its message under the 
     ]);
 
     // Two file-reference notes take the seam between them, the second none before the next reminder.
-    const noted = deriveRequest(fileNotes(), profile, turn, placement, {});
+    const noted = deriveRequest(
+      fileNotes(),
+      profile,
+      turn,
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(texts(noted.messages?.[0])).toEqual([
       `${wrapped(NOTE_A)}\n`,
       wrapped(NOTE_B),
@@ -2551,7 +2635,13 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
     const written = (document: SessionDocument, name: string) =>
       writtenEffort(document, atMedium, join(scratch, name));
     const twoTurns = await stored("a", efforts);
-    const two = deriveRequest(twoTurns, atMedium, turn, fixturePlacement, {});
+    const two = deriveRequest(
+      twoTurns,
+      atMedium,
+      turn,
+      fixturePlacement,
+      fixtureValues(fixturePlacement, {}),
+    );
     expect(controlsOf(two)[1]).toEqual(CONTROL);
     expect(controlsSet(two)).toEqual([CONTROL, { effort: "xhigh" }]);
     const messages = wireMessagesOf(two);
@@ -2567,7 +2657,13 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
     // prompt, the new turn and the body at medium, as the written file's last row says.
     const atXhigh = await stored("b", Array(6).fill("xhigh"));
     const fresh = appended(atXhigh, [userStep("Thanks."), agentStep("Welcome.")]);
-    const answered = deriveRequest(fresh, atMedium, turn, fixturePlacement, {});
+    const answered = deriveRequest(
+      fresh,
+      atMedium,
+      turn,
+      fixturePlacement,
+      fixtureValues(fixturePlacement, {}),
+    );
     expect(controlsSet(answered)).toEqual([{ effort: "xhigh" }, CONTROL]);
     expect(bodyEffortOf(answered)).toBe("medium");
     expect(await written(fresh, "written-b")).toBe("medium");
@@ -2591,7 +2687,13 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
       ),
     );
     const reversedDocument = withReversedEntries(await readSession(reversedPath));
-    const reversedRequest = deriveRequest(reversedDocument, atMedium, turn, fixturePlacement, {});
+    const reversedRequest = deriveRequest(
+      reversedDocument,
+      atMedium,
+      turn,
+      fixturePlacement,
+      fixtureValues(fixturePlacement, {}),
+    );
     expect(controlsSet(reversedRequest)).toEqual([
       { effort: "high" },
       { effort: "xhigh" },
@@ -2612,20 +2714,38 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
       ["trajectory", "trajectories", 0, "steps", firstResponse ?? -1, "content"],
       (content: readonly ContentPart[] = []) => [...content, also],
     );
-    const grownRequest = deriveRequest(grown, atMedium, turn, fixturePlacement, {});
+    const grownRequest = deriveRequest(
+      grown,
+      atMedium,
+      turn,
+      fixturePlacement,
+      fixtureValues(fixturePlacement, {}),
+    );
     expect(bodyEffortOf(grownRequest)).toBe((await written(grown, "written-e")) ?? "");
 
     // An unanswered prompt after rows at xhigh writes no response row: the session stays at xhigh, the harness's
     // own answer carries no effort of its own, and the body says xhigh, as the file does.
     const pending = appended(atXhigh, [userStep("Thanks.")]);
-    const unanswered = deriveRequest(pending, atMedium, turn, fixturePlacement, {});
+    const unanswered = deriveRequest(
+      pending,
+      atMedium,
+      turn,
+      fixturePlacement,
+      fixtureValues(fixturePlacement, {}),
+    );
     expect(controlsSet(unanswered)).toEqual([{ effort: "xhigh" }]);
     expect(bodyEffortOf(unanswered)).toBe("xhigh");
     expect(await written(pending, "written-c")).toBe("xhigh");
 
     // A document with no rows of its own: every response is written from the exemplar, so the first message's
     // control alone goes out (as the 5-5 builds measured) and the body is at the exemplar's effort.
-    const bare = deriveRequest(conversation(1), atMedium, turn, placement, {});
+    const bare = deriveRequest(
+      conversation(1),
+      atMedium,
+      turn,
+      placement,
+      fixtureValues(placement, {}),
+    );
     expect(controlsSet(bare)).toEqual([CONTROL]);
     expect(bodyEffortOf(bare)).toBe("medium");
   });
@@ -2738,7 +2858,13 @@ test(
       ) as Profile;
       set(files.user, { attribution: { commit: "Probe trailer", pr: "Probe footer" } });
       expect(() =>
-        deriveRequest(foreign, headless, { type: "user", text: "Next." }, placement, {}),
+        deriveRequest(
+          foreign,
+          headless,
+          { type: "user", text: "Next." },
+          placement,
+          fixtureValues(placement, {}),
+        ),
       ).toThrow(`carries no ${JSON.stringify(prHeading)} line`);
 
       // The stored fixture ends in the harness's own compaction, so its next turn reopens; the session before that
@@ -2797,7 +2923,13 @@ test(
         withStrings,
       );
       const compaction = (document: SessionDocument): Request =>
-        deriveRequest(document, lab.profile, { type: "compact" }, lab.fixturePlacement, {});
+        deriveRequest(
+          document,
+          lab.profile,
+          { type: "compact" },
+          lab.fixturePlacement,
+          fixtureValues(lab.fixturePlacement, {}),
+        );
       for (const document of [continuing, answeredForeign()]) {
         expect(JSON.stringify(compaction(document))).not.toContain("Probe trailer");
       }
@@ -2867,7 +2999,15 @@ test("enableWorkflows false takes the Workflow tool out at an opening and a reop
       },
     };
     const under = (document: SessionDocument, turn: Turn): string[] =>
-      lab.toolNames(deriveRequest(document, switched, turn, lab.fixturePlacement, {}));
+      lab.toolNames(
+        deriveRequest(
+          document,
+          switched,
+          turn,
+          lab.fixturePlacement,
+          fixtureValues(lab.fixturePlacement, {}),
+        ),
+      );
     expect(under(continuing, { type: "user", text: "Next." })).toContain("Workflow");
     expect(under(continuing, { type: "compact" })).toContain("Workflow");
     expect(under(lab.stored(), { type: "user", text: "Next." })).not.toContain("Workflow");
@@ -2878,7 +3018,7 @@ test("enableWorkflows false takes the Workflow tool out at an opening and a reop
       switched,
       { type: "user", text: "Next." },
       lab.fixturePlacement,
-      {},
+      fixtureValues(lab.fixturePlacement, {}),
     );
     expect(lab.listing(announced)).toContain(PIECES.skills);
     expect(lab.listing(announced)).not.toContain("workflow-authoring");
@@ -2895,7 +3035,13 @@ test("enableWorkflows false takes the Workflow tool out at an opening and a reop
     );
     set(files.user, { enableWorkflows: false });
     expect(() =>
-      deriveRequest(foreign, deferred, { type: "user", text: "Next." }, lab.placement, {}),
+      deriveRequest(
+        foreign,
+        deferred,
+        { type: "user", text: "Next." },
+        lab.placement,
+        fixtureValues(lab.placement, {}),
+      ),
     ).toThrow(/listing the Workflow tool among the deferred tools/);
   });
 });
@@ -2991,7 +3137,7 @@ test("the session's effort follows the written file's last perTurnEffort, a row 
       atMedium,
       { type: "user", text: "Next." },
       fixturePlacement,
-      {},
+      fixtureValues(fixturePlacement, {}),
     );
     expect(bodyEffortOf(derived)).toBe("high");
     expect(await writtenEffort(document, atMedium, join(scratch, "written"))).toBe("high");
@@ -3202,9 +3348,9 @@ test("the derive refuses a file's alias target under a profile whose model strin
     const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date], CONTROL, COMPACT_CONTROL);
     const aliased: Profile = { ...base, model: "sonnet" };
     const turn = { type: "user", text: "Next." } as const;
-    expect(() => deriveRequest(foreign, aliased, turn, placement, {})).toThrow(
-      "the alias sonnet resolves to",
-    );
+    expect(() =>
+      deriveRequest(foreign, aliased, turn, placement, fixtureValues(placement, {})),
+    ).toThrow("the alias sonnet resolves to");
   });
 });
 
@@ -3565,5 +3711,77 @@ test("a call the last response made with no result row: the resume keeps the cal
           message.role === "user" && message.parts.some((part) => part.type === "tool_result"),
       ),
     ).toEqual([]);
+  });
+});
+
+// The system turn is cut at its pieces' openings, and the environment piece carries the cwd before every later
+// opening; a recorded cwd that spells one moved the cut into the path, and one spelling a listing's header had
+// the listing recomputed inside the environment piece. The request derived under such a cwd must be the one
+// derived under a plain cwd, the path aside.
+test.each([
+  "You are powered by the model",
+  "The following deferred tools",
+  "Available agent types for the Agent tool:",
+  "The following skills are available for use with the Skill tool:",
+  "Today's date is",
+])(
+  "a workspace spelling %j in its path leaves the system turn's pieces where they stand",
+  async (opening) => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const tree = join(scratch, "tree");
+      const home = join(scratch, "home");
+      mkdirSync(tree, { recursive: true });
+      writeFileSync(join(tree, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
+      const plain = { home, userHome: home, workspace: "/home/example/project", tree };
+      const planted = { ...plain, workspace: `/home/example/${opening}/project` };
+      const turn = { type: "user", text: "Next." } as const;
+      const rendered = (placement: typeof plain): string =>
+        JSON.stringify(
+          anthropic.render(
+            deriveRequest(foreign, profile(), turn, placement, fixtureValues(placement, {})),
+          ),
+        );
+
+      const control = rendered(plain);
+      const under = rendered(planted);
+
+      expect(under).toContain(planted.workspace);
+      expect(under).toBe(control.replaceAll(plain.workspace, planted.workspace));
+    });
+  },
+);
+
+// The build marks every spelling of a slot's value, a name the listing carries included, so a model string equal
+// to the probe skill's name leaves `- {model}:` where its entry stands; the listing is read filled, so the entry
+// is still the probe's and goes. The control is the same derivation under a model string that overlaps nothing.
+test("a model string equal to the probe skill's name drops its entry as the plain model string does", async () => {
+  await withScratch((scratch) => {
+    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
+    const turn = { type: "user", text: "Next." } as const;
+    const control = "claude-control-1";
+    const planted = JSON.parse(JSON.stringify(profile()).replaceAll("greet", "{model}")) as Profile;
+
+    const plain = anthropic.render(
+      deriveRequest(
+        conversation(1),
+        profile(),
+        turn,
+        placement,
+        fixtureValues(placement, { model: control }),
+      ),
+    );
+    const marked = anthropic.render(
+      deriveRequest(
+        conversation(1),
+        planted,
+        turn,
+        placement,
+        fixtureValues(placement, { model: "greet" }),
+      ),
+    );
+
+    expect(JSON.stringify(plain)).not.toContain("- greet:");
+    expect(JSON.stringify(marked)).toBe(JSON.stringify(plain).replaceAll(control, "greet"));
   });
 });

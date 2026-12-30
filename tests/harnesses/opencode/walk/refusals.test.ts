@@ -4,10 +4,10 @@
 // worktree); and a record the walk holds whole. A refused write leaves a fresh home empty, and the document less
 // the refused paths writes. What writes is round-trip.test.ts and edited-rows.test.ts.
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Hash } from "@opencode/util/hash";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
@@ -69,7 +69,7 @@ test(
     const source = join(root.path, "source");
     const target = join(root.path, "target");
 
-    const minted = createHash("sha1").update(`directory:${WORKSPACE}`).digest("hex");
+    const minted = Hash.fast(`directory:${WORKSPACE}`);
     const rows = fixture<RowsFixture>("session.json");
     buildStore(source, fixture<SchemaFixture>("schema.json"), {
       ...rows,

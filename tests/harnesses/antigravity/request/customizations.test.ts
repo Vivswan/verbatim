@@ -9,6 +9,7 @@ import {
   HOME_PATHS,
   placementSkills,
   rulesBlock,
+  skillRoots,
 } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records.ts";
 import { repositoryDirectories } from "../../../../src/shared/fs.ts";
@@ -329,7 +330,9 @@ test("the skills come from the CLI roots, the directories from the repository ro
     });
 
     const found = new Map(
-      placementSkills(placement).map((entry) => [entry.name, entry.description] as const),
+      placementSkills(skillRoots(placement)).map(
+        (entry) => [entry.name, entry.description] as const,
+      ),
     );
     expect(found).toEqual(
       new Map([
@@ -351,9 +354,9 @@ test("the skills come from the CLI roots, the directories from the repository ro
         ["crosstool-skill", "Cross-tool."],
       ]),
     );
-    expect(placementSkills(placement).find((entry) => entry.name === "unnamed")?.path).toBe(
-      join(placement.workspace, ".agents/skills/unnamed/SKILL.md"),
-    );
+    expect(
+      placementSkills(skillRoots(placement)).find((entry) => entry.name === "unnamed")?.path,
+    ).toBe(join(placement.workspace, ".agents/skills/unnamed/SKILL.md"));
   });
 });
 
@@ -371,7 +374,7 @@ test("every home path the rules and skills come from is one the placement paths 
     const homeRules = [...(rulesBlock(placement) ?? "").matchAll(/<RULE\[([^\]]+)\]>/g)]
       .map((match) => match[1] as string)
       .filter((tag) => tag.startsWith(placement.home));
-    const homeSkills = placementSkills(placement)
+    const homeSkills = placementSkills(skillRoots(placement))
       .map((entry) => entry.path)
       .filter((path) => path.startsWith(placement.home));
 

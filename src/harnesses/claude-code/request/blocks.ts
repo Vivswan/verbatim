@@ -1,7 +1,6 @@
 // The two reminders that quote files, the project's CLAUDE.md and the auto-memory file, regenerated in the
-// harness's own wording so a user's own files read as the harness would quote them. The slots of the profile's
-// live request are the profile module's: it fills them before the derive sees the profile. The comment and memory
-// rules are what 2.1.353 printed for files authored to show each one; the memory page states fewer of them. Beside
+// harness's own wording so a user's own files read as the harness would quote them; neither passes through the
+// fill. The comment and memory rules are what 2.1.353 printed for files authored to show each one; the memory page states fewer of them. Beside
 // them, what a resume announces of a placement that changed since the session's rows were written (GAPS
 // `resume-announcements`): the environment update, the date line, the instruction files re-read, and the background
 // agents the session never heard back from, each held to the fenced captures of 2.1.353 and refused by name past
@@ -244,7 +243,7 @@ export const AGENT_TOOL = "Agent";
 /** The rules directory under the config directory, laid so a live run reads what the derive refuses on. */
 export const USER_RULES_DIR = "rules";
 
-/** What the request varies with beyond the slots: where the session runs and who the harness bills as. */
+/** What the request varies with: where the session runs, and who the harness bills as. */
 export interface Values {
   readonly placement: Placement;
   readonly entrypoint: string;
@@ -656,7 +655,7 @@ function instructionFiles(placement: Placement): ReadInstructions {
     content: instructionContent(path, path),
   };
   const project = projectPaths(placement).map((file): InstructionFile => {
-    const named = claimedPath(placement, join(placement.tree, file));
+    const named = claimedPath(placement, { root: "workspace", path: file });
 
     return {
       type: PROJECT_TYPE,

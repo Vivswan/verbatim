@@ -53,7 +53,6 @@ import {
   type Remainder,
 } from "../../profile/measure/compare.ts";
 import {
-  fillProfile,
   fillPrompt,
   localDate,
   rendererOf,
@@ -695,11 +694,11 @@ export function callerRefusal(
   return error;
 }
 
-// The plug-in is handed the profile with its measured fields filled, so what it clones is filled and the document's
-// own words, which may spell a marker, are never touched, and the history the document runs under. The document is
-// the one as written, under every path, so the request's origins are in its coordinates, as is every alignment on
-// it, until a result reads them back; a refusal the plug-in raises by path is read back here, the one place every
-// derivation passes.
+// The plug-in is handed the profile as built, its slots marked, and every value, and the history the document runs
+// under: it fills what it clones and cuts what it regenerates in the marked text, so no filler walks the document's
+// own words, which may spell a marker. The document is the one as written, under every path, so the request's
+// origins are in its coordinates, as is every alignment on it, until a result reads them back; a refusal the plug-in
+// raises by path is read back here, the one place every derivation passes.
 function derive(
   run: Prepared,
   reduced: Reduced,
@@ -708,10 +707,16 @@ function derive(
   history: History,
 ): Request {
   const { plugin } = run.harness;
-  const filled = fillProfile(run.profile, values, rendererOf(plugin), rulesOf(plugin));
   const { document, removed } = reduced;
   try {
-    return plugin.deriveRequest(document, filled, run.settings.turn, placement, values, history);
+    return plugin.deriveRequest(
+      document,
+      run.profile,
+      run.settings.turn,
+      placement,
+      values,
+      history,
+    );
   } catch (error) {
     throw callerRefusal(run.settings.session.trajectory, document.trajectory, removed, error);
   }

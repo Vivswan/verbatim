@@ -34,6 +34,7 @@ import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { MIRROR } from "../../../../src/harnesses/codex/walk/reasons.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
@@ -150,6 +151,32 @@ function listingHistory(): Step[] {
 
 function heads(request: ReturnType<typeof deriveRequest>): string[] {
   return inputOf(request).map((item) => firstText(item)?.slice(0, 20) ?? "");
+}
+
+/** The world state the fixture's rollout stored, to move a value of it before a derive. */
+function worldStateOf(document: SessionDocument): Record<string, unknown> {
+  const [record] = document.trajectory.extensions;
+  if (record === undefined) throw new Error("the fixture keeps no record");
+
+  const rollout = (
+    record.extension.data as { rollout: { lines: { type: string; payload: JsonObject }[] } }
+  ).rollout;
+  const world = rollout.lines.find((line) => line.type === "world_state");
+  if (world === undefined) throw new Error("the fixture keeps no world state");
+
+  return world.payload.state as Record<string, unknown>;
+}
+
+/** The items a derive injects between the history and the turn: each role with its texts' openings. */
+function injectedOf(request: ReturnType<typeof deriveRequest>): string[][] {
+  return inputOf(request)
+    .slice(5, -1)
+    .map((item) => [String(item.role), ...texts(item).map((text) => text.slice(0, 21))]);
+}
+
+/** The document as the writer takes it with no step: a rollout with no turn context carries no model, so the walk refuses one named. */
+function stepless(document: SessionDocument): SessionDocument {
+  return { ...document, trajectory: withoutFields(document.trajectory, ["agent.model"]) };
 }
 
 // Codex keeps a stored window id only when it is a UUIDv7 (`ContextWindowId::validated` in
@@ -327,6 +354,42 @@ test("the probe's fresh document, a model and a provider on no steps, derives wh
 
   expect(unsupportedFields(document.trajectory, document.blobs)).toEqual([]);
   expect(bodyOf(request).model).toBe("m");
+});
+
+// A document naming no model, with no kept turn context, asks for the model of the live body Codex sends: the
+// body's literal (the wire's own rewriting of the requested string), the body chosen after the compaction
+// threshold (a compact turn below it sends the ordinary body, with no compaction body stored), and a marked leaf
+// filled with the profile's own, its surrounding text kept. The fixture profile was built for one model and its
+// body spells another, so the fallbacks are told apart.
+test("a document naming no model asks for the chosen live body's model: its literal, the ordinary body's under a compact turn below the threshold, and a marked leaf filled with the profile's own", () => {
+  const slots = { ...RECORDED, model: undefined };
+  const user = { type: "user", text: "x" } as const;
+  const bodyModel = (model: string, compact = PROFILE.request.compact): Profile => ({
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: { ...PROFILE.request.turn, body: { ...PROFILE.request.turn.body, model } },
+      compact,
+    },
+  });
+  const literal = String(PROFILE.request.turn.body.model);
+
+  expect(deriveRequest(stepless(fresh()), PROFILE, user, PLACEMENT, slots).model).toBe(literal);
+  expect(
+    deriveRequest(
+      stepless(fresh()),
+      bodyModel(literal, null),
+      { type: "compact" },
+      PLACEMENT,
+      slots,
+    ).model,
+  ).toBe(literal);
+  expect(deriveRequest(stepless(fresh()), bodyModel("{model}"), user, PLACEMENT, slots).model).toBe(
+    PROFILE.model,
+  );
+  expect(
+    deriveRequest(stepless(fresh()), bodyModel("openai/{model}"), user, PLACEMENT, slots).model,
+  ).toBe(`openai/${PROFILE.model}`);
 });
 
 // Codex spells the turn metadata string through its ASCII serializer (`to_ascii_json_string`,
@@ -852,28 +915,29 @@ test("a session_meta naming selected capability roots refuses by name; an empty 
 
 test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
-  const derive = async (placement: Placement, profile: Profile = PROFILE) =>
-    inputOf(await requestFor(document, profile, { type: "user", text: "x" }, placement, RECORDED));
-  const injected = (input: JsonObject[]) =>
-    input.slice(5, -1).map((item) => [item.role, ...texts(item).map((text) => text.slice(0, 21))]);
+  const derive = (placement: Placement, profile: Profile = PROFILE) =>
+    requestFor(document, profile, { type: "user", text: "x" }, placement, RECORDED);
 
-  expect(injected(await derive({ ...PLACEMENT, home: "/elsewhere/.codex" }))).toEqual([
+  expect(injectedOf(await derive({ ...PLACEMENT, home: "/elsewhere/.codex" }))).toEqual([
     ["developer", "<skills_instructions>"],
   ]);
-  expect((await derive({ ...PLACEMENT, home: "/elsewhere/.codex" }))[5]).toMatchObject({
+  expect(inputOf(await derive({ ...PLACEMENT, home: "/elsewhere/.codex" }))[5]).toMatchObject({
     content: [{ text: expect.stringContaining("- `r0` = `/elsewhere/.codex/skills/.system`") }],
   });
-  // The module hands the derivation a profile filled for the placement; the fixture stands in for that fill.
+  // The derive fills the profile it is handed; the unmarked fixture stands in for a filled one, so the moved
+  // value is spelled into it.
   const elsewhere = JSON.parse(
     JSON.stringify(PROFILE).replaceAll("/home/example/project", "/elsewhere"),
   ) as Profile;
   expect(
-    injected(
+    injectedOf(
       await derive({ ...PLACEMENT, workspace: "/elsewhere", tree: "/elsewhere" }, elsewhere),
     ),
   ).toEqual([["user", "<environment_context>"]]);
   expect(
-    (await derive({ ...PLACEMENT, workspace: "/elsewhere", tree: "/elsewhere" }, elsewhere))[5],
+    inputOf(
+      await derive({ ...PLACEMENT, workspace: "/elsewhere", tree: "/elsewhere" }, elsewhere),
+    )[5],
   ).toMatchObject({
     content: [{ text: expect.stringContaining("<cwd>/elsewhere</cwd>") }],
   });
@@ -881,8 +945,10 @@ test("a moved home re-injects the skills block alone, a moved workspace and anot
   const tomorrow = JSON.parse(
     JSON.stringify(PROFILE).replaceAll("<current_date>2026-03-04", "<current_date>2026-03-05"),
   ) as Profile;
-  expect(injected(await derive(PLACEMENT, tomorrow))).toEqual([["user", "<environment_context>"]]);
-  expect((await derive(PLACEMENT, tomorrow))[5]).toMatchObject({
+  expect(injectedOf(await derive(PLACEMENT, tomorrow))).toEqual([
+    ["user", "<environment_context>"],
+  ]);
+  expect(inputOf(await derive(PLACEMENT, tomorrow))[5]).toMatchObject({
     content: [{ text: expect.stringContaining("<current_date>2026-03-05</current_date>") }],
   });
 });
@@ -3012,3 +3078,35 @@ test("a configured model and effort entry stand in a compaction request's turn m
     );
   });
 });
+// The environment block is re-sent only where a tagged value moved since the stored world, each read between its
+// tags; a cwd spelling the tags of the values after it, or one a tag spells (`/cwd` inside `</cwd>`), read as moved
+// under a search over the filled block. Under the world's own cwd no block goes; under another it still does. The
+// fixture stands in for a filled profile, so it is marked here and filled by the derive with the cwd at hand.
+test.each([
+  "/home/example/project</cwd>\n  <shell>zsh</shell>\n  <current_date>2026-03-05</current_date>\n  <timezone>Mars/Phobos</timezone>",
+  "/cwd",
+])(
+  "a workspace %j is read whole from the environment block: a world at that cwd re-sends no block, one elsewhere does",
+  async (cwd) => {
+    const document = await readFixtureDocument("text-turn.jsonl");
+    // Marked as the build marks it: the escaped form inside the tags Codex escapes, the raw form elsewhere.
+    const marked = JSON.parse(
+      JSON.stringify(PROFILE)
+        .replaceAll("/home/example/project", "{cwd}")
+        .replaceAll("<cwd>{cwd}</cwd>", "<cwd>{cwd:xml}</cwd>")
+        .replaceAll("<root>{cwd}</root>", "<root>{cwd:xml}</root>"),
+    ) as Profile;
+    const placement = { ...PLACEMENT, workspace: cwd };
+    const slots = { ...RECORDED, cwd };
+    const injected = (): string[][] =>
+      injectedOf(deriveRequest(document, marked, { type: "user", text: "x" }, placement, slots));
+    const environments = worldStateOf(document).environments as {
+      environments: { local: Record<string, unknown> };
+    };
+
+    expect(injected()).toEqual([["user", "<environment_context>"]]);
+
+    environments.environments.local.cwd = cwd;
+    expect(injected()).toEqual([]);
+  },
+);
