@@ -10,15 +10,28 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
-import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
-import { refuseField, refuseWhole, type UnsupportedField } from "../../contract/records.ts";
-import { type RowRecord, SESSION_FILE_SUFFIX, type StoreRow } from "../harness/records.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath, trajectoryKeys, withoutFields } from "../../contract/paths.ts";
 import {
+  foldEmptied,
+  refuseField,
+  refuseWhole,
+  type UnsupportedField,
+} from "../../contract/records.ts";
+import {
+  isChainKind,
+  type RowRecord,
+  SESSION_FILE_SUFFIX,
+  type StoreRow,
+} from "../harness/records.ts";
+import {
+  chainUuidsOf,
   type ResultPlan,
   type RowGroup,
   recordKeys,
   recordOfTrajectory,
   sidechainDestination,
+  sideRowsOf,
 } from "../store/retained.ts";
 
 type Out = UnsupportedField[];
@@ -48,6 +61,11 @@ const PREFERENCE: Readonly<Record<Landing, bigint>> = { recorded: 0n, fresh: 1n,
 
 /** The judgment of a step refused whole (StepJudgment). */
 export const REFUSED_STEP: StepJudgment = { kind: "refused" };
+
+// The uuids a record's rows take in the file: each entry's own row and the chain rows riding before it.
+function rowUuidsOf(record: RowRecord): string[] {
+  return chainUuidsOf(record.entries.flatMap(({ before, row }) => [...before, row]));
+}
 
 /** Whether `trajectory` is a sidechain of `main`, the session. */
 export function isSidechainOf(main: TrajectoryWithSteps, trajectory: TrajectoryWithSteps): boolean {
@@ -154,11 +172,9 @@ export class FileUuids {
     return line < this.#span.tailedTo;
   }
 
-  /** Whether the record's rows take uuids no row of the file has, holding them for the step under judgment; `result` is the call whose record it is. */
+  /** Whether the record's rows, the chain rows off the chain riding before each included, take uuids no row of the file has, holding them for the step under judgment; `result` is the call whose record it is. */
   claim(record: RowRecord, result?: Action): boolean {
-    const uuids = record.entries.flatMap(({ row }) =>
-      typeof row.uuid === "string" ? [row.uuid] : [],
-    );
+    const uuids = rowUuidsOf(record);
     const free = uuids.every(
       (uuid, index) =>
         !this.#taken.has(uuid) && !this.#held.includes(uuid) && uuids.indexOf(uuid) === index,
@@ -186,9 +202,22 @@ export class FileUuids {
 
   /** Gives back the claim of a record the step's plan refused after it was claimed, so its rows are held for nothing. */
   release(record: RowRecord): void {
-    const uuids = new Set(record.entries.map(({ row }) => row.uuid));
+    const uuids = new Set(rowUuidsOf(record));
     this.#held = this.#held.filter((uuid) => !uuids.has(uuid));
     this.#heldResults = this.#heldResults.filter(({ uuid }) => !uuids.has(uuid));
+  }
+
+  /** Takes the uuids of the chain rows among `rows`, the ones the trajectory's record trails the file with, so a step's record claiming one goes whole; the indices of the rows repeating a uuid already taken come back. */
+  take(rows: readonly StoreRow[]): number[] {
+    const repeated: number[] = [];
+    for (const [index, row] of rows.entries()) {
+      if (!isChainKind(row.type) || typeof row.uuid !== "string") continue;
+
+      if (this.#taken.has(row.uuid)) repeated.push(index);
+      else this.#taken.add(row.uuid);
+    }
+
+    return repeated;
   }
 
   /** Places the step's held result rows as the writer will (its plan): the time each is written at, and its rank among the step's result rows in the file. */
@@ -257,15 +286,55 @@ export class FileUuids {
   }
 }
 
-// A response's id, which the reader folds rows by: refused where another response of the file carries it,
-// counted over the steps the drops leave.
+/**
+ * The document with the refused fields taken out, and each trajectory the drops leave beside its reduced form, by
+ * which every rule judging the file as the writer emits it reads the rows the writer will write.
+ */
+export function reducedOf(
+  document: AtifTrajectory,
+  out: Out,
+): ReadonlyMap<TrajectoryWithSteps, TrajectoryWithSteps> {
+  const { recordGone } = refusedOf(out);
+  const left = withoutFields(
+    document,
+    foldEmptied(document, out).map((field) => field.path),
+  );
+  // The drops keep the surviving trajectories in order, so the k-th survivor here is the k-th record left there.
+  const survivors = document.trajectories.filter(
+    (_trajectory, index) => !recordGone(index, trajectoryKeys(document, index)),
+  );
+
+  return new Map(
+    survivors.flatMap((trajectory, position) => {
+      const reduced = left.trajectories[position];
+
+      return reduced === undefined ? [] : [[trajectory, reduced] as const];
+    }),
+  );
+}
+
+// The response ids the rows off the chain carry, as the drops leave them: a step's response under one of them
+// would fold with that row on the read back.
+function carriedResponseIds(reduced: TrajectoryWithSteps | undefined): Set<string> {
+  const ids = new Set<string>();
+  for (const row of reduced === undefined ? [] : sideRowsOf(reduced)) {
+    const message = isJsonObject(row.message) ? row.message : {};
+    if (row.type === "assistant" && typeof message.id === "string") ids.add(message.id);
+  }
+
+  return ids;
+}
+
+// A response's id, which the reader folds rows by: refused where another response of the file carries it, a row
+// off the chain included, counted over the steps the drops leave.
 function checkResponseIds(
   out: Out,
   trajectory: TrajectoryWithSteps,
   at: readonly FieldKey[],
   gone: Refused["gone"],
+  reduced: TrajectoryWithSteps | undefined,
 ): void {
-  const responses = new Set<string>();
+  const responses = carriedResponseIds(reduced);
   for (const [position, step] of trajectory.steps.entries()) {
     const stepAt = [...at, "steps", position];
     const idAt = [...stepAt, "metrics", "response_id"];
@@ -472,6 +541,7 @@ export function checkIdentities(
   main: TrajectoryWithSteps,
 ): void {
   const { gone, recordGone } = refusedOf(out);
+  const reduced = reducedOf(document, out);
   const ids = new Set([main.trajectory_id]);
   const sidechains: Destination[] = [];
   for (const [index, trajectory] of document.trajectories.entries()) {
@@ -485,7 +555,7 @@ export function checkIdentities(
     }
 
     ids.add(trajectory.trajectory_id);
-    checkResponseIds(out, trajectory, at, gone);
+    checkResponseIds(out, trajectory, at, gone, reduced.get(trajectory));
     if (trajectory === main) continue;
 
     const record = gone(recordKeys(at)) ? undefined : recordOfTrajectory(trajectory.trajectory);

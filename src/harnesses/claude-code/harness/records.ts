@@ -22,6 +22,8 @@ export const NOTICE_KIND = "notice";
 export const SYNTHETIC_MODEL = "<synthetic>";
 /** The mark the reader gives the text of the harness's own response row, and that row's turn kind, which the writer restores as read. */
 export const SYNTHETIC_KIND = "synthetic";
+/** The side row the harness writes after each prompt, naming the row it stood at by `leafUuid` (store/chain.ts reads the file's last). */
+export const LAST_PROMPT_KIND = "last-prompt";
 /** The exemplar kind of a sidechain's meta file. */
 export const SUBAGENT_META_KIND = "subagent-meta";
 
@@ -82,7 +84,7 @@ export const SIDE_KINDS = [
   "custom-title",
   "file-history-delta",
   "file-history-snapshot",
-  "last-prompt",
+  LAST_PROMPT_KIND,
   "mode",
   "permission-mode",
   "pr-link",
@@ -166,7 +168,7 @@ export const ROW_REFERENCES: Readonly<Record<ChainKind | SideKind, readonly Refe
     { path: "compactMetadata.preservedSegment.anchorUuid", target: "row" },
     { path: "compactMetadata.preservedSegment.tailUuid", target: "row", before: true },
   ],
-  "last-prompt": [{ path: "leafUuid", target: "row" }],
+  [LAST_PROMPT_KIND]: [{ path: "leafUuid", target: "row" }],
   "call-started": [
     { path: "promptUuid", target: "row" },
     { path: "lastRowUuid", target: "row" },

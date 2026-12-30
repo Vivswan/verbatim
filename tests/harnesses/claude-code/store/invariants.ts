@@ -1,7 +1,8 @@
 // What every session file this store accepts has, whatever rows were kept, rendered, or added, as a list of
-// violations by name: every reference the store's schema lists names a row the file holds, the chain links in file
-// order, a result sits with its call before the next boundary, a sidechain's rows are marked, and what the writer
-// took from the document is in the rows. Tool input and text are opaque, as the schema says. A writer that
+// violations by name: every reference the store's schema lists names a row the file holds, every chain link names
+// a row before it (a branch the harness left hangs from an earlier row too, GAPS forked-chain), a result sits with
+// its call before the next boundary, a sidechain's rows are marked, and what the writer took from the document is
+// in the rows. Tool input and text are opaque, as the schema says. A writer that
 // regenerated some rows and not the references to them would pass every content test and fail here; the negative
 // controls beside this file see each check fail by name.
 import { existsSync, readFileSync } from "node:fs";
@@ -16,6 +17,8 @@ import {
   RESULT_SOURCE_FIELD,
   referencesOf,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { deadLines } from "../../../../src/harnesses/claude-code/store/chain.ts";
+import type { Line } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 
 // The chain row kind that carries each block kind; a wire message a side row carries is not a row of the chain.
@@ -81,48 +84,50 @@ function isBoundary(row: Row): boolean {
   return row.type === "system" && row.subtype === COMPACT_BOUNDARY;
 }
 
-// A boundary starts a new chain off its logical parent; every other row hangs off the row before it. Either may
-// instead hang past the notices right before it, off the parent those notices hang from (`skipped`), as the store
-// does at times.
-function linkViolation(
-  row: Row,
-  previous: string | null,
-  skipped: string | null,
+// Where a link points: at a row before it in the file (the chain the harness resumes, or a branch it left, both
+// hang backward), at a row after it, or at no row of the file.
+function linkedBefore(
+  link: string | null,
+  known: ReadonlySet<string>,
+  earlier: ReadonlySet<string>,
+  field: string,
 ): string | undefined {
-  const link = isBoundary(row) ? (row.logicalParentUuid ?? null) : row.parentUuid;
-  const linked = link === previous || (skipped !== null && link === skipped);
-  if (!isBoundary(row)) return linked ? undefined : "parentUuid is not the row before it";
+  if (link === null || earlier.has(link)) return undefined;
 
-  if (row.parentUuid !== null) return "boundary parentUuid is not null";
-
-  return linked ? undefined : "boundary logicalParentUuid is not the row before it";
+  return known.has(link) ? `${field} names a row after it` : `${field} names no row`;
 }
 
-// The parent a chain row may hang from past the notices before it: a notice hanging where the notice before it
-// hangs extends the run, another starts one at its own parent, and any other row ends it.
-function skippedAfter(row: Row, previous: string | null, skipped: string | null): string | null {
-  if (row.type !== "system" || isBoundary(row)) return null;
-  if (skipped !== null && row.parentUuid === skipped) return skipped;
+// A chain row on the chain the reader takes hangs from a row before it, or from none; a boundary hangs from nothing
+// and names a row before it as its logical parent, or none when it opens the file. A row off the chain
+// (store/chain.ts) keeps the link it was read with, whatever that names.
+function linkViolation(
+  row: Row,
+  known: ReadonlySet<string>,
+  earlier: ReadonlySet<string>,
+): string | undefined {
+  const parent = row.parentUuid ?? null;
+  if (!isBoundary(row)) return linkedBefore(parent, known, earlier, "parentUuid");
+  if (parent !== null) return "boundary parentUuid is not null";
 
-  return previous;
+  return linkedBefore(row.logicalParentUuid ?? null, known, earlier, "logicalParentUuid");
 }
 
 function linkViolations(rows: readonly Row[]): string[] {
   const violations: string[] = [];
-  const seen = new Set<string>();
-  let previous: string | null = null;
-  let skipped: string | null = null;
+  const known = new Set(
+    rows.flatMap((row) => (isChainKind(row.type) && row.uuid !== undefined ? [row.uuid] : [])),
+  );
+  const dead = deadLines(rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[]);
+  const earlier = new Set<string>();
   for (const [index, row] of rows.entries()) {
     if (!isChainKind(row.type)) continue;
 
     if (typeof row.uuid !== "string") violations.push(`row ${index + 1}: no uuid`);
-    if (seen.has(row.uuid ?? "")) violations.push(`row ${index + 1}: duplicate uuid ${row.uuid}`);
-    seen.add(row.uuid ?? "");
-    const violation = linkViolation(row, previous, skipped);
+    if (earlier.has(row.uuid ?? ""))
+      violations.push(`row ${index + 1}: duplicate uuid ${row.uuid}`);
+    const violation = dead.has(index + 1) ? undefined : linkViolation(row, known, earlier);
     if (violation !== undefined) violations.push(`row ${index + 1}: ${violation}`);
-    skipped = skippedAfter(row, previous, skipped);
-
-    previous = row.uuid ?? null;
+    earlier.add(row.uuid ?? "");
   }
 
   return violations;
@@ -177,13 +182,27 @@ function referenceViolation(
   return undefined;
 }
 
+// The reference fields another rule owns: the chain links are the link rule's, and the source link of a result row
+// off the chain the reader takes (deadLines) is the one it was read with, which may name no row of the file, as
+// its parent link may.
+function ownedElsewhere(
+  field: { readonly path: string },
+  line: number,
+  dead: ReadonlySet<number>,
+): boolean {
+  if (field.path === "parentUuid" || field.path === "logicalParentUuid") return true;
+
+  return field.path === RESULT_SOURCE_FIELD && dead.has(line);
+}
+
 // Every reference field the schema lists for the row's kind; payloads the schema does not list are opaque.
 function referenceViolations(rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const known = namedIn(rows);
+  const dead = deadLines(rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[]);
   for (const [index, row] of rows.entries()) {
     for (const field of referencesOf(row.type)) {
-      if (field.path === "parentUuid" || field.path === "logicalParentUuid") continue;
+      if (ownedElsewhere(field, index + 1, dead)) continue;
 
       for (const named of valuesOf(getInUnsafe<unknown>(row, field.path), field.list)) {
         const violation = referenceViolation(field, named, index, known);
@@ -244,24 +263,29 @@ function rowResultViolations(
   rows: readonly Row[],
   calls: CallSites,
   boundaries: number,
+  sourced: boolean,
 ): string[] {
   return chainBlocksOf(row, "tool_result").flatMap((result, rank) =>
-    rank === 0
+    rank === 0 && sourced
       ? resultRowViolations(row, result, rows, calls, boundaries)
       : (resultViolation(result, calls, boundaries) ?? []),
   );
 }
 
+// A result row off the chain the reader takes (deadLines) keeps the source link it was read with, which may name
+// no row of the file, as it keeps its parent link; the chain's own rows name the row holding their call.
 function resultViolations(rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const calls: CallSites = new Map();
+  const dead = deadLines(rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[]);
   let boundaries = 0;
   for (const [index, row] of rows.entries()) {
     if (isBoundary(row)) boundaries += 1;
     for (const call of chainBlocksOf(row, "tool_use")) {
       if (call.id !== undefined) calls.set(call.id, boundaries);
     }
-    for (const violation of rowResultViolations(row, rows, calls, boundaries)) {
+    const sourced = !dead.has(index + 1);
+    for (const violation of rowResultViolations(row, rows, calls, boundaries, sourced)) {
       violations.push(`row ${index + 1}: ${violation}`);
     }
   }
@@ -329,13 +353,15 @@ function number(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
-// The agent steps of the trajectory against the response rows of the file, in order (the harness's own synthetic
-// rows are no response): the counts the step speaks for and the text of every text part are in the rows.
+// The agent steps of the trajectory against the response rows on the chain the reader takes (store/chain.ts; a
+// response on a branch the harness left is no step, nor is the harness's own synthetic row), in order: the counts
+// the step speaks for and the text of every text part are in the rows.
 function contentViolations(steps: readonly Step[], rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const responses: Row[][] = [];
-  for (const row of rows) {
-    if (row.type !== "assistant" || isSyntheticRow(row)) continue;
+  const dead = deadLines(rows.map((row, index) => ({ row, line: index + 1 })) as unknown as Line[]);
+  for (const [index, row] of rows.entries()) {
+    if (row.type !== "assistant" || isSyntheticRow(row) || dead.has(index + 1)) continue;
 
     const last = responses.at(-1);
     if (last !== undefined && last[0]?.message?.id === row.message?.id) last.push(row);

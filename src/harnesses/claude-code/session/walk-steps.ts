@@ -57,6 +57,7 @@ import {
 } from "../store/parts.ts";
 import {
   type AnsweredCall,
+  callIdsOf,
   isNoticeStep,
   noticePlace,
   partRecordFault,
@@ -188,6 +189,8 @@ export interface Walk {
   readonly agentId: string | undefined;
   /** The plan of each response's results (resultPlan) by the step's path, kept for the header check after the steps. */
   readonly plans: Map<string, ResultPlan>;
+  /** The records decided gone before the walk, by path, with why (the carried-answers rule, unsupported.ts): each is refused where the walk first reads it, so every rule after sees it gone. */
+  readonly verdicts: ReadonlyMap<string, string>;
 }
 
 // Whether the reader writes verbatim's namespace at a holder (its keys from `trajectories` down), so a payload
@@ -226,7 +229,8 @@ function recordRefusal(
 }
 
 // A step's or a call's retained record as the writer may trust it: the record as read, or nothing once it was
-// refused whole (out of shape, or failing the rule `also` holds it to), the step then written fresh from the ATIF.
+// refused whole (decided gone before the walk, out of shape, or failing the rule `also` holds it to), the step
+// then written fresh from the ATIF.
 function retained(
   out: Out,
   record: unknown,
@@ -238,8 +242,10 @@ function retained(
   if (record === undefined) return undefined;
 
   const { faults, agentId } = walk;
-  const shape = recordRefusal(recordFault(kind, record, agentId), recordKeys(at), faults);
-  const why = shape ?? also?.(record as RowRecord);
+  const why =
+    walk.verdicts.get(fieldPath(...recordKeys(at))) ??
+    recordRefusal(recordFault(kind, record, agentId), recordKeys(at), faults) ??
+    also?.(record as RowRecord);
   if (why === undefined) return record as RowRecord;
 
   refuseField(out, recordKeys(at), why);
@@ -287,12 +293,14 @@ export function retainedOfTrajectory(
   header: Trajectory,
   at: readonly FieldKey[],
   sidechain: boolean,
-  faults: Faults,
+  walk: Pick<Walk, "faults" | "verdicts">,
 ): TrajectoryRecord | undefined {
   const record = verbatimExtension("trajectory", header)?.record;
   if (record === undefined) return undefined;
 
-  const why = recordRefusal(trajectoryRecordFault(record, sidechain), recordKeys(at), faults);
+  const why =
+    walk.verdicts.get(fieldPath(...recordKeys(at))) ??
+    recordRefusal(trajectoryRecordFault(record, sidechain), recordKeys(at), walk.faults);
   if (why === undefined) return record as unknown as TrajectoryRecord;
 
   refuseField(out, recordKeys(at), why);
@@ -677,19 +685,6 @@ function checkAction(
   if (action.errored === false) refuseField(out, [...at, "errored"], FALSE_FLAG);
 
   return { action, entries: record?.entries ?? [] };
-}
-
-// The calls a recorded response row holds, by the ids of its tool_use blocks: one in the measured store, any of
-// several under GAPS several-block-row.
-function callIdsOf(row: StoreRow): string[] {
-  const message = isJsonObject(row.message) ? row.message : {};
-  const blocks = Array.isArray(message.content) ? message.content : [];
-
-  return blocks.flatMap((block) =>
-    isJsonObject(block) && block.type === "tool_use" && typeof block.id === "string"
-      ? [block.id]
-      : [],
-  );
 }
 
 // A model is written by its name: one naming the synthetic model goes whole (the harness's own row, which the

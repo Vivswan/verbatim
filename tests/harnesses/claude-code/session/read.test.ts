@@ -2,13 +2,15 @@
 // read as text, an image without its bytes, a sidechain detached from the call that spawned it) would still produce
 // a valid document.
 import { expect, test } from "bun:test";
-import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
+import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { lay, locate } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
@@ -17,11 +19,16 @@ import {
   injectedKindOf,
   partsOfContent,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
-import { recordOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import {
+  recordOf,
+  recordOfAction,
+  recordOfTrajectory,
+} from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
+  FORKED_SESSION,
   FULL_SESSION,
   OWN_ROWS_SESSION,
   oneBlockSession,
@@ -518,4 +525,72 @@ test("lay puts a raw session file under the projects folder of its first chain r
     writeFileSync(sideOnly, '{"type":"api-request-shape","shapeHash":"x","shape":{}}\n');
     await expect(lay(sideOnly, join(dir, "other"))).rejects.toThrow("chain row");
   });
+});
+
+// The forked home holds the harness's own fork shapes (GAPS forked-chain): a parallel call whose result rows each
+// hang from their own call's row, and a denied call run again, the denial's branch (a reply, a prompt, its date
+// attachment, a side row, a notice) left in the file. The reader takes the chain the harness resumes: both results of the parallel call,
+// the rerun's result, and the denial's branch carried on the rerun's record in file order; the request the chain
+// composes carries no row of the branch.
+test("the forked home reads as the last row's chain, the parallel call's first result pulled onto it, and the denied branch carried on the rerun's record", async () => {
+  const { trajectory: forked, blobs: forkedBlobs } = await readSession(FORKED_SESSION);
+  const [session] = forked.trajectories;
+  const own = session?.steps ?? [];
+  expect(own.map((step) => step.source)).toEqual(["user", "agent", "agent", "agent"]);
+  expect(
+    own.map((step) =>
+      step.actions?.map((action) => [action.action_id, action.errored, action.output]),
+    ),
+  ).toEqual([
+    undefined,
+    [
+      ["toolu_701", undefined, [{ type: "text", text: "build\nnotes.txt" }]],
+      [
+        "toolu_702",
+        undefined,
+        [{ type: "text", text: "1\tkeep the build folder until the release\n" }],
+      ],
+    ],
+    [["toolu_703", undefined, [{ type: "text", text: "removed build" }]]],
+    undefined,
+  ]);
+  expect(own.map((step) => step.end_time)).toEqual([
+    undefined,
+    "2026-03-04T09:00:02.000Z",
+    "2026-03-04T09:01:14.000Z",
+    "2026-03-04T09:01:15.000Z",
+  ]);
+  const rows = readFileSync(FORKED_SESSION, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as StoreRow);
+  const rerun = own[2]?.actions?.[0];
+  expect(
+    (rerun === undefined ? undefined : recordOfAction(rerun))?.entries.map(
+      ({ line, before, row }) => [line, before, row.uuid],
+    ),
+  ).toEqual([[14, rows.slice(7, 13), "00000000-0000-4000-8000-000000000713"]]);
+  expect(session === undefined ? undefined : recordOfTrajectory(session.trajectory)?.after).toEqual(
+    rows.slice(15),
+  );
+  expect(unsupportedFields(forked, WORKSPACE, forkedBlobs)).toEqual([]);
+  if (session === undefined) throw new Error("no session trajectory");
+
+  const { messages } = composeMessages(session, forkedBlobs, "system-turns");
+  expect(
+    messages.map((message) => [
+      message.role,
+      message.content.map((block) =>
+        block.type === "tool_result" ? `result ${String(block.tool_use_id)}` : block.type,
+      ),
+    ]),
+  ).toEqual([
+    ["user", ["text"]],
+    ["assistant", ["text", "tool_use", "tool_use"]],
+    ["user", ["result toolu_701", "result toolu_702"]],
+    ["assistant", ["tool_use"]],
+    ["user", ["result toolu_703"]],
+    ["assistant", ["text"]],
+  ]);
+  expect(JSON.stringify(messages)).not.toMatch(/Understood|Go ahead|permission this time/);
 });

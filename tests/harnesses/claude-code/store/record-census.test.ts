@@ -22,6 +22,7 @@ import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
+  FORKED_SESSION,
   FULL_SESSION,
   OWN_ROWS_SESSION,
   profile,
@@ -287,11 +288,12 @@ test("every record of the own-rows fixture's harness steps is held: a mutation i
   expect(silent).toEqual([]);
 }, 60_000);
 
-test("every object the schema declares is reached by some retained record of the three fixtures", async () => {
+test("every object the schema declares is reached by some retained record of the four fixtures", async () => {
   const documents = [
     (await readSession(FULL_SESSION)).trajectory,
     (await readSession(SEVERAL_BLOCK_SESSION)).trajectory,
     (await readSession(OWN_ROWS_SESSION)).trajectory,
+    (await readSession(FORKED_SESSION)).trajectory,
   ];
   const records = documents
     .flatMap(holdersOf)

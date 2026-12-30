@@ -1086,6 +1086,25 @@ function textStep(source: "user" | "agent", text: string, extensions: Step["exte
   return { source, content: [{ type: "text", text }], extensions };
 }
 
+// A response row the writer restores from: its message with the usage the counts come from, around `text`.
+function responseRow(uuid: string, text: string): StoreRow {
+  return {
+    type: "assistant",
+    uuid,
+    apiBlockIndex: 0,
+    message: {
+      id: `msg_${uuid}`,
+      type: "message",
+      role: "assistant",
+      model: "example-model",
+      content: [{ type: "text", text }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+  };
+}
+
 test("two user turns of one text share a hash in the harness's request index, and each still names its own step", async () => {
   // The index as the harness writes it: a request before each response, naming the messages sent by hash.
   const user = messageHash({ role: "user", content: [{ type: "text", text: "continue" }] });
@@ -1110,9 +1129,9 @@ test("two user turns of one text share a hash in the harness's request index, an
           trajectory: { agent: { name: "claude-code", model: { name: "example-model" } } },
           steps: [
             textStep("user", "continue", kept({ type: "user", uuid: "u1" })),
-            textStep("agent", "ok", kept({ type: "assistant", uuid: "a1" }, [first])),
+            textStep("agent", "ok", kept(responseRow("a1", "ok"), [first])),
             textStep("user", "continue", kept({ type: "user", uuid: "u2" })),
-            textStep("agent", "ok", kept({ type: "assistant", uuid: "a2" }, [second])),
+            textStep("agent", "ok", kept(responseRow("a2", "ok"), [second])),
           ],
         },
       ],
@@ -2835,5 +2854,103 @@ test("a bare deny rule removes its tool from the tools and the listing, a comman
     expect(lab.listed(at(foreign))).toBe("TaskCreate\nTaskGet\nTaskList\nTaskUpdate");
     set(files.project, { permissions: { deny: ["TaskCreate"] } });
     expect(() => at(foreign)).toThrow(/a tool the task switch adds/);
+  });
+});
+
+// The launcher passes a resume the last `perTurnEffort` of the written file, whatever row carries it, so the derive
+// reads the rows the writer would write, the rows off the chain included: a trailing branch's later effort is the
+// session's, not the chain's last.
+test("the session's effort follows the written file's last perTurnEffort, a row off the chain included, as the launcher reads it", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const fixture = profile();
+    const atMedium: Profile = {
+      ...systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date], CONTROL),
+      exemplars: {
+        ...fixture.exemplars,
+        assistant: { ...fixture.exemplars.assistant, perTurnEffort: "medium" },
+      },
+    };
+    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const chain = (over: Record<string, unknown>): StoreRow => ({
+      parentUuid: null,
+      isSidechain: false,
+      type: "user",
+      uuid: uuid(1),
+      timestamp: "2026-03-04T09:00:00.000Z",
+      userType: "external",
+      entrypoint: "cli",
+      cwd: WORKSPACE,
+      sessionId: "99999999-9999-4999-8999-999999999999",
+      version: "2.1.353",
+      gitBranch: "main",
+      ...over,
+    });
+    const reply = (n: number, parent: number, id: string, text: string, effort: string): StoreRow =>
+      chain({
+        type: "assistant",
+        uuid: uuid(n),
+        parentUuid: uuid(parent),
+        timestamp: `2026-03-04T09:0${n}:00.000Z`,
+        apiBlockIndex: 0,
+        perTurnEffort: effort,
+        message: {
+          id,
+          type: "message",
+          role: "assistant",
+          model: "example-model",
+          content: [{ type: "text", text }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      });
+    const prompt = (n: number, parent: number, text: string): StoreRow =>
+      chain({
+        uuid: uuid(n),
+        parentUuid: uuid(parent),
+        timestamp: `2026-03-04T09:0${n}:00.000Z`,
+        message: { role: "user", content: text },
+      });
+    // The fruit branch is the chain (the last-prompt row names Pear); the animal branch trails at high.
+    const rows: StoreRow[] = [
+      chain({ message: { role: "user", content: "Name a color." } }),
+      reply(2, 1, "msg_h1", "Blue.", "medium"),
+      prompt(3, 2, "Name a fruit."),
+      reply(4, 3, "msg_f1", "Pear.", "low"),
+      prompt(5, 2, "Name an animal."),
+      reply(6, 5, "msg_a1", "Otter.", "high"),
+      {
+        type: "last-prompt",
+        lastPrompt: "Name a fruit.",
+        leafUuid: uuid(4),
+        sessionId: "99999999-9999-4999-8999-999999999999",
+      },
+    ];
+    const path = join(
+      scratch,
+      "forked",
+      "projects",
+      "-home-example-project",
+      "99999999-9999-4999-8999-999999999999.jsonl",
+    );
+    await writeRows(path, rows);
+    const document = await readSession(path);
+    expect(document.trajectory.trajectories[0]?.steps.map((step) => step.source)).toEqual([
+      "user",
+      "agent",
+      "user",
+      "agent",
+    ]);
+
+    const derived = deriveRequest(
+      document,
+      atMedium,
+      { type: "user", text: "Next." },
+      fixturePlacement,
+      {},
+    );
+    expect(bodyEffortOf(derived)).toBe("high");
+    expect(await writtenEffort(document, atMedium, join(scratch, "written"))).toBe("high");
   });
 });

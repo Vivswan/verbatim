@@ -21,6 +21,7 @@
 
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { difference, union, xor } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
@@ -49,13 +50,16 @@ import {
   type Block,
   configFileOf,
   PROJECTS_DIR,
+  type Row,
   SETTINGS_FILE,
+  type StoreRow,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
-import { responseRowTemplates } from "../session/write.ts";
-import { responseBlocks } from "../store/parts.ts";
-import { recordOf, recordOfAction, rowKindOf } from "../store/retained.ts";
+import { mainFileRows, responseRowTemplates } from "../session/write.ts";
+import { deadLines } from "../store/chain.ts";
+import { headResultsOf, responseBlocks } from "../store/parts.ts";
+import { callIdsOf, recordOf, recordOfAction, rowKindOf } from "../store/retained.ts";
 import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
@@ -1122,12 +1126,6 @@ function stepEffortsOf(main: TrajectoryWithSteps, profile: Profile, blobs: Blobs
   return main.steps.map((step) => lastPerTurnEffort(responseRowTemplates(step, profile, blobs)));
 }
 
-// The session's own effort setting: the last `perTurnEffort` the written file would carry, which the launcher
-// passes a resume as `--effort`, so the new turn runs at it; none where no row carries it.
-function sessionEffort(efforts: StepEfforts): string | undefined {
-  return efforts.findLast((effort) => effort !== undefined);
-}
-
 // A response's stored `perTurnEffort`, off the rows the step the message renders would be written with: the field
 // the harness reads a turn's effort back from (hand-authored sessions at xhigh under the fence's high drew it at the
 // first system message; a session with the field only on the request index drew nothing); none for a response the
@@ -1303,10 +1301,11 @@ function toolsOf(tools: JsonValue | undefined, settings: RequestSettings): JsonV
 function effectiveEffort(
   settings: RequestSettings,
   efforts: StepEfforts,
+  session: string | undefined,
   body: JsonObject,
   control: JsonObject | undefined,
 ): TurnEffort {
-  const requested = settings.effort?.value ?? sessionEffort(efforts);
+  const requested = settings.effort?.value ?? session;
   const { cap } = settings;
   if (cap === undefined) {
     if (settings.effort !== undefined && isMaxEffort(settings.effort.value)) {
@@ -1367,6 +1366,75 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
   ];
 }
 
+/** A result row's answer for a call as the written file holds it: the block, the row's line, and whether the chain the reader takes leaves the row out. */
+interface WrittenAnswer {
+  readonly block: Block;
+  readonly line: number;
+  readonly dead: boolean;
+}
+
+// Whether two result blocks answer alike as the harness reads them: the same content as spelled (one omitted is
+// not an empty list) and the same error flag.
+function answersAlike(a: Block, b: Block): boolean {
+  return isDeepStrictEqual(a.content, b.content) && (a.is_error === true) === (b.is_error === true);
+}
+
+/** What the written file says of its calls: the calls the chain's rows make, the first answer in the file per call, and the first answer on the chain per call. */
+interface WrittenAnswers {
+  readonly calls: ReadonlySet<string>;
+  readonly first: ReadonlyMap<string, WrittenAnswer>;
+  readonly own: ReadonlyMap<string, WrittenAnswer>;
+}
+
+// The answers a written row holds, by the call each names: a result row's head run of results.
+function answersOf(row: Row, line: number, dead: boolean): (readonly [string, WrittenAnswer])[] {
+  if (row.type !== "user") return [];
+
+  return headResultsOf(row.message.content).flatMap((block) =>
+    typeof block.tool_use_id === "string"
+      ? [[block.tool_use_id, { block, line, dead }] as const]
+      : [],
+  );
+}
+
+// The written file's calls and answers, read off the rows the writer emits as the launcher reads them, the chain
+// the reader takes told apart by the reader's own rule.
+function writtenAnswers(rows: readonly StoreRow[]): WrittenAnswers {
+  const lines = rows.map((row, index) => ({ row: row as Row, line: index + 1 }));
+  const dead = deadLines(lines);
+  const calls = new Set<string>();
+  const first = new Map<string, WrittenAnswer>();
+  const own = new Map<string, WrittenAnswer>();
+  for (const { row, line } of lines) {
+    if (!dead.has(line)) for (const id of callIdsOf(row)) calls.add(id);
+
+    for (const [id, answer] of answersOf(row, line, dead.has(line))) {
+      if (!first.has(id)) first.set(id, answer);
+      if (!answer.dead && !own.has(id)) own.set(id, answer);
+    }
+  }
+
+  return { calls, first, own };
+}
+
+// Why the derive refuses the trajectory, or nothing: on resume the harness answers each call on the chain with
+// the first result row in the written file for it (GAPS forked-chain), so a call whose first row the reader's
+// chain leaves out, answering otherwise than the chain's own row, would be answered otherwise than the request
+// composed here says.
+function answeredOffChain(rows: readonly StoreRow[]): string | undefined {
+  const { calls, first, own } = writtenAnswers(rows);
+  for (const id of calls) {
+    const sent = first.get(id);
+    const read = own.get(id);
+    if (sent === undefined || read === undefined || !sent.dead) continue;
+    if (answersAlike(sent.block, read.block)) continue;
+
+    return `the harness answers call ${id} on resume with the first result row in the file for it (line ${sent.line}), which the chain leaves out and which says otherwise than the chain's own at line ${read.line} (GAPS forked-chain); run with --live`;
+  }
+
+  return undefined;
+}
+
 /**
  * The request the harness would send next for `document`, at `turn`, placed in `placement`. `profile` arrives with
  * its slots filled by the profile module and was built under the model string the request names, so its turn body
@@ -1390,6 +1458,10 @@ export function deriveRequest(
       "the session ran in auto mode, whose requests carry the server review's safeguards context while that review is on, which the derive cannot reproduce (GAPS auto-mode-request); run with --live",
     );
   }
+
+  const written = mainFileRows(document, profile, placement);
+  const superseded = answeredOffChain(written);
+  if (superseded !== undefined) throw new Error(superseded);
 
   const settings = requestSettings(placement);
   if (settings.betasOff !== undefined) {
@@ -1426,7 +1498,7 @@ export function deriveRequest(
   );
   const control = turnControlOf(body);
   const efforts = stepEffortsOf(main, profile, document.blobs);
-  const effort = effectiveEffort(settings, efforts, body, control);
+  const effort = effectiveEffort(settings, efforts, lastPerTurnEffort(written), body, control);
   const messages = withTurnControls(
     withTurnBreakpoint(composition.messages, turn),
     control,

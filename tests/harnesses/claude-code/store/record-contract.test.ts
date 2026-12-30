@@ -13,11 +13,9 @@ import type {
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import {
-  sideRowsOf,
-  unsupportedFields,
-} from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
+import { sideRowsOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";

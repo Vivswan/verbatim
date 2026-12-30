@@ -34,10 +34,12 @@ import {
   COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
   isChainKind,
+  LAST_PROMPT_KIND,
   NOTICE_KIND,
   RESULT_CALL_FIELD,
   RESULT_SOURCE_FIELD,
   type RenderedFragment,
+  type Row,
   type RowEntry,
   type RowRecord,
   referencesOf,
@@ -49,6 +51,7 @@ import {
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
 import { composeMessages, LAYOUTS } from "../request/wire.ts";
+import { deadLines } from "../store/chain.ts";
 import { type HashedMessage, messageHash, resultDigest } from "../store/hash.ts";
 import {
   blockIdentities,
@@ -60,6 +63,8 @@ import {
   responseBlocks,
 } from "../store/parts.ts";
 import {
+  callIdsOf,
+  chainUuidsOf,
   emittedGroups,
   inFileOrder,
   noticeText,
@@ -100,8 +105,20 @@ type ExemplarKind = "user" | "assistant" | "tool_result" | "system" | "compact_s
 interface Emitted {
   readonly line: number | undefined;
   readonly rows: readonly StoreRow[];
+
   /** A recorded row's uuid beside the uuid of the row that now stands for it, where rows were re-identified. */
   readonly renamed?: readonly (readonly [string, string])[];
+
+  /** The uuids of the chain rows among the group's side rows: off the chain the file was read by, they keep their own links and times. */
+  readonly dead?: readonly string[];
+}
+
+// The group's chain rows on the chain, the ones its scans and times are about; a chain row off the chain (`dead`)
+// keeps its own.
+function liveChainRows(group: Emitted): Set<StoreRow> {
+  const dead = new Set(group.dead ?? []);
+
+  return new Set(group.rows.filter((row) => isChainKind(row.type) && !dead.has(String(row.uuid))));
 }
 
 /** What every synthesized row of one trajectory shares. */
@@ -191,13 +208,18 @@ function identified(
 // sessionId the session's, and its side the file's: in a sidechain its agentId is the sidechain's, which the reader
 // takes the ids from, and in the session it carries none, whatever file its rows came from.
 function restored(entry: RowEntry, context: Context): StoreRow {
-  const { agentId: _retained, ...row } = entry.row;
+  return withIdentity(entry.row, context);
+}
+
+// A chain row under the identity of the file written (fileIdentity), as given where it already carries it.
+function withIdentity(given: StoreRow, context: Context): StoreRow {
+  const { agentId: _retained, ...row } = given;
   const identity = fileIdentity(context);
   const same =
-    Object.entries(identity).every(([key, value]) => entry.row[key] === value) &&
-    (context.agentId !== undefined || entry.row.agentId === undefined);
+    Object.entries(identity).every(([key, value]) => given[key] === value) &&
+    (context.agentId !== undefined || given.agentId === undefined);
 
-  return same ? entry.row : { ...row, ...identity };
+  return same ? given : { ...row, ...identity };
 }
 
 // A restored row at the step's time, or at the chain's where the step has none: a step whose time was dropped takes
@@ -711,12 +733,12 @@ export function responseRowTemplates(step: Step, profile: Profile, blobs: Blobs)
   );
 }
 
-// A built run of rows at its group's place in the file, the group's side rows ahead of it.
+// A built run of rows at its group's place in the file, the group's side rows ahead of it, the chain rows among
+// those (off the chain, GAPS forked-chain) named for the link pass.
 function placed(group: RowGroup | undefined, rows: readonly StoreRow[]): Emitted {
-  return {
-    line: group?.line,
-    rows: [...(group?.entries ?? []).flatMap((entry) => entry.before), ...rows],
-  };
+  const before = (group?.entries ?? []).flatMap((entry) => entry.before);
+
+  return { line: group?.line, rows: [...before, ...rows], dead: chainUuidsOf(before) };
 }
 
 // A response whose blocks changed in number or order is rendered from its blocks, one row per block, by the plan,
@@ -829,9 +851,11 @@ function responseRows(
 // start; the chain's clock moves to the last row's time.
 function endedInFileOrder(groups: readonly Emitted[], end: string, chain: Chain): Emitted[] {
   const ordered = inFileOrder(groups);
-  const places = ordered.flatMap((group, at) =>
-    group.rows.flatMap((row, index) => (isChainKind(row.type) ? [{ at, index, row }] : [])),
-  );
+  const places = ordered.flatMap((group, at) => {
+    const live = liveChainRows(group);
+
+    return group.rows.flatMap((row, index) => (live.has(row) ? [{ at, index, row }] : []));
+  });
   const first = places[0];
   const last = places.at(-1);
   if (last === undefined || first === undefined) return ordered;
@@ -910,60 +934,65 @@ function stepRows(step: Step, context: Context, chain: Chain): Emitted[] {
   return [{ ...placed(group, [row]), renamed }];
 }
 
-function isNotice(row: StoreRow): boolean {
-  return row.type === "system" && row.subtype !== COMPACT_BOUNDARY;
+// The links a chain row off the chain keeps: the ones it was read with (its parent, for a boundary the row it
+// names as its logical parent, for a result row the row holding its call), each following a row re-identified
+// since. A row is never moved onto the chain: a branch whose anchor a cut took keeps naming it, so the branch
+// stays off every chain the reader takes (store/chain.ts reads a tree hanging from no row of the file as no
+// chain's).
+function deadLinked(row: StoreRow, renamed: ReadonlyMap<string, string>): StoreRow {
+  const follow = (link: unknown): string | null =>
+    typeof link === "string" ? (renamed.get(link) ?? link) : null;
+  const logical = follow(row.logicalParentUuid);
+  const source = follow(row[RESULT_SOURCE_FIELD]);
+
+  return {
+    ...row,
+    parentUuid: follow(row.parentUuid),
+    ...(logical === null ? {} : { logicalParentUuid: logical }),
+    ...(source === null ? {} : { [RESULT_SOURCE_FIELD]: source }),
+  };
 }
 
-// The recorded link a chain row hangs from: a boundary's logical parent, any other row's parent.
-function incomingLink(row: StoreRow): unknown {
-  return row.type === "system" && row.subtype === COMPACT_BOUNDARY
-    ? row.logicalParentUuid
-    : row.parentUuid;
-}
-
-// Whether the store hung the chain row after `index` past the notice there: its recorded link the notice's own
-// parent, a row the notice names (a notice with none, or an exemplar's blank, is skipped by nothing).
-function skippedByNext(rows: readonly StoreRow[], index: number): boolean {
-  const parent = rows[index]?.parentUuid;
-  if (typeof parent !== "string" || parent === "") return false;
-
-  for (let at = index + 1; at < rows.length; at += 1) {
-    const next = rows[at];
-    if (next === undefined || !isChainKind(next.type)) continue;
-
-    return incomingLink(next) === parent;
+// A chain row on the chain hangs from the chain row before it; a compaction boundary starts a new chain and names
+// that row as its logical parent, or none when it is first.
+function chainLinked(row: StoreRow, previous: string | null): StoreRow {
+  if (row.type !== "system" || row.subtype !== COMPACT_BOUNDARY) {
+    return { ...row, parentUuid: previous };
   }
 
-  return false;
+  const { logicalParentUuid: _stale, ...rest } = row;
+
+  return {
+    ...(previous === null ? rest : { ...row, logicalParentUuid: previous }),
+    parentUuid: null,
+  };
 }
 
-// Every chain row's parent is the chain row before it in the file; a compaction boundary starts a new chain and
-// names that row as its logical parent, or none when it is first; a notice the store's next row skipped (a
-// turn_duration row, at times) stays skipped, unless it is the file's first chain row, which the next row hangs
-// from (a prefix cut before it leaves it the root). Computed once over the final order, the links hold whatever
-// rows were kept, rendered, or added, and equal the recorded ones on an unchanged session.
-function linked(rows: readonly StoreRow[]): StoreRow[] {
+// Every chain row is linked by its place in the file (chainLinked); a chain row off the chain the file was read by
+// (`dead`, GAPS forked-chain) keeps its own links (deadLinked) and is the row before nothing. Computed once over
+// the final order, the links hold whatever rows were kept, rendered, or added, and equal the recorded ones on an
+// unchanged session.
+function linked(
+  rows: readonly StoreRow[],
+  dead: ReadonlySet<string>,
+  renamed: ReadonlyMap<string, string>,
+): StoreRow[] {
   let previous: string | null = null;
   const out: StoreRow[] = [];
-  for (const [index, row] of rows.entries()) {
+  for (const row of rows) {
     if (!isChainKind(row.type)) {
       out.push(row);
       continue;
     }
 
-    if (row.type === "system" && row.subtype === COMPACT_BOUNDARY) {
-      const { logicalParentUuid: _stale, ...rest } = row;
-      out.push({
-        ...(previous === null ? rest : { ...row, logicalParentUuid: previous }),
-        parentUuid: null,
-      });
-    } else {
-      out.push({ ...row, parentUuid: previous });
+    const uuid = typeof row.uuid === "string" ? row.uuid : null;
+    if (uuid !== null && dead.has(uuid)) {
+      out.push(deadLinked(row, renamed));
+      continue;
     }
 
-    if (previous !== null && isNotice(row) && skippedByNext(rows, index)) continue;
-
-    previous = typeof row.uuid === "string" ? row.uuid : null;
+    out.push(chainLinked(row, previous));
+    previous = uuid;
   }
 
   return out;
@@ -1099,12 +1128,9 @@ function prunedIndex(rows: readonly StoreRow[], composed: ReadonlySet<string>): 
 function callHolders(rows: readonly StoreRow[]): Map<string, string> {
   const holders = new Map<string, string>();
   for (const row of rows) {
-    if (row.type !== "assistant" || typeof row.uuid !== "string") continue;
+    if (typeof row.uuid !== "string") continue;
 
-    for (const block of blocksOfMessage(isJsonObject(row.message) ? row.message : {})) {
-      if (block.type === "tool_use" && typeof block.id === "string")
-        holders.set(block.id, row.uuid);
-    }
+    for (const id of callIdsOf(row)) holders.set(id, row.uuid);
   }
 
   return holders;
@@ -1131,35 +1157,98 @@ function sourced(row: StoreRow, holders: ReadonlyMap<string, string>): StoreRow 
   return withField(row, RESULT_SOURCE_FIELD, holder);
 }
 
+// The reader resumes a file from the row its last `last-prompt` row names, or that row's last descendant
+// (store/chain.ts); where the edit took the named row (its record dropped, so its step's rows are minted anew), the
+// reference would go (settledReferences) and the file would resume from its last chain row, a carried one where a
+// branch trails. So that row names the chain's own last row instead, and the file resumes the conversation the
+// trajectory was read as; a row the selector still names stands.
+function reselected(
+  rows: readonly StoreRow[],
+  uuids: ReadonlySet<string>,
+  renamed: ReadonlyMap<string, string>,
+  dead: ReadonlySet<string>,
+): StoreRow[] {
+  const at = rows.findLastIndex((row) => row.type === LAST_PROMPT_KIND);
+  const selector = rows[at];
+  const named = selector?.leafUuid;
+  if (
+    selector === undefined ||
+    typeof named !== "string" ||
+    uuids.has(renamed.get(named) ?? named)
+  ) {
+    return [...rows];
+  }
+
+  const leaf = rows.findLast((row) => isChainKind(row.type) && !dead.has(String(row.uuid)))?.uuid;
+
+  return typeof leaf === "string" ? rows.with(at, { ...selector, leafUuid: leaf }) : [...rows];
+}
+
 // The one pass that settles every cross-row reference from the final rows: a result's source is the row that holds
-// its call, and a bookkeeping row whose call is gone goes with it.
+// its call (a carried result row keeps the source it was read with, deadLinked), and a bookkeeping row whose call
+// is gone goes with it.
 function settled(
   rows: readonly StoreRow[],
   renamed: ReadonlyMap<string, string>,
   composed: ReadonlySet<string>,
+  dead: ReadonlySet<string>,
 ): StoreRow[] {
-  const linkedRows = linked(rows);
-  const uuids = new Set(
-    linkedRows.flatMap((row) =>
-      isChainKind(row.type) && typeof row.uuid === "string" ? [row.uuid] : [],
-    ),
-  );
+  const linkedRows = linked(rows, dead, renamed);
+  const uuids = new Set(chainUuidsOf(linkedRows));
   const holders = callHolders(linkedRows);
-  const referenced = linkedRows
+  const referenced = reselected(linkedRows, uuids, renamed, dead)
     .filter((row) => !namesNoCall(row, holders))
-    .map((row) => sourced(settledReferences(row, uuids, renamed), holders));
+    .map((row) => {
+      const settledRow = settledReferences(row, uuids, renamed);
+
+      return dead.has(String(row.uuid)) ? settledRow : sourced(settledRow, holders);
+    });
 
   return prunedIndex(referenced, composed);
 }
 
-// The groups' chain rows at `time`, where one is given.
+// The rows as the reader takes them back (store/chain.ts): every chain row a step wrote is on the chain the file
+// resumes from, and every carried row stays off it. An edit can move either (a step reordered puts the row a
+// carried branch hangs from below the selector; the chain cut back to that row puts it where the selector then
+// points, reselected; the branch then trails as the chain's end), and the reader would then give back another
+// conversation than the one written, in silence; so the first row out of place refuses by name, before anything
+// is written.
+function checkResume(rows: readonly StoreRow[], dead: ReadonlySet<string>): void {
+  const lines = rows.map((row, index) => ({ row: row as Row, line: index + 1 }));
+  const off = deadLines(lines);
+  for (const { row, line } of lines) {
+    if (!isChainKind(row.type)) continue;
+
+    const carried = dead.has(String(row.uuid));
+    if (carried === off.has(line)) continue;
+
+    const place = carried
+      ? "a row the trajectory was read with off the chain, which the reader would now resume through"
+      : "a step's row, which the reader would now leave off the chain";
+    throw new Error(
+      [
+        `the file written would not read back as the trajectory: row ${String(row.uuid)} (line ${line}) is ${place},`,
+        "since the edit moved the row a carried branch hangs from below the one the file's last last-prompt row names,",
+        "cut the chain back to that row (which the last-prompt row then names),",
+        "or left a carried row as the file's last chain row (GAPS forked-chain);",
+        "keep the steps and the trailing rows in the order they were read, or drop the carried rows",
+      ].join(" "),
+    );
+  }
+}
+
+// The groups' chain rows at `time`, where one is given; a chain row off the chain keeps its own.
 function retimed(groups: readonly Emitted[], time: unknown): Emitted[] {
   if (typeof time !== "string") return [...groups];
 
-  return groups.map((group) => ({
-    ...group,
-    rows: group.rows.map((row) => (isChainKind(row.type) ? { ...row, timestamp: time } : row)),
-  }));
+  return groups.map((group) => {
+    const live = liveChainRows(group);
+
+    return {
+      ...group,
+      rows: group.rows.map((row) => (live.has(row) ? { ...row, timestamp: time } : row)),
+    };
+  });
 }
 
 // The turns read from the blocks after a result row's results, by the row each names as its tail.
@@ -1191,7 +1280,7 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): StoreR
     // stays at the last row written.
     (step, groups, before) => {
       chain.timestamp = clock;
-      const row = before.flatMap((group) => group.rows).findLast((kept) => isChainKind(kept.type));
+      const row = before.flatMap((group) => [...liveChainRows(group)]).at(-1);
 
       return step.start_time === undefined ? retimed(groups, row?.timestamp) : groups;
     },
@@ -1207,11 +1296,16 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): StoreR
     ),
   );
 
-  return settled(
-    [...emitted.flatMap((group) => group.rows), ...(record?.after ?? [])],
-    renamed,
-    composed,
+  const after = record?.after ?? [];
+  const dead = new Set([...emitted.flatMap((group) => group.dead ?? []), ...chainUuidsOf(after)]);
+  // A row off the chain is written under the file's identity as a restored row is.
+  const rows = [...emitted.flatMap((group) => group.rows), ...after].map((row) =>
+    dead.has(String(row.uuid)) ? withIdentity(row, context) : row,
   );
+  const written = settled(rows, renamed, composed, dead);
+  checkResume(written, dead);
+
+  return written;
 }
 
 // fs-extra's outputFileSync is these two calls behind a name, no input handled differently, so node's own stay.
@@ -1241,20 +1335,18 @@ function sidechainFile(trajectory: TrajectoryWithSteps, dir: string): string {
 }
 
 // A sidechain's meta file names the call that spawned it, from the trajectory's parent action (the walk held it
-// to the calls the session makes): the recorded meta carries the rest where there is one, the exemplar's
-// otherwise. A sidechain that hangs on no call gets no meta file, whatever its record once had, since the reader
-// takes the parent action from that file alone.
+// to the calls the session makes), or from the retained meta where the call sits on a branch off the chain, which
+// the walk let stand: the recorded meta carries the rest where there is one, the exemplar's otherwise. A sidechain
+// that hangs on no call gets no meta file, since the reader takes the parent action from that file alone.
 function sidechainMeta(
   trajectory: TrajectoryWithSteps,
   context: Context,
 ): SubagentMeta | undefined {
-  const toolUseId = trajectory.trajectory.parent_action_id;
+  const meta = recordOfTrajectory(trajectory.trajectory)?.meta;
+  const toolUseId = trajectory.trajectory.parent_action_id ?? meta?.toolUseId;
   if (toolUseId === undefined) return undefined;
 
-  const base =
-    recordOfTrajectory(trajectory.trajectory)?.meta ??
-    context.profile.exemplars[SUBAGENT_META_KIND] ??
-    {};
+  const base = meta ?? context.profile.exemplars[SUBAGENT_META_KIND] ?? {};
 
   return { ...base, toolUseId };
 }
@@ -1279,6 +1371,37 @@ function sidechainFiles(trajectory: TrajectoryWithSteps, dir: string, context: C
   return pending;
 }
 
+// What every row of the session's own file shares, for the document written under `target`.
+function mainContext(document: SessionDocument, profile: Profile, target: SessionTarget): Context {
+  const main = rootTrajectory(document.trajectory);
+
+  return {
+    sessionId: sessionIdOf(main.trajectory_id),
+    cwd: target.workspace,
+    profile,
+    blobs: document.blobs,
+    agentId: undefined,
+    model: main.trajectory.agent.model?.name,
+    tails: new Map(),
+  };
+}
+
+/**
+ * The rows the session's own file holds when `document` is written under `target`, built as `writeSession` builds
+ * them and written nowhere: what the harness reads back on resume, which the derive reads the same way (the file's
+ * last effort, the first result row for each call). The document is one the walk let through.
+ */
+export function mainFileRows(
+  document: SessionDocument,
+  profile: Profile,
+  target: SessionTarget,
+): StoreRow[] {
+  return trajectoryRows(
+    rootTrajectory(document.trajectory),
+    mainContext(document, profile, target),
+  );
+}
+
 /**
  * Writes `document` as a session under `target.home` for `target.workspace`: the whole document is validated and
  * every file's rows are built before the first file is written.
@@ -1300,16 +1423,8 @@ export async function writeSession(
   );
   if (refusal !== undefined) throw refusal;
 
-  const sessionId = sessionIdOf(main.trajectory_id);
-  const context: Context = {
-    sessionId,
-    cwd: target.workspace,
-    profile,
-    blobs: document.blobs,
-    agentId: undefined,
-    model: main.trajectory.agent.model?.name,
-    tails: new Map(),
-  };
+  const context = mainContext(document, profile, target);
+  const { sessionId } = context;
   const path = sessionPath(target.home, target.workspace, sessionId);
   const rows = trajectoryRows(main, context);
   const pending: Pending[] = [{ path, write: () => writeRows(path, rows) }];

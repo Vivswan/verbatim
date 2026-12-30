@@ -140,6 +140,24 @@ export const COMPACTED_SESSION = sessionPath(COMPACTED_HOME, WORKSPACE, COMPACTE
 /** A hand-authored ATIF document from another harness. */
 export const FOREIGN_ATIF = join(ROOT, "foreign.atif.jsonl");
 
+/** The example session id the forked home uses. */
+export const FORKED_SESSION_ID = "77777777-7777-4777-8777-777777777777";
+
+/**
+ * The hand-authored home whose session's chain forks as the harness's own files do (GAPS `forked-chain`): a
+ * parallel call whose result rows each hang from their own call's row, then a denied call run again, the denial
+ * with the reply, the prompt, its date attachment, a side row and the notice under it left in the file off the chain.
+ */
+export const FORKED_HOME = join(ROOT, "forked", "home");
+
+/** The session file inside the forked home. */
+export const FORKED_SESSION = join(
+  FORKED_HOME,
+  "projects",
+  "-home-example-project",
+  `${FORKED_SESSION_ID}.jsonl`,
+);
+
 /** The foreign fixture's document as given, with no blobs, since it names no image. */
 export function foreignDocument(): SessionDocument {
   return { trajectory: parseAtifV2(readFileSync(FOREIGN_ATIF, "utf8")).document, blobs: new Map() };

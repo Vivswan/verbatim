@@ -127,6 +127,20 @@ export const MARK_NOT_CARRIED =
 export const SOURCE_EXTRAS =
   "a media source's extras ride beside its digest as an object with a key; anything else the writer drops";
 export const STRING_FRAGMENT = "the row renders its text as a bare string, which carries no extras";
+export const TRAILING_DUPLICATE =
+  "its uuid is a row the file already writes, and the store indexes rows by uuid; without it the other trailing rows write";
+export const CARRIED_ANSWER =
+  "a row off the chain answering a call the step leaves unanswered (no output, so no result row): the harness answers the call with it, the first result row in the file, and the reader reads it as the result; without it the call stays unanswered";
+/** The kinds of record that carry rows off the chain: a step's, a call's, and the trajectory's (the rows trailing the file). */
+export type CarryingRecord = "step" | "action" | "trajectory";
+/** Why a record goes whole when every row it carries at one place answers a call left unanswered, by the record's kind. */
+export const CARRIED_ANSWERS: Readonly<Record<CarryingRecord, string>> = {
+  step: "every row the record carries at one place answers a call the steps leave unanswered (on resume the harness would answer it so), and the record lists the place whole, so it goes; without the record the step writes fresh rows",
+  action:
+    "every row the record carries at one place answers a call the steps leave unanswered (on resume the harness would answer it so), and the record lists the place whole, so it goes; without the record the result writes fresh",
+  trajectory:
+    "every row trailing the file answers a call the steps leave unanswered (on resume the harness would answer it so), and the record lists them whole, so it goes; without it the file ends at the last step's rows, and a sidechain writes under its own id",
+};
 export const META_UNLINKED =
   "the meta file names the call that spawned the sidechain; with no such call standing the sidechain writes none, so its retained meta would be lost";
 export const HARNESS_KEY =

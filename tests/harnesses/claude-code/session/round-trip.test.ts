@@ -38,6 +38,7 @@ import {
   COMPACTED_HOME,
   COMPACTED_SESSION,
   chained,
+  FORKED_SESSION,
   FULL_HOME,
   FULL_SESSION,
   FULL_SIDECHAIN,
@@ -1758,5 +1759,62 @@ test("a synthetic row opening with a tool_result block reads as the harness's st
       workspace: WORKSPACE,
     });
     expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(given, "utf8"));
+  });
+});
+
+// The forked home's rows off the chain ride on the rerun's record and write back in place with their own links,
+// its last-prompt row after the last chain row; the parallel call's two result rows hang from the chain row before
+// each on write, where the harness hung each from its own call's row (GAPS forked-chain), the one difference. The
+// written file reads back as read.
+test("to(from(s)) of the forked home writes every row back in place, the parallel call's result rows linked to the row before each, and reads back as read", async () => {
+  const read = await readSession(FORKED_SESSION);
+  await withScratch(async (home) => {
+    const written = await writeChecked(read, profile(), { home, workspace: WORKSPACE });
+    const given = await rowsOf<Row>(FORKED_SESSION);
+    const relinked = given.map((row, index) => {
+      if (row.type !== "user" || typeof row.message.content === "string") return row;
+
+      const call = row.message.content[0]?.tool_use_id;
+
+      return call === "toolu_701" || call === "toolu_702"
+        ? { ...row, parentUuid: String(given[index - 1]?.uuid) }
+        : row;
+    });
+    expect(await rowsOf<Row>(written.paths[0] ?? "")).toEqual(relinked);
+    const back = await readSession(written.paths[0] ?? "");
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
+
+    // The rows off the chain take the file's identity as the restored rows do; the session claims the other
+    // workspace (the home has no environment attachment, so the environment follows the rows).
+    const [main, ...rest] = read.trajectory.trajectories;
+    if (main === undefined) throw new Error("no main trajectory");
+
+    const claiming = {
+      ...read,
+      trajectory: {
+        ...read.trajectory,
+        trajectories: [
+          {
+            ...main,
+            trajectory: {
+              ...main.trajectory,
+              environments: main.trajectory.environments?.map((environment) => ({
+                ...environment,
+                cwd: "/home/example/other",
+              })),
+            },
+          },
+          ...rest,
+        ],
+      },
+    };
+    const elsewhere = await writeChecked(claiming, profile(), {
+      home: join(home, "elsewhere"),
+      workspace: "/home/example/other",
+    });
+    const moved = (await rowsOf<Row>(elsewhere.paths[0] ?? "")).filter((row) =>
+      isChainKind(row.type),
+    );
+    expect(moved.map((row) => row.cwd)).toEqual(moved.map(() => "/home/example/other"));
   });
 });

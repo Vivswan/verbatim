@@ -11,6 +11,7 @@ import type { Row, StoreRow } from "../../../../src/harnesses/claude-code/harnes
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import {
+  mainFileRows,
   responseRowTemplates,
   writeRows,
 } from "../../../../src/harnesses/claude-code/session/write.ts";
@@ -21,9 +22,10 @@ import type {
   Turn,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
+  FORKED_SESSION,
   filledProfile,
   fullHomeWith,
   OWN_ROWS_HOME,
@@ -38,7 +40,7 @@ import {
   withTextAfterResult,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { withAction, withStep } from "../harness/refusal-cases.ts";
+import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
 
 const TURN: Turn = { type: "user", text: "Thanks." };
 
@@ -314,5 +316,226 @@ test("the derive reads a turn's effort off the harness's own response row as the
       steps.flatMap((step) => responseRowTemplates(step, profile(), read.blobs)),
     );
     expect([launcher, derive]).toEqual(["xhigh", "xhigh"]);
+  });
+});
+
+// The harness answers a call on resume with the first result row in the file for it (GAPS forked-chain): where
+// that row rides off the chain and differs from the chain's own, a request composed from the chain's own would say
+// otherwise, so the derive refuses by name. The control is the same trajectory with the branch off the chain taken
+// off the record: it derives, the parallel call's two results and the rerun's in their messages.
+test("the derive refuses a call whose first result row in the file rides off the chain and differs, by name; without that row it derives", async () => {
+  await withScratch(async (home) => {
+    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const derive = (document: SessionDocument) =>
+      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+    const forked = await readSession(FORKED_SESSION);
+    expect(() => derive(forked)).toThrow(
+      "the harness answers call toolu_703 on resume with the first result row in the file for it (line 8), which the chain leaves out and which says otherwise than the chain's own at line 14 (GAPS forked-chain); run with --live",
+    );
+
+    const control = withStep(forked, 2, (step) =>
+      withAction(step, 0, (action) => {
+        const record = recordOf(action);
+
+        return withRecord(action, {
+          ...record,
+          entries: (record.entries as JsonObject[]).map((entry) => ({ ...entry, before: [] })),
+        });
+      }),
+    );
+    expect(resultMessages(derive(control))).toEqual([["toolu_701", "toolu_702"], ["toolu_703"]]);
+  });
+});
+
+// The derive reads the rows the writer would write, as the launcher reads the file: a carried row answering alike
+// derives; a fresh result (its record gone, its output kept) is laid where the writer lays a row the step gained,
+// at the last line the step's rows reach, so a carried sibling riding before an earlier result row of the step
+// stays the first in the file for the call and the derive refuses naming it, while one riding after the step's
+// rows (on the next response's record) comes after the fresh row and the request derives.
+test("a carried row answering alike derives; a carried row whose content is omitted where the chain's own is an empty list refuses; a fresh result derives or refuses by where the writer lays it against the carried sibling", async () => {
+  await withScratch(async (home) => {
+    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const derive = (document: SessionDocument) =>
+      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const chain = (over: Record<string, unknown>): Row =>
+      ({
+        parentUuid: null,
+        isSidechain: false,
+        type: "user",
+        uuid: uuid(1),
+        timestamp: "2026-03-04T09:00:00.000Z",
+        userType: "external",
+        entrypoint: "cli",
+        cwd: WORKSPACE,
+        sessionId: "88888888-8888-4888-8888-888888888888",
+        version: "2.1.353",
+        gitBranch: "main",
+        ...over,
+      }) as Row;
+    const result = (n: number, block: Record<string, unknown>, time: string): Row =>
+      chain({
+        uuid: uuid(n),
+        parentUuid: uuid(2),
+        timestamp: time,
+        message: {
+          role: "user",
+          content: [{ tool_use_id: "toolu_e1", type: "tool_result", ...block }],
+        },
+        sourceToolAssistantUUID: uuid(2),
+      });
+    const rows = (first: Record<string, unknown>, second: Record<string, unknown>): Row[] => [
+      chain({ message: { role: "user", content: "Run it." } }),
+      chain({
+        type: "assistant",
+        uuid: uuid(2),
+        parentUuid: uuid(1),
+        timestamp: "2026-03-04T09:00:01.000Z",
+        apiBlockIndex: 0,
+        message: {
+          id: "msg_e1",
+          type: "message",
+          role: "assistant",
+          model: "example-model",
+          content: [{ type: "tool_use", id: "toolu_e1", name: "Bash", input: { command: "true" } }],
+          stop_reason: "tool_use",
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      }),
+      result(3, first, "2026-03-04T09:00:02.000Z"),
+      result(4, second, "2026-03-04T09:00:03.000Z"),
+      chain({
+        type: "assistant",
+        uuid: uuid(5),
+        parentUuid: uuid(4),
+        timestamp: "2026-03-04T09:00:04.000Z",
+        apiBlockIndex: 0,
+        message: {
+          id: "msg_e2",
+          type: "message",
+          role: "assistant",
+          model: "example-model",
+          content: [{ type: "text", text: "Done." }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      }),
+    ];
+    const session = async (name: string, lines: Row[]) => {
+      const path = join(
+        home,
+        name,
+        "projects",
+        "-home-example-project",
+        "88888888-8888-4888-8888-888888888888.jsonl",
+      );
+      await writeRows(path, lines);
+
+      return readSession(path);
+    };
+
+    // Omitted against an empty list: the harness sends the first row's block as spelled, so they differ.
+    const omitted = await session("omitted", rows({}, { content: [] }));
+    expect(() => derive(omitted)).toThrow(
+      /the harness answers call toolu_e1 on resume with the first result row in the file for it \(line 3\)/,
+    );
+
+    // Alike: the first row off the chain answers as the chain's own does, so the request derives.
+    const alike = await session("alike", rows({ content: "ok" }, { content: "ok" }));
+    expect(resultMessages(derive(alike))).toEqual([["toolu_e1"]]);
+
+    // A parallel call whose second call's row the edit leaves recordless: the carried sibling answering that call
+    // rides before the first call's result row, or on the response after the step.
+    const call = (n: number, id: string, index: number): Row =>
+      chain({
+        type: "assistant",
+        uuid: uuid(n),
+        parentUuid: uuid(n - 1),
+        timestamp: "2026-03-04T09:00:01.000Z",
+        apiBlockIndex: index,
+        message: {
+          id: "msg_p1",
+          type: "message",
+          role: "assistant",
+          model: "example-model",
+          content: [{ type: "tool_use", id, name: "Bash", input: { command: id } }],
+          stop_reason: "tool_use",
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      });
+    const answer = (n: number, source: number, id: string, text: string, time: string): Row =>
+      chain({
+        uuid: uuid(n),
+        parentUuid: uuid(source),
+        timestamp: time,
+        message: {
+          role: "user",
+          content: [{ tool_use_id: id, type: "tool_result", content: text }],
+        },
+        sourceToolAssistantUUID: uuid(source),
+      });
+    const head = [
+      chain({ message: { role: "user", content: "Run both." } }),
+      call(2, "toolu_pa", 0),
+      call(3, "toolu_pb", 1),
+    ];
+    const ownPa = answer(4, 2, "toolu_pa", "one", "2026-03-04T09:00:02.000Z");
+    const twinPb = answer(5, 3, "toolu_pb", "no", "2026-03-04T09:00:02.500Z");
+    const ownPb = answer(6, 3, "toolu_pb", "yes", "2026-03-04T09:00:03.000Z");
+    const done = chain({
+      type: "assistant",
+      uuid: uuid(7),
+      parentUuid: uuid(6),
+      timestamp: "2026-03-04T09:00:04.000Z",
+      apiBlockIndex: 0,
+      message: {
+        id: "msg_p2",
+        type: "message",
+        role: "assistant",
+        model: "example-model",
+        content: [{ type: "text", text: "Both printed." }],
+        stop_reason: "end_turn",
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+    });
+    const freshPb = (document: SessionDocument) =>
+      withStep(document, 1, (step) =>
+        withAction(step, 1, (action) => withRecord(action, undefined)),
+      );
+    // Each result row the writer lays out, as the harness reads the file: its call and the text it answers with.
+    const laidOut = (document: SessionDocument): [string, unknown][] =>
+      mainFileRows(document, filledProfile(placement), placement).flatMap((row) => {
+        const content = isJsonObject(row.message) ? row.message.content : undefined;
+
+        return Array.isArray(content)
+          ? content.flatMap((block) =>
+              isJsonObject(block) && block.type === "tool_result"
+                ? [[String(block.tool_use_id), block.content] as [string, unknown]]
+                : [],
+            )
+          : [];
+      });
+
+    const before = freshPb(await session("before", [...head, twinPb, ownPa, ownPb, done]));
+    expect(laidOut(before)).toEqual([
+      ["toolu_pb", "no"],
+      ["toolu_pa", "one"],
+      ["toolu_pb", "yes"],
+    ]);
+    expect(() => derive(before)).toThrow(
+      /the harness answers call toolu_pb on resume with the first result row in the file for it \(line 4\), which the chain leaves out and which says otherwise than the chain's own at line 6/,
+    );
+
+    const after = freshPb(await session("after", [...head, ownPa, ownPb, twinPb, done]));
+    expect(laidOut(after)).toEqual([
+      ["toolu_pa", "one"],
+      ["toolu_pb", "yes"],
+      ["toolu_pb", "no"],
+    ]);
+    expect(resultMessages(derive(after))).toEqual([["toolu_pa", "toolu_pb"]]);
   });
 });

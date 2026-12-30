@@ -62,46 +62,49 @@ function replace(rows: Row[], index: number, patch: Partial<Row>): Row[] {
 }
 
 const CONTROLS: Control[] = [
+  // A chain link hangs backward, onto the chain the harness resumes or onto a branch it left behind; a link onto a
+  // row after it, or onto no row of the file, is out of any chain.
   {
-    name: "a user row whose parent is not the row before it",
+    name: "a chain row whose parent is a row after it",
     corrupt: (rows) =>
       replace(
         rows,
         at(rows, (row) => row.type === "user", 1),
-        { parentUuid: rows[0]?.uuid },
+        { parentUuid: rows[at(rows, (row) => row.type === "assistant", 3)]?.uuid },
       ),
-    names: /parentUuid is not the row before it/,
-  },
-  // The checker lets a row hang past a notice only where the notice's own parent is named (the store's skip); a
-  // row reaching past that parent, or past a row that is no notice, is still out of the chain.
-  {
-    name: "a row after a notice hanging past the notice's parent",
-    corrupt: (rows) => {
-      const index = at(rows, (row) => row.subtype === "local_command");
-      const noticeParent = rows.find((row) => row.uuid === rows[index - 1]?.parentUuid);
-
-      return replace(rows, index, { parentUuid: noticeParent?.parentUuid });
-    },
-    names: /parentUuid is not the row before it/,
+    names: /parentUuid names a row after it/,
   },
   {
-    name: "a result row hanging past its call's row, which is no notice",
-    corrupt: (rows) => {
-      const index = at(rows, isResult);
-
-      return replace(rows, index, { parentUuid: rows[index - 1]?.parentUuid });
-    },
-    names: /parentUuid is not the row before it/,
+    name: "a chain row whose parent names no row of the file",
+    corrupt: (rows) =>
+      replace(
+        rows,
+        at(rows, (row) => row.type === "user", 1),
+        { parentUuid: "00000000-0000-4000-8000-00000000dead" },
+      ),
+    names: /parentUuid names no row/,
   },
   {
-    name: "a boundary whose logical parent is not the row before it",
+    name: "a boundary hanging from a row",
     corrupt: (rows) =>
       replace(
         rows,
         at(rows, (row) => row.type === "system"),
-        { logicalParentUuid: rows[0]?.uuid },
+        { parentUuid: rows[at(rows, (row) => row.type === "user")]?.uuid },
       ),
-    names: /logicalParentUuid is not the row before it/,
+    names: /boundary parentUuid is not null/,
+  },
+  // The boundary stays the chain's root only while the file's leaf is the last chain row: the fixture's trailing
+  // last-prompt row names a row before the boundary, which the corrupted link no longer bridges, so it goes too.
+  {
+    name: "a boundary whose logical parent is a row after it",
+    corrupt: (rows) =>
+      replace(
+        rows,
+        at(rows, (row) => row.type === "system"),
+        { logicalParentUuid: rows[at(rows, (row) => row.type === "system", 1)]?.uuid },
+      ).filter((row) => row.type !== "last-prompt"),
+    names: /logicalParentUuid names a row after it/,
   },
   {
     name: "a boundary preserving a row that no longer exists",
@@ -293,7 +296,7 @@ test("a response regenerated without relinking the next row is named by the chec
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
     await writeRows(path, replace(rows, index, { uuid: "00000000-0000-4000-8000-00000000f1e5" }));
-    expect(violationsOf(path).join("\n")).toMatch(/parentUuid is not the row before it/);
+    expect(violationsOf(path).join("\n")).toMatch(/parentUuid names no row/);
   });
 });
 

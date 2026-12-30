@@ -5,7 +5,7 @@
 // forms they had.
 
 import { isDeepStrictEqual } from "node:util";
-import { differenceBy, isEmptyObject, omit, pickBy } from "es-toolkit";
+import { differenceBy, isEmptyObject, omit, pickBy, takeWhile } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import {
   type Action,
@@ -379,4 +379,14 @@ export function responseBlocks(step: Step, blobs: Blobs): Block[] {
       blockOfPart({ type: "action", action_id: action.action_id }, actions, blobs),
     ),
   ];
+}
+
+/**
+ * The head run of `tool_result` blocks of a user content opening with one: the results the reader folds into
+ * their calls, the one shape of a result row; none for a string, or a content opening with another block.
+ */
+export function headResultsOf(content: string | readonly Block[]): Block[] {
+  return typeof content === "string"
+    ? []
+    : takeWhile(content, (block) => block.type === "tool_result");
 }

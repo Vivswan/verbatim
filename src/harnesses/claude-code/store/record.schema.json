@@ -894,6 +894,109 @@
         }
       ]
     },
+    "row": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "enum": [
+                "user",
+                "assistant",
+                "system",
+                "attachment",
+                "agent-name",
+                "ai-title",
+                "api-request",
+                "api-request-shape",
+                "api-request-blob",
+                "api-request-route",
+                "atis-latch",
+                "call-started",
+                "cost-state",
+                "custom-title",
+                "file-history-delta",
+                "file-history-snapshot",
+                "last-prompt",
+                "mode",
+                "permission-mode",
+                "pr-link",
+                "queue-operation",
+                "relocated",
+                "tools-used",
+                "worktree-state"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "user"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/userRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "assistant"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/assistantRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "system"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/systemRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "attachment"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/attachmentRow"
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": ["user", "assistant", "system", "attachment"]
+              }
+            }
+          },
+          "else": {
+            "$ref": "#/$defs/sideRow"
+          }
+        }
+      ]
+    },
     "entry": {
       "type": "object",
       "required": ["line", "before", "row"],
@@ -904,7 +1007,7 @@
         "before": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/sideRow"
+            "$ref": "#/$defs/row"
           }
         },
         "digest": {
@@ -1066,7 +1169,7 @@
         "after": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/sideRow"
+            "$ref": "#/$defs/row"
           }
         },
         "meta": {

@@ -1,12 +1,12 @@
-// One Claude Code session file into an ATIF document with nothing dropped. Each chain row becomes a step, except
-// that the rows of one model response fold into one agent step and a tool result folds into the action it answers
-// (the blocks a result row holds after its results are the turn after it); the side rows between chain rows ride
-// on the entry of the row that followed them, and the rows that trail the last chain row ride on the trajectory.
-// Sidechain files beside the session become sibling trajectories.
+// One Claude Code session file into an ATIF document with nothing dropped. Each chain row of the chain the harness
+// resumes (store/chain.ts) becomes a step, except that the rows of one model response fold into one agent step and
+// a tool result folds into the action it answers (the blocks a result row holds after its results are the turn
+// after it); the side rows between chain rows, and the chain rows off that chain, ride on the entry of the chain
+// row that followed them, and the rows that trail the last one ride on the trajectory. Sidechain files beside the
+// session become sibling trajectories.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
 import { some } from "es-toolkit/map";
 import type { Blobs } from "../../../atif/document/blobs.ts";
@@ -46,11 +46,11 @@ import {
   isSyntheticRow,
   META_KIND,
   type NamespaceKey,
+  type Row,
   type RowEntry,
   type RowRecord,
   type RowTail,
   SESSION_FILE_SUFFIX,
-  type SideRow,
   type StoreRow,
   SUBAGENT_META_SUFFIX,
   SUBAGENTS_DIR,
@@ -61,8 +61,15 @@ import {
   type UserRow,
 } from "../harness/records.ts";
 
+import { deadLines } from "../store/chain.ts";
 import { resultDigest } from "../store/hash.ts";
-import { fragmentFormsOf, identityOf, partsOfContent, type ReadPart } from "../store/parts.ts";
+import {
+  fragmentFormsOf,
+  headResultsOf,
+  identityOf,
+  partsOfContent,
+  type ReadPart,
+} from "../store/parts.ts";
 import { type Line, readRows, StoreError, type Where, whereOf } from "../store/rows.ts";
 import { locate } from "./locate.ts";
 
@@ -86,13 +93,12 @@ interface Source {
 }
 
 /**
- * A tool result waiting to join its action; `entry` is its row, kept on the row's first result alone; `line` and
- * `parent` are the row's, by which a second result for the call shows as the same row's, a fork, or a later row's.
+ * A tool result waiting to join its action; `entry` is its row, kept on the row's first result alone; `line` is the
+ * row's, by which a second result for the call shows as the same row's or a later row's.
  */
 interface ResultDraft {
   readonly entry?: RowEntry;
   readonly line: number;
-  readonly parent: string | null;
   readonly output: readonly OutputContentPart[];
   readonly errored: boolean;
   readonly time: string;
@@ -242,9 +248,10 @@ function stepOfAgent(draft: AgentDraft): Step {
   };
 }
 
-/** Folds a file's rows into steps, in file order. */
+/** Folds a file's rows into steps, in file order; `dead` names the lines of the chain rows off the chain (deadLines), which ride like side rows. */
 class Builder {
   readonly #file: string;
+  readonly #dead: ReadonlySet<number>;
   readonly #drafts: Draft[] = [];
   readonly #blobs = new Map<Sha256Urn, Uint8Array>();
   #pending: StoreRow[] = [];
@@ -253,13 +260,14 @@ class Builder {
   #model: string | undefined;
   #cwd: string | undefined;
 
-  constructor(file: string) {
+  constructor(file: string, dead: ReadonlySet<number>) {
     this.#file = file;
+    this.#dead = dead;
   }
 
   add({ row, line }: Line): void {
-    if (!isChainRow(row)) {
-      this.#addSide(row);
+    if (!isChainRow(row) || this.#dead.has(line)) {
+      this.#carry(row);
       return;
     }
 
@@ -292,7 +300,8 @@ class Builder {
     };
   }
 
-  #addSide(row: SideRow): void {
+  // A side row, or a chain row off the chain, rides on the next chain row's entry as the file holds it.
+  #carry(row: Row): void {
     if (row.type === "api-request-shape") this.#shape = row;
 
     this.#pending.push(row);
@@ -320,7 +329,7 @@ class Builder {
 
   #addUser(row: UserRow, line: number): void {
     const { content } = row.message;
-    if (typeof content !== "string" && content[0]?.type === "tool_result") {
+    if (typeof content !== "string" && headResultsOf(content).length > 0) {
       this.#addResults(row, content, line);
       return;
     }
@@ -393,7 +402,8 @@ class Builder {
   // kept once on the first, and the blocks after the run the turn they read as.
   #addResults(row: UserRow, blocks: readonly Block[], line: number): void {
     const where = whereOf(this.#file, line, row);
-    const [results, rest] = Arr.span(blocks, (block) => block.type === "tool_result");
+    const results = headResultsOf(blocks);
+    const rest = blocks.slice(results.length);
     if (rest.some((block) => block.type === "tool_result")) {
       throw new StoreError(
         where,
@@ -407,7 +417,7 @@ class Builder {
     };
     let response: AgentDraft | undefined;
     for (const [index, block] of results.entries()) {
-      const { draft, id } = this.#answered(where, block, row.parentUuid);
+      const { draft, id } = this.#answered(where, block);
       // One row is one record on one call of one response, so its results answer one response.
       if (response !== undefined && draft !== response) {
         throw new StoreError(where, "a tool result row answering two responses");
@@ -420,7 +430,6 @@ class Builder {
       draft.results.set(id, {
         ...(index === 0 ? { entry } : {}),
         line,
-        parent: row.parentUuid,
         output,
         errored: block.is_error === true,
         time: row.timestamp,
@@ -432,13 +441,9 @@ class Builder {
   }
 
   // The response a result answers, with the call it names: the one that made the call, not yet answered. A second
-  // result for the call is refused at its row by where it sits: a block of the same row, a row sharing the first's
-  // parent (the chain forking there, a denied call run again, GAPS second-result-row), or a later row of the chain.
-  #answered(
-    where: Where,
-    block: Block,
-    parent: string | null,
-  ): { readonly draft: AgentDraft; readonly id: string } {
+  // result for the call on the chain is refused at its row: a block of the same row, or a later row of the chain
+  // (a second result row off the chain never reaches here: it rides as a dead row, GAPS forked-chain).
+  #answered(where: Where, block: Block): { readonly draft: AgentDraft; readonly id: string } {
     const id = block.tool_use_id;
     if (typeof id !== "string") throw new StoreError(where, "tool result names no tool_use_id");
 
@@ -452,12 +457,7 @@ class Builder {
       throw new StoreError(where, `a second result for call ${id} in one row`);
     }
 
-    const rule = `two result rows answer call ${id}; verbatim reads one chain`;
-    if (parent !== null && earlier.parent === parent) {
-      throw new StoreError(where, `the chain forks at row ${parent}: ${rule}`);
-    }
-
-    throw new StoreError(where, rule);
+    throw new StoreError(where, `two result rows of the chain answer call ${id}`);
   }
 
   #agentDraftWithAction(id: string): AgentDraft | undefined {
@@ -669,7 +669,7 @@ function versionsOf(lines: readonly Line[]): string[] {
 }
 
 function trajectoryOf(source: Source, lines: readonly Line[]): ReadTrajectory {
-  const builder = new Builder(source.path);
+  const builder = new Builder(source.path, deadLines(lines));
   for (const line of lines) builder.add(line);
 
   const built = builder.finish();

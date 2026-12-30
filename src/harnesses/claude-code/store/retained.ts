@@ -22,6 +22,7 @@ import {
   type Block,
   COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
+  isChainKind,
   isSyntheticRow,
   META_KIND,
   NOTICE_KIND,
@@ -36,7 +37,7 @@ import {
   SYNTHETIC_KIND,
   type TrajectoryRecord,
 } from "../harness/records.ts";
-import { blockIdentities, identityBlocksOf } from "./parts.ts";
+import { blockIdentities, headResultsOf, identityBlocksOf } from "./parts.ts";
 import { faultOf } from "./schema.ts";
 
 /** The record kinds a step or an action carries, by the rows the writer restores from them. */
@@ -244,6 +245,34 @@ export function recordedBlocksOf(row: StoreRow): Block[] {
   const message = isJsonObject(row.message) ? row.message : {};
 
   return Array.isArray(message.content) ? (message.content as Block[]) : [];
+}
+
+/** The calls a response row makes, by the ids of its `tool_use` blocks (one in the measured store, several under GAPS `several-block-row`); none for a row of another kind. */
+export function callIdsOf(row: StoreRow): string[] {
+  if (row.type !== "assistant") return [];
+
+  return recordedBlocksOf(row).flatMap((block) =>
+    block.type === "tool_use" && typeof block.id === "string" ? [block.id] : [],
+  );
+}
+
+/** The calls a result row answers, by the `tool_use_id` of each block in its head run of results (headResultsOf); none for a row of another kind. */
+export function resultIdsOf(row: StoreRow): string[] {
+  if (row.type !== "user") return [];
+
+  const message = isJsonObject(row.message) ? row.message : {};
+  const content = Array.isArray(message.content) ? (message.content as Block[]) : [];
+
+  return headResultsOf(content).flatMap((block) =>
+    typeof block.tool_use_id === "string" ? [block.tool_use_id] : [],
+  );
+}
+
+/** The uuids of the chain rows among `rows`, the ones the store indexes a file by. */
+export function chainUuidsOf(rows: readonly StoreRow[]): string[] {
+  return rows.flatMap((row) =>
+    isChainKind(row.type) && typeof row.uuid === "string" ? [row.uuid] : [],
+  );
 }
 
 /**
@@ -492,6 +521,32 @@ export function emittedGroups<T extends { readonly line?: number }>(
 }
 
 /**
+ * Every row the trajectory's records carry beside the steps' own, in the order the writer emits them: the steps'
+ * groups as the writer lays them out (stepGroups, a notice's back among the step before's, emittedGroups), each
+ * group's carried rows ahead of it; then the rows that trailed the file. `planAt` is the plan a walk kept for the
+ * step at an index, where one holds them; the composer, holding none, builds each.
+ */
+export function sideRowsOf(
+  trajectory: TrajectoryWithSteps,
+  planAt: (index: number) => ResultPlan | undefined = () => undefined,
+): StoreRow[] {
+  const emitted = emittedGroups(
+    trajectory.steps,
+    (step, index) => {
+      const plan = planAt(index);
+
+      return stepGroups(step, plan === undefined ? undefined : { plan });
+    },
+    (_step, groups) => groups,
+  );
+
+  return [
+    ...emitted.flatMap((group) => group.entries.flatMap((entry) => entry.before)),
+    ...(recordOfTrajectory(trajectory.trajectory)?.after ?? []),
+  ];
+}
+
+/**
  * The row a turn step maps to, as the writer restores it: a person's step a user row; the harness's its summary
  * row where `injected` (the mark its texts carry) says compact summary, else the notice row or the harness's own
  * response row `entry` holds, else the attachment row `entry` holds unless the mark says meta, else a user row
@@ -522,6 +577,14 @@ export type Fault = string | undefined;
 /** The rows a step was read from, as its extension record holds them. */
 export function recordOf(step: Step): RowRecord | undefined {
   return inLineOrder(verbatimExtension("step", step)?.record as RowRecord | undefined);
+}
+
+/** A step's or a call's record with its entries as the document lists them, by which a path names an entry; every reader of the rows takes `recordOf` or `recordOfAction`, in file order. */
+export function recordAsListed(
+  kind: "step" | "action",
+  owner: Step | Action,
+): RowRecord | undefined {
+  return verbatimExtension(kind, owner)?.record as RowRecord | undefined;
 }
 
 /** The result row a turn was read from, after its results, by its uuid, as its `tail` names it in the shape the schema holds it to; none for a turn with rows of its own. */
