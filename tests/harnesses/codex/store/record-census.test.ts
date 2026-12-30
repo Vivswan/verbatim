@@ -223,6 +223,9 @@ const ROLLOUTS: readonly (readonly [rollout: string, holders: number, objects: n
   ["compaction.jsonl", 16, 143],
   ["openai.jsonl", 16, 142],
   [join("reverted", REVERTED.child), 15, 111],
+  ["local-shell.jsonl", 14, 103],
+  ["web-search.jsonl", 15, 104],
+  ["carried-items.jsonl", 14, 121],
 ];
 
 test.each(ROLLOUTS)(
@@ -299,6 +302,19 @@ function plantReasoningAndTools(lines: Line[]): Line[] {
       },
     },
   ];
+}
+
+// An agent message part of the encrypted kind beside the text one, which the serializer writes when the provider
+// returns the mail encrypted (`AgentMessageInputContent::EncryptedContent`).
+function plantEncryptedMail(lines: Line[]): Line[] {
+  const mail = lines.find((line) => line.payload.type === "agent_message");
+  if (mail === undefined) throw new Error("no agent message");
+  mail.payload.content = [
+    ...(mail.payload.content as JsonObject[]),
+    { type: "encrypted_content", encrypted_content: "ZXhhbXBsZS1tYWls" },
+  ];
+
+  return lines;
 }
 
 // A compaction's retained context and resume metadata, objects where the fixture has null, and on its first history
@@ -441,6 +457,7 @@ const PLANTED: readonly (readonly [
     19,
     160,
   ],
+  ["carried-items.jsonl", plantEncryptedMail, 14, 122],
 ];
 
 // The fixture's lines with the planting, written under `home` and read.

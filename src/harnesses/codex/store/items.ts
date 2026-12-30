@@ -9,7 +9,7 @@
 // document, hand back the same items, ids included.
 
 import { isDeepStrictEqual } from "node:util";
-import { omit } from "es-toolkit";
+import { omit, pick } from "es-toolkit";
 import { v5 } from "uuid";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type { Action, MediaPart, ReasoningPart, Step } from "../../../atif/document/records.ts";
@@ -25,10 +25,13 @@ import {
   type ActionExtension,
   type CompactionExtension,
   type ContextLine,
+  ITEM_KINDS,
   type KeptItem,
   type LineEnvelope,
   type MessageRole,
+  OUTPUT_KIND_BY_PAIR,
   PASSTHROUGH_KEY,
+  type PairKind,
   type ResponseItem,
   type StepExtension,
 } from "../harness/records.ts";
@@ -47,7 +50,17 @@ import {
   TEXT_TYPE_BY_ROLE,
   unchangedPart,
 } from "./plan.ts";
-import { blobDataUrl, extensionOf, imageCarriage } from "./util.ts";
+import {
+  type ActionKind,
+  actionIdField,
+  actionKeysOf,
+  actionRuleOf,
+  blobDataUrl,
+  callIdOf,
+  declaredActionKeys,
+  extensionOf,
+  imageCarriage,
+} from "./util.ts";
 
 const ITEM_EXEMPLAR = "response_item";
 // The content kind Codex stamps on the base item it persists (`context/base_instructions.rs`).
@@ -56,11 +69,48 @@ const PARAGRAPH = "\n\n";
 // The reader keeps summary and content inside the kept item (read.ts, reasoningPart) and derives the part's text
 // from them; the builder strips all three from a kept item it re-renders so the part alone supplies them.
 const REASONING_FIELDS: readonly string[] = ["summary", "content", "encrypted_content"];
-/** The output item kind and id prefix of each call kind the writer renders; the replay pairs calls by the same table (resumed/replay.ts). */
-export const OUTPUT_KIND_BY_CALL = {
-  function_call: { kind: "function_call_output", prefix: "fco" },
-  custom_tool_call: { kind: "custom_tool_call_output", prefix: "ctco" },
-} as const;
+// The prefix of an id minted for the output that answers through each pairing (`synthetic_output_id` spells the
+// same three in normalize.rs).
+const OUTPUT_ID_PREFIX: Readonly<Record<PairKind, string>> = {
+  function: "fco",
+  custom: "ctco",
+  search: "tso",
+};
+
+/** The output that answers a call kind: its pairing, its item kind and the prefix of a minted output id. */
+export interface OutputOfCall {
+  readonly pair: PairKind;
+  readonly kind: ResponseItem["type"];
+  readonly prefix: string;
+}
+
+/** The call kinds ITEM_KINDS pairs with an output: the two tool calls, the local shell call (a function output) and the tool search (its own kind). */
+export type PairedCallKind =
+  "function_call" | "custom_tool_call" | "local_shell_call" | "tool_search_call";
+
+/** The output each call kind is answered by, read off ITEM_KINDS (the kind's pairing) and OUTPUT_KIND_BY_PAIR; the writer mints fresh outputs by it and the replay pairs calls by it (resumed/replay.ts). */
+export const OUTPUT_KIND_BY_CALL: Readonly<Record<PairedCallKind, OutputOfCall>> =
+  Object.fromEntries(
+    Object.entries(ITEM_KINDS).flatMap(([type, rule]) =>
+      rule.side === "response" && rule.pairs !== undefined
+        ? [
+            [
+              type,
+              {
+                pair: rule.pairs,
+                kind: OUTPUT_KIND_BY_PAIR[rule.pairs],
+                prefix: OUTPUT_ID_PREFIX[rule.pairs],
+              },
+            ],
+          ]
+        : [],
+    ),
+  ) as Readonly<Record<PairedCallKind, OutputOfCall>>;
+
+/** Whether a call item's type is one ITEM_KINDS pairs with an output (OUTPUT_KIND_BY_CALL). */
+export function isPairedCallKind(type: unknown): type is PairedCallKind {
+  return typeof type === "string" && Object.hasOwn(OUTPUT_KIND_BY_CALL, type);
+}
 
 /**
  * One item built for a step: the item, its line's envelope when it is a kept item, that item's index, and for a
@@ -73,7 +123,7 @@ export interface BuiltItem {
   readonly time?: string;
 }
 
-/** A step's items: the response's own, then the outputs of the calls it made, in the plan's order. */
+/** A step's items: the response's own, then its outputs (the calls' and a carried tool search output), in the plan's order. */
 export interface StepItems {
   readonly items: readonly BuiltItem[];
   readonly outputs: readonly BuiltItem[];
@@ -245,7 +295,7 @@ function unchangedReasoning(part: ReasoningPart, item: JsonObject): boolean {
   return (
     part.reasoning.text === text &&
     part.reasoning.summarized === summarized &&
-    part.reasoning.signature === item.encrypted_content
+    part.reasoning.signature === (item.encrypted_content ?? undefined)
   );
 }
 
@@ -264,23 +314,68 @@ function reasoningItem(base: JsonObject, part: ReasoningPart): JsonObject {
   return { ...kept, ...reasoningFields(part), ...signature };
 }
 
-// A kept call's arguments are unchanged while they read back to the action's: the input as it was, or the text as
-// the reader parsed it (text that parses to no object read as none, so it stays verbatim under an edit elsewhere).
+// A kept action object on the keys the reader reads (actionKeysOf), as the reader gives it back; none when the
+// item carries no action.
+function keptActionArguments(item: JsonObject, kind: ActionKind): JsonObject | undefined {
+  const action = item.action;
+
+  return isJsonObject(action)
+    ? (pick(action, actionKeysOf(kind, action)) as JsonObject)
+    : undefined;
+}
+
+// A kept call's arguments are unchanged while they read back to the action's: the input as it was, the action
+// object on the keys the reader reads (a local shell call's exec, a web search's action, none for a web search
+// without one), or the text as the reader parsed it (text that parses to no object read as none, so it stays
+// verbatim under an edit elsewhere).
 function unchangedArguments(action: Action, item: JsonObject): boolean {
   if (item.type === "custom_tool_call") return item.input === action.arguments?.input;
+  if (item.type === "local_shell_call" || item.type === "web_search_call") {
+    return isDeepStrictEqual(keptActionArguments(item, item.type), action.arguments);
+  }
 
   return isDeepStrictEqual(parsedObject(String(item.arguments)) ?? {}, action.arguments ?? {});
 }
 
+// The name a kept call item reads back with: its own for a tool call, the Responses tool type (ITEM_KINDS) for a
+// kind that names none (the walk holds such an action to that name).
+function keptName(item: JsonObject): unknown {
+  return actionRuleOf(item.type)?.actionName ?? item.name;
+}
+
 function unchangedCall(action: Action, item: JsonObject): boolean {
   return (
-    item.name === action.name &&
-    item.call_id === action.action_id &&
+    keptName(item) === action.name &&
+    callIdOf(item) === action.action_id &&
     unchangedArguments(action, item)
   );
 }
 
+// The action's id written into the field the reader read it from (actionIdField), the item's own id when it read
+// none.
+function withActionId(item: JsonObject, id: string): JsonObject {
+  return { ...item, [actionIdField(item) ?? "id"]: id };
+}
+
+// The action object rendered anew: the kept one keeps its keys past every key the kind's variants declare (a key
+// one variant declares never rides into another as an extra), and the arguments supply the rest (a web search
+// with no arguments carries no action).
+function renderedAction(
+  base: JsonObject,
+  kind: ActionKind,
+  args: JsonObject | undefined,
+): JsonObject {
+  if (args === undefined) return {};
+
+  const kept = isJsonObject(base.action) ? omit(base.action, declaredActionKeys(kind)) : {};
+
+  return { action: { ...kept, ...args } };
+}
+
 function renderedArguments(base: JsonObject, action: Action): JsonObject {
+  if (base.type === "local_shell_call" || base.type === "web_search_call") {
+    return renderedAction(base, base.type, action.arguments);
+  }
   if (base.type !== "custom_tool_call")
     return { arguments: JSON.stringify(action.arguments ?? {}) };
 
@@ -294,14 +389,17 @@ function renderedArguments(base: JsonObject, action: Action): JsonObject {
   return { input };
 }
 
-// The call item for an action: the kept item's keys, the name and id the action has, the arguments as kept while
-// they read back to the action's, else rendered from them; a fresh base renders them always.
+// The call item for an action: the kept item's keys, the id the action has, its name where the kind carries one,
+// the arguments as kept while they read back to the action's, else rendered from them (a web search's action
+// going when the arguments went); a fresh base renders them always.
 function callItem(base: JsonObject, action: Action, fresh: boolean): JsonObject {
-  const item = { ...base, name: action.name, call_id: action.action_id };
+  const named = withActionId(base, action.action_id);
+  const item = keptName(base) === base.name ? { ...named, name: action.name } : named;
+  if (!fresh && unchangedArguments(action, base)) return item;
 
-  return fresh || !unchangedArguments(action, base)
-    ? { ...item, ...renderedArguments(base, action) }
-    : item;
+  const stripped = base.type === "web_search_call" ? omit(item, ["action"]) : item;
+
+  return { ...stripped, ...renderedArguments(base, action) };
 }
 
 function outputParts(action: Action): MessagePart[] {
@@ -512,11 +610,14 @@ export class ItemBuilder {
     const plan = planItems(step);
     const items = plan.items.map((slot) => this.#render(step, kept, slot));
     const outputs = plan.outputs.flatMap((slot) => {
+      if (slot.kind === "bare") return [this.#render(step, kept, slot)];
       if (slot.kind !== "output") return [];
 
-      const call = items.find((built) => built.item.call_id === slot.action.action_id);
+      const call = items[slot.call];
+      if (call === undefined)
+        throw new Error("the plan names a call slot the step's items have not");
 
-      return [this.#outputItem(step, slot.action, call?.item ?? {})];
+      return [this.#outputItem(step, slot.action, call.item)];
     });
     const built = { items, outputs };
     this.#built.set(step, built);
@@ -659,7 +760,16 @@ export class ItemBuilder {
   // answers is still the action's; its line carries the action's end, when the action has one.
   #outputItem(step: Step, action: Action, call: JsonObject): BuiltItem {
     const own = extensionOf<ActionExtension>(action)?.output;
-    const output = OUTPUT_KIND_BY_CALL[isCallKind(call.type) ? call.type : "function_call"];
+    const kind = call.type;
+    if (kind === "web_search_call") {
+      throw new Error(
+        `web search "${action.action_id}" has an output, which no item carries and which the walk refuses before anything is built`,
+      );
+    }
+
+    const output = isPairedCallKind(kind)
+      ? OUTPUT_KIND_BY_CALL[kind]
+      : OUTPUT_KIND_BY_CALL.function_call;
     const time = action.end_time;
     if (own === undefined) {
       const base = {

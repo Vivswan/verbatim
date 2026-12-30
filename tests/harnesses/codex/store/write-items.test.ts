@@ -8,8 +8,13 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
-import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import {
+  type Action,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
 import type {
+  ActionExtension,
   CompactionExtension,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
@@ -37,6 +42,7 @@ import {
   inserting,
   items,
   type Line,
+  linesOf,
   MIRROR_PATH,
   ordinalOf,
   PROFILE,
@@ -52,6 +58,7 @@ import {
   withRolloutFile,
   withSteps,
   writeInto,
+  writeRollout,
 } from "../harness/fixtures.ts";
 
 /** The ids of a file's items, in file order. */
@@ -356,6 +363,373 @@ test("a base step a trajectory carries writes as a developer item and is the hea
       { type: "input_text", text: "A note before." },
       { type: "input_text", text: "You are a stepped agent." },
     ]);
+  });
+});
+
+// A local shell call item names no tool and carries its exec action whole, so the writer renders the action from
+// edited arguments (the kept keys past the declared ones staying), keeps the output a function_call_output under
+// the call id, and drops a call it cannot write: one under another name, or with arguments that are no exec action.
+test("a local shell call's edited command renders the kept action anew under its function output; another name or no exec action takes the call whole with its marker", async () => {
+  const document = await readFixtureDocument("local-shell.jsonl");
+  const withCall = (call: Partial<Action>) =>
+    replacing(document, 3, (step) => ({
+      ...step,
+      actions: (step.actions ?? []).map((action) => ({ ...action, ...call })),
+    }));
+  const edited = withCall({
+    arguments: { type: "exec", command: ["bash", "-lc", "ls -a"], timeout_ms: 1000 },
+  });
+  await withHome(async (home) => {
+    const written = await writeInto(home, edited);
+    const call = items(written.lines).find((item) => item.type === "local_shell_call");
+    const output = items(written.lines).find((item) => item.type === "function_call_output");
+
+    expect(call).toMatchObject({
+      id: "lsh_0001",
+      call_id: "call_1",
+      status: "completed",
+      action: { type: "exec", command: ["bash", "-lc", "ls -a"], timeout_ms: 1000 },
+    });
+    expect(Object.keys(call?.action as object)).toEqual(["type", "command", "timeout_ms"]);
+    expect(output).toMatchObject({ call_id: "call_1", output: "notes.txt\n" });
+    expectReadsBackAs(await read(written.path), edited);
+
+    // The one call gone takes the list, and the kept item no call expresses goes by its path.
+    for (const call of [{ name: "shell" }, { arguments: { type: "exec" } }]) {
+      const error = await refusalOf(withCall(call), home);
+      expect(error).toBeInstanceOf(UnsupportedFieldsError);
+      expect((error as UnsupportedFieldsError).paths).toEqual([
+        "steps[3].content[1]",
+        "steps[3].actions",
+        `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+      ]);
+    }
+  });
+});
+
+// A web search has no output item and its action is an object naming its type, so an output on the action and
+// arguments without a type go by their paths; edited arguments render the action anew, and none writes no action.
+test("a web search's output and typeless arguments go by their paths; edited arguments render the action anew, and none writes the item without one", async () => {
+  const document = await readFixtureDocument("web-search.jsonl");
+  const withFirst = (edit: (action: Action) => Action) =>
+    replacing(document, 3, (step) => ({
+      ...step,
+      actions: (step.actions ?? []).map((action, index) => (index === 0 ? edit(action) : action)),
+    }));
+  await withHome(async (home) => {
+    const refused = withFirst((action) => ({
+      ...action,
+      arguments: { query: "typeless" },
+      output: [{ type: "text", text: "a result" }],
+    }));
+    const error = await refusalOf(refused, home);
+    expect(error).toBeInstanceOf(UnsupportedFieldsError);
+    expect((error as UnsupportedFieldsError).paths).toEqual([
+      "steps[3].actions[0].arguments",
+      "steps[3].actions[0].output",
+    ]);
+
+    const edited = withFirst((action) => ({
+      ...action,
+      arguments: { type: "search", queries: ["codex", "rollout"] },
+    }));
+    const written = await writeInto(home, edited);
+    const searches = items(written.lines).filter((item) => item.type === "web_search_call");
+    expect(searches.map((item) => item.action)).toEqual([
+      { type: "search", queries: ["codex", "rollout"] },
+      { type: "open_page", url: "https://example.com/rollout" },
+      { type: "find_in_page", url: "https://example.com/rollout", pattern: "ordinal" },
+    ]);
+    expectReadsBackAs(await read(written.path), edited);
+
+    const bare = withFirst(({ arguments: _gone, ...action }) => action);
+    const again = await writeInto(join(home, "bare"), bare);
+    const [first] = items(again.lines).filter((item) => item.type === "web_search_call");
+    expect(first).toEqual({ type: "web_search_call", id: "ws_0001", status: "completed" });
+    expectReadsBackAs(await read(again.path), bare);
+  });
+});
+
+// One refusal per path: the empty arguments of a retained web search are no action of its kind (the schema's
+// fault names them), and the general empty-arguments rule does not name the same path again.
+test("a retained web search with empty arguments is refused once, by the schema's fault alone", async () => {
+  const document = await readFixtureDocument("web-search.jsonl");
+  const emptied = replacing(document, 3, (step) => ({
+    ...step,
+    actions: (step.actions ?? []).map((action, index) =>
+      index === 0 ? { ...action, arguments: {} } : action,
+    ),
+  }));
+  const fields = unsupportedFields(emptied.trajectory, emptied.blobs).filter(
+    (field) => field.path === "steps[3].actions[0].arguments",
+  );
+
+  expect(fields).toHaveLength(1);
+  expect(fields[0]?.why).toContain('lacks "type"');
+});
+
+// The arguments of a local shell or web search action are held to the item's own action definition in
+// rollout.schema.json before they are written, so an edit never writes a rollout this reader refuses: a local
+// shell call's go whole with the fault named, a web search's by the arguments' path.
+test("edited arguments that are no action Codex reads are refused with the schema's fault: a local shell call whole, a web search's arguments by path", async () => {
+  const shell = await readFixtureDocument("local-shell.jsonl");
+  const search = await readFixtureDocument("web-search.jsonl");
+  const withArguments = (document: SessionDocument, args: JsonObject) =>
+    replacing(document, 3, (step) => ({
+      ...step,
+      actions: (step.actions ?? []).map((action, index) =>
+        index === 0 ? { ...action, arguments: args } : action,
+      ),
+    }));
+  await withHome(async (home) => {
+    const shellError = await refusalOf(
+      withArguments(shell, { type: "exec", command: ["ls"], timeout_ms: "soon" }),
+      home,
+    );
+    expect(shellError).toBeInstanceOf(UnsupportedFieldsError);
+    expect((shellError as UnsupportedFieldsError).paths).toEqual([
+      "steps[3].content[1]",
+      "steps[3].actions",
+      `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+    ]);
+    // The list goes as one holder, the call's own fault kept beside it.
+    expect((shellError as UnsupportedFieldsError).message).toContain(
+      "timeout_ms must be integer,null",
+    );
+
+    const searchError = await refusalOf(
+      withArguments(search, { type: "search", queries: "codex" }),
+      home,
+    );
+    expect(searchError).toBeInstanceOf(UnsupportedFieldsError);
+    expect((searchError as UnsupportedFieldsError).paths).toEqual([
+      "steps[3].actions[0].arguments",
+    ]);
+    expect((searchError as UnsupportedFieldsError).message).toContain("queries must be array");
+  });
+});
+
+// Codex pairs a local shell call with its output by call_id alone, so an output on a call it wrote with none
+// would be an orphan it drops; and a web search's or such a call's written id is the action's, so an action id
+// another item of the document carries takes the action whole, as a kept item's duplicate id takes its holder.
+test("an output on a local shell call written with a null call_id goes by its path, and a web search's action id another item carries takes the action whole", async () => {
+  // The measured shape with the call id Codex writes as null: the call recorded, no output line after it.
+  const lines = linesOf(join(FIXTURES, "local-shell.jsonl"))
+    .filter((line) => line.payload.type !== "function_call_output")
+    .map((line) =>
+      line.payload.type === "local_shell_call"
+        ? { ...line, payload: { ...line.payload, call_id: null } }
+        : line,
+    );
+  const search = await readFixtureDocument("web-search.jsonl");
+  const taken = replacing(search, 3, (step) => ({
+    ...step,
+    content: (step.content ?? []).map((part) =>
+      part.type === "action" && part.action_id === "ws_0001"
+        ? { ...part, action_id: "rs_0001" }
+        : part,
+    ),
+    actions: (step.actions ?? []).map((action, index) =>
+      index === 0 ? { ...action, action_id: "rs_0001" } : action,
+    ),
+  }));
+  await withHome(async (home) => {
+    const shell = await read(writeRollout(join(home, "nulled"), lines));
+    const [call] = shell.trajectory.trajectories[0]?.steps[3]?.actions ?? [];
+    expect(call?.action_id).toBe("lsh_0001");
+    const answered = replacing(shell, 3, (step) => ({
+      ...step,
+      actions: (step.actions ?? []).map((action) => ({
+        ...action,
+        output: [{ type: "text", text: "notes.txt\n" }],
+        end_time: "2026-03-04T17:00:01.150Z",
+      })),
+    }));
+    const nulledError = await refusalOf(answered, home);
+    expect(nulledError).toBeInstanceOf(UnsupportedFieldsError);
+    expect((nulledError as UnsupportedFieldsError).paths).toEqual([
+      "steps[3].actions[0].output",
+      "steps[3].actions[0].end_time",
+    ]);
+
+    // The edited action loses to the retained item, never the other way round: the call and its marker go, the
+    // kept item it expressed is unexpressed, and every record naming a kept item past it shifts (the two later
+    // searches' and the answer part's, each the one key of its holder's extensions); the reasoning item keeps
+    // its id.
+    const takenError = await refusalOf(taken, home);
+    expect(takenError).toBeInstanceOf(UnsupportedFieldsError);
+    const record = `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`;
+    expect((takenError as UnsupportedFieldsError).paths.toSorted()).toEqual(
+      [
+        "steps[3].content[1]",
+        "steps[3].actions[0]",
+        `${record}.items[1]`,
+        "steps[3].actions[1].extensions",
+        "steps[3].actions[2].extensions",
+        "steps[3].content[4].extensions",
+        `${record}.items[2]`,
+        `${record}.items[3]`,
+      ].toSorted(),
+    );
+  });
+});
+
+// Two edited actions writing one id: the first goes whole with its marker (neither is the retained holder); the
+// second's marker, naming the same id, reads as a second marker of the first and goes, and its record shifts past
+// the first's unexpressed item, so it stands fresh after the content, as a call no part names does. A retained
+// duplicate between a web search and an earlier item takes the later holder, the web search, whole with its marker.
+test("of two edited web search ids that collide the first goes whole and the second stands fresh without its record, and a web search written under an earlier item's id goes whole as the later holder", async () => {
+  const document = await readFixtureDocument("web-search.jsonl");
+  const renamed = (id: string, ...indexes: number[]) =>
+    replacing(document, 3, (step) => {
+      const ids = (step.actions ?? []).map((action, index) =>
+        indexes.includes(index) ? id : action.action_id,
+      );
+      const was = (step.actions ?? []).map((action) => action.action_id);
+
+      return {
+        ...step,
+        content: (step.content ?? []).map((part) =>
+          part.type === "action"
+            ? { ...part, action_id: ids[was.indexOf(part.action_id)] ?? "" }
+            : part,
+        ),
+        actions: (step.actions ?? []).map((action, index) => ({
+          ...action,
+          action_id: ids[index] ?? "",
+        })),
+      };
+    });
+  const record = `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`;
+  const lines = linesOf(join(FIXTURES, "web-search.jsonl")).map((line) =>
+    line.payload.id === "ws_0003" ? { ...line, payload: { ...line.payload, id: "rs_0001" } } : line,
+  );
+  await withHome(async (home) => {
+    const bothError = await refusalOf(renamed("ws_0009", 1, 2), home);
+    expect(bothError).toBeInstanceOf(UnsupportedFieldsError);
+    expect((bothError as UnsupportedFieldsError).paths.toSorted()).toEqual(
+      [
+        "steps[3].content[2]",
+        "steps[3].content[3]",
+        "steps[3].actions[1]",
+        "steps[3].actions[2].extensions",
+        `${record}.items[2]`,
+        `${record}.items[3]`,
+        "steps[3].content[4].extensions",
+      ].toSorted(),
+    );
+
+    const retained = await read(writeRollout(join(home, "retained"), lines));
+    const laterError = await refusalOf(retained, home);
+    expect(laterError).toBeInstanceOf(UnsupportedFieldsError);
+    expect((laterError as UnsupportedFieldsError).paths.toSorted()).toEqual(
+      [
+        "steps[3].content[3]",
+        "steps[3].actions[2]",
+        `${record}.items[3]`,
+        "steps[3].content[4].extensions",
+      ].toSorted(),
+    );
+  });
+});
+
+// The census keys a holder by the step's position in the trajectory, the one the walk passes through both checks,
+// so the first holder of a duplicated id is told from the later one on the step the rules rebuilt as well: a web
+// search that holds its id first keeps it, and the assistant message that carries the same id later is the one
+// refused, by the path of its item id.
+test("a retained web search that holds its id first keeps it, and the later assistant message under the same id is refused by its item id", async () => {
+  const lines = linesOf(join(FIXTURES, "web-search.jsonl")).map((line) =>
+    line.payload.id === "msg_asst_1"
+      ? { ...line, payload: { ...line.payload, id: "ws_0001" } }
+      : line,
+  );
+  await withHome(async (home) => {
+    const document = await read(writeRollout(join(home, "first"), lines));
+    const [search] = stepsOf(document)[3]?.actions ?? [];
+    expect(search?.action_id).toBe("ws_0001");
+
+    const error = await refusalOf(document, home);
+    expect(error).toBeInstanceOf(UnsupportedFieldsError);
+    expect((error as UnsupportedFieldsError).paths).toEqual([
+      `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[4].item.id`,
+    ]);
+  });
+});
+
+// An output is bound to the item the plan renders for its action, never to a kept item that carries the same
+// call id under another pairing: a carried tool search call beside a function call edited to its call id leaves
+// the function call's fresh output a function output.
+test("a fresh output of a function call edited to the call id of a carried tool search call is rendered as a function output", async () => {
+  const search = {
+    type: "tool_search_call",
+    id: "tsc_0009",
+    call_id: "x",
+    status: "completed",
+    execution: "client",
+    arguments: { query: "image" },
+  };
+  const lines = linesOf(join(FIXTURES, "tool-calls.jsonl")).flatMap((line) =>
+    line.payload.call_id === "call_1" && line.payload.type === "function_call"
+      ? [{ ...line, payload: search }, line]
+      : [line],
+  );
+  await withHome(async (home) => {
+    const document = await read(writeRollout(join(home, "carried"), lines));
+    const at = stepsOf(document).findIndex((step) =>
+      (step.actions ?? []).some((action) => action.action_id === "call_1"),
+    );
+    const edited = replacing(document, at, (step) => ({
+      ...step,
+      content: (step.content ?? []).map((part) =>
+        part.type === "action" && part.action_id === "call_1" ? { ...part, action_id: "x" } : part,
+      ),
+      actions: (step.actions ?? []).map((action) => {
+        if (action.action_id !== "call_1") return action;
+
+        const record = extensionOf<ActionExtension>(action);
+        const { output: _fresh, ...kept } = record ?? { item: -1 };
+
+        return {
+          ...action,
+          action_id: "x",
+          extensions: { [VERBATIM_EXTENSION_NAMESPACE]: kept },
+        };
+      }),
+    }));
+    const written = await writeInto(join(home, "edited"), edited);
+    const outputs = items(written.lines).filter((item) => item.call_id === "x");
+
+    expect(outputs.map((item) => item.type)).toEqual([
+      "tool_search_call",
+      "function_call",
+      "function_call_output",
+    ]);
+    expect(items(written.lines).some((item) => item.type === "tool_search_output")).toBe(false);
+  });
+});
+
+test("a reasoning item whose content Codex wrote as null keeps the null while its text stands, and renders a summary list without the key once edited", async () => {
+  const document = await readFixtureDocument("local-shell.jsonl");
+  const edited = replacing(document, 3, (step) => ({
+    ...step,
+    content: (step.content ?? []).map((part) =>
+      part.type === "reasoning"
+        ? { ...part, reasoning: { ...part.reasoning, text: "Edited thought." } }
+        : part,
+    ),
+  }));
+  await withHome(async (home) => {
+    const kept = await writeInto(home, document);
+    const written = await writeInto(join(home, "edited"), edited);
+    const reasoningOf = (lines: Line[]) => items(lines).find((item) => item.type === "reasoning");
+
+    expect(reasoningOf(kept.lines)).toMatchObject({ content: null });
+    expect(reasoningOf(written.lines)).toMatchObject({
+      summary: [{ type: "summary_text", text: "Edited thought." }],
+      encrypted_content: "ZXhhbXBsZS1zaWduYXR1cmU=",
+    });
+    expect(reasoningOf(written.lines)).not.toHaveProperty("content");
+    expectReadsBackAs(await read(written.path), edited);
   });
 });
 

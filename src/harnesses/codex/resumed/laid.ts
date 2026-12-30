@@ -27,7 +27,7 @@ import {
   retainedAcross,
 } from "../store/items.ts";
 import { injectedKinds, isTurnContextLine, type Plan, type PlannedLine } from "../store/plan.ts";
-import { extensionOf } from "../store/util.ts";
+import { callIdOf, extensionOf, kindOf, pairAnswersAction, pairKeyOf } from "../store/util.ts";
 import {
   isRetainedDelivery,
   type PreviousTurnSettings,
@@ -37,13 +37,6 @@ import {
   type ResumeMetadata,
   reconstructRollout,
 } from "./replay.ts";
-
-const CALL_ITEM_TYPES: ReadonlySet<string> = new Set([
-  "function_call",
-  "function_call_output",
-  "custom_tool_call",
-  "custom_tool_call_output",
-]);
 
 /** The step id of each step of the trajectory, read once for the whole walk. */
 type StepIds = ReadonlyMap<Step, number>;
@@ -76,13 +69,20 @@ interface Laying {
   turnModel: string | undefined;
 }
 
-// What an item of a step renders: a call or an output the action it names, anything else the step whole.
+// What an item of a step renders: a call the action it is (its id as the reader named it, callIdOf), an output
+// the action it answers where its pairing answers an ATIF action (a tool search output answers a carried call, so
+// it is the step's as the call is), anything else the step whole.
 function itemOrigin(item: JsonObject, stepId: number): Origin {
-  if (CALL_ITEM_TYPES.has(String(item.type)) && typeof item.call_id === "string") {
-    return { from: "action", step: stepId, action: item.call_id };
+  const rule = kindOf(item.type);
+  if (rule?.side === "output" && !pairAnswersAction(rule.pairs)) {
+    return { from: "step", step: stepId };
   }
 
-  return { from: "step", step: stepId };
+  const action = rule?.side === "output" ? pairKeyOf(item)?.id : callIdOf(item);
+
+  return action === undefined
+    ? { from: "step", step: stepId }
+    : { from: "action", step: stepId, action };
 }
 
 function stepIdsOf(trajectory: TrajectoryWithSteps): StepIds {

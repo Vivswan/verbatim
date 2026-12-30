@@ -9,18 +9,21 @@
 // found for it; GAPS `atif-fields` lists the rest. Every path named is one the CLI can drop, and no path is named
 // under a record refused whole, so a document stripped of what one refusal named is never refused again.
 
+import { frequencies } from "@thi.ng/transducers";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
-import type {
-  AgentMetadata,
-  AtifTrajectory,
-  ContentPart,
-  ExtensionRecord,
-  Step,
-  TrajectoryWithSteps,
+import {
+  type Action,
+  type AgentMetadata,
+  type AtifTrajectory,
+  type ContentPart,
+  type ExtensionRecord,
+  type Step,
+  type TrajectoryWithSteps,
+  VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   atOrUnder,
   type FieldKey,
@@ -64,6 +67,7 @@ import { recordFault } from "../store/record-schema.ts";
 import {
   compareRollouts,
   extensionOf,
+  idWrittenFromAction,
   isKeptRecord,
   isSpelled,
   type KeptName,
@@ -84,6 +88,7 @@ import {
   DUPLICATE_ITEM_ID,
   DUPLICATE_RESPONSE_ID,
   EARLIEST_RESUMED_START_MS,
+  type IdCensus,
   KEPT,
   KEPT_NAME_REASONS,
   META_PROVIDER,
@@ -121,6 +126,7 @@ import {
   derivable,
   dropShiftedRecords,
   heldStep,
+  holderKey,
   injectedKindOf,
   lineEnds,
   marked,
@@ -473,10 +479,37 @@ function once(
   allOnce(out, seen, [[id, set, why]], keys);
 }
 
-// The ids one step holds: its kept items' and outputs', its response's, its compaction's and its summary's.
-function checkStepIds(out: Out, seen: Seen, step: Step, stepAt: readonly FieldKey[]): void {
+// The kept call items whose written id the census settled (IdCensus): one an edited action writes, and one
+// another retained holder carries first in document order; the step rules take their calls whole, so the id check
+// here passes them over, and every other kept item claims its own id.
+function settledByCensus(step: Step, position: number, ids: IdCensus): ReadonlySet<number> {
+  const items = rawKeptItems(step);
+  const edited = editedIds(step, items);
+  const settled = new Set(edited.keys());
+  for (const [k, item] of items.entries()) {
+    if (item === undefined || !idWrittenFromAction(item) || typeof item.id !== "string") continue;
+    if ((ids.retained.get(item.id) ?? 0) > 1 && ids.first.get(item.id) !== holderKey(position, k)) {
+      settled.add(k);
+    }
+  }
+
+  return settled;
+}
+
+// The ids one step holds: its kept items' (less those the census settled, settledByCensus), its outputs', its
+// response's, its compaction's and its summary's.
+function checkStepIds(
+  out: Out,
+  seen: Seen,
+  step: Step,
+  stepAt: readonly FieldKey[],
+  read: Read,
+): void {
   const own = [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE];
+  const settled = settledByCensus(step, read.position, read.ids);
   for (const [k, item] of keptItemsOf(step).entries()) {
+    if (settled.has(k)) continue;
+
     once(
       out,
       seen,
@@ -536,7 +569,8 @@ function checkUniqueIds(
 ): void {
   const seen: Seen = { items: new Set(), responses: new Set(), named: namedKeys(out) };
   for (const position of kept) {
-    checkStepIds(out, seen, (walked[position] as WalkedStep).step, [...at, "steps", position]);
+    const entry = walked[position] as WalkedStep;
+    checkStepIds(out, seen, entry.step, [...at, "steps", position], entry.read);
   }
   if (rollout === undefined) return;
 
@@ -598,7 +632,100 @@ export interface Admission {
 
 // The steps as walked: a compaction with no summary it can write goes whole; every other step is read with its
 // records held, then held to its own rules.
+// The kept items of a step's record as given, before any record is held to its shape: an entry that is no kept
+// item reads as none at its place, so the census counts what it can read and refuses nothing.
+function rawKeptItems(step: Step): readonly (JsonObject | undefined)[] {
+  const record = extensionOf<{ readonly items?: unknown }>(step);
+  const items = Array.isArray(record?.items) ? record.items : [];
+
+  return items.map((kept: unknown) =>
+    isJsonObject(kept) && isJsonObject(kept.item) ? kept.item : undefined,
+  );
+}
+
+// The id a kept compaction's summary entry carries, read as given (keptSummaryOf reads a held record).
+function rawSummaryId(step: Step): unknown {
+  const record = extensionOf<{ readonly compacted?: { readonly payload?: unknown } }>(step);
+  const payload = record?.compacted?.payload;
+  const history = isJsonObject(payload) ? payload.replacement_history : undefined;
+  const last = Array.isArray(history) ? history.at(-1) : undefined;
+
+  return isJsonObject(last) ? last.id : undefined;
+}
+
+// The id of the output item an action's record keeps, read as given.
+function rawOutputId(action: Action): unknown {
+  const record = extensionOf<{ readonly output?: unknown }>(action);
+  const output = record?.output;
+  const item = isJsonObject(output) ? output.item : undefined;
+
+  return isJsonObject(item) ? item.id : undefined;
+}
+
+// The kept call items of a step whose written id is an action's the reader did not read (idWrittenFromAction,
+// the action id edited), by item index, with the id each writes.
+function editedIds(step: Step, items: readonly (JsonObject | undefined)[]): Map<number, string> {
+  const edited = new Map<number, string>();
+  for (const action of step.actions ?? []) {
+    const index = extensionOf<{ readonly item?: unknown }>(action)?.item;
+    const item = typeof index === "number" ? items[index] : undefined;
+    if (item !== undefined && idWrittenFromAction(item) && action.action_id !== item.id) {
+      edited.set(index as number, action.action_id);
+    }
+  }
+
+  return edited;
+}
+
+/** One retained holder of an id in document order: the id and the holder's key (`<step>:<item>`, a word for the rest). */
+interface RetainedId {
+  readonly id: string;
+  readonly holder: string;
+}
+
+// The ids the document's holders carry as given, each with its holder key, in document order: a kept item's
+// (less one an edited action writes over), a compaction summary's, an output's.
+function retainedIds(root: TrajectoryWithSteps): RetainedId[] {
+  return root.steps.flatMap((step, position) => {
+    const items = rawKeptItems(step);
+    const edited = editedIds(step, items);
+    const own = items.flatMap((item, k) =>
+      edited.has(k) ? [] : [{ id: item?.id, holder: holderKey(position, k) }],
+    );
+    const rest = [
+      { id: rawSummaryId(step), holder: `${position}:summary` },
+      ...(step.actions ?? []).map((action, j) => ({
+        id: rawOutputId(action),
+        holder: `${position}:output:${j}`,
+      })),
+    ];
+
+    return [...own, ...rest].flatMap(({ id, holder }) =>
+      typeof id === "string" && id !== "" ? [{ id, holder }] : [],
+    );
+  });
+}
+
+// The item ids the document writes (IdCensus), counted once before any step is judged: how many holders carry
+// each id as given and which carries it first, and how many actions write each id the reader did not read.
+function idCensusOf(root: TrajectoryWithSteps): IdCensus {
+  const retained = retainedIds(root);
+  const first = new Map<string, string>();
+  for (const { id, holder } of retained) {
+    if (!first.has(id)) first.set(id, holder);
+  }
+  const edited = root.steps.flatMap((step) => [...editedIds(step, rawKeptItems(step)).values()]);
+
+  return {
+    retained: frequencies(retained.map(({ id }) => id)),
+    first,
+    edited: frequencies(edited),
+  };
+}
+
 function walkSteps(root: TrajectoryWithSteps, at: readonly FieldKey[], blobs: Blobs): WalkedStep[] {
+  const ids = idCensusOf(root);
+
   return root.steps.map((given, position) => {
     const stepAt = [...at, "steps", position];
     const held: Out = [];
@@ -614,10 +741,10 @@ function walkSteps(root: TrajectoryWithSteps, at: readonly FieldKey[], blobs: Bl
       mismarked: [],
     };
     if (whole !== undefined) {
-      return { ...bare, read: { step: given, faults: new Map(), blobs }, whole };
+      return { ...bare, read: { step: given, faults: new Map(), position, blobs, ids }, whole };
     }
 
-    const read: Read = { ...heldStep(held, given, stepAt), blobs };
+    const read: Read = { ...heldStep(held, given, stepAt), position, blobs, ids };
     const rules: Out = [];
 
     return { ...bare, read, step: read.step, rules, ...checkStep(rules, read, stepAt) };

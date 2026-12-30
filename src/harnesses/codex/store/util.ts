@@ -21,16 +21,26 @@ import { isMissing, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { encodable, type SessionDocument } from "../../contract/records.ts";
 import {
+  type ActionIdField,
+  type ActionRule,
   type AdditionalToolsItem,
+  type AgentMessageItem,
   ARCHIVED_SESSIONS_DIR,
+  type CallItem,
   type ConfigurationUpdateItem,
   type ContextLine,
+  ITEM_KINDS,
+  type ItemKindRule,
+  type KnownWebSearchAction,
+  LOCAL_SHELL_ACTION_KEYS,
+  type PairKind,
   type ResponseItem,
   ROLLOUT_FILE_NAME,
   SESSIONS_DIR,
   type SessionMetaLine,
   type TokenUsage,
   type TrajectoryExtension,
+  WEB_SEARCH_KEYS_BY_TYPE,
 } from "../harness/records.ts";
 
 const EXIT_CODE_LINE = /^Process exited with code (?<code>-?\d+)$/m;
@@ -59,16 +69,11 @@ const UUID_HEX_LENGTH = 32;
 // same four. The `uuid` library's validate and parse take the hyphenated form alone, so it cannot read them.
 const URN_PREFIX = "urn:uuid:";
 
-/** Whether an item type is a bare item of the harness's, which no part expresses: the tools declaration, and the reasoning effort update; the reader gives each a step of its own. */
-export function isBareItemKind(type: unknown): type is "additional_tools" | "configuration_update" {
-  return type === "additional_tools" || type === "configuration_update";
-}
-
-/** Whether a stored item is a bare item of the harness's (`isBareItemKind`), narrowed to its two kinds. */
+/** Whether a stored item is a control of the harness's (a `control` in ITEM_KINDS), which the reader gives a bare step: the tools declaration, the reasoning effort update, an agent message. */
 export function isBareItem(
   item: ResponseItem,
-): item is AdditionalToolsItem | ConfigurationUpdateItem {
-  return isBareItemKind(item.type);
+): item is AdditionalToolsItem | ConfigurationUpdateItem | AgentMessageItem {
+  return kindOf(item.type)?.side === "control";
 }
 
 /** The holder's data under the verbatim namespace, typed as the caller knows it; absent when it kept none. */
@@ -119,6 +124,118 @@ export function exitedNonZero(output: string): boolean {
   const code = EXIT_CODE_LINE.exec(output)?.groups?.code;
 
   return code !== undefined && Number(code) !== 0;
+}
+
+/** The rule ITEM_KINDS gives an item type, none for a type the plug-in has no shape for. */
+export function kindOf(type: unknown): ItemKindRule | undefined {
+  return typeof type === "string"
+    ? (ITEM_KINDS as Readonly<Record<string, ItemKindRule>>)[type]
+    : undefined;
+}
+
+/** The rule of an item type the reader makes an action of (ITEM_KINDS), none for another type. */
+export function actionRuleOf(type: unknown): ActionRule | undefined {
+  const rule = kindOf(type);
+
+  return rule?.form === "action" ? rule : undefined;
+}
+
+/** Whether an item type is a call's: a response item of the `action` form, whose output, where one exists, the action carries. */
+export function isCallKind(type: unknown): type is CallItem["type"] {
+  return actionRuleOf(type) !== undefined;
+}
+
+/** The field a call item's action id is read from (ITEM_KINDS `actionId`): the first that holds a string, none when none does. */
+export function actionIdField(item: JsonObject): ActionIdField | undefined {
+  return actionRuleOf(item.type)?.actionId.find((field) => typeof item[field] === "string");
+}
+
+/** The id a call item's action takes, the one rule the reader and the writer share: the value of the field actionIdField names. */
+export function callIdOf(item: JsonObject): string | undefined {
+  const field = actionIdField(item);
+
+  return field === undefined ? undefined : (item[field] as string);
+}
+
+/** Whether a kept call item writes its id from the action's: the reader named the action by the item's own id. */
+export function idWrittenFromAction(item: JsonObject): boolean {
+  return actionIdField(item) === "id";
+}
+
+/** The key an output pairs with its call by, as Codex's `PairKey` has it: the pair kind and the call id. */
+export interface PairKey {
+  readonly kind: PairKind;
+  readonly id: string;
+}
+
+/** What answers a call item, as `call_key` in `normalize.rs` keys it: its pair kind under its `call_id` when that is a string; none for a kind nothing answers or a call Codex wrote with a null call id. */
+export function pairKeyOf(item: JsonObject): PairKey | undefined {
+  const rule = kindOf(item.type);
+  const kind = rule?.side === "message" || rule?.side === "control" ? undefined : rule?.pairs;
+
+  return kind !== undefined && typeof item.call_id === "string"
+    ? { kind, id: item.call_id }
+    : undefined;
+}
+
+/** Whether an output of a pairing answers a call the reader reads as an ATIF action (ITEM_KINDS): a function or custom output does, a search output answers a carried call. */
+export function pairAnswersAction(pairs: PairKind): boolean {
+  return Object.values(ITEM_KINDS).some(
+    (rule) => rule.side === "response" && rule.form === "action" && rule.pairs === pairs,
+  );
+}
+
+/**
+ * What the reader makes of a search output among the items of the response before it (`before`, the ones the
+ * stream or the record has placed so far), the one classifier the reader, the planner and the writer share:
+ * `carried` when the provider ran it (`execution` server, which `orphan_outputs` in `normalize.rs` leaves alone)
+ * or no call id pairs it, one more item of the response; `paired` when a tool search call before it carries its
+ * call id (`PairKey::Search`), the response's end as a call's output is; `unmatched` when its call id names no
+ * such call, which the reader refuses. None for another kind.
+ */
+export function searchOutputReading(
+  item: JsonObject,
+  before: readonly { readonly item: JsonObject }[],
+): "carried" | "paired" | "unmatched" | undefined {
+  const rule = kindOf(item.type);
+  if (rule?.side !== "output" || rule.pairs !== "search") return undefined;
+
+  const key = item.execution === "server" ? undefined : pairKeyOf(item);
+  if (key === undefined) return "carried";
+
+  const called = before.some((own) => {
+    const call = pairKeyOf(own.item);
+
+    return (
+      kindOf(own.item.type)?.side === "response" && call?.kind === "search" && call.id === key.id
+    );
+  });
+
+  return called ? "paired" : "unmatched";
+}
+
+/** The kinds whose action object the reader reads into the arguments on declared keys alone. */
+export type ActionKind = "local_shell_call" | "web_search_call";
+
+/**
+ * The keys of a call item's action the reader reads into the ATIF arguments, the one rule the reader and the
+ * writer share: a local shell call's exec keys; a web search's by its action's type, the type alone for one the
+ * pinned source does not name.
+ */
+export function actionKeysOf(kind: ActionKind, action: JsonObject): readonly string[] {
+  if (kind === "local_shell_call") return LOCAL_SHELL_ACTION_KEYS;
+
+  return WEB_SEARCH_KEYS_BY_TYPE[action.type as KnownWebSearchAction["type"]] ?? ["type"];
+}
+
+/**
+ * Every key any variant of a call kind's action declares: what the writer takes out of a kept action before the
+ * arguments render it anew, so a key one variant declares never rides into another as a retained extra.
+ */
+export function declaredActionKeys(kind: ActionKind): readonly string[] {
+  if (kind === "local_shell_call") return LOCAL_SHELL_ACTION_KEYS;
+
+  return [...new Set(Object.values(WEB_SEARCH_KEYS_BY_TYPE).flat())];
 }
 
 /**

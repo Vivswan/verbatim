@@ -2,8 +2,11 @@
 // writer builds; a kind missing from the set would leave the writer with nothing to clone; and the harness's
 // own block standing in for the person's message would give fresh user turns the wrong passthrough.
 import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
+import { readRollout } from "../../../../src/harnesses/codex/store/rollout.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const FILES = {
@@ -104,4 +107,39 @@ test("the person's own message outranks the harness's block as the user message 
     "user.text",
   ]);
   expect(user.metadata.retained_source).toBeDefined();
+});
+
+// An exemplar is cloned into rollouts this plug-in reads, so emptying must leave a line of the verified shape: a
+// reasoning item's null `content` or `encrypted_content` stays null (a list in its place is out of shape), and a
+// local shell or web search `action` keeps its `type` with its leaves emptied (an empty object is no action).
+// The response items are read under the fixture's own header: a blanked identity the schema holds to a UUID
+// pattern (the header's id, a thread id) is the writer's to fill, not a shape the reader takes as blanked.
+test("the extracted response items of the local shell and web search fixtures stay lines the rollout reader accepts, nulls and action types kept", async () => {
+  const paths = [join(FIXTURES, "web-search.jsonl"), join(FIXTURES, "local-shell.jsonl")];
+  const found = await exemplars({ sessionId: FILES.sessionId, paths });
+  const [header] = readFileSync(paths[0] as string, "utf8").split("\n");
+  const body = Object.entries(found)
+    .filter(([key]) => key.startsWith("response_item."))
+    .map(([, line]) => JSON.stringify(line));
+
+  expect(found["response_item.reasoning"]).toMatchObject({
+    payload: { content: [], encrypted_content: null },
+  });
+  expect(found["response_item.local_shell_call"]).toMatchObject({
+    payload: { call_id: "", action: { type: "exec", command: [], timeout_ms: null } },
+  });
+  expect(found["response_item.web_search_call"]).toMatchObject({
+    payload: { action: { type: "search", query: "" } },
+  });
+
+  const directory = mkdtempSync(join(tmpdir(), "verbatim-codex-exemplars-"));
+  try {
+    const path = join(directory, "rollout.jsonl");
+    writeFileSync(path, `${[header, ...body].join("\n")}\n`);
+    const rollout = await readRollout(path);
+
+    expect(rollout.lines.length).toBe(body.length);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

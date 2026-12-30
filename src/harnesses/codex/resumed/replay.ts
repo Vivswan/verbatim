@@ -86,14 +86,10 @@ const REBUILT_DEVELOPER_MARKERS: readonly (readonly [string, string])[] = [
   MODEL_SWITCH_MARKERS,
   ["<persistent_mode>", "</persistent_mode>"],
 ];
-// The call kinds the replay pairs (`call_key` and `output_key`, normalize.rs L28-56): the writer's two
-// (OUTPUT_KIND_BY_CALL), a local shell call answered as a function call, a tool search as its own kind.
-const PAIR_BY_CALL: Readonly<Record<string, Pair>> = {
-  function_call: { pair: "function", ...OUTPUT_KIND_BY_CALL.function_call },
-  custom_tool_call: { pair: "custom", ...OUTPUT_KIND_BY_CALL.custom_tool_call },
-  local_shell_call: { pair: "function", ...OUTPUT_KIND_BY_CALL.function_call },
-  tool_search_call: { pair: "search", kind: "tool_search_output", prefix: "tso" },
-};
+// The call kinds the replay pairs (`call_key` and `output_key`, normalize.rs L28-56): the writer's one table
+// (OUTPUT_KIND_BY_CALL, read off ITEM_KINDS), a local shell call answered as a function call, a tool search as
+// its own kind.
+const PAIR_BY_CALL: Readonly<Record<string, Pair>> = OUTPUT_KIND_BY_CALL;
 const PAIR_BY_OUTPUT: ReadonlyMap<string, CallKind> = new Map(
   Object.values(PAIR_BY_CALL).map((entry) => [entry.kind, entry.pair]),
 );

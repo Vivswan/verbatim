@@ -134,15 +134,59 @@ const ITEM_METADATA_LEAVES: readonly string[] = [
   ),
 ];
 
+/** What fills a field: written as read with its line or item, given by the trajectory, taken from the profile's exemplar for a fresh line, or given by the placement. */
+type Filled = "kept" | "trajectory" | "exemplar" | "target";
+
+// The fields of an item, filled the same on a response_item line and in a compaction's replacement history.
+const ITEM_CONTENT_FIELDS: Readonly<Record<string, Filled>> = {
+  type: "trajectory",
+  role: "trajectory",
+  status: "kept",
+  content: "trajectory",
+  "content.type": "trajectory",
+  "content.text": "trajectory",
+  "content.image_url": "trajectory",
+  name: "trajectory",
+  arguments: "trajectory",
+  output: "trajectory",
+  "output.type": "trajectory",
+  "output.text": "trajectory",
+  "output.image_url": "trajectory",
+  input: "trajectory",
+  summary: "trajectory",
+  "summary.type": "trajectory",
+  "summary.text": "trajectory",
+  encrypted_content: "trajectory",
+  tools: "kept",
+  action: "trajectory",
+  "action.type": "trajectory",
+  "action.command": "trajectory",
+  "action.timeout_ms": "trajectory",
+  "action.working_directory": "trajectory",
+  "action.env": "trajectory",
+  "action.env.*": "trajectory",
+  "action.user": "trajectory",
+  "action.query": "trajectory",
+  "action.queries": "trajectory",
+  "action.url": "trajectory",
+  "action.pattern": "trajectory",
+  execution: "kept",
+  revised_prompt: "kept",
+  result: "kept",
+  reasoning: "kept",
+  "reasoning.effort": "kept",
+  author: "kept",
+  recipient: "kept",
+  "content.encrypted_content": "kept",
+};
+
 /**
  * Every other field of the census, each with what fills it: `kept` for a field written as read with its line or
  * item, `trajectory` for one the trajectory gives, `exemplar` for one a fresh line takes from the profile, `target`
  * for one the placement gives. With DERIVED_FIELDS and VERBATIM_FIELDS this names every property path of
  * rollout.schema.json; the roster test holds the three to the census both ways.
  */
-export const CONTENT_FIELDS: Readonly<
-  Record<string, "kept" | "trajectory" | "exemplar" | "target">
-> = {
+export const CONTENT_FIELDS: Readonly<Record<string, Filled>> = {
   session_meta: "trajectory",
   turn_context: "trajectory",
   world_state: "kept",
@@ -192,27 +236,6 @@ export const CONTENT_FIELDS: Readonly<
   "turn_context.realtime_active": "exemplar",
   "world_state.full": "kept",
   "world_state.state": "kept",
-  "response_item.type": "trajectory",
-  "response_item.role": "trajectory",
-  "response_item.status": "kept",
-  "response_item.content": "trajectory",
-  "response_item.content.type": "trajectory",
-  "response_item.content.text": "trajectory",
-  "response_item.content.image_url": "trajectory",
-  "response_item.name": "trajectory",
-  "response_item.arguments": "trajectory",
-  "response_item.output": "trajectory",
-  "response_item.output.type": "trajectory",
-  "response_item.output.text": "trajectory",
-  "response_item.output.image_url": "trajectory",
-  "response_item.input": "trajectory",
-  "response_item.summary": "trajectory",
-  "response_item.summary.type": "trajectory",
-  "response_item.summary.text": "trajectory",
-  "response_item.encrypted_content": "trajectory",
-  "response_item.tools": "kept",
-  "response_item.reasoning": "kept",
-  "response_item.reasoning.effort": "kept",
   "response_item.metadata.client_authored": "kept",
   "compacted.replacement_history_metadata.client_authored": "kept",
   "compacted.replacement_history_metadata.retained_source": "kept",
@@ -256,27 +279,12 @@ export const CONTENT_FIELDS: Readonly<
   "token_usage_record.thread_token_usage.output_tokens": "trajectory",
   "token_usage_record.thread_token_usage.reasoning_output_tokens": "trajectory",
   "compacted.message": "trajectory",
-  "compacted.replacement_history.type": "trajectory",
-  "compacted.replacement_history.role": "trajectory",
-  "compacted.replacement_history.status": "kept",
-  "compacted.replacement_history.tools": "kept",
-  "compacted.replacement_history.reasoning": "kept",
-  "compacted.replacement_history.reasoning.effort": "kept",
-  "compacted.replacement_history.content": "trajectory",
-  "compacted.replacement_history.content.type": "trajectory",
-  "compacted.replacement_history.content.text": "trajectory",
-  "compacted.replacement_history.content.image_url": "trajectory",
-  "compacted.replacement_history.name": "trajectory",
-  "compacted.replacement_history.arguments": "trajectory",
-  "compacted.replacement_history.output": "trajectory",
-  "compacted.replacement_history.output.type": "trajectory",
-  "compacted.replacement_history.output.text": "trajectory",
-  "compacted.replacement_history.output.image_url": "trajectory",
-  "compacted.replacement_history.input": "trajectory",
-  "compacted.replacement_history.summary": "trajectory",
-  "compacted.replacement_history.summary.type": "trajectory",
-  "compacted.replacement_history.summary.text": "trajectory",
-  "compacted.replacement_history.encrypted_content": "trajectory",
+  ...Object.fromEntries(
+    Object.entries(ITEM_CONTENT_FIELDS).flatMap(([field, filled]) => [
+      [`response_item.${field}`, filled],
+      [`compacted.replacement_history.${field}`, filled],
+    ]),
+  ),
   ...Object.fromEntries(
     [...ITEM_METADATA_FIELDS, ...ITEM_METADATA_LEAVES].flatMap((field) => [
       [`response_item.metadata.${field}`, "kept"],

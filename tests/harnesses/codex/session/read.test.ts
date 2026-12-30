@@ -375,6 +375,258 @@ test("a reasoning item is a reasoning part with its signature; a custom tool cal
   expect(texts(steps[4])).toEqual(["Patched."]);
 });
 
+test("a local shell call is an action named local_shell with the exec action as its arguments, answered by the function_call_output of its call id; the reasoning item's null content reads as a summary", async () => {
+  const { steps } = await readFixture("local-shell.jsonl");
+  const response = steps[3];
+  const [reasoning, marker] = response?.content ?? [];
+  const [action] = response?.actions ?? [];
+
+  expect(steps.map((step) => step.source)).toEqual(["system", "system", "user", "agent", "agent"]);
+  expect(reasoning).toEqual({
+    type: "reasoning",
+    reasoning: {
+      text: "**Listing the files**",
+      summarized: true,
+      signature: "ZXhhbXBsZS1zaWduYXR1cmU=",
+    },
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 0 } },
+  });
+  expect(marker).toEqual({ type: "action", action_id: "call_1" });
+  expect(action).toEqual({
+    action_id: "call_1",
+    name: "local_shell",
+    arguments: {
+      type: "exec",
+      command: ["bash", "-lc", "ls"],
+      timeout_ms: null,
+      working_directory: null,
+      env: null,
+      user: null,
+    },
+    output: [{ type: "text", text: "notes.txt\n" }],
+    start_time: "2026-03-04T17:00:01.100Z",
+    end_time: "2026-03-04T17:00:01.300Z",
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        item: 1,
+        output: expect.objectContaining({
+          item: expect.objectContaining({ type: "function_call_output", call_id: "call_1" }),
+        }),
+      },
+    },
+  });
+  expect(response?.metrics?.response_id).toBe("resp_0001");
+  expect(ext<StepExtension>(response).items.map((kept) => kept.item.type)).toEqual([
+    "reasoning",
+    "local_shell_call",
+  ]);
+  expect(texts(steps[4])).toEqual(["One file: notes.txt."]);
+});
+
+// The serializer writes a reasoning item's `encrypted_content` as null when the provider gave none (an Option
+// with no skip on that variant alone), which reads as no signature.
+test("a web search call is an action named web_search with its action as the arguments by variant, never an output or an end; the reasoning item's content array reads as the text and its null signature as none", async () => {
+  const { steps } = await readFixture("web-search.jsonl");
+  const response = steps[3];
+  const [reasoning, first, second, third, answer] = response?.content ?? [];
+
+  expect(steps.map((step) => step.source)).toEqual(["system", "system", "user", "agent"]);
+  expect((reasoning as { reasoning: unknown }).reasoning).toEqual({
+    text: "Searching, then opening the page.",
+  });
+  expect([first, second, third]).toEqual([
+    { type: "action", action_id: "ws_0001" },
+    { type: "action", action_id: "ws_0002" },
+    { type: "action", action_id: "ws_0003" },
+  ]);
+  expect((answer as TextPart).text).toBe("The rollout is JSON Lines, one item per line.");
+  expect(response?.actions).toEqual([
+    {
+      action_id: "ws_0001",
+      name: "web_search",
+      arguments: { type: "search", query: "codex rollout jsonl" },
+      start_time: "2026-03-04T18:00:01.100Z",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 1 } },
+    },
+    {
+      action_id: "ws_0002",
+      name: "web_search",
+      arguments: { type: "open_page", url: "https://example.com/rollout" },
+      start_time: "2026-03-04T18:00:01.200Z",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 2 } },
+    },
+    {
+      action_id: "ws_0003",
+      name: "web_search",
+      arguments: { type: "find_in_page", url: "https://example.com/rollout", pattern: "ordinal" },
+      start_time: "2026-03-04T18:00:01.300Z",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 3 } },
+    },
+  ]);
+  expect(response?.metrics?.response_id).toBe("resp_0001");
+});
+
+// Codex pairs a tool search with its output by a present call_id alone and leaves every provider-run search
+// output (execution server, whatever its id) out of its orphan removal (`normalize.rs`), so such an output is
+// one more item of the response, not its end; an output the harness ran with a call id no call carries is one the
+// reader refuses, as it refuses a function output no call made.
+test("a provider-run tool search output rides on the open response without closing it, whatever its call id; a harness-run one with a call id and no call is refused", async () => {
+  const line = (ordinal: number, payload: string) =>
+    `{"timestamp":"2026-03-04T09:00:0${ordinal}.000Z","ordinal":${ordinal},"type":"response_item","payload":${payload},"metadata":{"history_sequence":${ordinal},"sampled_through_sequence":1,"client_authored":false}}`;
+  const search =
+    '{"type":"tool_search_call","id":"tsc_1","call_id":null,"status":"completed","execution":"server","arguments":{"query":"image"}}';
+  const served =
+    '{"type":"tool_search_output","id":"tso_1","call_id":null,"status":"completed","execution":"server","tools":[]}';
+  const answer =
+    '{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Found one."}]}';
+  const hosted = await readLines([
+    META_LINE,
+    USER_LINE,
+    line(2, search),
+    line(3, served),
+    line(4, answer),
+  ]);
+  const steps = hosted.trajectory.trajectories[0]?.steps ?? [];
+
+  expect(steps.map((step) => step.source)).toEqual(["user", "agent"]);
+  expect(ext<StepExtension>(steps[1]).items.map((kept) => kept.item.type)).toEqual([
+    "tool_search_call",
+    "tool_search_output",
+    "message",
+  ]);
+  expect(texts(steps[1])).toEqual(["Found one."]);
+
+  const stray = served.replace('"call_id":null', '"call_id":"call_9"');
+  const hostedStray = await readLines([
+    META_LINE,
+    USER_LINE,
+    line(2, search),
+    line(3, stray),
+    line(4, answer),
+  ]);
+  expect(
+    ext<StepExtension>(hostedStray.trajectory.trajectories[0]?.steps[1]).items.map(
+      (kept) => kept.item.type,
+    ),
+  ).toEqual(["tool_search_call", "tool_search_output", "message"]);
+
+  // A provider-run output is a response item like any other of the model's: after a counted response it opens
+  // the next, as the writer plans it.
+  const usage =
+    '{"timestamp":"2026-03-04T09:00:02.500Z","ordinal":3,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-000000000009","turn_id":"t","session_id":"00000000-0000-4000-8000-000000000009","root_turn_id":"t","response_id":"resp_1","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}';
+  const opened = await readLines([
+    META_LINE,
+    USER_LINE,
+    line(2, search),
+    usage,
+    line(4, served),
+    line(5, answer),
+  ]);
+  expect(
+    opened.trajectory.trajectories[0]?.steps.map((step) =>
+      ext<StepExtension>(step)?.items.map((kept) => kept.item.type),
+    ),
+  ).toEqual([["message"], ["tool_search_call"], ["tool_search_output", "message"]]);
+
+  const client = stray.replace('"execution":"server"', '"execution":"client"');
+  expect(await refusalOf([META_LINE, USER_LINE, line(2, search), line(3, client)])).toContain(
+    'a tool search output for call "call_9", which no open response made',
+  );
+});
+
+// Codex pairs an output with its call by the output's kind and the call id (`PairKey` in `normalize.rs`): a
+// function output answers a function call or a local shell call under that call id, never a call whose own id
+// happens to match, and a local shell call written with a null call_id is answered by nothing.
+test("a function output pairs by call id, never by an item id: one naming a null-call_id local shell call's item id is an output no call made", async () => {
+  const call =
+    '{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"local_shell_call","id":"call_1","call_id":null,"status":"completed","action":{"type":"exec","command":["ls"],"timeout_ms":null,"working_directory":null,"env":null,"user":null}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}';
+  const output =
+    '{"timestamp":"2026-03-04T09:00:02.000Z","ordinal":3,"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"x"},"metadata":{"history_sequence":3,"sampled_through_sequence":1,"client_authored":false}}';
+
+  expect(await refusalOf([META_LINE, USER_LINE, call, output])).toContain(
+    'an output for call "call_1", which no open response made',
+  );
+});
+
+// The kinds Codex 0.179.0 persists that have no ATIF form ride on the record of the step they fall in, no part
+// or action made of them: a configuration_update and an agent_message as bare steps of the harness's, a tool
+// search pair and the model's image generation and compaction items on the response, the output closing it.
+test("the carried kinds read with no part or action: two bare system steps, then a response the tool search output closes, then the response holding the rest", async () => {
+  const { steps } = await readFixture("carried-items.jsonl");
+  const kindsOf = (step: Step | undefined) =>
+    ext<StepExtension>(step)?.items.map((kept) => kept.item.type);
+
+  expect(steps.map((step) => step.source)).toEqual([
+    "system",
+    "system",
+    "user",
+    "system",
+    "system",
+    "agent",
+    "agent",
+  ]);
+  expect(kindsOf(steps[3])).toEqual(["configuration_update"]);
+  expect(kindsOf(steps[4])).toEqual(["agent_message"]);
+  expect([steps[3]?.content, steps[4]?.content]).toEqual([undefined, undefined]);
+  expect(kindsOf(steps[5])).toEqual(["tool_search_call", "tool_search_output"]);
+  expect([steps[5]?.content, steps[5]?.actions]).toEqual([undefined, undefined]);
+  expect(steps[5]?.metrics?.response_id).toBe("resp_0001");
+  expect(kindsOf(steps[6])).toEqual([
+    "image_generation_call",
+    "compaction",
+    "context_compaction",
+    "message",
+  ]);
+  expect(texts(steps[6])).toEqual(["Drew the square."]);
+  expect(steps[6]?.content?.map((part) => ext<PartExtension>(part))).toEqual([{ item: 3 }]);
+  expect(steps[6]?.metrics?.response_id).toBe("resp_0002");
+});
+
+// Codex 0.179.0 records a local shell call and makes no tool call of it (measured: the turn ends without an
+// output; the next request carries an aborted function output the rollout never holds), so the measured shape is
+// an action with no output and no end; a call_id Codex wrote as null leaves the item's own id to name the action.
+test("a local shell call without an output is an action with no end; under a null call_id its item id names the action, and with neither it is refused by path", async () => {
+  const call = (ids: string) =>
+    `{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"local_shell_call",${ids}"status":"completed","action":{"type":"exec","command":["bash","-lc","ls"],"timeout_ms":null,"working_directory":null,"env":null,"user":null}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}`;
+  const actionsOf = async (ids: string) =>
+    (await readLines([META_LINE, USER_LINE, call(ids)])).trajectory.trajectories[0]?.steps.at(-1)
+      ?.actions;
+
+  expect(await actionsOf('"id":"lsh_1","call_id":"call_1",')).toEqual([
+    {
+      action_id: "call_1",
+      name: "local_shell",
+      arguments: {
+        type: "exec",
+        command: ["bash", "-lc", "ls"],
+        timeout_ms: null,
+        working_directory: null,
+        env: null,
+        user: null,
+      },
+      start_time: "2026-03-04T09:00:01.000Z",
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 0 } },
+    },
+  ]);
+  expect((await actionsOf('"id":"lsh_1","call_id":null,'))?.map((a) => a.action_id)).toEqual([
+    "lsh_1",
+  ]);
+  expect(await refusalOf([META_LINE, USER_LINE, call('"call_id":null,')])).toContain(
+    "a local_shell_call with no string in call_id or id, so nothing names its action",
+  );
+});
+
+// Codex's `WebSearchCall.id` is an `Option` it leaves out when none, and the schema reads the item without one;
+// the item's id alone names the action, so one without it meets the refusal a local shell call with no id meets.
+test("a web search call without an id is refused by name, as a local shell call with nothing naming its action is", async () => {
+  const search =
+    '{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{"type":"search","query":"codex"}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}';
+
+  expect(await refusalOf([META_LINE, USER_LINE, search])).toContain(
+    "a web_search_call with no string in id, so nothing names its action",
+  );
+});
+
 test("arguments the model wrote as something other than an object read as none, the text kept beside", async () => {
   const { steps } = await readFixture("raw-arguments.jsonl");
   const [action] = steps[3]?.actions ?? [];
@@ -666,17 +918,17 @@ const REFUSALS: readonly {
     name: "a compaction whose kept history holds an item of an unknown kind",
     lines: [
       META_LINE,
-      '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"m","window_id":"w","window_number":1,"replacement_history":[{"type":"web_search_call"}]}}',
+      '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"m","window_id":"w","window_number":1,"replacement_history":[{"type":"compaction_trigger"}]}}',
     ],
-    why: 'payload.replacement_history.0 has a type this plug-in has no shape for: "web_search_call"',
+    why: 'payload.replacement_history.0 has a type this plug-in has no shape for: "compaction_trigger"',
   },
   {
     name: "an item type this plug-in has no shape for",
     lines: [
       META_LINE,
-      USER_LINE.replace('"type":"message","role":"user"', '"type":"web_search_call"'),
+      USER_LINE.replace('"type":"message","role":"user"', '"type":"compaction_trigger"'),
     ],
-    why: 'payload has a type this plug-in has no shape for: "web_search_call"',
+    why: 'payload has a type this plug-in has no shape for: "compaction_trigger"',
   },
   {
     name: "a message whose content is not a list",
@@ -756,9 +1008,9 @@ const REFUSALS: readonly {
     name: "another version's line out of shape, that version and the verified one named",
     lines: [
       META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.178.0"'),
-      USER_LINE.replace('"type":"message","role":"user"', '"type":"web_search_call"'),
+      USER_LINE.replace('"type":"message","role":"user"', '"type":"compaction_trigger"'),
     ],
-    why: `payload has a type this plug-in has no shape for: "web_search_call"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
+    why: `payload has a type this plug-in has no shape for: "compaction_trigger"; written by 0.178.0; this plug-in is verified at ${CODEX_VERSION}`,
   },
   {
     name: "a turn context without a model",

@@ -73,6 +73,9 @@ export const ROLLOUTS = [
   "lite.jsonl",
   "legacy.jsonl",
   "openai.jsonl",
+  "local-shell.jsonl",
+  "web-search.jsonl",
+  "carried-items.jsonl",
 ];
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /**

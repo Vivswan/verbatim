@@ -20,12 +20,32 @@ const CONTENT_KEYS: Readonly<Record<string, readonly string[]>> = {
   custom_tool_call: ["input"],
   custom_tool_call_output: ["output"],
   reasoning: ["summary", "content", "encrypted_content"],
+  local_shell_call: ["action", "encrypted_content"],
+  web_search_call: ["action", "encrypted_content"],
+  tool_search_call: ["arguments", "encrypted_content"],
+  tool_search_output: ["tools"],
+  image_generation_call: ["revised_prompt", "result", "encrypted_content"],
+  compaction: ["encrypted_content"],
+  context_compaction: ["encrypted_content"],
+  agent_message: ["content"],
   compacted: ["message", "replacement_history", "replacement_history_metadata"],
 };
 const MESSAGE_KEY = /^response_item\.message\./;
 
+// A content value emptied to the shape the schema reads: a null stays null (a reasoning item's `content` or
+// `encrypted_content`, a search call's `arguments`), an object keeps its `type` word and empties the rest (a
+// local shell or web search `action` stays an action of its type), a string, a number, a list empties.
 function emptied(value: JsonValue): JsonValue {
-  return typeof value === "string" ? "" : [];
+  if (value === null) return null;
+  if (typeof value === "string") return "";
+  if (typeof value === "number") return 0;
+  if (Array.isArray(value)) return [];
+
+  return isJsonObject(value)
+    ? Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => [key, key === "type" ? entry : emptied(entry)]),
+      )
+    : value;
 }
 
 function blank(value: JsonValue): JsonValue {

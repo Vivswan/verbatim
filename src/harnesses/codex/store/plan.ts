@@ -7,6 +7,7 @@
 // reader will make of it, and the differential compares against it, so no second model of the placement exists.
 
 import { isDeepStrictEqual } from "node:util";
+import { partition } from "es-toolkit";
 import { markedContent } from "../../../atif/document/model.ts";
 import type {
   Action,
@@ -44,7 +45,9 @@ import {
   type PlacedLine,
   tailsOf,
 } from "./ordinals.ts";
-import { extensionOf, imageSourceOf } from "./util.ts";
+import { extensionOf, imageSourceOf, isCallKind, kindOf, searchOutputReading } from "./util.ts";
+
+export { isCallKind };
 
 const USER_ROLE_KINDS: ReadonlySet<InjectedKind> = new Set(["agents_md", "environment_context"]);
 const TEXT_PART_TYPES: ReadonlySet<string> = new Set(["input_text", "output_text"]);
@@ -69,8 +72,9 @@ export interface PlannedPart {
 
 /**
  * One item a step writes, before rendering: a message of the step's role from a run of parts (none for a kept
- * message no part expresses, kept under its id), a reasoning item, a call, a kept item written as read (an
- * additional_tools item), or the output of a call; `kept` is the kept item it renders from, when one.
+ * message no part expresses, kept under its id), a reasoning item, a call, a kept item written as read (a
+ * harness control, or a kind of the model's carried with no part), or the output of a call; `kept` is the kept
+ * item it renders from, when one.
  */
 export type ItemSlot =
   | {
@@ -81,13 +85,22 @@ export type ItemSlot =
     }
   | { readonly kind: "reasoning"; readonly kept?: number; readonly part: ReasoningPart }
   | { readonly kind: "call"; readonly kept?: number; readonly action: Action }
-  | { readonly kind: "bare"; readonly kept: number }
-  | { readonly kind: "output"; readonly action: Action };
+  | { readonly kind: "bare"; readonly kept: number; readonly reads: BareReading }
+  | { readonly kind: "output"; readonly action: Action; readonly call: number };
 
 /**
- * A step's items: the response's own, then the outputs of the calls it made (kept ones in their file order, fresh
- * ones after in the calls' order), and whether every kept line of the step (its items, its usage record, its
- * outputs) still stands in its file order, so the writer may place them at their recorded ordinals.
+ * What the reader makes of a kept item written as read: a `control` of the harness's (ITEM_KINDS) is a bare
+ * step and closes the open response; an `answer` (a tool search output paired with its call, searchOutputReading)
+ * ends the response as an output does and is placed among the outputs; a `carried` item of the model's is one
+ * more item of the response.
+ */
+export type BareReading = "control" | "answer" | "carried";
+
+/**
+ * A step's items: the response's own, then its outputs (the calls' outputs and the tool search outputs it
+ * carries, kept ones in their file order, fresh ones after in the calls' order), and whether every kept line of
+ * the step (its items, its usage record, its outputs) still stands in its file order, so the writer may place
+ * them at their recorded ordinals.
  */
 export interface StepPlan {
   readonly items: readonly ItemSlot[];
@@ -177,11 +190,6 @@ export function messageRole(step: Step): MessageRole {
 /** A text or an image, the parts a message item carries. */
 export function isMessagePart(part: ContentPart): part is MessagePart {
   return part.type === "text" || part.type === "image";
-}
-
-/** Whether an item type is a call's: the two call item kinds, whose outputs the call's action carries. */
-export function isCallKind(type: unknown): type is "function_call" | "custom_tool_call" {
-  return type === "function_call" || type === "custom_tool_call";
 }
 
 /**
@@ -399,25 +407,38 @@ function partSlot(
   return callSlot(kept, action);
 }
 
-// What a kept item no part expresses goes back as: a bare item (additional_tools) as read; a message that was
-// empty as read in the model's response (no part could express either), or a message when the step writes no
-// other item, under its id with no content; nothing for a kind a part would have expressed.
+// What a kept item no part expresses goes back as: a bare item (a harness control, or a kind of the model's the
+// reader carries with no part) as read; a message that was empty as read in the model's response (no part could
+// express either), or a message when the step writes no other item, under its id with no content; nothing for a
+// kind a part would have expressed.
 function unexpressedSlot(
   index: number,
-  own: KeptItem,
+  kept: readonly KeptItem[],
   role: MessageRole,
   alone: boolean,
 ): ItemSlot | undefined {
+  const own = kept[index] as KeptItem;
   const { type } = own.item;
   const message = type === "message";
   const content = message || type === "reasoning" || isCallKind(type);
   if (content !== message) return undefined;
-  if (!message) return { kind: "bare", kept: index };
+  if (!message) return { kind: "bare", kept: index, reads: bareReadingOf(kept, index) };
 
   const empty = Array.isArray(own.item.content) && own.item.content.length === 0;
   if (!alone && (!empty || role !== "assistant")) return undefined;
 
   return { kind: "message", role, kept: index, parts: [] };
+}
+
+// What the reader makes of a kept item written as read (BareReading).
+function bareReadingOf(kept: readonly KeptItem[], index: number): BareReading {
+  if (kindOf(kept[index]?.item.type)?.side === "control") return "control";
+
+  const own = kept[index];
+
+  return own !== undefined && searchOutputReading(own.item, kept.slice(0, index)) === "paired"
+    ? "answer"
+    : "carried";
 }
 
 // A kept item no part expresses keeps its place among the step's kept items.
@@ -428,8 +449,8 @@ function withUnexpressed(
   expressed: ReadonlySet<number>,
 ): ItemSlot[] {
   const alone = items.length === 0;
-  for (const [index, own] of kept.entries()) {
-    const slot = expressed.has(index) ? undefined : unexpressedSlot(index, own, role, alone);
+  for (const index of kept.keys()) {
+    const slot = expressed.has(index) ? undefined : unexpressedSlot(index, kept, role, alone);
     if (slot === undefined) continue;
 
     const at = items.findIndex((built) => {
@@ -459,16 +480,29 @@ export function slotTime(slot: ItemSlot): string | undefined {
   return slot.kind === "output" ? slot.action.end_time : undefined;
 }
 
-// The outputs of a step's answered calls: the kept ones in their file order (tools finish in any order), fresh
-// ones after them in the calls' order.
-function outputSlots(step: Step, items: readonly ItemSlot[]): ItemSlot[] {
-  const answered = items.flatMap((slot): ItemSlot[] =>
+// Whether a bare slot is the output of a tool search the harness ran (an `answer`), which Codex writes after
+// the response's usage record as it writes a call's output, so it is placed among the outputs; a provider's
+// inline search output keeps its place among the items.
+function isCarriedOutput(slot: ItemSlot): boolean {
+  return slot.kind === "bare" && slot.reads === "answer";
+}
+
+// The outputs of a step: its answered calls' (each bound to its call's slot among the items, `call`, so the
+// output answers the item the plan renders for its action, never a kept item that happens to carry its id) and
+// the tool search outputs it carries, the kept ones in their file order (tools finish in any order), fresh ones
+// after them in the calls' order.
+function outputSlots(
+  step: Step,
+  items: readonly ItemSlot[],
+  carried: readonly ItemSlot[],
+): ItemSlot[] {
+  const answered = items.flatMap((slot, call): ItemSlot[] =>
     slot.kind === "call" && slot.action.output !== undefined
-      ? [{ kind: "output", action: slot.action }]
+      ? [{ kind: "output", action: slot.action, call }]
       : [],
   );
   const ordinalOf = (slot: ItemSlot) => slotLine(step, slot)?.ordinal;
-  const kept = answered
+  const kept = [...answered, ...carried]
     .filter((slot) => ordinalOf(slot) !== undefined)
     .toSorted((a, b) => (ordinalOf(a) as number) - (ordinalOf(b) as number));
 
@@ -531,7 +565,8 @@ function expressedSlots(
  * The items of one step that is no compaction, in part order: a run of message parts as the messages it names
  * (each kept identity once), a reasoning part as its item, an action part as its call, a call no part names after
  * them (markedContent); a kept item no part expresses at its kept place; a step with no item at all as one empty
- * message. Then the outputs of its answered calls, and whether its kept lines keep their file order.
+ * message. Then the outputs of its answered calls and the tool search outputs it carries, and whether its kept
+ * lines keep their file order.
  *
  * @throws {Error} a part has no Codex item or names no action, which the walk refuses before anything is built
  */
@@ -539,9 +574,9 @@ export function planItems(step: Step): StepPlan {
   const kept = extensionOf<StepExtension>(step)?.items ?? [];
   const role = messageRole(step);
   const { items, expressed } = expressedSlots(step, kept, role);
-  const all = withUnexpressed(items, kept, role, expressed);
+  const [carried, all] = partition(withUnexpressed(items, kept, role, expressed), isCarriedOutput);
   if (all.length === 0) all.push({ kind: "message", role, parts: [] });
-  const outputs = outputSlots(step, all);
+  const outputs = outputSlots(step, all, carried);
 
   return { items: all, outputs, retainedOrder: retainedOrderOf(step, all, outputs) };
 }
@@ -825,17 +860,20 @@ interface OpenResponse {
   counted: boolean;
 }
 
-// What one planned item does to the reader's open response: an output answers it; a message of the person's or
-// the harness's, or a bare item, closes it; any other item opens a new response after an output or a usage record.
+// What one planned item does to the reader's open response: an output, or a bare item read as an answer,
+// answers it; a message of the person's or the harness's, or a bare control of the harness's, closes it; any other
+// item (a carried item of the model's among them) opens a new response after an output or a usage record.
 function afterItem(open: OpenResponse | undefined, slot: ItemSlot): OpenResponse | undefined {
-  if (slot.kind === "output") {
+  const answers = slot.kind === "output" || (slot.kind === "bare" && slot.reads === "answer");
+  if (answers) {
     if (open !== undefined) open.answered = true;
 
     return open;
   }
-  if (slot.kind === "bare" || (slot.kind === "message" && slot.role !== "assistant")) {
-    return undefined;
-  }
+  const closes =
+    (slot.kind === "bare" && slot.reads === "control") ||
+    (slot.kind === "message" && slot.role !== "assistant");
+  if (closes) return undefined;
 
   return open === undefined || open.answered || open.counted
     ? { answered: false, counted: false }

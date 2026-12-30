@@ -54,6 +54,22 @@ export const DATA_IMAGE_SIZE = "an input_image by data URL reads back with its b
 export const CUSTOM_INPUT = "a custom tool call carries its input text alone";
 export const NO_CUSTOM_INPUT =
   "a custom tool call's input is one string, and this call has none; the item would carry an empty one in its place";
+export const FIXED_CALL_NAME =
+  "a local shell call or a web search call names no tool; the reader names the action after the item's kind, and another name has no field";
+export const NO_EXEC_ACTION =
+  "a local shell call's arguments are its exec action as Codex's LocalShellExecAction reads it, and this call's are not, so the item cannot stand";
+export const WEB_SEARCH_ACTION =
+  "a web search's arguments are its action as Codex's WebSearchAction reads it, and these are not, so the item would carry none";
+export const ACTION_KEYS_ONLY =
+  "a local shell call's or a web search's arguments are the keys its action declares, which alone the reader reads back; this key has no place among them";
+export const WEB_SEARCH_OUTPUT =
+  "a web search call has no output item; its result reaches the model inside the response, so an output has no line";
+export const OUTPUT_KIND =
+  "the retained output item is of another pairing than the call's, or under another call id (Codex pairs a call with its output by kind and call id, PairKey in normalize.rs), so it would read back as an output no call made";
+export const SEARCH_OUTPUT_UNPAIRED =
+  "the retained record holds a tool search output the harness ran whose call id names no tool search call before it on the step, which the reader refuses as an output no open response made";
+export const NO_CALL_ID_OUTPUT =
+  "Codex pairs a local shell call with its output by call_id alone (normalize.rs), and this call was written with none, so an output would be an orphan Codex drops";
 export const CALL_GONE = "names a call that goes whole";
 export const RESPONSE_REASONING =
   "a reasoning item belongs to a response; on another step it would read back as one";
@@ -146,19 +162,13 @@ export const RECORD_KIND =
 export const ITEM_KINDS =
   "the retained record holds an item of a kind the step's kind does not keep, which would read back as a step of its own";
 export const BARE_ITEM_PLACE =
-  "the retained additional_tools or configuration_update item reads back as a bare step of the harness's, so it fits the harness's step with no content alone";
+  "the retained harness item (additional_tools, configuration_update, agent_message) reads back as a bare step of the harness's, so it fits the harness's step with no content alone";
 export const USAGE_ON_TURN =
   "the retained record carries a usage record, which the reader keeps on a response's record alone";
 export const USAGE_ATTACHES =
   "the reader gives a usage line to the response open before it while that response has none, so this kept line, placed inside a response before its usage record, would read back as that response's metrics and model, or split it";
 export const UNSPELLED =
   "holds a value JSON would give back changed (a negative zero, an integer past 2^53 - 1, a lone surrogate), and the record cannot stand without it";
-export const RESPONSE_ITEM_KINDS: readonly unknown[] = [
-  "message",
-  "reasoning",
-  "function_call",
-  "custom_tool_call",
-];
 export const TOKEN_USAGE_RECORD = "token_usage_record";
 
 /** What the rollout has a place for, per record kind; `extensions` means verbatim's namespace alone. */
@@ -223,11 +233,26 @@ export type Out = UnsupportedField[];
 /** The faults of the records heldStep stripped, by the holder as the rules read it. */
 export type Faults = ReadonlyMap<object, string>;
 
-/** What the rules read a step by: the step held, the faults of the records stripped from it, the document's blobs. */
+/**
+ * The item ids the document writes, counted before any step is judged: `retained` how many holders carry each id
+ * as read (kept items, outputs, compaction summaries) and `first` the holder (`<step>:<item>`) that carries it
+ * first in document order, `edited` how many actions write each id the reader did not read (a web search's or
+ * a null-call_id local shell call's action id that differs from its item's), so a call whose written id another
+ * holder carries goes whole in the one pass: an edited call to any other holder, a retained one to the first.
+ */
+export interface IdCensus {
+  readonly retained: ReadonlyMap<string, number>;
+  readonly first: ReadonlyMap<string, string>;
+  readonly edited: ReadonlyMap<string, number>;
+}
+
+/** What the rules read a step by: the step held, the faults of the records stripped from it, the step's position among the trajectory's (the one key the census names its holders by), the document's blobs, and the document's id census. */
 export interface Read {
   readonly step: Step;
   readonly faults: Faults;
+  readonly position: number;
   readonly blobs: Blobs;
+  readonly ids: IdCensus;
 }
 
 /** A step as the rules read it, with the faults of the records stripped from its parts and actions. */

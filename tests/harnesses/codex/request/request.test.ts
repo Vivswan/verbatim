@@ -29,6 +29,7 @@ import {
   slotSite,
   unstableSpan,
 } from "../../../../src/harnesses/codex/request/request.ts";
+import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
@@ -47,8 +48,10 @@ import { withoutOrigins } from "../../../request/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {
   baseStep,
+  FIXTURES,
   inserting,
   keptRecordIndex,
+  linesOf,
   MIRROR_PATH,
   PROFILE,
   readFixtureDocument,
@@ -56,6 +59,7 @@ import {
   withHome,
   withSteps,
   writeInto,
+  writeRollout,
 } from "../harness/fixtures.ts";
 import {
   FRESH_THREAD,
@@ -2943,4 +2947,43 @@ test("a minted id whose first group moved under its prefix is the grammar's own,
   const across = "item msg_01a2c420-0000-7000-8000-000000000002 sent";
 
   expect(ownedThroughout(first, across, variations(first, across), { unstableSpan })).toBe(true);
+});
+
+// Codex sends a stored reasoning item back with `content: null` when the rollout holds the key as null or not at
+// all (both read as a summary-only part), and with the list when it holds one (measured on 0.179.0, GAPS
+// `reasoning-content`); the rollout keeps its own spelling, which the projection alone changes.
+test("a stored reasoning item is sent with content null when the rollout holds null or no content key, and with the list when it holds one", async () => {
+  const reasoningSent = (document: SessionDocument) =>
+    inputOf(
+      deriveRequest(document, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
+    ).filter((item) => item.type === "reasoning");
+  const absent = linesOf(join(FIXTURES, "local-shell.jsonl")).map((line) => {
+    if (line.payload.type !== "reasoning") return line;
+
+    const { content: _dropped, ...payload } = line.payload;
+
+    return { ...line, payload };
+  });
+
+  expect(reasoningSent(await readFixtureDocument("local-shell.jsonl"))).toEqual([
+    expect.objectContaining({ id: "rs_0001", content: null }),
+  ]);
+  expect(reasoningSent(await readFixtureDocument("web-search.jsonl"))).toEqual([
+    expect.objectContaining({
+      id: "rs_0001",
+      content: [{ type: "reasoning_text", text: "Searching, then opening the page." }],
+    }),
+  ]);
+  await withHome(async (home) => {
+    const document = await read(writeRollout(join(home, "absent"), absent));
+    const step = rootTrajectory(document.trajectory).steps[3];
+    const record = step?.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as StepExtension | undefined;
+    const [kept] = record?.items ?? [];
+
+    expect(kept?.item.type).toBe("reasoning");
+    expect(kept?.item).not.toHaveProperty("content");
+    expect(reasoningSent(document)).toEqual([
+      expect.objectContaining({ id: "rs_0001", content: null }),
+    ]);
+  });
 });
