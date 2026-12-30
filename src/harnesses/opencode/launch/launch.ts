@@ -66,6 +66,13 @@ const SERVER_USER = "opencode";
 const SERVER_START_MS = 30000;
 const RUN_MS = 300000;
 const SERVE_ARGS = ["serve", "--hostname", "127.0.0.1", "--port", "0"];
+// The shell's process daemon binds its socket at `<OPENCODE_PTY_SOCKET_DIR>/opencode-pty-<uid>/<32 hex>.sock`, under
+// /tmp whatever TMPDIR says (packages/process-daemon/src/daemon/unix.rs at v2.6.7), so the sandbox's runtime
+// directory names it. A Unix socket path holds 108 bytes on Linux and 104 on macOS, the NUL among them.
+const SOCKET_DIR_VARIABLE = "OPENCODE_PTY_SOCKET_DIR";
+const SOCKET_CHILD_PREFIX = "opencode-pty-";
+const SOCKET_FILE_LENGTH = 32 + ".sock".length;
+const SOCKET_PATH_LIMIT = (process.platform === "darwin" ? 104 : 108) - 1;
 
 interface Server {
   readonly url: string;
@@ -227,6 +234,20 @@ interface Pin {
   readonly id: string;
 }
 
+// The socket directory for a run, the runtime directory itself; one whose socket path would not fit refuses by name.
+function socketDir(runtimeDir: string): string {
+  const uid = process.geteuid?.() ?? 0;
+  const socket = join(runtimeDir, `${SOCKET_CHILD_PREFIX}${uid}`, "x".repeat(SOCKET_FILE_LENGTH));
+  const length = Buffer.byteLength(socket);
+  if (length > SOCKET_PATH_LIMIT) {
+    throw new Error(
+      `the sandbox's runtime directory ${runtimeDir} leaves the shell daemon's socket path ${length} bytes, past the ${SOCKET_PATH_LIMIT} a Unix socket path holds; XDG_RUNTIME_DIR, else /tmp, names it`,
+    );
+  }
+
+  return runtimeDir;
+}
+
 // The pin env() wrote into the config, `<provider>/<model>`, split at its first separator as the harness splits it.
 function pinnedModel(placement: Roots): Pin {
   const file = homeEnv(placement).OPENCODE_CONFIG;
@@ -251,6 +272,7 @@ export const launch: Launch = {
   async seed(): Promise<void> {},
 
   async env(input: EnvInput): Promise<Record<string, string>> {
+    const socket = socketDir(input.runtimeDir);
     const env = homeEnv(input);
     mkdirSync(join(input.osHome, ...CONFIG_DIR), { recursive: true });
     writeFileSync(
@@ -258,7 +280,7 @@ export const launch: Launch = {
       `${JSON.stringify(config(input.recorderUrl, input.model), null, 2)}\n`,
     );
 
-    return env;
+    return { ...env, [SOCKET_DIR_VARIABLE]: socket };
   },
 
   async resume(input: ResumeInput): Promise<void> {

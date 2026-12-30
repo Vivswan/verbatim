@@ -110,6 +110,8 @@ test("env names HOME as the one home beside the gateway variables, asks for the 
     osHome: "/tmp/example-home/",
     workspace: "/tmp/example-work",
     recorderUrl: "http://127.0.0.1:4242",
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/example-runtime",
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   };

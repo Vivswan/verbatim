@@ -4,8 +4,9 @@
 //
 // The fetch runs for real against a registry on loopback: `latest` is this platform package's tag, and its
 // tarball at that version leaves the binary alone at the folder's top. The pipeline's own test holds the rest.
-import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { expect, onTestFinished, test, vi } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { omit } from "es-toolkit";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
@@ -16,6 +17,7 @@ import {
   fetchBinary,
   latest,
   refuseManagedConnection,
+  refuseManagedTemp,
   turnArgs,
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -23,7 +25,13 @@ import { writeRows } from "../../../../src/harnesses/claude-code/session/write.t
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
-import { FULL_SESSION, rowsOf, WORKSPACE, withScratch } from "../harness/fixtures.ts";
+import {
+  FULL_SESSION,
+  rowsOf,
+  settingsPlacement,
+  WORKSPACE,
+  withScratch,
+} from "../harness/fixtures.ts";
 
 const PLATFORM = hostPlatform();
 const FETCHED = "9.9.9";
@@ -31,63 +39,106 @@ const LATEST_PATH = `/@anthropic-ai%2Fclaude-code-${PLATFORM}/latest`;
 const TARBALL_PATH = `/@anthropic-ai/claude-code-${PLATFORM}/-/claude-code-${PLATFORM}-${FETCHED}.tgz`;
 
 test("the binary's environment drops an inherited CLAUDE_CONFIG_DIR in the default layout and sets the harness home apart from it; a shell spawned with it sees the same", () => {
-  const previous = process.env.CLAUDE_CONFIG_DIR;
-  process.env.CLAUDE_CONFIG_DIR = "/tmp/example-inherited";
-  try {
-    const workspace = "/tmp/example-work";
-    const byDefault = binaryEnvironment({
-      home: "/tmp/example-os/.claude",
-      osHome: "/tmp/example-os",
-      workspace,
-    });
-    const apart = binaryEnvironment({
-      home: "/tmp/example-cfg",
-      osHome: "/tmp/example-os",
-      workspace,
-    });
+  onTestFinished(vi.unstubAllEnvs);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", "/tmp/example-inherited");
+  const workspace = "/tmp/example-work";
+  const byDefault = binaryEnvironment({
+    home: "/tmp/example-os/.claude",
+    osHome: "/tmp/example-os",
+    workspace,
+  });
+  const apart = binaryEnvironment({
+    home: "/tmp/example-cfg",
+    osHome: "/tmp/example-os",
+    workspace,
+  });
 
-    expect(byDefault).not.toHaveProperty("CLAUDE_CONFIG_DIR");
-    expect(byDefault.HOME).toBe("/tmp/example-os");
-    expect(apart.CLAUDE_CONFIG_DIR).toBe("/tmp/example-cfg");
-    const variables = (environment: NodeJS.ProcessEnv): string =>
-      Bun.spawnSync(["sh", "-c", "set"], {
-        env: environment as Record<string, string>,
-      }).stdout.toString();
-    expect(variables(byDefault)).not.toContain("CLAUDE_CONFIG_DIR=");
-    expect(variables(apart)).toContain("CLAUDE_CONFIG_DIR=");
-  } finally {
-    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = previous;
-  }
+  expect(byDefault).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+  expect(byDefault.HOME).toBe("/tmp/example-os");
+  expect(apart.CLAUDE_CONFIG_DIR).toBe("/tmp/example-cfg");
+  const variables = (environment: NodeJS.ProcessEnv): string =>
+    Bun.spawnSync(["sh", "-c", "set"], {
+      env: environment as Record<string, string>,
+    }).stdout.toString();
+  expect(variables(byDefault)).not.toContain("CLAUDE_CONFIG_DIR=");
+  expect(variables(apart)).toContain("CLAUDE_CONFIG_DIR=");
 });
 
+// The homes are scratch directories, since env reads the user settings file under the harness home.
 test("env sets CLAUDE_CONFIG_DIR only off the default layout: a config directory at its place under the OS home runs as a default install, with the variable unset", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
+  const osHome = join(scratch.path, "os-home");
   const variables = await env({
     recorderUrl: "http://127.0.0.1:4242",
-    home: "/tmp/example-os-home/.claude",
-    osHome: "/tmp/example-os-home",
-    workspace: "/tmp/example-work",
+    tempDir: join(scratch.path, "tmp"),
+    runtimeDir: "/tmp/example-runtime",
+    home: join(osHome, ".claude"),
+    osHome,
+    workspace: join(scratch.path, "work"),
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   });
 
-  expect(variables.HOME).toBe("/tmp/example-os-home");
+  expect(variables.HOME).toBe(osHome);
   expect(variables).not.toHaveProperty("CLAUDE_CONFIG_DIR");
 });
 
-test("env points every model variable at the probe model, the endpoint at the recorder, HOME at the OS home, and the config dir at the harness home", async () => {
+// A managed settings file sits above `--settings`, so a temp directory set there would move the binary's scratch out
+// of the sandbox with nothing the launcher can pin; a user file setting it is outranked by the pin (measured in the
+// fence on 2.1.353 without the pin: the user file's value won over the environment, the project file's was ignored).
+test("a managed settings file, or one under managed-settings.d, setting CLAUDE_CODE_TMPDIR refuses by file and name; a user file setting it is outranked by the pin and passes", async () => {
+  await withScratch(async (root) => {
+    const file = join(root, "managed-settings.json");
+    const dir = join(root, "managed-settings.d");
+    mkdirSync(dir);
+    expect(() => refuseManagedTemp(undefined)).not.toThrow();
+    expect(() => refuseManagedTemp(root)).not.toThrow();
+
+    const dropped = join(dir, "10-temp.json");
+    writeFileSync(dropped, JSON.stringify({ env: { CLAUDE_CODE_TMPDIR: "/tmp" } }));
+    expect(() => refuseManagedTemp(root)).toThrow(`${dropped} sets CLAUDE_CODE_TMPDIR`);
+
+    writeFileSync(dropped, JSON.stringify({ env: { CLAUDE_CODE_EFFORT_LEVEL: "low" } }));
+    writeFileSync(file, JSON.stringify({ env: { CLAUDE_CODE_TMPDIR: "/tmp" } }));
+    expect(() => refuseManagedTemp(root)).toThrow(`${file} sets CLAUDE_CODE_TMPDIR`);
+  });
+
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
+  const { placement, files, set } = settingsPlacement(scratch.path);
+  set(files.user, { env: { CLAUDE_CODE_TMPDIR: "/tmp" } });
   const variables = await env({
     recorderUrl: "http://127.0.0.1:4242",
-    home: "/tmp/example-home",
-    osHome: "/tmp/example-os-home",
-    workspace: "/tmp/example-work",
+    tempDir: join(scratch.path, "tmp"),
+    runtimeDir: "/tmp/example-runtime",
+    home: placement.home,
+    osHome: placement.osHome,
+    workspace: placement.workspace,
+    model: "probe-model",
+    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+  });
+  expect(variables.CLAUDE_CODE_TMPDIR).toBe(join(scratch.path, "tmp"));
+});
+
+test("env points every model variable at the probe model, the endpoint at the recorder, HOME at the OS home, the config dir at the harness home, and the binary's temp directory at the sandbox's", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-env-"));
+  const home = join(scratch.path, "home");
+  const osHome = join(scratch.path, "os-home");
+  const temp = join(scratch.path, "tmp");
+  const variables = await env({
+    recorderUrl: "http://127.0.0.1:4242",
+    tempDir: temp,
+    runtimeDir: "/tmp/example-runtime",
+    home,
+    osHome,
+    workspace: join(scratch.path, "work"),
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   });
   expect(variables).toMatchObject({
     ANTHROPIC_BASE_URL: "http://127.0.0.1:4242",
-    CLAUDE_CONFIG_DIR: "/tmp/example-home",
-    HOME: "/tmp/example-os-home",
+    CLAUDE_CONFIG_DIR: home,
+    CLAUDE_CODE_TMPDIR: temp,
+    HOME: osHome,
     ANTHROPIC_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_OPUS_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_SONNET_MODEL: "probe-model",
@@ -144,6 +195,8 @@ test("every turn, fresh or resumed, pins the recorder's URL and token, the quiet
     const sessionId = "44444444-4444-4444-8444-444444444444";
     const variables = await env({
       recorderUrl: "http://127.0.0.1:4242",
+      tempDir: "/tmp/example-temp",
+      runtimeDir: "/tmp/example-runtime",
       home,
       osHome: "/tmp/example-os-home",
       workspace,

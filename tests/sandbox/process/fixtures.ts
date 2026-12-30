@@ -13,6 +13,7 @@ import type {
   FenceBackend,
   FenceProbe,
 } from "../../../src/sandbox/fence/select/records.ts";
+import { runtimeRoot } from "../../../src/sandbox/process/home.ts";
 import { mountsFor } from "../../../src/sandbox/process/run.ts";
 import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
 import { atifText } from "../../helpers/atif/text.ts";
@@ -73,7 +74,8 @@ export async function measuredClaim(
   binary: Binary,
   candidates: readonly FenceBackend[] = AUTO_ORDER,
 ): Promise<MeasuredClaim> {
-  const placing = { at, mounts: (root: string) => mountsFor(root, binary) };
+  using runtime = runtimeRoot();
+  const placing = { at, mounts: (root: string) => mountsFor([root, runtime.path], binary) };
   const found = await firstWorking(candidates, placing);
   const raised = unmeasured(found.probes);
   if (raised.length > 0) {

@@ -80,15 +80,22 @@ export interface SandboxOptions extends PickedSandboxOptions {
 
 /**
  * The temp tree a sandbox owns: one root, removed whole when the sandbox is disposed, holding the placement's
- * three roots. The workspace's files are laid at `tree`, under the root; `workspace` is the path the harness has
- * them at, the claim when the run made one, else the tree itself.
+ * three roots and the harness's temp directory, and a short runtime directory beside it, removed with it. The
+ * workspace's files are laid at `tree`, under the root; `workspace` is the path the harness has them at, the claim
+ * when the run made one, else the tree itself.
  */
 export interface SandboxPaths extends Placement {
-  /** The canonical mkdtemp root everything below is under. */
+  /** The canonical mkdtemp root the homes, the tree, and the temp directory are under. */
   readonly root: string;
 
   /** The OS home's `.config`, which `XDG_CONFIG_HOME` names inside the fence. */
   readonly configDir: string;
+
+  /** The sandbox's own temp directory, which `TMPDIR`, `TMP`, `TEMP`, and `BUN_TMPDIR` name inside the fence, so what the harness makes there goes with the root. */
+  readonly tempDir: string;
+
+  /** The sandbox's own runtime directory, which a harness's socket variable names inside the fence: a short name under `XDG_RUNTIME_DIR`, else `/tmp`, else the OS temp directory; the launcher that binds a socket there judges the path's length. */
+  readonly runtimeDir: string;
 }
 
 /** One run inside an open sandbox: the turn to take, the session it continues, and what the recorder answers. */

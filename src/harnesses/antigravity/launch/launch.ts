@@ -17,6 +17,7 @@ import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
 import { UnservedVersionError } from "../../../shared/error.ts";
 import { EXECUTABLE_MODE } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { versionRun } from "../../contract/launch.ts";
 import type {
   Binary,
   CompactInput,
@@ -117,10 +118,7 @@ export async function binaryOn(searchPath: string): Promise<Binary | undefined> 
   const path = which.sync(BINARY_NAME, { nothrow: true, path: searchPath }) ?? undefined;
   if (path === undefined) return undefined;
 
-  const { code, stdout, stderr } = await runCollected([path, "--version"], {
-    cwd: process.cwd(),
-    env: process.env,
-  });
+  const { code, stdout, stderr } = await versionRun([path], process.cwd());
   if (code !== 0) throw new Error(`${path} --version exited ${code}: ${stderr.trim()}`);
 
   return { path, version: stdout.trim() };

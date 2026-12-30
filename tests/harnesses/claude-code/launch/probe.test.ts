@@ -82,9 +82,10 @@ interface LaidReading {
 // are laid as the runner lays them, through laidText into a sandbox home, and the reminder is derived on them.
 async function readingOf(files: readonly ProbeFile[]): Promise<LaidReading> {
   await using home = await makeHome("default", homeUnder, () => files.map(laidText));
-  const placement = sandboxPlacement(home);
+  const placement = sandboxPlacement(home.paths);
   const slots = slotValues({
     ...placement,
+    temp: home.paths.tempDir,
     model: "probe-model",
     date: "2026-01-01",
     env: { PATH: process.env.PATH },

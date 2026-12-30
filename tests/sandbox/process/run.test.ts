@@ -393,6 +393,7 @@ test.skipIf(INSIDE_PACKAGE)(
     mkdirSync(join(root, "inside"), { recursive: true });
     mkdirSync(join(vendor, "bin"), { recursive: true });
     mkdirSync(alone);
+    mkdirSync(join(scratch.path, "runtime"));
     mkdirSync(join(work, "tools"), { recursive: true });
     mkdirSync(join(launcher, "bin"), { recursive: true });
     mkdirSync(store, { recursive: true });
@@ -429,47 +430,52 @@ test.skipIf(INSIDE_PACKAGE)(
     writeFileSync(join(modules, ".bin", "shim"), "");
 
     await withVariable("XDG_CACHE_HOME", join(scratch.path, "cache-home"), async () => {
-      expect(mountsFor(root, binaryAt(join(into, "codex"), vendor))).toEqual({
+      expect(mountsFor([root], binaryAt(join(into, "codex"), vendor))).toEqual({
         writable: [join(real, "root")],
         readOnly: [packageRoot(), join(real, "into", "package", "vendor", "t")],
       });
-      expect(mountsFor(root, binaryAt(join(launcher, "bin", "launcher.js"))).readOnly).toEqual([
+      expect(mountsFor([root], binaryAt(join(launcher, "bin", "launcher.js"))).readOnly).toEqual([
         packageRoot(),
         join(real, "lib", "node_modules", "@example", "launcher"),
         join(real, "lib", "node_modules", "@example", "launcher-plat"),
       ]);
-      expect(mountsFor(root, binaryAt(join(tool, "bin", "tool"))).readOnly).toEqual([
+      expect(mountsFor([root], binaryAt(join(tool, "bin", "tool"))).readOnly).toEqual([
         packageRoot(),
         join(real, "lib", "node_modules", "tool"),
       ]);
-      expect(mountsFor(root, binaryAt(join(nested, "bin", "nested.js"))).readOnly).toEqual([
+      expect(mountsFor([root], binaryAt(join(nested, "bin", "nested.js"))).readOnly).toEqual([
         packageRoot(),
         join(real, "lib", "node_modules", "tool", "node_modules", "@example", "nested"),
         join(real, "lib", "node_modules", "@example", "nested-plat"),
       ]);
       // A package.json above a bare binary, a project's or a home's, is not the binary's package.
-      expect(mountsFor(root, binaryAt(join(work, "tools", "claude"))).readOnly).toEqual([
+      expect(mountsFor([root], binaryAt(join(work, "tools", "claude"))).readOnly).toEqual([
         packageRoot(),
         join(real, "work", "tools"),
       ]);
-      expect(mountsFor(root, binaryAt(join(alone, "claude"))).readOnly).toEqual([
+      expect(mountsFor([root], binaryAt(join(alone, "claude"))).readOnly).toEqual([
         packageRoot(),
         join(real, "alone"),
       ]);
       // /usr/bin is one of the image's own bin directories: a host keeping env there sees the file alone; one that
       // links it into a store has nothing of its own in those directories to show.
       if (realpathSync("/usr/bin/env") === "/usr/bin/env") {
-        expect(mountsFor(root, binaryAt("/usr/bin/env")).readOnly).toEqual([
+        expect(mountsFor([root], binaryAt("/usr/bin/env")).readOnly).toEqual([
           packageRoot(),
           "/usr/bin/env",
         ]);
       }
-      expect(mountsFor(root, binaryAt(join(modules, ".bin", "shim"))).readOnly).toEqual([
+      expect(mountsFor([root], binaryAt(join(modules, ".bin", "shim"))).readOnly).toEqual([
         packageRoot(),
         join(real, "lib", "node_modules"),
       ]);
-      expect(mountsFor(root, BINARY).readOnly).toEqual([packageRoot()]);
-      expect(mountsFor(root, binaryAt(join(root, "inside", "tool"))).readOnly).toEqual([
+      expect(mountsFor([root], BINARY).readOnly).toEqual([packageRoot()]);
+      // The runtime directory rides beside the root, canonical like it.
+      expect(mountsFor([root, join(scratch.path, "runtime")], BINARY).writable).toEqual([
+        join(real, "root"),
+        join(real, "runtime"),
+      ]);
+      expect(mountsFor([root], binaryAt(join(root, "inside", "tool"))).readOnly).toEqual([
         packageRoot(),
       ]);
     });
@@ -478,7 +484,7 @@ test.skipIf(INSIDE_PACKAGE)(
     await withVariable("XDG_CACHE_HOME", join(alone, ".cache"), async () => {
       mkdirSync(cacheRoot(process.env), { recursive: true });
 
-      expect(mountsFor(root, binaryAt(join(alone, "claude")))).toEqual({
+      expect(mountsFor([root], binaryAt(join(alone, "claude")))).toEqual({
         writable: [join(real, "root"), realpathSync(cacheRoot(process.env))],
         readOnly: [packageRoot(), join(real, "alone")],
       });

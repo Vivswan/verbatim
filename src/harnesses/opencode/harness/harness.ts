@@ -19,7 +19,7 @@ export const harness: Harness = {
   session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
   dialect: (model) => wireOf(model).dialect,
   probe,
-  slots: ["cwd", "home", "model", "date", "os", "shell", "git"],
+  slots: ["cwd", "home", "model", "date", "os", "shell", "git", "temp"],
   placementPaths,
   slotSite,
   unstableSpan,

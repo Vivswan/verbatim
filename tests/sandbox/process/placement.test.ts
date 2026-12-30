@@ -89,7 +89,7 @@ async function promptLaidFrom(workspace: string): Promise<string> {
   });
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
-  return systemText(example.deriveRequest(sessionWith([]), exampleProfile(), HI, home, {}));
+  return systemText(example.deriveRequest(sessionWith([]), exampleProfile(), HI, home.paths, {}));
 }
 
 function canRead(path: string): boolean {
@@ -342,10 +342,10 @@ test("a file's bytes reach the layout and the laid tree unchanged", async () => 
   });
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
-  expect(lay(home)).toEqual([
+  expect(lay(home.paths)).toEqual([
     { kind: "file", root: "workspace", path: "blob.bin", bytes: BLOB, mode: 0o644 },
   ]);
-  expect(readFileSync(join(home.workspace, "blob.bin"))).toEqual(BLOB);
+  expect(readFileSync(join(home.paths.workspace, "blob.bin"))).toEqual(BLOB);
 });
 
 // A directory is made by what is laid under it, so an empty one went missing and a link to it dangled in the

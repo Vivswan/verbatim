@@ -18,6 +18,7 @@
 // by a server the test runs, which records what the launcher sent.
 import { expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempDisposableSync,
   readFileSync,
@@ -115,6 +116,8 @@ async function resumed(
     osHome,
     workspace,
     recorderUrl: "http://127.0.0.1:1",
+    tempDir: join(dir, "tmp"),
+    runtimeDir: "/tmp/vs-example",
     model: "probe-model",
     sessionId: SESSION,
   });
@@ -225,16 +228,48 @@ function fakeServe(dir: string, origin: string, stopped: string): Binary {
   return { path, version: FETCHED };
 }
 
-test("env writes the config into the OS home's config directory, points the harness at the recorder, and confines it: the store under the harness home, everything else under the OS home", async () => {
-  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
-  const home = join(root.path, "home");
-  const osHome = join(root.path, "os-home");
+// The daemon appends `/opencode-pty-<effective uid>/<32 hex>.sock` to the directory and a Unix socket path holds 108
+// bytes on Linux (104 on macOS), the NUL included, so a runtime directory past the room left is refused before the
+// binary would bind nothing: by bytes, which a multibyte name crosses while its characters stay under the limit.
+test("env refuses a runtime directory whose socket path would not fit a Unix socket, by its byte count, before it writes the config", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+  const osHome = join(scratch.path, "os-home");
+  const runtimeDir = `/tmp/${"\u00e9".repeat(30)}`;
+  const socket = join(runtimeDir, `opencode-pty-${process.geteuid?.() ?? 0}`, "x".repeat(37));
+  // The control: under the character count the smaller limit holds, with a ten-digit uid included, so only the bytes
+  // refuse.
+  expect(socket.length).toBeLessThan(104);
+  const limit = process.platform === "darwin" ? 103 : 107;
 
+  await expect(
+    launch.env({
+      home: join(scratch.path, "home"),
+      osHome,
+      workspace: join(scratch.path, "ws"),
+      recorderUrl: "http://127.0.0.1:4242",
+      tempDir: join(scratch.path, "tmp"),
+      runtimeDir,
+      model: "probe-model",
+      sessionId: SESSION,
+    }),
+  ).rejects.toThrow(
+    `leaves the shell daemon's socket path ${Buffer.byteLength(socket)} bytes, past the ${limit} a Unix socket path holds`,
+  );
+  expect(existsSync(osHome)).toBe(false);
+});
+
+test("env writes the config into the OS home's config directory, points the harness at the recorder, names the runtime directory for the daemon's socket, and confines it: the store under the harness home, the rest under the OS home", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+  const root = scratch.path;
+  const home = join(root, "home");
+  const osHome = join(root, "os-home");
   const env = await launch.env({
     home,
     osHome,
-    workspace: join(root.path, "ws"),
+    workspace: join(root, "ws"),
     recorderUrl: "http://127.0.0.1:4242",
+    tempDir: join(root, "tmp"),
+    runtimeDir: "/tmp/vs-example",
     model: "probe-model",
     sessionId: SESSION,
   });
@@ -244,13 +279,13 @@ test("env writes the config into the OS home's config directory, points the harn
   }
 
   expect(env.HOME).toBe(osHome);
-  expect(env.ANTHROPIC_API_KEY).toBeDefined();
+  expect(env.OPENCODE_PTY_SOCKET_DIR).toBe("/tmp/vs-example");
   const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
     model: string;
     providers: Record<
       string,
       {
-        settings: { baseURL: string };
+        settings: { baseURL: string; apiKey: string };
         models: Record<string, { limit: { context: number; output: number } }>;
       }
     >;
@@ -261,6 +296,9 @@ test("env writes the config into the OS home's config directory, points the harn
   const [provider] = Object.keys(config.providers);
   const settings = config.providers[provider ?? ""];
   expect(settings?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
+  // The credential the environment carries is the one the provider config names, and neither is empty.
+  expect(env.ANTHROPIC_API_KEY).toMatch(/^\S+$/);
+  expect(settings?.settings.apiKey).toBe(env.ANTHROPIC_API_KEY);
   expect(Object.keys(settings?.models ?? {})).toEqual(["probe-model"]);
   expect(config.model).toBe(`${provider}/probe-model`);
   for (const agent of ["title", "summary", "compaction"]) {
@@ -364,6 +402,8 @@ test.each([
       osHome: join(root, "os-home"),
       workspace: join(root, "ws"),
       recorderUrl: "http://127.0.0.1:4242",
+      tempDir: join(root, "tmp"),
+      runtimeDir: "/tmp/vs-example",
       model,
       sessionId: SESSION,
     });
@@ -389,6 +429,8 @@ test("env refuses a model string the endpoint serves as an embedding, image, or 
         osHome: join(root, "os-home"),
         workspace: join(root, "ws"),
         recorderUrl: "http://127.0.0.1:4242",
+        tempDir: join(root, "tmp"),
+        runtimeDir: "/tmp/vs-example",
         model,
         sessionId: SESSION,
       }),

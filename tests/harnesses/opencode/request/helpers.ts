@@ -2,7 +2,7 @@
 // unwalked inputs, the response and call builders, and the oracle over @opencode/core's own builders.
 
 import { expect } from "bun:test";
-import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { estimatePart } from "@opencode/core/session/compaction";
@@ -66,6 +66,8 @@ interface Scratch {
   readonly home: string;
   readonly osHome: string;
   readonly workspace: string;
+  /** The temp directory the slot takes, under the scratch as the kernel spells it and not made, so a case may make it. */
+  readonly temp: string;
   readonly document: SessionDocument;
   [Symbol.dispose](): void;
 }
@@ -87,15 +89,24 @@ export async function scratch(): Promise<Scratch> {
     buildStore(store, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
     const document = await readStore(store);
 
-    return { home, osHome, workspace, document, [Symbol.dispose]: dispose };
+    return {
+      home,
+      osHome,
+      workspace,
+      temp: join(realpathSync.native(root.path), "temp"),
+      document,
+      [Symbol.dispose]: dispose,
+    };
   } catch (error) {
     dispose();
     throw error;
   }
 }
 
-/** The three roots a derivation is placed in. */
-export type Roots = Pick<Scratch, "home" | "osHome" | "workspace"> & { readonly tree?: string };
+/** The roots a derivation is placed in, and the temp directory its slot takes. */
+export type Roots = Pick<Scratch, "home" | "osHome" | "workspace" | "temp"> & {
+  readonly tree?: string;
+};
 
 /** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile filled with them. */
 export function derive(
@@ -114,6 +125,7 @@ export function derive(
   const values: SlotValues = {
     ...slotValues({
       ...placement,
+      temp: place.temp,
       model: slots.model ?? modelOf(document.trajectory) ?? "",
       date: slots.date ?? localDate(),
       env: process.env,

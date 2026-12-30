@@ -86,8 +86,11 @@ export interface CapturedTurn {
   readonly slots: SlotReading;
 }
 
-/** What one suite left: its turns, the calls nothing was scripted for, the session files, and where it ran. */
+/** What one suite left: its turns, the calls nothing was scripted for, the session files, and where it ran, the sandbox's temp directory included. */
 export interface ProbeCapture extends Placement {
+  /** The temp directory the harness had, the sandbox's own: what the temp slot's rule fills for the run. */
+  readonly temp: string;
+
   readonly suite: string;
   readonly turns: readonly CapturedTurn[];
   readonly sideCalls: readonly Recorded[];
@@ -407,6 +410,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
 
   return {
     ...placement,
+    temp: sandbox.tempDir,
     suite: suite.name,
     turns,
     sideCalls,

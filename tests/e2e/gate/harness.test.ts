@@ -25,9 +25,11 @@
 
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createCommand } from "commander";
+import { difference } from "es-toolkit";
 import { sessionOf } from "../../../src/api/atif.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
@@ -57,6 +59,7 @@ import {
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import { BINDINGS } from "../../../src/sandbox/fence/select/records.ts";
+import { RUNTIME_PREFIX, runtimeParent } from "../../../src/sandbox/process/home.ts";
 import { openSandbox } from "../../../src/sandbox/process/run.ts";
 import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../src/shared/error.ts";
@@ -825,6 +828,35 @@ async function listedModelRun(
   return { verdicts, profile };
 }
 
+// What a run may leave on the host: an entry of the host's temp directory, the one every `verbatim` call here
+// inherits (a sandbox root, or a scratch directory the real binary made under the caller's temp), and a runtime
+// directory of the sandbox's prefix under the runtime parent, which other processes share, so only that prefix
+// counts there; a runtime parent that is the temp directory itself, or none, is in the first list already. Under the
+// container fence the sandbox's temp and runtime directories are bind mounts of the host's,
+// so scratch under them sits on the host until the sandbox goes and scratch outside them stays in the container: a
+// root or a runtime directory left behind is all that shows; a fence sharing the host's filesystem shows the binary's
+// scratch too.
+function hostEntries(): string[] {
+  const temp = tmpdir();
+  const runtime = runtimeParent();
+  const entries = readdirSync(temp).map((entry) => join(temp, entry));
+  if (runtime !== undefined && runtime !== temp) {
+    entries.push(
+      ...readdirSync(runtime)
+        .filter((entry) => entry.startsWith(RUNTIME_PREFIX))
+        .map((entry) => join(runtime, entry)),
+    );
+  }
+
+  return entries.sort();
+}
+
+function hostAdded(before: readonly string[]): string | undefined {
+  const added = difference(hostEntries(), before);
+
+  return added.length === 0 ? undefined : `the host gained ${added.join(", ")}`;
+}
+
 const PINS = pinsOf(readFileSync(PINS_FILE, "utf8"));
 const BINARIES = givenDir("VERBATIM_E2E_BINARIES") ?? join(SCRATCH, "binaries");
 const CACHE = givenDir("VERBATIM_E2E_CACHE") ?? join(HOME, ".cache");
@@ -849,7 +881,7 @@ for (const subject of RUNS) {
   }
 
   test(
-    `${title}: prefetch under a fence and a second build that agrees, the round trips, request in its three modes on each member, the cross member, its rows in GAPS.md, and an exact build with one check under each listed model`,
+    `${title}: prefetch under a fence and a second build that agrees, the round trips, request in its three modes on each member, the cross member, its rows in GAPS.md, an exact build with one check under each listed model, the host left as it was`,
     async () => {
       const timings: Timing[] = [];
       const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
@@ -858,6 +890,7 @@ for (const subject of RUNS) {
       const work = join(SCRATCH, "work", title);
       const verdicts: Verdict[] = [];
       const profiles: Profile[] = [];
+      const host = hostEntries();
       try {
         const harness = { name: subject.plugin.name, version: subject.binary.version };
         const build = await built({ harness, model: PROBE_MODEL }, cli, CACHE);
@@ -908,6 +941,12 @@ for (const subject of RUNS) {
             }
           }
         }
+        verdicts.push(
+          verdict(
+            "the host's temp and runtime directories hold no entry the build and the turns added",
+            hostAdded(host),
+          ),
+        );
       } finally {
         publishSummary(renderSummary(title, profiles, verdicts, timings));
       }

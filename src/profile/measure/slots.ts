@@ -116,6 +116,11 @@ export const SLOT_RULES: SlotRules = {
     note: "the IANA zone name the runtime resolves, from TZ or the system",
     value: processZone,
   },
+  temp: {
+    kind: "path",
+    note: "the harness's temp directory: the sandbox's own in a fenced run, the OS temp directory as given for a derived request",
+    value: (inputs) => inputs.temp,
+  },
 };
 
 // The slot names in rule order, from the one record that cannot miss one.
@@ -170,6 +175,7 @@ const DIGEST_VALUES: Readonly<Record<SlotName, string>> = {
   os: "linux",
   "os-version": "Linux 1.0.0",
   shell: "sh",
+  temp: `${DIGEST_ROOT}temp`,
   git: "true",
   worktree: "false",
   "token-budget": "1",

@@ -4,7 +4,7 @@
 // two-run diff to show it. A value equal to a literal the request carries (a tag name, an item type, a piece
 // opening) marked away would lose the derive its boundary, with the build's own derivation, under the same value,
 // none the wiser.
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test, vi } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
@@ -53,6 +53,7 @@ const INPUTS: SlotInputs = {
   tree: "/tmp/probe/work",
   home: "/tmp/probe/home",
   osHome: "/tmp/probe",
+  temp: "/tmp/probe/temp",
   model: "probe-model-7",
   date: "2026-01-02",
   tokenBudget: 190000,
@@ -70,6 +71,7 @@ const VALUES: SlotValues = {
   worktree: "false",
   "token-budget": "190000",
   timezone: "Europe/Paris",
+  temp: "/tmp/probe/temp",
 };
 // The specimen: the opencode profile fixture's prompt, whose git line the harness prints as `no`, and a sentence of
 // its edit tool's description, where `no` is a word.
@@ -82,6 +84,7 @@ const OPENCODE_VALUES: SlotValues = {
   date: "2026-12-27",
   os: "linux",
   git: "false",
+  temp: "/tmp/probe/temp",
 };
 const EMPTY_FIRST_TURN = {
   blocks_before: [],
@@ -137,6 +140,12 @@ const FOUND: readonly [name: string, text: string, marked: string, slots: SlotNa
   ],
   ["timezone", "Zone: Europe/Paris", "Zone: {timezone}", ["timezone"]],
   [
+    "temp, the directory a harness prints before its own folder",
+    "Prefer /tmp/probe/temp/opencode over generic system temporary",
+    "Prefer {temp}/opencode over generic system temporary",
+    ["temp"],
+  ],
+  [
     "a value inside a longer word is left alone",
     "linuxbrew keeps linux tools in /tmp/probe/work2",
     "linuxbrew keeps {os} tools in /tmp/probe/work2",
@@ -187,6 +196,7 @@ test("the rules name the values from the inputs, and a slot with no value is abs
     git: "false",
     worktree: "false",
     timezone: expect.any(String),
+    temp: "/tmp/probe/temp",
   });
 });
 
@@ -284,14 +294,9 @@ test("the git slot answers as the harness's git does: true in a repository, with
   expect(git(plain, { ...env, GIT_DIR: join(repository, ".git") })).toBe("false");
 
   // The caller's own environment, not the inputs', which the rule never passes on: a GIT_DIR there must not reach git.
-  const inherited = process.env.GIT_DIR;
-  process.env.GIT_DIR = join(repository, ".git");
-  try {
-    expect(git(plain)).toBe("false");
-  } finally {
-    if (inherited === undefined) delete process.env.GIT_DIR;
-    else process.env.GIT_DIR = inherited;
-  }
+  onTestFinished(vi.unstubAllEnvs);
+  vi.stubEnv("GIT_DIR", join(repository, ".git"));
+  expect(git(plain)).toBe("false");
 });
 
 test("filling a slot the request has no value for refuses, naming the rule, the plug-in's own where it has one", () => {
@@ -411,7 +416,10 @@ test.each([
   const found = findSlots(live, OPENCODE_VALUES, render);
 
   expect(live).toContain("Is directory a git repo: no\n");
-  expect(found).toEqual({ text: marked, slots: ["cwd", "home", "model", "date", "os", "git"] });
+  expect(found).toEqual({
+    text: marked,
+    slots: ["cwd", "home", "model", "date", "os", "git", "temp"],
+  });
   expect(fillSlots(found, OPENCODE_VALUES, render)).toBe(live);
 });
 

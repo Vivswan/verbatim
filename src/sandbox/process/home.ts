@@ -1,13 +1,16 @@
 // The temp tree a run lives in: a temp root holding the OS home, the harness home the plug-in lays under it, the
-// OS home's config dir, and the workspace's tree, with the placement files laid in. The workspace the plug-in is
-// told is the path the run claims, which the fence shows the tree at, so a path derived from it (a memory file
-// under its slug) is laid for that path. Disposed whole, and removed too when laying fails.
+// OS home's config dir, the workspace's tree, with the placement files laid in, and the harness's own temp
+// directory; and a runtime directory beside the root, short because a Unix socket path under it has 108 bytes on
+// Linux. The workspace the plug-in is told is the path the run claims, which the fence shows the tree at, so a
+// path derived from it (a memory file under its slug) is laid for that path. Disposed whole, and removed too when
+// laying fails.
 
+import { existsSync } from "node:fs";
 import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Placement } from "../../harnesses/contract/records.ts";
 import { within } from "../../shared/fs.ts";
-import { tempRoot } from "../../shared/temp.ts";
+import { type TempRoot, tempRoot, tempRootUnder } from "../../shared/temp.ts";
 import type { HomeLayout, Laid, SandboxPaths } from "./records.ts";
 
 const ROOT_PREFIX = "verbatim-sandbox-";
@@ -15,9 +18,32 @@ const OS_HOME_DIR = "home";
 const APART_HOME_DIR = "harness-home";
 const CONFIG_DIR = ".config";
 const WORKSPACE_DIR = "workspace";
+const TEMP_DIR = "tmp";
+const RUNTIME_PARENT_VARIABLE = "XDG_RUNTIME_DIR";
+const RUNTIME_PARENT_FALLBACK = "/tmp";
 
-/** An open temp tree; dispose removes it whole. */
-export interface SandboxHome extends SandboxPaths, AsyncDisposable {}
+/** The prefix of a sandbox's runtime directory, short so a socket path under it fits; the end-to-end tier watches its parent for one left behind. */
+export const RUNTIME_PREFIX = "vs-";
+
+/** An open temp tree: its paths, and a dispose that removes it whole, the runtime directory with it. */
+export interface SandboxHome extends AsyncDisposable {
+  readonly paths: SandboxPaths;
+}
+
+/** Where a sandbox's runtime directory goes: the user's runtime directory, else `/tmp`; nothing where neither stands, and the OS temp directory takes it. */
+export function runtimeParent(): string | undefined {
+  const runtime = process.env[RUNTIME_PARENT_VARIABLE];
+  if (runtime !== undefined && isAbsolute(runtime)) return runtime;
+
+  return existsSync(RUNTIME_PARENT_FALLBACK) ? RUNTIME_PARENT_FALLBACK : undefined;
+}
+
+/** A runtime directory of the sandbox's kind under the runtime parent, owned until disposed: the sandbox's own, or the pick's stand-in for it. */
+export function runtimeRoot(): TempRoot {
+  const parent = runtimeParent();
+
+  return parent === undefined ? tempRoot(RUNTIME_PREFIX) : tempRootUnder(parent, RUNTIME_PREFIX);
+}
 
 /** The placement a sandbox's paths make: its three roots and the tree, and nothing of the sandbox's own. */
 export function sandboxPlacement(paths: SandboxPaths): Placement {
@@ -30,6 +56,7 @@ export function sandboxPlacement(paths: SandboxPaths): Placement {
 // the tree the sandbox removes. A home apart sits beside the OS home, where nothing laid under it can land.
 function pathsUnder(
   root: string,
+  runtimeDir: string,
   layout: HomeLayout,
   homeUnder: (osHome: string) => string,
   claim: string | undefined,
@@ -47,6 +74,8 @@ function pathsUnder(
     osHome,
     home,
     configDir: join(osHome, CONFIG_DIR),
+    tempDir: join(root, TEMP_DIR),
+    runtimeDir,
     workspace: claim ?? tree,
     tree,
   };
@@ -94,7 +123,7 @@ async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void>
  * @param files - the entries to lay, given the placement as the run has it
  * @param claim - the path the run claims as the workspace, which the fence shows the tree at; absent, the tree itself
  * @throws {Error} a default harness home is not under the OS home, a placement file's path escapes its root, or the
- *   tree could not be written; nothing is left behind
+ *   tree or the runtime directory could not be made; nothing is left behind
  */
 export async function makeHome(
   layout: HomeLayout,
@@ -104,14 +133,16 @@ export async function makeHome(
 ): Promise<SandboxHome> {
   await using stack = new AsyncDisposableStack();
   const root = stack.use(tempRoot(ROOT_PREFIX));
+  const runtime = stack.use(runtimeRoot());
 
-  const paths = pathsUnder(root.path, layout, homeUnder, claim);
+  const paths = pathsUnder(root.path, runtime.path, layout, homeUnder, claim);
   await mkdir(paths.configDir, { recursive: true });
   await mkdir(paths.home, { recursive: true });
   await mkdir(paths.tree, { recursive: true });
+  await mkdir(paths.tempDir);
   await lay(paths, files(sandboxPlacement(paths)));
 
   const kept = stack.move();
 
-  return { ...paths, [Symbol.asyncDispose]: () => kept.disposeAsync() };
+  return { paths, [Symbol.asyncDispose]: () => kept.disposeAsync() };
 }

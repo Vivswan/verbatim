@@ -10,13 +10,15 @@ import { stripVTControlCharacters } from "node:util";
 import { isNonGlibcLinuxSync } from "detect-libc";
 import { execaSync } from "execa";
 import which from "which";
-import { runCollected } from "../../sandbox/process/util.ts";
+import { type Collected, runCollected } from "../../sandbox/process/util.ts";
 import { EXECUTABLE_MODE, isFile } from "../../shared/fs.ts";
 import { extractTarball, latestVersion, npmRegistry } from "../../shared/npm.ts";
+import { tempRoot, tempVariables } from "../../shared/temp.ts";
 import type { Binary, Launch } from "./records.ts";
 
 const PACKAGE_DIR = "package";
 const VERSION_FLAG = "--version";
+const VERSION_TEMP_PREFIX = "verbatim-version-";
 const MUSL_SUFFIX = "-musl";
 const SYSCTL = "/usr/sbin/sysctl";
 const ROSETTA_KEY = "sysctl.proc_translated";
@@ -72,6 +74,26 @@ export function hostPlatform(): string {
   return `${process.platform}-${cpu()}${isNonGlibcLinuxSync() ? MUSL_SUFFIX : ""}`;
 }
 
+/**
+ * `argv --version` run from `cwd`, with `env` over this process's and the temp variables at a temp root of its own,
+ * gone when the run ends: a binary lays scratch at start (an extracted module, a log directory), and a run on the
+ * host, outside any sandbox, is still no reason for it to outlive the probe in the caller's temp directory.
+ *
+ * @throws {Error} the command could not be spawned
+ */
+export async function versionRun(
+  argv: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string>> = {},
+): Promise<Collected> {
+  await using scratch = tempRoot(VERSION_TEMP_PREFIX);
+
+  return await runCollected([...argv, VERSION_FLAG], {
+    cwd,
+    env: { ...process.env, ...tempVariables(scratch.path), ...env },
+  });
+}
+
 // The version the binary prints, read without the colour a harness adds under FORCE_COLOR, piped or not. A binary
 // that is there but answers badly is named, never mistaken for none.
 async function versionOf(
@@ -79,10 +101,7 @@ async function versionOf(
   path: string,
   into: string | undefined,
 ): Promise<string> {
-  const { code, stdout, stderr } = await runCollected([path, VERSION_FLAG], {
-    cwd: process.cwd(),
-    env: { ...process.env, ...spec.versionEnv?.(into) },
-  });
+  const { code, stdout, stderr } = await versionRun([path], process.cwd(), spec.versionEnv?.(into));
   if (code !== 0) throw new Error(`${path} ${VERSION_FLAG} exited ${code}: ${stderr.trim()}`);
 
   const line = stripVTControlCharacters(stdout).trim();

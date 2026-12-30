@@ -8,8 +8,8 @@ import { harness as example } from "../src/harnesses/example/harness/harness.ts"
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../src/harnesses/example/harness/records.ts";
 import { processZone } from "../src/profile/measure/slots.ts";
 import { readLog } from "../src/recorder/log.ts";
-import { makeHome, type SandboxHome } from "../src/sandbox/process/home.ts";
-import type { InsideInput, InsideResult } from "../src/sandbox/process/records.ts";
+import { makeHome } from "../src/sandbox/process/home.ts";
+import type { InsideInput, InsideResult, SandboxPaths } from "../src/sandbox/process/records.ts";
 import { insideResultOf } from "../src/sandbox/process/run.ts";
 import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
@@ -35,16 +35,14 @@ function distAt(path: string): string {
   return isPresent(named) ? realpathSync(named) : named;
 }
 
-function inputFor(home: SandboxHome, dist: string): InsideInput {
-  const { root, osHome, home: harnessHome, configDir, workspace, tree } = home;
-
+function inputFor(paths: SandboxPaths, dist: string): InsideInput {
   return {
     harness: example.name,
     binary: { path: join(dist, `${EXAMPLE_SCRIPT}.js`), version: EXAMPLE_VERSION },
     model: MODEL,
     fence: "none",
-    paths: { root, osHome, home: harnessHome, configDir, workspace, tree },
-    logDirectory: join(root, LOG_DIR),
+    paths,
+    logDirectory: join(paths.root, LOG_DIR),
     run: {
       turn: { type: "user", text: "Say hello." },
       sessionId: SESSION_ID,
@@ -84,14 +82,14 @@ async function failureOf(
 /** Run the turn in a sandbox tree of its own, removed however the run ends; why it is no proof, or nothing. */
 async function turn(dist: string): Promise<string | undefined> {
   await using home = await makeHome("default", example.launch.homeUnder, () => []);
-  const input = inputFor(home, dist);
-  const inputPath = join(home.root, INPUT_FILE);
-  const resultPath = join(home.root, RESULT_FILE);
+  const input = inputFor(home.paths, dist);
+  const inputPath = join(home.paths.root, INPUT_FILE);
+  const resultPath = join(home.paths.root, RESULT_FILE);
   writeFileSync(inputPath, JSON.stringify(input));
 
   const driver = join(dist, `${SANDBOX_SCRIPTS.inside}.js`);
   const run = Bun.spawnSync(["node", driver, inputPath, resultPath], {
-    cwd: home.workspace,
+    cwd: home.paths.workspace,
     stdio: ["ignore", "inherit", "inherit"],
   });
 

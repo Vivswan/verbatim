@@ -90,6 +90,7 @@ export function filledFor(
 
   const values = slotValues({
     ...placement,
+    temp: "/tmp/probe/temp",
     model,
     date: slots.date ?? localDate(),
     env: process.env,

@@ -424,6 +424,7 @@ export function fixtureValues(placement: Placement, fixed: SlotValues = {}): Slo
   return {
     ...slotValues({
       ...placement,
+      temp: "/tmp/probe/temp",
       model: fixed.model ?? PROBE_MODEL,
       date: fixed.date ?? recorded.date ?? localDate(),
       env,

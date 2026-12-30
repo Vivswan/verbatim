@@ -146,6 +146,8 @@ async function configOf(home: string, rollout: string): Promise<ProviderConfig> 
     osHome: home,
     workspace: home,
     recorderUrl: "http://127.0.0.1:4242",
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/example-runtime",
     model: "example-model",
     sessionId: SESSION,
   });
@@ -168,6 +170,8 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
     osHome: home,
     workspace: join(home, "ws"),
     recorderUrl: "http://127.0.0.1:4242",
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/example-runtime",
     model: "example-model",
     sessionId: SESSION,
   });
@@ -236,6 +240,8 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
     osHome: home,
     workspace: join(home, "ws"),
     recorderUrl: "http://127.0.0.1:4242",
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/example-runtime",
     model: "example-model",
     sessionId: SESSION,
   });
@@ -290,6 +296,8 @@ test("env refuses a laid config.toml that is not TOML by its path and position, 
       osHome: home,
       workspace: join(home, "ws"),
       recorderUrl: "http://127.0.0.1:4242",
+      tempDir: "/tmp/example-temp",
+      runtimeDir: "/tmp/example-runtime",
       model: "example-model",
       sessionId: SESSION,
     });
@@ -312,6 +320,8 @@ test("env writes a config a TOML parser reads back whole, a model name carrying 
     osHome: home,
     workspace: home,
     recorderUrl: "http://127.0.0.1:1",
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/example-runtime",
     model,
     sessionId: SESSION,
   });
@@ -447,6 +457,8 @@ test("resume runs the given binary in the workspace: the headless flags, the con
     osHome: dir,
     workspace,
     recorderUrl: "http://127.0.0.1:1",
+    tempDir: "/tmp/example-temp",
+    runtimeDir: "/tmp/example-runtime",
     model: "m",
     sessionId: SESSION,
   });
@@ -491,6 +503,8 @@ test("env on a home without the thread names the asked provider, and resume seed
       osHome: dir,
       workspace: dir,
       recorderUrl: "http://127.0.0.1:4242",
+      tempDir: "/tmp/example-temp",
+      runtimeDir: "/tmp/example-runtime",
       model: "example-model",
       provider,
       sessionId: SESSION,

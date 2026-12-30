@@ -1,8 +1,9 @@
-// A temp root: a directory under the OS temp directory that goes on every path, and a staged path (a file or a
-// directory) a write renames into place, which goes the same way until it is. Dispose removes it on the normal and
-// thrown paths; a signal's default disposition unwinds nothing, so handlers for SIGINT, SIGTERM, SIGHUP, and exit
-// are on while a root or a staged path is live or a writer registered, and the signal handler stops the writers,
-// removes every live path, and re-raises the signal. SIGKILL cannot be caught, so a path is left behind under it.
+// A temp root: a directory under the OS temp directory, or under a parent the caller names, that goes on every
+// path, and a staged path (a file or a directory) a write renames into place, which goes the same way until it is.
+// Dispose removes it on the normal and thrown paths; a signal's default disposition unwinds nothing, so handlers for
+// SIGINT, SIGTERM, SIGHUP, and exit are on while a root or a staged path is live or a writer registered, and the
+// signal handler stops the writers, removes every live path, and re-raises the signal. SIGKILL cannot be caught, so a
+// path is left behind under it.
 import { mkdtempSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
@@ -33,9 +34,9 @@ let watching = false;
 // Counts registrations, so a teardown scheduled before one stands down.
 let epoch = 0;
 
-/** A directory under the OS temp directory; dispose, sync or async, removes it whole. */
+/** A directory owned until disposed, under the OS temp directory or the parent its maker named; dispose, sync or async, removes it whole. */
 export interface TempRoot extends Disposable, AsyncDisposable {
-  /** The path the root was made under: the OS temp directory as the kernel resolves it (resolvedDirectory), then the name mkdtemp chose. */
+  /** The path the root was made under: its parent (the OS temp directory, or the one its maker named) as the kernel resolves it (resolvedDirectory), then the name mkdtemp chose. */
   readonly path: string;
 }
 
@@ -227,17 +228,19 @@ export function stagedPath(path: string): Disposable {
 }
 
 /**
- * Make a temp root whose name starts with `prefix`, under the OS temp directory as the kernel resolves it.
+ * Make a temp root whose name starts with `prefix` under `parent` as the kernel resolves it, for a path with a
+ * length budget (a Unix socket's) that the OS temp directory would spend; the parent is resolved before the root
+ * is made, so the root is owned the moment it exists.
  *
- * @throws {Error} the directory could not be made, or the OS temp directory resolves to a name outside UTF-8
+ * @throws {Error} the directory could not be made, or the parent resolves to a name outside UTF-8
  */
-export function tempRoot(prefix: string): TempRoot {
-  // The OS temp directory as the kernel resolves it, so the root's path holds no link and no `..` for a consumer's
-  // join to collapse; join over it, since under `/` itself a joined prefix spells with one slash, where a
-  // concatenated one spelled `//` and a consumer's within() read the root as another directory.
+export function tempRootUnder(parent: string, prefix: string): TempRoot {
+  // The parent as the kernel resolves it, so the root's path holds no link and no `..` for a consumer's join to
+  // collapse; join over it, since under `/` itself a joined prefix spells with one slash, where a concatenated one
+  // spelled `//` and a consumer's within() read the root as another directory.
   const directory = resolvedDirectory(
-    tmpdir(),
-    "set TMPDIR to a directory whose resolved path is UTF-8",
+    parent,
+    "set TMPDIR, or XDG_RUNTIME_DIR, to a directory whose resolved path is UTF-8",
   );
   const path = mkdtempSync(join(directory, prefix));
   live.add(path);
@@ -256,4 +259,27 @@ export function tempRoot(prefix: string): TempRoot {
       settle();
     },
   };
+}
+
+/**
+ * Make a temp root whose name starts with `prefix`, under the OS temp directory as the kernel resolves it.
+ *
+ * @throws {Error} the directory could not be made, or the OS temp directory resolves to a name outside UTF-8
+ */
+export function tempRoot(prefix: string): TempRoot {
+  return tempRootUnder(tmpdir(), prefix);
+}
+
+/** The OS temp directory as node reads it (TMPDIR, else TMP, else TEMP, else /tmp on POSIX, a trailing separator dropped): what a derived request fills the temp slot with; a harness that resolves it does so at its own site. */
+export function osTempDir(): string {
+  return tmpdir();
+}
+
+/**
+ * The temp directory variable in its three spellings, and bun's own, every one at `path`: what a child process reads
+ * its temp directory from. A bun-built binary extracts its native modules under BUN_TMPDIR before the platform's
+ * temp directory (bun's resolver, tmpdir_path), so an inherited one would carry the scratch elsewhere.
+ */
+export function tempVariables(path: string): Record<string, string> {
+  return { TMPDIR: path, TMP: path, TEMP: path, BUN_TMPDIR: path };
 }

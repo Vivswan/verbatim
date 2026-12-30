@@ -6,6 +6,7 @@
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { findShippedScript, runCollected, shippedCopy } from "../../../sandbox/process/util.ts";
+import { versionRun } from "../../contract/launch.ts";
 import type {
   Binary,
   CompactInput,
@@ -58,10 +59,7 @@ async function programAt(copy: string): Promise<void> {
 }
 
 async function reportedVersion(path: string): Promise<string> {
-  const result = await runCollected([process.execPath, path, VERSION_FLAG], {
-    cwd: dirname(path),
-    env: process.env,
-  });
+  const result = await versionRun([process.execPath, path], dirname(path));
   if (result.code !== 0) throw new Error(`${path} ${VERSION_FLAG} exited ${result.code}`);
 
   return result.stdout.trim();

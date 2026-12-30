@@ -251,7 +251,8 @@
         "shell",
         "git",
         "token-budget",
-        "timezone"
+        "timezone",
+        "temp"
       ]
     },
     "span": {

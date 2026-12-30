@@ -15,8 +15,16 @@
 // back by the model's dialect into the neutral form, and each message is named by the built message it renders.
 
 import { randomBytes } from "node:crypto";
-import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import {
+  type Dirent,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  type Stats,
+  statSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ToolDefinition } from "@opencode/ai";
 import { AI, ai } from "@opencode/ai/effect";
@@ -244,6 +252,12 @@ const OS_PREFIX = "Platform: ";
 const SHELL_PREFIX = "Commands run on Linux using ";
 const MODEL_NAME_PREFIX = "- Name: ";
 const MODEL_ID_PREFIX = "- Model ID: ";
+// The system prompt names the harness's own temp directory once, in `Prefer <temp>/opencode over generic system
+// temporary ...`: the `opencode` child of the OS temp directory as path.join spells it (a `..` collapsed), made and
+// then resolved whole through the kernel (packages/util/src/global-roots.ts), so a link anywhere in it reads as its
+// target.
+const TEMP_PREFIX = "Prefer ";
+const TEMP_CHILD = "opencode";
 const GIT_TEXT: ReadonlyMap<string, string> = new Map([
   ["true", "yes"],
   ["false", "no"],
@@ -386,14 +400,55 @@ function dateText(value: string): string {
   return `${weekday} ${month} ${day} ${year}`;
 }
 
+// The entry at `path`, a link itself and not its target; nothing where no entry is there or a directory on the way is
+// not one.
+function entryAt(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+
+    throw error;
+  }
+}
+
+// A path as the kernel would spell it once the harness makes it the way it makes its temp directory (a recursive
+// mkdir, then a realpath of the whole): its longest existing prefix resolved through the kernel, the rest appended as
+// given. The kernel's own realpath, since node's follows a link whose target holds another link and a `..` wrong. An
+// entry at the prefix that is no directory, a file or a link to nothing, fails that mkdir, so it refuses by name here.
+function resolvedWhenMade(path: string): string {
+  const missing: string[] = [];
+  let existing = path;
+  while (entryAt(existing) === undefined && dirname(existing) !== existing) {
+    missing.unshift(basename(existing));
+    existing = dirname(existing);
+  }
+  const reached = statSync(existing, { throwIfNoEntry: false });
+  if (reached === undefined || !reached.isDirectory()) {
+    const kind = reached === undefined ? "a link to nothing" : "not a directory";
+    throw new Error(`the harness makes its temp directory at ${path}, and ${existing} is ${kind}`);
+  }
+
+  return join(realpathSync.native(existing), ...missing);
+}
+
+// The harness's temp directory as it renders it: its `opencode` child under the temp directory given, resolved whole
+// as the harness resolves the directory it made.
+function tempChildOf(temp: string): string {
+  return resolvedWhenMade(join(temp, TEMP_CHILD));
+}
+
 /**
  * Where and how the harness prints a slot, as the probe measured it: the model in the body's `model` and on the
  * model block's `Name:` and `Model ID:` lines, the date in `Date.toDateString()` form on the `Today's date:` line,
  * the git state as `yes` or `no` on the `Is directory a git repo:` line, the platform on the `Platform:` line, the
- * login shell's name after `Commands run on Linux using` in the shell tool's description, and a path as it is
+ * login shell's name after `Commands run on Linux using` in the shell tool's description, the temp directory's
+ * `opencode` child after `Prefer `, spelled as the kernel will once the harness makes it, and a path as it is
  * wherever the harness refers to it.
  *
- * @throws {Error} the date value is not `YYYY-MM-DD`, or the git value is not `true` or `false`
+ * @throws {Error} the date value is not `YYYY-MM-DD`, the git value is not `true` or `false`, or the temp directory's
+ *   `opencode` entry is there as a file or a link to nothing
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "model") {
@@ -406,6 +461,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "date") return [{ before: DATE_PREFIX, text: dateText(value) }];
   if (name === "os") return [{ before: OS_PREFIX, text: value }];
   if (name === "shell") return [{ before: SHELL_PREFIX, text: value }];
+  if (name === "temp") return [{ before: TEMP_PREFIX, text: tempChildOf(value) }];
   if (name !== "git") return [{ before: "", text: value }];
 
   const git = GIT_TEXT.get(value);

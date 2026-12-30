@@ -9,7 +9,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pick } from "es-toolkit";
 import { runCollected } from "../../../sandbox/process/util.ts";
-import { isFile, isMissing } from "../../../shared/fs.ts";
+import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { hostPlatform, npmLaunch } from "../../contract/launch.ts";
 import type { CompactInput, EnvInput, ResumeInput, Roots } from "../../contract/records.ts";
@@ -46,6 +46,7 @@ const SANDBOX_MARKER: Readonly<Record<string, string>> = { IS_SANDBOX: "1" };
 
 const BASE_URL_VARIABLE = "ANTHROPIC_BASE_URL";
 const AUTH_TOKEN_VARIABLE = "ANTHROPIC_AUTH_TOKEN";
+const TEMP_VARIABLE = "CLAUDE_CODE_TMPDIR";
 const AUTH_TOKEN = "verbatim-probe";
 const CONNECTION_VARIABLES = [BASE_URL_VARIABLE, AUTH_TOKEN_VARIABLE];
 const SETTINGS_FLAG = "--settings";
@@ -55,6 +56,7 @@ const PINNED_VARIABLES = [
   ...Object.keys(QUIET_VARIABLES),
   ...Object.keys(SANDBOX_MARKER),
   ...CONNECTION_VARIABLES,
+  TEMP_VARIABLE,
 ];
 
 const MANAGED_SETTINGS_FILE = "managed-settings.json";
@@ -139,7 +141,8 @@ export function binaryEnvironment(placement: Roots): NodeJS.ProcessEnv {
 /** Nothing: with the quiet switches set the binary pulls nothing at start. */
 export async function seed(_home: string): Promise<void> {}
 
-// The directory's JSON files as the binary merges them: alphabetical, hidden names skipped; none for a missing directory.
+// The directory's JSON files as the binary merges them: alphabetical, hidden names and entries that are no regular
+// file skipped; none for a missing directory.
 function managedDirectoryFiles(dir: string): string[] {
   let names: string[];
   try {
@@ -153,7 +156,8 @@ function managedDirectoryFiles(dir: string): string[] {
   return names
     .filter((name) => name.endsWith(".json") && !name.startsWith("."))
     .sort()
-    .map((name) => join(dir, name));
+    .map((name) => join(dir, name))
+    .filter((path) => isFileSync(path));
 }
 
 // The managed settings files the binary reads under `root`: the file, then the directory's; none off a platform without one.
@@ -189,13 +193,34 @@ export function refuseManagedConnection(root: string | undefined): void {
 }
 
 /**
- * The environment that points the binary at the recorder and the placement's homes, asks for the model, and keeps
- * it quiet.
+ * Refuses a managed settings file under `root` whose `env` block sets the binary's temp directory: a managed file
+ * sits above `--settings`, so the pin would not hold and the binary's scratch would leave the sandbox. A user or
+ * project file setting it is outranked by the pin (measured in the fence on 2.1.353: without the pin, the user
+ * file's value won over the environment and the project file's was ignored).
  *
- * @throws {Error} a managed settings file on this machine sets a connection variable
+ * @throws {Error} a managed file sets CLAUDE_CODE_TMPDIR, named with the file, or cannot be read as a JSON object
+ */
+export function refuseManagedTemp(root: string | undefined): void {
+  for (const file of managedSettingsFiles(root)) {
+    const env = jsonFileOf(file)?.env;
+    if (isJsonObject(env) && env[TEMP_VARIABLE] !== undefined) {
+      throw new Error(
+        `${file} sets ${TEMP_VARIABLE}, which outranks the launcher's ${SETTINGS_FLAG}, so the run's scratch would leave the sandbox`,
+      );
+    }
+  }
+}
+
+/**
+ * The environment that points the binary at the recorder and the placement's homes, asks for the model, keeps it
+ * quiet, and puts its temp directory under the sandbox's.
+ *
+ * @throws {Error} a managed settings file on this machine sets a connection variable or the temp directory
  */
 export async function env(input: EnvInput): Promise<Record<string, string>> {
-  refuseManagedConnection(MANAGED_SETTINGS_ROOTS[process.platform]);
+  const managedRoot = MANAGED_SETTINGS_ROOTS[process.platform];
+  refuseManagedConnection(managedRoot);
+  refuseManagedTemp(managedRoot);
   const models = Object.fromEntries(PROBE_MODEL_VARIABLES.map((name) => [name, input.model]));
 
   return {
@@ -205,6 +230,10 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
     ...homeVariables(input),
     [BASE_URL_VARIABLE]: input.recorderUrl,
     [AUTH_TOKEN_VARIABLE]: AUTH_TOKEN,
+    // The binary's own temp directory (`claude-<uid>` under it on Unix, `claude` on Windows) follows this variable on
+    // every platform; its macOS default is /tmp whatever TMPDIR says (https://code.claude.com/docs/en/env-vars,
+    // CLAUDE_CODE_TMPDIR). Pinned through --settings with the connection variables, so no user or project file moves it.
+    [TEMP_VARIABLE]: input.tempDir,
   };
 }
 

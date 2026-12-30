@@ -1,8 +1,9 @@
 // A sandbox: the fence picked, the temp tree made and seeded outside it, then each run spawned through the fence
 // as the inner program, which starts the recorder and drives the plug-in. Seeding happens before the fence because
 // it may need the network; everything after it cannot reach one. A run that claims a path for its workspace has
-// the fence show the laid tree there, the pick having refused when no fence passes its placement control; a run
-// claiming none keeps the workspace at its own path under the temp root.
+// the fence show the laid tree there, the pick having refused when no fence passes its placement control, which
+// binds a scratch root and a scratch runtime directory where a run binds its own; a run claiming none keeps the
+// workspace at its own path under the temp root.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -27,7 +28,7 @@ import type {
   PickedFence,
   RootPlan,
 } from "../fence/select/records.ts";
-import { makeHome, type SandboxHome } from "./home.ts";
+import { makeHome, runtimeRoot } from "./home.ts";
 import type {
   InsideInput,
   InsideRecorder,
@@ -145,14 +146,16 @@ function binaryMounts(binary: Binary): string[] {
 }
 
 /**
- * The trees a fenced run of `binary` over the sandbox `root` must see where they are: what a container binds at
- * its own paths, and what a plan keeps under a fresh entry. None twice, every path canonical but an npm launcher's
- * platform package, mounted at the path the launcher resolves. Asked for only by a backend that mounts or plans,
- * so the cache root is read only then.
+ * The trees a fenced run of `binary` over the sandbox's `roots` (its root, and its runtime directory where the run
+ * has one) must see where they are: what a container binds at its own paths, and what a plan keeps under a fresh
+ * entry. None twice, every path canonical but an npm launcher's platform package, mounted at the path the launcher
+ * resolves. Asked for only by a backend that mounts or plans, so the cache root is read only then.
  */
-export function mountsFor(root: string, binary: Binary): FenceMounts {
+export function mountsFor(roots: readonly string[], binary: Binary): FenceMounts {
   const cache = cacheRoot(process.env);
-  const writable = (existsSync(cache) ? [root, cache] : [root]).map((path) => realpathSync(path));
+  const writable = (existsSync(cache) ? [...roots, cache] : [...roots]).map((path) =>
+    realpathSync(path),
+  );
   const readOnly = [packageRoot()];
   for (const mount of binaryMounts(binary)) {
     const covered = [...writable, ...readOnly].some((covering) => within(covering, mount));
@@ -160,6 +163,13 @@ export function mountsFor(root: string, binary: Binary): FenceMounts {
   }
 
   return { writable, readOnly };
+}
+
+// The writable roots a fenced run binds, the one list the placement control and the plan read: the control's two
+// scratch directories stand in for the sandbox's, under the same parents, so the plan's verdict on a claim is the
+// control's.
+function sandboxRoots(root: string, runtimeDir: string): readonly string[] {
+  return [root, runtimeDir];
 }
 
 function parseRecorder(value: unknown): InsideRecorder | undefined {
@@ -251,7 +261,7 @@ function planOf(paths: SandboxPaths, backend: FenceBackend, binary: Binary): Roo
     at: paths.workspace,
     tree: paths.tree,
     root: paths.root,
-    ...treesFor(backend.name, mountsFor(paths.root, binary)),
+    ...treesFor(backend.name, mountsFor(sandboxRoots(paths.root, paths.runtimeDir), binary)),
   });
   if ("refused" in planned) {
     throw new Error(`no plan shows the workspace at ${paths.workspace}: ${planned.refused}`);
@@ -263,19 +273,11 @@ function planOf(paths: SandboxPaths, backend: FenceBackend, binary: Binary): Roo
 async function runOnce(
   options: PickedSandboxOptions,
   backend: FenceBackend,
-  home: SandboxHome,
+  paths: SandboxPaths,
   runDir: string,
   input: RunInput,
   callsBefore: number,
 ): Promise<SandboxRun> {
-  const paths: SandboxPaths = {
-    root: home.root,
-    osHome: home.osHome,
-    home: home.home,
-    configDir: home.configDir,
-    workspace: home.workspace,
-    tree: home.tree,
-  };
   const inside: InsideInput = {
     harness: options.harness.name,
     binary: options.binary,
@@ -300,7 +302,7 @@ async function runOnce(
     args: [inputPath, resultPath],
     cwd: paths.workspace,
     ...(plan === undefined ? {} : { plan }),
-    mounts: () => mountsFor(paths.root, options.binary),
+    mounts: () => mountsFor(sandboxRoots(paths.root, paths.runtimeDir), options.binary),
   });
   const collected = await runCollected(argv, {
     cwd: paths.tree,
@@ -330,6 +332,21 @@ function withCanonicalBinary<O extends PickedSandboxOptions>(options: O): O {
   return { ...options, binary: { ...options.binary, path: realpathSync(options.binary.path) } };
 }
 
+// The pick's placement control over a claim, its runtime directory a scratch one of the sandbox's kind, gone with
+// the pick.
+async function pickOver(
+  options: SandboxOptions,
+  binary: Binary,
+): Promise<Awaited<ReturnType<typeof pickFence>>> {
+  if (options.workspaceAt === undefined) return pickFence(options.fence, options.notice);
+
+  using runtime = runtimeRoot();
+  const at = options.workspaceAt;
+  const mounts = (scratch: string) => mountsFor(sandboxRoots(scratch, runtime.path), binary);
+
+  return await pickFence(options.fence, options.notice, { at, mounts });
+}
+
 // The temp tree made and seeded under the picked fence, with the binary already canonical; `claim` is the path the
 // pick was asked to show the tree at, which the workspace is then laid for, and none where no run claimed one.
 async function openCanonicalSandbox(
@@ -346,19 +363,15 @@ async function openCanonicalSandbox(
       claim,
     ),
   );
-  await canonical.harness.launch.seed(home.home);
+  const { paths } = home;
+  await canonical.harness.launch.seed(paths.home);
 
   const kept = stack.move();
   let runs = 0;
   let calls = 0;
 
   return {
-    root: home.root,
-    osHome: home.osHome,
-    home: home.home,
-    configDir: home.configDir,
-    workspace: home.workspace,
-    tree: home.tree,
+    ...paths,
     fence: picked.backend.name,
     probes: picked.probes,
     run: async (input) => {
@@ -366,8 +379,8 @@ async function openCanonicalSandbox(
       const run = await runOnce(
         canonical,
         picked.backend,
-        home,
-        join(home.root, RUNS_DIR, String(runs)),
+        paths,
+        join(paths.root, RUNS_DIR, String(runs)),
         input,
         calls,
       );
@@ -402,11 +415,7 @@ export function openPickedSandbox(
  */
 export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
   const canonical = withCanonicalBinary(options);
-  const placing =
-    options.workspaceAt === undefined
-      ? undefined
-      : { at: options.workspaceAt, mounts: (root: string) => mountsFor(root, canonical.binary) };
-  const picked = await pickFence(options.fence, options.notice, placing);
+  const picked = await pickOver(options, canonical.binary);
 
   return openCanonicalSandbox(picked, canonical, options.workspaceAt);
 }

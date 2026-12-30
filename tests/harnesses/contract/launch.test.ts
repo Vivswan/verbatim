@@ -7,13 +7,16 @@ import {
   mkdirSync,
   mkdtempDisposableSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { quote } from "shlex";
 import { type NpmLaunchSpec, npmLaunch } from "../../../src/harnesses/contract/launch.ts";
-import { onPath, withVariable } from "../../helpers/host/env.ts";
+import { onPath, tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { platformPackage, withRegistry } from "../../helpers/host/npm.ts";
 
 const VERSION_LINE = /^tool v(\S+)/;
@@ -99,6 +102,39 @@ test("binary is nothing with no tool on PATH, the tool with its version line oth
     stub("echo nonsense");
     await expect(binary()).rejects.toThrow(`${path} --version printed "nonsense", not a version`);
   });
+});
+
+// The real binaries lay scratch at --version (a bun-built one extracts its native modules under BUN_TMPDIR, else the
+// temp directory; one makes a directory of its own name there), and the version run happens on the host with the
+// caller's environment, outside any sandbox: the scratch outlived the probe in the caller's temp directory.
+test("binary's version run hands the tool a temp directory of its own under the caller's, in TMPDIR and BUN_TMPDIR alike, so what the tool lays there at --version is gone with the run", async () => {
+  using dir = scratch();
+  using bunScratch = scratch();
+  const path = join(dir.path, "tool");
+  const recorded = join(dir.path, "tmpdir.txt");
+  writeFileSync(
+    path,
+    `#!/bin/sh
+: > "$TMPDIR/tool-scratch" || exit 7
+: > "$BUN_TMPDIR/bun-scratch" || exit 8
+printf '%s\\0%s' "$TMPDIR" "$BUN_TMPDIR" > ${quote(recorded)}
+${prints(FETCHED)}
+`,
+    { mode: 0o755 },
+  );
+  const { binary } = npmLaunch(STANDALONE);
+  using tmp = tmpdirScope("verbatim-npm-launch-test-");
+
+  expect(await withVariable("BUN_TMPDIR", bunScratch.path, () => onPath(dir.path, binary))).toEqual(
+    { path, version: FETCHED },
+  );
+
+  const [used = "", bunUsed = ""] = readFileSync(recorded, "utf8").split("\0");
+  expect(bunUsed).toBe(used);
+  expect(used.startsWith(realpathSync(tmp.path) + sep)).toBe(true);
+  expect(existsSync(used)).toBe(false);
+  expect(readdirSync(bunScratch.path)).toEqual([]);
+  expect(tmp.leftovers()).toEqual([]);
 });
 
 test("latest asks the registry's tag for the platform package, scoped or not, and a platform without a package is refused before any request", async () => {

@@ -250,6 +250,8 @@ function sandboxLeaving(root: string, requestsLog: string, calls: readonly Answe
     osHome: join(root, "home"),
     home: join(root, "home"),
     configDir: join(root, "config"),
+    tempDir: join(root, "tmp"),
+    runtimeDir: join(root, "run"),
     workspace: join(root, "workspace"),
     tree: join(root, "workspace"),
   };

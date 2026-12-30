@@ -43,7 +43,8 @@ export type SlotName =
   | "git"
   | "worktree"
   | "token-budget"
-  | "timezone";
+  | "timezone"
+  | "temp";
 
 /**
  * The slot values the caller fixes: the CLI's `--date` and `--model`; the sandbox's cwd and home come through the

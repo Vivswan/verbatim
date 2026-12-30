@@ -2,7 +2,7 @@
 // adds the fixture session, `resume` continues it with the history in the request, and `compact` summarizes it
 // through the harness's own API. Skipped with the binary's name where it is not on PATH. A row the harness
 // rejects, a flag it renamed, or a route it moved shows here and nowhere in the unit tier.
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test, vi } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,15 +13,10 @@ import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { readLog } from "../../../../src/recorder/log.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
-import {
-  buildStore,
-  fixture,
-  PROFILE,
-  type RowsFixture,
-  readStore,
-  type SchemaFixture,
-  tableRows,
-} from "../../../harnesses/opencode/harness/store.ts";
+import { runtimeRoot } from "../../../../src/sandbox/process/home.ts";
+import { tempVariables } from "../../../../src/shared/temp.ts";
+import { fixtureDocument, PROFILE, tableRows } from "../../../harnesses/opencode/harness/store.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
 
 const BINARY = "opencode";
 const SUMMARY = [
@@ -86,21 +81,16 @@ function bootstrap(binaryPath: string, workspace: string, env: Record<string, st
 test.skipIf(installed() === undefined)(
   `a store the writer filled resumes and compacts under the installed ${BINARY} (skipped where ${BINARY} is not on PATH)`,
   async () => {
-    const binaryPath = installed() ?? "";
-    const version = execFileSync(binaryPath, ["--version"])
-      .toString()
-      .trim()
-      .replace(/^opencode v?/, "");
-    const binary = { path: binaryPath, version };
-    using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-e2e-"));
-    const home = join(root.path, "home");
-    const workspace = join(root.path, "workspace");
-    const source = join(root.path, "source");
-
+    const binary = await launch.binary();
+    if (binary === undefined) throw new Error(`${BINARY} is not on PATH`);
+    const binaryPath = binary.path;
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-e2e-"));
+    const root = scratch.path;
+    const home = join(root, "home");
+    const workspace = join(root, "workspace");
     mkdirSync(workspace, { recursive: true });
     writeFileSync(join(workspace, "notes.txt"), "the note\n");
-    buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
-    const document = await readStore(source);
+    const document = await fixtureDocument();
     const [first] = document.trajectory.trajectories;
     if (first === undefined) throw new Error("the fixture has no trajectory");
 
@@ -112,19 +102,29 @@ test.skipIf(installed() === undefined)(
       },
     };
     await using recorder = await startRecorder({
-      directory: join(root.path, "log"),
-      harness: { name: BINARY, version },
+      directory: join(root, "log"),
+      harness: { name: BINARY, version: binary.version },
       turns: [turn("Noted."), turn(SUMMARY)],
       callsBefore: 0,
     });
+    using runtime = runtimeRoot();
     const env = await launch.env({
       home,
       osHome: home,
       workspace,
       recorderUrl: recorder.url,
+      tempDir: join(root, "tmp"),
+      runtimeDir: runtime.path,
       model: "example-model",
       sessionId: first.trajectory_id,
     });
+    // The launchers spawn with process.env, which the inner program replaces inside the fence; here the launch's
+    // environment and the test's own temp directory are stubbed over the test's for the commands.
+    mkdirSync(join(root, "tmp"));
+    for (const [name, value] of Object.entries({ ...env, ...tempVariables(join(root, "tmp")) })) {
+      vi.stubEnv(name, value);
+    }
+    onTestFinished(() => vi.unstubAllEnvs());
     bootstrap(binaryPath, workspace, env);
     const files = await write(trimmed, PROFILE, {
       home,
@@ -153,4 +153,5 @@ test.skipIf(installed() === undefined)(
     expect(data.status).toBe("completed");
     expect(data.summary).toBe(SUMMARY);
   },
+  scaled(300_000),
 );

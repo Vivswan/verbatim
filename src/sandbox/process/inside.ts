@@ -12,6 +12,7 @@ import { harnessNamed } from "../../harnesses/contract/registry.ts";
 import { localDate, rulesOf, slotValues } from "../../profile/measure/slots.ts";
 import { startRecorder } from "../../recorder/server.ts";
 import { messageOf } from "../../shared/error.ts";
+import { tempVariables } from "../../shared/temp.ts";
 import { checkNetwork, describeCheck, fenceHolds } from "../fence/control/network.ts";
 import type { NetworkCheck } from "../fence/select/records.ts";
 import type {
@@ -24,17 +25,16 @@ import type {
 import { SANDBOX_SCRIPTS } from "./util.ts";
 
 // The harness starts from the sandbox's environment, never the caller's, so a profile reads the same whoever built it:
-// a variable of the caller's once reached a request's billing header. PATH, SHELL, and the temp directory alone are
-// the machine's.
+// a variable of the caller's once reached a request's billing header. PATH and SHELL alone are the machine's; the
+// temp directory is the sandbox's own, since under the caller's the harness's scratch directories outlived the
+// sandbox on the host, and the temp slot names what a harness prints of it.
 const LOCALE = "C.UTF-8";
 const TERMINAL = "dumb";
-// The caller's temp directory stays, one place for both runs of a build: a harness may print a temp path, and one
-// under the sandbox's own root would differ between the two runs with no rule to name it. SHELL stays, so the harness
-// reads the shell the caller's own run would, and the shell slot marks what it prints; a harness that finds none
-// names its own default, which a build would freeze.
-const MACHINE_VARIABLES = ["SHELL", "TMPDIR", "TMP", "TEMP"] as const;
+// SHELL stays, so the harness reads the shell the caller's own run would, and the shell slot marks what it prints; a
+// harness that finds none names its own default, which a build would freeze.
+const MACHINE_VARIABLES = ["SHELL"] as const;
 
-/** The environment the harness process starts from: the machine's PATH, SHELL, and temp directory, the sandbox's paths with a fixed locale and terminal and the zone the outer process resolved, then the plug-in's own variables over them. */
+/** The environment the harness process starts from: the machine's PATH and SHELL, the sandbox's paths and temp directory with a fixed locale and terminal and the zone the outer process resolved, then the plug-in's own variables over them. */
 export function harnessEnvironment(
   machine: Readonly<Record<string, string | undefined>>,
   paths: SandboxPaths,
@@ -50,6 +50,7 @@ export function harnessEnvironment(
     ...Object.fromEntries(kept),
     HOME: paths.osHome,
     XDG_CONFIG_HOME: paths.configDir,
+    ...tempVariables(paths.tempDir),
     LANG: LOCALE,
     TERM: TERMINAL,
     TZ: zone,
@@ -64,13 +65,14 @@ function inputsOf(
   environment: Readonly<Record<string, string>>,
   instant: Date,
 ): SlotInputs {
-  const { workspace, home, osHome } = input.paths;
+  const { workspace, home, osHome, tempDir } = input.paths;
 
   return {
     workspace,
     tree: workspace,
     home,
     osHome,
+    temp: tempDir,
     model: input.model,
     date: localDate(instant, input.zone),
     env: environment,
@@ -127,7 +129,7 @@ async function drive(
   check: NetworkCheck | undefined,
 ): Promise<InsideResult> {
   const harness = harnessNamed(input.harness);
-  const { home, osHome, workspace } = input.paths;
+  const { home, osHome, workspace, tempDir, runtimeDir } = input.paths;
   await using recorder = await startRecorder({
     directory: input.logDirectory,
     harness: { name: input.harness, version: input.binary.version },
@@ -145,6 +147,8 @@ async function drive(
       home,
       osHome,
       workspace,
+      tempDir,
+      runtimeDir,
       model: input.model,
       ...(input.provider === undefined ? {} : { provider: input.provider }),
       sessionId: input.run.sessionId,

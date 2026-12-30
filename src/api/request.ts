@@ -80,6 +80,7 @@ import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
 import { freshDirectory, resolvedDirectory, within } from "../shared/fs.ts";
 import type { JsonObject } from "../shared/json.ts";
+import { osTempDir } from "../shared/temp.ts";
 import { sessionOf } from "./atif.ts";
 import {
   binaryFor,
@@ -240,6 +241,7 @@ interface Captured {
   readonly live: Live;
   readonly day: CalendarDay;
   readonly placement: Placement;
+
   readonly reduced: Reduced;
 
   /** The slot values as read inside the fence where the live turn ran, or the rule's refusal. */
@@ -433,8 +435,16 @@ async function prepare(
 function valuesIn(run: Prepared, placement: Placement, environment: SlotInputs["env"]): SlotValues {
   const { settings } = run;
 
+  // The temp directory is the OS's as given: a derived request is made where the caller stands, and a fenced run's
+  // values read the sandbox's own inside the fence.
   return slotValues(
-    { ...placement, model: settings.model, date: settings.date, env: environment },
+    {
+      ...placement,
+      temp: osTempDir(),
+      model: settings.model,
+      date: settings.date,
+      env: environment,
+    },
     rulesOf(run.plugin),
   );
 }

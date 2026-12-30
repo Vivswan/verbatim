@@ -1,12 +1,16 @@
 // The inner program is what the outer process reads a result file from: a failure that escaped as a throw instead
 // of a result would leave the outer with "no result" and no reason, which is the fence's own failure mode.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { runInside } from "../../../src/sandbox/process/inside.ts";
 import { MODEL, textTurn } from "../../harnesses/example/harness/fixtures.ts";
+import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
+
+// The environment test runs the example harness as a process, so the file runs under the sandbox cap.
+setDefaultTimeout(SANDBOX_CAP);
 
 // A zone no machine of the tests sits in, so the harness's TZ is seen to come from the input, never the machine.
 const ZONE = "Pacific/Kiritimati";
@@ -27,6 +31,8 @@ test("an unknown harness comes back as a failure result with its reason, never a
       osHome: home,
       home,
       configDir: join(home, ".config"),
+      tempDir: join(scratch.path, "tmp"),
+      runtimeDir: join(scratch.path, "run"),
       workspace: join(scratch.path, "workspace"),
       tree: join(scratch.path, "workspace"),
     },
@@ -43,13 +49,16 @@ test("an unknown harness comes back as a failure result with its reason, never a
 });
 
 // The launchers spawn the harness with process.env, so after an in-process run that object is the environment the
-// harness saw. A variable of the caller's that survived once reached a request's billing header.
-test("the harness starts from the sandbox's environment alone: a caller's variable is gone, the sandbox's paths, the zone handed it, and the plug-in's own stand", async () => {
+// harness saw. A variable of the caller's that survived once reached a request's billing header, and the caller's
+// temp directory, kept, had the harness's own scratch directories outlive the sandbox on the host.
+test("the harness starts from the sandbox's environment alone: a caller's variable is gone, the sandbox's paths and its temp directory under all three spellings, the zone handed it, and the plug-in's own stand", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-inside-test-"));
   const home = join(scratch.path, "home");
   const workspace = join(scratch.path, "workspace");
+  const temp = join(scratch.path, "tmp");
   mkdirSync(example.launch.homeUnder(home), { recursive: true });
   mkdirSync(workspace, { recursive: true });
+  mkdirSync(temp);
   const binary = await example.launch.binary();
   if (binary === undefined) throw new Error("the example binary is not where the package ships it");
 
@@ -69,6 +78,8 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
         osHome: home,
         home: example.launch.homeUnder(home),
         configDir: join(home, ".config"),
+        tempDir: temp,
+        runtimeDir: join(scratch.path, "run"),
         workspace,
         tree: workspace,
       },
@@ -93,7 +104,10 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
       SHELL: "/bin/example-shell",
       HOME: home,
       XDG_CONFIG_HOME: join(home, ".config"),
-      TMPDIR: before.TMPDIR,
+      TMPDIR: temp,
+      TMP: temp,
+      TEMP: temp,
+      BUN_TMPDIR: temp,
       LANG: "C.UTF-8",
       TERM: "dumb",
       TZ: ZONE,

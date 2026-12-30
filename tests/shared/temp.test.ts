@@ -16,13 +16,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
 import { isPresent } from "../../src/shared/fs.ts";
-import { isRunning, type TempRoot, tempRoot } from "../../src/shared/temp.ts";
+import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../src/shared/temp.ts";
 import { scaled } from "../helpers/host/constants.ts";
+import { withVariable } from "../helpers/host/env.ts";
 import {
   byteNamesTaken,
   listed,
@@ -125,21 +126,18 @@ function spelled(outcome: "placed" | "refused"): Spelling[] {
 }
 
 /** The path a root under TMPDIR `directory` is made at, or the one the attempt named where the directory refused. */
-function rootPathUnder(directory: string): string {
-  const before = process.env.TMPDIR;
-  process.env.TMPDIR = directory;
-  let root: TempRoot;
-  try {
-    root = tempRoot(PREFIX);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).path ?? "";
-  } finally {
-    if (before === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = before;
-  }
-  using made = root;
+function rootPathUnder(directory: string): Promise<string> {
+  return withVariable("TMPDIR", directory, async () => {
+    let root: TempRoot;
+    try {
+      root = tempRoot(PREFIX);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).path ?? "";
+    }
+    using made = root;
 
-  return made.path;
+    return made.path;
+  });
 }
 
 for (const runtime of RUNTIMES) {
@@ -351,15 +349,17 @@ for (const runtime of RUNTIMES) {
 // A root under `/` itself: a prefix concatenated to the resolved directory spelled `//verbatim-...`, which mkdtemp
 // kept and a consumer's within() read as another directory. The attempt's path shows the spelling where the root
 // refuses this user, the made root where it does not; the plain scratch is the control.
-test("a TMPDIR resolving to the root gives a root under one slash", () => {
+test("a TMPDIR resolving to the root gives a root under one slash", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
   symlinkSync("/", join(scratch.path, "root"));
 
-  expect(rootPathUnder(join(scratch.path, "root"))).toStartWith(`/${PREFIX}`);
-  expect(rootPathUnder(scratch.path)).toStartWith(`${realpathSync.native(scratch.path)}/${PREFIX}`);
+  expect(await rootPathUnder(join(scratch.path, "root"))).toStartWith(`/${PREFIX}`);
+  expect(await rootPathUnder(scratch.path)).toStartWith(
+    `${realpathSync.native(scratch.path)}/${PREFIX}`,
+  );
 });
 
-test("dispose, sync or async, removes the root, a throw inside its scope too; a second root adds no listener", async () => {
+test("dispose, sync or async, removes the root, a throw inside its scope too, and a root under a named parent; a second root adds no listener", async () => {
   let firstPath = "";
   let secondPath = "";
   {
@@ -383,6 +383,15 @@ test("dispose, sync or async, removes the root, a throw inside its scope too; a 
   };
   await expect(thrown()).rejects.toThrow("the run failed");
   expect(isPresent(thrownPath)).toBe(false);
+
+  using parent = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+  let underPath = "";
+  {
+    using under = tempRootUnder(parent.path, PREFIX);
+    underPath = under.path;
+    expect(dirname(underPath)).toBe(realpathSync(parent.path));
+  }
+  expect(isPresent(underPath)).toBe(false);
 });
 
 // A root made anywhere else would be removed by dispose alone, the leak this module closes.

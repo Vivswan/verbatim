@@ -181,8 +181,9 @@ export interface HarnessProvider {
 
 /**
  * What the harness's environment must point at: the recorder's URL and the model id to ask for, the id of the
- * thread the turn resumes, for a launcher whose configuration follows the thread's own record, and the provider
- * identity a thread not yet written starts under.
+ * thread the turn resumes, for a launcher whose configuration follows the thread's own record, the provider
+ * identity a thread not yet written starts under, and the sandbox's temp and runtime directories, for a harness
+ * whose scratch or socket follows a variable of its own.
  */
 export interface EnvInput extends Roots {
   readonly recorderUrl: string;
@@ -191,6 +192,12 @@ export interface EnvInput extends Roots {
 
   /** The harness's own provider identity the run goes under where the thread is not yet written, one of the plug-in's `providers`; absent, the launcher's own. */
   readonly provider?: string;
+
+  /** The sandbox's temp directory, which a harness whose scratch follows a variable of its own names there. */
+  readonly tempDir: string;
+
+  /** The sandbox's short runtime directory, which a harness whose socket follows a variable of its own names there. */
+  readonly runtimeDir: string;
 }
 
 /** A session to continue with one more user text, through the binary named. */
@@ -332,6 +339,10 @@ export interface SlotInputs {
   readonly tree: string;
   readonly home: string;
   readonly osHome: string;
+
+  /** The temp directory the harness has: the sandbox's own inside the fence, the OS temp directory for a derived request. */
+  readonly temp: string;
+
   readonly model: string;
 
   /** The day as `YYYY-MM-DD`. */

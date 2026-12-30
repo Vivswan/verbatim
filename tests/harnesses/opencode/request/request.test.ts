@@ -3,11 +3,17 @@
 // way the store sends them (bare string results, JSON error results, image blocks, the compaction checkpoint),
 // and the cache mark on the last block. A rule that drifted from the harness's own rendering would make
 // `request --check` report a diff that no unit test had seen first.
-
-import { expect, spyOn, test } from "bun:test";
+import { expect, onTestFinished, spyOn, test, vi } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempDisposableSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Message } from "@opencode/ai";
@@ -43,8 +49,9 @@ import type { LiveRequest, Profile } from "../../../../src/profile/store/records
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
+import { spelledDirectory } from "../../../helpers/host/fs.ts";
 import {
   NORMALIZED_ORIGIN,
   originUnder,
@@ -146,6 +153,11 @@ test("the slots take the placement's values in the harness's own spelling, and t
     `<env>\n  Working directory: ${place.workspace}\n  Workspace root folder: ${place.workspace}\n  Is directory a git repo: no\n  Platform: ${process.platform}\n</env>`,
   );
   expect(long).not.toContain("{cwd}");
+  // The vendor's instruction names the harness's temp directory with its own child, spelled as the kernel does, and
+  // keeps its generic /tmp beside it.
+  expect(long).toContain(
+    `Prefer ${join(place.temp, "opencode")} over generic system temporary directories such as /tmp;`,
+  );
   const system = body.system as JsonObject[];
   expect(system.map((block) => block.cache_control)).toEqual([
     { type: "ephemeral" },
@@ -221,7 +233,12 @@ test(
   async () => {
     using place = await scratch();
     const claimed = "/home/example/claimed";
-    const roots = { ...placementOf(place), workspace: claimed, tree: place.workspace };
+    const roots = {
+      ...placementOf(place),
+      temp: place.temp,
+      workspace: claimed,
+      tree: place.workspace,
+    };
     const turn = { type: "user", text: "x" } as const;
     const plain = derive(place.document, turn, roots).headers["x-opencode-project"];
     expect(plain).toBe(createHash("sha1").update(`directory:${claimed}`).digest("hex"));
@@ -289,12 +306,17 @@ test.each([".gitconfig", join(".config", "git", "config")])(
     );
 
     expect(originUnder(place.osHome, place.workspace)).toBe(REWRITTEN_ORIGIN);
-    expect(originUnder(laid.osHome, laid.tree)).toBe(REWRITTEN_ORIGIN);
-    expect(originUnder(bare.osHome, bare.tree)).toBe(SPELLED_ORIGIN);
+    expect(originUnder(laid.paths.osHome, laid.paths.tree)).toBe(REWRITTEN_ORIGIN);
+    expect(originUnder(bare.paths.osHome, bare.paths.tree)).toBe(SPELLED_ORIGIN);
     expect(
-      derive(place.document, { type: "user", text: "x" }, sandboxPlacement(laid)).headers[
-        "x-opencode-project"
-      ],
+      derive(
+        place.document,
+        { type: "user", text: "x" },
+        {
+          ...sandboxPlacement(laid.paths),
+          temp: place.temp,
+        },
+      ).headers["x-opencode-project"],
     ).toBe(createHash("sha1").update(`git-remote:${NORMALIZED_ORIGIN}`).digest("hex"));
   },
   GIT_CAP,
@@ -394,6 +416,95 @@ test("an untimed trajectory under a foreign id gets one session id, in the write
 
   expect(String(row?.id)).toStartWith("ses_");
   expect(headers["x-opencode-session-id"]).toBe(String(row?.id));
+});
+
+// The temp directory's spelling enters the system prompt, whose characters the harness counts toward the compaction
+// ceiling where no step carries a measured usage (a history of one unmeasured step), so a history that fits under
+// one temp opens with the harness's compaction under a longer one: the reference beside a live run derives under
+// the run's own temp (api/request.ts), never the host's.
+test(
+  "a history at the compaction ceiling under one temp directory opens with the harness's compaction under a longer one",
+  async () => {
+    using place = await scratch();
+    const short = "/tmp";
+    const long = "/tmp/verbatim-sandbox-ABCDEF/tmp";
+    const compaction = PROFILE.wrapping.compaction_prompt;
+    // What the turn's last message opens with: the turn's own text, or the compaction prompt in its place.
+    const openingText = (length: number, temp: string): JsonValue | undefined => {
+      const step: Step = { source: "user", content: [{ type: "text", text: "x".repeat(length) }] };
+      const body = wire(
+        withSteps(place.document, [step]),
+        { type: "user", text: "Hello." },
+        place,
+        {
+          temp,
+        },
+      );
+      const messages = body.messages as JsonObject[];
+      const [opening] = blocks(messages, messages.length - 1);
+
+      return opening?.text;
+    };
+    // Past the ceiling the turn opens with a compaction, and past the kept tail's own room the derive refuses, so the
+    // boundary searched for is the first length that is no plain turn.
+    const beyond = (length: number): boolean => {
+      try {
+        return openingText(length, short) === compaction;
+      } catch {
+        return true;
+      }
+    };
+    let low = 0;
+    let high = 2_000_000;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (beyond(mid)) high = mid;
+      else low = mid + 1;
+    }
+
+    expect(openingText(0, short)).toBe("Hello.");
+    expect(openingText(low, short)).toBe(compaction);
+    expect(openingText(low - 1, short)).toBe("Hello.");
+    expect(openingText(low - 1, long)).toBe(compaction);
+  },
+  scaled(30_000),
+);
+
+// The harness joins `opencode` to os.tmpdir(), makes the directory and resolves the whole path (global-roots.ts), so
+// its instruction spelled a link's target where a derive under the given spelling named the link. path.join collapses
+// a `..` before the kernel sees it, so a TMPDIR of `linked/../out` lands the child beside the link's parent, not under
+// the link's target, which is the directory the kernel reaches by that spelling. Where its mkdir would fail, an entry
+// at the join that is a file or a link to nothing, the derive refuses by name rather than render a path.
+test("the temp site spells the harness's child as the kernel will: a linked child as its target, a missing one under its resolved parent, a `..` collapsed as path.join does; a file or a dangling link at the join refuses", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-temp-"));
+  const real = realpathSync.native(scratch.path);
+  mkdirSync(join(real, "target"));
+  mkdirSync(join(real, "linked"));
+  symlinkSync(join(real, "target"), join(real, "linked", "opencode"));
+  mkdirSync(join(real, "dotdot"));
+  const dotdot = spelledDirectory(join(real, "dotdot"), "linked and `..`");
+  mkdirSync(join(real, "filed"));
+  writeFileSync(join(real, "filed", "opencode"), "");
+  mkdirSync(join(real, "dangling"));
+  symlinkSync(join(real, "nowhere"), join(real, "dangling", "opencode"));
+
+  expect(slotSite("temp", join(real, "linked"))).toEqual([
+    { before: "Prefer ", text: join(real, "target") },
+  ]);
+  expect(slotSite("temp", join(real, "fresh"))).toEqual([
+    { before: "Prefer ", text: join(real, "fresh", "opencode") },
+  ]);
+  expect(dotdot.spelled).toBe(`${join(real, "dotdot")}/linked/../out`);
+  expect(slotSite("temp", dotdot.spelled)).toEqual([
+    { before: "Prefer ", text: join(real, "dotdot", "out", "opencode") },
+  ]);
+  expect(String(dotdot.physical)).toBe(join(real, "dotdot", "real", "out"));
+  expect(() => slotSite("temp", join(real, "filed"))).toThrow(
+    `the harness makes its temp directory at ${join(real, "filed", "opencode")}, and ${join(real, "filed", "opencode")} is not a directory`,
+  );
+  expect(() => slotSite("temp", join(real, "dangling"))).toThrow(
+    `the harness makes its temp directory at ${join(real, "dangling", "opencode")}, and ${join(real, "dangling", "opencode")} is a link to nothing`,
+  );
 });
 
 test("the skill listing and the instruction sections come from the placement, the probe's own skill dropped", async () => {
@@ -1230,7 +1341,7 @@ test("the instruction files: the config directory's AGENTS.md, else the home's .
   const sub = join(place.workspace, "sub");
   mkdirSync(join(place.workspace, ".git"), { recursive: true });
   mkdirSync(sub, { recursive: true });
-  const nested = { home: place.home, osHome: place.osHome, workspace: sub };
+  const nested = { ...place, workspace: sub };
   expect(() => wire(place.document, { type: "user", text: "x" }, nested)).toThrow(
     `the harness reads ${place.workspace}/CLAUDE.md above the workspace ${sub}, which the fence does not carry: name a workspace with no instruction file or skill root above it`,
   );
@@ -1253,16 +1364,12 @@ test("the date slot keeps a year under 100 and a day the zone skipped, which the
     { before: "Today's date: ", text: "Sun Dec 27 2026" },
   ]);
   expect(slotSite("date", "0099-01-02")[0]?.text).toBe("Fri Jan 02 0099");
-  const zone = process.env.TZ;
-  process.env.TZ = "Pacific/Apia";
-  try {
-    expect(new Date(2011, 11, 30).toDateString()).toBe("Sat Dec 31 2011");
-    expect(slotSite("date", "2011-12-30")[0]?.text).toBe("Fri Dec 30 2011");
-    expect(slotSite("date", "2011-12-29")[0]?.text).toBe("Thu Dec 29 2011");
-  } finally {
-    if (zone === undefined) delete process.env.TZ;
-    else process.env.TZ = zone;
-  }
+  onTestFinished(vi.unstubAllEnvs);
+  vi.stubEnv("TZ", "Pacific/Apia");
+  expect(new Date(2011, 11, 30).toDateString()).toBe("Sat Dec 31 2011");
+  expect(slotSite("date", "2011-12-30")[0]?.text).toBe("Fri Dec 30 2011");
+  expect(slotSite("date", "2011-12-29")[0]?.text).toBe("Thu Dec 29 2011");
+  vi.unstubAllEnvs();
 
   expect(() => slotSite("date", "yesterday")).toThrow(
     'the date slot takes YYYY-MM-DD, not "yesterday"',
