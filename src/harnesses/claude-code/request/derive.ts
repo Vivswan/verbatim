@@ -9,9 +9,10 @@
 // own where its rows carry one; the derive reads each off the profile's own body and copies no table of models. A
 // session the harness wrote carries its prompt, and from its second snapshot row its tools, in its latest
 // prompt_snapshot row since its last compaction, which a resume replays whatever the model string; under another
-// model string than its rows name, a turn announces
-// the model piece, the deferred names the rows lack, the auto-mode note where the rows have none, and the
-// attribution reminder. Every message names the step it renders, the turn, or the block the harness puts in; the
+// model string than its rows name, a turn announces the model piece, the deferred names the rows lack, the
+// auto-mode note where the rows have none, and the attribution reminder; where the placement changed since the
+// rows were written, a continuing turn announces the environment update, the date line, and the instruction files
+// re-read. Every message names the step it renders, the turn, or the block the harness puts in; the
 // reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for. The
 // placement's settings files move the request where a capture measured them (the effort variable and its cap, the
 // task switches, the bare deny rules), and a setting whose effect no capture or profile holds refuses by file; a
@@ -58,7 +59,21 @@ import { recordOf, recordOfAction, rowKindOf } from "../store/retained.ts";
 import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
-import { instructionsText, memoryPath, memoryText, unwrapped, type Values } from "./blocks.ts";
+import {
+  dateChangedText,
+  type EnvironmentChange,
+  environmentChange,
+  instructionsText,
+  memoryPath,
+  memoryText,
+  type ResumedInstructions,
+  resumedInstructions,
+  storedInstructions,
+  USER_FILE,
+  USER_RULES_DIR,
+  unwrapped,
+  type Values,
+} from "./blocks.ts";
 import {
   cappedEffort,
   exceedsCap,
@@ -100,6 +115,15 @@ const BUDGET_KIND = "total_tokens_reminder";
 const TASK_KIND = "task_reminder";
 const CONTROL_KIND = "output-config";
 const SNAPSHOT_KIND = "prompt_snapshot";
+
+// The blocks a resume adds for a placement that changed since the rows were written (GAPS `resume-announcements`),
+// by what each announces, and the rows it reads them against, by the harness's attachment kinds.
+const ENVIRONMENT_UPDATE_KIND = "environment-update";
+const DATE_CHANGED_KIND = "date-changed";
+const REREAD_KIND = "instructions-reread";
+const ENVIRONMENT_ROW_KIND = "environment";
+const DATE_ROW_KIND = "date";
+const INSTRUCTIONS_ROW_KIND = "instructions";
 
 // The tool the harness lists to keep deferred loading on, which it adds beside the tools a snapshot row names.
 const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
@@ -200,6 +224,7 @@ interface TurnInputs {
   readonly trajectory: TrajectoryWithSteps;
   readonly exemplars: LiveRequests;
   readonly placement: Placement;
+  readonly slots: SlotValues;
   readonly settings: RequestSettings;
 }
 
@@ -228,12 +253,26 @@ interface Announced {
   readonly autoMode: boolean;
 }
 
-/** The turn's own pieces beyond the body's: the task reminder's text where it is due, the deferred listing as the settings leave it, and what another model string announces. */
+/** What a resume announces of a placement that changed since the session's rows were written (GAPS `resume-announcements`): the environment change, the date line, and the instruction files re-read. */
+interface Resumed {
+  readonly environment: EnvironmentChange | undefined;
+  readonly date: string | undefined;
+  readonly instructions: ResumedInstructions;
+}
+
+/** The turn's own pieces beyond the body's: the task reminder's text where it is due, the deferred listing as the settings leave it, what another model string announces, and what the changed placement does. */
 interface TurnPieces {
   readonly task: string | undefined;
   readonly listing: readonly string[];
   readonly announced: Announced | undefined;
+  readonly resumed: Resumed;
 }
+
+const NOTHING_RESUMED: Resumed = {
+  environment: undefined,
+  date: undefined,
+  instructions: { notice: undefined, memory: undefined },
+};
 
 // A session in auto mode, by its rows: a user row's `permissionMode`, or the auto-mode note row with its `bypass`
 // flag off, among the rows retained on the steps and on their actions (a tool result's user row sits on its
@@ -370,6 +409,65 @@ function announcedOf(
     deferred: difference(listing, [...listed]),
     autoMode: attachmentsOf(trajectory.steps, AUTO_MODE_KIND).length === 0,
   };
+}
+
+// What the harness announces on a turn whose placement changed since the session's rows were written, against
+// the latest environment, date, and instructions rows (fenced resumes at 2.1.353 under fable, sonnet-5-5, and
+// sonnet-4-5, the cwd moved by the fence and one field varied per run): on a continuing turn the environment
+// update or the whole environment piece, the date line, and the instruction files re-read; nothing where the rows
+// and the placement agree, as the build's resume turns show. The turn after the harness's own compaction sends the
+// date and the files afresh, and with the environment changed re-sent the listings and the context pieces whole
+// before the update in every capture, a shape the derive holds no rule for, so it refuses. An opening has no rows.
+function resumedOf(
+  trajectory: TrajectoryWithSteps,
+  situation: Situation,
+  placement: Placement,
+  slots: SlotValues,
+): Resumed {
+  if (situation === "opening") return NOTHING_RESUMED;
+
+  const { steps } = trajectory;
+  const snapshot = attachmentsOf(steps, ENVIRONMENT_ROW_KIND).at(-1)?.snapshot;
+  const environment = isJsonObject(snapshot)
+    ? environmentChange(snapshot, placement.workspace, slots)
+    : undefined;
+  if (situation === "reopening") {
+    if (environment !== undefined) {
+      throw new Error(
+        [
+          "the placement's environment differs from the session's environment row on the turn after the harness's own compaction,",
+          "where the harness re-sent its listings and context pieces whole before the update, a shape the derive holds no rule for",
+          "(GAPS resume-announcements); run with --live",
+        ].join(" "),
+      );
+    }
+
+    return NOTHING_RESUMED;
+  }
+
+  const stored = attachmentsOf(steps, DATE_ROW_KIND).at(-1)?.date;
+  const today = slots.date;
+  const date =
+    typeof stored === "string" && today !== undefined ? dateChangedText(stored, today) : undefined;
+  // The working directory the rows record: the latest environment row's, which a relocation moves, else the
+  // trajectory's as the reader derives it (the first environment row's, else the first chain row's cwd).
+  const latestCwd = isJsonObject(snapshot) ? snapshot.workingDirectory : undefined;
+  const recordedCwd =
+    typeof latestCwd === "string" ? latestCwd : trajectory.trajectory.environments?.[0]?.cwd;
+  const instructionsStep = steps.findLast(
+    (step) => attachmentOf(step)?.type === INSTRUCTIONS_ROW_KIND,
+  );
+  const uuid =
+    instructionsStep === undefined ? undefined : recordOf(instructionsStep)?.entries[0]?.row.uuid;
+  const files = storedInstructions(
+    {
+      uuid: typeof uuid === "string" ? uuid : undefined,
+      files: instructionsStep === undefined ? undefined : attachmentOf(instructionsStep)?.files,
+    },
+    recordedCwd,
+  );
+
+  return { environment, date, instructions: resumedInstructions(files, placement) };
 }
 
 function entrypointOf(trajectory: TrajectoryWithSteps, fallback: string): string {
@@ -611,21 +709,69 @@ function announcedPieces(
   });
 }
 
+/** The rows a changed placement adds to a continuing turn, each where it goes: the environment's among the system-side lead, the instruction files' where the files go, the date line's where the date goes. */
+interface ResumedRows {
+  readonly environment: TurnAttachment[];
+  readonly files: TurnAttachment[];
+  readonly date: TurnAttachment[];
+}
+
+// A user-side row of the fragments present among `texts`, each naming its kind; none where no text is.
+function userRowOf(texts: readonly (readonly [string | undefined, string])[]): TurnAttachment[] {
+  const blocks: Block[] = [];
+  const kinds: Origin[] = [];
+  for (const [text, kind] of texts) {
+    if (text === undefined) continue;
+    blocks.push({ type: TEXT, text });
+    kinds.push(injected(kind));
+  }
+
+  return blocks.length === 0 ? [] : [{ side: "user", blocks, origins: kinds }];
+}
+
+// The rows `resumed` adds (GAPS `resume-announcements`): the environment update as a row of its own, or the
+// environment piece again (`piece`, the profile's filled) as a context piece; the re-read notice and the memory
+// reminder sent again as one user-side row, as the opening's files go; the date line as a system row.
+function resumedRows(resumed: Resumed, piece: readonly SystemPiece[]): ResumedRows {
+  const { environment, date, instructions } = resumed;
+  let environmentRows: TurnAttachment[] = [];
+  if (environment?.kind === "whole") {
+    environmentRows = rowsOn("system", asBlocks(piece), SYSTEM_TURN_KIND);
+  } else if (environment !== undefined) {
+    environmentRows = rowsOn(
+      "system",
+      [{ type: TEXT, text: environment.text }],
+      ENVIRONMENT_UPDATE_KIND,
+    );
+  }
+
+  return {
+    environment: environmentRows,
+    files: userRowOf([
+      [instructions.notice, REREAD_KIND],
+      [instructions.memory, MEMORY_KIND],
+    ]),
+    date:
+      date === undefined ? [] : rowsOn("system", [{ type: TEXT, text: date }], DATE_CHANGED_KIND),
+  };
+}
+
 // The order the harness writes a turn's reminder rows in: the context pieces when the session opens, the task
 // reminder when due, the token budget and the auto-mode note as the profile's system turn orders them (the note
 // first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task's place against the note is
 // unmeasured), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
-// first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. `task`
-// is the reminder's text when it is due, else nothing; `pieces` are the turn body's, read once per turn; `listing`
-// is the deferred listing as the settings leave it. Under another model string than the session's rows name,
-// `announced` adds the model piece and the deferred names the rows lack before the task reminder, the auto-mode
-// note where it is due, and the user-side reminders again (GAPS `model-switch`).
+// first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. Under
+// another model string than the session's rows name, `announced` adds the model piece and the deferred names the
+// rows lack before the task reminder, the auto-mode note where it is due, and the user-side reminders again (GAPS
+// `model-switch`). A placement that changed since the rows were written adds `resumed`'s pieces on a continuing
+// turn (GAPS `resume-announcements`): the environment update, or the environment piece again, first of all; the
+// re-read notice and the memory reminder sent again where the files would go; the date line where the date goes.
 function openingAttachments(
   situation: Situation,
   messages: readonly WireMessage[],
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { task, listing, announced }: TurnPieces,
+  { task, listing, announced, resumed }: TurnPieces,
 ): TurnAttachment[] {
   const [opening] = messages;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
@@ -656,33 +802,31 @@ function openingAttachments(
     .flatMap((piece) =>
       rowsOn("system", asBlocks([piece]), piece.kind === "budget" ? BUDGET_KIND : SYSTEM_TURN_KIND),
     );
-  // The context pieces, the task reminder, and the per-turn rows lead every turn's rows in that order.
+  const changed = resumedRows(resumed, ofKind("environment"));
+  // The environment change, the context pieces, the task reminder, and the per-turn rows lead every turn's rows in
+  // that order.
   const lead = [
+    ...changed.environment,
     ...rowsOn("system", asBlocks(context), SYSTEM_TURN_KIND),
     ...taskRows,
     ...perTurnRows,
   ];
   if (situation === "continuing") {
-    return announced === undefined
-      ? lead
-      : [...lead, ...rowsOn("user", otherReminders(opening), REMINDER_KIND)];
+    return [
+      ...lead,
+      ...changed.files,
+      ...changed.date,
+      ...(announced === undefined ? [] : rowsOn("user", otherReminders(opening), REMINDER_KIND)),
+    ];
   }
 
   // The instructions row renders the memory reminder as its second fragment, so no newline parts the two.
-  const files: Block[] = [];
-  const kinds: Origin[] = [];
-  for (const [text, kind] of [
-    [instructionsText(placement), INSTRUCTIONS_KIND],
-    [memoryText(placement), MEMORY_KIND],
-  ] as const) {
-    if (text === undefined) continue;
-    files.push({ type: TEXT, text });
-    kinds.push(injected(kind));
-  }
-
   return [
     ...lead,
-    ...(files.length === 0 ? [] : [{ side: "user" as const, blocks: files, origins: kinds }]),
+    ...userRowOf([
+      [instructionsText(placement), INSTRUCTIONS_KIND],
+      [memoryText(placement), MEMORY_KIND],
+    ]),
     ...rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND),
     ...rowsOn("user", otherReminders(opening), REMINDER_KIND),
   ];
@@ -842,6 +986,7 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
       task,
       listing: deferred.listing,
       announced,
+      resumed: resumedOf(trajectory, situation, placement, inputs.slots),
     }),
   };
 }
@@ -1192,12 +1337,14 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   return [own, { before: `${PROJECTS_DIR}/`, text: projectSlug(resolve(value)), form: "slug" }];
 }
 
-/** What the harness reads under the homes for a request: the config directory's skills, agents, memory file for the workspace, and user settings file, and the config file where the layout keeps it. */
+/** What the harness reads under the homes for a request: the config directory's skills, agents, rules, memory file for the workspace, user-level CLAUDE.md, and user settings file, and the config file where the layout keeps it. */
 export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
     { root: "home", path: CONFIG_SKILLS_DIR },
     { root: "home", path: CONFIG_AGENTS_DIR },
+    { root: "home", path: USER_RULES_DIR },
     { root: "home", path: memoryPath(placement.workspace) },
+    { root: "home", path: USER_FILE },
     { root: "home", path: SETTINGS_FILE },
     configFileOf(placement),
   ];
@@ -1207,18 +1354,18 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
  * The request the harness would send next for `document`, at `turn`, placed in `placement`. `profile` arrives with
  * its slots filled by the profile module and was built under the model string the request names, so its turn body
  * carries the `model` the harness sends for that string, the layout the derive composes in, and the per-turn
- * control; `slots` holds the values the caller fixed; an image's bytes come from the document's blobs.
+ * control; `slots` holds the run's values, which a resume compares the session's rows against; an image's bytes
+ * come from the document's blobs.
  *
- * @throws {Error} no main trajectory, a compaction request with no prompt, an image naming a blob the document
- *   lacks, rows recording auto mode, a snapshot or deferred-tool row refused by name, or a settings file out of
- *   shape or unmeasured
+ * @throws {Error} no main trajectory, a compaction request with no prompt, an image naming a blob the document lacks,
+ *   rows recording auto mode, a snapshot or deferred-tool row refused by name, or a settings file out of shape or unmeasured
  */
 export function deriveRequest(
   document: SessionDocument,
   profile: Profile,
   turn: Turn,
   placement: Placement,
-  _slots: SlotValues,
+  slots: SlotValues,
 ): Request {
   const main = rootTrajectory(document.trajectory);
   if (recordsAutoMode(main)) {
@@ -1251,6 +1398,7 @@ export function deriveRequest(
     trajectory: main,
     exemplars,
     placement,
+    slots,
     settings,
   };
   const composition = composeMessages(main, document.blobs, layout, (history) =>

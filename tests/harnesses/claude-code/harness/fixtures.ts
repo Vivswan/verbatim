@@ -2,7 +2,7 @@
 // removed however the test ends.
 
 import { expect } from "bun:test";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -54,6 +54,18 @@ export const WORKSPACE = "/home/example/project";
 
 /** The hand-authored home holding one session with one sidechain. */
 export const FULL_HOME = join(ROOT, "full", "home");
+
+/** The workspace's files as the full session's rows record them (its CLAUDE.md), so a resume there announces no change. */
+export const FULL_TREE = join(ROOT, "full", "workspace");
+
+/** The day and the environment the full session's rows record, which a derive of it fixes so a resume there announces no change. */
+export const FULL_SLOTS: SlotValues = {
+  date: "2026-03-04",
+  os: "linux",
+  "os-version": "Linux 6.6.0-example",
+  shell: "bash",
+  git: "true",
+};
 
 /** The session file inside the full home. */
 export const FULL_SESSION = join(
@@ -137,22 +149,30 @@ export function profile(): Profile {
 }
 
 /**
- * The fixture profile with its slots filled for `placement`, as the profile module hands it to the derive; the
- * caller's `fixed` values win, and the shell defaults where the environment names none.
+ * Every slot value for a derive in `placement`, as the CLI hands them beside the profile; the caller's `fixed`
+ * values win, and the shell defaults where the environment names none. The fixture's workspace, or a fictional one
+ * with no files for git to see, is the full session's as its rows record it, so a resume there announces no change
+ * (GAPS `resume-announcements`).
  */
-export function filledProfile(placement: Placement, fixed: SlotValues = {}): Profile {
+export function fixtureValues(placement: Placement, fixed: SlotValues = {}): SlotValues {
   const env = { ...process.env, SHELL: process.env.SHELL ?? "/bin/bash" };
-  const values = {
+  const recorded = placement.tree === FULL_TREE || !existsSync(placement.tree) ? FULL_SLOTS : {};
+
+  return {
     ...slotValues({
       ...placement,
       model: fixed.model ?? PROBE_MODEL,
-      date: fixed.date ?? localDate(),
+      date: fixed.date ?? recorded.date ?? localDate(),
       env,
     }),
+    ...recorded,
     ...fixed,
   };
+}
 
-  return fillProfile(profile(), values, rendererOf(harness));
+/** The fixture profile with its slots filled for `placement`, as the profile module hands it to the derive. */
+export function filledProfile(placement: Placement, fixed: SlotValues = {}): Profile {
+  return fillProfile(profile(), fixtureValues(placement, fixed), rendererOf(harness));
 }
 
 /** Runs `body` with a scratch directory that is removed on every path. */

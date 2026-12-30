@@ -274,101 +274,124 @@ The built programs and library inline every runtime dependency, so a copy of thi
 
 <!-- BEGIN GENERATED: scripts/third_party_notices.ts writes this region from the installed packages, and `bun run notices` rewrites it -->
 
-| Package                       | Version | License       |
-| ----------------------------- | ------- | ------------- |
-| `@nodable/entities`           | 3.1.0   | MIT           |
-| `@opencode/core`              | 2.6.7   | MIT           |
-| `@opencode/schema`            | 2.6.7   | MIT           |
-| `@sec-ant/readable-stream`    | 0.4.1   | MIT           |
-| `@sindresorhus/is`            | 4.6.0   | MIT           |
-| `@sindresorhus/merge-streams` | 4.0.0   | MIT           |
-| `@thi.ng/api`                 | 8.12.29 | Apache-2.0    |
-| `@thi.ng/checks`              | 3.11.4  | Apache-2.0    |
-| `@thi.ng/errors`              | 2.6.20  | Apache-2.0    |
-| `@thi.ng/paths`               | 5.2.52  | Apache-2.0    |
-| `@thi.ng/transducers`         | 9.7.4   | Apache-2.0    |
-| `ajv`                         | 8.21.0  | MIT           |
-| `ajv-formats`                 | 3.0.1   | MIT           |
-| `anynum`                      | 1.0.1   | MIT           |
-| `async-function`              | 1.0.0   | MIT           |
-| `async-generator-function`    | 1.0.0   | MIT           |
-| `call-bind`                   | 1.0.9   | MIT           |
-| `call-bind-apply-helpers`     | 1.0.2   | MIT           |
-| `call-bound`                  | 1.0.4   | MIT           |
-| `commander`                   | 15.1.0  | MIT           |
-| `csv-stringify`               | 6.9.0   | MIT           |
-| `define-data-property`        | 1.1.4   | MIT           |
-| `detect-libc`                 | 2.1.2   | Apache-2.0    |
-| `diff`                        | 10.0.1  | BSD-3-Clause  |
-| `dunder-proto`                | 1.0.1   | MIT           |
-| `effect`                      | 4.1.0   | MIT           |
-| `es-define-property`          | 1.0.1   | MIT           |
-| `es-errors`                   | 1.3.0   | MIT           |
-| `es-object-atoms`             | 1.1.2   | MIT           |
-| `es-toolkit`                  | 1.54.0  | MIT           |
-| `execa`                       | 10.2.1  | MIT           |
-| `fast-deep-equal`             | 3.1.5   | MIT           |
-| `fast-uri`                    | 3.1.9   | BSD-3-Clause  |
-| `fast-xml-parser`             | 5.12.2  | MIT           |
-| `figures`                     | 6.1.0   | MIT           |
-| `find-up-simple`              | 1.0.1   | MIT           |
-| `foreach`                     | 2.0.6   | MIT           |
-| `function-bind`               | 1.1.2   | MIT           |
-| `generator-function`          | 2.0.1   | MIT           |
-| `get-intrinsic`               | 1.3.2   | MIT           |
-| `get-proto`                   | 1.0.1   | MIT           |
-| `get-stream`                  | 9.0.1   | MIT           |
-| `gopd`                        | 1.2.0   | MIT           |
-| `has-property-descriptors`    | 1.0.2   | MIT           |
-| `has-symbols`                 | 1.1.0   | MIT           |
-| `hasown`                      | 2.0.4   | MIT           |
-| `html-entities`               | 2.6.3   | MIT           |
-| `human-signals`               | 8.0.1   | Apache-2.0    |
-| `is-plain-obj`                | 4.1.0   | MIT           |
-| `is-stream`                   | 4.0.1   | MIT           |
-| `is-unicode-supported`        | 2.1.0   | MIT           |
-| `is-unsafe`                   | 2.0.4   | MIT           |
-| `isarray`                     | 2.0.5   | MIT           |
-| `isexe`                       | 4.0.0   | BlueOak-1.0.0 |
-| `js-jsonl`                    | 1.1.1   | MIT           |
-| `json-merge-patch`            | 1.0.2   | MIT           |
-| `json-pointer`                | 0.6.2   | MIT           |
-| `json-schema-traverse`        | 1.0.0   | MIT           |
-| `json-stable-stringify`       | 1.3.0   | MIT           |
-| `jsonc-parser`                | 3.3.1   | MIT           |
-| `jsonify`                     | 0.0.1   | Public Domain |
-| `long`                        | 5.3.2   | Apache-2.0    |
-| `lossless-json`               | 4.3.4   | MIT           |
-| `math-intrinsics`             | 1.1.0   | MIT           |
-| `munkres`                     | 2.1.1   | MIT           |
-| `neotraverse`                 | 1.0.2   | MIT           |
-| `npm-run-path`                | 6.0.0   | MIT           |
-| `object-keys`                 | 1.1.1   | MIT           |
-| `package-directory`           | 8.2.0   | MIT           |
-| `parse-ms`                    | 4.0.0   | MIT           |
-| `path-expression-matcher`     | 1.6.2   | MIT           |
-| `path-key`                    | 4.0.0   | MIT           |
-| `pretty-ms`                   | 9.3.1   | MIT           |
-| `protobufjs`                  | 8.8.1   | BSD-3-Clause  |
-| `rfc4648`                     | 1.5.4   | MIT           |
-| `set-function-length`         | 1.2.2   | MIT           |
-| `shlex`                       | 3.0.1   | MIT           |
-| `signal-exit`                 | 4.1.0   | ISC           |
-| `smol-toml`                   | 1.9.1   | BSD-3-Clause  |
-| `sort-keys`                   | 6.0.1   | MIT           |
-| `strip-final-newline`         | 4.0.0   | MIT           |
-| `strnum`                      | 2.5.1   | MIT           |
-| `tar`                         | 8.2.2   | BlueOak-1.0.0 |
-| `tree-visit`                  | 0.6.0   | MIT           |
-| `unicorn-magic`               | 0.3.0   | MIT           |
-| `uuid`                        | 14.0.3  | MIT           |
-| `uuidv7`                      | 1.2.1   | Apache-2.0    |
-| `which`                       | 7.0.0   | ISC           |
-| `which-command`               | 0.1.0   | MIT           |
-| `write-file-atomic`           | 8.0.0   | ISC           |
-| `xml-naming`                  | 0.3.1   | MIT           |
-| `yaml`                        | 2.9.1   | ISC           |
-| `yoctocolors`                 | 2.2.0   | MIT           |
+| Package                                             | Version | License       |
+| --------------------------------------------------- | ------- | ------------- |
+| `@nodable/entities`                                 | 3.1.0   | MIT           |
+| `@opencode/core`                                    | 2.6.7   | MIT           |
+| `@opencode/schema`                                  | 2.6.7   | MIT           |
+| `@sec-ant/readable-stream`                          | 0.4.1   | MIT           |
+| `@sindresorhus/is`                                  | 4.6.0   | MIT           |
+| `@sindresorhus/merge-streams`                       | 4.0.0   | MIT           |
+| `@thi.ng/api`                                       | 8.12.29 | Apache-2.0    |
+| `@thi.ng/checks`                                    | 3.11.4  | Apache-2.0    |
+| `@thi.ng/errors`                                    | 2.6.20  | Apache-2.0    |
+| `@thi.ng/paths`                                     | 5.2.52  | Apache-2.0    |
+| `@thi.ng/transducers`                               | 9.7.4   | Apache-2.0    |
+| `ajv`                                               | 8.21.0  | MIT           |
+| `ajv-formats`                                       | 3.0.1   | MIT           |
+| `anynum`                                            | 1.0.1   | MIT           |
+| `async-function`                                    | 1.0.0   | MIT           |
+| `async-generator-function`                          | 1.0.0   | MIT           |
+| `call-bind`                                         | 1.0.9   | MIT           |
+| `call-bind-apply-helpers`                           | 1.0.2   | MIT           |
+| `call-bound`                                        | 1.0.4   | MIT           |
+| `character-entities`                                | 2.0.2   | MIT           |
+| `commander`                                         | 15.1.0  | MIT           |
+| `csv-stringify`                                     | 6.9.0   | MIT           |
+| `decode-named-character-reference`                  | 1.3.0   | MIT           |
+| `define-data-property`                              | 1.1.4   | MIT           |
+| `detect-libc`                                       | 2.1.2   | Apache-2.0    |
+| `diff`                                              | 10.0.1  | BSD-3-Clause  |
+| `dunder-proto`                                      | 1.0.1   | MIT           |
+| `effect`                                            | 4.1.0   | MIT           |
+| `es-define-property`                                | 1.0.1   | MIT           |
+| `es-errors`                                         | 1.3.0   | MIT           |
+| `es-object-atoms`                                   | 1.1.2   | MIT           |
+| `es-toolkit`                                        | 1.54.0  | MIT           |
+| `execa`                                             | 10.2.1  | MIT           |
+| `fast-deep-equal`                                   | 3.1.5   | MIT           |
+| `fast-uri`                                          | 3.1.9   | BSD-3-Clause  |
+| `fast-xml-parser`                                   | 5.12.2  | MIT           |
+| `figures`                                           | 6.1.0   | MIT           |
+| `find-up-simple`                                    | 1.0.1   | MIT           |
+| `foreach`                                           | 2.0.6   | MIT           |
+| `function-bind`                                     | 1.1.2   | MIT           |
+| `generator-function`                                | 2.0.1   | MIT           |
+| `get-intrinsic`                                     | 1.3.2   | MIT           |
+| `get-proto`                                         | 1.0.1   | MIT           |
+| `get-stream`                                        | 9.0.1   | MIT           |
+| `gopd`                                              | 1.2.0   | MIT           |
+| `has-property-descriptors`                          | 1.0.2   | MIT           |
+| `has-symbols`                                       | 1.1.0   | MIT           |
+| `hasown`                                            | 2.0.4   | MIT           |
+| `html-entities`                                     | 2.6.3   | MIT           |
+| `human-signals`                                     | 8.0.1   | Apache-2.0    |
+| `is-plain-obj`                                      | 4.1.0   | MIT           |
+| `is-stream`                                         | 4.0.1   | MIT           |
+| `is-unicode-supported`                              | 2.1.0   | MIT           |
+| `is-unsafe`                                         | 2.0.4   | MIT           |
+| `isarray`                                           | 2.0.5   | MIT           |
+| `isexe`                                             | 4.0.0   | BlueOak-1.0.0 |
+| `js-jsonl`                                          | 1.1.1   | MIT           |
+| `json-merge-patch`                                  | 1.0.2   | MIT           |
+| `json-pointer`                                      | 0.6.2   | MIT           |
+| `json-schema-traverse`                              | 1.0.0   | MIT           |
+| `json-stable-stringify`                             | 1.3.0   | MIT           |
+| `jsonc-parser`                                      | 3.3.1   | MIT           |
+| `jsonify`                                           | 0.0.1   | Public Domain |
+| `long`                                              | 5.3.2   | Apache-2.0    |
+| `lossless-json`                                     | 4.3.4   | MIT           |
+| `math-intrinsics`                                   | 1.1.0   | MIT           |
+| `mdast-util-from-markdown`                          | 2.1.0   | MIT           |
+| `mdast-util-to-string`                              | 4.0.0   | MIT           |
+| `micromark`                                         | 4.0.3   | MIT           |
+| `micromark-core-commonmark`                         | 2.0.4   | MIT           |
+| `micromark-factory-destination`                     | 2.0.1   | MIT           |
+| `micromark-factory-label`                           | 2.0.1   | MIT           |
+| `micromark-factory-space`                           | 2.1.0   | MIT           |
+| `micromark-factory-title`                           | 2.0.1   | MIT           |
+| `micromark-factory-whitespace`                      | 2.0.1   | MIT           |
+| `micromark-util-character`                          | 2.1.1   | MIT           |
+| `micromark-util-chunked`                            | 2.0.1   | MIT           |
+| `micromark-util-classify-character`                 | 2.0.1   | MIT           |
+| `micromark-util-combine-extensions`                 | 2.0.1   | MIT           |
+| `micromark-util-decode-numeric-character-reference` | 2.0.2   | MIT           |
+| `micromark-util-decode-string`                      | 2.0.1   | MIT           |
+| `micromark-util-edit-map`                           | 1.0.0   | MIT           |
+| `micromark-util-html-tag-name`                      | 2.0.1   | MIT           |
+| `micromark-util-normalize-identifier`               | 2.0.1   | MIT           |
+| `micromark-util-resolve-all`                        | 2.0.1   | MIT           |
+| `micromark-util-subtokenize`                        | 2.1.0   | MIT           |
+| `munkres`                                           | 2.1.1   | MIT           |
+| `neotraverse`                                       | 1.0.2   | MIT           |
+| `npm-run-path`                                      | 6.0.0   | MIT           |
+| `object-keys`                                       | 1.1.1   | MIT           |
+| `package-directory`                                 | 8.2.0   | MIT           |
+| `parse-ms`                                          | 4.0.0   | MIT           |
+| `path-expression-matcher`                           | 1.6.2   | MIT           |
+| `path-key`                                          | 4.0.0   | MIT           |
+| `pretty-ms`                                         | 9.3.1   | MIT           |
+| `protobufjs`                                        | 8.8.1   | BSD-3-Clause  |
+| `rfc4648`                                           | 1.5.4   | MIT           |
+| `set-function-length`                               | 1.2.2   | MIT           |
+| `shlex`                                             | 3.0.1   | MIT           |
+| `signal-exit`                                       | 4.1.0   | ISC           |
+| `smol-toml`                                         | 1.9.1   | BSD-3-Clause  |
+| `sort-keys`                                         | 6.0.1   | MIT           |
+| `strip-final-newline`                               | 4.0.0   | MIT           |
+| `strnum`                                            | 2.5.1   | MIT           |
+| `tar`                                               | 8.2.2   | BlueOak-1.0.0 |
+| `tree-visit`                                        | 0.6.0   | MIT           |
+| `unicorn-magic`                                     | 0.3.0   | MIT           |
+| `unist-util-stringify-position`                     | 4.0.0   | MIT           |
+| `uuid`                                              | 14.0.3  | MIT           |
+| `uuidv7`                                            | 1.2.1   | Apache-2.0    |
+| `which`                                             | 7.0.0   | ISC           |
+| `which-command`                                     | 0.1.0   | MIT           |
+| `write-file-atomic`                                 | 8.0.0   | ISC           |
+| `xml-naming`                                        | 0.3.1   | MIT           |
+| `yaml`                                              | 2.9.1   | ISC           |
+| `yoctocolors`                                       | 2.2.0   | MIT           |
 
 ### @nodable/entities 3.1.0
 
@@ -1706,6 +1729,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### character-entities 2.0.2
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) 2015 Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### commander 15.1.0
 
 `LICENSE`:
@@ -1761,6 +1813,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### decode-named-character-reference 1.3.0
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### define-data-property 1.1.4
@@ -3455,6 +3536,586 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### mdast-util-from-markdown 2.1.0
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### mdast-util-to-string 4.0.0
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) 2015 Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark 4.0.3
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-core-commonmark 2.0.4
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-factory-destination 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-factory-label 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-factory-space 2.1.0
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-factory-title 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-factory-whitespace 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-character 2.1.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-chunked 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-classify-character 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-combine-extensions 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-decode-numeric-character-reference 2.0.2
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-decode-string 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-edit-map 1.0.0
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-html-tag-name 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-normalize-identifier 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-resolve-all 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-util-subtokenize 2.1.0
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### munkres 2.1.1
 
 `LICENSE`:
@@ -3983,6 +4644,35 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### unist-util-stringify-position 4.0.0
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### uuid 14.0.3

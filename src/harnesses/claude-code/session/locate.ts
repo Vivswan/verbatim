@@ -7,10 +7,10 @@
 // subagent files under the folder of its name, and its task store under tasks/.
 
 import { randomUUID } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { v5 } from "uuid";
-import { isMissing, isPresent } from "../../../shared/fs.ts";
+import { isDirectorySync, isPresent } from "../../../shared/fs.ts";
 import { PROJECTS_DIR, SESSION_ID_GRAMMAR, SESSION_SUFFIX } from "../harness/records.ts";
 import { taskDirectory } from "../store/tasks.ts";
 
@@ -50,7 +50,7 @@ function sessionFiles(home: string): string[] {
   const files: string[] = [];
   for (const project of readdirSync(projects).sort()) {
     const dir = join(projects, project);
-    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) continue;
+    if (!isDirectorySync(dir)) continue;
 
     for (const name of readdirSync(dir).sort()) {
       if (
@@ -117,20 +117,9 @@ export function pick(home: string): string {
   return basename(locate(home), SESSION_SUFFIX);
 }
 
-// Whether a directory is there; absence alone is false.
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch (error) {
-    if (isMissing(error)) return false;
-
-    throw error;
-  }
-}
-
 // Every file under `dir`, sorted; none where there is no such directory.
 function filesUnder(dir: string): string[] {
-  if (!isDirectory(dir)) return [];
+  if (!isDirectorySync(dir)) return [];
 
   return readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())

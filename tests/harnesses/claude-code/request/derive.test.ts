@@ -62,7 +62,10 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/s
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
   FULL_SESSION,
+  FULL_SLOTS,
+  FULL_TREE,
   filledProfile,
+  fixtureValues,
   foreignDocument,
   profile,
   rowsOf,
@@ -73,15 +76,17 @@ import {
   writeChecked,
 } from "../harness/fixtures.ts";
 
-// The derive as the CLI calls it: the profile filled by the profile module for the placement, the caller's fixed
-// slot values beside it.
+// The derive as the CLI calls it: the profile filled by the profile module for the placement, and the same values
+// beside it, the caller's fixed ones among them.
 function derive(
   document: SessionDocument,
   turn: Turn,
   placement: Placement,
   slots: SlotValues = {},
 ): Request {
-  return deriveRequest(document, filledProfile(placement, slots), turn, placement, slots);
+  const values = fixtureValues(placement, slots);
+
+  return deriveRequest(document, filledProfile(placement, values), turn, placement, values);
 }
 
 // The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:
@@ -130,7 +135,7 @@ test("a session the store wrote: its messages composed from the store's rows in 
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     const messages = request.messages ?? [];
@@ -179,7 +184,7 @@ test("every message and system block names what it renders: a written session's 
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     const messages = request.messages ?? [];
@@ -284,7 +289,7 @@ function snapshotTool(name: string, description: string, properties: JsonObject 
 test("the prompt block and the named tools come from the latest prompt_snapshot row since the last compaction under any model string, the preamble from the string; no row since, the profile's; a row that does not read as one refuses", async () => {
   await withScratch(async (home) => {
     const read = await readSession(await beforeCompaction(home));
-    const placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const turn = { type: "user", text: "And now?" } as const;
     const [first, latest] = snapshotSteps(read);
     if (first === undefined || latest === undefined)
@@ -405,7 +410,7 @@ test("a compaction turn leaves out the response after the last call's results an
     const request = derive(
       document,
       { type: "compact" },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     // The fixture's last turn ends in a call, its results, and a response: the response stays out of the request
@@ -423,12 +428,12 @@ test("a compaction turn leaves out the response after the last call's results an
     const request = derive(
       foreign,
       { type: "compact" },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     const [waiting, date] = (request.messages ?? []).slice(-2);
     expect(texts(waiting).slice(-2)).toEqual(["Thanks.\n", COMPACTION_PROMPT]);
-    expect(texts(date)).toEqual([`Today's date is ${localDate()}.`]);
+    expect(texts(date)).toEqual([`Today's date is ${FULL_SLOTS.date}.`]);
     expect(JSON.stringify(request.messages)).not.toContain("No response requested.");
   });
 });
@@ -635,7 +640,7 @@ test("a session whose last request follows the opening attachments gets one syst
     const request = derive(
       await readSession(path),
       { type: "user", text: "Go on." },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       { model: SESSION_MODEL },
     );
     const roles = (request.messages ?? []).map((message) => message.extras?.role ?? message.role);
@@ -732,22 +737,23 @@ test("after a compaction the conversation restarts with the summary, then the ro
     const request = derive(
       document,
       { type: "user", text: "And now?" },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       { model: SESSION_MODEL },
     );
     const messages = request.messages ?? [];
     expect(texts(messages[0])[0]).toStartWith("This session is being continued");
     expect(
       messages.slice(1).map((message) => message.parts.map((part) => part.type).join("+")),
-    ).toEqual(["tool_call", "tool_result", "text", "text+text+text+text", "text"]);
+    ).toEqual(["tool_call", "tool_result", "text", "text+text+text+text+text", "text"]);
     expect(texts(messages[3])).toEqual(["The folder is missing; the count is delegated."]);
-    expect(texts(messages[4])[0]).toStartWith("<system-reminder>\nAttribution");
-    expect(texts(messages[4])[1]).toStartWith("<local-command-caveat>");
-    expect(texts(messages[4])[1]).toEndWith("\n");
-    expect(texts(messages[4])[2]).toStartWith("<local-command-stdout>");
+    expect(texts(messages[4])[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
+    expect(texts(messages[4])[1]).toStartWith("<system-reminder>\nAttribution");
+    expect(texts(messages[4])[2]).toStartWith("<local-command-caveat>");
     expect(texts(messages[4])[2]).toEndWith("\n");
-    expect(texts(messages[4])[3]).toBe("And now?");
-    expect(texts(messages[5])).toEqual([`Today's date is ${localDate()}.`]);
+    expect(texts(messages[4])[3]).toStartWith("<local-command-stdout>");
+    expect(texts(messages[4])[3]).toEndWith("\n");
+    expect(texts(messages[4])[4]).toBe("And now?");
+    expect(texts(messages[5])).toEqual([`Today's date is ${FULL_SLOTS.date}.`]);
   });
 });
 
@@ -789,7 +795,7 @@ test("a result the boundary kept without its call is left out of the request aft
     const request = derive(
       kept,
       { type: "user", text: "And now?" },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     const kinds = (request.messages ?? []).flatMap((message) =>
@@ -860,7 +866,7 @@ test("an action no content part names still sends its tool_use, as the writer st
     const request = derive(
       bare,
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     const [, response, result] = request.messages ?? [];
@@ -892,14 +898,14 @@ test("a read session edited before its last request is derived from the edit, no
     const prompt = derive(
       edit(0, "An edited first prompt."),
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     expect(texts(prompt.messages?.[0]).at(-1)).toBe("An edited first prompt.");
     const reply = derive(
       edit(7, "An edited reply."),
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     expect(texts(reply.messages?.[4])).toEqual(["An edited reply."]);
@@ -921,7 +927,7 @@ test("a read session edited before its last request is derived from the edit, no
       },
     };
     const turn = { type: "user" as const, text: "Next." };
-    const placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const whole = derive(read, turn, placement).messages ?? [];
     const grown = derive(inserted, turn, placement).messages ?? [];
     // The inserted prompt and the user step after it go as one message, as the harness merges adjacent user rows.
@@ -945,7 +951,7 @@ test("the memory reminder quotes the first 200 lines of the memory file, frontma
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
     );
     const memory = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Auto-memory is shown below."),
@@ -1053,7 +1059,7 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
+      { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
     );
     const memory = texts(request.messages?.at(-2)).find((text) =>
       text.includes("Auto-memory is shown below."),
@@ -1267,7 +1273,7 @@ test("the billing header's version suffix follows the conversation's first messa
     const compacted = derive(
       await readSession(FULL_SESSION),
       { type: "user", text: "And now?" },
-      { ...placement, workspace: WORKSPACE, tree: WORKSPACE },
+      { ...placement, workspace: WORKSPACE, tree: FULL_TREE },
       {},
     );
     expect(header(compacted)).toContain("cc_version=2.1.353.6d5;");
@@ -1418,7 +1424,7 @@ test("a person's prompt that opens with a tag or carries no text awaits a respon
 test("a tagged or image-only prompt after the harness's own compaction is a turn of the person's: the next turn reopens nothing", async () => {
   const document = await readSession(FULL_SESSION);
   await withScratch((home) => {
-    const placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const steps = document.trajectory.trajectories[0]?.steps ?? [];
     for (const prompt of PERSONS_PROMPTS) {
       const continued = {
@@ -1920,7 +1926,7 @@ function placementsUnder(scratch: string): {
 } {
   return {
     placement: { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
-    fixturePlacement: { home: scratch, osHome: scratch, workspace: WORKSPACE, tree: WORKSPACE },
+    fixturePlacement: { home: scratch, osHome: scratch, workspace: WORKSPACE, tree: FULL_TREE },
   };
 }
 

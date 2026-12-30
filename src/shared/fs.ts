@@ -49,6 +49,21 @@ export function isFileSync(path: string): boolean {
   }
 }
 
+/**
+ * Whether a directory is at `path`; a missing one, or a file, is not.
+ *
+ * @throws {Error} the lookup failed for any reason but absence
+ */
+export function isDirectorySync(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch (error) {
+    if (isMissing(error)) return false;
+
+    throw error;
+  }
+}
+
 /** True when `path` is `ancestor` or sits under it; the root is the ancestor of every absolute path. */
 export function within(ancestor: string, path: string): boolean {
   if (ancestor === sep) return path.startsWith(sep);

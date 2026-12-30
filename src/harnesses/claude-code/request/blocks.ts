@@ -1,21 +1,80 @@
 // The two reminders that quote files, the project's CLAUDE.md and the auto-memory file, regenerated in the
 // harness's own wording so a user's own files read as the harness would quote them. The slots of the profile's
 // live request are the profile module's: it fills them before the derive sees the profile. The comment and memory
-// rules are what 2.1.353 printed for files authored to show each one; the memory page states fewer of them.
+// rules are what 2.1.353 printed for files authored to show each one; the memory page states fewer of them. Beside
+// them, what a resume announces of a placement that changed since the session's rows were written (GAPS
+// `resume-announcements`): the environment update, the date line, and the instruction files re-read, each held to
+// the fenced captures of 2.1.353 and refused by name past them.
 
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import type { Nodes } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { visit } from "tree-visit";
+import type { SlotValues } from "../../../profile/store/records.ts";
+import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { claimedPath, type Placement } from "../../contract/records.ts";
 import { PROJECTS_DIR } from "../harness/records.ts";
 import { projectSlug } from "../session/locate.ts";
+import { FRONTMATTER } from "./frontmatter.ts";
 
 const REMINDER_OPEN = "<system-reminder>\n";
 const REMINDER_CLOSE = "\n</system-reminder>";
 const PROJECT_FILE = "CLAUDE.md";
 const MEMORY_FILE = join("memory", "MEMORY.md");
+// The project instruction files under the workspace, in the order the harness quotes them (both quoted where
+// both stand); AGENTS.md stands in where neither does. A CLAUDE.local.md, or an AGENTS.md under .claude, loads
+// in a way no capture measured, so either refuses.
+const PROJECT_FILES = [PROJECT_FILE, join(".claude", PROJECT_FILE)] as const;
+const AGENTS_FILE = "AGENTS.md";
+const UNMEASURED_FILES = ["CLAUDE.local.md", join(".claude", AGENTS_FILE)] as const;
+// An import by the memory page's grammar: `@` and a path anywhere outside a code span or a fenced block, the
+// path running to the first space unless a backslash escapes it, a quoted path not imported (so an `@` after a
+// quote, or inside a word such as an address, is none); the derive expands none, so a file carrying one refuses.
+const IMPORT = /(?<![\w"'])@(?:[^\s\\"']|\\ )+/;
+const FENCE_START = /^ {0,3}[`~]{3}/;
+const BOM = "\uFEFF";
+// The rules directory under the workspace the harness loads path-less rules from at launch, in a way no capture measured.
+const WORKSPACE_RULES_DIR = join(".claude", "rules");
+const INSTRUCTIONS_HEADER =
+  "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.";
 const QUOTE = "> ";
 const QUOTE_NOTE = `Each line's leading "${QUOTE.trim()} " was added here: leave it out of edits to the file.`;
+const MEMORY_OPENING = "Auto-memory is shown below.";
 const AUTO_MODE_RULES_HEADING = "## Auto mode rules";
+
+// The resume's wording (fenced captures of 2.1.353 under fable, sonnet-5-5, and sonnet-4-5), byte for byte: the
+// instruction files re-read, the memory file sent again, the date line, and the environment update's lines.
+const REREAD_OPENING = "Instruction files were re-read when this session started";
+const REREAD_CHANGED =
+  "; these differ from their earlier copies \u2014 each replaces its earlier copy, and the instructions preamble above still applies:";
+const NO_LONGER_PRESENT = "Instructions no longer present: ";
+const MEMORY_REPLACES = "This replaces any earlier copy of the file.";
+const DATE_CHANGED = (date: string): string =>
+  `The date has changed. Today's date is now ${date}. No need to announce the new date \u2014 the user's own clock shows it.`;
+const ENVIRONMENT_UPDATE_HEADING = "# Environment update";
+const UPDATED_LINE = (label: string, now: string, was: string): string =>
+  ` - ${label}: ${now} (was ${was})`;
+
+// The instruction file types the harness stores and the derive lays: the config directory's CLAUDE.md, the
+// workspace's, and the auto-memory file; any other type refuses, since the derive reads no such file. The two
+// CLAUDE.md files are quoted in that order under one header, each after its own parenthetical.
+const USER_TYPE = "User";
+const PROJECT_TYPE = "Project";
+const MEMORY_TYPE = "AutoMem";
+const PARENTHETICAL = {
+  [USER_TYPE]: "(user's private global instructions for all projects)",
+  [PROJECT_TYPE]: "(project instructions, checked into the codebase)",
+} as const;
+
+// The snapshot fields the environment block prints, each against the slot it fills: a changed working directory
+// or git state draws an update line, a changed platform, shell, or OS version the whole environment piece again.
+const UPDATE_LINES = [
+  { field: "workingDirectory", label: "Primary working directory" },
+  { field: "isGitRepo", label: "Is a git repository" },
+] as const;
+const WHOLE_PIECE_FIELDS = ["platform", "shell", "osVersion"] as const;
 
 // The harness loads the memory file's first 200 lines, then at most 25,000 characters of them, cut at a line end;
 // what it dropped it says in a warning after the loaded part, the first dropped line previewed to 80 characters.
@@ -26,13 +85,17 @@ const ELLIPSIS = "\u2026";
 const KIB = 1024;
 const WARNING_TAIL =
   "Keep index entries to one line under ~200 chars; move detail into topic files.";
-const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 // A block-level comment opens where a line starts with `<!--` after at most three spaces, as a CommonMark HTML block.
 const COMMENT_OPEN = /^ {0,3}<!--/;
 const COMMENT = /<!--[\s\S]*?-->/g;
 const COMMENT_END = "-->";
+
+/** The user-level CLAUDE.md under the config directory, which the harness quotes before the workspace's. */
+export const USER_FILE = "CLAUDE.md";
+
+/** The rules directory under the config directory, laid so a live run reads what the derive refuses on. */
+export const USER_RULES_DIR = "rules";
 
 /** What the request varies with beyond the slots: where the session runs and who the harness bills as. */
 export interface Values {
@@ -57,30 +120,35 @@ export function unwrapped(text: string): string {
   return text.slice(REMINDER_OPEN.length, text.length - REMINDER_CLOSE.length);
 }
 
-/** A fence still unclosed: the fence that closes it matches its character and reaches its length, bare. */
-interface Fence {
-  readonly mark: string;
-  readonly length: number;
+/** Where Markdown's code sits in a text: the lines fenced code covers, and the offsets of every code span and fenced block. */
+interface MarkdownCode {
+  readonly fencedLines: ReadonlySet<number>;
+  readonly spans: readonly (readonly [number, number])[];
 }
 
-function fenceOf(line: string): Fence | undefined {
-  const match = FENCE.exec(line);
-  if (match === null) return undefined;
+// The code the harness skips when it parses imports or opens a comment block, by the Markdown parser's own
+// positions on `text`: fenced code wherever Markdown places it (a list item, a blockquote), and code spans. An
+// indented block is prose to it, unmeasured, so a path or a comment there is read as outside code.
+function markdownCode(text: string): MarkdownCode {
+  const fencedLines = new Set<number>();
+  const spans: [number, number][] = [];
+  visit<Nodes>(fromMarkdown(text), {
+    getChildren: (node) => ("children" in node ? node.children : []),
+    onEnter: (node) => {
+      const start = node.position?.start;
+      const end = node.position?.end;
+      if (start?.offset === undefined || end?.offset === undefined) return;
+      const fenced = node.type === "code" && FENCE_START.test(text.slice(start.offset, end.offset));
+      if (node.type !== "inlineCode" && !fenced) return;
 
-  const marks = match[1] ?? "";
+      spans.push([start.offset, end.offset]);
+      if (fenced) {
+        for (let line = start.line; line <= end.line; line += 1) fencedLines.add(line - 1);
+      }
+    },
+  });
 
-  return { mark: marks.charAt(0), length: marks.length };
-}
-
-function closesFence(line: string, open: Fence): boolean {
-  const match = FENCE.exec(line);
-  if (match === null) return false;
-
-  const marks = match[1] ?? "";
-
-  return (
-    marks.charAt(0) === open.mark && marks.length >= open.length && (match[2] ?? "").trim() === ""
-  );
+  return { fencedLines, spans };
 }
 
 // The block a comment opens at `lines[from]` runs to the first line holding `-->`; none before the end leaves the
@@ -93,26 +161,18 @@ function commentBlockEnd(lines: readonly string[], from: number): number | undef
   return undefined;
 }
 
-// The fence state after a line: closed by its closer, opened by a fence line, else as it was.
-function fenceAfter(line: string, open: Fence | undefined): Fence | undefined {
-  if (open !== undefined) return closesFence(line, open) ? undefined : open;
-
-  return fenceOf(line);
-}
-
 // Block-level HTML comments go, as the memory page says; a comment inside a fenced code block, one indented as
 // code, and one inside a line stay. A block's comments go wherever their closers fall and what is left of it stays
-// as it is, a blank block gone with the blank line after it.
-function withoutBlockComments(text: string): string {
+// as it is, a blank block gone with the blank line after it. The block's bounds are read by hand, not from the
+// parser's html node: CommonMark runs a comment block with no closer to its container's end, and the harness keeps
+// such a comment (measured, GAPS `instruction-comments`); the fences come from the parser.
+function withoutBlockComments(text: string, fencedLines: ReadonlySet<number>): string {
   const lines = text.split("\n");
   const kept: string[] = [];
-  let fence: Fence | undefined;
   for (let at = 0; at < lines.length; at += 1) {
     const line = lines[at] ?? "";
-    const inside = fence !== undefined;
-    fence = fenceAfter(line, fence);
-    const opensComment = !inside && fence === undefined && COMMENT_OPEN.test(line);
-    const end = opensComment ? commentBlockEnd(lines, at) : undefined;
+    const opens = !fencedLines.has(at) && COMMENT_OPEN.test(line);
+    const end = opens ? commentBlockEnd(lines, at) : undefined;
     if (end === undefined) {
       kept.push(line);
       continue;
@@ -172,20 +232,147 @@ function loadedMemory(text: string): LoadedMemory {
   return { lines, warning };
 }
 
-/** The instruction-file reminder the first user message opens with, when the workspace has a CLAUDE.md. */
-export function instructionsText(placement: Placement): string | undefined {
-  const file = join(placement.tree, PROJECT_FILE);
-  if (!existsSync(file)) return undefined;
+/** A file the harness quotes: the path it names it by, and its content as quoted; `undefined` where no file stands there. */
+interface QuotedFile {
+  readonly named: string;
+  readonly content: string | undefined;
+}
 
-  return reminder(
-    [
-      "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.",
-      "",
-      `Contents of ${claimedPath(placement, file)} (project instructions, checked into the codebase):`,
-      "",
-      withoutBlockComments(readFileSync(file, "utf8")).trimEnd(),
-    ].join("\n"),
+/** A quoted file that stands. */
+interface PresentFile extends QuotedFile {
+  readonly content: string;
+}
+
+/** One of the two CLAUDE.md files, by the type the harness stores it under. */
+interface InstructionFile extends QuotedFile {
+  readonly type: keyof typeof PARENTHETICAL;
+}
+
+function present<T extends QuotedFile>(file: T): file is T & PresentFile {
+  return file.content !== undefined;
+}
+
+/** A file's text as the harness quotes it, and whether it imports another: one text, parsed once. */
+interface QuotedBody {
+  readonly content: string;
+  readonly imports: boolean;
+}
+
+// The text outside code spans and fenced blocks, each blanked in place, where the harness parses imports.
+function outsideCode(text: string, spans: MarkdownCode["spans"]): string {
+  let kept = text;
+  for (const [start, end] of spans) {
+    kept = `${kept.slice(0, start)}${" ".repeat(end - start)}${kept.slice(end)}`;
+  }
+
+  return kept;
+}
+
+// One text for every reading of a file: a leading byte-order mark gone (the harness quotes none, measured), the
+// memory file's frontmatter gone where `frontmatter` says (an empty one too, measured), then parsed once for the
+// fences the comment stripper skips and the spans the import check skips, both on that same string.
+function quotedBody(raw: string, frontmatter: boolean): QuotedBody {
+  const bare = raw.startsWith(BOM) ? raw.slice(BOM.length) : raw;
+  const text = frontmatter ? bare.replace(FRONTMATTER, "") : bare;
+  const code = markdownCode(text);
+
+  return {
+    content: withoutBlockComments(text, code.fencedLines),
+    imports: IMPORT.test(outsideCode(text, code.spans)),
+  };
+}
+
+// Whether a stored file's text imports another, read as a file's would be.
+function importsAnother(content: string): boolean {
+  return quotedBody(content, false).imports;
+}
+
+// Whether `dir` holds a rules file at any depth, as the harness loads `.md` files under a rules directory; a path
+// that is no directory holds none.
+function holdsRules(dir: string): boolean {
+  if (!isDirectorySync(dir)) return false;
+
+  return readdirSync(dir, { recursive: true, encoding: "utf8" }).some(
+    (entry) => entry.endsWith(".md") && isFileSync(join(dir, entry)),
   );
+}
+
+function refuseImport(named: string): never {
+  refuseResume(
+    `${named} imports a file (an \`@path\` outside code spans and fenced blocks, the memory page's grammar), which the derive does not expand`,
+  );
+}
+
+// A CLAUDE.md's content as the harness quotes it, its block comments gone; none where no file stands at `file`.
+function instructionContent(file: string, named: string): string | undefined {
+  if (!isFileSync(file)) return undefined;
+
+  const body = quotedBody(readFileSync(file, "utf8"), false);
+  if (body.imports) refuseImport(named);
+
+  return body.content.trimEnd();
+}
+
+// The project files the workspace holds: the two CLAUDE.md locations, AGENTS.md where neither stands.
+function projectPaths(placement: Placement): readonly string[] {
+  const unmeasured = UNMEASURED_FILES.find((path) => isFileSync(join(placement.tree, path)));
+  if (unmeasured !== undefined) {
+    refuseResume(`the workspace holds ${unmeasured}, which no capture measured`);
+  }
+  if (holdsRules(join(placement.tree, WORKSPACE_RULES_DIR))) {
+    refuseResume(
+      `the workspace holds rules under ${WORKSPACE_RULES_DIR}, which no capture measured`,
+    );
+  }
+  if (holdsRules(join(placement.home, USER_RULES_DIR))) {
+    refuseResume(
+      `the config directory holds rules under ${USER_RULES_DIR}, which no capture measured`,
+    );
+  }
+
+  const claude = PROJECT_FILES.filter((path) => isFileSync(join(placement.tree, path)));
+
+  return claude.length === 0 ? [AGENTS_FILE] : PROJECT_FILES;
+}
+
+// Every path the harness reads an instruction file at, as it names each: the config directory's CLAUDE.md and the
+// workspace's project files, AGENTS.md included.
+function locationPaths(placement: Placement): string[] {
+  return [
+    join(placement.home, USER_FILE),
+    ...[...PROJECT_FILES, AGENTS_FILE].map((path) =>
+      claimedPath(placement, join(placement.tree, path)),
+    ),
+  ];
+}
+
+// The instruction files in the order the harness quotes them: the config directory's CLAUDE.md, then the
+// workspace's project files under the tree, each named under the workspace.
+function instructionFiles(placement: Placement): InstructionFile[] {
+  const user = join(placement.home, USER_FILE);
+  const project = projectPaths(placement).map((path): InstructionFile => {
+    const named = claimedPath(placement, join(placement.tree, path));
+
+    return {
+      type: PROJECT_TYPE,
+      named,
+      content: instructionContent(join(placement.tree, path), named),
+    };
+  });
+
+  return [{ type: USER_TYPE, named: user, content: instructionContent(user, user) }, ...project];
+}
+
+function contentsOf(file: InstructionFile & PresentFile): string {
+  return `Contents of ${file.named} ${PARENTHETICAL[file.type]}:\n\n${file.content}`;
+}
+
+/** The instruction-file reminder the first user message opens with, when the config directory or the workspace has a CLAUDE.md. */
+export function instructionsText(placement: Placement): string | undefined {
+  const files = instructionFiles(placement).filter(present);
+  if (files.length === 0) return undefined;
+
+  return reminder([INSTRUCTIONS_HEADER, ...files.map(contentsOf)].join("\n\n"));
 }
 
 /** The auto-memory file's path under the config directory for a workspace, by the store's slug rule over the resolved path, as the binary names its cwd. */
@@ -193,24 +380,280 @@ export function memoryPath(workspace: string): string {
   return join(PROJECTS_DIR, projectSlug(resolve(workspace)), MEMORY_FILE);
 }
 
-/** The memory reminder that follows the instructions, when the config directory holds a memory file for the workspace. */
-export function memoryText(placement: Placement): string | undefined {
+// The memory file under the config directory for the workspace, frontmatter and block comments gone.
+function memoryFile(placement: Placement): QuotedFile {
   const file = join(placement.home, memoryPath(placement.workspace));
-  if (!existsSync(file)) return undefined;
 
-  const content = withoutBlockComments(readFileSync(file, "utf8").replace(FRONTMATTER, "")).trim();
-  const loaded = loadedMemory(content);
+  return {
+    named: file,
+    content: isFileSync(file)
+      ? quotedBody(readFileSync(file, "utf8"), true).content.trim()
+      : undefined,
+  };
+}
+
+// The memory reminder: `intro` opens it, then the file quoted as the harness loads it.
+function memoryReminder(file: PresentFile, intro: readonly string[]): string {
+  const loaded = loadedMemory(file.content);
   const quoted = [...loaded.lines, ...(loaded.warning === undefined ? [] : ["", loaded.warning])];
 
   return reminder(
     [
-      "Auto-memory is shown below.",
-      "",
-      `Contents of ${file} (user's auto-memory, persists across conversations):`,
+      ...intro,
+      `Contents of ${file.named} (user's auto-memory, persists across conversations):`,
       "",
       QUOTE_NOTE,
       "",
       ...quoted.map((line) => `${QUOTE}${line}`),
     ].join("\n"),
   );
+}
+
+/** The memory reminder that follows the instructions, when the config directory holds a memory file for the workspace. */
+export function memoryText(placement: Placement): string | undefined {
+  const file = memoryFile(placement);
+
+  return present(file) ? memoryReminder(file, [MEMORY_OPENING, ""]) : undefined;
+}
+
+/** A file the harness loaded as instructions when the session opened, as its `instructions` row stores it. */
+export interface StoredInstruction {
+  readonly path: string;
+  readonly type: string;
+  readonly content: string;
+}
+
+function refuseResume(what: string): never {
+  throw new Error(
+    `${what}; what the harness announces then is unmeasured (GAPS resume-announcements); run with --live`,
+  );
+}
+
+// A path under the recorded working directory as the rows spell it: the cwd as recorded (a `..` or a link kept),
+// a separator unless it ends in one, the path. `join` would normalize the cwd and `claimedPath` reads the
+// placement's homes, which may sit inside the tree.
+function underRecorded(recordedCwd: string, path: string): string {
+  return recordedCwd.endsWith(sep) ? `${recordedCwd}${path}` : `${recordedCwd}${sep}${path}`;
+}
+
+// A stored entry the derive can answer for: a type it lays a file for, one User and one AutoMem at most, and a
+// project file at a measured location under the recorded working directory as the rows spell it (an ancestor's
+// or a subdirectory's file loads in a way no capture measured). Each refuses by name otherwise.
+function checkStored(stored: readonly StoredInstruction[], recordedCwd: string | undefined): void {
+  const laid: readonly string[] = [USER_TYPE, PROJECT_TYPE, MEMORY_TYPE];
+  const locations = [...PROJECT_FILES, AGENTS_FILE].map((path) =>
+    recordedCwd === undefined ? undefined : underRecorded(recordedCwd, path),
+  );
+  const paths = new Set<string>();
+  const kinds = new Set<string>();
+  for (const file of stored) {
+    if (!laid.includes(file.type)) {
+      refuseResume(
+        `the session's instructions row stores a file of type ${file.type} (${file.path})`,
+      );
+    }
+    if (file.type === PROJECT_TYPE && recordedCwd === undefined) {
+      refuseResume(
+        `the session's instructions row stores a project file (${file.path}) and its rows record no working directory to hold its location to`,
+      );
+    }
+    if (file.type === PROJECT_TYPE && !locations.includes(file.path)) {
+      refuseResume(
+        `the session's instructions row stores a project file at ${file.path}, a location no capture measured`,
+      );
+    }
+
+    // One entry per path, whatever the types, so no file is matched by one entry and named gone by another.
+    if (paths.has(file.path))
+      refuseResume(`the session's instructions row stores ${file.path} twice`);
+    paths.add(file.path);
+    if (file.type !== PROJECT_TYPE && kinds.has(file.type)) {
+      refuseResume(`the session's instructions row stores two files of type ${file.type}`);
+    }
+    kinds.add(file.type);
+  }
+}
+
+/** The `instructions` row a session stores: its `files` list and the row's uuid, which a refusal names. */
+export interface StoredInstructionsRow {
+  readonly uuid: string | undefined;
+  readonly files: unknown;
+}
+
+/**
+ * The stored instruction files a row's `files` list holds, in the row's order, each one the derive can answer
+ * for; store data is refused at this boundary, never healed, so an entry short of a path, a type, or a content
+ * refuses by the row and its index. `recordedCwd` is the working directory the rows record, which a stored
+ * project file's location is held to.
+ *
+ * @throws {Error} an entry out of shape, a stored file of a type the derive does not lay, one stored twice, a
+ *   project file at an unmeasured location, or a stored CLAUDE.md that imports a file
+ */
+export function storedInstructions(
+  row: StoredInstructionsRow,
+  recordedCwd: string | undefined,
+): StoredInstruction[] {
+  if (row.files === undefined) return [];
+  if (!Array.isArray(row.files)) {
+    throw new Error(
+      `the session's instructions row ${row.uuid ?? "(no uuid)"} stores files that are no list, which the store's row shape requires`,
+    );
+  }
+
+  const stored = row.files.map((file, index): StoredInstruction => {
+    if (
+      !isJsonObject(file) ||
+      typeof file.path !== "string" ||
+      typeof file.type !== "string" ||
+      typeof file.content !== "string"
+    ) {
+      throw new Error(
+        `the session's instructions row ${row.uuid ?? "(no uuid)"} stores an entry at index ${index} without a path, a type, and a content, which the store's row shape requires`,
+      );
+    }
+
+    return { path: file.path, type: file.type, content: file.content };
+  });
+  checkStored(stored, recordedCwd);
+  for (const file of stored) {
+    if (file.type !== MEMORY_TYPE && importsAnother(file.content)) refuseImport(file.path);
+  }
+
+  return stored;
+}
+
+// Whether a stored file stands as the harness loaded it: at the same path with the same content. A file at its
+// stored path but gone, or with other content, is unmeasured (every capture moved the path) and refuses.
+function stands(
+  stored: StoredInstruction | undefined,
+  now: QuotedFile,
+): stored is StoredInstruction {
+  if (stored === undefined) return false;
+  if (now.content === undefined) refuseResume(`${stored.path} is gone from its stored path`);
+  if (now.content === stored.content) return true;
+
+  refuseResume(`${stored.path} has other content than the session's instructions row stores`);
+}
+
+/** The user-side blocks a resume opens the turn with for the instruction files: the re-read notice, then the memory reminder sent again. */
+export interface ResumedInstructions {
+  readonly notice: string | undefined;
+  readonly memory: string | undefined;
+}
+
+/**
+ * What a resume says of the instruction files against the session's latest `instructions` row (fenced captures of
+ * 2.1.353, the placement moved); nothing while every file stands as the row stores it. The notice opens with its
+ * sentence, quotes each instruction file new or moved in the harness's order (the config directory's CLAUDE.md,
+ * the workspace's project files), then names each stored file no longer at its path in the row's order; the
+ * memory reminder goes out again, marked as replacing its earlier copy, where the row does not store it at its path.
+ *
+ * @throws {Error} a file at its stored path gone or changed, or a workspace file no capture measured
+ */
+export function resumedInstructions(
+  stored: readonly StoredInstruction[],
+  placement: Placement,
+): ResumedInstructions {
+  const byPath = new Map(stored.map((file) => [file.path, file]));
+  const read = instructionFiles(placement);
+  // A stored file at a location the harness would read, but reads no file at now (gone, or passed over for a
+  // CLAUDE.md), is the same-path case no capture measured.
+  const readPaths = new Set(read.map((file) => file.named));
+  const unread = stored.find(
+    (file) => locationPaths(placement).includes(file.path) && !readPaths.has(file.path),
+  );
+  if (unread !== undefined) refuseResume(`${unread.path} is gone from its stored path`);
+
+  const memoryNow = memoryFile(placement);
+  const standing = new Set<StoredInstruction>();
+  const contents: string[] = [];
+  for (const file of read) {
+    const own = byPath.get(file.named);
+    if (stands(own, file)) {
+      standing.add(own);
+    } else if (present(file)) {
+      contents.push(contentsOf(file));
+    }
+  }
+  const memory = byPath.get(memoryNow.named);
+  const memoryStands = stands(memory, memoryNow);
+  if (memoryStands) standing.add(memory);
+
+  const gone = stored
+    .filter((file) => !standing.has(file))
+    .map((file) => `${NO_LONGER_PRESENT}${file.path}`);
+  const opening = `${REREAD_OPENING}${contents.length === 0 ? "." : REREAD_CHANGED}`;
+
+  return {
+    notice:
+      contents.length === 0 && gone.length === 0
+        ? undefined
+        : reminder([opening, ...contents, ...gone].join("\n\n")),
+    memory:
+      present(memoryNow) && !memoryStands
+        ? memoryReminder(memoryNow, [MEMORY_OPENING, "", MEMORY_REPLACES])
+        : undefined,
+  };
+}
+
+/** The date line a resume adds when the day differs from the one the session's latest `date` row stores. */
+export function dateChangedText(stored: string, today: string): string | undefined {
+  return stored === today ? undefined : DATE_CHANGED(today);
+}
+
+/** What a resume announces of the environment: the update block for a changed working directory or git state, or the environment piece again where the platform, shell, or OS version changed. */
+export type EnvironmentChange =
+  { readonly kind: "update"; readonly text: string } | { readonly kind: "whole" };
+
+// A snapshot field as the environment block prints it: a boolean as `true` or `false`, a string as it is.
+function printed(value: unknown): string | undefined {
+  if (typeof value === "boolean") return String(value);
+
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * The environment change a resume announces against the session's latest `environment` row's snapshot, where the
+ * run's values differ from it (fenced captures of 2.1.353, each field varied alone): the working directory and
+ * the git state draw `# Environment update` with one `label: now (was then)` line each, in the block's order; the
+ * platform, the shell, or the OS version draws the whole environment piece in its place. `workspace` is the cwd
+ * the harness runs at and `slots` the run's values; nothing where every field the snapshot holds matches, and a
+ * field the run has no value for is not compared.
+ *
+ * @throws {Error} the snapshot marks a worktree or additional working directories, which no capture had
+ */
+export function environmentChange(
+  snapshot: JsonObject,
+  workspace: string,
+  slots: SlotValues,
+): EnvironmentChange | undefined {
+  if (snapshot.isWorktree === true) refuseResume("the session's environment row marks a worktree");
+  if (
+    Array.isArray(snapshot.additionalWorkingDirectories) &&
+    snapshot.additionalWorkingDirectories.length > 0
+  ) {
+    refuseResume("the session's environment row names additional working directories");
+  }
+
+  const now: Readonly<Record<string, string | undefined>> = {
+    workingDirectory: workspace,
+    isGitRepo: slots.git,
+    platform: slots.os,
+    shell: slots.shell,
+    osVersion: slots["os-version"],
+  };
+  const differs = (field: string): boolean => {
+    const then = printed(snapshot[field]);
+    const value = now[field];
+
+    return then !== undefined && value !== undefined && then !== value;
+  };
+  if (WHOLE_PIECE_FIELDS.some(differs)) return { kind: "whole" };
+
+  const lines = UPDATE_LINES.flatMap(({ field, label }) =>
+    differs(field) ? [UPDATED_LINE(label, now[field] ?? "", printed(snapshot[field]) ?? "")] : [],
+  );
+  if (lines.length === 0) return undefined;
+
+  return { kind: "update", text: [ENVIRONMENT_UPDATE_HEADING, ...lines].join("\n") };
 }
