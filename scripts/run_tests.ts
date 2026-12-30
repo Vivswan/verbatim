@@ -2,8 +2,9 @@
 // removed when it ends.
 // The unit tier's PATH is one scratch bin, so no unit test can reach a harness installed on the machine.
 // A run killed outright never reaches its cleanup, so each run starts by sweeping the homes of runs that are gone.
-// The unit tier runs in CI as groups, one per harness the registry names and core for every other file; a group's
-// files go to `bun test` as a list, so each file runs in exactly one group.
+// The unit tier runs in CI as groups, one per prefix GROUP_PATH_PREFIXES names (a harness's folder, or one whose builds
+// would hold the gate alone) and core for every other file; a group's files go to `bun test` as a list, so each file
+// runs in exactly one group.
 
 import {
   mkdirSync,
@@ -56,13 +57,22 @@ export const HARNESS_GROUPS: readonly string[] = HARNESSES.map((plugin) => plugi
   .filter((name) => name !== EXAMPLE)
   .sort();
 
+/** Folders under tests/ run as their own unit group: each one's example-harness builds outlast the rest of core together. */
+export const FOLDER_GROUPS: readonly string[] = ["cli", "profile"];
+
 /** Every name bun's test discovery treats as a test file, under the folder a scan is rooted at. */
 export const TEST_FILES = new Bun.Glob(
   "**/*{.test,_test,.spec,_spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
 );
 
-/** The unit tier's groups: core, then one per harness the registry names; the example's tests are core's. */
-export const GROUPS: readonly string[] = [CORE_GROUP, ...HARNESS_GROUPS];
+/** Each group's path prefix, relative to the repository root: a group runs the files under it. */
+const GROUP_PATH_PREFIXES: ReadonlyMap<string, string> = new Map([
+  ...FOLDER_GROUPS.map((name) => [name, `${TESTS_FOLDER}/${name}/`] as const),
+  ...HARNESS_GROUPS.map((name) => [name, `${HARNESS_FOLDERS}${name}/`] as const),
+]);
+
+/** The unit tier's groups: core, the folder groups, then one per harness the registry names (the example's are core's). */
+export const GROUPS: readonly string[] = [CORE_GROUP, ...GROUP_PATH_PREFIXES.keys()];
 
 /** One launch: the command and its arguments, the tier's environment, and the unit group whose files it runs. */
 interface Run {
@@ -80,13 +90,13 @@ function unitTestFiles(): string[] {
     .sort();
 }
 
-/** The group a unit test file runs in: the harness whose folder under tests/harnesses/ holds it, else core. */
+/** The group a unit test file runs in: the group whose folder holds it, else core. */
 function groupOf(file: string): string {
-  if (!file.startsWith(HARNESS_FOLDERS)) return CORE_GROUP;
+  for (const [group, prefix] of GROUP_PATH_PREFIXES) {
+    if (file.startsWith(prefix)) return group;
+  }
 
-  const folder = file.slice(HARNESS_FOLDERS.length).split("/")[0] ?? "";
-
-  return HARNESS_GROUPS.includes(folder) ? folder : CORE_GROUP;
+  return CORE_GROUP;
 }
 
 // A refusal is one line and no stack, since the message says what the argument may be.

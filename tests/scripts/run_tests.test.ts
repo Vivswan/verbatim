@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
-import { GROUPS } from "../../scripts/run_tests.ts";
+import { FOLDER_GROUPS, GROUPS, HARNESS_GROUPS } from "../../scripts/run_tests.ts";
 import { pathsUnder } from "../helpers/host/fs.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
@@ -28,8 +28,10 @@ const UNIT_REPORT = join("tests", "report.test.ts");
 const SPEC_REPORT = join("tests", "report.spec.ts");
 const E2E_REPORT = join("tests", "e2e", "report.test.ts");
 const FAILING_FILE = join("tests", "failing.test.ts");
-const HARNESS_GROUP = GROUPS[1] ?? "";
-const EMPTY_GROUP = GROUPS[2] ?? "";
+const FOLDER_GROUP = FOLDER_GROUPS[0] ?? "";
+const HARNESS_GROUP = HARNESS_GROUPS[0] ?? "";
+const EMPTY_GROUP = HARNESS_GROUPS[1] ?? "";
+const FOLDER_REPORT = join("tests", FOLDER_GROUP, "deep", "report.test.ts");
 const HARNESS_REPORT = join("tests", "harnesses", HARNESS_GROUP, "report.test.ts");
 const EXAMPLE_REPORT = join("tests", "harnesses", "example", "report.test.ts");
 const FAKE_HARNESS = "fake-harness";
@@ -40,6 +42,7 @@ const TIERS = [
 // Each group's files in the scratch checkout, and the run's exit: core holds the failing file, so it exits 1.
 const GROUP_RUNS = [
   ["--group core", ["--group", "core"], [EXAMPLE_REPORT, SPEC_REPORT, UNIT_REPORT], 1],
+  [`--group ${FOLDER_GROUP}`, ["--group", FOLDER_GROUP], [FOLDER_REPORT], 0],
   [`--group=${HARNESS_GROUP}`, [`--group=${HARNESS_GROUP}`], [HARNESS_REPORT], 0],
 ] as const;
 const REFUSED_GROUPS = [
@@ -97,8 +100,8 @@ test("report", () => {
 
 // A checkout holding what the launcher loads and the tests it will run, so the repository's own tests never run
 // under a test: reporting files in core under two of bun's test names, in the example's folder, in a harness's
-// folder, and in the end-to-end tier, and a failing file in core. Returns the PATH to give the launcher: hostbin/,
-// holding a harness, ahead of the caller's own.
+// folder, deep in a folder FOLDER_GROUPS names, and in the end-to-end tier, and a failing file in core. Returns the
+// PATH to give the launcher: hostbin/, holding a harness, ahead of the caller's own.
 function scratchCheckout(root: string): string {
   for (const [file, content] of [
     ["bunfig.toml", '[test]\nroot = "tests"\npathIgnorePatterns = ["tests/e2e/**"]\n'],
@@ -106,6 +109,7 @@ function scratchCheckout(root: string): string {
     [UNIT_REPORT, reportTest(UNIT_REPORT)],
     [SPEC_REPORT, reportTest(SPEC_REPORT)],
     [E2E_REPORT, reportTest(E2E_REPORT)],
+    [FOLDER_REPORT, reportTest(FOLDER_REPORT)],
     [HARNESS_REPORT, reportTest(HARNESS_REPORT)],
     [EXAMPLE_REPORT, reportTest(EXAMPLE_REPORT)],
     [FAILING_FILE, FAILING_TEST],
@@ -237,7 +241,7 @@ test("a failing test command fails the run, and the launcher's home still goes w
 });
 
 test.each(GROUP_RUNS)(
-  "%s runs exactly its files under the unit tier's marks: a harness's folder, or for core every other file bun would discover, the example's included, and never the end-to-end tier's",
+  "%s runs exactly its files under the unit tier's marks: a folder FOLDER_GROUPS names, a harness's folder, or for core every other file bun would discover, the example's included, and never the end-to-end tier's",
   (_form, args, files, code) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
     const run = launch(scratch.path, args);
@@ -274,7 +278,7 @@ test.each(REFUSED_GROUPS)(
   },
 );
 
-test("checks.yml runs the unit tier as one job per group the launcher defines, so a harness added to the registry gets its tests run in CI", () => {
+test("checks.yml runs the unit tier as one job per group the launcher defines, so a harness added to the registry or a folder made a group gets its tests run in CI", () => {
   const workflow = parse(readFileSync(join(REPO_ROOT, CHECKS_WORKFLOW), "utf8")) as Workflow;
 
   expect(workflow.jobs.unit.strategy.matrix.group).toEqual([...GROUPS]);
