@@ -4,10 +4,21 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { planted } from "../../census/record-contract.ts";
 import { PROFILE } from "../harness/fixtures.ts";
-import { bodyOf, FIXTURES, PLACEMENT, RECORDED, withPlacement } from "./helpers.ts";
+import {
+  bodyOf,
+  FIXTURES,
+  fresh,
+  keptRollout,
+  metadataOf,
+  PLACEMENT,
+  RECORDED,
+  withPlacement,
+} from "./helpers.ts";
 
 // Codex writes the effort it resolved into the turn metadata (`x-codex-turn-metadata`): the payload's own fields
 // in their order, then its extra map in key order (`CodexTurnMetadataPayload`), so a settled effort lands in the
@@ -64,6 +75,55 @@ test("a configured effort lands in the turn metadata string: replaced in place, 
       '"analytics_enabled":"false","model":"example-model","reasoning_effort":"high","workspace_kind":"local"}',
     );
   });
+});
+
+// Codex resumes a thread under the originator its session_meta names (`effective_originator` in
+// `thread_manager.rs`, an empty one read as none by `get_session_originator`), else the process default, which
+// `codex exec` sets to `codex_exec` (`exec/src/lib.rs`) and the profile's live metadata carries; a fresh thread's
+// session_meta is the exemplar's, as the writer lays it. Measured: a rollout naming another originator, resumed
+// under `codex exec`, posted the rollout's, where the derive had posted the live one; the control naming
+// `codex_exec` was exact.
+test("client_metadata.originator is the kept session_meta's where it names one, the exemplar's on a fresh thread, and the live metadata's where neither names one", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const originatorPath = [...keptRollout(document).path, "meta", "payload", "originator"];
+  const originatorOf = (edited: SessionDocument, profile = PROFILE): unknown =>
+    metadataOf(deriveRequest(edited, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED))
+      .originator;
+  // The profile whose live metadata names one originator (the process default of the probe's run) and whose
+  // session_meta exemplar names another, which the writer lays for a fresh thread, so each step of the precedence
+  // is told from the next.
+  const laying = (exemplar: string): Profile => ({
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: {
+        ...PROFILE.request.turn,
+        client_metadata: {
+          ...(PROFILE.request.turn.client_metadata as JsonObject),
+          originator: "example_process",
+        },
+      },
+    },
+    exemplars: {
+      ...PROFILE.exemplars,
+      session_meta: {
+        ...PROFILE.exemplars.session_meta,
+        payload: {
+          ...(PROFILE.exemplars.session_meta?.payload as JsonObject),
+          originator: exemplar,
+        },
+      },
+    },
+  });
+
+  expect(
+    originatorOf(planted(document, originatorPath, "example_acp_client"), laying("example_laid")),
+  ).toBe("example_acp_client");
+  expect(originatorOf(planted(document, originatorPath, ""), laying("example_laid"))).toBe(
+    "example_process",
+  );
+  expect(originatorOf(fresh(), laying("example_laid"))).toBe("example_laid");
+  expect(originatorOf(fresh(), laying(""))).toBe("example_process");
 });
 
 // A compaction's request metadata carries no effort: `compaction_responses_metadata_for_window` applies no execution

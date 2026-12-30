@@ -119,7 +119,13 @@ import { planLines } from "../store/plan.ts";
 import { keptExtension, laterHeaderOrdinals, providerOf, threadIdOf } from "../store/util.ts";
 import { fileBytes, fileText, isAbsent } from "./files.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
-import { clientMetadata, INSTALLATION_FILE, type TurnMetadata } from "./metadata.ts";
+import {
+  clientMetadata,
+  INSTALLATION_FILE,
+  type TurnIds,
+  type TurnMetadata,
+  threadOriginator,
+} from "./metadata.ts";
 import {
   BLOCK_ATTRIBUTION,
   CONFIGURATION_UPDATE_TYPE,
@@ -1555,6 +1561,18 @@ function switchFor(
   );
 }
 
+// The ids the turn's metadata carries: the thread's, the turn's minted here, and the replay's window count and
+// window id; no window id from the replay has the session mint one (`apply_rollout_reconstruction`), masked as
+// every minted id.
+function turnIds(threadId: string, minted: Minted, replay: Reconstruction): TurnIds {
+  return {
+    threadId,
+    turnId: minted.turnId,
+    windows: replay.windowNumber,
+    contextWindow: replay.windowId ?? v7(),
+  };
+}
+
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
  * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest.
@@ -1642,13 +1660,8 @@ export function deriveRequest(
     ...turnEntries(asked, liveInput, minted, configured.compactPrompt),
   ]);
   const body = requestBody(settled.wire, input, {
-    ids: {
-      threadId,
-      turnId: minted.turnId,
-      windows: replay.windowNumber,
-      // No window id from the replay: the session mints one (`apply_rollout_reconstruction`), masked as every minted id.
-      contextWindow: replay.windowId ?? v7(),
-    },
+    ids: turnIds(threadId, minted, replay),
+    originator: threadOriginator(kept, profile),
     home: placement.home,
     model,
     compaction: asked.type === "compact",

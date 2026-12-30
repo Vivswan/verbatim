@@ -1,15 +1,27 @@
-// The client metadata minted for a turn: the thread's keys, the turn's, the window and the installation, and the
-// `x-codex-turn-metadata` string, the live one with the same keys replaced and the settled effort set among its
-// extras as Codex serializes them.
+// The client metadata minted for a turn: the thread's keys, the turn's, the window and the installation, the
+// originator the thread resumes under, and the `x-codex-turn-metadata` string, the live one with the same keys
+// replaced and the settled effort set among its extras as Codex serializes them.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mapValues, omit, partition, sortBy } from "es-toolkit";
-import { type JsonObject, type JsonValue, parsedObject } from "../../../shared/json.ts";
+import type { Profile } from "../../../profile/store/records.ts";
+import {
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+  parsedObject,
+} from "../../../shared/json.ts";
+import type { TrajectoryExtension } from "../harness/records.ts";
+import { exemplarOf } from "../store/items.ts";
 import { fileText } from "./files.ts";
 
 export const INSTALLATION_FILE = "installation_id";
 
 const TURN_METADATA = "x-codex-turn-metadata";
+
+const ORIGINATOR_KEY = "originator";
+
+const SESSION_META_EXEMPLAR = "session_meta";
 
 const REASONING_EFFORT_KEY = "reasoning_effort";
 
@@ -64,9 +76,15 @@ export interface TurnIds {
   readonly contextWindow: string;
 }
 
-/** What the turn's metadata is minted from: its ids, the home whose installation id it carries, the model, whether the request is a compaction (no execution metadata), the settled effort (none where the live one stands), and the home's extra entries. */
+/**
+ * What the turn's metadata is minted from: its ids, the originator the thread resumes under (none where no record
+ * names one, so the live value stands), the home whose installation id it carries, the model, whether the request
+ * is a compaction (no execution metadata), the settled effort (none where the live one stands), and the home's
+ * extra entries.
+ */
 export interface TurnMetadata {
   readonly ids: TurnIds;
+  readonly originator: string | undefined;
   readonly home: string;
   readonly model: string;
   readonly compaction: boolean;
@@ -83,9 +101,13 @@ function asciiJson(value: JsonObject): string {
   );
 }
 
-// The object with each key it has that `values` names set to that value; a key it lacks is not added. Own keys
-// alone: a configured key named like a prototype member (`constructor`) is its own.
-function replacing(object: JsonObject, values: Readonly<Record<string, JsonValue>>): JsonObject {
+// The object with each key it has that `values` names set to that value; a key it lacks is not added, and a key
+// named with no value keeps the object's own. Own keys alone: a configured key named like a prototype member
+// (`constructor`) is its own.
+function replacing(
+  object: JsonObject,
+  values: Readonly<Record<string, JsonValue | undefined>>,
+): JsonObject {
   return mapValues(object, (value, key) =>
     Object.hasOwn(values, key) ? (values[key] ?? value) : value,
   );
@@ -104,9 +126,35 @@ function withExtra(object: JsonObject, key: string, value: JsonValue): JsonObjec
   return Object.fromEntries([...own, ...sortBy([...extras, [key, value]], [([name]) => name])]);
 }
 
+/**
+ * The originator Codex posts for the thread: the session_meta's where it names one, none otherwise.
+ *
+ * @param kept - the rollout the document kept, whose session_meta the writer keeps; a fresh thread's is the
+ * exemplar's, as the writer lays it
+ */
+// Codex resumes a thread under the originator its session_meta names (`effective_originator` in
+// `thread_manager.rs`; `get_session_originator` reads an empty one as none), else the process default, which the
+// profile's live metadata carries (`codex exec` sets `codex_exec`, `exec/src/lib.rs`). The app-server's service
+// name map, which comes before the session_meta in the source, and the environment override, which comes after
+// it, are not modelled (GAPS `originator`). Measured: a rollout naming another originator, resumed under
+// `codex exec`, posted the rollout's.
+export function threadOriginator(
+  kept: TrajectoryExtension | undefined,
+  profile: Profile,
+): string | undefined {
+  const named = (originator: unknown): string | undefined =>
+    typeof originator === "string" && originator !== "" ? originator : undefined;
+  if (kept !== undefined) return named(kept.rollout.meta.payload.originator);
+
+  const exemplar = exemplarOf(profile, SESSION_META_EXEMPLAR).payload;
+
+  return named(isJsonObject(exemplar) ? exemplar[ORIGINATOR_KEY] : undefined);
+}
+
 // The thread's own keys follow the thread, the window key the compactions so far, the installation key the id
-// Codex wrote into the home (a fresh one where it has not run yet); the turn's own ids are minted here as Codex
-// mints them there, and the turn metadata string is the live one with the same keys replaced. The home's
+// Codex wrote into the home (a fresh one where it has not run yet), the originator the thread's (`threadOriginator`);
+// the turn's own ids are minted here as Codex mints them there, and the turn metadata string is the live one with
+// the same keys replaced. The home's
 // `responses_api_metadata` entries go among the extras first (`set_responses_api_metadata`), then an ordinary
 // turn's execution metadata over them (`ExecutionMetadata::apply_to` in `responses_metadata`, `session.rs`): the
 // model as run, and the effort in effect (the settled one, else the live one), or none, which removes the key; a
@@ -114,15 +162,16 @@ function withExtra(object: JsonObject, key: string, value: JsonValue): JsonObjec
 // recorded compaction request's string ends at `analytics_enabled` and `compaction`, the user turn's at `model` and
 // `reasoning_effort`), so a configured `model` or `reasoning_effort` entry stands there as given.
 export function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject {
-  const { home, model, compaction, effort, extras } = turn;
+  const { originator, home, model, compaction, effort, extras } = turn;
   const { threadId, turnId, windows, contextWindow } = turn.ids;
   const installation = fileText(join(home, INSTALLATION_FILE))?.trim() || randomUUID();
   const window = `${threadId}:${windows}`;
-  const derived: Record<string, JsonValue> = {
+  const derived: Record<string, JsonValue | undefined> = {
     ...Object.fromEntries(THREAD_KEYS.map((key) => [key, threadId])),
     ...Object.fromEntries(TURN_KEYS.map((key) => [key, turnId])),
     [WINDOW_KEY]: window,
     [INSTALLATION_KEY]: installation,
+    [ORIGINATOR_KEY]: originator,
   };
   const metadata = replacing(live, derived);
   const turnMetadata =
