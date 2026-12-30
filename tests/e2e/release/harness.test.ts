@@ -43,6 +43,7 @@ import { type ProbeCapture, runProbe } from "../../../src/profile/probe/runner/r
 import { LONG } from "../../../src/profile/probe/suite/long.ts";
 import {
   modelFileName,
+  openUnder,
   PROBE_MODEL,
   type Profile,
   type ProfileKey,
@@ -408,7 +409,7 @@ async function requestModes(
   const fenced = [...flags, "--fence", profile.fence];
   const name = `${file.entry.name} ${turn[0]}`;
   const verdicts: Verdict[] = [];
-  if (profile.derived_exact) {
+  if (openUnder(profile, "resumed").length === 0) {
     const derived = await cli("request", ...flags);
     verdicts.push(
       verdict(`request ${name} prints the derived request`, printedRequest(derived).failure),
@@ -427,7 +428,7 @@ async function requestModes(
   );
 
   const check = await requestCheck(cli, ref, file.path, turn, profile.fence);
-  verdicts.push(checkVerdict(name, dropped, check, profile.derived_exact));
+  verdicts.push(checkVerdict(name, dropped, check, openUnder(profile, "resumed").length === 0));
 
   return verdicts;
 }

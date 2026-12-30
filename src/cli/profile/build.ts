@@ -26,7 +26,8 @@ function line() {
     .summary("build the profiles of a harness version ahead of their first use")
     .description(
       "Make the profiles of a harness version exist ahead of their first `to` or `request`: the binary is the installed one or is fetched once into the cache's binaries folder, where every later build and live run finds it, " +
-        "and one profile is built from two runs in the fence per model string named. With no reference, every installed harness; with no --model, the probe name alone, which serves a request for that name and no other.",
+        "and one profile is built from two runs in the fence per model string named (and one process fed every turn where the plug-in drives one). " +
+        "With no reference, every installed harness; with no --model, the probe name alone, which serves a request for that name and no other.",
     )
     .argument(
       "[harness...]",

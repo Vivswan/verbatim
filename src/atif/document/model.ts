@@ -1,16 +1,20 @@
-// Which trajectory a document is about, which model it names, what a step is numbered, and where a call no part
-// names sits, by one rule for every reader: the root is the first trajectory whose parent is absent or not in the
-// document, the model is the one its agent names, else the one its last step that names a model does, a step's id
-// is the trajectory's first step id plus the step's index, and a call no part of its step's content names has its
-// marker after the content, in the calls' order.
+// Which trajectory a document is about, which model it names, what a step is numbered, where a call no part
+// names sits, and what of a document a hand wrote, by one rule for every reader: the root is the first trajectory
+// whose parent is absent or not in the document, the model is the one its agent names, else the one its last step
+// that names a model does, a step's id is the trajectory's first step id plus the step's index, a call no part of
+// its step's content names has its marker after the content, in the calls' order, and the authored document is the
+// one less what a store put in.
 import { differenceBy } from "es-toolkit";
-import type {
-  Action,
-  ActionPart,
-  AtifTrajectory,
-  ContentPart,
-  Step,
-  TrajectoryWithSteps,
+import {
+  type Action,
+  type ActionPart,
+  type AtifTrajectory,
+  type ContentPart,
+  type Extensible,
+  type Step,
+  type TrajectoryWithSteps,
+  VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
 } from "./records.ts";
 
 /**
@@ -119,4 +123,59 @@ export function markedStep(step: Step): Step {
   return appended.length === 0
     ? step
     : { ...step, content: [...(step.content ?? []), ...appended] };
+}
+
+// A record less verbatim's namespace, its extensions map gone with it when nothing else is under it.
+function withoutNamespace<T extends Extensible>(record: T): T {
+  const { extensions, ...rest } = record;
+  if (extensions === undefined || !(VERBATIM_EXTENSION_NAMESPACE in extensions)) return record;
+
+  const { [VERBATIM_EXTENSION_NAMESPACE]: _own, ...others } = extensions;
+
+  return (Object.keys(others).length === 0 ? rest : { ...rest, extensions: others }) as T;
+}
+
+// A step as a hand would have written it: the parts a reader marked injected gone, the namespace off the rest and
+// off its actions; nothing where no part, action, or compaction is left.
+function authoredStep(step: Step): Step | undefined {
+  const content = (step.content ?? [])
+    .filter((part) => verbatimExtension("part", part)?.injected === undefined)
+    .map(withoutNamespace);
+  const actions = (step.actions ?? []).map((action) => {
+    const bare = withoutNamespace(action);
+
+    return bare.output === undefined
+      ? bare
+      : { ...bare, output: bare.output.map(withoutNamespace) };
+  });
+  if (content.length === 0 && actions.length === 0 && step.compaction === undefined)
+    return undefined;
+
+  const { content: _parts, actions: _calls, ...rest } = withoutNamespace(step);
+
+  return {
+    ...rest,
+    ...(content.length === 0 ? {} : { content }),
+    ...(actions.length === 0 ? {} : { actions }),
+  };
+}
+
+/**
+ * The document as a hand would have written it: every part a reader marked as the harness's own gone, a step left
+ * with no part, no action and no compaction gone with it, and verbatim's namespace off every header, step, part,
+ * action, and output part. What a store read back, less what the store put in and what the reader kept of it.
+ */
+export function authored(document: AtifTrajectory): AtifTrajectory {
+  return {
+    ...document,
+    trajectories: document.trajectories.map((entry) => ({
+      ...entry,
+      trajectory: withoutNamespace(entry.trajectory),
+      steps: entry.steps.flatMap((step) => {
+        const bare = authoredStep(step);
+
+        return bare === undefined ? [] : [bare];
+      }),
+    })),
+  };
 }

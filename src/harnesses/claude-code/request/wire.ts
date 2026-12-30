@@ -25,6 +25,7 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
+import { compareTimestamps, isTimestamp } from "../../../atif/document/util.ts";
 import { callsOrigin, type Head, type Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
@@ -234,6 +235,31 @@ export type TurnItems =
 
 /** Where a piece goes: the user or the system side, `prompt` for a block of the turn's own message, `null` for one the harness does not send. */
 type PieceSide = RenderedRole | "prompt";
+
+/** A place in the history where one process from the first step wrote rows of its own: a person's turn, or the results of a response. */
+export interface HistoryPlace {
+  readonly step: Step;
+  readonly index: number;
+  readonly at: "turn" | "results";
+}
+
+/**
+ * How the steps the harness never wrote compose: `rows`, as the written session's rows will stand (the writer's
+ * order, nothing added); `process`, as one process from the first step wrote them: `rowsAt` gives the rows it
+ * added at each place, `returned` a response's block as the API returned it (the fields the process stored and
+ * replays), `result` a tool's result block as the process's own row spells it, and a response's parallel results
+ * go in completion order, each answered call's `end_time`, where every one carries it (the writer's order otherwise).
+ */
+export type HistoryComposition =
+  | { readonly kind: "rows" }
+  | {
+      readonly kind: "process";
+      rowsAt(place: HistoryPlace): readonly TurnAttachment[];
+      returned(block: Block): Block;
+      result(block: Block, tool: string): Block;
+    };
+
+const ROWS: HistoryComposition = { kind: "rows" };
 
 /** What every piece of the conversation carries, in chain order: a row's message, an attachment, or a response. */
 interface ItemFields {
@@ -1074,6 +1100,7 @@ class Composer {
   readonly #answers: ReadonlyMap<string, Block>;
   readonly #launches: ReadonlySet<string>;
   readonly #controls: TurnControls | undefined;
+  readonly #composition: HistoryComposition;
   #dropped: ComposedMessage[] = [];
   #items: Item[] = [];
 
@@ -1087,25 +1114,29 @@ class Composer {
     trajectory: TrajectoryWithSteps,
     layout: Layout,
     tools: Tools,
-    options: ComposeOptions,
+    composing: Omit<ComposeOptions, "turnOf">,
   ) {
     this.#blobs = blobs;
     this.#trajectory = trajectory;
     this.#layout = layout;
     this.#tools = tools;
-    this.#answers = options.answers ?? new Map();
-    this.#launches = options.launches ?? new Set();
-    this.#controls = options.controls;
+    this.#answers = composing.answers ?? new Map();
+    this.#launches = composing.launches ?? new Set();
+    this.#controls = composing.controls;
+    this.#composition = composing.history ?? ROWS;
   }
 
   add(step: Step, index: number): void {
     const stepId = stepIdAt(this.#trajectory, index);
     switch (step.source) {
-      case "user":
-        this.#items.push(this.#item("user", null, step, stepId, isPersonsTurn(step)));
+      case "user": {
+        const persons = isPersonsTurn(step);
+        this.#items.push(this.#item("user", null, step, stepId, persons));
+        if (persons) this.#addHistoryRows({ step, index, at: "turn" });
         return;
+      }
       case "agent":
-        this.#addAgent(step, stepId);
+        this.#addAgent(step, stepId, index);
         return;
       case "system":
         if (step.compaction === undefined) this.#addSystem(step, stepId);
@@ -1174,6 +1205,13 @@ class Composer {
       : withTurnControls(messages, this.#controls, this.#trajectory);
   }
 
+  // The rows one process from the first step wrote at a place of the history, as items after the place's own.
+  #addHistoryRows(place: HistoryPlace): void {
+    if (this.#composition.kind !== "process") return;
+
+    this.#items.push(...attachmentItems(this.#composition.rowsAt(place)));
+  }
+
   // The turn's pieces as the harness writes them: the history the turn summarizes or continues (`history`, its
   // last calls answered), the rows it queues, the text row, then its attachments; a prompt or tool result the
   // resume found unanswered gets the harness's own response before a user turn. The compaction prompt names no
@@ -1197,24 +1235,7 @@ class Composer {
         stop: false,
       }),
     );
-    const attachments = turn.attachments.map(
-      ({ side, blocks, origins }): AttachmentItem => ({
-        kind: "attachment",
-        side,
-        blocks,
-        origin: origins[0] ?? { from: "turn" },
-        blockOrigins: [...origins],
-        owner: false,
-        rows: [],
-        awaited: false,
-        meta: false,
-        called: false,
-        reference: false,
-        tail: false,
-        stop: false,
-        sentOnce: false,
-      }),
-    );
+    const attachments = attachmentItems(turn.attachments);
     const text: MessageItem = {
       kind: "user",
       side: null,
@@ -1336,11 +1357,13 @@ class Composer {
     };
   }
 
-  #addAgent(step: Step, stepId: number): void {
+  #addAgent(step: Step, stepId: number, index: number): void {
+    const process = this.#composition.kind === "process" ? this.#composition : undefined;
     const plan = resultPlanOf(step);
-    const answered = inRowOrder(plan);
+    const answered = process === undefined ? inRowOrder(plan) : inCompletionOrder(plan);
     const actions = step.actions ?? [];
-    const blocks = callsLast(responseBlocks(step, this.#blobs));
+    const own = callsLast(responseBlocks(step, this.#blobs));
+    const blocks = process === undefined ? own : own.map((block) => process.returned(block));
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
       origin: responseOrigin(stepId, blocks),
@@ -1352,12 +1375,15 @@ class Composer {
     if (answered.length === 0) return;
 
     // Each result as the harness answers its call on resume, the first result row in the written file for it, else
-    // over the block its row's record kept for it, the plan the writer writes by (resultPlanOf).
-    const results = answered.map(
-      (action) =>
+    // over the block its row's record kept for it, the plan the writer writes by (resultPlanOf); under one process
+    // the harness's own result fields come over it.
+    const results = answered.map((action) => {
+      const block =
         this.#answers.get(action.action_id) ??
-        resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs),
-    );
+        resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs);
+
+      return process === undefined ? block : process.result(block, action.name);
+    });
     const rows = answered.flatMap((action) => rowUuids(action));
     this.#items.push(
       resultsItem(
@@ -1367,6 +1393,7 @@ class Composer {
         rows.filter((uuid) => this.#launches.has(uuid)),
       ),
     );
+    this.#addHistoryRows({ step, index, at: "results" });
   }
 
   // A system step sent as a user message is a meta row (what a step from elsewhere becomes) or a compaction
@@ -1486,6 +1513,43 @@ export function inRowOrder(plan: ResultPlan): Action[] {
   return plan.results.map((group) => group.action);
 }
 
+// One process wrote a response's results as the calls finished: each answered call's `end_time`, which the reader
+// stamps from its result row, where every one carries it; the writer's order otherwise.
+function inCompletionOrder(plan: ResultPlan): Action[] {
+  const ordered = inRowOrder(plan);
+  const times = ordered.map((action) => action.end_time);
+  if (!times.every((time): time is string => time !== undefined && isTimestamp(time))) {
+    return ordered;
+  }
+
+  return ordered
+    .map((action, at) => ({ action, time: times[at] as string }))
+    .toSorted((a, b) => compareTimestamps(a.time, b.time) ?? 0)
+    .map((entry) => entry.action);
+}
+
+// One item per attached row, on the side its row would name, naming the kind the derive put in.
+function attachmentItems(attachments: readonly TurnAttachment[]): AttachmentItem[] {
+  return attachments.map(
+    ({ side, blocks, origins }): AttachmentItem => ({
+      kind: "attachment",
+      side,
+      blocks,
+      origin: origins[0] ?? { from: "turn" },
+      blockOrigins: [...origins],
+      owner: false,
+      rows: [],
+      awaited: false,
+      meta: false,
+      called: false,
+      reference: false,
+      tail: false,
+      stop: false,
+      sentOnce: false,
+    }),
+  );
+}
+
 /** What a compaction's boundary names: the rows preserved after it and the row they are spliced after. */
 interface CompactMetadata {
   readonly preserved: ReadonlySet<string>;
@@ -1571,6 +1635,9 @@ export interface ComposeOptions {
 
   /** The per-turn control, placed where the layout sends one. */
   readonly controls?: TurnControls;
+
+  /** How the steps the harness never wrote compose (HistoryComposition); as the written rows will stand without it. */
+  readonly history?: HistoryComposition;
 }
 
 /** The messages a trajectory's steps compose under `layout` with `tools` at hand, and what `options` adds to them. */
@@ -1581,7 +1648,8 @@ export function composeMessages(
   tools: Tools,
   options: ComposeOptions = {},
 ): Composition {
-  const composer = new Composer(blobs, trajectory, layout, tools, options);
+  const { turnOf, ...composing } = options;
+  const composer = new Composer(blobs, trajectory, layout, tools, composing);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   return composer.finish(options.turnOf?.(composer.facts));

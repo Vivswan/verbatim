@@ -19,7 +19,10 @@
   "wrapping": {
     "first_turn": {
       "blocks_before": [],
-      "text": { "prefix": "", "suffix": "" },
+      "text": {
+        "prefix": "",
+        "suffix": ""
+      },
       "blocks_after": []
     },
     "tool_result": {
@@ -390,7 +393,8 @@
         ]
       }
     },
-    "members": {}
+    "members": {},
+    "process": null
   },
   "exemplars": {
     "session_meta": {
@@ -788,6 +792,7 @@
   "sessions": {
     "turn": "session-codex-lite-fixture",
     "compact": "session-codex-lite-compaction",
-    "members": {}
+    "members": {},
+    "process": null
   }
 }

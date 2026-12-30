@@ -131,12 +131,15 @@
     "request": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["turn", "compact", "members"],
+      "required": ["turn", "compact", "process", "members"],
       "properties": {
         "turn": {
           "$ref": "#/$defs/liveRequest"
         },
         "compact": {
+          "oneOf": [{ "$ref": "#/$defs/liveRequest" }, { "type": "null" }]
+        },
+        "process": {
           "oneOf": [{ "$ref": "#/$defs/liveRequest" }, { "type": "null" }]
         },
         "members": {
@@ -186,12 +189,15 @@
     "sessions": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["turn", "compact", "members"],
+      "required": ["turn", "compact", "process", "members"],
       "properties": {
         "turn": {
           "type": "string"
         },
         "compact": {
+          "type": ["string", "null"]
+        },
+        "process": {
           "type": ["string", "null"]
         },
         "members": {
@@ -220,7 +226,7 @@
           }
         },
         "open": {
-          "$ref": "#/$defs/gapList"
+          "$ref": "#/$defs/openGapList"
         },
         "unverified": {
           "$ref": "#/$defs/gapList"
@@ -318,6 +324,25 @@
         }
       }
     },
+    "openGapList": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "note", "history"],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "history": {
+            "enum": ["resumed", "continuous", "both"]
+          }
+        }
+      }
+    },
     "unstableRow": {
       "type": "object",
       "additionalProperties": false,
@@ -392,43 +417,88 @@
       }
     }
   },
-  "if": {
-    "type": "object",
-    "properties": {
-      "request": {
+  "allOf": [
+    {
+      "if": {
         "type": "object",
         "properties": {
-          "compact": {
-            "type": "null"
+          "request": {
+            "type": "object",
+            "properties": {
+              "compact": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "object",
+            "properties": {
+              "compact": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "object",
+            "properties": {
+              "compact": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "object",
+            "properties": {
+              "process": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "object",
+            "properties": {
+              "process": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "object",
+            "properties": {
+              "process": {
+                "type": "string"
+              }
+            }
           }
         }
       }
     }
-  },
-  "then": {
-    "type": "object",
-    "properties": {
-      "sessions": {
-        "type": "object",
-        "properties": {
-          "compact": {
-            "type": "null"
-          }
-        }
-      }
-    }
-  },
-  "else": {
-    "type": "object",
-    "properties": {
-      "sessions": {
-        "type": "object",
-        "properties": {
-          "compact": {
-            "type": "string"
-          }
-        }
-      }
-    }
-  }
+  ]
 }

@@ -5,11 +5,18 @@
 
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { findShippedScript, runCollected, shippedCopy } from "../../../sandbox/process/util.ts";
+import {
+  driveLines,
+  findShippedScript,
+  runCollected,
+  shippedCopy,
+} from "../../../sandbox/process/util.ts";
 import { versionRun } from "../../contract/launch.ts";
 import type {
   Binary,
   CompactInput,
+  ContinuousInput,
+  ContinuousProcess,
   EnvInput,
   Launch,
   ResumeInput,
@@ -118,6 +125,26 @@ async function resume(input: ResumeInput): Promise<void> {
 async function compact(input: CompactInput): Promise<void> {
   const session = locate(input.home, input.sessionId);
   await runBinary(input.binary, input.workspace, [`--session=${session}`, "--compact"]);
+}
+
+// The script's `done` after each turn it took.
+const TURN_DONE = "done";
+
+/** One script process fed every user turn, each JSON-encoded on its own line as `--turns` reads them (a text with newlines stays one turn); the process the continuous history is measured on. */
+export async function continuous(input: ContinuousInput): Promise<ContinuousProcess> {
+  const session = locate(input.home, input.sessionId);
+  const child = driveLines(
+    [process.execPath, input.binary.path, `--session=${session}`, "--turns"],
+    { cwd: input.workspace, env: process.env },
+  );
+
+  return {
+    async turn(text) {
+      await child.ask(JSON.stringify(text), (line) => line === TURN_DONE);
+    },
+    close: () => child.close(),
+    kill: () => child.kill(),
+  };
 }
 
 /** The example's launch group. */

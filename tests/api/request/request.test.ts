@@ -13,13 +13,14 @@ import {
   test,
   vi,
 } from "bun:test";
-import { existsSync, mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
+import { deleteInUnsafe, setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import { split } from "shlex";
 import {
   CalendarDayError,
+  ContinuousLiveError,
   calendarDay,
   from,
   InexactProfileError,
@@ -44,9 +45,10 @@ import {
   callerOrigin,
   callerRefusal,
 } from "../../../src/api/request/request.ts";
-import { rootTrajectory, stepIdAt } from "../../../src/atif/document/model.ts";
+import { modelOf, rootTrajectory, stepIdAt } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory, ContentPart, Step } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
+import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { pathUnder, stripFields, withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import { droppedBefore } from "../../../src/harnesses/contract/records.ts";
@@ -63,16 +65,36 @@ import {
   underModel,
   userStep,
 } from "../../../src/profile/probe/suite/util.ts";
-import { binaryDir, type Profile } from "../../../src/profile/store/records.ts";
+import {
+  binaryDir,
+  cacheRoot,
+  type Profile,
+  profileOf,
+} from "../../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../../src/profile/store/store.ts";
-import { type Origin, type Request, systemText, toolNames } from "../../../src/request/records.ts";
+import {
+  type History,
+  type Origin,
+  type Request,
+  systemText,
+  toolNames,
+} from "../../../src/request/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { isPresent, pathsUnder } from "../../../src/shared/fs.ts";
 import * as temp from "../../../src/shared/temp.ts";
-import { FOREIGN_ATIF } from "../../harnesses/claude-code/harness/fixtures.ts";
+import {
+  beforeCompaction,
+  FOREIGN_ATIF,
+  FULL_TREE,
+  SESSION_ID,
+} from "../../harnesses/claude-code/harness/fixtures.ts";
 import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
 import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
-import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
+import {
+  buildStore,
+  PROFILE as OPENCODE_PROFILE,
+  fixture as opencodeFixture,
+} from "../../harnesses/opencode/harness/store.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP, scaled } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
@@ -463,6 +485,53 @@ test("one trajectory naming its model on agent.model alone serves every planted 
   );
 });
 
+// Each open row names the history it applies to, so a profile off under the continuous history alone still serves the
+// resumed request the live run proves, and refuses the continuous one naming that history; a check and a live run
+// take the resumed history by type, since the real binary opens the written session at the turn.
+test("a profile open under the continuous history alone serves the resumed request and rejects the continuous one naming the history; check and live options take resumed alone", async () => {
+  const root = cacheRoot(process.env);
+  const exact = await readProfile(root, {
+    harness: { name: "example", version: "1.0.0" },
+    model: "probe-model",
+  });
+  const { derived_exact: _exact, gaps, ...fields } = exact;
+  await writeProfile(
+    root,
+    profileOf(fields, {
+      ...gaps,
+      open: [
+        {
+          kind: "messages",
+          note: "placed user turn 2 (continuous history): differs",
+          history: "continuous",
+        },
+      ],
+    }),
+  );
+  try {
+    const inputs = { harness: example, atif: fx.atif("fresh"), turn: TURN };
+    const served = await request({ ...inputs, history: "resumed" });
+    expect(served.request.messages?.at(-1)?.origin).toEqual({ from: "turn" });
+    await expect(request({ ...inputs, history: "continuous" })).rejects.toThrow(
+      /^the derived request under the continuous history is off for example@1.0.0: open gaps messages \(messages: /,
+    );
+    // A spelling outside the two (a caller past the types) is refused by name before the gate, which would match
+    // it to no row and let the derive default to resumed.
+    await expect(request({ ...inputs, history: "resumd" as History })).rejects.toThrow(
+      'a history is one of resumed, continuous, not "resumd"',
+    );
+    // A check and a live run give the resumed history alone, refused by name before anything is read.
+    await expect(requestCheck({ ...inputs, history: "continuous" })).rejects.toBeInstanceOf(
+      ContinuousLiveError,
+    );
+    await expect(request({ ...inputs, live: true, history: "continuous" })).rejects.toBeInstanceOf(
+      ContinuousLiveError,
+    );
+  } finally {
+    await writeProfile(root, exact);
+  }
+});
+
 // The example store carries no compaction token count, so the after-compaction member is the planted refusal. Every
 // path of `request` takes the document as `to` writes it: without the flag each rejects by type with the paths `to`
 // names; with it each drops the same, and the derive reads the document as written, which the example's derivation
@@ -644,6 +713,93 @@ test(
     expect(toolNames(derived.request.tools)).toEqual(["read_file"]);
   },
   BUILD_CAP,
+);
+// The gate reads the open rows of the history that runs, which the plug-in settles before it: claude-code meets a
+// session it wrote itself by its own rows whatever the caller asked, so under a profile open under the continuous
+// history alone that session derives asked continuous, where the foreign document, opened afresh under the asked
+// history, is refused by the continuous row.
+test(
+  "a session the harness wrote asked under the continuous history is gated by the resumed rows alone, where a foreign document asked the same is refused by the continuous row",
+  async () => {
+    const root = cacheRoot(process.env);
+    const exact = { ...fixtureProfile(claudeCodeHarness), model: "example-model" };
+    const { derived_exact: _exact, gaps, ...fields } = exact;
+    await writeProfile(
+      root,
+      profileOf(fields, {
+        ...gaps,
+        open: [
+          { kind: "messages", note: "user turn 2 as one process: differs", history: "continuous" },
+        ],
+      }),
+    );
+    vi.stubEnv("SHELL", "/bin/bash");
+    onTestFinished(() => vi.unstubAllEnvs());
+    try {
+      const home = join(fx.work, "written-home");
+      await beforeCompaction(home);
+      const written = await from({ harness: { name: "claude-code" }, home, id: SESSION_ID });
+      // The written session declares the harness's own tools, which the fixture profile's body lacks and the
+      // missing-tools refusal would name before the gate; the gate is what this test reads, so the declaration
+      // goes (an emptied one the writer refuses, having no place for the field beside its own row).
+      const undeclared = deleteInUnsafe(written.trajectory, [
+        "trajectories",
+        0,
+        "trajectory",
+        "agent",
+        "tools",
+      ]);
+      const atif = join(fx.work, "written.atif.jsonl");
+      await writeAtifFile(atif, undeclared, written.blobs);
+      const inputs = { harness: CLAUDE_CODE, turn: TURN, history: "continuous" } as const;
+
+      // The fixture's tree, copied out of the repository (a workspace inside one is refused by name), stands at the
+      // recorded cwd, where the session's own rows announced the project's files.
+      const tree = join(fx.work, "written-tree");
+      cpSync(FULL_TREE, tree, { recursive: true });
+      const served = await request({ ...inputs, atif, home, workspace: tree });
+
+      expect(served.request.messages?.map((message) => message.origin)).toContainEqual({
+        from: "turn",
+      });
+      await expect(request({ ...inputs, atif: FOREIGN_ATIF })).rejects.toThrow(
+        /^the derived request under the continuous history is off for claude-code@[^:]+: open gaps messages \(messages: /,
+      );
+    } finally {
+      await writeProfile(root, exact);
+    }
+  },
+  STORE_CAP,
+);
+
+// The plug-in settles the history on the document as the derive gets it, after the write judged it and dropped what
+// the store has no place for: a document from another harness carries records of another shape, which claude-code's
+// reading of its own rows would stumble on before the write ran. So with the drop allowed, `request` derives it with
+// the fields `to` drops, the same list, as the base did.
+test(
+  "a document from another harness dropped into claude-code derives with the fields `to` drops: the history is settled on the written document",
+  async () => {
+    const home = join(fx.work, "opencode-home");
+    buildStore(home, opencodeFixture("schema.json"), opencodeFixture("session.json"));
+    const foreign = await from({ harness: { name: "opencode" }, home });
+    const model = modelOf(foreign.trajectory);
+    if (model === undefined) throw new Error("the opencode fixture names no model");
+    await writeProfile(cacheRoot(process.env), { ...fixtureProfile(claudeCodeHarness), model });
+    vi.stubEnv("SHELL", "/bin/bash");
+    onTestFinished(() => vi.unstubAllEnvs());
+    const atif = join(fx.work, "opencode.atif.jsonl");
+    await writeAtifFile(atif, foreign.trajectory, foreign.blobs);
+    const inputs = { harness: CLAUDE_CODE, atif, turn: TURN, dropUnsupported: true };
+
+    const written = await to({ ...inputs, home: join(fx.work, "opencode-into-claude-code") });
+    const derived = await request(inputs);
+
+    expect(written.dropped.length).toBeGreaterThan(0);
+    expect(derived.dropped.map((field) => field.path)).toEqual(
+      written.dropped.map((field) => field.path),
+    );
+  },
+  STORE_CAP,
 );
 
 // A field run passed no --workspace on sessions whose recorded cwd stood on the host, and read the stored project

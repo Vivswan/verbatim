@@ -422,7 +422,8 @@
         ]
       }
     },
-    "members": {}
+    "members": {},
+    "process": null
   },
   "exemplars": {
     "trajectory_metadata": {
@@ -484,6 +485,7 @@
   "sessions": {
     "turn": "session-antigravity-fixture",
     "compact": "session-antigravity-compaction",
-    "members": {}
+    "members": {},
+    "process": null
   }
 }

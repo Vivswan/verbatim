@@ -17,7 +17,7 @@ import type {
   SlotValues,
   UnstableNamer,
 } from "../../profile/store/records.ts";
-import type { DialectName, Request } from "../../request/records.ts";
+import type { DialectName, History, Request } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { within } from "../../shared/fs.ts";
 import { documentKeys, holds, type Removed, stripFields } from "./paths.ts";
@@ -213,6 +213,43 @@ export interface CompactInput extends Roots {
   readonly binary: Binary;
   readonly sessionId: string;
 }
+
+/** A session to drive as one process from its first turn, through the binary named, under `sessionId`. */
+export interface ContinuousInput extends Roots {
+  readonly binary: Binary;
+  readonly sessionId: string;
+}
+
+/**
+ * One harness process a person types every turn of a session into: `turn` hands it the next text and resolves once
+ * the harness has answered it (its model calls made, its rows written); `close` ends its input and resolves once it
+ * exited on its own with 0, and rejects where it had to end the harness or the exit was other than 0; `kill` ends
+ * it at once for a caller whose own work failed, and never rejects.
+ */
+export interface ContinuousProcess {
+  turn(text: string): Promise<void>;
+  close(): Promise<void>;
+  kill(): Promise<void>;
+}
+
+/** Starts one harness process on a session that holds nothing yet, as a person opens it. */
+export type ContinuousRun = (input: ContinuousInput) => Promise<ContinuousProcess>;
+
+/**
+ * Whether `deriveRequest` composes the continuous history apart from the resumed one. Derived, the plug-in gives
+ * the `run` that measures it (the probe drives one process through every user turn, and the build holds the derive
+ * to that process's own later requests; a plug-in cannot claim the history without the process) and `history`, the
+ * one its derive composes a document under: the asked one for steps the harness never wrote, the resumed one for a
+ * session it wrote, whose rows record how it met every step, so the core gates by that one. Not derived, `why`
+ * names what the plug-in has not measured, and the core refuses that history by it before the derive is asked.
+ */
+export type ContinuousHistory =
+  | {
+      readonly derived: true;
+      readonly run: ContinuousRun;
+      history(document: SessionDocument, asked: History): History;
+    }
+  | { readonly derived: false; readonly why: string };
 
 /** What the session writer produced: the id the harness resumes by, and every file it wrote. */
 export interface SessionFiles {
@@ -467,6 +504,9 @@ export interface Harness {
    */
   readonly unstableSpan: UnstableNamer;
 
+  /** How this plug-in meets the continuous history; a plug-in that derives it alone is ever asked for it. */
+  readonly continuousHistory: ContinuousHistory;
+
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
    * are read from `placement` by the plug-in's own rules, each from the root the harness reads it under; the sandbox
@@ -474,7 +514,8 @@ export interface Harness {
    * was filled with, every slot resolved for the request: the rules' answers for the placement (the git state among
    * them) with the caller's fixed ones over them (the CLI's `--date` and `--model`), as the CLI, the build, and the
    * test helpers pass them; the plug-in reads the answers it renders by. The derive reads an image's bytes from
-   * `document.blobs` by digest, since the wire carries them inline.
+   * `document.blobs` by digest, since the wire carries them inline. `history` says how the harness met the steps
+   * that carry none of its rows; a plug-in whose `continuousHistory` is not derived is handed `resumed` alone.
    */
   deriveRequest(
     document: SessionDocument,
@@ -482,6 +523,7 @@ export interface Harness {
     turn: Turn,
     placement: Placement,
     slots: SlotValues,
+    history: History,
   ): Request;
 }
 

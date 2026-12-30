@@ -55,7 +55,7 @@ const OPTIONS = { labels: { before: "stored", after: "rebuilt" } } as const;
 
 // The live requests under `request` that every profile holds, each with the session it continued under
 // `sessions`; a plug-in member's sits under `members` by its name in both.
-const FIXED = ["turn", "compact"] as const satisfies readonly (keyof RequestSessions)[];
+const FIXED = ["turn", "compact", "process"] as const satisfies readonly (keyof RequestSessions)[];
 const MEMBERS = "members" as const satisfies keyof RequestSessions;
 
 // The prompt's text, judged by its own spans.

@@ -38,13 +38,13 @@ function derivedLater(): Bent {
   let jumped = false;
   const plugin: Harness = {
     ...example,
-    deriveRequest: (document, profile, turn, placement, slots) => {
+    deriveRequest: (document, profile, turn, placement, slots, history) => {
       if (!jumped) {
         jumped = true;
         setSystemTime(nextDay(new Date()));
       }
 
-      return example.deriveRequest(document, profile, turn, placement, slots);
+      return example.deriveRequest(document, profile, turn, placement, slots, history);
     },
   };
 

@@ -50,8 +50,8 @@ export function mintingExample(namer: SpanNamer = MINTING_NAMER): Harness {
   return {
     ...example,
     ...namer,
-    deriveRequest: (document, profile, turn, placement, slots) => {
-      const derived = example.deriveRequest(document, profile, turn, placement, slots);
+    deriveRequest: (document, profile, turn, placement, slots, history) => {
+      const derived = example.deriveRequest(document, profile, turn, placement, slots, history);
       const metadata = { user_id: randomUUID(), stamped_at: DERIVED_STAMP };
       const extras = { ...derived.params.extras, metadata };
 

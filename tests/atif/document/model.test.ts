@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  authored,
   modelOf,
   rootTrajectory,
   UnwritableDocumentError,
@@ -14,7 +15,11 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../src/atif/document/records.ts";
-import { ATIF_SCHEMA_VERSION } from "../../../src/atif/document/records.ts";
+import {
+  ATIF_SCHEMA_VERSION,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../src/atif/document/records.ts";
+import type { JsonObject } from "../../../src/shared/json.ts";
 
 // A new schema owner of `model` needs a decision on whether `modelOf` reads it: one not listed here fails the test.
 const MODEL_OWNERS = {
@@ -120,4 +125,118 @@ test("every schema definition that owns a model property is classified as resolv
   expect(owners.length).toBeGreaterThan(0);
   expect(owners.filter((owner) => !(owner in MODEL_OWNERS))).toEqual([]);
   expect(Object.keys(MODEL_OWNERS).sort()).toEqual(owners);
+});
+
+// A store's reader keeps what the store put in beside what a hand wrote: the harness's own rows as steps whose
+// parts it marks injected, and its record under verbatim's namespace on every header, step, part and action. The
+// build judges the continuous derive on the hand-authored view, so the view must drop exactly those and nothing a
+// hand wrote (the plain part beside an injected one, the step's times, another namespace).
+test("authored drops the injected parts, the steps they made up and verbatim's namespace, and keeps every hand-written field and another namespace", () => {
+  const own = (payload: JsonObject) => ({ [VERBATIM_EXTENSION_NAMESPACE]: payload });
+  const read: AtifTrajectory = {
+    meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
+    sessions: [],
+    trajectories: [
+      {
+        type: "trajectory",
+        trajectory_id: "t1",
+        trajectory: {
+          agent: { name: "a", model: { name: "m" } },
+          environments: [{ cwd: "/work" }],
+          extensions: { ...own({ record: { file: "x" } }), other: { kept: true } },
+        },
+        steps: [
+          {
+            source: "user",
+            start_time: "2026-01-02T10:00:00.000Z",
+            content: [{ type: "text", text: "Hi.", extensions: own({ record: 1 }) }],
+            extensions: own({ record: { entries: [] } }),
+          },
+          {
+            source: "system",
+            content: [
+              {
+                type: "text",
+                text: "# Environment",
+                extensions: own({ injected: { kind: "environment" } }),
+              },
+            ],
+            extensions: own({ record: { entries: [] } }),
+          },
+          {
+            source: "user",
+            content: [
+              {
+                type: "text",
+                text: "<system-reminder>",
+                extensions: own({ injected: { kind: "reminder" } }),
+              },
+              { type: "text", text: "Go." },
+            ],
+          },
+          {
+            source: "agent",
+            content: [{ type: "text", text: "Ok." }],
+            actions: [
+              {
+                action_id: "c1",
+                name: "Read",
+                output: [{ type: "text", text: "a" }],
+                end_time: "2026-01-02T10:00:03.000Z",
+                extensions: own({ record: { entries: [] } }),
+              },
+            ],
+            metrics: { input_tokens: 100, output_tokens: 10 },
+            extensions: own({ record: { entries: [] } }),
+          },
+          {
+            source: "system",
+            compaction: { trigger: "compaction", summary: "s" },
+            extensions: own({ record: 1 }),
+          },
+        ],
+      },
+    ],
+    extensions: [],
+  };
+
+  const expected: AtifTrajectory = {
+    ...read,
+    trajectories: [
+      {
+        type: "trajectory",
+        trajectory_id: "t1",
+        trajectory: {
+          agent: { name: "a", model: { name: "m" } },
+          environments: [{ cwd: "/work" }],
+          extensions: { other: { kept: true } },
+        },
+        steps: [
+          {
+            source: "user",
+            start_time: "2026-01-02T10:00:00.000Z",
+            content: [{ type: "text", text: "Hi." }],
+          },
+          { source: "user", content: [{ type: "text", text: "Go." }] },
+          {
+            source: "agent",
+            content: [{ type: "text", text: "Ok." }],
+            actions: [
+              {
+                action_id: "c1",
+                name: "Read",
+                output: [{ type: "text", text: "a" }],
+                end_time: "2026-01-02T10:00:03.000Z",
+              },
+            ],
+            metrics: { input_tokens: 100, output_tokens: 10 },
+          },
+          { source: "system", compaction: { trigger: "compaction", summary: "s" } },
+        ],
+      },
+    ],
+  };
+  expect(authored(read)).toEqual(expected);
+  // A hand-written document is its own view.
+  expect(authored(expected)).toEqual(expected);
 });

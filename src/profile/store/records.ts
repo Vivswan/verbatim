@@ -7,7 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { uniq } from "es-toolkit";
 import { quote } from "shlex";
 import { printHarnessRef } from "../../harnesses/contract/records.ts";
-import type { HarnessId, Head, TextPart, Tool } from "../../request/records.ts";
+import type { HarnessId, Head, History, TextPart, Tool } from "../../request/records.ts";
 import type { JsonKeys, JsonObject } from "../../shared/json.ts";
 
 const CACHE_DIR = "verbatim";
@@ -176,7 +176,10 @@ export type Exemplars = Readonly<Record<string, JsonObject>>;
  * One live request of the probe as the profile keeps it: its head, and its wire body, slot values replaced by
  * their markers throughout. The build captures it from the recorder log, and `deriveRequest` clones from it; a
  * wire leaf is named by its path from here (`body.messages[0].content`, `headers.anthropic-beta`, `query`). The
- * type is a JSON object's shape, so a walk over JSON values takes the record as it is.
+ * type is a JSON object's shape, so a walk over JSON values takes the record as it is. `turn` is the probe's
+ * next-turn request, `compact` its compaction request (null where the harness made none), `process` the later
+ * turn of one process, the continuous run's (null where the plug-in drives no process); `deriveRequest` clones
+ * `turn` under the resumed history and `process` under the continuous one.
  */
 export type LiveRequest = Head & {
   readonly body: JsonObject;
@@ -188,15 +191,19 @@ export interface LiveRequests {
   readonly compact: LiveRequest | null;
   /** A plug-in suite member's live request (`Harness.suite`) by the member's name, marked the same way, for a derive that composes from it. */
   readonly members: Readonly<Record<string, LiveRequest>>;
+  /** The body the continuous derive clones from, the base suite's last user turn as one process sent it; null where no process ran. */
+  readonly process: LiveRequest | null;
 }
 
 /** The keys under `request` naming one live request, and under `sessions` the session it continued: a fixed one's, or a member's by its name. */
-export type RequestKeys = readonly ["turn"] | readonly ["compact"] | readonly ["members", string];
+export type RequestKeys =
+  readonly ["turn"] | readonly ["compact"] | readonly ["process"] | readonly ["members", string];
 
-/** The session each live request continued, `compact` null where there is no compaction request, a member's by its name. */
+/** The session each live request continued, `compact` and `process` null where there is no such request, a member's by its name. */
 export interface RequestSessions {
   readonly turn: string;
   readonly compact: string | null;
+  readonly process: string | null;
   readonly members: Readonly<Record<string, string>>;
 }
 
@@ -212,6 +219,14 @@ export interface Gap {
   readonly note: string;
 }
 
+/** The history an open row decides: one of the two, or `both` where the shape does not enter (a writer's failure). */
+export type OpenHistory = History | "both";
+
+/** One open row: the gap, and the history it applies to, so the derive of one history is refused by its own rows alone. */
+export interface OpenGap extends Gap {
+  readonly history: OpenHistory;
+}
+
 /** One unstable row: the kind of token that varied, where (the prompt, or a turn's wire leaf), its span in the first run's text, and that text's excerpt. */
 export interface UnstableRow {
   readonly kind: string;
@@ -221,10 +236,11 @@ export interface UnstableRow {
 }
 
 /**
- * The five gap lists, GAPS.md's own; `Open` is empty for an exact profile and non-empty for the rest. `settled`
- * holds what the build dropped by design (the paths a writer refused of a suite member) and never decides the shape.
+ * The five gap lists, GAPS.md's own; `Open` is empty for an exact profile and non-empty for the rest, each row
+ * naming the history it applies to. `settled` holds what the build dropped by design (the paths a writer refused
+ * of a suite member) and never decides the shape.
  */
-export interface Gaps<Open extends readonly Gap[] = readonly Gap[]> {
+export interface Gaps<Open extends readonly OpenGap[] = readonly OpenGap[]> {
   readonly slots: readonly Gap[];
   readonly unstable: readonly UnstableRow[];
   readonly open: Open;
@@ -276,10 +292,10 @@ export interface ExactProfile extends ProfileFields {
   readonly gaps: Gaps<readonly []>;
 }
 
-/** A profile with at least one open gap; the derived request is refused and `--live` is the way. */
+/** A profile with at least one open gap; the derived request of a history its rows name is refused and `--live` is the way. */
 export interface InexactProfile extends ProfileFields {
   readonly derived_exact: false;
-  readonly gaps: Gaps<readonly [Gap, ...Gap[]]>;
+  readonly gaps: Gaps<readonly [OpenGap, ...OpenGap[]]>;
 }
 
 /** The profile of one harness version under one model string. */
@@ -298,6 +314,11 @@ export function profileOf(fields: ProfileFields, gaps: Gaps): Profile {
 /** The kinds of a gap list, each once, in the list's order: what a line on a profile's open or settled gaps names. */
 export function gapKinds(gaps: readonly Gap[]): readonly string[] {
   return uniq(gaps.map((gap) => gap.kind));
+}
+
+/** The open rows that decide the derive of `history`: its own and the ones of both; empty where that derive is exact. */
+export function openUnder(profile: Profile, history: History): readonly OpenGap[] {
+  return profile.gaps.open.filter((gap) => gap.history === history || gap.history === "both");
 }
 
 /** An unstable row as a person reads it: its place, then the excerpt quoted; a span with no width is a place the other run put text, named alone. */

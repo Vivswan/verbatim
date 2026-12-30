@@ -2338,6 +2338,7 @@ test("enableWorkflows false takes the Workflow tool out at an opening and a reop
                 },
               },
         members: lab.profile.request.members,
+        process: lab.profile.request.process,
       },
     };
     const under = (document: SessionDocument, turn: Turn): string[] =>

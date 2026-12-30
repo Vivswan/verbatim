@@ -276,6 +276,7 @@ export interface MarkingValues {
   readonly prompt: SlotValues;
   readonly turn: SlotValues;
   readonly compact: SlotValues;
+  readonly process: SlotValues;
   /** Each plug-in member's live request's own, by the member's name (`Harness.suite`). */
   readonly members: Readonly<Record<string, SlotValues>>;
 }
@@ -942,13 +943,14 @@ export function undeclaredSites(
   varying: Varying = {
     prompt: [],
     leaves: [],
-    sessions: { turn: "", compact: null, members: {} },
+    sessions: { turn: "", compact: null, process: null, members: {} },
   },
 ): UndeclaredSite[] {
   const spellings = {
     prompt: nameSpellings(values.prompt, render),
     turn: nameSpellings(values.turn, render),
     compact: nameSpellings(values.compact, render),
+    process: nameSpellings(values.process, render),
     members: new Map(
       Object.entries(values.members).map(([name, own]) => [name, nameSpellings(own, render)]),
     ),

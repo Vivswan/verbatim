@@ -316,7 +316,8 @@
         }
       }
     },
-    "members": {}
+    "members": {},
+    "process": null
   },
   "exemplars": {
     "session_meta": {
@@ -620,6 +621,7 @@
   "sessions": {
     "turn": "session-codex-fixture",
     "compact": "session-codex-compaction",
-    "members": {}
+    "members": {},
+    "process": null
   }
 }

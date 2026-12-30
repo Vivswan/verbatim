@@ -65,7 +65,10 @@
   "wrapping": {
     "first_turn": {
       "blocks_before": [],
-      "text": { "prefix": "", "suffix": "" },
+      "text": {
+        "prefix": "",
+        "suffix": ""
+      },
       "blocks_after": []
     },
     "tool_result": {
@@ -296,7 +299,8 @@
         "max_tokens": 3000
       }
     },
-    "members": {}
+    "members": {},
+    "process": null
   },
   "exemplars": {
     "schema": {
@@ -463,6 +467,7 @@
   "sessions": {
     "turn": "session-opencode-fixture",
     "compact": "session-opencode-compaction",
-    "members": {}
+    "members": {},
+    "process": null
   }
 }

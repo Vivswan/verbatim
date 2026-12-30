@@ -98,7 +98,9 @@ async function promptLaidFrom(workspace: string): Promise<string> {
   });
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
-  return systemText(example.deriveRequest(sessionWith([]), exampleProfile(), HI, home.paths, {}));
+  return systemText(
+    example.deriveRequest(sessionWith([]), exampleProfile(), HI, home.paths, {}, "resumed"),
+  );
 }
 
 function canRead(path: string): boolean {

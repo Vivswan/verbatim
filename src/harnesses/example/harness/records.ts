@@ -117,3 +117,6 @@ export function storedTrajectory(trajectory: AtifTrajectory): AtifTrajectory {
     })),
   };
 }
+
+/** What the script puts in `metadata.user_id` in `--turns` mode, so a request of one process tells itself apart from a resume's on the wire. */
+export const TURNS_MODE = "one process";

@@ -180,7 +180,7 @@ test.concurrent(
     expect(outcome).toMatchObject({ built: true, fetched: folder, kept });
     // The evidence alone: the fetched binary is the cache's one copy, under its binaries folder.
     expect((await readdir(kept)).sort()).toEqual(["evidence"]);
-    expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["run-1", "run-2"]);
+    expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["process", "run-1", "run-2"]);
     expect(
       existsSync(
         join(
@@ -237,7 +237,7 @@ test.concurrent(
 
     expect(outcome).toMatchObject({ built: true, fetched: undefined, kept });
     expect(existsSync(join(kept, "binary"))).toBe(false);
-    expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["run-1", "run-2"]);
+    expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["process", "run-1", "run-2"]);
   },
   2 * BUILD_CAP,
 );
@@ -360,7 +360,11 @@ test.concurrent(
     ]);
     for (const outcome of kept) {
       const folder = outcome.built ? outcome.kept : undefined;
-      expect((await readdir(join(folder ?? "", "evidence"))).sort()).toEqual(["run-1", "run-2"]);
+      expect((await readdir(join(folder ?? "", "evidence"))).sort()).toEqual([
+        "process",
+        "run-1",
+        "run-2",
+      ]);
     }
   },
   4 * BUILD_CAP,

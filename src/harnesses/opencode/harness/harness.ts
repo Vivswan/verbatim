@@ -27,5 +27,15 @@ export const harness: Harness = {
   homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
   slotSite,
   unstableSpan,
+  // The instructions and the skill listing ride in the system prompt of every request, so the two histories may
+  // coincide; a derive from a trajectory without the store's records is unmeasured against the probe's turn-N
+  // captures (GAPS `continuous-history`).
+  continuousHistory: {
+    derived: false,
+    why:
+      "no build has driven one continuous process of this harness, so what its later turns carry is " +
+      "unmeasured; the instructions and the skill listing ride in the system prompt of every request, so the " +
+      "two histories may coincide (GAPS continuous-history)",
+  },
   deriveRequest,
 };

@@ -128,7 +128,7 @@ function alpha(settled: readonly Gap[]): Profile {
     {
       slots: [{ kind: "cwd", note: "the workspace path" }],
       unstable: [],
-      open: [{ kind: "model", note: "derived differs from live at model" }],
+      open: [{ kind: "model", note: "derived differs from live at model", history: "both" }],
       unverified: [{ kind: "compaction", note: "the compact step produced no model call" }],
       settled,
     },

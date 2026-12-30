@@ -60,9 +60,30 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     "a profile whose request bodies are not objects",
     JSON.stringify({
       ...exampleProfile(),
-      request: { turn: "corrupt", compact: null, members: {} },
+      request: { turn: "corrupt", compact: null, members: {}, process: null },
     }),
     /is not a profile at \/request\/turn/,
+  ],
+  [
+    "a profile whose process body stands with no process session",
+    JSON.stringify({
+      ...exampleProfile(),
+      request: { ...exampleProfile().request, process: exampleProfile().request.turn },
+      sessions: { ...exampleProfile().sessions, process: null },
+    }),
+    /is not a profile at \/sessions\/process/,
+  ],
+  [
+    "a profile whose open row names a history outside the two",
+    JSON.stringify({
+      ...exampleProfile(),
+      derived_exact: false,
+      gaps: {
+        ...exampleProfile().gaps,
+        open: [{ kind: "messages", note: "differs", history: "sometimes" }],
+      },
+    }),
+    /is not a profile at \/gaps\/open\/0\/history/,
   ],
   [
     "a profile missing the request field",

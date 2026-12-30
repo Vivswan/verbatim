@@ -111,6 +111,7 @@ export const LIVE_REQUESTS: LiveRequests = {
     },
   },
   members: {},
+  process: null,
 };
 
 /** A turn that says `text` and stops. */
@@ -156,6 +157,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
         turn: "session-fixture",
         compact: request.compact === null ? null : "session-fixture-compaction",
         members: {},
+        process: null,
       },
     },
     { slots: [], unstable: [], open: [], unverified: [], settled: [] },

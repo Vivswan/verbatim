@@ -273,6 +273,9 @@ function sandboxLeaving(root: string, requestsLog: string, calls: readonly Answe
       stderr: "",
       requestsLog,
     }),
+    drive: async () => {
+      throw new Error("this sandbox takes turns alone");
+    },
     [Symbol.asyncDispose]: async () => {},
   };
 }
@@ -312,6 +315,17 @@ test("a suite that starts with a model reply, or a user turn with no reply, is r
   await expect(
     run({ name: "no-reply", files: () => [], steps: [{ type: "user", text: "Hi." }] }),
   ).rejects.toThrow("the user turn at segment 1 scripts no reply");
+  await expect(
+    run({
+      name: "compact-first",
+      files: () => [],
+      steps: [
+        { type: "compact" },
+        { type: "user", text: "Hi." },
+        { type: "model", text: "Hi.", tool_calls: [] },
+      ],
+    }),
+  ).rejects.toThrow("opens with a compact turn, which no process has anything to compact at");
 });
 
 test("evidence of a turn with no model call keeps the session files and no log; a turn with a log keeps both, under one folder per turn", async () => {

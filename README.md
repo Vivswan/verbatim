@@ -134,6 +134,12 @@ A live run whose trajectory records a cwd, or whose caller names a directory, ha
 
 Where no fence can, the run refuses and names each fence's reason, never running in another tree; `--fence none` refuses a claim outright, since it runs in the host's tree. What a fence needs from the host to show a tree is in [GAPS.md](GAPS.md).
 
+`request --history` says how the harness met the steps before the turn (`history` in the library). `resumed`, the default, is a process opened on the written session at the turn, as `--live` runs one: its session-start pieces (the project file, the memory index, the context pieces) ride with the turn.
+
+`continuous` is one process from the first step: those pieces ride with the first step, and the turn carries only what a running process adds. A session the harness itself wrote composes from its own rows and is gated by the resumed history's open rows, whatever `--history` says.
+
+`--check` and `--live` give the resumed history alone and refuse the other by name. A plug-in that derives the resumed history alone refuses by its `continuous-history` row in [GAPS.md](GAPS.md).
+
 `--live --keep-session <dir>` (`keepSession` in the library) copies the session files the harness left in the sandbox home into `<dir>` once the request is captured and before the sandbox goes, laid as the store lays them under a home, so `from --home <dir>` reads the session as the harness left it. The directory is made when absent and refused unless empty. Without `--live` the flag is refused.
 
 `request --as` renders a provider's shape instead: `wire` is the provider's body as sent; `anthropic`, `openai-responses`, or `openai-chat` is the path, the query, the headers, and the body in that provider's words.
@@ -200,12 +206,15 @@ verbatim profile build <harness>  builds the profile once per harness version an
                                   and again on first use with the binary installed, when the probe suites, slot rules,
                                   or derive rules changed since the build; without the binary such a profile is refused,
                                   naming what changed, until a profile build rebuilds it
-  the harness runs twice in a sandbox, a recorder playing the model
+  the harness runs twice in a sandbox, a recorder playing the model, and once more as one process fed every turn
+                                  where the plug-in drives one (the continuous history's own body)
   what both runs agree on is the profile; what differs (ids, timestamps) is listed as unstable
 
 verbatim to                       reads the profile, and one per model string the session's request index records
-verbatim request                  derived from the profile; served only where the build's derived request equalled
-                                  the live one after the slots and the unstable spans, else it refuses and names the open kinds
+verbatim request                  derived from the profile; served under a history only where the build's derived
+                                  request equalled the probe's after the slots and the unstable spans (the resumed one at
+                                  a resume, the continuous one at the probe's own later turns), else it refuses and names
+                                  the open kinds
 verbatim request --live           the real binary, exact by construction
 ```
 
@@ -232,7 +241,7 @@ A fetch writes into a sibling of its `binaries/` folder and renames it into plac
 | `opencode`    | `2.7.0`              | [yes](gaps/opencode.md)    | [yes](gaps/opencode.md)    | [`--live`; derived served](gaps/opencode.md)    | `claude-fable-5.1`, `claude-fable-5.2`, `claude-haiku-4.5`, `claude-haiku-5.5`, `claude-opus-4.6`, `claude-opus-5.5`, `claude-opus-5.6`, `claude-sonnet-5`, `claude-sonnet-5.5`, `claude-sonnet-5.6`, `gpt-6.3-astra`, `gpt-5.3-codex`, `gpt-5.4-nano`, `gpt-5.6-luna`, `gpt-5.6-luna-utility`, `gpt-5.6-sol`, `gpt-5.6-sol-fast`, `gpt-6-astra`, `gpt-6-luna`, `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `grok-4.7`, `mai-code-2`, `mai-code-2-flash`, `mai-code-2.1`, `mai-experimental-internal`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gpt-4o`, `gpt-3.5-turbo`, `gpt-3.5-turbo-0613`, `gpt-4`, `gpt-4-0613`, `gpt-4-0125-preview`, `gpt-4-o-preview`, `gpt-4.1`, `gpt-4.1-2025-04-14`, `gpt-4o-2024-05-13`, `gpt-4o-2024-08-06`, `gpt-4o-2024-11-20`, `gpt-4o-mini`, `gpt-4o-mini-2024-07-18` |
 | `antigravity` | `1.6.6`              | [yes](gaps/antigravity.md) | [yes](gaps/antigravity.md) | [`--live`; derived served](gaps/antigravity.md) | `claude-sonnet-5-5`, `gemini-3.1-pro-high`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
-The gate is the profile a build writes: derived `request` is served while that profile's `open` list is empty and refuses naming its kinds otherwise.
+The gate is the profile a build writes: each `open` row names the history it applies to, derived `request` under a history is served while no row names it or both, and it refuses naming the kinds otherwise.
 
 Claude Code's request follows the model string it is asked for (GAPS `model-string`), so its profile is built under the exact string a request names and serves that string alone.
 
@@ -254,7 +263,7 @@ The reverse, a cell saying off while every profile is exact, is held by a whole 
 
 The `models` cell lists the strings that tier builds beyond the probe name (tests/e2e/release/pins.json): for each, the gate requires the derived request's query, headers, and body to equal the live request's on the probe suite, inside the fence, at the verified version.
 
-Any other string builds its own profile on first use where its version is installed (`profile build --model` builds it ahead, a named version fetched for the build). Derived `request` is refused under it until that profile is exact; `--live` and `--check` run either way.
+Any other string builds its own profile on first use where its version is installed (`profile build --model` builds it ahead, a named version fetched for the build). Derived `request` under a history is refused until no open row of that profile names it; `--live` and `--check` run either way.
 
 A harness that sends another request shape under one of its own provider identities (Codex under its built-in `openai` provider, which a ChatGPT login runs) gets a profile under that provider too, built on first use for a trajectory whose agent names it (`profile build --provider` builds it ahead); GAPS names each such provider under its harness.
 

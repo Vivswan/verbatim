@@ -32,5 +32,15 @@ export const harness: Harness = {
   // input indices, undeclared.
   homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
   unstableSpan,
+  // The turn injects every block (the skills, the permissions, the deferred namespaces, the AGENTS.md text, the
+  // environment) for a rollout that kept no world_state, as one written from a trajectory has none; what a process
+  // persisted of its first turn is composed from the rollout's lines alone (GAPS `continuous-history`).
+  continuousHistory: {
+    derived: false,
+    why:
+      "no build has driven one continuous process of this harness, so what it persists of its first turn and " +
+      "sends at a later one is unmeasured; a rollout written from a trajectory kept no world_state, and the " +
+      "resumed turn injects every block (GAPS continuous-history)",
+  },
   deriveRequest,
 };

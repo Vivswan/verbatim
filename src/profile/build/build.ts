@@ -17,10 +17,21 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Effect, identity, Result, Semaphore } from "effect";
-import { clamp, difference, memoize, partition, takeWhile, uniq, uniqBy, zip } from "es-toolkit";
+import {
+  clamp,
+  difference,
+  isEqual,
+  memoize,
+  partition,
+  takeWhile,
+  uniq,
+  uniqBy,
+  uniqWith,
+  zip,
+} from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
 import pMemoize from "p-memoize";
-import { rootTrajectory } from "../../atif/document/model.ts";
+import { authored, rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import { documentKeys, valueAt } from "../../harnesses/contract/paths.ts";
 import {
@@ -35,7 +46,7 @@ import {
 import { rulesDigest } from "../../harnesses/contract/rules.ts";
 import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
-import { type Request, systemText } from "../../request/records.ts";
+import { type History, type Request, systemText } from "../../request/records.ts";
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import { pickFence } from "../../sandbox/fence/select/pick.ts";
 import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/records.ts";
@@ -90,6 +101,7 @@ import type { CapturedTurn, ProbeCapture } from "../probe/runner/run.ts";
 import {
   capturedTurn,
   compactsRemotely,
+  runContinuousProbe,
   runProbe,
   runTurn,
   SUMMARY_TURN,
@@ -111,6 +123,7 @@ import {
   type LiveRequest,
   type LiveRequests,
   type NamedSpan,
+  type OpenGap,
   type Profile,
   type ProfileFields,
   type Prompt,
@@ -297,7 +310,7 @@ interface MemberRequest {
 
 /** What one suite member leaves in the profile: its open gaps, the paths dropped from it, settled, and a plug-in's own member's live request. */
 interface MemberGaps {
-  readonly open: readonly Gap[];
+  readonly open: readonly OpenGap[];
   readonly settled: readonly Gap[];
   readonly requests: readonly MemberRequest[];
 }
@@ -910,6 +923,36 @@ async function captureRun(
   return { captures, base };
 }
 
+// Each probe suite once more as one process of the plug-in's continuous run, where it declares one: the captures
+// the continuous derive is held to, since a resumed turn's request shows a resume and never one process's later
+// turn. None for a plug-in that derives the resumed history alone.
+async function captureContinuous(
+  input: BuildInput,
+  fenced: BuildFence,
+  sandboxes: AsyncDisposableStack,
+): Promise<ProbeCapture[]> {
+  if (!input.plugin.continuousHistory.derived) return [];
+
+  return settledInOrder(
+    input.plugin.probe(input.model).map((suite) =>
+      underPermit(fenced.pool, async () => {
+        const capture = await runContinuousProbe(suite, {
+          plugin: input.plugin,
+          binary: input.binary,
+          model: input.model,
+          ...(input.provider === undefined ? {} : { provider: input.provider }),
+          fence: fenced.picked,
+          sandboxes,
+          ...(input.evidence === undefined ? {} : { evidence: join(input.evidence, "process") }),
+        });
+        checkDialect(input, capture);
+
+        return capture;
+      }),
+    ),
+  );
+}
+
 // The first turn's call, which every capture the build reads has drawn.
 function firstAnswered(capture: ProbeCapture): AnsweredTurn {
   const turn = capture.turns[0];
@@ -1014,7 +1057,11 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
   return Object.fromEntries(merged);
 }
 
-/** What the digests read of a plug-in: its name, for the sources its derive follows; its suites and dialect under the model, its own suite members, the leaves its grammar declares, its slot declaration and rules, and its declared providers. */
+/**
+ * What the digests read of a plug-in: its name, for the sources its derive follows; its suites and dialect under the
+ * model, its own suite members, the leaves its grammar declares, its slot declaration and rules, its declared
+ * providers, and whether it derives the continuous history.
+ */
 export type Digested = Pick<
   Plugin,
   | "name"
@@ -1026,14 +1073,16 @@ export type Digested = Pick<
   | "unstableSpan"
   | "providers"
   | "suite"
+  | "continuousHistory"
 >;
 
 /**
  * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement, the
  * suite trajectories, the plug-in's own members, the slot rules' identity, the leaves the grammar's rules declare,
  * each under its rule's grammar (a declaration, or the rule it sits on, moves what every comparison of the profile
- * reads), and the declared providers (a provider whose compaction policy moved has its profile rebuilt). A stored
- * profile under another digest is unproven and is rebuilt on first use.
+ * reads), the declared providers (a provider whose compaction policy moved has its profile rebuilt), and the
+ * histories the build measures (the continuous one where the plug-in derives it). A stored profile under another
+ * digest is unproven and is rebuilt on first use.
  */
 export function probeDigest(plugin: Digested, model: string): string {
   const hash = createHash("sha256");
@@ -1042,6 +1091,9 @@ export function probeDigest(plugin: Digested, model: string): string {
     steps: suite.steps,
     files: suite.files(DIGEST_PLACEMENT),
   }));
+  const histories: History[] = plugin.continuousHistory.derived
+    ? ["resumed", "continuous"]
+    : ["resumed"];
   hash.update(
     JSON.stringify({
       probe,
@@ -1051,6 +1103,7 @@ export function probeDigest(plugin: Digested, model: string): string {
       slots: slotIdentity(plugin),
       leaves: plugin.unstableSpan.leaves,
       providers: plugin.providers ?? [],
+      histories,
     }),
   );
 
@@ -1106,32 +1159,40 @@ function compactionGaps(
   return gaps;
 }
 
-function unique(gaps: readonly Gap[]): Gap[] {
-  return uniqBy(gaps, (gap) => `${gap.kind}\n${gap.note}`);
+function unique<T extends Gap>(gaps: readonly T[]): T[] {
+  return uniqWith(gaps, isEqual);
 }
 
 // One derived request per captured turn, against the capture, in the placement the turn ran in, with the wire
 // leaves the two runs showed vary honored as the draft keeps them (the same patterns `request --check` reads), so
-// the writer's suite, which runs once, is judged by what the probe suites measured. A throw from the derive is the
-// plug-in refusing a turn its rules cannot derive: this member's gap, as a writer's refusal is, not the build's
-// failure; the profile is filled before the derive is asked, so a fill that fails keeps its own failure.
+// the writer's suite, which runs once, is judged by what the probe suites measured. A turn of a resumed run is
+// judged under the resumed history; a turn of the continuous run under the continuous one, the derive reading the
+// session before the turn as a hand would have written it (`authored`), since that process's own request is the
+// oracle of what one process sends. A throw from the derive is the plug-in refusing a turn its rules cannot
+// derive: this member's gap, as a writer's refusal is, not the build's failure; the profile is filled before the
+// derive is asked, so a fill that fails keeps its own failure.
 function turnGaps(
   input: BuildInput,
   draft: Profile,
   placement: Placement,
   turn: CapturedTurn,
   label: string,
-): Gap[] {
+  history: History,
+): OpenGap[] {
   if (!answered(turn)) return [];
   // The requested string, as `request` fills: the wire's model may be the harness's rewriting of it.
   const values = valuesOf(turn, label);
   const render = rendererOf(input.plugin);
   const filled = fillProfile(draft, values, render, rulesOf(input.plugin));
+  const document =
+    history === "continuous"
+      ? { ...turn.before, trajectory: authored(turn.before.trajectory) }
+      : turn.before;
   let derived: Request;
   try {
-    derived = input.plugin.deriveRequest(turn.before, filled, turn.turn, placement, values);
+    derived = input.plugin.deriveRequest(document, filled, turn.turn, placement, values, history);
   } catch (error) {
-    return [{ kind: DERIVE_KIND, note: `${label}: ${messageOf(error)}` }];
+    return [{ kind: DERIVE_KIND, note: `${label}: ${messageOf(error)}`, history }];
   }
 
   const remainder = compareRequests(
@@ -1140,10 +1201,10 @@ function turnGaps(
     fillPrompt(draft.prompt, values, render),
     DIALECTS[input.plugin.dialect(input.model)],
     { paths: draft.unstable_leaves, namer: input.plugin },
-    alignRequest(derived, rootTrajectory(turn.before.trajectory)),
+    alignRequest(derived, rootTrajectory(document.trajectory)),
   );
 
-  return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}` }));
+  return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}`, history }));
 }
 
 // One turn's live request as the harness sent it, with the placement's slot values and the session the run
@@ -1186,8 +1247,30 @@ function pairedTurns(input: BuildInput, first: Run, second: Run): PairedTurn[] {
   );
 }
 
-function probeGaps(input: BuildInput, draft: Profile, paired: readonly PairedTurn[]): Gap[] {
-  return paired.flatMap(({ capture, turn, label }) => turnGaps(input, draft, capture, turn, label));
+function probeGaps(input: BuildInput, draft: Profile, paired: readonly PairedTurn[]): OpenGap[] {
+  return paired.flatMap(({ capture, turn, label }) =>
+    turnGaps(input, draft, capture, turn, label, "resumed"),
+  );
+}
+
+// Every turn of the continuous captures, judged under the continuous history, labelled by its suite and place.
+function continuousGaps(
+  input: BuildInput,
+  draft: Profile,
+  captures: readonly ProbeCapture[],
+): OpenGap[] {
+  return captures.flatMap((capture) =>
+    capture.turns.flatMap((turn, index) =>
+      turnGaps(
+        input,
+        draft,
+        capture,
+        turn,
+        `${capture.suite} user turn ${index + 1} as one process`,
+        "continuous",
+      ),
+    ),
+  );
 }
 
 function leafVariation(paired: readonly PairedTurn[]): UnstableRow[] {
@@ -1247,6 +1330,12 @@ export function inDocumentOrder(document: AtifTrajectory, paths: readonly string
   return [...once.values()]
     .sort((a, b) => comparePositions(a.positions, b.positions))
     .map((entry) => entry.path);
+}
+
+// A resumed capture of the writer suite that failed or drew no model call: the member is resumed by the real
+// binary, so the row names the resumed history alone, and the continuous derive stands on its own run.
+function resumedFailure(note: string): OpenGap {
+  return { kind: SESSION_KIND, note, history: "resumed" };
 }
 
 // The turns a member is judged on: the writer's suite's on its turn and a compaction, a plug-in's own on its turn
@@ -1344,7 +1433,7 @@ async function memberGaps(
   } catch (error) {
     const note = `${MEMBER_LABELS[kind]} ${entry.name}: ${messageOf(error)}`;
 
-    return { open: [{ kind: WRITER_KIND, note }], settled: [], requests: [] };
+    return { open: [{ kind: WRITER_KIND, note, history: "both" }], settled: [], requests: [] };
   }
 
   const { written, document: given } = member;
@@ -1361,7 +1450,7 @@ async function memberGaps(
             note: `${MEMBER_LABELS[kind]} ${entry.name}: ${dropped.join(", ")}`,
           },
         ];
-  const open: Gap[] = [];
+  const open: OpenGap[] = [];
   const requests: MemberRequest[] = [];
 
   for (const turn of memberTurns(kind, entry)) {
@@ -1374,13 +1463,13 @@ async function memberGaps(
     try {
       outcome = await runTurn(sandbox, turn, written.sessionId, [SUMMARY_TURN], label);
     } catch (error) {
-      open.push({ kind: SESSION_KIND, note: messageOf(error) });
+      open.push(resumedFailure(messageOf(error)));
       break;
     }
 
     const first = outcome.scriptedCalls[0];
     if (first === undefined) {
-      open.push({ kind: SESSION_KIND, note: `${label}: the harness made no model call` });
+      open.push(resumedFailure(`${label}: the harness made no model call`));
       break;
     }
 
@@ -1388,7 +1477,9 @@ async function memberGaps(
     const captured = capturedTurn(turn, before, outcome);
     const request = memberRequest(input, entry.name, kind, captured, written.sessionId);
     if (request !== undefined) requests.push(request);
-    open.push(...turnGaps(input, withMembers(draft, requests), placement, captured, label));
+    open.push(
+      ...turnGaps(input, withMembers(draft, requests), placement, captured, label, "resumed"),
+    );
   }
 
   return { open, settled, requests };
@@ -1464,6 +1555,8 @@ interface Measurement {
   readonly input: BuildInput;
   readonly first: Run;
   readonly second: Run;
+  /** The continuous run's captures, one per suite; none for a plug-in that derives the resumed history alone. */
+  readonly continuous: readonly ProbeCapture[];
   readonly compaction: CapturedCompaction | undefined;
   readonly reading: WrappingReading;
   readonly lists: LeafLists;
@@ -1537,6 +1630,8 @@ export function markedDraft<T extends MeasuredFields>(
       live.compact === null ? null : markLive(live.compact, values.compact, render, ["compact"]),
     // A plug-in member's request is marked under its own values as it is captured (`memberRequest`).
     members: live.members,
+    process:
+      live.process === null ? null : markLive(live.process, values.process, render, ["process"]),
   };
   const fields = { ...marked, request };
   refuseUnmarked(harness, fields, values.prompt, render);
@@ -1544,11 +1639,31 @@ export function markedDraft<T extends MeasuredFields>(
   return fields;
 }
 
+/** What the continuous run gives the draft: the session its process wrote, the slot values of its last user turn, and that turn's live request; nothing where no process ran. */
+interface ProcessDraft {
+  readonly session: string | null;
+  readonly values: SlotValues;
+  readonly live: LiveRequest | null;
+}
+
+function processOf(continuous: readonly ProbeCapture[]): ProcessDraft {
+  const [base] = continuous;
+  if (base === undefined) return { session: null, values: {}, live: null };
+  const last = lastUserTurn(base);
+
+  return {
+    session: base.files.sessionId,
+    values: valuesOf(last, base.suite),
+    live: liveOf(last.first),
+  };
+}
+
 // The draft's measured fields marked: the prompt and the tools come from the first call, each stored body from its
 // own turn, so each is marked with the day of the call it came from, and a base suite whose turns straddle midnight
 // keeps every day a slot.
 async function draftFields(measured: Measurement): Promise<DraftFields> {
-  const { input, first, second, compaction, reading, lists, render } = measured;
+  const { input, first, second, continuous, compaction, reading, lists, render } = measured;
+  const process = processOf(continuous);
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
     model: input.model,
@@ -1563,7 +1678,12 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     tools: firstRequest(first.base).tools ?? [],
     wrapping: reading.wrapping,
     // Each live body is marked in markedDraft under its own call's values, where the day is the call's.
-    request: { turn: { query: "", headers: {}, body: {} }, compact: null, members: {} },
+    request: {
+      turn: { query: "", headers: {}, body: {} },
+      compact: null,
+      members: {},
+      process: null,
+    },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
     unstable_leaves: lists.unstable,
@@ -1572,6 +1692,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
       turn: first.base.files.sessionId,
       compact: compaction === undefined ? null : compaction.capture.files.sessionId,
       members: {},
+      process: process.session,
     },
   };
   const lastUser = lastUserTurn(first.base);
@@ -1580,11 +1701,13 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     turn: valuesOf(lastUser, first.base.suite),
     compact: compaction === undefined ? {} : valuesOf(compaction.turn, compaction.capture.suite),
     members: {},
+    process: process.values,
   };
   const live: LiveRequests = {
     turn: liveOf(lastUser.first),
     compact: compaction === undefined ? null : liveOf(compaction.turn.first),
     members: {},
+    process: process.live,
   };
   const marked = markedDraft(
     input.plugin.name,
@@ -1629,10 +1752,11 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
   const fenced = fenceFor(await pickFence(input.fence, input.notice), input.concurrency);
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
-  // The two runs a build takes, whose disagreement is the unstable spans.
-  const [first, second] = await settledInOrder([
+  // The two resumed runs and the continuous one at once, each suite a leaf under the permits.
+  const [first, second, continuous] = await settledInOrder([
     captureRun(input, 1, fenced, sandboxes),
     captureRun(input, 2, fenced, sandboxes),
+    captureContinuous(input, fenced, sandboxes),
   ]);
 
   const compaction = firstCompaction(first.captures);
@@ -1648,19 +1772,19 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     input,
     first,
     second,
+    continuous,
     compaction,
     reading,
     lists,
     render,
   });
-  const prompt = fields.prompt;
   const rules = rulesOf(input.plugin);
   const slotRows = (marked: ProfileFields): Gap[] =>
     profileSlots(marked).map((name) => ({ kind: name, note: rules[name].note }));
   const known: Gaps = {
     slots: slotRows(fields),
     unstable: [
-      ...spanRows(prompt.text, promptNamed, "prompt"),
+      ...spanRows(fields.prompt.text, promptNamed, "prompt"),
       ...framing.rows,
       ...leafVariation(paired),
     ],
@@ -1696,7 +1820,11 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
       ...known,
       // The slot rows cover the members' requests too, so a slot marked in one alone is reported and required alike.
       slots: slotRows(whole),
-      open: unique([...probeGaps(input, complete, paired), ...members.open]),
+      open: unique([
+        ...probeGaps(input, complete, paired),
+        ...continuousGaps(input, complete, continuous),
+        ...members.open,
+      ]),
       unverified: unique([...known.unverified, ...undeclared]),
       settled: unique(members.settled),
     }),

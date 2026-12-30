@@ -2,7 +2,7 @@
 // a surrounding package.json could turn into CommonJS, one that ignores the endpoint and the model its
 // environment names, or one labelled a version it does not report itself, would fail every pinned probe with the
 // harness's own error and no pointer here.
-import { aroundAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { aroundAll, describe, expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import {
   EXAMPLE_NAME,
   EXAMPLE_VERSION,
 } from "../../../../src/harnesses/example/harness/records.ts";
-import { launch } from "../../../../src/harnesses/example/launch/launch.ts";
+import { continuous, launch } from "../../../../src/harnesses/example/launch/launch.ts";
 import { read } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
@@ -109,3 +109,45 @@ test.each([[""], ["9 9"], ["../x"]])(
     );
   },
 );
+
+// One process takes each turn as one JSON-encoded line, so a text with a newline in it is one turn and one model
+// call carrying the whole text, where a raw line per turn would make it two.
+test("the one process takes a turn whose text holds a newline as one turn: one model call carrying the whole text", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launch-test-"));
+  const home = join(scratch.path, "home");
+  const workspace = join(scratch.path, "workspace");
+  const log = join(scratch.path, "recorder");
+  mkdirSync(workspace, { recursive: true });
+  const written = await write(sessionWith([], null), exampleProfile(), {
+    home,
+    userHome: scratch.path,
+    workspace,
+    tree: workspace,
+  });
+  const binary = await launch.binary();
+  if (binary === undefined) throw new Error("the shipped script is not here to drive");
+  const text = "Line one.\nLine two.";
+  await using recorder = await startRecorder({
+    directory: log,
+    harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
+    turns: [textTurn("Hello.")],
+    callsBefore: 0,
+  });
+  vi.stubEnv("EXAMPLE_ENDPOINT", recorder.url);
+  vi.stubEnv("EXAMPLE_MODEL", "env-model");
+  onTestFinished(() => vi.unstubAllEnvs());
+
+  const driven = await continuous({
+    binary,
+    home,
+    userHome: scratch.path,
+    workspace,
+    sessionId: written.sessionId,
+  });
+  await driven.turn(text);
+  await driven.close();
+
+  const requests = await scriptedRequests(join(log, "requests.jsonl"));
+  expect(requests).toHaveLength(1);
+  expect(JSON.stringify(requests[0]?.messages?.at(-1))).toContain(JSON.stringify(text));
+});

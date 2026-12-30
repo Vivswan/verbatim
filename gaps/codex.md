@@ -39,6 +39,7 @@ Codex sends no system prompt, so the two runs' comparison has no prompt text; wh
 
 ### unverified
 
+- `continuous-history` `request --history continuous` is refused by name: no build has driven one continuous process of this harness, so what it persists of its first turn and sends at a later one is unmeasured; a rollout written from a trajectory kept no `world_state`, and the resumed turn injects every block
 - `ancestors` whether the harness reads instruction files or a repository root from the directories above its cwd is unmeasured; a fenced run's cwd has fresh ancestors, and a workspace inside a repository is refused before either side runs, so the derive's walk up from the tree finds no root above it and a file above the workspace is outside the model on both sides
 - `lineage-forms` a reverted rollout the binary itself wrote is unmeasured, so the `lineage` row stands on the hand-authored pair
   - unread by design, each refused by name: a fork's base (another thread's rollout, `paginated_fork.rs`), a compressed rollout (`.jsonl.zst`, as a base or as the thread's newest), a `history_base` under a legacy `history_mode`, which Codex ignores; a lineage deeper than one base the reader follows, none measured

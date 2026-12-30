@@ -9,8 +9,10 @@ import { Command, type CommandUnknownOpts, InvalidArgumentError, Option } from "
 import {
   type CalendarDay,
   CalendarDayError,
+  ContinuousLiveError,
   calendarDay,
   droppedBefore,
+  HISTORIES,
   InexactProfileError,
   MissingModelError,
   MissingToolsError,
@@ -65,6 +67,16 @@ function line() {
     .requiredOption("--atif <file>", "the trajectory so far")
     .option("--turn <text>", "the next user turn")
     .addOption(new Option("--compact", "a compaction in place of a user turn").conflicts("turn"))
+    .addOption(
+      new Option(
+        "--history <history>",
+        "how the harness met the steps before the turn: resumed, a process opened on the written session at this turn, " +
+          "its session-start pieces with the turn (what --live gives); continuous, one process from the first step, " +
+          "those pieces with step 1 and at the turn only what a running process adds",
+      )
+        .choices(HISTORIES)
+        .default("resumed"),
+    )
     .addOption(dropUnsupportedOption("the store, or the shape asked for"))
     .optionsGroup("Placement:")
     .option("--home <dir>", "the harness's own home (default: its place under --user-home)")
@@ -168,11 +180,27 @@ function render(
 
 // A live turn that fails is reported under the command's own label, under --check as under --live; a refusal after
 // a drop keeps the dropped fields, which the action lists first. The way out of an inexact profile, or of a derived
-// request that omits a tool the trajectory's agent declares, is --live, which a dated line cannot take as it stands.
-function withFlag(error: unknown, dated: boolean): unknown {
+// request that omits a tool the trajectory's agent declares, is --live, which a dated line cannot take as it stands,
+// and which the continuous history has none of: its way out is the resumed one. An inexact profile names the
+// history whose rows are open, the one that ran (a session the harness wrote runs resumed whatever was asked), so
+// the hint follows that one, never the flag.
+function withFlag(error: unknown, flags: Flags): unknown {
   if (error instanceof MissingModelError) return new Error(`${error.message}; pass --model <id>`);
+  // The library refuses the pair in its order: a plug-in that derives the resumed history alone says so first,
+  // by its own why; the live constraint comes after, and its way out is the flags to leave behind.
+  if (error instanceof ContinuousLiveError) {
+    return new Error(`${error.message}; derive it without --live and --check`);
+  }
   if (error instanceof InexactProfileError || error instanceof MissingToolsError) {
-    const hint = dated ? "run with --live, without --date" : "run with --live";
+    const left = [
+      ...(flags.date === undefined ? [] : ["--date"]),
+      ...(flags.history === "continuous" ? ["--history continuous"] : []),
+    ];
+    let hint =
+      left.length === 0 ? "run with --live" : `run with --live, without ${left.join(" and ")}`;
+    if (error instanceof InexactProfileError && error.history === "continuous") {
+      hint = "run under --history resumed";
+    }
 
     return withDropped(new Error(`${error.message}; ${hint}`), droppedBefore(error));
   }
@@ -207,14 +235,14 @@ async function runRequest(
     notice,
   };
   // --date conflicts with --live, so a live request takes none and a derived one takes the flag's; a kept session
-  // is a live run's alone.
+  // is a live run's alone; a live request and a check take the resumed history alone, a derived one the flag's.
   const options: RequestOptions =
     flags.live === true
-      ? { ...inputs, live: true, keepSession }
-      : { ...inputs, live: false, date: flags.date };
+      ? { ...inputs, live: true, keepSession, history: flags.history }
+      : { ...inputs, live: false, date: flags.date, history: flags.history };
   try {
     if (flags.check === true) {
-      const remainder = await requestCheck(inputs);
+      const remainder = await requestCheck({ ...inputs, history: flags.history });
       report(labelOf(command), "dropped", remainder.dropped);
       process.stdout.write(remainder.report);
 
@@ -244,7 +272,7 @@ async function runRequest(
 
     return EXIT_OK;
   } catch (error) {
-    throw withFlag(error, flags.date !== undefined);
+    throw withFlag(error, flags);
   }
 }
 

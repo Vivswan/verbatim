@@ -34,6 +34,7 @@ The two runs' prompts agreed to the byte. Of these, the session and project ids 
 
 ### unverified
 
+- `continuous-history` `request --history continuous` is refused by name: no build has driven one continuous process of this harness, so what its later turns carry is unmeasured; the instructions and the skill listing ride in the system prompt of every request, so the two histories may coincide
 - `endpoint-identity` which identity the endpoint takes OpenCode for under these entries (its own User-Agent, no Copilot header) is unmeasured; the gemini ids and seven others are served to two or three of the four identities the field tier measured, so a family's field post may refuse where its fenced build is exact
 - `ancestors` whether the harness reads instruction files or a repository root above its cwd is unmeasured; the fence lays the tree alone, so a workspace inside a repository is refused before either side runs, and the derive refuses by path an instruction file between a workspace under the user home and that home, or a skill root under any ancestor, outside what the placement lays
 - `git-configuration` the live placement lays the user home's `.gitconfig` and `.config/git/config`, which the project id's git reads under `HOME` on both sides (held by test: an `insteadOf` rewrite reaches the laid tree's git); a file either one includes (`include`, `includeIf`) is not laid, so a rewrite that reaches the origin through one differs between derived and live, unmeasured

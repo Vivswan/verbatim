@@ -51,8 +51,8 @@ test("every section carries its data: header, prompt with slots, the two leaf li
     headers: EXAMPLE_HEAD.headers,
     body: { ...EXAMPLE_FIELDS.request.turn.body, max_tokens: 1024 },
   };
-  // A plug-in member's request renders under its name, the line the turn's is.
-  const request = { turn, compact: null, members: { echo: turn } };
+  // A plug-in member's request renders under its name, the line the turn's is; no process body renders as none.
+  const request = { turn, compact: null, members: { echo: turn }, process: null };
   const text = renderProfile(exampleProfile({ ...leaves, request }, ["system"], [settled], [row]));
   const section = (name: string): string => text.split(`\n${name}`)[1]?.split("\n\n")[0] ?? "";
 
@@ -71,8 +71,9 @@ test("every section carries its data: header, prompt with slots, the two leaf li
   expect(section("request")).toMatch(/turn\s+4 body keys, 2 headers, query beta=true/);
   expect(section("request")).toMatch(/compact\s+none/);
   expect(section("request")).toMatch(/members\.echo\s+4 body keys, 2 headers, query beta=true/);
+  expect(section("request")).toMatch(/process\s+none/);
   expect(section("exemplars")).toMatch(/kinds\s+user/);
-  expect(section("gaps")).toMatch(/open\s+system: system differs/);
+  expect(section("gaps")).toMatch(/open\s+system \(both\): system differs/);
   expect(section("gaps")).toMatch(/unstable\s+uuid: prompt\[8:44\] "an id"/);
   expect(section("gaps")).toMatch(/settled\s+atif-fields: writer fresh: steps\[1\]\.stop_reason/);
 });

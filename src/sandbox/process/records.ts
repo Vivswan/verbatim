@@ -112,6 +112,29 @@ export interface RunInput {
   readonly turns: readonly ScriptedTurn[];
 }
 
+/** One user turn of a process run: the text typed, and what the recorder answers until the next. */
+export interface ProcessSegment {
+  readonly text: string;
+  readonly turns: readonly ScriptedTurn[];
+}
+
+/**
+ * One process run inside an open sandbox: the plug-in's continuous run started on a session that holds nothing yet,
+ * fed every segment's text in order, the recorder answering from one queue; the session's files are copied aside
+ * after each turn, so the session as it stood between two turns can be read.
+ */
+export interface ProcessRunInput {
+  readonly kind: "process";
+  readonly sessionId: string;
+  readonly segments: readonly ProcessSegment[];
+}
+
+/** What one turn of a process run left: the recorder's call count once it was answered, and a copy of the session's files as they stood then, under a root laid out as the harness home. */
+export interface ProcessTurn {
+  readonly calls: number;
+  readonly sessionHome: string;
+}
+
 /** What one run left behind. */
 export interface SandboxRun {
   /** The temp tree the run happened in. */
@@ -148,6 +171,11 @@ export interface SandboxRun {
   readonly requestsLog: string;
 }
 
+/** What a process run left: the run, and one record per turn the process was fed. */
+export interface ProcessRun extends SandboxRun {
+  readonly turns: readonly ProcessTurn[];
+}
+
 /**
  * What the outer process hands the inner one, as a JSON file. The zone is the IANA one the outer process resolved,
  * handed to the harness as TZ so both print one day.
@@ -160,7 +188,7 @@ export interface InsideInput {
   readonly fence: Fence;
   readonly paths: SandboxPaths;
   readonly logDirectory: string;
-  readonly run: RunInput;
+  readonly run: RunInput | ProcessRunInput;
   readonly callsBefore: number;
   readonly zone: string;
 }
@@ -172,7 +200,7 @@ export interface InsideRecorder {
   readonly check: NetworkCheck | undefined;
 }
 
-/** The plug-in's turn resolved. */
+/** The plug-in's turn resolved; a process run's turns are each on record. */
 export interface InsideRan {
   readonly outcome: "ran";
   readonly os: string;
@@ -180,15 +208,19 @@ export interface InsideRan {
 
   /** The turn's slot values, read where the harness ran: its environment and its view of the files. */
   readonly slots: SlotReading;
+
+  /** A process run's turns, one record each; absent for a run of one turn. */
+  readonly turns?: readonly ProcessTurn[];
 }
 
-/** The plug-in threw after the recorder started; its log is readable, the reason is here, and the slots are read all the same. */
+/** The plug-in threw after the recorder started; its log is readable, the reason is here, the slots are read all the same, and a process run's turns answered before it are on record. */
 export interface InsideStopped {
   readonly outcome: "stopped";
   readonly os: string;
   readonly recorder: InsideRecorder;
   readonly failure: string;
   readonly slots: SlotReading;
+  readonly turns?: readonly ProcessTurn[];
 }
 
 /** Nothing started: the control failed, or the harness is unknown. */

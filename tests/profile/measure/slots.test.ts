@@ -116,6 +116,7 @@ const MEASURED = {
     ),
     compact: live({ system: "{home}" }),
     members: {},
+    process: null,
   },
 };
 
@@ -456,7 +457,10 @@ test("fillPrompt fills around the unstable spans and moves them to the filled of
 
 test("fillProfile keeps a property named __proto__ in a measured request body, as a provider body may carry one", () => {
   const extras = JSON.parse('{"__proto__": {"note": "{cwd}"}, "plain": "{cwd}"}') as JsonObject;
-  const profile = { ...MEASURED, request: { turn: live({ extras }), compact: null, members: {} } };
+  const profile = {
+    ...MEASURED,
+    request: { turn: live({ extras }), compact: null, members: {}, process: null },
+  };
 
   const filled = fillProfile(profile, VALUES);
   const filledExtras = filled.request.turn.body.extras as JsonObject;
@@ -520,7 +524,7 @@ test("profileSlots is every slot marked in the prompt or anywhere in the measure
       ...MEASURED,
       tools: [],
       wrapping: { ...MEASURED.wrapping, first_turn: EMPTY_FIRST_TURN },
-      request: { turn: live({}), compact: null, members: {} },
+      request: { turn: live({}), compact: null, members: {}, process: null },
     }),
   ).toEqual(["cwd"]);
 });
@@ -553,6 +557,7 @@ test("fillProfile fills every measured field, moves the prompt's spans, and leav
     ),
     compact: live({ system: "/tmp/probe/home" }),
     members: {},
+    process: null,
   });
 });
 
@@ -575,6 +580,7 @@ test("markMeasured marks every measured field in one pass, the prompt's text inc
       },
       compact: null,
       members: {},
+      process: null,
     },
   };
 
@@ -594,7 +600,7 @@ test("a measured string that already spells a marker is refused by its field pat
   const raw = {
     ...MEASURED,
     prompt: { text: "plain", slots: [] as SlotName[], unstable: [] },
-    request: { turn: live({}), compact: null, members: {} },
+    request: { turn: live({}), compact: null, members: {}, process: null },
     wrapping: { ...MEASURED.wrapping, first_turn: EMPTY_FIRST_TURN },
   };
 
@@ -621,7 +627,7 @@ type Spelling = Harness["slotSite"];
 
 // One set of values for every measured field, as a build whose calls share a placement and a day has.
 function both(values: SlotValues): MarkingValues {
-  return { prompt: values, turn: values, compact: values, members: {} };
+  return { prompt: values, turn: values, compact: values, members: {}, process: values };
 }
 
 // The stored rows of a census: the slot, its spelling, and the leaf, as the profile keeps them.
@@ -634,7 +640,7 @@ function planted(prompt: string, turn: JsonObject): MeasuredFields {
     prompt: { text: prompt, slots: [], unstable: [] },
     tools: [],
     wrapping: NO_WRAPPING,
-    request: { turn: live(turn), compact: null, members: {} },
+    request: { turn: live(turn), compact: null, members: {}, process: null },
   };
 }
 
@@ -739,6 +745,7 @@ test("undeclaredSites lists a name value spelled where no site is declared, once
       }),
       compact: null,
       members: {},
+      process: null,
     },
   };
 
@@ -813,13 +820,14 @@ test("the census reads the harness's own text: a model string equal to a neutral
       }),
       compact: null,
       members: {},
+      process: null,
     },
   };
   const rows = (model: string, sessionId: string): string[] =>
     undeclaredSites(markMeasured(raw, { model }, declared), both({ model }), declared, {
       prompt: [],
       leaves: [],
-      sessions: { turn: sessionId, compact: null, members: {} },
+      sessions: { turn: sessionId, compact: null, members: {}, process: null },
     }).map((site) => undeclaredSiteGap(site).note);
 
   expect(rows("function", "")).toEqual(['model "function" at tools[*].description']);
@@ -846,7 +854,7 @@ test("the census reads a member's live request under the member's own values and
       prompt: { text: "a plain prompt", slots: [], unstable: [] },
       tools: [],
       wrapping: NO_WRAPPING,
-      request: { turn: live({ model: "probe" }), compact: null, members: {} },
+      request: { turn: live({ model: "probe" }), compact: null, process: null, members: {} },
     },
     { model: "probe" },
     declared,
@@ -863,7 +871,7 @@ test("the census reads a member's live request under the member's own values and
       {
         prompt: [],
         leaves: [],
-        sessions: { turn: "", compact: null, members: { echo: sessionId } },
+        sessions: { turn: "", compact: null, process: null, members: { echo: sessionId } },
       },
     ).map((site) => undeclaredSiteGap(site).note);
 
@@ -926,7 +934,7 @@ test.each([
       const sites = undeclaredSites(marked, both({ model }), declared, {
         prompt: [],
         leaves,
-        sessions: { turn: "", compact: null, members: {} },
+        sessions: { turn: "", compact: null, members: {}, process: null },
       });
 
       return sites.map((site) => undeclaredSiteGap(site).note);
@@ -963,13 +971,14 @@ test("the census reads each live body against the values that marked it: a compa
         ["compact"],
       ),
       members: {},
+      process: null,
     },
   };
   const rows = (values: MarkingValues): string[] =>
     undeclaredSites(marked, values, declared).map((site) => undeclaredSiteGap(site).note);
 
   expect(marked.request.compact).toEqual(live({ system: "day {date} and 2026-01-03 again" }));
-  expect(rows({ prompt: turn, turn, compact, members: {} })).toEqual([
+  expect(rows({ prompt: turn, turn, compact, members: {}, process: compact })).toEqual([
     'date "2026-01-02" at request.turn.body.system',
     'date "2026-01-03" at request.compact.body.system',
   ]);
@@ -1007,7 +1016,7 @@ test("a spelling inside one of the prompt's unstable spans is no site: the build
   const varying = {
     prompt: [stamp],
     leaves: [],
-    sessions: { turn: "", compact: null, members: {} },
+    sessions: { turn: "", compact: null, members: {}, process: null },
   };
 
   expect(undeclaredSites(marked, both({ model: "30" }), declared, varying)).toEqual([

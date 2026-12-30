@@ -6,14 +6,15 @@
 // from in silence would hand a caller a request built from more than the harness ever sees, so every mode refuses
 // as `to` does and the one flag drops and lists.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempDisposableSync } from "node:fs";
+import { cpSync, existsSync, mkdtempDisposableSync } from "node:fs";
 import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { uniq } from "es-toolkit";
-import { printHarnessRef } from "../../../src/api/entry/index.ts";
+import { from, printHarnessRef } from "../../../src/api/entry/index.ts";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
+import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
@@ -21,6 +22,7 @@ import {
   EXAMPLE_HEAD,
   EXAMPLE_MAX_TOKENS,
   READ_FILE_TOOL,
+  TURNS_MODE,
 } from "../../../src/harnesses/example/harness/records.ts";
 import { splitSessionFile } from "../../../src/harnesses/example/session/read.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/walk/walk.ts";
@@ -33,10 +35,15 @@ import {
   toolAction,
   userStep,
 } from "../../../src/profile/probe/suite/util.ts";
-import { type Profile, profileOf } from "../../../src/profile/store/records.ts";
+import { cacheRoot, type Profile, profileOf } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";
-import { FOREIGN_ATIF } from "../../harnesses/claude-code/harness/fixtures.ts";
+import {
+  beforeCompaction,
+  FOREIGN_ATIF,
+  FULL_TREE,
+  SESSION_ID,
+} from "../../harnesses/claude-code/harness/fixtures.ts";
 import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
@@ -660,7 +667,7 @@ test("an inexact profile refuses the derived request, names the open gap kinds, 
 
   expect(derived.code).toBe(2);
   expect(derived.stderr).toBe(
-    "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools (system: system differs; tools: tools differs); run with --live\n",
+    "verbatim request: the derived request under the resumed history is off for example@1.0.0: open gaps system, tools (system: system differs; tools: tools differs); run with --live\n",
   );
   expect(live.code).toBe(0);
   // A dated line cannot take --live as it stands, so the way out names the flag to leave behind.
@@ -691,7 +698,7 @@ test("an inexact profile of another version than the verified one refuses naming
 
   expect(derived.code).toBe(2);
   expect(derived.stderr).toBe(
-    "verbatim request: the derived request is off for example@2.0.0: open gaps system (system: system differs); the verified version is example@1.0.0; run with --live\n",
+    "verbatim request: the derived request under the resumed history is off for example@2.0.0: open gaps system (system: system differs); the verified version is example@1.0.0; run with --live\n",
   );
 });
 
@@ -1177,50 +1184,60 @@ test("request claude-code on the foreign fixture with no --workspace derives it:
 // output is among what its writer refuses, `to` on the same document being the control for the list; its fixture
 // profile is exact, so with the flag the derive runs from the document the writer keeps: the three texts under
 // their own steps, the call gone with its emptied output, no image anywhere.
-test("request claude-code on the with-image member refuses the image's path as `to` does, and --drop-unsupported derives from what the writer keeps", async () => {
-  using cache = cacheScope();
-  await writeProfile(cache.root, fixtureProfile(claudeCodeHarness));
+test(
+  "request claude-code on the with-image member refuses the image's path as `to` does, and --drop-unsupported derives from what the writer keeps",
+  async () => {
+    using cache = cacheScope();
+    await writeProfile(cache.root, fixtureProfile(claudeCodeHarness));
 
-  const atif = fx.atif("with-image");
-  const turn = ["--atif", atif, "--turn", "Describe its color."];
-  // The fixture profile fills a shell slot from SHELL, which the launcher inherits as the host has it, empty
-  // included, so the derive is given one.
-  const shell = { SHELL: "/bin/bash" };
+    const atif = fx.atif("with-image");
+    const turn = ["--atif", atif, "--turn", "Describe its color."];
+    // The fixture profile fills a shell slot from SHELL, which the launcher inherits as the host has it, empty
+    // included, so the derive is given one.
+    const shell = { SHELL: "/bin/bash" };
 
-  const control = await verbatim(
-    "to",
-    CLAUDE_CODE,
-    "--atif",
-    atif,
-    "--home",
-    join(fx.work, "h-cc"),
-  );
-  const refused = await verbatimWith(shell, "request", CLAUDE_CODE, ...turn);
-  const dropped = await verbatimWith(shell, "request", CLAUDE_CODE, ...turn, "--drop-unsupported");
+    const control = await verbatim(
+      "to",
+      CLAUDE_CODE,
+      "--atif",
+      atif,
+      "--home",
+      join(fx.work, "h-cc"),
+    );
+    const refused = await verbatimWith(shell, "request", CLAUDE_CODE, ...turn);
+    const dropped = await verbatimWith(
+      shell,
+      "request",
+      CLAUDE_CODE,
+      ...turn,
+      "--drop-unsupported",
+    );
 
-  expect(control.code).toBe(1);
-  expect(refusedPaths(control.stderr)).toContain(IMAGE_OUTPUT);
-  expect([refused.code, refused.stdout]).toEqual([1, ""]);
-  expect(refusedPaths(refused.stderr)).toEqual(refusedPaths(control.stderr));
-  expect(refused.stderr).toEndWith(
-    "verbatim request: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n",
-  );
-  expect([dropped.code, dropped.stderr.includes("verbatim request: dropped")]).toEqual([0, true]);
-  expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(control.stderr));
-  const messages = JSON.parse(dropped.stdout).messages as {
-    parts: { type: string; text?: string }[];
-    origin: { from: string; step?: number };
-  }[];
-  const stepped = messages.filter((message) => message.origin.from === "step");
-  expect(stepped.map((message) => [message.origin.step, message.parts[0]?.text])).toEqual([
-    [1, "What is in dot.png?"],
-    [2, "Looking at it."],
-    [3, "A single dot."],
-  ]);
-  expect(messages.flatMap((message) => message.parts.map((part) => part.type))).toEqual(
-    messages.flatMap((message) => message.parts.map(() => "text")),
-  );
-});
+    expect(control.code).toBe(1);
+    expect(refusedPaths(control.stderr)).toContain(IMAGE_OUTPUT);
+    expect([refused.code, refused.stdout]).toEqual([1, ""]);
+    expect(refusedPaths(refused.stderr)).toEqual(refusedPaths(control.stderr));
+    expect(refused.stderr).toEndWith(
+      "verbatim request: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n",
+    );
+    expect([dropped.code, dropped.stderr.includes("verbatim request: dropped")]).toEqual([0, true]);
+    expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(control.stderr));
+    const messages = JSON.parse(dropped.stdout).messages as {
+      parts: { type: string; text?: string }[];
+      origin: { from: string; step?: number };
+    }[];
+    const stepped = messages.filter((message) => message.origin.from === "step");
+    expect(stepped.map((message) => [message.origin.step, message.parts[0]?.text])).toEqual([
+      [1, "What is in dot.png?"],
+      [2, "Looking at it."],
+      [3, "A single dot."],
+    ]);
+    expect(messages.flatMap((message) => message.parts.map((part) => part.type))).toEqual(
+      messages.flatMap((message) => message.parts.map(() => "text")),
+    );
+  },
+  CLI_CAP,
+);
 
 // opencode's store drops a system step without a compaction and its derive refuses a compaction turn whose history
 // ends on a completed compaction, by that step's path: the printed refusal names the caller's step, steps[3], after
@@ -1325,3 +1342,130 @@ test("request --live --keep-session keeps the session as the harness left it, a 
   const note = splitSessionFile(await readFile(file, "utf8"), file);
   expect(isPresent(note.home)).toBe(false);
 });
+
+// The derived request's two histories (README, `request --history`): the real binary opens the written session at
+// the turn, so a live run and a check give the resumed history alone and refuse the other by name; the example
+// frames nothing per turn, so its continuous derive is its resumed one but for the marker its one process run
+// sends, read off the process body, mapped alike; a plug-in that derives the resumed history alone refuses by its
+// own why before anything is read; a history outside the two is commander's choices error.
+test(
+  "--history continuous is refused by name with --live and --check, derived from the process body and mapped without them, refused by a plug-in's why where it derives the resumed history alone, and an unknown history is a usage error",
+  async () => {
+    const turn = ["request", "example", "--atif", fx.atif("long"), "--turn", "Next."];
+    const continuous = [...turn, "--history", "continuous"];
+    const checked = await verbatim(...continuous, "--check");
+    const live = await verbatim(...continuous, "--live");
+    const derived = await verbatim(...continuous);
+    const resumed = await verbatim(...turn, "--history", "resumed");
+    const mapped = await verbatim(...continuous, "--map");
+    const resumedMap = await verbatim(...turn, "--map");
+    const refused = await verbatim(
+      "request",
+      "codex@0.179.0",
+      "--atif",
+      fx.atif("long"),
+      "--turn",
+      "Next.",
+      "--history",
+      "continuous",
+    );
+    const unknown = await verbatim(...turn, "--history", "bogus");
+    const refusedLive = await verbatim(
+      "request",
+      "codex@0.179.0",
+      "--atif",
+      fx.atif("long"),
+      "--turn",
+      "Next.",
+      "--history",
+      "continuous",
+      "--live",
+    );
+
+    for (const outcome of [checked, live]) {
+      expect(outcome.code).toBe(2);
+      expect(outcome.stderr).toBe(
+        "verbatim request: the continuous history has no live request: the real binary opens the written session at the turn, so a live run and a check give the resumed history alone; derive it without --live and --check\n",
+      );
+    }
+    // A plug-in that derives the resumed history alone says so first, under --live too, where the live constraint's
+    // way out (derive it) would meet the same refusal.
+    expect(refusedLive.code).toBe(2);
+    expect(refusedLive.stderr).toMatch(
+      /^verbatim request: codex derives the resumed history alone: no build has driven one continuous process/,
+    );
+    expect(derived.code).toBe(0);
+    const { params, ...continuousRest } = JSON.parse(derived.stdout) as {
+      readonly params: { readonly extras?: unknown } & Record<string, unknown>;
+    };
+    const { extras, ...continuousParams } = params;
+    expect(extras).toEqual({ metadata: { user_id: TURNS_MODE } });
+    expect({ ...continuousRest, params: continuousParams }).toEqual(JSON.parse(resumed.stdout));
+    expect(mapped.code).toBe(0);
+    expect(mapped.stdout).toBe(resumedMap.stdout);
+    expect(mapped.stdout).toContain("the turn");
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toMatch(
+      /^verbatim request: codex derives the resumed history alone: no build has driven one continuous process/,
+    );
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toContain(
+      "option '--history <history>' argument 'bogus' is invalid. Allowed choices are resumed, continuous.",
+    );
+  },
+  CLI_CAP,
+);
+
+// The hint follows the history whose rows are open, the one that ran: a session claude-code itself wrote runs under
+// the resumed history whatever was asked, so asked continuous and refused by a resumed row it is pointed at --live
+// without the history flag, which a live run refuses; "run under --history resumed" would meet the same row.
+test(
+  "a session the harness wrote asked under --history continuous and refused by a resumed row is pointed at --live without the flag, not at the resumed history",
+  async () => {
+    const root = cacheRoot(process.env);
+    const exact = { ...fixtureProfile(claudeCodeHarness), model: "example-model" };
+    const { derived_exact: _exact, gaps, ...fields } = exact;
+    await writeProfile(
+      root,
+      profileOf(fields, {
+        ...gaps,
+        open: [{ kind: "messages", note: "placed user turn 2: differs", history: "resumed" }],
+      }),
+    );
+    try {
+      const home = join(fx.work, "written-home");
+      await beforeCompaction(home);
+      const written = await from({ harness: { name: "claude-code" }, home, id: SESSION_ID });
+      const atif = join(fx.work, "written.atif.jsonl");
+      await writeAtifFile(atif, written.trajectory, written.blobs);
+      // The fixture's tree copied out of the repository: a workspace inside one is refused by name.
+      const tree = join(fx.work, "written-tree");
+      cpSync(FULL_TREE, tree, { recursive: true });
+
+      // No binary is installed here, so the reference names the fixture profile's version.
+      const refused = await verbatimWith(
+        { SHELL: "/bin/bash" },
+        "request",
+        printHarnessRef(exact.harness),
+        "--atif",
+        atif,
+        "--turn",
+        "Next.",
+        "--home",
+        home,
+        "--workspace",
+        tree,
+        "--history",
+        "continuous",
+      );
+
+      expect(refused.code).toBe(2);
+      expect(refused.stderr).toBe(
+        `verbatim request: the derived request under the resumed history is off for ${printHarnessRef(exact.harness)}: open gaps messages (messages: placed user turn 2: differs); run with --live, without --history continuous\n`,
+      );
+    } finally {
+      await writeProfile(root, exact);
+    }
+  },
+  CLI_CAP,
+);

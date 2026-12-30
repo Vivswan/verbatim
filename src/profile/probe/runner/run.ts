@@ -1,9 +1,12 @@
 // Drives one probe suite through the sandbox: each user step is a resume with the recorder scripted from the model
 // steps that follow it, a compact step is the harness's own compaction, and what comes back is every call, the
 // session as the plug-in reads it before each turn, and the side calls, which the build reads the profile off.
-// The session is the plug-in's throughout: it mints the id, reads the session back, and names its files.
+// The session is the plug-in's throughout: it mints the id, reads the session back, and names its files. The
+// continuous probe drives the same suite as one process of the plug-in's continuous run, every user step typed into
+// it up to the first compact step, the session read between turns from the copies the run leaves.
 import { copyFile, mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { takeWhile } from "es-toolkit";
 import { ATIF_SCHEMA_VERSION, type AtifTrajectory } from "../../../atif/document/records.ts";
 import type {
   Binary,
@@ -13,6 +16,7 @@ import type {
   SessionFiles,
   Turn,
 } from "../../../harnesses/contract/records.ts";
+import { appendRecord } from "../../../recorder/log.ts";
 import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records.ts";
 import type { Metrics, Request } from "../../../request/records.ts";
 import type { PickedFence } from "../../../sandbox/fence/select/records.ts";
@@ -125,6 +129,14 @@ function substituteTurn(turn: Turn, placement: Placement): Turn {
   return turn.type === "user" ? { type: "user", text: substitute(turn.text, placement) } : turn;
 }
 
+// A user turn's text with the placement's marks filled; the segments a process is fed are user turns, the compact
+// step and what follows it never among them.
+function textOf(turn: Turn, placement: Placement): string {
+  if (turn.type !== "user") throw new Error("a compact step is never typed into a process");
+
+  return substitute(turn.text, placement);
+}
+
 // One recorder answer per model step: its text, and its tool calls under ids the harness answers to.
 function scriptedTurn(
   reply: ModelStep,
@@ -235,19 +247,24 @@ function checkReplies(
 }
 
 /**
- * Keep one turn's evidence under `dir/label`: the recorder's log when the turn drew a call (the recorder writes it
- * at the first call, so a compact turn with none has no log), and the session's files under one folder by their
- * base names, so a store of several files (a database and its sidecars) is kept whole.
+ * Keep one turn's evidence under `dir/label`: the turn's calls, the recorder's log when the turn's run has one of
+ * its own (the recorder writes it at the first call, so a compact turn with none has no log) or the turn's own
+ * slice of a process's log written as one, and the session's files under one folder by their base names, so a
+ * store of several files (a database and its sidecars) is kept whole.
  */
 export async function keepEvidence(
   dir: string,
   label: string,
-  requestsLog: string,
+  calls: string | readonly Recorded[],
   sessionFiles: readonly string[],
 ): Promise<void> {
   const target = join(dir, label);
   await mkdir(join(target, EVIDENCE_SESSION_DIR), { recursive: true });
-  if (isPresent(requestsLog)) await copyFile(requestsLog, join(target, EVIDENCE_LOG));
+  if (typeof calls === "string") {
+    if (isPresent(calls)) await copyFile(calls, join(target, EVIDENCE_LOG));
+  } else {
+    for (const call of calls) await appendRecord(join(target, EVIDENCE_LOG), call);
+  }
   for (const path of sessionFiles) {
     await copyFile(path, join(target, EVIDENCE_SESSION_DIR, basename(path)));
   }
@@ -340,6 +357,112 @@ export function compactsRemotely(
   );
 }
 
+// The sandbox a suite runs in: its files laid, the fence the options name.
+async function suiteSandbox(suite: ProbeSuite, options: ProbeOptions): Promise<Sandbox> {
+  return options.sandboxes.use(
+    await openPickedSandbox(options.fence, {
+      harness: options.plugin,
+      homeLayout: "default",
+      binary: options.binary,
+      model: options.model,
+      ...(options.provider === undefined ? {} : { provider: options.provider }),
+      files: (placement) => suite.files(placement).map(laidText),
+    }),
+  );
+}
+
+/**
+ * Run one suite as one process of the plug-in's continuous run, every user step up to the first compact step typed
+ * into it in order (a compaction in one process is not driven), in its own sandbox: the session before each turn is
+ * read from the copy the run left after the turn before, and each turn's calls are its slice of the one log.
+ *
+ * @throws {Error} the plug-in declares no continuous run, a step is out of order, the process failed, the harness
+ *   called the model a different number of times than the suite scripted, or a tool result lacks what its step expects
+ */
+export async function runContinuousProbe(
+  suite: ProbeSuite,
+  options: ProbeOptions,
+): Promise<ProbeCapture> {
+  const segments = segmentsOf(suite);
+  const driven = takeWhile(segments, (segment) => segment.turn.type === "user");
+  const sandbox = await suiteSandbox(suite, options);
+  const placement = sandboxPlacement(sandbox);
+  const sessionId = options.plugin.session.mint();
+  const fresh = freshDocument(sessionId, options.plugin.name, options.model, options.provider);
+  const scripted = driven.map((segment, index) =>
+    scriptedTurns(segment, index, undefined, placement),
+  );
+  const label = `${suite.name} as one process`;
+
+  const run = await sandbox.drive({
+    kind: "process",
+    sessionId,
+    segments: driven.map((segment, index) => ({
+      text: textOf(segment.turn, placement),
+      turns: scripted[index] ?? [],
+    })),
+  });
+  if (run.exitCode !== 0) {
+    throw new TurnExitError(
+      label,
+      `the process exited ${run.exitCode}: ${failureLine(run.stderr)}`,
+    );
+  }
+  if (run.turns.length !== driven.length) {
+    throw new Error(`${label}: ${run.turns.length} turns answered of ${driven.length}`);
+  }
+
+  const turns: CapturedTurn[] = [];
+  let from = 0;
+  for (const [index, segment] of driven.entries()) {
+    const record = run.turns[index] as (typeof run.turns)[number];
+    const before =
+      index === 0
+        ? fresh
+        : await sessionSnapshot(
+            options.plugin,
+            (run.turns[index - 1] as (typeof run.turns)[number]).sessionHome,
+            sessionId,
+            fresh,
+          );
+    const calls = run.calls.slice(from, record.calls);
+    from = record.calls;
+    const own = scripted[index] ?? [];
+    checkReplies(suite.name, index, segment, own, calls.filter(isScripted));
+    if (options.evidence !== undefined) {
+      await keepEvidence(
+        options.evidence,
+        `${suite.name}/process-${index + 1}-user`,
+        calls,
+        options.plugin.session.files(record.sessionHome, sessionId),
+      );
+    }
+    turns.push(
+      capturedTurn(substituteTurn(segment.turn, placement), before, {
+        run,
+        scriptedCalls: calls.filter(isScripted),
+        sideCalls: calls.filter((record) => !isScripted(record)),
+      }),
+    );
+  }
+
+  const paths = options.plugin.session.files(sandbox.home, sessionId);
+  if (paths.length === 0) {
+    throw new Error(`${label}: the harness left no session file for ${sessionId}`);
+  }
+
+  return {
+    ...placement,
+    suite: suite.name,
+    turns,
+    sideCalls: run.calls.filter((record) => !isScripted(record)),
+    files: { sessionId, paths },
+    os: run.os,
+    fence: sandbox.fence,
+    temp: sandbox.tempDir,
+  };
+}
+
 /**
  * Run one suite start to end in its own sandbox; under a provider that compacts remotely, up to its compact step,
  * since the recorder answers a model turn and not the provider's compaction route (measured on a harness under its
@@ -352,16 +475,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
   const segments = compactsRemotely(options.plugin, options.provider)
     ? beforeCompaction(segmentsOf(suite))
     : segmentsOf(suite);
-  const sandbox = options.sandboxes.use(
-    await openPickedSandbox(options.fence, {
-      harness: options.plugin,
-      homeLayout: "default",
-      binary: options.binary,
-      model: options.model,
-      ...(options.provider === undefined ? {} : { provider: options.provider }),
-      files: (placement) => suite.files(placement).map(laidText),
-    }),
-  );
+  const sandbox = await suiteSandbox(suite, options);
   const placement = sandboxPlacement(sandbox);
   const sessionId = options.plugin.session.mint();
   const fresh = freshDocument(sessionId, options.plugin.name, options.model, options.provider);

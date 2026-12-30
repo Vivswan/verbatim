@@ -100,6 +100,7 @@ async function resumed(
   });
   await runScript({
     session,
+    wire: {},
     turn: ASK,
     endpoint: recorder.url,
     model: "env-model",
@@ -303,6 +304,7 @@ test.each(REFUSED_TOOLS_FILES)(
     await expect(
       runScript({
         session,
+        wire: {},
         turn: ASK,
         endpoint: ENV.EXAMPLE_ENDPOINT,
         model: "env-model",
@@ -496,6 +498,7 @@ test("a refused post leaves the session file as it was", async () => {
   await expect(
     runScript({
       session,
+      wire: {},
       turn: ASK,
       endpoint: ENV.EXAMPLE_ENDPOINT,
       model: undefined,
@@ -560,6 +563,7 @@ test("a user text opening with a slash is answered by the script itself: no call
 
   await runScript({
     session,
+    wire: {},
     turn: { type: "user", text: "/help" },
     endpoint: "http://127.0.0.1:1",
     model: "env-model",

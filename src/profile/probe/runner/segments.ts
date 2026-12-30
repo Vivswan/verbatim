@@ -19,7 +19,8 @@ export function beforeCompaction(segments: readonly Segment[]): Segment[] {
 /**
  * The suite's segments in order: a user or compact turn opens one, and each model step joins the last.
  *
- * @throws {Error} a model reply stands before any user turn, or a user turn scripts no reply
+ * @throws {Error} a model reply stands before any user turn, a user turn scripts no reply, or the suite opens with a
+ * compact turn, which no process has anything to compact at
  */
 export function segmentsOf(suite: ProbeSuite): Segment[] {
   const segments: Segment[] = [];
@@ -42,6 +43,11 @@ export function segmentsOf(suite: ProbeSuite): Segment[] {
     if (segment.turn.type === "user" && segment.replies.length === 0) {
       throw new Error(`${suite.name}: the user turn at segment ${index + 1} scripts no reply`);
     }
+  }
+  if (segments[0]?.turn.type === "compact") {
+    throw new Error(
+      `${suite.name}: the suite opens with a compact turn, which no process has anything to compact at`,
+    );
   }
 
   return segments;

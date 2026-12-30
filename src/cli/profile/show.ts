@@ -4,6 +4,7 @@ import { Command, type CommandUnknownOpts } from "commander";
 import {
   type Gap,
   type LiveRequest,
+  type OpenGap,
   type Profile,
   parseHarnessRef,
   printHarnessRef,
@@ -60,6 +61,14 @@ function gapRows(label: string, gaps: readonly Gap[]): string {
   );
 }
 
+// An open row names the history it applies to, since the derive of one history is refused by its own rows alone.
+function openRows(gaps: readonly OpenGap[]): string {
+  return section(
+    "open",
+    gaps.map((gap) => `${gap.kind} (${gap.history}): ${gap.note}`),
+  );
+}
+
 function unstableRows(label: string, rows: readonly UnstableRow[]): string {
   return section(
     label,
@@ -102,6 +111,7 @@ export function renderProfile(profile: Profile): string {
     ...Object.entries(profile.request.members).map(([name, live]) =>
       row(`members.${name}`, liveLine(live)),
     ),
+    row("process", profile.request.process === null ? "none" : liveLine(profile.request.process)),
     "\nexemplars\n",
     row("kinds", Object.keys(profile.exemplars).join(", ") || "-"),
     `\nside_calls (${profile.side_calls.length})\n`,
@@ -109,7 +119,7 @@ export function renderProfile(profile: Profile): string {
     "\ngaps\n",
     gapRows("slots", gaps.slots),
     unstableRows("unstable", gaps.unstable),
-    gapRows("open", gaps.open),
+    openRows(gaps.open),
     gapRows("unverified", gaps.unverified),
     gapRows("settled", gaps.settled),
   ].join("");

@@ -14,11 +14,15 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
 import {
+  driveLines,
   gitEnvironment,
+  type LineDriven,
   runCollected,
   runCollectedSync,
   SANDBOX_SCRIPTS,
 } from "../../../src/sandbox/process/util.ts";
+import { isRunning } from "../../../src/shared/temp.ts";
+import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 
 // The checkout, whose src/sandbox/process/util.ts is copied into each scratch tree and whose node_modules it imports from.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
@@ -119,3 +123,81 @@ test("a git reading under gitEnvironment ignores an invalid global configuration
   expect(read(gitEnvironment(process.env.PATH, home))).toBe("true");
   expect(() => read({ PATH: process.env.PATH ?? "", HOME: home })).toThrow();
 });
+
+const POLL = { timeout: 5_000, interval: 50 };
+
+// A child that names its pid, answers each line of its input with `ok <line>`, and on the input's end exits with
+// `code`, or never where `code` is undefined: it ignores the end and runs on, and where `trapsTerm` it exits 0 on
+// SIGTERM, as a harness with its own handler would.
+function echoing(code: number | undefined, trapsTerm = false): string[] {
+  const onEnd =
+    code === undefined
+      ? "setInterval(() => {}, 1000);"
+      : `process.stdin.on("end", () => process.exit(${code}));`;
+  const onTerm = trapsTerm ? 'process.on("SIGTERM", () => process.exit(0));' : "";
+
+  return [
+    process.execPath,
+    "-e",
+    `process.stdout.write(process.pid + "\\n"); process.stdin.setEncoding("utf8"); process.stdin.on("data", (chunk) => { for (const line of chunk.split("\\n")) if (line !== "") process.stdout.write("ok " + line + "\\n"); }); ${onEnd} ${onTerm}`,
+  ];
+}
+
+// The child is ended on every path: a close waits for its own exit within the bound and ends it where it ignores
+// the end of its input, rejecting whatever it then exits with; an exit other than 0 is named; a line asked after
+// the close is refused up front; an answer that throws ends it; a kill ends it at once and never rejects, a second
+// time too.
+test(
+  "driveLines answers a line, ends the child on close within the bound or at once on kill, refuses a line after the close, and ends the child when the answer throws",
+  async () => {
+    const options = { cwd: tmpdir(), env: { PATH: process.env.PATH } };
+    const bounded = { ...options, closeWithin: 300 };
+    const pidOf = async (child: LineDriven): Promise<number> =>
+      Number(await child.ask("", (line) => /^\d+$/.test(line)));
+
+    const clean = driveLines(echoing(0), options);
+    const cleanPid = await pidOf(clean);
+    expect(await clean.ask("hello", (line) => line.startsWith("ok "))).toBe("ok hello");
+    await clean.close();
+    expect(isRunning(cleanPid)).toBe(false);
+    await expect(clean.ask("again", () => true)).rejects.toThrow(
+      "a line asked after its input ended",
+    );
+
+    const deaf = driveLines(echoing(undefined), bounded);
+    const deafPid = await pidOf(deaf);
+    await expect(deaf.close()).rejects.toThrow(
+      /did not exit on its input's end within 300 ms and was ended: exit SIGTERM/,
+    );
+    await expect.poll(() => !isRunning(deafPid), POLL).toBe(true);
+
+    // A child that exits 0 on the signal was still ended: no exit code makes that close clean.
+    const trapping = driveLines(echoing(undefined, true), bounded);
+    const trappingPid = await pidOf(trapping);
+    await expect(trapping.close()).rejects.toThrow(
+      /did not exit on its input's end within 300 ms and was ended: exit 0/,
+    );
+    await expect.poll(() => !isRunning(trappingPid), POLL).toBe(true);
+
+    const failing = driveLines(echoing(3), options);
+    const failingPid = await pidOf(failing);
+    await expect(failing.close()).rejects.toThrow(/ended otherwise than 0: exit 3/);
+    expect(isRunning(failingPid)).toBe(false);
+
+    const thrown = driveLines(echoing(0), options);
+    const thrownPid = await pidOf(thrown);
+    await expect(
+      thrown.ask("hello", () => {
+        throw new Error("no answer taken");
+      }),
+    ).rejects.toThrow("no answer taken");
+    await expect.poll(() => !isRunning(thrownPid), POLL).toBe(true);
+
+    const killed = driveLines(echoing(undefined), options);
+    const killedPid = await pidOf(killed);
+    await killed.kill();
+    await killed.kill();
+    expect(isRunning(killedPid)).toBe(false);
+  },
+  SANDBOX_CAP,
+);

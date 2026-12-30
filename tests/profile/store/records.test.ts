@@ -8,7 +8,6 @@ import { expect, test } from "bun:test";
 import {
   cacheRoot,
   type ExactProfile,
-  type Gap,
   type Gaps,
   type InexactProfile,
   keptDir,
@@ -16,6 +15,7 @@ import {
   keyOfFileName,
   modelFileName,
   modelOfFileName,
+  type OpenGap,
   type Profile,
   type ProfileFields,
   printUnstableRow,
@@ -45,12 +45,13 @@ const FIELDS: ProfileFields = {
     turn: { query: "", headers: {}, body: { model: "example-model", messages: [] } },
     compact: null,
     members: {},
+    process: null,
   },
   exemplars: {},
   side_calls: [],
   unstable_leaves: [],
   owned_leaves: [],
-  sessions: { turn: "session-fixture", compact: null, members: {} },
+  sessions: { turn: "session-fixture", compact: null, members: {}, process: null },
 };
 const CLOSED: Gaps<readonly []> = {
   slots: [],
@@ -59,9 +60,15 @@ const CLOSED: Gaps<readonly []> = {
   unverified: [],
   settled: [],
 };
-const OPEN: Gaps<readonly [Gap]> = {
+const OPEN: Gaps<readonly [OpenGap]> = {
   ...CLOSED,
-  open: [{ kind: "first-turn block", note: "a block the derived path does not reproduce" }],
+  open: [
+    {
+      kind: "first-turn block",
+      note: "a block the derived path does not reproduce",
+      history: "resumed",
+    },
+  ],
 };
 const EXACT: ExactProfile = { ...FIELDS, derived_exact: true, gaps: CLOSED };
 const INEXACT: InexactProfile = { ...FIELDS, derived_exact: false, gaps: OPEN };

@@ -1,7 +1,7 @@
 // The example plug-in as the registry lists it: the six names assembled into one Harness.
 
 import type { Harness } from "../../contract/records.ts";
-import { launch } from "../launch/launch.ts";
+import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
@@ -28,5 +28,8 @@ export const harness: Harness = {
   // The home's tools file extends the live tool list and the derive clones the profile's, so the list is the home's.
   homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
   unstableSpan,
+  // The script frames nothing per turn (the history, then the turn; the prompt per request), so the two histories
+  // coincide and the build holds the one derive to the probe's turn-N captures under both.
+  continuousHistory: { derived: true, run: continuous, history: (_document, asked) => asked },
   deriveRequest,
 };

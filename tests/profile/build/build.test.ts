@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempDisposableSync, renameSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { asyncNoop, countBy, withTimeout } from "es-toolkit";
+import { asyncNoop, countBy, takeWhile, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
@@ -36,6 +36,7 @@ import {
   EXAMPLE_PROMPT,
   EXAMPLE_TOOLS,
   MODEL_VAR,
+  TURNS_MODE,
 } from "../../../src/harnesses/example/harness/records.ts";
 import {
   type BuildInput,
@@ -81,12 +82,14 @@ import {
 import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
 import {
   type FirstTurnFraming,
-  type Gap,
   type NamedSpan,
+  type OpenGap,
+  openUnder,
   PROBE_MODEL,
   type Profile,
   type Variation,
 } from "../../../src/profile/store/records.ts";
+import type { History } from "../../../src/request/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 
@@ -156,22 +159,35 @@ const PROBE_TURNS = example
       .filter((step) => step.type !== "model")
       .map((turn, at) => `${suite.name} ${turn.type} turn ${at + 1}`),
   );
-// Every compact turn the build derives, in build order: each probe suite's, by its place among the suite's turns,
-// then the writer's suite's, one per member.
-const COMPACT_TURNS = [
+// Every compact turn the build derives, in build order, each under the resumed history: each probe suite's, by its
+// place among the suite's turns (the continuous run is typed no compact step, so it has none), then the writer's
+// suite's, one per member.
+const COMPACT_TURNS: readonly { readonly label: string; readonly history: History }[] = [
   ...example.probe(PROBE_MODEL).map((suite) => {
     const turns = suite.steps.filter((step) => step.type !== "model");
     const at = turns.findIndex((turn) => turn.type === "compact");
 
-    return `${suite.name} compact turn ${at + 1}`;
+    return { label: `${suite.name} compact turn ${at + 1}`, history: "resumed" as const };
   }),
-  ...SUITE_TRAJECTORIES.map((entry) => `writer ${entry.name} compact turn`),
+  ...SUITE_TRAJECTORIES.map((entry) => ({
+    label: `writer ${entry.name} compact turn`,
+    history: "resumed" as const,
+  })),
 ];
 // Every turn the writer's suite derives, one user and one compact turn per member.
 const WRITER_TURNS = SUITE_TRAJECTORIES.flatMap((entry) => [
   `writer ${entry.name} user turn`,
   `writer ${entry.name} compact turn`,
 ]);
+
+// Every user turn the continuous run types into each probe suite's one process, in build order: the user steps
+// before the suite's first compact step, labelled as the build labels them.
+const PROCESS_TURNS: readonly string[] = example.probe(PROBE_MODEL).flatMap((suite) => {
+  const turns = suite.steps.filter((step) => step.type !== "model");
+  const typed = takeWhile(turns, (turn) => turn.type === "user");
+
+  return typed.map((_turn, index) => `${suite.name} user turn ${index + 1} as one process`);
+});
 
 let binary: Binary;
 let exactBuilt: Promise<Profile> | undefined;
@@ -200,7 +216,7 @@ interface WriterCase {
   readonly case: string;
   readonly refuse: (member: string | undefined) => void;
   readonly exact: boolean;
-  readonly open: readonly Gap[];
+  readonly open: readonly OpenGap[];
   readonly asked: Readonly<Record<string, number>>;
 }
 
@@ -229,11 +245,11 @@ function loggedPlugin(refuse: WriterCase["refuse"]): {
         return example.session.write(document, profile, target, async () => new Map());
       },
     },
-    deriveRequest: (document, profile, turn, placement, slots) => {
+    deriveRequest: (document, profile, turn, placement, slots, history) => {
       const id = document.trajectory.trajectories[0]?.trajectory_id;
       derived.push({ id, turn: turn.type, document });
 
-      return example.deriveRequest(document, profile, turn, placement, slots);
+      return example.deriveRequest(document, profile, turn, placement, slots, history);
     },
   };
 
@@ -244,10 +260,10 @@ function loggedPlugin(refuse: WriterCase["refuse"]): {
 function refusingDerive(): Harness {
   return {
     ...example,
-    deriveRequest: (document, profile, turn, placement, slots) => {
+    deriveRequest: (document, profile, turn, placement, slots, history) => {
       if (turn.type === "compact") throw new Error(DERIVE_REFUSAL);
 
-      return example.deriveRequest(document, profile, turn, placement, slots);
+      return example.deriveRequest(document, profile, turn, placement, slots, history);
     },
   };
 }
@@ -270,10 +286,10 @@ function failingFill(): Harness {
           : { at: "body.model", before: "", text: value },
       ];
     },
-    deriveRequest: (document, profile, turn, placement, slots) => {
+    deriveRequest: (document, profile, turn, placement, slots, history) => {
       derived = true;
 
-      return example.deriveRequest(document, profile, turn, placement, slots);
+      return example.deriveRequest(document, profile, turn, placement, slots, history);
     },
   };
 }
@@ -298,6 +314,15 @@ test.concurrent(
     expect(profile.wrapping.compaction_prompt).toBe(EXAMPLE_COMPACTION_PROMPT);
     expect(profile.request.turn.body).toMatchObject({ model: "{model}", system: EXAMPLE_PROMPT });
     expect(profile.request.compact).toMatchObject({ body: { model: "{model}" } });
+    // The one process run's body carries the marker the launcher sends under `--turns` and the resumed bodies do
+    // not, so the build's control tells the two captures apart.
+    expect(profile.request.process?.body).toMatchObject({
+      model: "{model}",
+      system: EXAMPLE_PROMPT,
+      metadata: { user_id: TURNS_MODE },
+    });
+    expect(profile.request.turn.body).not.toHaveProperty("metadata");
+    expect(profile.sessions.process).not.toBe("");
     expect(["bwrap", "unshare", "container", "none"]).toContain(profile.fence);
     expect(profile.probe_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(profile.rules_digest).toBe(rulesDigest(example.name));
@@ -356,15 +381,110 @@ test.concurrent(
   BUILD_CAP,
 );
 
+// One open list, each row naming the history it applies to, so a derive off under the continuous history alone
+// (the resumed one proven by the resumed runs) leaves the resumed derive served; the continuous rows come from the
+// one process the continuous run drives per suite, its user turns before the compact step.
+test.concurrent(
+  "a derive off under the continuous history alone opens rows naming that history only, one per turn of the continuous run, and leaves the resumed history's rows empty",
+  async () => {
+    const half: Harness = {
+      ...example,
+      deriveRequest: (document, profile, turn, placement, slots, history) => {
+        const derived = example.deriveRequest(document, profile, turn, placement, slots, history);
+
+        return history === "continuous"
+          ? { ...derived, params: { ...derived.params, max_tokens: 1 } }
+          : derived;
+      },
+    };
+
+    const profile = await buildProfile(input(half));
+
+    expect(profile.derived_exact).toBe(false);
+    expect(profile.gaps.open.map((gap) => gap.history)).toEqual(
+      profile.gaps.open.map(() => "continuous"),
+    );
+    expect(profile.gaps.open.map((gap) => gap.note)).toEqual(
+      PROCESS_TURNS.map((label) => `${label}: derived differs from live at body.max_tokens`),
+    );
+    expect(openUnder(profile, "resumed")).toEqual([]);
+    expect(openUnder(profile, "continuous")).toHaveLength(profile.gaps.open.length);
+  },
+  BUILD_CAP,
+);
+
+// The writer suite's member is resumed by the real binary, so a turn of it that fails is that member's open row under
+// the resumed history alone, and the continuous derive, proven by the one process, stays served.
+test.concurrent(
+  "a writer-suite turn that fails opens a session row under the resumed history alone and leaves the continuous history's rows empty",
+  async () => {
+    const corrupting: Harness = {
+      ...example,
+      session: {
+        ...example.session,
+        write: async (document, profile, target, profilesUnder) => {
+          const written = await example.session.write(document, profile, target, profilesUnder);
+          if (memberOf(document) === "long") {
+            for (const path of written.paths) writeFileSync(path, "not a session\n");
+          }
+
+          return written;
+        },
+      },
+    };
+
+    const profile = await buildProfile(input(corrupting));
+
+    expect(profile.derived_exact).toBe(false);
+    expect(profile.gaps.open.map(({ kind, history }) => ({ kind, history }))).toEqual([
+      { kind: "session", history: "resumed" },
+    ]);
+    expect(profile.gaps.open[0]?.note).toMatch(
+      /^writer long user turn: the user turn exited [1-9]/,
+    );
+    expect(openUnder(profile, "continuous")).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
+// The mirror: a difference under the resumed history alone opens rows naming that history, one per resumed turn,
+// and leaves the continuous derive, proven by the one process, served.
+test.concurrent(
+  "a derive off under the resumed history alone opens rows naming that history only and leaves the continuous history's rows empty",
+  async () => {
+    const half: Harness = {
+      ...example,
+      deriveRequest: (document, profile, turn, placement, slots, history) => {
+        const derived = example.deriveRequest(document, profile, turn, placement, slots, history);
+
+        return history === "resumed"
+          ? { ...derived, params: { ...derived.params, max_tokens: 1 } }
+          : derived;
+      },
+    };
+
+    const profile = await buildProfile(input(half));
+
+    expect(profile.derived_exact).toBe(false);
+    expect(profile.gaps.open.map((gap) => gap.history)).toEqual(
+      profile.gaps.open.map(() => "resumed"),
+    );
+    expect(profile.gaps.open.length).toBeGreaterThan(0);
+    expect(openUnder(profile, "continuous")).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
 test.concurrent(
   "a derive that disagrees with the live request turns derived off, naming the wire key",
   async () => {
     const wrong: Harness = {
       ...example,
-      deriveRequest: (document, profile, turn, placement, slots) => ({
-        ...example.deriveRequest(document, profile, turn, placement, slots),
-        params: { max_tokens: 1 },
-      }),
+      deriveRequest: (document, profile, turn, placement, slots, history) => {
+        const derived = example.deriveRequest(document, profile, turn, placement, slots, history);
+
+        return { ...derived, params: { ...derived.params, max_tokens: 1 } };
+      },
     };
 
     const profile = await buildProfile(input(wrong));
@@ -466,7 +586,7 @@ const WRITER_CASES: readonly WriterCase[] = [
       if (member === "long") throw new Error(REFUSAL);
     },
     exact: false,
-    open: [{ kind: "writer", note: `writer long: ${REFUSAL}` }],
+    open: [{ kind: "writer", note: `writer long: ${REFUSAL}`, history: "both" }],
     asked: ASKED,
   },
   {
@@ -479,7 +599,7 @@ const WRITER_CASES: readonly WriterCase[] = [
       }
     },
     exact: false,
-    open: [{ kind: "writer", note: `writer long: ${DEFECT}` }],
+    open: [{ kind: "writer", note: `writer long: ${DEFECT}`, history: "both" }],
     asked: { ...ASKED, long: 2 },
   },
   {
@@ -492,7 +612,7 @@ const WRITER_CASES: readonly WriterCase[] = [
       }
     },
     exact: false,
-    open: [{ kind: "writer", note: `writer long: ${ABSENT}` }],
+    open: [{ kind: "writer", note: `writer long: ${ABSENT}`, history: "both" }],
     asked: ASKED,
   },
   {
@@ -647,7 +767,11 @@ test.concurrent(
 
     expect(profile.derived_exact).toBe(false);
     expect([...profile.gaps.open]).toEqual(
-      COMPACT_TURNS.map((label) => ({ kind: "derive", note: `${label}: ${DERIVE_REFUSAL}` })),
+      COMPACT_TURNS.map(({ label, history }) => ({
+        kind: "derive",
+        note: `${label}: ${DERIVE_REFUSAL}`,
+        history,
+      })),
     );
   },
   BUILD_CAP,
@@ -681,7 +805,8 @@ function countingExample(hold: (seeded: number) => Promise<void> = asyncNoop): {
   plugin: Harness;
   reading: () => SandboxReading;
 } {
-  const probeLeaves = 2 * example.probe(PROBE_MODEL).length;
+  // The probe stage's leaves: the two resumed runs' suites and the continuous run's, which the example derives.
+  const probeLeaves = (2 + 1) * example.probe(PROBE_MODEL).length;
   let seeded = 0;
   let ended = 0;
   let peak = 0;
@@ -712,13 +837,14 @@ function countingExample(hold: (seeded: number) => Promise<void> = asyncNoop): {
 
 // Each of the first seeds holds until as many sandboxes are seeded as the cap admits of the probe stage, so that
 // many are in flight at once, failing the build when the hold expires, which only suites running one after another
-// do. Above one run's suite count only both runs' suites at once reach that many. The semaphore is the process's,
+// do. Above one run's suite count only the runs' suites at once reach that many: the two resumed runs' and the
+// continuous run's. The semaphore is the process's,
 // so the case runs with no sibling build beside it and the peak it reads is its own.
 test(
-  "both runs' suites are measured at once, as many as the fence's cap admits and never more, each in a sandbox of its own, and the build stays exact",
+  "the two runs' and the continuous run's suites are measured at once, as many as the fence's cap admits and never more, each in a sandbox of its own, and the build stays exact",
   async () => {
     const fence = (await pickFence("auto", () => {})).backend.name;
-    const probeLeaves = 2 * example.probe(PROBE_MODEL).length;
+    const probeLeaves = (2 + 1) * example.probe(PROBE_MODEL).length;
     const together = Math.min(sandboxCap(fence), probeLeaves);
     const enoughSeeded = Promise.withResolvers<void>();
     const counted = countingExample(async (seeded) => {
@@ -756,7 +882,8 @@ test(
 
     expect(profile.derived_exact).toBe(true);
     expect(counted.reading()).toEqual({
-      seeded: 2 * example.probe(PROBE_MODEL).length + SUITE_TRAJECTORIES.length,
+      // The probe stage's leaves, the two resumed runs' and the continuous run's, then the writer's members.
+      seeded: (2 + 1) * example.probe(PROBE_MODEL).length + SUITE_TRAJECTORIES.length,
       peak: 1,
     });
     await expect(
@@ -1401,6 +1528,7 @@ test(
     expect(undeclared(profile)).toEqual([
       'model "example" at prompt.text',
       'model "example" at request.compact.body.system',
+      'model "example" at request.process.body.system',
       'model "example" at request.turn.body.system',
     ]);
     expect(undeclared(control)).toEqual([]);
@@ -1577,11 +1705,16 @@ test("a draft is held to the printed slots once its live bodies are marked: the 
     shell: "zsh",
     git: "true",
   };
-  const marking = { prompt: values, turn: values, compact: values, members: {} };
+  const marking = { prompt: values, turn: values, compact: values, members: {}, process: values };
   // The draft as the build holds it before the live bodies are marked: the live texts, an empty request.
   const unmarked = (live: Profile): Profile => ({
     ...live,
-    request: { turn: { query: "", headers: {}, body: {} }, compact: null, members: {} },
+    request: {
+      turn: { query: "", headers: {}, body: {} },
+      compact: null,
+      members: {},
+      process: null,
+    },
   });
   const live = fillProfile(stored, values, render);
   const marked = markedDraft("claude-code", unmarked(live), live.request, marking, render, rules);
@@ -1603,7 +1736,13 @@ test("a draft is held to the printed slots once its live bodies are marked: the 
       "claude-code",
       unmarked(live),
       live.request,
-      { prompt: withoutGit, turn: withoutGit, compact: withoutGit, members: {} },
+      {
+        prompt: withoutGit,
+        turn: withoutGit,
+        compact: withoutGit,
+        members: {},
+        process: withoutGit,
+      },
       render,
       rules,
     ),

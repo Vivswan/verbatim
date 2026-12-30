@@ -63,12 +63,14 @@ import {
   slotValues,
 } from "../../profile/measure/slots.ts";
 import { runTurn, SUMMARY_TURN } from "../../profile/probe/runner/run.ts";
-import { type Gap, gapKinds, type Profile } from "../../profile/store/records.ts";
+import { type Gap, gapKinds, openUnder, type Profile } from "../../profile/store/records.ts";
 import { DIALECTS, reparsed } from "../../request/dialects.ts";
 import {
   type DialectName,
   type HarnessId,
   type Head,
+  HISTORIES,
+  type History,
   type Origin,
   originsOf,
   type Request,
@@ -119,6 +121,7 @@ export type CalendarDay = string & { readonly [CALENDAR_DAY]: true };
  *
  * `model` defaults to the trajectory's. `dropUnsupported` drops the fields the harness's store cannot carry, as
  * `to` does; without it such a field is refused by path.
+ * `history` says how the harness met the steps that carry none of its rows, `resumed` by default.
  */
 export interface RequestInputs {
   readonly harness: ResolvedHarness;
@@ -131,6 +134,7 @@ export interface RequestInputs {
   readonly dropUnsupported?: boolean;
   readonly fence?: FenceChoice;
   readonly notice?: Notice;
+  readonly history?: History;
 }
 
 /** A derived request's inputs: the date slot is the caller's to fix, today's by default; it writes no session, so it keeps none. */
@@ -141,9 +145,11 @@ export interface DerivedRequestOptions extends RequestInputs {
 }
 
 /**
- * A live request's inputs: the real binary keeps its own clock, so it takes no date. `keepSession` is a directory
- * the session files the harness left in the sandbox's home are copied into once the request is captured, each at
- * its path under that home, so the directory is a home the store reads; made when absent, refused unless empty.
+ * A live request's inputs: the real binary keeps its own clock, so it takes no date, and it opens the written
+ * session at the turn, so it gives the resumed history alone and refuses the continuous one by name
+ * (ContinuousLiveError). `keepSession` is a directory the session files the harness left in the sandbox's home are
+ * copied into once the request is captured, each at its path under that home, so the directory is a home the store
+ * reads; made when absent, refused unless empty.
  */
 export interface LiveRequestOptions extends RequestInputs {
   readonly live: true;
@@ -154,7 +160,11 @@ export interface LiveRequestOptions extends RequestInputs {
 /** What a request runs with: derived from the profile, or with `live` captured from the real binary. */
 export type RequestOptions = DerivedRequestOptions | LiveRequestOptions;
 
-/** What a check runs with: the inputs both paths share; the live side keeps its clock, so the derived side takes the day the live call arrived. */
+/**
+ * What a check runs with: the inputs both paths share; the live side keeps its clock, so the derived side takes the day the
+ * live call arrived, and gives the resumed history, so the derived side takes that and the continuous one is refused by
+ * name (ContinuousLiveError).
+ */
 export interface RequestCheckOptions extends RequestInputs {
   readonly date?: never;
 }
@@ -215,6 +225,7 @@ export interface RenderedRequest extends Head {
 interface Settings {
   readonly session: SessionDocument;
   readonly turn: Turn;
+  readonly history: History;
   readonly model: string;
   readonly date: string;
   readonly home: string | undefined;
@@ -279,22 +290,44 @@ export class MissingModelError extends Error {
 }
 
 /**
- * The profile's derivation is inexact, so the derived request would be off; no request is built. `live` or
- * `requestCheck` reads the real binary instead. The message names each open kind with the note of the first gap that
- * opened it, the cause a reader acts on (a derive's refusal says why it refused), and, at a version other than the
- * one the plug-in is verified at, the verified version, where the derive is measured.
+ * The profile's derivation of the history asked for is inexact, so the derived request would be off; no request
+ * is built. `live` or `requestCheck` reads the real binary instead. The message names each open kind with the note
+ * of the first gap that opened it, the cause a reader acts on (a derive's refusal says why it refused), and, at a
+ * version other than the one the plug-in is verified at, the verified version, where the derive is measured.
  */
 export class InexactProfileError extends Error {
-  constructor(harness: HarnessId, verifiedVersion: string, open: readonly Gap[]) {
+  /** The history whose rows are open: the one the derive ran under, which a session the harness wrote settles whatever was asked. */
+  readonly history: History;
+
+  constructor(harness: HarnessId, verifiedVersion: string, history: History, open: readonly Gap[]) {
     const kinds = gapKinds(open);
     const causes = kinds.map(
       (kind) => `${kind}: ${open.find((gap) => gap.kind === kind)?.note ?? ""}`,
     );
     const verified = verifiedClauseFor({ name: harness.name, verifiedVersion }, harness.version);
     super(
-      `the derived request is off for ${printHarnessRef(harness)}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${verified === undefined ? "" : `; ${verified}`}`,
+      `the derived request under the ${history} history is off for ${printHarnessRef(harness)}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${verified === undefined ? "" : `; ${verified}`}`,
     );
     this.name = "InexactProfileError";
+    this.history = history;
+  }
+}
+
+/** A live run or a check was asked for the continuous history, which the real binary cannot give: it opens the written session at the turn, the resumed history. */
+export class ContinuousLiveError extends Error {
+  constructor() {
+    super(
+      "the continuous history has no live request: the real binary opens the written session at the turn, so a live run and a check give the resumed history alone",
+    );
+    this.name = "ContinuousLiveError";
+  }
+}
+
+/** The plug-in derives no continuous history; `why` is its own word on what it has not measured. */
+export class ContinuousHistoryError extends Error {
+  constructor(harness: string, why: string) {
+    super(`${harness} derives the resumed history alone: ${why}`);
+    this.name = "ContinuousHistoryError";
   }
 }
 
@@ -348,6 +381,32 @@ function resolvedRoot(given: string | undefined, root: string): string | undefin
   return resolvedDirectory(given, `name a ${root} whose resolved path is UTF-8`);
 }
 
+// The history the plug-in composes the document under: the asked one, or the one its rows settle (a session the
+// harness wrote is met by its rows whatever was asked), so the gate reads the rows of the history that runs. Read
+// off the document as the derive gets it, after the write judged it and dropped what the store has no place for,
+// since the plug-in reads its own records there and a foreign document's are not its shape.
+function effectiveHistory(plugin: Plugin, session: SessionDocument, asked: History): History {
+  const { continuousHistory } = plugin;
+
+  return continuousHistory.derived ? continuousHistory.history(session, asked) : "resumed";
+}
+
+// The history a derive on the written document runs under: the asked one as the plug-in settles it on that document.
+function historyOf(run: Prepared, reduced: Reduced): History {
+  return effectiveHistory(run.harness.plugin, reduced.document, run.settings.history);
+}
+
+// The history asked for, held to the two there are: a spelling outside them (a caller past the types) is refused
+// by name, so the gate and the derive never meet a value they match no rows of.
+function historyAsked(options: RequestInputs): History {
+  const history = options.history ?? "resumed";
+  if (!HISTORIES.includes(history)) {
+    throw new Error(`a history is one of ${HISTORIES.join(", ")}, not ${JSON.stringify(history)}`);
+  }
+
+  return history;
+}
+
 // `date` is a derived request's alone and `keep` a live one's, each read by the operation at its boundary, so no
 // other shape carries them in; the kept directory is made once the placement has accepted the roots (prepare).
 async function settingsOf(
@@ -369,6 +428,7 @@ async function settingsOf(
   return {
     session,
     turn: options.turn,
+    history: historyAsked(options),
     model,
     date: day,
     home,
@@ -440,19 +500,35 @@ function writtenProvider(plugin: Plugin, settings: Settings): string | undefined
   return namedProvider(plugin, written);
 }
 
+/** What an operation runs as: live, the real binary (a check runs one too), which gives the resumed history alone; derived takes the date. */
+interface Mode {
+  readonly live: boolean;
+  readonly date?: CalendarDay;
+  /** A live run's directory to keep the session under; none keeps nothing. */
+  readonly keep?: string;
+}
+
+// The history asked for is refused before anything is read where it cannot be given: by a plug-in that derives the
+// resumed history alone, by its own word; by a live run or a check, which the real binary serves by opening the
+// written session at the turn, whatever a caller outside the types asks.
+function refuseHistory(plugin: Plugin, history: History, live: boolean): void {
+  if (history !== "continuous") return;
+  const { continuousHistory } = plugin;
+  if (!continuousHistory.derived)
+    throw new ContinuousHistoryError(plugin.name, continuousHistory.why);
+  if (live) throw new ContinuousLiveError();
+}
+
 // The plug-in is looked up first, then the inputs are read, then the placement is made, then the profile: an
 // unknown harness is named before a fault in the file or the document, that before a root not there or no
 // directory, that before a kept directory taken, and that before a missing profile, whose build would run a
 // sandbox and a live path fetch a binary.
-async function prepare(
-  options: RequestInputs,
-  date?: CalendarDay,
-  keep?: string,
-): Promise<Prepared> {
+async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
   const notice = options.notice ?? SILENT;
   const harness = bindHarness(options.harness);
   const fence = options.fence ?? "auto";
-  const given = await settingsOf(options, date, keep);
+  refuseHistory(harness.plugin, historyAsked(options), mode.live);
+  const given = await settingsOf(options, mode.date, mode.keep);
   await noticeRecordedCwd(given, notice);
   await using stack = new AsyncDisposableStack();
   const placement = stack.use(
@@ -621,32 +697,38 @@ export function callerRefusal(
 }
 
 // The plug-in is handed the profile with its measured fields filled, so what it clones is filled and the document's
-// own words, which may spell a marker, are never touched. The document is the one as written, under every path, so
-// the request's origins are in its coordinates, as is every alignment on it, until a result reads them back; a
-// refusal the plug-in raises by path is read back here, the one place every derivation passes.
+// own words, which may spell a marker, are never touched, and the history the document runs under. The document is
+// the one as written, under every path, so the request's origins are in its coordinates, as is every alignment on
+// it, until a result reads them back; a refusal the plug-in raises by path is read back here, the one place every
+// derivation passes.
 function derive(
   run: Prepared,
   reduced: Reduced,
   placement: Placement,
   values: SlotValues,
+  history: History,
 ): Request {
   const { plugin } = run.harness;
   const filled = fillProfile(run.profile, values, rendererOf(plugin), rulesOf(plugin));
   const { document, removed } = reduced;
   try {
-    return plugin.deriveRequest(document, filled, run.settings.turn, placement, values);
+    return plugin.deriveRequest(document, filled, run.settings.turn, placement, values, history);
   } catch (error) {
     throw callerRefusal(run.settings.session.trajectory, document.trajectory, removed, error);
   }
 }
 
-function refuseInexact(run: Prepared): void {
-  if (run.profile.derived_exact) return;
+// The open rows of the history that runs alone decide: a continuous-only difference leaves the resumed derive,
+// which --live proves, served.
+function refuseInexact(run: Prepared, history: History): void {
+  const open = openUnder(run.profile, history);
+  if (open.length === 0) return;
 
   throw new InexactProfileError(
     harnessId(run.harness.resolved),
     run.harness.plugin.verifiedVersion,
-    run.profile.gaps.open,
+    history,
+    open,
   );
 }
 
@@ -816,8 +898,9 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
     settings.drop,
   );
   const request = await afterDrop(reduced.dropped, async () => {
-    refuseInexact(run);
-    const derived = derive(run, reduced, placement, valuesIn(run, placement, process.env));
+    const history = historyOf(run, reduced);
+    refuseInexact(run, history);
+    const derived = derive(run, reduced, placement, valuesIn(run, placement, process.env), history);
     refuseMissingTools(run, reduced.document.trajectory, derived);
 
     return derived;
@@ -856,7 +939,11 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  *   cache lacks (MissingProfileError) or holds from other probe suites, slot rules, declared leaves, or derive rules (StaleProfileError)
  */
 export async function request(options: RequestOptions): Promise<RequestResult> {
-  await using run = await prepare(options, dateOf(options), keptOf(options));
+  await using run = await prepare(options, {
+    live: options.live === true,
+    date: dateOf(options),
+    keep: keptOf(options),
+  });
 
   return await (options.live === true ? liveRequest(run) : derivedRequest(run));
 }
@@ -868,7 +955,8 @@ export async function request(options: RequestOptions): Promise<RequestResult> {
 function referenceFor(run: Prepared, captured: Captured): Request | undefined {
   const { reduced, placement } = captured;
   try {
-    return derive(run, reduced, placement, liveValues(captured));
+    // A live map runs resumed, which prepare held the asked history to.
+    return derive(run, reduced, placement, liveValues(captured), "resumed");
   } catch (error) {
     run.notice(
       `the derived request could not be built, so the live one is mapped by its calls and its order: ${messageOf(error)}`,
@@ -902,7 +990,11 @@ async function liveMapped(run: Prepared): Promise<Mapped> {
  * @throws as `request`
  */
 export async function requestMap(options: RequestMapOptions): Promise<RequestMapResult> {
-  await using run = await prepare(options, dateOf(options), keptOf(options));
+  await using run = await prepare(options, {
+    live: options.live === true,
+    date: dateOf(options),
+    keep: keptOf(options),
+  });
   const mapped = options.live === true ? await liveMapped(run) : await derivedOf(run);
   const alignment = await afterDrop(mapped.reduced.dropped, async () =>
     callerAlignmentOf(run.settings.session.trajectory, mapped),
@@ -924,7 +1016,7 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
  * @throws as `request` with `live`
  */
 export async function requestCheck(options: RequestCheckOptions): Promise<RequestCheckResult> {
-  await using run = await prepare(options);
+  await using run = await prepare(options, { live: true });
   const { plugin } = run.harness;
 
   await using stack = new AsyncDisposableStack();
@@ -932,8 +1024,9 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   const { live, day, placement, reduced } = captured;
   const checked = underDay(run, day);
   const remainder = await afterDrop(reduced.dropped, async () => {
+    // A check runs resumed, which prepare held the asked history to.
     const values = liveValues(captured);
-    const derived = derive(checked, reduced, placement, values);
+    const derived = derive(checked, reduced, placement, values, "resumed");
 
     return compareRequests(
       derived,

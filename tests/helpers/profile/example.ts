@@ -90,12 +90,13 @@ export const EXAMPLE_FIELDS: ProfileFields = {
     },
     compact: null,
     members: {},
+    process: null,
   },
   exemplars: { user: { type: "user", id: "", text: "" } },
   side_calls: [],
   unstable_leaves: [],
   owned_leaves: [],
-  sessions: { turn: "session-example", compact: null, members: {} },
+  sessions: { turn: "session-example", compact: null, members: {}, process: null },
 };
 
 /** The key of the example's profile: the fixture's version under the probe name, which the built one shares. */
@@ -113,7 +114,7 @@ export function exampleProfile(
     {
       slots: [{ kind: "cwd", note: "found" }],
       unstable,
-      open: open.map((kind) => ({ kind, note: `${kind} differs` })),
+      open: open.map((kind) => ({ kind, note: `${kind} differs`, history: "both" as const })),
       unverified: [],
       settled,
     },

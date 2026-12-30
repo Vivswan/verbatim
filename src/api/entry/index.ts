@@ -115,6 +115,8 @@ export type {
   InexactProfile,
   LiveRequest,
   LiveRequests,
+  OpenGap,
+  OpenHistory,
   Profile,
   ProfileFields,
   ProfileKey,
@@ -129,6 +131,7 @@ export type {
 } from "../../profile/store/records.ts";
 export {
   gapKinds,
+  openUnder,
   PROBE_MODEL,
   printKeyModel,
   printModel,
@@ -141,6 +144,7 @@ export type {
   Extras,
   FunctionTool,
   HarnessId,
+  History,
   ImagePart,
   ImageSource,
   Injected,
@@ -165,6 +169,7 @@ export type {
   ToolCallPart,
   ToolResultPart,
 } from "../../request/records.ts";
+export { HISTORIES } from "../../request/records.ts";
 export {
   type FailedFence,
   type FailureKind,
@@ -196,6 +201,8 @@ export {
 export {
   type CalendarDay,
   CalendarDayError,
+  ContinuousHistoryError,
+  ContinuousLiveError,
   calendarDay,
   type DerivedRequestOptions,
   InexactProfileError,

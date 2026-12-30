@@ -29,6 +29,7 @@ import { messageOf } from "../../../shared/error.ts";
 import { isPresent, realInside } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { lines } from "../../../shared/lines.ts";
 import type { Turn } from "../../contract/records.ts";
 import {
   ENDPOINT_VAR,
@@ -45,6 +46,7 @@ import {
   READ_FILE_TOOL,
   type SessionFile,
   TOOLS_FILE,
+  TURNS_MODE,
 } from "../harness/records.ts";
 import { promptFor, requestOf } from "../request/request.ts";
 import { placedAs } from "../session/locate.ts";
@@ -55,7 +57,7 @@ const PLACEHOLDER_KEY = "example";
 const TOOL_USE_STOP = "tool_use";
 const COMPACTION_TRIGGER = "manual";
 const COMPACTION_BOUNDARY = "replace";
-const USAGE = `usage: ${EXAMPLE_SCRIPT} --session=<file> (--text=<text> | --compact), or --version`;
+const USAGE = `usage: ${EXAMPLE_SCRIPT} --session=<file> (--text=<text> | --compact | --turns), or --version`;
 // The tools file's shape: the profile schema's own function tool, held to what the Anthropic API documents of a
 // custom tool (the name's pattern; the parameters a JSON Schema object with an object root, its input schema; the
 // description optional) and to the file's own place (no wire extras, which are the dialect's, so a conflicting
@@ -121,8 +123,11 @@ const FLAGS = {
   session: { type: "string" },
   text: { type: "string" },
   compact: { type: "boolean" },
+  turns: { type: "boolean" },
   version: { type: "boolean" },
 } as const;
+// What `--turns` prints after each turn it took, the line a driver waits for.
+const TURN_DONE = "done";
 
 type Flags = ReturnType<typeof parseArgs<{ options: typeof FLAGS }>>["values"];
 
@@ -137,6 +142,9 @@ export interface ScriptRun {
   readonly model: string | undefined;
   readonly workspace: string;
   readonly version: string;
+
+  /** What every request of the run carries on the wire beyond the assembly: the turns mode's field, else nothing. */
+  readonly wire: JsonObject;
 }
 
 /** What one post came back with: the status, and the text of the reply. */
@@ -414,27 +422,54 @@ function withModel(document: AtifTrajectory, model: string): AtifTrajectory {
   };
 }
 
+/** An invocation: the run less its turn, and the turn, or `stdin` for one text per line until the input ends. */
+interface Invocation {
+  readonly run: Omit<ScriptRun, "turn">;
+  readonly turns: Turn | "stdin";
+}
+
+// A turn under `--turns` is one line holding the text JSON-encoded, so a text with newlines stays one turn; a line
+// that is not a JSON string is refused by name.
+function turnTextOf(line: string): string {
+  const text: unknown = JSON.parse(line);
+  if (typeof text !== "string") {
+    throw new Error(`--turns reads one JSON string per line, not ${line}`);
+  }
+
+  return text;
+}
+
+// What one process's requests carry on the wire that a resume's do not, so the two tell apart in a capture.
+const TURNS_WIRE: JsonObject = { metadata: { user_id: TURNS_MODE } };
+
 function parseRun(
-  { session, text, compact }: Flags,
+  { session, text, compact, turns }: Flags,
   env: Readonly<Record<string, string | undefined>>,
   workspace: string,
   version: string,
-): ScriptRun {
+): Invocation {
   if (session === undefined || session === "" || text === "") throw new Error(USAGE);
-  if ((text === undefined) === (compact !== true)) throw new Error(USAGE);
+  const modes = [text !== undefined, compact === true, turns === true].filter(Boolean);
+  if (modes.length !== 1) throw new Error(USAGE);
 
   const endpoint = env[ENDPOINT_VAR];
   if (endpoint === undefined || endpoint === "") throw new Error(`${ENDPOINT_VAR} is unset`);
 
   const model = env[MODEL_VAR];
+  let turn: Invocation["turns"] = "stdin";
+  if (text !== undefined) turn = { type: "user", text };
+  else if (compact === true) turn = { type: "compact" };
 
   return {
-    session,
-    turn: text === undefined ? { type: "compact" } : { type: "user", text },
-    endpoint,
-    model: model === "" ? undefined : model,
-    workspace,
-    version,
+    run: {
+      session,
+      endpoint,
+      model: model === "" ? undefined : model,
+      workspace,
+      version,
+      wire: turn === "stdin" ? TURNS_WIRE : {},
+    },
+    turns: turn,
   };
 }
 
@@ -462,14 +497,14 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
 
   let reply = await post(
     run.endpoint,
-    anthropic.render(requestOf(document, framing, run.turn, model)),
+    anthropic.render(requestOf(document, framing, run.turn, model, run.wire)),
     send,
   );
   document = withSteps(document, turnSteps(run.turn, reply, run.workspace));
   while (run.turn.type === "user" && reply.stop === TOOL_USE_STOP) {
     reply = await post(
       run.endpoint,
-      anthropic.render(requestOf(document, framing, undefined, model)),
+      anthropic.render(requestOf(document, framing, undefined, model, run.wire)),
       send,
     );
     document = withSteps(document, [agentStep(reply, run.workspace)]);
@@ -483,9 +518,10 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
 /**
  * The script's entry: one invocation read off `argv`, `env`, and the working directory; `--version` prints the
  * version this program runs as, the shipped one by default, the fetched one when a launcher says so; `send` is
- * the transport, the script's own unless a test double passes another.
+ * the transport, the script's own unless a test double passes another; `--turns` takes one user text per line of
+ * stdin in one process, JSON-encoded, printing `done` after each, until the input ends.
  *
- * @throws {Error} the flags are not one session with either a text or a compaction, or `--version` beside them, or the endpoint is unset
+ * @throws {Error} the flags are not one session with one of a text, a compaction, or the turns, or `--version` beside them, or the endpoint is unset
  */
 export async function main(
   argv: readonly string[],
@@ -496,7 +532,12 @@ export async function main(
 ): Promise<void> {
   const { values } = parseArgs({ args: [...argv], options: FLAGS, strict: true });
   if (values.version === true) {
-    if (values.session !== undefined || values.text !== undefined || values.compact !== undefined) {
+    if (
+      values.session !== undefined ||
+      values.text !== undefined ||
+      values.compact !== undefined ||
+      values.turns !== undefined
+    ) {
       throw new Error(USAGE);
     }
 
@@ -504,7 +545,16 @@ export async function main(
     return;
   }
 
-  await runScript(parseRun(values, env, cwd, version), send);
+  const { run, turns } = parseRun(values, env, cwd, version);
+  if (turns !== "stdin") {
+    await runScript({ ...run, turn: turns }, send);
+    return;
+  }
+
+  for await (const line of lines(process.stdin)) {
+    await runScript({ ...run, turn: { type: "user", text: turnTextOf(line) } }, send);
+    process.stdout.write(`${TURN_DONE}\n`);
+  }
 }
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {

@@ -34,6 +34,9 @@ import type {
   InsideRecorder,
   InsideResult,
   PickedSandboxOptions,
+  ProcessRun,
+  ProcessRunInput,
+  ProcessTurn,
   RunInput,
   SandboxOptions,
   SandboxPaths,
@@ -87,6 +90,9 @@ export interface Sandbox extends SandboxPaths, AsyncDisposable {
 
   /** Take one turn inside the fence; a session the plug-in wrote under `home` is what it continues. */
   run(input: RunInput): Promise<SandboxRun>;
+
+  /** Drive one process of the plug-in's continuous run through every segment inside the fence, on a session that holds nothing yet. */
+  drive(input: ProcessRunInput): Promise<ProcessRun>;
 }
 
 // The npm package `dir` sits in, by path alone: the innermost node_modules entry above it, scoped or not. Nothing
@@ -193,14 +199,38 @@ function parseSlots(value: unknown): SlotReading | undefined {
   return isSlotReading(value) ? value : undefined;
 }
 
+// A process run's turns as the result file carries them; none where the run took one turn; a malformed list is no result.
+function parseTurns(value: unknown): readonly ProcessTurn[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return null;
+
+  const turns: ProcessTurn[] = [];
+  for (const turn of value) {
+    if (
+      !isJsonObject(turn) ||
+      typeof turn.calls !== "number" ||
+      typeof turn.sessionHome !== "string"
+    ) {
+      return null;
+    }
+    turns.push({ calls: turn.calls, sessionHome: turn.sessionHome });
+  }
+
+  return turns;
+}
+
 function parseResult(value: unknown): InsideResult | undefined {
   if (!isJsonObject(value) || typeof value.os !== "string") return undefined;
 
   const { outcome, os, failure } = value;
   const recorder = parseRecorder(value.recorder);
   const slots = parseSlots(value.slots);
+  const turns = parseTurns(value.turns);
+  if (turns === null) return undefined;
+
+  const onRecord = turns === undefined ? {} : { turns };
   if (outcome === "ran" && recorder !== undefined && slots !== undefined && failure === undefined) {
-    return { outcome, os, recorder, slots };
+    return { outcome, os, recorder, slots, ...onRecord };
   }
 
   if (
@@ -209,7 +239,7 @@ function parseResult(value: unknown): InsideResult | undefined {
     slots !== undefined &&
     typeof failure === "string"
   ) {
-    return { outcome, os, recorder, failure, slots };
+    return { outcome, os, recorder, failure, slots, ...onRecord };
   }
 
   if (outcome === "refused" && value.recorder === undefined && typeof failure === "string") {
@@ -287,9 +317,9 @@ async function runOnce(
   backend: FenceBackend,
   paths: SandboxPaths,
   runDir: string,
-  input: RunInput,
+  input: RunInput | ProcessRunInput,
   callsBefore: number,
-): Promise<SandboxRun> {
+): Promise<SandboxRun & { readonly turns?: readonly ProcessTurn[] }> {
   const mounts = mountsFor(paths.root, paths.runtimeDir, options.binary);
   const inside: InsideInput = {
     harness: options.harness.name,
@@ -339,6 +369,7 @@ async function runOnce(
     stdout: collected.stdout,
     stderr: collected.stderr,
     requestsLog: result.recorder.log,
+    ...(result.turns === undefined ? {} : { turns: result.turns }),
   };
 }
 
@@ -384,25 +415,32 @@ async function openCanonicalSandbox(
   const kept = stack.move();
   let runs = 0;
   let calls = 0;
+  // Every run, a turn's or a process's, takes the next run directory; the recorder numbers every call it logs, so
+  // the next run's recorder continues from this run's.
+  const next = async (input: RunInput | ProcessRunInput) => {
+    runs += 1;
+    const run = await runOnce(
+      canonical,
+      picked.backend,
+      paths,
+      join(paths.root, RUNS_DIR, String(runs)),
+      input,
+      calls,
+    );
+    calls += run.calls.length;
+
+    return run;
+  };
 
   return {
     ...paths,
     fence: picked.backend.name,
     probes: picked.probes,
-    run: async (input) => {
-      runs += 1;
-      const run = await runOnce(
-        canonical,
-        picked.backend,
-        paths,
-        join(paths.root, RUNS_DIR, String(runs)),
-        input,
-        calls,
-      );
-      // The recorder numbers every call it logs, so the next run's recorder continues from this run's.
-      calls += run.calls.length;
+    run: (input) => next(input),
+    drive: async (input): Promise<ProcessRun> => {
+      const { turns, ...run } = await next(input);
 
-      return run;
+      return { ...run, turns: turns ?? [] };
     },
     [Symbol.asyncDispose]: () => kept.disposeAsync(),
   };

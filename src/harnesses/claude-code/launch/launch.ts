@@ -8,11 +8,18 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pick } from "es-toolkit";
-import { runCollected } from "../../../sandbox/process/util.ts";
+import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { hostPlatform, npmLaunch } from "../../contract/launch.ts";
-import type { CompactInput, EnvInput, ResumeInput, Roots } from "../../contract/records.ts";
+import type {
+  CompactInput,
+  ContinuousInput,
+  ContinuousProcess,
+  EnvInput,
+  ResumeInput,
+  Roots,
+} from "../../contract/records.ts";
 import { isDefaultLayout, unlimited } from "../../contract/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
 import { jsonFileOf } from "../request/settings.ts";
@@ -70,15 +77,25 @@ const MANAGED_SETTINGS_ROOTS: Readonly<Record<string, string>> = {
   win32: "C:\\Program Files\\ClaudeCode",
 };
 
-const HEADLESS_ARGS = [
+const PERMISSION_ARGS = [
   "-p",
   "--permission-mode",
   "bypassPermissions",
   "--permission-prompts",
   "none",
-  "--output-format",
-  "json",
 ];
+const HEADLESS_ARGS = [...PERMISSION_ARGS, "--output-format", "json"];
+// One headless process fed every turn: a user message per line of stream-json in, stream-json events out (which
+// --verbose unlocks), the turn done at its `result` event.
+const STREAM_ARGS = [
+  ...PERMISSION_ARGS,
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+];
+const RESULT_EVENT = "result";
 const EFFORT_FLAG = "--effort";
 const COMPACT_COMMAND = "/compact";
 const TOKENS_BEFORE_COMPACT = unlimited(95_000);
@@ -296,6 +313,46 @@ export async function resume(input: ResumeInput): Promise<void> {
 /** The harness's own compaction over the session: the slash command through a headless turn. */
 export async function compact(input: CompactInput): Promise<void> {
   await headless({ ...input, text: COMPACT_COMMAND });
+}
+
+// A stream-json event of the result kind, which closes a turn, read off a line; nothing for any other line (an
+// assistant event, a system event, text the binary prints).
+function resultEventOf(line: string): JsonObject | undefined {
+  try {
+    const event: unknown = JSON.parse(line);
+
+    return isJsonObject(event) && event.type === RESULT_EVENT ? event : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** One headless process started under the session id and fed every user turn as stream-json, as a person types them; the process the continuous history is measured on. */
+export async function continuous(input: ContinuousInput): Promise<ContinuousProcess> {
+  const child = driveLines([input.binary.path, ...STREAM_ARGS, SESSION_ID_FLAG, input.sessionId], {
+    cwd: input.workspace,
+    env: binaryEnvironment(input),
+  });
+
+  return {
+    // A turn the harness ended in an error result is no answered turn: the error is reported before the next
+    // is typed, the result's own text first.
+    async turn(text) {
+      const message = { type: "user", message: { role: "user", content: text } };
+      const line = await child.ask(
+        JSON.stringify(message),
+        (candidate) => resultEventOf(candidate) !== undefined,
+      );
+      const event = resultEventOf(line);
+      if (event?.is_error === true) {
+        throw new Error(
+          `${HARNESS_NAME}: the turn ended in an error result on session ${input.sessionId}: ${String(event.result ?? event.subtype ?? line)}`,
+        );
+      }
+    },
+    close: () => child.close(),
+    kill: () => child.kill(),
+  };
 }
 
 /** The reply before a compaction: the harness compacts on its command alone under no limit `env` configures. */

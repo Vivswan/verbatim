@@ -4,12 +4,14 @@
 // the outer process tells a run that stopped short from a fence that never launched it.
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { copyFile, mkdir } from "node:fs/promises";
 import { platform, release } from "node:os";
-import { resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Harness, SlotInputs } from "../../harnesses/contract/records.ts";
 import { harnessNamed } from "../../harnesses/contract/registry.ts";
 import { localDate, rulesOf, slotValues } from "../../profile/measure/slots.ts";
+import { readLog } from "../../recorder/log.ts";
 import { startRecorder } from "../../recorder/server.ts";
 import { messageOf } from "../../shared/error.ts";
 import { tempVariables } from "../../shared/temp.ts";
@@ -19,6 +21,8 @@ import type {
   InsideInput,
   InsideRecorder,
   InsideResult,
+  ProcessRunInput,
+  ProcessTurn,
   SandboxPaths,
   SlotReading,
 } from "./records.ts";
@@ -33,6 +37,8 @@ const TERMINAL = "dumb";
 // SHELL stays, so the harness reads the shell the caller's own run would, and the shell slot marks what it prints; a
 // harness that finds none names its own default, which a build would freeze.
 const MACHINE_VARIABLES = ["SHELL"] as const;
+// Where a process run copies the session's files after each turn, under the log directory, one folder per turn.
+const TURN_DIR = "turn";
 
 /** The environment the harness process starts from: the machine's PATH and SHELL, the sandbox's paths and temp directory with a fixed locale and terminal and the zone the outer process resolved, then the plug-in's own variables over them. */
 export function harnessEnvironment(
@@ -122,6 +128,59 @@ function replaceEnvironment(environment: Readonly<Record<string, string>>): void
   Object.assign(process.env, environment);
 }
 
+// A copy of the session's files as they stand, under `root` laid out as the harness home, so the plug-in's own
+// reader reads the session as it stood after a turn.
+async function copySession(
+  harness: Harness,
+  home: string,
+  sessionId: string,
+  root: string,
+): Promise<void> {
+  for (const file of harness.session.files(home, sessionId)) {
+    const target = join(root, relative(home, file));
+    await mkdir(dirname(target), { recursive: true });
+    await copyFile(file, target);
+  }
+}
+
+// One process fed every segment's text: a plug-in that declares no run cannot be asked for one. A turn answered
+// is on record before the next is typed, so a run that stops short keeps the turns it answered.
+async function driveProcess(
+  harness: Harness,
+  input: InsideInput,
+  run: ProcessRunInput,
+  log: string,
+  turns: ProcessTurn[],
+): Promise<void> {
+  const { continuousHistory } = harness;
+  if (!continuousHistory.derived) {
+    throw new Error(`${harness.name} declares no continuous run: ${continuousHistory.why}`);
+  }
+
+  const { home, userHome, workspace } = input.paths;
+  const { sessionId } = run;
+  const process = await continuousHistory.run({
+    binary: input.binary,
+    home,
+    userHome,
+    workspace,
+    sessionId,
+  });
+  try {
+    for (const [index, segment] of run.segments.entries()) {
+      await process.turn(segment.text);
+      const sessionHome = join(input.logDirectory, `${TURN_DIR}-${index + 1}`);
+      await copySession(harness, home, sessionId, sessionHome);
+      turns.push({ calls: (await readLog(log)).length, sessionHome });
+    }
+  } catch (error) {
+    // The process is ended at once on this path, nothing awaited of it: the turns' failure is the one kept.
+    await process.kill().catch(() => undefined);
+    throw error;
+  }
+  await process.close();
+}
+
 // The recorder is on record from the moment it starts, so a plug-in that throws after it leaves its log readable.
 async function drive(
   input: InsideInput,
@@ -130,16 +189,20 @@ async function drive(
 ): Promise<InsideResult> {
   const harness = harnessNamed(input.harness);
   const { home, userHome, workspace, tempDir, runtimeDir } = input.paths;
+  const { run } = input;
+  const scripted = "segments" in run ? run.segments.flatMap((segment) => segment.turns) : run.turns;
   await using recorder = await startRecorder({
     directory: input.logDirectory,
     harness: { name: input.harness, version: input.binary.version },
-    turns: input.run.turns,
+    turns: scripted,
     callsBefore: input.callsBefore,
   });
   const started: InsideRecorder = { url: recorder.url, log: recorder.log, check };
   let environment = harnessEnvironment(process.env, input.paths, {}, input.zone);
   let reading: SlotReading | undefined;
   let failure: string | undefined;
+  const turns: ProcessTurn[] = [];
+  const onRecord = "segments" in run ? { turns } : {};
 
   try {
     const env = await harness.launch.env({
@@ -151,23 +214,19 @@ async function drive(
       runtimeDir,
       model: input.model,
       ...(input.provider === undefined ? {} : { provider: input.provider }),
-      sessionId: input.run.sessionId,
+      sessionId: run.sessionId,
     });
     environment = harnessEnvironment(process.env, input.paths, env, input.zone);
     replaceEnvironment(environment);
     reading = readSlots(harness, input, environment, new Date());
 
-    const { turn, sessionId } = input.run;
     const binary = input.binary;
-    if (turn.type === "user") {
-      await harness.launch.resume({
-        binary,
-        home,
-        userHome,
-        workspace,
-        sessionId,
-        text: turn.text,
-      });
+    const { sessionId } = run;
+    if ("segments" in run) {
+      await driveProcess(harness, input, run, recorder.log, turns);
+    } else if (run.turn.type === "user") {
+      const text = run.turn.text;
+      await harness.launch.resume({ binary, home, userHome, workspace, sessionId, text });
     } else {
       await harness.launch.compact({ binary, home, userHome, workspace, sessionId });
     }
@@ -182,9 +241,11 @@ async function drive(
     environment,
     recorder.firstScripted,
   );
-  if (failure !== undefined) return { outcome: "stopped", os, recorder: started, failure, slots };
+  if (failure !== undefined) {
+    return { outcome: "stopped", os, recorder: started, failure, slots, ...onRecord };
+  }
 
-  return { outcome: "ran", os, recorder: started, slots };
+  return { outcome: "ran", os, recorder: started, slots, ...onRecord };
 }
 
 /**

@@ -4,6 +4,7 @@ import type { Harness } from "../../contract/records.ts";
 import {
   binary,
   compact,
+  continuous,
   env,
   fetchBinary,
   latest,
@@ -14,7 +15,7 @@ import {
 import { PROBE } from "../launch/probe.ts";
 import { shellRule } from "../launch/shell.ts";
 import { suite } from "../launch/suite.ts";
-import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
+import { deriveRequest, historyOf, placementPaths, slotSite } from "../request/derive.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
@@ -63,5 +64,6 @@ export const harness: Harness = {
   ],
   slotSite,
   unstableSpan,
+  continuousHistory: { derived: true, run: continuous, history: historyOf },
   deriveRequest,
 };

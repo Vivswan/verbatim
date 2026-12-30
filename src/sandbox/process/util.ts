@@ -57,6 +57,31 @@ export interface CollectOptions {
 type SpawnOutcome = Result<typeof COLLECT_OPTIONS> | SyncResult<typeof COLLECT_OPTIONS>;
 
 /**
+ * A child spoken to one line at a time, as a harness reads a person's turns in headless: a line in on its stdin,
+ * its lines out read as they come. `ask` writes `line` (its newline added) and resolves with the first line out that
+ * `answered` accepts after it; `close` ends the input and resolves once the child exited 0. Either rejects naming
+ * the exit and what the child wrote to stderr when it ends first, or ends otherwise than 0.
+ */
+export interface LineDriven {
+  /** Writes `line` and resolves with the first stdout line `answered` takes; a child that ends first, or an `answered` that throws, ends the child and rejects; a line asked after `close` or `kill` rejects up front. */
+  ask(line: string, answered: (line: string) => boolean): Promise<string>;
+  /** Ends the child's input and waits for it to exit on its own within `closeWithin`; rejects where it had to end the child (the bound, or the collector's timeout), whatever the exit, and where the exit was other than 0. */
+  close(): Promise<void>;
+  /** Ends the child at once (SIGTERM, then SIGKILL after execa's delay) for a caller whose own work failed and awaits nothing of it; never rejects. */
+  kill(): Promise<void>;
+}
+
+/** `driveLines`' options: the collector's, and how long a closed child may take to exit on its own. */
+export interface DriveOptions extends CollectOptions {
+  /** Milliseconds a child whose input ended may take to exit before it is ended; ten seconds when absent. */
+  readonly closeWithin?: number;
+}
+
+// A harness that has written its last turn exits on its input's end within moments; one that ignores the end is
+// ended, since a close that waits on it would hold the caller for good.
+const CLOSE_WITHIN_MS = 10_000;
+
+/**
  * The directory holding package.json, whether this module runs from src/ or from the dist/ bundle.
  *
  * @throws {Error} no package.json sits above this module
@@ -196,6 +221,103 @@ export async function runCollected(
     if (options.ownGroup === true) stopGroup(child);
     writer[Symbol.dispose]();
   }
+}
+
+/**
+ * Start `argv` as a line-driven child (LineDriven): stdout is read line by line as it comes and never buffered
+ * whole, stderr is kept for a failure's message, and the writer and the group are held as `runCollected` holds them
+ * until the child has ended, on every path: a close, a kill, an ask the child ended under or one that threw. A
+ * command that could not be spawned surfaces as execa's own error, the rejection of the first `ask` or `close`.
+ *
+ * @throws {Error} `argv` is empty
+ */
+export function driveLines(argv: readonly string[], options: DriveOptions): LineDriven {
+  const [command, args] = argvOf(argv, "driveLines");
+  const child = execa(command, args, {
+    ...spawnOptions(options),
+    stdin: "pipe",
+    buffer: { stdout: false, stderr: true },
+    killDescendants: options.ownGroup === true,
+  });
+  const writer = rootWriter(child);
+  // execa's own line iteration over stdout, as it comes.
+  const out = child.iterable({ from: "stdout" })[Symbol.asyncIterator]();
+  let released = false;
+  // Set once the input ended or the child was ended: no line is asked of it after, and none written to it.
+  let ending = false;
+  // Set where close had to end a child still running at the bound: no exit code makes that close clean.
+  let endedAtBound = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    if (options.ownGroup === true) stopGroup(child);
+    writer[Symbol.dispose]();
+  };
+  // The child's end, the writer and the group released with it; a child that never ran is execa's own error.
+  const exited = async (): Promise<Result> => {
+    try {
+      const result = await child;
+      if (neverRan(result)) throw result;
+
+      return result;
+    } finally {
+      release();
+    }
+  };
+  // The child's end as a failure names what it wrote: the exit code or the signal, then its stderr.
+  const failure = (result: Result, what: string): Error => {
+    const exit = result.signal ?? String(result.exitCode ?? -1);
+    const stderr = String(result.stderr ?? "").trim();
+
+    return new Error(`${command} ${what}: exit ${exit}${stderr === "" ? "" : `: ${stderr}`}`);
+  };
+  const kill = async (): Promise<void> => {
+    ending = true;
+    child.kill();
+    await exited().catch(() => undefined);
+  };
+
+  return {
+    async ask(line, answered) {
+      if (ending) throw new Error(`${command}: a line asked after its input ended`);
+      try {
+        child.stdin?.write(`${line}\n`);
+        for (;;) {
+          const next = await out.next();
+          if (next.done) throw failure(await exited(), "ended before answering a line");
+          if (answered(next.value)) return next.value;
+        }
+      } catch (error) {
+        if (!released) await kill();
+        throw error;
+      }
+    },
+    async close() {
+      ending = true;
+      child.stdin?.end();
+      const within = options.closeWithin ?? CLOSE_WITHIN_MS;
+      // A child that exited before the bound, its promise not yet settled, is not ended: node has its exit by then.
+      const bound = setTimeout(() => {
+        const { exitCode, signalCode } = child.nodeChildProcess;
+        if (exitCode !== null || signalCode !== null) return;
+        endedAtBound = true;
+        child.kill();
+      }, within);
+      try {
+        const result = await exited();
+        if (endedAtBound || result.timedOut) {
+          throw failure(
+            result,
+            `did not exit on its input's end within ${within} ms and was ended`,
+          );
+        }
+        if (result.exitCode !== 0) throw failure(result, "ended otherwise than 0");
+      } finally {
+        clearTimeout(bound);
+      }
+    },
+    kill,
+  };
 }
 
 /**

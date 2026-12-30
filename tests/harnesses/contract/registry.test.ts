@@ -37,6 +37,7 @@ import { messageOf } from "../../../src/shared/error.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
 import { authoredProfilePaths } from "../../helpers/profile/fixtures.ts";
 import {
+  gapRows,
   gapsPagePath,
   gapsPagesUnder,
   gatedModels,
@@ -614,4 +615,27 @@ test("the controls: a malformed path, a path outside the live request, a repeate
     "rowless: GAPS.md rowless has 0 - `home-owned` rows under ### settled, not one",
     "pageless: no gaps/pageless.md",
   ]);
+});
+
+// Every plug-in says how it meets the continuous history (the derived request's two histories): its GAPS.md
+// section carries one `continuous-history` row, under settled where its derive composes that history and under
+// unverified where it refuses with its why; a plug-in that flips `continuousHistory` moves the row, and a new
+// plug-in without the row fails here before the end-to-end tier builds it.
+test("every plug-in's GAPS.md section carries one continuous-history row, under settled where it derives the history and under unverified where it refuses", () => {
+  const placed = HARNESSES.map((plugin) => {
+    const own = plugin.continuousHistory.derived ? "settled" : "unverified";
+    const other = plugin.continuousHistory.derived ? "unverified" : "settled";
+    const where = [own, other].filter((list) =>
+      gapRows(plugin.name, list).has("continuous-history"),
+    );
+
+    return `${plugin.name}: under ${where.join(" and ") || "no list"}`;
+  });
+
+  expect(placed).toEqual(
+    HARNESSES.map(
+      (plugin) =>
+        `${plugin.name}: under ${plugin.continuousHistory.derived ? "settled" : "unverified"}`,
+    ),
+  );
 });

@@ -16,9 +16,12 @@
 // announces what the session's rows have not, a piece per row: the model piece under another string, the deferred
 // names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder,
 // and withdraws a listed deferred tool or agent type the placement lacks; where the placement changed since the
-// rows were written, a continuing turn announces the environment update,
-// the date line, and the instruction files re-read, and a turn after the process ended names the background agents
-// it never heard back from. Every message names the step it renders, the turn, or the
+// rows were written, a continuing turn announces the environment update, the date line, and the instruction files
+// re-read, and a turn after the process ended names the background agents it never heard back from. Steps the
+// harness never wrote are met as the history says: resumed, the harness opens the written session at the turn, which
+// carries the opening's pieces; continuous, one process opened at the first step, whose turn carries those pieces,
+// each later person's turn and each batch of results the budget where the string draws one and the task reminder
+// where due, and the turn one more turn of it. Every message names the step it renders, the turn, or the
 // block the harness puts in; the
 // reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for. The
 // placement's settings files move the request where a capture measured them (the effort variable and its cap, the
@@ -28,8 +31,8 @@
 
 import { resolve } from "node:path";
 import { difference, partition, union, uniqBy } from "es-toolkit";
-import { rootTrajectory } from "../../../atif/document/model.ts";
-import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
+import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type {
   LiveRequest,
   LiveRequests,
@@ -41,6 +44,7 @@ import type {
 import { anthropic } from "../../../request/anthropic.ts";
 import {
   type Head,
+  type History,
   type Injected,
   type Origin,
   type PartOrigin,
@@ -62,10 +66,9 @@ import {
 } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
 import { type FileRows, mainFileRows } from "../session/write.ts";
-import { responseBlocks } from "../store/parts.ts";
 import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/retained.ts";
 import { lastRowEffort } from "../store/rows.ts";
-import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
+import { strings } from "../store/tasks.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
 import {
   AGENT_TOOL,
@@ -99,6 +102,18 @@ import {
   withAttribution,
   withLaunchLines,
 } from "./blocks.ts";
+import {
+  answersCalls,
+  exemplarsOf,
+  type Opened,
+  refuseCompactedHistory,
+  refuseTaskWithoutText,
+  returnedBlockOf,
+  returnedResultOf,
+  rowsAfterResponse,
+  taskTextAt,
+  withResumedWayOut,
+} from "./continuous.ts";
 import {
   isMcpName,
   MCP_PREFIX,
@@ -144,7 +159,9 @@ import {
   type ComposedMessage,
   composeMessages,
   effectiveEffort,
+  type HistoryComposition,
   type HistoryFacts,
+  type HistoryPlace,
   isPersonsTurn,
   type Layout,
   layoutOf,
@@ -257,12 +274,17 @@ const SLOT_LABELS: Partial<Record<SlotName, string>> = {
 // The pieces a turn carries on its own at the opening and after the harness's compaction, the note before the date.
 const TURN_PIECE_KINDS: ReadonlySet<PieceKind> = new Set(["autoMode", "date"]);
 
-// The task reminder the harness adds at a prompt once this many assistant rows stand since the latest of the
-// session's start, its own compaction, the last reminder, or the last task call (GAPS `task-reminder`); the probe
-// draws it on its second turn under a model whose task tools are on, and from there the derive takes its text.
+// The task reminder the harness adds at a prompt, and after a batch of results, once this many assistant rows
+// stand since the latest of the session's start, its own compaction, the last reminder, or the last task call
+// (GAPS `task-reminder`); the probe draws it on its second turn under a model whose task tools are on, and from
+// there the derive takes its text.
 const TASK_OPENING = "The task tools haven't been used recently";
 
 const TASK_REMINDER_ROWS = 10;
+
+// The budget's value in its piece: a person's turn carries the full budget, the profile's own, and the rows after
+// a batch of results that budget less the response's input and output tokens (GAPS `token-budget`).
+const BUDGET_VALUE = /^(<total_tokens>)(\d+)( tokens left<\/total_tokens>)/;
 
 // The task tools the harness lists among the deferred tools once a settings file turns them on under a model that
 // has them off: the four names join the list in code-unit order (measured once under claude-fable-5-1).
@@ -348,7 +370,9 @@ interface SystemPiece {
 /**
  * What a turn's items are composed from: the turn, how the harness meets it, the document and its main trajectory,
  * the profile's bodies, the opening's pieces with the deferred listing the settings leave, the added own tools, the
- * placement, and the settings read from it.
+ * placement, and the settings read from it. `opened` says where the harness met the steps (the process's body
+ * standing as the turn's under the continuous history), and `fires` where the task reminder fires in a history one
+ * process wrote.
  */
 interface TurnInputs {
   readonly turn: Turn;
@@ -356,6 +380,7 @@ interface TurnInputs {
   readonly model: string;
   readonly document: SessionDocument;
   readonly trajectory: TrajectoryWithSteps;
+  readonly opened: Opened;
   readonly exemplars: LiveRequests;
   readonly placement: Placement;
   readonly slots: SlotValues;
@@ -375,6 +400,14 @@ interface TurnInputs {
 
   /** The session's own file as the write lays it, which the harness reads back on resume. */
   readonly written: readonly StoreRow[];
+  readonly fires: TaskFires;
+}
+
+/** Where the task reminder fires in a history one process wrote (at a person's turn, after a response's results, by step index), and whether it is due at the turn. */
+interface TaskFires {
+  readonly turns: ReadonlySet<number>;
+  readonly results: ReadonlySet<number>;
+  readonly turn: boolean;
 }
 
 /** The listed deferred tools the placement lacks, as the harness withdraws them: the MCP names, which lead the block, and the built-in names, each group in code-unit order. */
@@ -449,6 +482,19 @@ const NOTHING_RESUMED: Resumed = {
   date: undefined,
   instructions: { notice: undefined, memory: undefined },
   agents: [],
+};
+
+// One process from the first step listed everything at that step, so a later turn of it announces nothing.
+const NOTHING_ANNOUNCED: Announced = {
+  model: false,
+  deferred: [],
+  withdrawnTools: { mcp: [], builtIn: [] },
+  withdrawnAgents: [],
+  removedServerTools: [],
+  agents: false,
+  skills: undefined,
+  autoMode: false,
+  attribution: "none",
 };
 
 // A session in auto mode, by its rows: a user row's `permissionMode`, or the auto-mode note row with its `bypass`
@@ -779,13 +825,30 @@ function systemPieces(text: string): SystemPiece[] {
   return head === "" ? pieces : [{ kind: "head", text: head.replace(/\n\n$/, "") }, ...pieces];
 }
 
+// Where the harness met the steps: a session it wrote by its rows; one it never wrote at the turn under the resumed
+// history, at the first step under the continuous one, where a compaction step refuses (`refuseCompactedHistory`).
+function openedAt(trajectory: TrajectoryWithSteps, history: History): Opened {
+  if (harnessOpened(trajectory)) return "rows";
+  if (history !== "continuous") return "turn";
+  refuseCompactedHistory(trajectory);
+
+  return "first-step";
+}
+
+/** The history the derive composes `document` under: the asked one, or the resumed one for a session the harness wrote, whose rows record how it met every step. */
+export function historyOf(document: SessionDocument, asked: History): History {
+  return harnessOpened(rootTrajectory(document.trajectory)) ? "resumed" : asked;
+}
+
 // The harness opens a session it has not written with the context pieces and the turn's reminders; the first turn
 // of the person's after a compaction of its own gets the turn's reminders again, the context pieces standing in the
-// rows the compaction wrote; one more turn on a session it wrote gets neither.
-function situationOf(trajectory: TrajectoryWithSteps): Situation {
-  if (!harnessOpened(trajectory)) return "opening";
+// rows the compaction wrote; one more turn on a session it wrote gets neither. One process opened at the first
+// step meets the turn as one more turn, or as its opening when no person's turn stands yet.
+function situationOf(trajectory: TrajectoryWithSteps, opened: Opened): Situation {
+  if (opened === "turn") return "opening";
 
   const { steps } = trajectory;
+  if (opened === "first-step" && !steps.some(isPersonsTurn)) return "opening";
   const since = sinceCompaction(steps);
   if (since.length === steps.length) return "continuing";
 
@@ -866,42 +929,57 @@ function taskReminderText(messages: readonly WireMessage[]): string | undefined 
   return undefined;
 }
 
-// Whether the task reminder is due at the next prompt: the assistant rows (one per block) since the latest of the
-// session's start, a compaction boundary (the harness's own or one verbatim wrote, measured alike), the last
-// reminder, or the last task call (that call's row excluded, the blocks after it counted) reach the count.
-function taskReminderDue(
+// Where the task reminder fires: the assistant rows (one per block) since the latest of the session's start, a
+// compaction boundary (the harness's own or one verbatim wrote, measured alike), the last reminder, or the last
+// task call (that call's row excluded, the blocks after it counted) reach the count at a prompt or after a batch
+// of results. In a history one process wrote (`inHistory`) the derive's own reminders stand where the harness's
+// rows would, each restarting the count; otherwise the rows alone do, and only the turn is asked.
+function taskFiresOf(
   trajectory: TrajectoryWithSteps,
   blobs: SessionDocument["blobs"],
-): boolean {
+  inHistory: boolean,
+): TaskFires {
+  const turns = new Set<number>();
+  const results = new Set<number>();
   let rows = 0;
-  for (const step of trajectory.steps) {
-    const row = recordOf(step)?.entries[0]?.row;
-    const resets =
-      step.compaction !== undefined ||
-      (row?.type === "attachment" &&
-        isJsonObject(row.attachment) &&
-        row.attachment.type === TASK_KIND);
-    if (resets) {
+  for (const [index, step] of trajectory.steps.entries()) {
+    if (restartsTaskCount(step)) {
       rows = 0;
       continue;
     }
+    const row = recordOf(step)?.entries[0]?.row;
     // The harness's own response row (GAPS synthetic-row) is one assistant row of the file, as the reminder's
     // count reads the file; whether the harness counts it is unmeasured.
     if (row !== undefined && rowKindOf(row) === SYNTHETIC_KIND) {
       rows += 1;
       continue;
     }
+    if (inHistory && isPersonsTurn(step) && rows >= TASK_REMINDER_ROWS) {
+      turns.add(index);
+      rows = 0;
+    }
     if (step.source !== "agent") continue;
 
-    const blocks = responseBlocks(step, blobs);
-    const lastTask = blocks.findLastIndex(
-      (block) =>
-        block.type === "tool_use" && typeof block.name === "string" && TASK_TOOLS.has(block.name),
-    );
-    rows = lastTask === -1 ? rows + blocks.length : blocks.length - lastTask - 1;
+    rows = rowsAfterResponse(rows, step, blobs);
+    if (inHistory && answersCalls(step) && rows >= TASK_REMINDER_ROWS) {
+      results.add(index);
+      rows = 0;
+    }
   }
 
-  return rows >= TASK_REMINDER_ROWS;
+  return { turns, results, turn: rows >= TASK_REMINDER_ROWS };
+}
+
+// A compaction boundary, or the harness's own task reminder row, restarts the count.
+function restartsTaskCount(step: Step): boolean {
+  const row = recordOf(step)?.entries[0]?.row;
+
+  return (
+    step.compaction !== undefined ||
+    (row?.type === "attachment" &&
+      isJsonObject(row.attachment) &&
+      row.attachment.type === TASK_KIND)
+  );
 }
 
 function asBlocks(pieces: readonly SystemPiece[]): Block[] {
@@ -1321,14 +1399,16 @@ function refuseWorkflowsUnmeasured(
   }
 }
 
-// The settings whose effect at this turn no capture measured refuse by file before anything is composed.
+// The settings whose effect at this turn no capture measured refuse by file before anything is composed. One
+// process opened at the first step opened under these settings, so its later turn is judged as an opening.
 function refuseUnmeasured(
   settings: RequestSettings,
   situation: Situation,
+  opened: Opened,
   turn: Turn,
   deferred: DeferredListing,
 ): void {
-  const later = situation !== "opening" || turn.type === "compact";
+  const later = (situation !== "opening" && opened !== "first-step") || turn.type === "compact";
   refuseDenyUnmeasured(settings, later, deferred);
   refuseSwitchesUnmeasured(settings, later, turn, deferred);
   refuseWorkflowsUnmeasured(settings, situation, turn, deferred);
@@ -1402,10 +1482,10 @@ function compactionAttachments(
 // and the git status before the prompt and the turn's own pieces after it, the date and the auto-mode note where the
 // model draws one (the e2e's written members), nothing on one it wrote.
 function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
-  const { turn, situation, document, trajectory, exemplars, messages, placement } = inputs;
-  const { settings, pieces, deferred } = inputs;
+  const { turn, situation, trajectory, exemplars, messages, placement, opened } = inputs;
+  const { settings, pieces, deferred, fires } = inputs;
 
-  refuseUnmeasured(settings, situation, turn, deferred);
+  refuseUnmeasured(settings, situation, opened, turn, deferred);
 
   if (turn.type === "compact") {
     return {
@@ -1419,22 +1499,20 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
   // the second case the reminder fires with a text this profile never drew, so a due one is refused by that file.
   const text = taskReminderText(messages);
   const todo = settings.todoTools;
-  const due =
-    (text !== undefined || todo !== undefined) && taskReminderDue(trajectory, document.blobs);
-  if (due && text === undefined && todo !== undefined) {
-    throw new Error(
-      `${refusedBy(todo)}, and the task reminder is due at this turn with a text the profile never drew (GAPS task-reminder); run with --live`,
-    );
-  }
+  const due = (text !== undefined || todo !== undefined) && fires.turn;
+  if (due && text === undefined && todo !== undefined) refuseTaskWithoutText(todo, "at this turn");
 
-  // With tasks on file the list follows the reminder's text (GAPS `task-list`).
   const task =
-    due && text !== undefined ? `${text}${taskList(replayTasks(trajectory))}` : undefined;
-
+    due && text !== undefined ? taskTextAt(trajectory, text, trajectory.steps.length) : undefined;
   const agents = placementAgentListing(pieces, placement);
   // The opening's user-side reminders as the settings leave them, read once for the announcement and the rows.
   const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
-  const announced = turnAnnouncement(inputs, reminders, agents.types);
+  // One process opened at the first step announces nothing at a later turn: it listed everything there, and its
+  // placement never moved.
+  const announced =
+    opened === "first-step" && situation !== "opening"
+      ? NOTHING_ANNOUNCED
+      : turnAnnouncement(inputs, reminders, agents.types);
 
   const launch: LaunchEnvironment = {
     worktree: inputs.slots.worktree === "true",
@@ -1443,7 +1521,8 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
 
   // The background agents' notification is the row the harness queues right before the text, after every reminder
   // and a reopening's command rows (fenced resumes under fable, GAPS `resume-announcements`); `#withTurn` seams it.
-  const resumed = resumedOf(inputs);
+  // One process from the first step resumes nothing.
+  const resumed = inputs.opened === "first-step" ? NOTHING_RESUMED : resumedOf(inputs);
 
   return {
     kind: "user",
@@ -1465,6 +1544,116 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
           ? []
           : gitStatusRows(placement, inputs.slots, situation === "opening" ? "start" : "compacted"),
     }),
+  };
+}
+
+// The budget text after a response's results: the profile's full budget less the response's input and output
+// tokens (the cache counted in the input, as the reader sums it: 1200 and 40 left 14998760 under sonnet-4-5 and
+// fable at 2.1.353). A response without metrics has no value to give, and refuses.
+function budgetAfter(piece: SystemPiece, step: Step, stepId: number): string {
+  const input = step.metrics?.input_tokens;
+  const output = step.metrics?.output_tokens;
+  if (input === undefined || output === undefined) {
+    throw new Error(
+      `step ${stepId}'s response carries no input and output token metrics, so the budget the rows after its results carry under the continuous history (the full budget less the two, GAPS token-budget) has no value; run under the resumed history`,
+    );
+  }
+
+  const used = input + output;
+  const match = BUDGET_VALUE.exec(piece.text);
+  if (match === null) {
+    throw new Error(
+      `the profile's budget piece does not open as <total_tokens>N tokens left</total_tokens>, so the budget after a batch of results cannot be computed (GAPS token-budget); run under the resumed history`,
+    );
+  }
+
+  const [, open, full, close] = match;
+  if (used > Number(full)) {
+    throw new Error(
+      `step ${stepId}'s response used ${used} tokens, past the ${full} the profile's budget opens with, so the budget after its results has no count (GAPS token-budget); run under the resumed history`,
+    );
+  }
+
+  return `${open}${Number(full) - used}${close}${piece.text.slice(match[0].length)}`;
+}
+
+// The rows after a response's results in a history one process wrote: the task reminder where it fired there,
+// then the budget less the response's usage, each where the string draws it.
+function resultRowsAt(
+  inputs: TurnInputs,
+  budget: SystemPiece | undefined,
+  task: string | undefined,
+  place: HistoryPlace,
+): TurnAttachment[] {
+  const taskRows =
+    task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
+  if (budget === undefined) return taskRows;
+
+  const text = budgetAfter(budget, place.step, stepIdAt(inputs.trajectory, place.index));
+
+  return [...taskRows, ...rowsOn("system", [{ type: TEXT, text }], BUDGET_KIND)];
+}
+
+// The rows one process from the first step wrote at each place of the history (GAPS `continuous-history`): at the
+// first person's turn the opening's rows, as the turn gets them on a session verbatim wrote; at a later person's
+// turn what one more turn carries (the task reminder where due, the budget); after a response's results the task
+// reminder where due and the budget less that response's usage, each where the string draws it.
+function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachment[] {
+  const { trajectory, messages, pieces, deferred, placement, fires, settings } = inputs;
+  const first = trajectory.steps.findIndex(isPersonsTurn);
+  const text = taskReminderText(messages);
+  const budget = pieces.find((piece) => piece.kind === "budget");
+  const agents = placementAgentListing(pieces, placement);
+  const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
+  const launch: LaunchEnvironment = {
+    worktree: inputs.slots.worktree === "true",
+    directories: settings.directories,
+  };
+  const turnPieces = (task: string | undefined, announced: Announced | undefined): TurnPieces => ({
+    task,
+    listing: deferred.listing,
+    agents,
+    announced,
+    resumed: NOTHING_RESUMED,
+    launch,
+    reminders,
+    hiddenSkills: settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL],
+    added: inputs.added,
+    // The git status row rides with the opening alone, so no git runs for a later row.
+    gitStatus: [],
+  });
+  // The reminder's text where it fired at the place, with the tasks on file there (GAPS `task-list`); a fire the
+  // profile has no text for under a settings file's switch refuses, as at the turn.
+  const taskAt = ({ index, at }: HistoryPlace): string | undefined => {
+    const fired = at === "turn" ? fires.turns.has(index) : fires.results.has(index);
+    if (!fired) return undefined;
+    if (text === undefined) {
+      if (settings.todoTools !== undefined) {
+        const stepId = stepIdAt(trajectory, index);
+        refuseTaskWithoutText(
+          settings.todoTools,
+          at === "turn" ? `at step ${stepId}'s turn` : `after step ${stepId}'s results`,
+        );
+      }
+
+      return undefined;
+    }
+
+    return taskTextAt(trajectory, text, at === "turn" ? index : index + 1);
+  };
+
+  return (place) => {
+    if (place.at === "results") return resultRowsAt(inputs, budget, taskAt(place), place);
+    if (place.index === first) {
+      return openingAttachments("opening", pieces, placement, turnPieces(undefined, undefined));
+    }
+
+    return openingAttachments(
+      "continuing",
+      pieces,
+      placement,
+      turnPieces(taskAt(place), NOTHING_ANNOUNCED),
+    );
   };
 }
 
@@ -1798,20 +1987,35 @@ function withOwnControl(
   return { shaped: { ...body, [CONTROL_KEY]: { ...own, effort: effort.body } }, controls };
 }
 
+// How the history's rows are composed: from the harness's own rows, or, where one process opened at the first
+// step, from the rows that process would have written at each place, its returned blocks and results as the
+// process body spells them.
+function compositionOf(inputs: TurnInputs): HistoryComposition {
+  if (inputs.opened !== "first-step") return { kind: "rows" };
+  const { messages } = inputs;
+
+  return {
+    kind: "process",
+    rowsAt: historyRowsOf(inputs),
+    returned: returnedBlockOf(messages),
+    result: returnedResultOf(messages),
+  };
+}
+
 /**
- * The request the harness would send next for `document`, at `turn`, placed in `placement`. `profile` arrives with
- * its slots filled by the profile module and was built under the model string the request names, so its turn body
- * carries the `model` the harness sends for that string, the layout the derive composes in, and the per-turn
- * control; `slots` holds the run's values, which a resume compares the session's rows against; an image's bytes
- * come from the document's blobs.
+ * The request the harness would send next for `document`, at `turn`, placed in `placement`, the steps the
+ * harness never wrote met as `history` says. `profile` arrives with its slots filled by the profile module and was
+ * built under the model string the request names, so its turn body carries the `model` the harness sends for that
+ * string, the layout the derive composes in, and the per-turn control; `slots` holds the run's values, which a
+ * resume compares the session's rows against; an image's bytes come from the document's blobs.
  *
  * @throws {Error} no main trajectory, a compaction request with no prompt, an image naming a blob the document lacks,
  *   rows recording auto mode, a snapshot or deferred-tool row refused by name (a tool it lacks with tool search
  *   off, on a compaction turn, or under the reminders or wrapped-system-turns layout, and one the session also
  *   loaded through ToolSearch, among them), an MCP tool of a plugin's server or beside a loaded tool the listing
  *   lacks, a configured MCP server with no tool in the latest snapshot row or the deferred listing, a withdrawal
- *   with no listing to place it in or on the turn after the harness's own compaction, or a settings file out of
- *   shape or unmeasured
+ *   with no listing to place it in or on the turn after the harness's own compaction, a settings file out of
+ *   shape or unmeasured, or under the continuous history a compaction step or a response without metrics
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -1819,28 +2023,59 @@ export function deriveRequest(
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
+  history: History = "resumed",
+): Request {
+  if (history !== "continuous") {
+    return composeRequest(document, profile, turn, placement, slots, history);
+  }
+  try {
+    return composeRequest(document, profile, turn, placement, slots, history);
+  } catch (error) {
+    throw withResumedWayOut(error);
+  }
+}
+
+// What the metadata is rendered from: the placement, and the entrypoint the session records, else the body's.
+function metadataValuesOf(
+  main: TrajectoryWithSteps,
+  body: JsonObject,
+  placement: Placement,
+): Values {
+  return { placement, entrypoint: entrypointOf(main, entrypointOfBody(body) ?? "") };
+}
+
+// The live request of the turn's kind: the compaction's where the turn compacts and the profile holds one, else the
+// turn's.
+function liveExemplarOf(exemplars: LiveRequests, turn: Turn): LiveRequest {
+  return turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
+}
+
+function composeRequest(
+  document: SessionDocument,
+  profile: Profile,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues,
+  history: History,
 ): Request {
   const main = rootTrajectory(document.trajectory);
   refuseAutoMode(main);
 
   const written = mainFileRows(document, profile, placement);
   const answers = firstAnswers(written.rows);
+  const opened = openedAt(main, history);
+
   const settings = requestSettings(placement, profile.model);
   refuseUnrenderable(settings);
 
   const snapshot = snapshotOf(main, settings.mcpServers);
   refuseUnseenServers(settings.mcpServers, snapshot, main);
-  const exemplars = profile.request;
+  const exemplars = exemplarsOf(profile, opened, turn);
   // The live request of the turn's kind: its body is cloned below, and its head goes out as measured, less the
   // advanced-tool-use beta under a resume with tool search off (`headOf`).
-  const live =
-    turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
+  const live = liveExemplarOf(exemplars, turn);
   const { body } = live;
   const model = String(body.model ?? profile.model);
-  const values: Values = {
-    placement,
-    entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
-  };
   const turnMessages = bodyMessages(exemplars.turn.body);
   const layout: Layout = layoutOf(turnMessages);
   // The probe's turn body is read once here for every reader: the opening's pieces under its layout, and the
@@ -1859,10 +2094,11 @@ export function deriveRequest(
   if (inline !== undefined) refuseDeltasUnderInline(main);
   const inputs: TurnInputs = {
     turn,
-    situation: situationOf(main),
+    situation: situationOf(main, opened),
     model,
     document,
     trajectory: main,
+    opened,
     exemplars,
     messages: turnMessages,
     layout,
@@ -1874,6 +2110,7 @@ export function deriveRequest(
     settings,
     loaded,
     written: written.rows,
+    fires: taskFiresOf(main, document.blobs, opened === "first-step"),
   };
   const { shaped, controls } = withOwnControl(body, written, settings);
   const tools = toolsOf(resume.tools, inputs);
@@ -1888,6 +2125,7 @@ export function deriveRequest(
       answers,
       launches: launchedRows(written.rows),
       controls,
+      history: compositionOf(inputs),
     },
   );
   const messages = withTurnBreakpoint(
@@ -1904,7 +2142,7 @@ export function deriveRequest(
     ...(system === undefined ? {} : { system }),
     ...(tools === undefined ? {} : { tools }),
     model,
-    metadata: metadataOf(values, sessionId, settings.deviceId),
+    metadata: metadataOf(metadataValuesOf(main, body, placement), sessionId, settings.deviceId),
     messages: messages.map(asSent),
   };
   const parsed = anthropic.parse(

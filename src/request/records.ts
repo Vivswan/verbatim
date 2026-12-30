@@ -223,6 +223,18 @@ export interface Metrics {
 export type DialectName = "anthropic" | "openai-responses" | "openai-chat";
 
 /**
+ * How the harness met the steps before the turn that carry none of its own rows: `resumed`, a process opened on the
+ * written session at this turn, which puts its session-start pieces (the project file, the memory index, the
+ * context pieces) with the turn and is what the real binary gives; `continuous`, one process from the first step,
+ * which put them with the first step and adds at the turn only what a running process adds. A session the harness
+ * wrote is met by its rows under either.
+ */
+export type History = "resumed" | "continuous";
+
+/** The two histories, the closed set a caller's spelling is held to. */
+export const HISTORIES = ["resumed", "continuous"] as const satisfies readonly History[];
+
+/**
  * Where a path into a rendered body lands in the request it was rendered from: a system block, or a message and
  * the part the path reaches; the block or the part is absent where the path stops above one (a whole list, a
  * joined prompt).

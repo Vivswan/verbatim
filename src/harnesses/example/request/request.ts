@@ -15,10 +15,18 @@ import type {
 } from "../../../atif/document/records.ts";
 import { textOf } from "../../../atif/document/util.ts";
 import { spanNamer } from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
+import type {
+  LiveRequest,
+  LiveRequests,
+  Profile,
+  SlotName,
+  SlotSites,
+  SlotValues,
+} from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import {
   callsOrigin,
+  type History,
   type Message,
   type Origin,
   originsOf,
@@ -155,6 +163,31 @@ export function messagesFor(
   return messages;
 }
 
+// The body the derive clones from: the compaction's for a compaction (none under the continuous history, which no
+// process was driven through), the process's under the continuous history (what `--turns` sends apart from a
+// resume, its wire field among it), the turn's otherwise; a profile without the body asked for refuses.
+function bodyOf(request: LiveRequests, turn: Turn, history: History): LiveRequest {
+  if (turn.type === "compact") {
+    if (history === "continuous") {
+      throw new Error(
+        "a compaction under the continuous history: no process was driven through one",
+      );
+    }
+    if (request.compact === null)
+      throw new Error("the profile holds no compaction request to clone");
+
+    return request.compact;
+  }
+  if (history !== "continuous") return request.turn;
+  if (request.process === null) {
+    throw new Error(
+      "the profile holds no process body: it was built before the example drove one process",
+    );
+  }
+
+  return request.process;
+}
+
 // The model the shared rule reads off the document, named: the agent's, else the last step's that names one.
 function namedModel(document: AtifTrajectory): string {
   const model = modelOf(document);
@@ -174,6 +207,7 @@ export function requestOf(
   framing: Framing,
   turn: Turn | undefined,
   model: string,
+  wire: JsonObject = {},
 ): Request {
   const assembled: Request = {
     harness: framing.harness,
@@ -183,7 +217,10 @@ export function requestOf(
     system: [{ text: framing.prompt }],
     tools: framing.tools,
     messages: messagesFor(document, turn, framing.compactionPrompt),
-    params: { max_tokens: EXAMPLE_MAX_TOKENS },
+    params: {
+      max_tokens: EXAMPLE_MAX_TOKENS,
+      ...(Object.keys(wire).length === 0 ? {} : { extras: wire }),
+    },
   };
 
   return anthropic.parse(anthropic.render(assembled), framing.harness, EXAMPLE_HEAD);
@@ -204,6 +241,7 @@ export function deriveRequest(
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
+  history: History = "resumed",
 ): Request {
   if (turn.type === "user" && turn.text.startsWith(LOCAL_COMMAND_PREFIX)) {
     throw new Error(
@@ -211,8 +249,7 @@ export function deriveRequest(
     );
   }
 
-  const live = turn.type === "compact" ? profile.request.compact : profile.request.turn;
-  if (live === null) throw new Error("the profile holds no compaction request to clone");
+  const live = bodyOf(profile.request, turn, history);
 
   const cloned: Request = {
     ...anthropic.parse(live.body, profile.harness, live),

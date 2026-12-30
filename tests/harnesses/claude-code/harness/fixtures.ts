@@ -64,7 +64,7 @@ import {
 } from "../../../../src/profile/probe/suite/util.ts";
 import type { LiveRequest, Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
+import type { History, Message, Request, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
 import {
   isJsonObject,
@@ -950,7 +950,11 @@ export function systemTurnsProfile(
     },
   };
 
-  return { ...fixture, request: { turn, compact, members: fixture.request.members } };
+  // Both histories read the same body in these tests: the process body is the turn's.
+  return {
+    ...fixture,
+    request: { turn, compact, members: fixture.request.members, process: turn },
+  };
 }
 
 /**
@@ -983,7 +987,7 @@ export function remindersProfile(model: string, bodyModel = model): Profile {
     },
   };
 
-  return { ...fixture, model, request: { ...fixture.request, turn } };
+  return { ...fixture, model, request: { ...fixture.request, turn, process: turn } };
 }
 
 /**
@@ -1160,10 +1164,18 @@ export function derive(
   turn: Turn,
   placement: Placement,
   slots: SlotValues = {},
+  history: History = "resumed",
 ): Request {
   const values = fixtureValues(placement, slots);
 
-  return deriveRequest(document, filledProfile(placement, values), turn, placement, values);
+  return deriveRequest(
+    document,
+    filledProfile(placement, values),
+    turn,
+    placement,
+    values,
+    history,
+  );
 }
 
 /** A session document of the probe suite's shape under `id`, holding `steps` as its one trajectory. */
