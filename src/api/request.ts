@@ -1,16 +1,24 @@
-// `request`: the request a harness sends at the next turn. Every path takes the trajectory as the store writes it:
-// a field the store cannot carry is refused by path as `to` refuses it, or dropped with `dropUnsupported` and listed
-// as `to` lists it. Derived clones the profile and fills the slots, allowed only when the profile is exact; `live`
-// runs the real binary in the sandbox on the written session; `requestCheck` runs both and returns what remains
-// between them; `requestMap` returns where every block and message of the derived or the live request came from.
-// The derive numbers steps and parts on the document as written; every coordinate a caller reads is mapped back.
+// `request`: the request a harness sends at the next turn. Every path takes the trajectory as the store writes it,
+// a field the store cannot carry refused by path, or dropped and listed with `dropUnsupported`, as `to` does.
+//
+// Derived clones the profile and fills the slots, under an exact profile alone; `live` runs the real binary in the
+// sandbox on the written session; `requestCheck` runs both and returns what remains between them; `requestMap`
+// returns where every block and message of either request came from.
+//
+// The derive numbers steps and parts on the document as written; every coordinate a caller reads, a refusal's path
+// included, is mapped back to the caller's document.
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { modelOf, rootTrajectory, stepIdAt } from "../atif/document/model.ts";
+import {
+  modelOf,
+  rootTrajectory,
+  stepIdAt,
+  UnwritableDocumentError,
+} from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
 import { readAtifFile } from "../atif/v2/read.ts";
 import type { FieldKey, Removed } from "../harnesses/contract/paths.ts";
-import { documentKeys, keysBeforeRemoval } from "../harnesses/contract/paths.ts";
+import { documentKeys, keysBeforeRemoval, pathBeforeRemoval } from "../harnesses/contract/paths.ts";
 import type {
   DroppedWrite,
   Placement,
@@ -389,14 +397,46 @@ export function callerAlignmentOf(given: AtifTrajectory, mapped: Mapped): Alignm
   };
 }
 
+/**
+ * A refusal a derive raised on the document as `written`, less what the write `removed`, spelled on the caller's
+ * document, `given`: a class that carries a path is built again around the caller's spelling of it, read back
+ * through the removals as every origin is; a refusal with no path and any other error are as given.
+ */
+export function callerRefusal(
+  given: AtifTrajectory,
+  written: AtifTrajectory,
+  removed: Removed,
+  error: unknown,
+): unknown {
+  if (error instanceof UnsupportedFieldsError) {
+    const toCaller = pathBeforeRemoval(given, written, removed);
+    const fields = error.fields.map((field) => ({ ...field, path: toCaller(field.path) }));
+
+    return new UnsupportedFieldsError(error.harness, fields, error.of);
+  }
+
+  if (error instanceof UnwritableDocumentError && error.path !== undefined) {
+    const path = pathBeforeRemoval(given, written, removed)(error.path);
+
+    return new UnwritableDocumentError(error.why, { harness: error.harness, path });
+  }
+
+  return error;
+}
+
 // The plug-in is handed the profile with its measured fields filled, so what it clones is filled and the document's
 // own words, which may spell a marker, are never touched. The document is the one as written, under every path, so
-// the request's origins are in its coordinates, as is every alignment on it, until a result reads them back.
+// the request's origins are in its coordinates, as is every alignment on it, until a result reads them back; a
+// refusal the plug-in raises by path is read back here, the one place every derivation passes.
 function derive(run: Prepared, reduced: Reduced, placement: Placement): Request {
   const values = valuesIn(placement, run.settings);
   const filled = fillProfile(run.profile, values, rendererOf(run.plugin));
-
-  return run.plugin.deriveRequest(reduced.document, filled, run.settings.turn, placement, values);
+  const { document, removed } = reduced;
+  try {
+    return run.plugin.deriveRequest(document, filled, run.settings.turn, placement, values);
+  } catch (error) {
+    throw callerRefusal(run.settings.session.trajectory, document.trajectory, removed, error);
+  }
 }
 
 function refuseInexact(run: Prepared): void {
@@ -599,7 +639,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {MissingModelError} the trajectory names no model and `model` was not given
  * @throws {UnsupportedFieldsError} the store cannot carry a field and `dropUnsupported` is not set; no request is built
  * @throws {InexactProfileError} derived, and the profile's derivation is inexact
- * @throws {UnwritableDocumentError} the document holds no trajectory, or no drop makes it writable for the store
+ * @throws {UnwritableDocumentError} the document holds no trajectory, no drop makes it writable for the store, or the derive gives no request for a field of it, named by its path on the caller's document
  * @throws {WriteAfterDropError} the write less the fields the writer refused failed
  * @throws {TurnExitError} the live turn exited non-zero
  * @throws {Error} no plug-in, no model call in the live turn, a refusal of a path the document lacks, or no binary to build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)

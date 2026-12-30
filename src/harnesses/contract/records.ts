@@ -649,6 +649,7 @@ function byPath(fields: readonly UnsupportedField[]): UnsupportedField[] {
 export class UnsupportedFieldsError extends Error {
   readonly harness: string;
   readonly fields: readonly UnsupportedField[];
+  readonly of: string;
 
   constructor(harness: string, fields: readonly UnsupportedField[], of = "the trajectory") {
     const unique = byPath(fields);
@@ -662,6 +663,7 @@ export class UnsupportedFieldsError extends Error {
     this.name = "UnsupportedFieldsError";
     this.harness = harness;
     this.fields = unique;
+    this.of = of;
   }
 
   /** Every refused path, in the order the writer named them. */

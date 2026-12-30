@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, expect, onTestFinished, spyOn, test, vi } from "bun:test";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { setInUnsafe } from "@thi.ng/paths";
+import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import {
   calendarDay,
   InexactProfileError,
@@ -19,27 +19,37 @@ import {
   TurnExitError,
   to,
   UnsupportedFieldsError,
+  UnwritableDocumentError,
 } from "../../src/api/index.ts";
-import { callerAlignmentOf, callerOrigin } from "../../src/api/request.ts";
+import { callerAlignmentOf, callerOrigin, callerRefusal } from "../../src/api/request.ts";
 import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
-import type { AtifTrajectory } from "../../src/atif/document/records.ts";
+import type { AtifTrajectory, ContentPart } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../src/harnesses/claude-code/harness/harness.ts";
 import { stripFields, trajectoryKeys, withoutFields } from "../../src/harnesses/contract/paths.ts";
 import {
+  droppedBefore,
   refusalOf,
   refuseField,
   type UnsupportedField,
 } from "../../src/harnesses/contract/records.ts";
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
 import { walk as exampleWalk } from "../../src/harnesses/example/session/write.ts";
-import { agentStep, document, toolAction, userStep } from "../../src/profile/probe/suite/util.ts";
+import {
+  agentStep,
+  childTrajectory,
+  document,
+  toolAction,
+  userStep,
+} from "../../src/profile/probe/suite/util.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
 import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
+import { reasonedDocument } from "../harnesses/opencode/harness/refusals.ts";
+import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
 import { atifText } from "../helpers/atif/text.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, exampleProfile, type SuiteFixture } from "../helpers/profile/example.ts";
@@ -54,6 +64,9 @@ const CLAUDE_CODE: ResolvedHarness = {
   ...fixtureProfile(claudeCodeHarness).harness,
   binary: undefined,
 };
+// The opencode fixture profile's version, settled with no binary: its store drops the reasoning part the ATIF schema
+// spells, and its derive refuses the reasoning row by its path.
+const OPENCODE: ResolvedHarness = { ...OPENCODE_PROFILE.harness, binary: undefined };
 
 // Every compaction count a document holds, in step order.
 function tokenCounts(document: AtifTrajectory): number[] {
@@ -361,34 +374,31 @@ test("renderRequest in another dialect refuses a key only the harness's dialect 
   });
 });
 
-// The one mapping behind every reported coordinate, on a hand-authored document reduced by the contract's own strip:
-// a step dropped whole shifts the ids after it, a dropped `first_step_id` restarts them on the document as written,
-// and a part dropped shifts the parts after it, while an action keeps its id and a turn names no step.
-test("callerOrigin reads a derive's step and part back to the caller's, through what the write removed", () => {
-  const steps = [
+// The hand-authored document every coordinate read-back is pinned on: five steps, the third with one call and the
+// fourth in two parts, so a step dropped before and a part dropped before each move a place on the document as
+// written.
+function coordinateDocument(id: string): AtifTrajectory {
+  const whole = document(id, [
     userStep("One."),
     userStep("Two."),
     agentStep("Three.", [toolAction("call-1", "read_file", { path: "a" }, "a")]),
     userStep("Four, in two parts."),
     agentStep("Five."),
-  ];
-  const whole = document("probe-coordinates", steps);
-  const [root] = whole.trajectories;
-  if (root === undefined) throw new Error("the document has no trajectory");
-  const given = {
-    ...whole,
-    trajectories: [
-      {
-        ...root,
-        trajectory: { ...root.trajectory, first_step_id: 11 },
-        steps: root.steps.map((step, index) =>
-          index === 3
-            ? { ...step, content: [{ type: "text", text: "Four." }, ...(step.content ?? [])] }
-            : step,
-        ),
-      },
-    ],
-  } as typeof whole;
+  ]);
+  const first: ContentPart = { type: "text", text: "Four." };
+
+  return updateIn(whole, ["trajectories", 0, "steps", 3, "content"], (content) => [
+    first,
+    ...(content ?? []),
+  ]);
+}
+
+// The one mapping behind every reported coordinate, on a hand-authored document reduced by the contract's own strip:
+// a step dropped whole shifts the ids after it, a dropped `first_step_id` restarts them on the document as written,
+// and a part dropped shifts the parts after it, while an action keeps its id and a turn names no step.
+test("callerOrigin reads a derive's step and part back to the caller's, through what the write removed", () => {
+  const whole = coordinateDocument("probe-coordinates");
+  const given = setIn(whole, ["trajectories", 0, "trajectory", "first_step_id"], 11);
   const reduced = stripFields(given, ["steps[1]", "steps[3].content[0]", "first_step_id"]);
   const toCaller = callerOrigin(given, reduced.document, reduced.removed);
   const written: Origin[] = [
@@ -410,6 +420,97 @@ test("callerOrigin reads a derive's step and part back to the caller's, through 
     { from: "turn" },
   ]);
 });
+
+// A trajectory record, a step, and a part dropped before the refused part each move its place on the document as written.
+test("callerRefusal spells a derive refusal's path on the caller's document through what the write removed, for every class that carries one", () => {
+  const whole = coordinateDocument("probe-refusals");
+  const child = childTrajectory(
+    "probe-child",
+    { id: "probe-refusals", stepId: 3, actionId: "call-1", at: 5 },
+    "helper",
+    [userStep("Aside.")],
+  );
+  const given: AtifTrajectory = { ...whole, trajectories: [child, ...whole.trajectories] };
+  const reduced = stripFields(given, ["trajectories[0]", "steps[1]", "steps[3].content[0]"]);
+  const read = (error: unknown) => callerRefusal(given, reduced.document, reduced.removed, error);
+  const unwritable = new UnwritableDocumentError("no row renders it", {
+    harness: "example",
+    path: "steps[2].content[0]",
+  });
+  const unsupported = new UnsupportedFieldsError(
+    "example",
+    [
+      { path: "steps[2].content[0]", why: "no row" },
+      { path: "agent.model.name", why: "no model" },
+    ],
+    "the derive",
+  );
+  const pathless = new UnwritableDocumentError("one trajectory per conversation", {
+    harness: "example",
+  });
+  const plain = new Error("the profile holds no compaction request to clone");
+
+  expect(reduced.document.trajectories).toHaveLength(1);
+  expect(read(unwritable)).toMatchObject({
+    harness: "example",
+    path: "steps[3].content[1]",
+    why: "no row renders it",
+    message: "example cannot write steps[3].content[1]: no row renders it",
+  });
+  expect(read(unsupported)).toMatchObject({
+    harness: "example",
+    of: "the derive",
+    paths: ["steps[3].content[1]", "agent.model.name"],
+    message:
+      "example has no place for 2 fields of the derive:\n  steps[3].content[1]: no row\n  agent.model.name: no model",
+  });
+  expect(read(pathless)).toBe(pathless);
+  expect(read(plain)).toBe(plain);
+});
+
+// opencode's derive refuses a reasoning row by its path, and its store refuses the reasoning part the ATIF schema
+// spells, which the drop takes off before the derive numbers the parts: the refusal a caller reads names the
+// caller's own part, the one after the dropped one, read back as every origin is. The document with nothing before
+// the row is the control, named the same with the flag and without.
+test("a derive refusal after a drop names the caller's path: opencode names the reasoning row after a dropped part as content[1], where the written document has it at content[0]", async () => {
+  await writeProfile(cacheRoot(process.env), OPENCODE_PROFILE);
+  const reasoned = async (name: string, before: readonly ContentPart[]) => {
+    const path = join(fx.work, `${name}.atif.jsonl`);
+    await writeFile(path, atifText(reasonedDocument(before)));
+
+    return path;
+  };
+  const requestRefusal = async (atif: string, dropUnsupported: boolean) => {
+    try {
+      await request({ harness: OPENCODE, atif, turn: TURN, dropUnsupported });
+    } catch (error) {
+      if (error instanceof UnwritableDocumentError) return error;
+      throw error;
+    }
+    throw new Error("the request was not refused");
+  };
+  const control = await reasoned("reasoned-control", []);
+  const shifted = await reasoned("reasoned-shifted", [
+    { type: "reasoning", reasoning: { text: "Hmm." } },
+  ]);
+
+  const plain = await requestRefusal(control, false);
+  const flagged = await requestRefusal(control, true);
+  const read = await requestRefusal(shifted, true);
+
+  expect([plain.path, flagged.path, droppedBefore(flagged)]).toEqual([
+    "steps[1].content[0]",
+    "steps[1].content[0]",
+    [],
+  ]);
+  expect(droppedBefore(read).map((field) => field.path)).toEqual(["steps[1].content[0]"]);
+  expect({ harness: read.harness, path: read.path, why: read.why }).toEqual({
+    harness: "opencode",
+    path: "steps[1].content[1]",
+    why: plain.why,
+  });
+  expect(read.message).toBe(`opencode cannot write steps[1].content[1]: ${plain.why}`);
+}, 60_000);
 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
 // drop the failure carries the dropped fields, as the write's own failure would, its type kept; with nothing dropped

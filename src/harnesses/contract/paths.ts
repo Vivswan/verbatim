@@ -425,3 +425,20 @@ export function keysBeforeRemoval(removed: Removed): (keys: readonly FieldKey[])
 export function keysBefore(removed: Removed, keys: readonly FieldKey[]): FieldKey[] {
   return keysBeforeRemoval(removed)(keys);
 }
+
+/**
+ * The spelling on the document before `removed` left it, `given`, of a path on the document `written` after it: the
+ * keys the path names on `written`, read back through the removals, spelled on `given`. Prepared once for every
+ * path read through one removal.
+ *
+ * @throws {Error} the path is not in the grammar
+ */
+export function pathBeforeRemoval(
+  given: AtifTrajectory,
+  written: AtifTrajectory,
+  removed: Removed,
+): (path: string) => string {
+  const before = keysBeforeRemoval(removed);
+
+  return (path) => pathOfKeys(given, before(documentKeys(written, path)));
+}

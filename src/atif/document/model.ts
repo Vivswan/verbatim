@@ -5,15 +5,25 @@
 import type { AtifTrajectory, TrajectoryWithSteps } from "./records.ts";
 
 /**
- * A document no drop would make writable: one holding no trajectory, a root without steps, a root whose id a store
- * cannot key, a rollout with no model to name. Raised before anything is built, naming the harness and the path
- * where there is one and the reason; the CLI exits as it does for a refusal, since the input is at fault, not the
- * invocation.
+ * A document no drop would make writable, or gives no request for: no trajectory, a root without steps or with an
+ * id a store cannot key, no model to name, a part a derivation does not render. A writer raises it before creating
+ * anything, a derive before building a request; the CLI exits as for a refusal, since the input is at fault, not
+ * the invocation.
+ *
+ * The harness, the path and the reason are fields, so a boundary that renumbered the document spells it again on
+ * the caller's.
  */
 export class UnwritableDocumentError extends Error {
+  readonly harness: string | undefined;
+  readonly path: string | undefined;
+  readonly why: string;
+
   constructor(why: string, at: { readonly harness?: string; readonly path?: string } = {}) {
     super(`${at.harness ?? "verbatim"} cannot write ${at.path ?? "the document"}: ${why}`);
     this.name = "UnwritableDocumentError";
+    this.harness = at.harness;
+    this.path = at.path;
+    this.why = why;
   }
 }
 

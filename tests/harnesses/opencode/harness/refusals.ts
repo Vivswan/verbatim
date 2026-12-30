@@ -5,7 +5,13 @@
 // The edited step is the second of the root trajectory: one action, named by its second part.
 import { expect } from "bun:test";
 import { setIn } from "@thi.ng/paths";
-import type { Action, AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
+import {
+  type Action,
+  ATIF_SCHEMA_VERSION,
+  type AtifTrajectory,
+  type ContentPart,
+  type Step,
+} from "../../../../src/atif/document/records.ts";
 import {
   type SessionDocument,
   UnsupportedFieldsError,
@@ -111,6 +117,44 @@ export const PARENTED_ROOT = {
   path: "parent_trajectory_id",
   why: "the session the writer opens for the root names no parent, and this root names one outside the document; without the field the root writes as a session of its own",
 };
+
+/**
+ * A document the store carries whole but for `before`: a user step, then an agent step holding `before`, a reasoning
+ * row (a data part), and its text. The derivation refuses the row by its path, so a part the store drops before it
+ * moves the row's place on the written document, and the refusal a caller reads must name the caller's own.
+ */
+export function reasonedDocument(before: readonly ContentPart[]): AtifTrajectory {
+  const row: ContentPart = { type: "data", data: { type: "reasoning", text: "Weighing it." } };
+
+  return {
+    meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
+    sessions: [],
+    trajectories: [
+      {
+        type: "trajectory",
+        trajectory_id: "probe-reasoned",
+        trajectory: {
+          agent: { name: "verbatim-probe", version: "0", model: { name: PROFILE.model } },
+        },
+        steps: [
+          {
+            source: "user",
+            start_time: "2026-01-02T10:00:00.000Z",
+            content: [{ type: "text", text: "One." }],
+          },
+          {
+            source: "agent",
+            start_time: "2026-01-02T10:00:01.000Z",
+            content: [...before, row, { type: "text", text: "Two." }],
+            stop_reason: "stop",
+            metrics: { input_tokens: 100, output_tokens: 10 },
+          },
+        ],
+      },
+    ],
+    extensions: [],
+  };
+}
 
 // The error a write throws, or nothing.
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {

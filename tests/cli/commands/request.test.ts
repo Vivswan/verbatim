@@ -30,6 +30,8 @@ import {
 import { cacheRoot, profileOf } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { FOREIGN_ATIF } from "../../harnesses/claude-code/harness/fixtures.ts";
+import { reasonedDocument } from "../../harnesses/opencode/harness/refusals.ts";
+import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
@@ -43,6 +45,9 @@ import { fixture, nestedRootFile } from "./commands.ts";
 // The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
 // launcher's cache: a real store whose refusal the with-image suite member meets, at the image's path.
 const CLAUDE_CODE = printHarnessRef(fixtureProfile(claudeCodeHarness).harness);
+// The opencode fixture profile's version, which derives with no binary the same way: its store drops the reasoning
+// part the ATIF schema spells, and its derive refuses the reasoning row after it by path.
+const OPENCODE = printHarnessRef(OPENCODE_PROFILE.harness);
 // The image's output list, which the drop of its one element empties, so the writer names the list whole.
 const IMAGE_OUTPUT = "steps[1].actions[0].output";
 // The one field of the after-compaction member the example's store has no place for.
@@ -1112,4 +1117,33 @@ test("request claude-code on the with-image member refuses the image's path as `
   expect(messages.flatMap((message) => message.parts.map((part) => part.type))).toEqual(
     messages.flatMap((message) => message.parts.map(() => "text")),
   );
+}, 60_000);
+
+// opencode's store drops the reasoning part the ATIF schema spells and its derive refuses the reasoning row after
+// it by path: the printed refusal names the caller's part, content[1], after the dropped line that names
+// content[0]; a path on the written document would send the reader to the part that was dropped.
+test("request --drop-unsupported prints a derive refusal's path on the caller's document, after the dropped line", async () => {
+  await writeProfile(cacheRoot(process.env), OPENCODE_PROFILE);
+  const atif = join(fx.work, "request-reasoned.atif.jsonl");
+  await writeFile(
+    atif,
+    atifText(reasonedDocument([{ type: "reasoning", reasoning: { text: "Hmm." } }])),
+  );
+
+  const outcome = await verbatim(
+    "request",
+    OPENCODE,
+    "--atif",
+    atif,
+    "--turn",
+    "Next.",
+    "--drop-unsupported",
+  );
+
+  expect([outcome.code, outcome.stdout]).toEqual([1, ""]);
+  expect(droppedPaths(outcome.stderr)).toEqual(["steps[1].content[0]"]);
+  const [dropped, refused, ...rest] = ownLines(outcome.stderr).split("\n");
+  expect(dropped).toStartWith("verbatim request: dropped steps[1].content[0]: ");
+  expect(refused).toStartWith("verbatim request: opencode cannot write steps[1].content[1]: ");
+  expect(rest).toEqual([""]);
 }, 60_000);
