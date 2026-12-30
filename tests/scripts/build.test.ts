@@ -1,6 +1,7 @@
 // npm ships dist/ alone, and a program running from it resolves a shipped script at dist/<path under src>.js, so a
 // published package whose dist/ lacks a script has no executable to run; the library entry and its declarations
-// ship beside them, at the paths package.json's exports map names.
+// ship beside them, at the paths package.json's exports map names. Its dependencies are the packages the bundles
+// leave to run time, so the build refuses a list that differs from the outputs' import records.
 import { expect, test } from "bun:test";
 import {
   copyFileSync,
@@ -17,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import manifest from "../../package.json" with { type: "json" };
+import { dependencyDrift, externalImports } from "../../scripts/build.ts";
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../src/harnesses/example/harness/records.ts";
 import { parseNetworkCheck } from "../../src/sandbox/fence/control/network.ts";
 import { SANDBOX_SCRIPTS } from "../../src/sandbox/process/util.ts";
@@ -55,6 +57,24 @@ const CONSUMER_TSCONFIG = {
   },
   files: ["consumer.ts"],
 };
+// An output as bun writes one: the program banner, builtins in both spellings, packages (one reached by two paths
+// under its name), a builtin and a package required through bun's createRequire binding, a string that merely holds
+// a require (ajv's `equal.code`, which only its standalone generator emits), and a dynamic import.
+const OUTPUT = [
+  "#!/usr/bin/env node",
+  'import { createRequire } from "node:module";',
+  'import { readFileSync } from "fs";',
+  'import which from "which";',
+  'import { other } from "@scope/pkg/other";',
+  'import { paths } from "@scope/pkg/sub";',
+  "var __require = /* @__PURE__ */ createRequire(import.meta.url);",
+  "var equal = { code: 'require(\"ajv/dist/runtime/equal\").default' };",
+  'var fs = __require(/* webpackIgnore: true */ "fs");',
+  'var tar = __require("tar");',
+  'var lazy = () => import("yaml");',
+  "export { equal, fs, lazy, other, paths, readFileSync, tar, which };",
+  "",
+].join("\n");
 
 function run(
   dist: string,
@@ -123,6 +143,29 @@ test(
   },
   PACKAGE_BUILD_CAP,
 );
+
+// The gate's controls; the main build test above is its positive case on the real bundles and the real list.
+test("the reading keeps an output's package specifiers, bun's require binding included, drops builtins and a string holding a require, refuses an output it cannot parse, and the drift names each package once", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
+  const output = join(scratch.path, "cli.js");
+  const broken = join(scratch.path, "broken.js");
+  writeFileSync(output, OUTPUT);
+  writeFileSync(broken, 'import { which } from "which";\nimport {\n');
+
+  await expect(externalImports([output, broken])).rejects.toThrow("Failed to parse");
+  const imports = await externalImports([output]);
+
+  expect(imports).toEqual(["@scope/pkg/other", "@scope/pkg/sub", "tar", "which", "yaml"]);
+  expect(dependencyDrift(["@scope/pkg", "tar", "which", "yaml"], imports)).toEqual([]);
+  expect(dependencyDrift(["which"], imports)).toEqual([
+    "the bundles import @scope/pkg, which package.json's dependencies do not list",
+    "the bundles import tar, which package.json's dependencies do not list",
+    "the bundles import yaml, which package.json's dependencies do not list",
+  ]);
+  expect(dependencyDrift(["@scope/pkg", "diff", "tar", "which", "yaml"], imports)).toEqual([
+    "package.json's dependencies list diff, which the bundles inline or never import",
+  ]);
+});
 
 /**
  * The files under `root` that `entry` loads, relative to it and sorted: the script and its transitive imports as bun

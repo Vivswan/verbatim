@@ -1,16 +1,14 @@
 // What drifts silently: a dependency bump, or a new import reaching a package the bundle did not inline before, while
-// THIRD_PARTY_NOTICES.md keeps yesterday's list. The file is pinned to a fresh generation from the installed packages
-// and package.json's runtime dependencies to the bundle's own input list. The generator then runs over a planted
-// tree under a directory merely named like node_modules, so a scoped name, a package nested under another's
-// node_modules, a module under a folder whose name ends in node_modules, a lower-case license file, a NOTICE, a
-// directory named LICENSE, a `SEE LICENSE IN` file, a text holding a fence and opening on a blank line of spaces, and
-// a package with no license file each come out in the shape the file carries, and a manifest naming its license in
-// any form but a string is refused by path.
+// THIRD_PARTY_NOTICES.md keeps yesterday's list. The file is pinned to a fresh generation from the installed packages.
+// The generator then runs over a planted tree under a directory merely named like node_modules, so a scoped name, a
+// package nested under another's node_modules, a module under a folder whose name ends in node_modules, a lower-case
+// license file, a NOTICE, a directory named LICENSE, a `SEE LICENSE IN` file, a text holding a fence and opening on a
+// blank line of spaces, and a package with no license file each come out in the shape the file carries, and a
+// manifest naming its license in any form but a string is refused by path.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import manifest from "../../package.json" with { type: "json" };
 import { BUNDLES } from "../../scripts/bundle_entries.ts";
 import { BEGIN, bundledPackages, END, withNotices } from "../../scripts/third_party_notices.ts";
 
@@ -142,13 +140,11 @@ function planted(
   return [root, [{ entrypoints: [join(root, "src", entry)], files: {}, banner: undefined }]];
 }
 
-test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed packages, and lists every runtime dependency", async () => {
+test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed packages", async () => {
   const packages = await bundledPackages(BUNDLES);
   const document = readFileSync(NOTICES, "utf8");
-  const listed = new Set(packages.map((pkg) => pkg.name));
 
   expect(withNotices(document, packages)).toBe(document);
-  expect(Object.keys(manifest.dependencies).filter((name) => !listed.has(name))).toEqual([]);
 });
 
 // The OpenCode packages publish no license file, so the generated region can only point at the registry; the

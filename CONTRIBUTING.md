@@ -45,7 +45,9 @@ The version a pin names is the one the plug-in's record is verified at (`verifie
 
 `checks.yml` has a third job, `build`: the bundle, then each built program once under Node 24.
 
-The bundle inlines every runtime dependency, and `THIRD_PARTY_NOTICES.md` lists each package it inlines with its license: `bun run notices` rewrites that list from the installed packages, and `tests/scripts/third_party_notices.test.ts` fails until a dependency bump has run it.
+The bundles inline every package they import, so `package.json`'s `dependencies` lists only what they leave to run time, nothing today, and every package the code imports is a devDependency. `scripts/build.ts` reads the import records each output keeps and refuses a build whose two lists differ.
+
+`THIRD_PARTY_NOTICES.md` lists each package the bundles inline with its license: `bun run notices` rewrites that list from the installed packages, and `tests/scripts/third_party_notices.test.ts` fails until a dependency bump has run it.
 
 The managed `ci.yml` also runs the fleet's checks (typography, file size, typos, shell complexity, among others), which `bun run check` does not, so a landing green here can still fail one there.
 

@@ -8,6 +8,7 @@
 // padding included. tests/scripts/third_party_notices.test.ts fails when the region is stale.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "parse-package-name";
 import { isJsonObject } from "../src/shared/json.ts";
 import { biomeFormatted } from "./biome.ts";
 import { BUNDLE_TARGET, BUNDLES, type Bundle, REPO_ROOT } from "./bundle_entries.ts";
@@ -50,17 +51,15 @@ function compare(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
-// The package an input belongs to, by the segments after its last /node_modules/ segment, two for a scoped name;
-// undefined for the repository's own source. The slashes keep a directory merely named like node_modules out.
+// The package an input belongs to, named by what follows its last /node_modules/ segment; undefined for the
+// repository's own source. The slashes keep a directory merely named like node_modules out.
 function packageRoot(input: string): string | undefined {
   const at = input.lastIndexOf(MODULES);
   if (at === -1) return undefined;
 
   const start = at + MODULES.length;
-  const segments = input.slice(start).split("/");
-  const depth = segments[0]?.startsWith("@") ? 2 : 1;
 
-  return input.slice(0, start) + segments.slice(0, depth).join("/");
+  return input.slice(0, start) + parse(input.slice(start)).name;
 }
 
 // The manifest at the boundary: the name, the version, and the license identifier, each a string, or the package is
