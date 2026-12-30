@@ -4,15 +4,20 @@
 // rules are what 2.1.353 printed for files authored to show each one; the memory page states fewer of them. Beside
 // them, what a resume announces of a placement that changed since the session's rows were written (GAPS
 // `resume-announcements`): the environment update, the date line, and the instruction files re-read, each held to
-// the fenced captures of 2.1.353 and refused by name past them.
+// the fenced captures of 2.1.353 and refused by name past them. The git status of the workspace is regenerated
+// too: what 2.1.353 printed for repositories authored to show each line (GAPS `git-status`); git itself is asked, as
+// the slot rule asks it, since the harness prints git's own output, which no reimplementation gives byte for byte;
+// whether the workspace is a repository is the slot's answer.
 
 import { readdirSync, readFileSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { devNull } from "node:os";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { difference } from "es-toolkit";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { visit } from "tree-visit";
 import type { SlotValues } from "../../../profile/store/records.ts";
+import { firstLine, runCollectedSync } from "../../../sandbox/process/util.ts";
 import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { claimedPath, type Placement } from "../../contract/records.ts";
@@ -133,6 +138,73 @@ const COMMENT_OPEN = /^ {0,3}<!--/;
 const COMMENT = /<!--[\s\S]*?-->/g;
 const COMMENT_END = "-->";
 
+// The git status reminder's frame and lines, as the harness prints them; the status sentence names the moment.
+const CONTEXT_CLOSING =
+  "Claude Code attached this context automatically; it isn't part of the user's message. It describes the user's own account and workspace, so they don't need it reported back.";
+const GIT_STATUS_HEADING = "# gitStatus";
+const GIT_STATUS_NOTE =
+  "Note that this status is a snapshot in time, and will not update during the conversation.";
+const GIT_STATUS_MOMENTS = {
+  start: "at the start of the conversation",
+  compacted: "after the conversation was compacted",
+} as const;
+const MAIN_BRANCH_LABEL = "Main branch (you will usually use this for PRs): ";
+const REMOTE_HEAD_REF = "refs/remotes/origin/HEAD";
+const REMOTE_REFS_PREFIX = "refs/remotes/origin/";
+const MAIN_BRANCH_DEFAULT = "main";
+const DETACHED_BRANCH = "HEAD";
+const CLEAN_STATUS = "(clean)";
+const UNAVAILABLE_STATUS = "(unavailable)";
+const FILTERS_OFF_NOTE =
+  "This status was taken with the repository's own git filters off, so a file it lists may be unchanged.";
+const STATUS_CAP = 2000;
+const STATUS_TRUNCATED =
+  '... (truncated because it exceeds 2k characters. If you need more information, run "git status" using Bash)';
+const NO_OPTIONAL_LOCKS = "--no-optional-locks";
+
+// The readings as the harness asks git for them, each flag measured.
+const STATUS_ARGS = ["status", "--short", "--ignore-submodules=dirty"] as const;
+const COLOR_OFF: ConfigSetting = ["color.status", "false"];
+const FILTER_OFF: readonly ConfigSetting[] = [
+  ["clean", ""],
+  ["smudge", ""],
+  ["process", ""],
+  ["required", "false"],
+];
+const CONFIG_PATH_ARGS = ["rev-parse", "--git-path", "config"] as const;
+const LOCAL_KEYS_ARGS = ["config", "--local", "--name-only", "--list"] as const;
+const FILTER_KEY = /^filter\.(.+)\.[^.]+$/;
+const UNTRACKED_ENTRY = "?? ";
+const BRANCH_HEADER = "## ";
+const LOG_ARGS = [
+  "log",
+  "--no-show-signature",
+  "--no-color",
+  "--oneline",
+  "--encoding=none",
+  "-n",
+  "5",
+] as const;
+
+// The configuration sections at which the harness stops its status reading, and the character in a filter's name
+// at which its own override does (measured; GAPS `git-status`).
+const UNAVAILABLE_SECTIONS: ReadonlySet<string> = new Set(["include", "includeif"]);
+const UNAVAILABLE_FILTER_NAME = "=";
+
+// The global and system configuration files switched off, so the repository's own alone speaks: the live placement
+// lays no configuration under its homes, and a reading under this process's would differ from it.
+const CONFIGURATION_OFF: Readonly<Record<string, string>> = {
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_SYSTEM: devNull,
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+// git's exits for a value that is not there: a quiet symbolic-ref or rev-parse of a missing ref, a config key
+// unset, and a status git refuses outright, which the harness renders as unavailable.
+const REF_ABSENT = 1;
+const KEY_ABSENT = 1;
+const STATUS_FAILED = 128;
+
 /** The user-level CLAUDE.md under the config directory, which the harness quotes before the workspace's. */
 export const USER_FILE = "CLAUDE.md";
 
@@ -144,6 +216,16 @@ export interface Values {
   readonly placement: Placement;
   readonly entrypoint: string;
 }
+
+/** When the harness quotes the git state: at a session's opening, or at the first turn after its own compaction. */
+export type GitStatusMoment = keyof typeof GIT_STATUS_MOMENTS;
+
+/** One configuration setting handed to a git reading over the repository's own: its key and its value. */
+type ConfigSetting = readonly [key: string, value: string];
+
+/** The line the git status reminder opens with, before the `# gitStatus` heading. */
+export const CONTEXT_OPENING =
+  "As you answer the user's questions, you can use the following context:";
 
 /** A block as the harness wraps it when it rides in the user's message. */
 export function reminder(text: string): string {
@@ -281,6 +363,11 @@ export function attributionStateUnder(
   if (strings.commit === "" && strings.pr === "") return { kind: "emptied" };
 
   return { kind: "lines", lines: { commit: strings.commit, pr: strings.pr } };
+}
+
+/** The start of a wrapped block whose text opens with `text`, which a captured block is matched by. */
+export function reminderOpening(text: string): string {
+  return `${REMINDER_OPEN}${text}`;
 }
 
 /** The auto-mode rules reminder the harness renders from its `auto_mode_rules` row's text when it sends that row's message: the heading, then the text (measured on 2.1.353 by a fenced check of a session carrying one). */
@@ -591,6 +678,171 @@ function memoryReminder(file: PresentFile, intro: readonly string[]): string {
       "",
       ...quoted.map((line) => `${QUOTE}${line}`),
     ].join("\n"),
+  );
+}
+
+// The settings as git takes them from its environment, each key verbatim, where a `-c key=value` splits at the
+// first `=`.
+function configEnvironment(settings: readonly ConfigSetting[]): Record<string, string> {
+  const entries = settings.flatMap(([key, value], index) => [
+    [`GIT_CONFIG_KEY_${index}`, key],
+    [`GIT_CONFIG_VALUE_${index}`, value],
+  ]);
+
+  return { GIT_CONFIG_COUNT: String(settings.length), ...Object.fromEntries(entries) };
+}
+
+// One git reading without its final newline, run in the workspace tree as the slot rule runs git (the caller's git
+// variables kept out, the harness home as HOME), the configuration off beyond the repository's own and `settings`,
+// and with no optional lock, so no index is rewritten. A required reading refuses on any failure, the harness's
+// own response to it being unmeasured; an optional one answers nothing on the exit that means the value is not
+// there.
+function gitRead(placement: Placement, args: readonly string[]): string;
+function gitRead(
+  placement: Placement,
+  args: readonly string[],
+  absent: number,
+  settings?: readonly ConfigSetting[],
+): string | undefined;
+function gitRead(
+  placement: Placement,
+  args: readonly string[],
+  absent?: number,
+  settings: readonly ConfigSetting[] = [],
+): string | undefined {
+  const result = runCollectedSync(["git", NO_OPTIONAL_LOCKS, ...args], {
+    cwd: placement.tree,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: placement.home,
+      ...CONFIGURATION_OFF,
+      ...configEnvironment(settings),
+    },
+  });
+  if (result.code === 0) return result.stdout.trimEnd();
+  if (result.code === absent) return undefined;
+
+  throw new Error(
+    `git ${args.join(" ")} failed in the workspace (exit ${result.code}): ${firstLine(result.stderr)}; what the harness sends then is unmeasured (GAPS git-status); run with --live`,
+  );
+}
+
+// `git branch --show-current` is empty on a detached checkout alone, where the harness printed `HEAD`.
+function currentBranch(placement: Placement): string {
+  return gitRead(placement, ["branch", "--show-current"]) || DETACHED_BRANCH;
+}
+
+// The remote's default branch, `main` where no remote names one: a repository of `master` alone and one with an
+// `init.defaultBranch` of another name each drew `main`. The symbolic ref is read by its full name, which a local
+// branch named like the remote's cannot shadow.
+function mainBranch(placement: Placement): string {
+  const head = gitRead(placement, ["symbolic-ref", "-q", REMOTE_HEAD_REF], REF_ABSENT);
+
+  return head === undefined ? MAIN_BRANCH_DEFAULT : head.slice(REMOTE_REFS_PREFIX.length);
+}
+
+/** The repository's own configuration, read without its includes: whether a key leaves the status unavailable, and the filters it names. */
+interface LocalConfiguration {
+  readonly unavailable: boolean;
+  readonly filters: readonly string[];
+}
+
+// The keys the repository's own configuration file names, the files it includes left unread: an include leaves
+// the status unavailable whatever the file holds, as does a filter whose name carries `=`, and the filter names
+// (`filter.<name>.<setting>`) are the file's own. A repository without the file (the probe's placeholder) has an
+// empty configuration, as the harness reads it, where git itself refuses to list one.
+function localConfiguration(placement: Placement): LocalConfiguration {
+  const configPath = gitRead(placement, CONFIG_PATH_ARGS);
+  const configFile = isAbsolute(configPath) ? configPath : join(placement.tree, configPath);
+  const keys = isFileSync(configFile) ? gitRead(placement, LOCAL_KEYS_ARGS).split("\n") : [];
+  const filters = keys.flatMap((key) => {
+    const name = FILTER_KEY.exec(key)?.[1];
+
+    return name === undefined ? [] : [name];
+  });
+  // git prints section names in lower case, the subsection as written.
+  const sections = keys.map((key) => key.split(".")[0] ?? "");
+
+  return {
+    unavailable:
+      sections.some((section) => UNAVAILABLE_SECTIONS.has(section)) ||
+      filters.some((name) => name.includes(UNAVAILABLE_FILTER_NAME)),
+    filters: [...new Set(filters)],
+  };
+}
+
+// Whether a short status lists a tracked entry: a line that is neither an untracked entry nor the branch header
+// `status.branch` adds.
+function listsTracked(status: string): boolean {
+  return status
+    .split("\n")
+    .some((line) => !line.startsWith(UNTRACKED_ENTRY) && !line.startsWith(BRANCH_HEADER));
+}
+
+// The short status as the harness renders it, the repository's own filters switched off; each case measured.
+//   an include section, or a status git refuses       -> (unavailable)
+//   nothing listed                                    -> (clean)
+//   over 2,000 characters                             -> cut there, then the harness's note
+//   a filter named, and a tracked entry listed        -> the lines, then the filters note
+//   untracked entries alone, or no filter named       -> the lines
+function statusLines(placement: Placement): string {
+  const { unavailable, filters } = localConfiguration(placement);
+  if (unavailable) return UNAVAILABLE_STATUS;
+
+  const off = filters.flatMap((name) =>
+    FILTER_OFF.map(([setting, value]): ConfigSetting => [`filter.${name}.${setting}`, value]),
+  );
+  const status = gitRead(placement, STATUS_ARGS, STATUS_FAILED, [COLOR_OFF, ...off]);
+  if (status === undefined) return UNAVAILABLE_STATUS;
+  if (status === "") return CLEAN_STATUS;
+
+  const listed =
+    status.length <= STATUS_CAP ? status : `${status.slice(0, STATUS_CAP)}\n${STATUS_TRUNCATED}`;
+
+  return filters.length > 0 && listsTracked(status) ? `${listed}\n${FILTERS_OFF_NOTE}` : listed;
+}
+
+// The last five commits, none on an unborn branch, where the log would fail instead of answering.
+function recentCommits(placement: Placement): string {
+  if (gitRead(placement, ["rev-parse", "-q", "--verify", "HEAD"], REF_ABSENT) === undefined)
+    return "";
+
+  return gitRead(placement, LOG_ARGS);
+}
+
+/**
+ * The git status reminder the first user message carries when the environment's git line reads true (the `git`
+ * value among `slots`), worded for `moment` (GAPS `git-status`); nothing otherwise. The repository question is the
+ * slot's, answered once.
+ *
+ * @throws {Error} a git reading failed, which the harness's own request is unmeasured for
+ */
+export function gitStatusText(
+  placement: Placement,
+  slots: SlotValues,
+  moment: GitStatusMoment,
+): string | undefined {
+  if (slots.git !== "true") return undefined;
+
+  // The name as the harness prints it, trimmed on both sides; an empty one, set or unset, has no line.
+  const user = (gitRead(placement, ["config", "user.name"], KEY_ABSENT) ?? "").trim();
+  const lines = [
+    `This is the git status ${GIT_STATUS_MOMENTS[moment]}. ${GIT_STATUS_NOTE}`,
+    "",
+    `Current branch: ${currentBranch(placement)}`,
+    "",
+    `${MAIN_BRANCH_LABEL}${mainBranch(placement)}`,
+    "",
+    ...(user === "" ? [] : [`Git user: ${user}`, ""]),
+    "Status:",
+    statusLines(placement),
+    "",
+    "Recent commits:",
+    recentCommits(placement),
+  ];
+
+  return reminder(
+    `${CONTEXT_OPENING}\n${GIT_STATUS_HEADING}\n${lines.join("\n")}\n\n${CONTEXT_CLOSING}`,
   );
 }
 

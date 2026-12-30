@@ -425,9 +425,10 @@ export interface Harness {
   /**
    * The request the harness would send at `turn`. The placement files (an AGENTS.md or CLAUDE.md, memory, skills)
    * are read from `placement` by the plug-in's own rules, each from the root the harness reads it under; the sandbox
-   * and the CLI pass those directories. `slots`
-   * holds the values the caller fixes (the CLI's `--date` and `--model`); the plug-in fills every other slot by its
-   * rule, and `date` defaults to today's local date when absent. The derive reads an image's bytes from
+   * and the CLI pass those directories. `profile` arrives filled for the request, and `slots` holds the values it
+   * was filled with, every slot resolved for the request: the rules' answers for the placement (the git state among
+   * them) with the caller's fixed ones over them (the CLI's `--date` and `--model`), as the CLI, the build, and the
+   * test helpers pass them; the plug-in reads the answers it renders by. The derive reads an image's bytes from
    * `document.blobs` by digest, since the wire carries them inline.
    */
   deriveRequest(

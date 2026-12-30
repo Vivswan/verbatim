@@ -1,9 +1,9 @@
 // The request Claude Code would send at the next turn, built the way the harness builds it: the probe's own live
 // request cloned from the profile the profile module handed over filled, its conversation replaced by the one the
-// steps compose with the turn, the file-quoting reminders regenerated from the placement, the billing header's
-// suffix recomputed for the conversation's first message, the messages sent in the forms the harness gives
-// them, and the HTTP head (the query, the headers with their betas) as the probe sent it under the string. The
-// profile was built under the model string the request names, so what it shows is what that model
+// steps compose with the turn, the file-quoting reminders and the git status regenerated from the placement, the
+// billing header's suffix recomputed for the conversation's first message, the messages sent in the forms the
+// harness gives them, and the HTTP head (the query, the headers with their betas) as the probe sent it under the
+// string. The profile was built under the model string the request names, so what it shows is what that model
 // draws: where the context pieces go (a system turn, bare or each piece in a reminder, or wrapped blocks of the user message), whether a token
 // budget reminder rides with every turn, whether the task reminder fires, whether an auto-mode note goes out with
 // the date and in which wording, and whether a per-turn control rides on a system message, its value the session's
@@ -70,14 +70,18 @@ import {
   attributionAnnouncement,
   attributionReminder,
   attributionStateUnder,
+  CONTEXT_OPENING,
   dateChangedText,
   type EnvironmentChange,
   environmentChange,
+  type GitStatusMoment,
+  gitStatusText,
   instructionsText,
   type LaunchEnvironment,
   memoryPath,
   memoryText,
   type ResumedInstructions,
+  reminderOpening,
   resumedInstructions,
   storedInstructions,
   USER_FILE,
@@ -137,14 +141,15 @@ const TEXT = "text";
 const INSTRUCTIONS_OPENING = "<system-reminder>\nCodebase and user instructions are shown below.";
 
 const MEMORY_OPENING = "<system-reminder>\nAuto-memory is shown below.";
+const CONTEXT_REMINDER_OPENING = reminderOpening(CONTEXT_OPENING);
 
-// The kinds of the blocks the derive puts in: the two reminders it regenerates, by the attachment kind the reader
-// gives their rows, any other reminder cloned from the probe's opening, the system-side pieces, the two the
+// The kinds of the blocks the derive puts in: the three reminders it regenerates, by the attachment kind the
+// reader gives their rows, any other reminder cloned from the probe's opening, the system-side pieces, the two the
 // harness adds by the model (the token budget, the task reminder), by their attachment kinds.
 const INSTRUCTIONS_KIND = "instructions";
 
 const MEMORY_KIND = "memory";
-
+const SESSION_CONTEXT_KIND = "session_context";
 const REMINDER_KIND = "reminder";
 
 const SYSTEM_TURN_KIND = "system-turn";
@@ -361,6 +366,7 @@ interface TurnPieces {
 
   /** The bundled skills the settings hide from any skills listing a turn sends, the Workflow tool's under the switch off (measured at an opening and on a continuing turn announcing the listing, where the tool itself stays). */
   readonly hiddenSkills: readonly string[];
+  readonly gitStatus: readonly TurnAttachment[];
 }
 
 const NOTHING_RESUMED: Resumed = {
@@ -616,9 +622,9 @@ function capturedText(block: Block): string | undefined {
   return block.text.endsWith("\n") ? block.text.slice(0, -1) : block.text;
 }
 
-// The user-side reminders the harness opens a turn with, as the probe's first message carried them, without the two
-// that quote files, which are regenerated for the placement, and without the system-side pieces the reminders
-// layout carries there as wrapped blocks.
+// The user-side reminders the harness opens a turn with, as the probe's first message carried them, without the
+// three regenerated for the placement (the two that quote files, the git status of the probe's own workspace), and
+// without the system-side pieces the reminders layout carries there as wrapped blocks.
 function otherReminders(exemplar: WireMessage | undefined): Block[] {
   return (exemplar?.content ?? []).slice(0, -1).flatMap((block): Block[] => {
     const text = capturedText(block);
@@ -626,6 +632,7 @@ function otherReminders(exemplar: WireMessage | undefined): Block[] {
     if (
       isReminderOf(block, INSTRUCTIONS_OPENING) ||
       isReminderOf(block, MEMORY_OPENING) ||
+      isReminderOf(block, CONTEXT_REMINDER_OPENING) ||
       pieceKindOf(unwrapped(text)) !== undefined
     ) {
       return [];
@@ -679,6 +686,17 @@ function rowsOn(
   kind: string,
 ): TurnAttachment[] {
   return blocks.map((block) => ({ side, blocks: [block], origins: [injected(kind)] }));
+}
+
+// The git status row a session the harness opens carries, where the workspace is a repository (GAPS `git-status`).
+function gitStatusRows(
+  placement: Placement,
+  slots: SlotValues,
+  moment: GitStatusMoment,
+): TurnAttachment[] {
+  const text = gitStatusText(placement, slots, moment);
+
+  return text === undefined ? [] : rowsOn("user", [{ type: TEXT, text }], SESSION_CONTEXT_KIND);
 }
 
 // A piece by its opening; a text no opening names is the fallback kind, or none without one.
@@ -970,7 +988,7 @@ function openingAttachments(
   placement: Placement,
   turnPieces: TurnPieces,
 ): TurnAttachment[] {
-  const { task, announced, resumed, launch, reminders } = turnPieces;
+  const { task, announced, resumed, launch, reminders, gitStatus } = turnPieces;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
   const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
@@ -1019,6 +1037,7 @@ function openingAttachments(
       [instructionsText(placement), INSTRUCTIONS_KIND],
       [memoryText(placement), MEMORY_KIND],
     ]),
+    ...gitStatus,
     ...rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND),
     ...rowsOn("prompt", reminders, REMINDER_KIND),
   ];
@@ -1160,10 +1179,32 @@ function turnAnnouncement(
   return announced;
 }
 
+// A compaction's rows: a session the harness opens gets the instruction files and the git status before the prompt
+// and the turn's own pieces after it (measured on written sessions); one it wrote gets nothing, no placement file
+// read.
+function compactionAttachments(
+  situation: Situation,
+  pieces: readonly SystemPiece[],
+  placement: Placement,
+  slots: SlotValues,
+): TurnAttachment[] {
+  if (situation !== "opening") return [];
+  const own = pieces.filter((piece) => TURN_PIECE_KINDS.has(piece.kind));
+
+  return [
+    ...userRowOf([
+      [instructionsText(placement), INSTRUCTIONS_KIND],
+      [memoryText(placement), MEMORY_KIND],
+    ]),
+    ...gitStatusRows(placement, slots, "start"),
+    ...rowsOn("system", asBlocks(own), SYSTEM_TURN_KIND),
+  ];
+}
+
 // The turn as the harness adds it: a user turn's text, and with it the reminders the situation calls for, the
-// listings recomputed for the placement; a compaction on a session the harness opens attaches the turn's own pieces
-// alone, the date and the auto-mode note where the model draws one (the e2e's written members), nothing on one it
-// wrote.
+// listings recomputed for the placement; a compaction on a session the harness opens attaches the instruction files
+// and the git status before the prompt and the turn's own pieces after it, the date and the auto-mode note where the
+// model draws one (the e2e's written members), nothing on one it wrote.
 function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
   const { turn, situation, document, trajectory, exemplars, messages, placement } = inputs;
   const { settings, pieces, deferred } = inputs;
@@ -1171,14 +1212,10 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
   refuseUnmeasured(settings, situation, turn, deferred);
 
   if (turn.type === "compact") {
-    // The turn's own pieces alone, so no placement file is read for a turn that sends none of them.
-    const own =
-      situation === "opening" ? pieces.filter((piece) => TURN_PIECE_KINDS.has(piece.kind)) : [];
-
     return {
       kind: "compaction",
       text: promptText(exemplars, prompts),
-      attachments: rowsOn("system", asBlocks(own), SYSTEM_TURN_KIND),
+      attachments: compactionAttachments(situation, pieces, placement, inputs.slots),
     };
   }
 
@@ -1220,6 +1257,11 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
       launch,
       reminders,
       hiddenSkills: settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL],
+      // The row is read only where the turn sends one, so no git runs for a continuing turn.
+      gitStatus:
+        situation === "continuing"
+          ? []
+          : gitStatusRows(placement, inputs.slots, situation === "opening" ? "start" : "compacted"),
     }),
   };
 }

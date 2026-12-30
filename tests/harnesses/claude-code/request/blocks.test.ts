@@ -68,7 +68,6 @@ const QUOTE_NOTE = `Each line's leading "> " was added here: leave it out of edi
 // The harness's texts at 2.1.353, byte for byte.
 const UPDATE_HEADING = "# Environment update";
 const CWD_LINE = ` - Primary working directory: ${ELSEWHERE} (was ${WORKSPACE})`;
-const GIT_LINE = " - Is a git repository: false (was true)";
 const GIT_ENTERED_LINE = " - Is a git repository: true (was false)";
 const ADDED = " - Additional working directories added:";
 const REMOVED = " - Additional working directories removed:";
@@ -102,7 +101,7 @@ const USER_CONTENTS = (home: string, content: string): string =>
 // The one piece a switch alone draws on a session carrying the listing rows: the deferred listing follows its row.
 const SWITCH_PIECES = "You are powered by the model probe-model.";
 const ENVIRONMENT_PIECE = (shell: string, platform: string): string =>
-  `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${ELSEWHERE}\n - Is a git repository: true\n - Platform: ${platform}\n - Shell: ${shell}\n - OS Version: Linux 6.6.0-example`;
+  `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${ELSEWHERE}\n - Is a git repository: false\n - Platform: ${platform}\n - Shell: ${shell}\n - OS Version: Linux 6.6.0-example`;
 
 function memoryReplaced(home: string): string {
   const file = join(home, memoryPath(ELSEWHERE));
@@ -257,8 +256,8 @@ test.each<{ name: string; slots: SlotValues; system: string[] }>([
   },
   {
     name: "the working directory and the git state",
-    slots: { git: "false" },
-    system: [`${UPDATE_HEADING}\n${CWD_LINE}\n${GIT_LINE}`],
+    slots: { git: "true" },
+    system: [`${UPDATE_HEADING}\n${CWD_LINE}\n${GIT_ENTERED_LINE}`],
   },
   {
     name: "the shell, which draws the whole environment piece",
@@ -383,8 +382,8 @@ test.each<{
     name: "the git state changed beside a dropped directory, the git line first",
     stored: ({ alpha }) => [alpha],
     launch: () => [],
-    slots: { git: "false" },
-    lines: ({ alpha }) => [GIT_LINE, REMOVED, entry(alpha)],
+    slots: { git: "true" },
+    lines: ({ alpha }) => [GIT_ENTERED_LINE, REMOVED, entry(alpha)],
   },
   {
     name: "the stored set named again by the launch",
@@ -431,7 +430,7 @@ test("the environment piece lists the launch's directories after its git line, a
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
     expect(tail(derivedAt(storing, moved, { shell: "zsh", git: "false" })).system).toEqual([
       ENVIRONMENT_PIECE("zsh", "linux").replace(
-        "\n - Is a git repository: true\n - Platform: linux",
+        "\n - Is a git repository: false\n - Platform: linux",
         listed,
       ),
     ]);
@@ -477,13 +476,13 @@ test.each<{
   {
     name: "the flag on under no repository, the git line after the worktree's",
     stored: () => ({ isWorktree: true }),
-    slots: { git: "false" },
-    lines: () => [WORKTREE_GONE, GIT_LINE],
+    slots: { git: "true" },
+    lines: () => [WORKTREE_GONE, GIT_ENTERED_LINE],
   },
   {
     name: "the flag off under a worktree beside a dropped directory and a repository entered, the directories last",
     stored: ({ alpha }) => ({ isGitRepo: false, additionalWorkingDirectories: [alpha] }),
-    slots: { worktree: "true" },
+    slots: { worktree: "true", git: "true" },
     lines: ({ alpha }) => [WORKTREE_LINE, STASH_LINE, GIT_ENTERED_LINE, REMOVED, entry(alpha)],
   },
 ])(
@@ -504,7 +503,7 @@ test.each<{
 // Measured at a fenced opening in a linked worktree and in the piece sent again for a changed shell there: the
 // two worktree lines sit between the working directory and git lines.
 test("the environment piece carries the worktree lines before its git line, at an opening in a linked worktree and when sent again", async () => {
-  const worktreeLines = `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true`;
+  const worktreeLines = `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: false`;
   await withScratch(async (home) => {
     const opening = placed(home, WORKSPACE, NO_FILES);
     const openingTurn = tail(derivedAt(foreignDocument(), opening, { worktree: "true" }))
@@ -516,7 +515,7 @@ test("the environment piece carries the worktree lines before its git line, at a
     const storing = await written(home, withSnapshot({ isWorktree: true }));
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
     expect(tail(derivedAt(storing, moved, { shell: "zsh", worktree: "true" })).system).toEqual([
-      ENVIRONMENT_PIECE("zsh", "linux").replace("\n - Is a git repository: true", worktreeLines),
+      ENVIRONMENT_PIECE("zsh", "linux").replace("\n - Is a git repository: false", worktreeLines),
     ]);
   });
 });
@@ -527,8 +526,8 @@ test("the environment piece carries the worktree lines before its git line, at a
 test("the environment piece of a profile built inside a worktree carries the worktree lines once under a worktree and not at all under none", () => {
   const plain = ENVIRONMENT_PIECE("bash", "linux");
   const captured = plain.replace(
-    "\n - Is a git repository: true",
-    `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true`,
+    "\n - Is a git repository: false",
+    `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: false`,
   );
   const none = { worktree: false, directories: [] };
   const worktree = { worktree: true, directories: [] };

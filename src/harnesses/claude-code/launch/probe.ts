@@ -15,10 +15,21 @@ import { projectSlug } from "../session/locate.ts";
 const NOTES = "{workspace}/notes.txt";
 const SCRIPT = "{workspace}/hello.sh";
 const MISSING = "{workspace}/missing.txt";
+// What git needs to see a repository at the workspace (setup.c, is_git_directory): a HEAD naming a ref, and the
+// objects and refs directories, each held by one file since the laying makes no empty directory. Every suite's
+// workspace is one, so the git status reminder is measured at an opening, after the harness's own compaction, and
+// on a compaction turn, and the environment's git line reads true live and derived alike; the writer's members lay
+// no files, so the gate reads the other state there.
+const GIT_PLACEHOLDER: readonly ProbeFile[] = [
+  { root: "workspace", path: ".git/HEAD", text: "ref: refs/heads/main\n" },
+  { root: "workspace", path: ".git/objects/.keep", text: "" },
+  { root: "workspace", path: ".git/refs/.keep", text: "" },
+];
 const WORKSPACE_FILES: readonly ProbeFile[] = [
   { root: "workspace", path: "CLAUDE.md", text: "# Probe project\n\nAnswer tersely.\n" },
   { root: "workspace", path: "notes.txt", text: "probe notes\n" },
   { root: "workspace", path: "hello.sh", text: "echo hello\n" },
+  ...GIT_PLACEHOLDER,
 ];
 const GREET_SKILL: ProbeFile = {
   root: "workspace",

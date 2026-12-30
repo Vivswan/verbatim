@@ -2,9 +2,23 @@
 // tool requires, two members with different skills so the listing is seen computed, and the memory file where the
 // store's slug rule puts it. None of these is visible in the suite data alone.
 import { expect, test } from "bun:test";
+import { homeUnder } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { PROBE } from "../../../../src/harnesses/claude-code/launch/probe.ts";
+import {
+  CONTEXT_OPENING,
+  gitStatusText,
+} from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { skillOfText } from "../../../../src/harnesses/claude-code/request/skills.ts";
-import type { ModelStep, ProbeStep } from "../../../../src/profile/probe/runner/records.ts";
+import { slotValues } from "../../../../src/profile/measure/slots.ts";
+import {
+  laidText,
+  type ModelStep,
+  type ProbeFile,
+  type ProbeStep,
+} from "../../../../src/profile/probe/runner/records.ts";
+import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { profile } from "../harness/fixtures.ts";
 
 const PLACEMENT = {
   home: "/tmp/example-home",
@@ -55,4 +69,52 @@ test("the memory suite places the memory file under the home by the store's slug
   expect(memory?.files(PLACEMENT).find((file) => file.root === "home")?.path).toBe(
     "projects/-tmp-example-work/memory/MEMORY.md",
   );
+});
+
+/** What a suite's laid workspace reads as: the git slot's answer, and the git status reminder derived on it. */
+interface LaidReading {
+  readonly git: string | undefined;
+  readonly status: string | undefined;
+}
+
+// The git state the suites' workspaces show is git's own reading of the laid files (setup.c, is_git_directory),
+// which nothing in the suite data enforces: a placeholder short of a directory reads as no repository. The files
+// are laid as the runner lays them, through laidText into a sandbox home, and the reminder is derived on them.
+async function readingOf(files: readonly ProbeFile[]): Promise<LaidReading> {
+  await using home = await makeHome("default", homeUnder, () => files.map(laidText));
+  const placement = sandboxPlacement(home);
+  const slots = slotValues({
+    ...placement,
+    model: "probe-model",
+    date: "2026-01-01",
+    env: { PATH: process.env.PATH },
+  });
+
+  return { git: slots.git, status: gitStatusText(placement, slots, "start") };
+}
+
+// The fixture profile's opening carries the block the probe's own workspace drew, hand-authored from the measurement.
+function fixtureGitStatus(): string | undefined {
+  const [opening] = (profile().request.turn.body as JsonObject).messages as JsonObject[];
+  const blocks = opening?.content as JsonObject[];
+
+  return blocks
+    .map((block) => block.text)
+    .find((text): text is string => typeof text === "string" && text.includes(CONTEXT_OPENING));
+}
+
+test("every suite's workspace reads as a repository to git and derives the git status the probe measured, a placeholder with no configuration file included; the files short of the refs directory do not", async () => {
+  const measured = fixtureGitStatus();
+  expect(measured).toBeDefined();
+  for (const suite of PROBE) {
+    const reading = await readingOf(suite.files(PLACEMENT));
+    expect(reading.git).toBe("true");
+    expect(reading.status).toBe(measured);
+  }
+
+  const [first] = PROBE;
+  const shortOfRefs = (first?.files(PLACEMENT) ?? []).filter(
+    (file) => !file.path.startsWith(".git/refs/"),
+  );
+  expect(await readingOf(shortOfRefs)).toEqual({ git: "false", status: undefined });
 });

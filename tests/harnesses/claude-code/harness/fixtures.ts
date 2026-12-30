@@ -142,7 +142,7 @@ export const FULL_SLOTS: SlotValues = {
   os: "linux",
   "os-version": "Linux 6.6.0-example",
   shell: "bash",
-  git: "true",
+  git: "false",
   worktree: "false",
 };
 

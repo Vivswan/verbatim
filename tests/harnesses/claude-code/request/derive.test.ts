@@ -3,7 +3,7 @@
 // it. A drift in the rendered request here is exactly the diff `request --check` would print.
 
 import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
@@ -14,7 +14,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
-import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import type { Row, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { projectSlug, sessionIdOf } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -23,7 +23,11 @@ import { writeRows } from "../../../../src/harnesses/claude-code/session/write.t
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
-import type { SessionDocument, Turn } from "../../../../src/harnesses/contract/records.ts";
+import type {
+  Placement,
+  SessionDocument,
+  Turn,
+} from "../../../../src/harnesses/contract/records.ts";
 import { localDate } from "../../../../src/profile/measure/slots.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import {
@@ -35,7 +39,9 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { bareText } from "../../../../src/request/util.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
+import { runCollectedSync } from "../../../../src/sandbox/process/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
 import {
   ATTRIBUTION_ATTACHMENT,
   ATTRIBUTION_ROW_FIELDS,
@@ -57,6 +63,7 @@ import {
   filledProfile,
   fixtureValues,
   foreignDocument,
+  fullHomeWith,
   kept,
   LAB_SKILLS,
   LISTING_ATTACHMENTS,
@@ -94,6 +101,101 @@ const PROBE_FIRST_TEXT = "Read notes.txt, run hello.sh, then fix the greeting in
 
 // The version the billing header spells, which the suffix hashes with the first message.
 const BILLING_VERSION = /cc_version=\d+\.\d+\.\d+\./;
+
+// The compaction prompt as a one-turn history gets it: without the sentence on the summarization request itself,
+// which the harness adds at two user turns or more.
+const COMPACTION_PROMPT_ONE_TURN =
+  "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
+
+const GIT_STATUS_OPENING = [
+  "<system-reminder>",
+  "As you answer the user's questions, you can use the following context:",
+  "# gitStatus",
+].join("\n");
+const GIT_STATUS_CLOSING =
+  "\n\nClaude Code attached this context automatically; it isn't part of the user's message. It describes the user's own account and workspace, so they don't need it reported back.\n</system-reminder>";
+const GIT_STATUS_NOTE =
+  "Note that this status is a snapshot in time, and will not update during the conversation.";
+
+// A repository is built by git itself, a dozen spawns before the derive's own, which bun's default cap does not
+// cover on a loaded machine.
+const REPOSITORY_CAP = scaled(60_000);
+
+// A hand-made repository, built by git itself under a fixed identity and clock, so its shas are the ones the
+// expectations name; the home is the scratch directory, so nothing of this host's configuration reaches it.
+function git(
+  cwd: string,
+  home: string,
+  args: readonly string[],
+  date = "2026-01-01T10:00:00Z",
+): string {
+  const result = runCollectedSync(["git", ...args], {
+    cwd,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Example User",
+      GIT_AUTHOR_EMAIL: "example-user@example.com",
+      GIT_COMMITTER_NAME: "Example User",
+      GIT_COMMITTER_EMAIL: "example-user@example.com",
+      GIT_AUTHOR_DATE: date,
+      GIT_COMMITTER_DATE: date,
+    },
+  });
+  if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+
+  return result.stdout.trim();
+}
+
+// A repository of one commit on main, `74d0105 add notes`, under `scratch/<name>`; the placement for it, its homes
+// the scratch directory's `home` and the scratch directory itself.
+function oneCommitRepository(scratch: string, name = "work"): Placement {
+  const workspace = join(scratch, name);
+  const home = join(scratch, "home");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  git(workspace, scratch, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(workspace, "notes.txt"), "probe notes\n");
+  git(workspace, scratch, ["add", "notes.txt"]);
+  git(workspace, scratch, ["commit", "-q", "-m", "add notes"]);
+
+  return { home, osHome: scratch, workspace, tree: workspace };
+}
+
+// The git status block of a derive of `document` for the next user turn in `placement`: the first text of the
+// opening message, where the reminders stand.
+function statusOf(document: SessionDocument, placement: Placement): string {
+  return (
+    texts(derive(document, { type: "user", text: "Next." }, placement, {}).messages?.at(-2))[0] ??
+    ""
+  );
+}
+
+// The one-commit repository with a second commit, a remote whose HEAD names develop beside a local branch named
+// `origin/develop` (the remote's HEAD still names develop, measured), its user named in its own configuration, a
+// tracked file modified, and an untracked CLAUDE.md; the placement for it.
+function authoredRepository(scratch: string): Placement {
+  const placement = oneCommitRepository(scratch);
+  const workspace = placement.tree;
+  git(workspace, scratch, ["config", "user.name", "Example User"]);
+  writeFileSync(join(workspace, "hello.sh"), "echo hello\n");
+  git(workspace, scratch, ["add", "hello.sh"]);
+  git(workspace, scratch, ["commit", "-q", "-m", "add the greeting"], "2026-01-02T10:00:00Z");
+  // The remote's refs as a fetch would leave them, written directly: nothing is fetched from the named path.
+  git(workspace, scratch, ["remote", "add", "origin", join(scratch, "origin.git")]);
+  git(workspace, scratch, ["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+  git(workspace, scratch, [
+    "symbolic-ref",
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/develop",
+  ]);
+  git(workspace, scratch, ["branch", "origin/develop"]);
+  writeFileSync(join(workspace, "notes.txt"), "probe notes\nmore\n");
+  writeFileSync(join(workspace, "CLAUDE.md"), "# Mine\n\nBe brief.\n");
+
+  return placement;
+}
 
 test("a session the store wrote: its messages composed from the store's rows in order, then the new turn, then the announcement its model row draws under the profile's model", async () => {
   await withScratch(async (home) => {
@@ -194,10 +296,12 @@ test("every message and system block names what it renders: a written session's 
     const [first, date] = request.messages ?? [];
     // The foreign document compacts at its fifth step, so the history opens with that summary, the user step after
     // it merged in as the harness merges adjacent user rows, and the compaction prompt as the turn's block of the
-    // same message; a compaction on a session the harness opens carries no reminder but the date, after the prompt.
+    // same message; a compaction on a session the harness opens carries the instruction files before its rows and
+    // the date after the prompt.
     expect(request.messages).toHaveLength(2);
     expect(first?.origin).toEqual({ from: "step", step: 5 });
     expect(first?.parts.map((part) => (part.type === "text" ? part.origin : undefined))).toEqual([
+      { from: "injected", kind: "instructions" },
       undefined,
       { from: "step", step: 6 },
       { from: "turn" },
@@ -431,6 +535,436 @@ test("a document from elsewhere opens on the new turn: the reminders regenerated
   });
 });
 
+// The lines are what 2.1.353 printed for repositories authored to show each: the branch `git branch --show-current`
+// names, the remote's default branch with its `origin/` cut, the user the configuration names, the short status,
+// the last five commits as `git log --oneline` prints them.
+test(
+  "a document from elsewhere opened in a repository carries the git status after the files and before the attribution: the branch, the remote's default branch, the user, the short status, and the last commits",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const placement = authoredRepository(scratch);
+      const request = derive(foreign, { type: "user", text: "Next." }, placement, {});
+      const opening = texts(request.messages?.at(-2));
+      expect(opening.map((text) => text.slice(0, 29))).toEqual([
+        "<system-reminder>\nCodebase an",
+        "<system-reminder>\nAs you answ",
+        "<system-reminder>\nAttribution",
+        "Next.",
+      ]);
+      expect(opening[1]).toBe(
+        [
+          GIT_STATUS_OPENING,
+          `This is the git status at the start of the conversation. ${GIT_STATUS_NOTE}`,
+          "",
+          "Current branch: main",
+          "",
+          "Main branch (you will usually use this for PRs): develop",
+          "",
+          "Git user: Example User",
+          "",
+          "Status:",
+          " M notes.txt",
+          "?? CLAUDE.md",
+          "",
+          "Recent commits:",
+          `e3e2b05 add the greeting\n74d0105 add notes${GIT_STATUS_CLOSING}`,
+        ].join("\n"),
+      );
+      expect(opening[1]?.endsWith("\n")).toBe(false);
+      expect(texts(request.messages?.at(-1))[0]).toContain(" - Is a git repository: true");
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// A detached checkout names `HEAD`, a clean tree `(clean)`, a user no configuration names no line, and no remote
+// `main`; an unborn branch names itself over no commits, and a status past 2,000 characters is cut with the note.
+test(
+  "the git status of a detached, clean, unnamed checkout, and of an unborn branch over 250 untracked files, cut at the measured place",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const placement = oneCommitRepository(scratch, "detached");
+      git(placement.tree, scratch, ["checkout", "-q", "74d0105"]);
+      const request = derive(foreign, { type: "user", text: "Next." }, placement, {});
+      expect(texts(request.messages?.at(-2))[0]).toBe(
+        [
+          GIT_STATUS_OPENING,
+          `This is the git status at the start of the conversation. ${GIT_STATUS_NOTE}`,
+          "",
+          "Current branch: HEAD",
+          "",
+          "Main branch (you will usually use this for PRs): main",
+          "",
+          "Status:",
+          "(clean)",
+          "",
+          "Recent commits:",
+          `74d0105 add notes${GIT_STATUS_CLOSING}`,
+        ].join("\n"),
+      );
+
+      const many = join(scratch, "many");
+      mkdirSync(many, { recursive: true });
+      git(many, scratch, ["init", "-q", "-b", "main"]);
+      for (let index = 1; index <= 250; index += 1) {
+        writeFileSync(join(many, `f${String(index).padStart(3, "0")}.txt`), `${index}\n`);
+      }
+      const wide = derive(
+        foreign,
+        { type: "user", text: "Next." },
+        { home: scratch, osHome: scratch, workspace: many, tree: many },
+        {},
+      );
+      const [status] = texts(wide.messages?.at(-2));
+      expect(status).toContain("\nCurrent branch: main\n");
+      expect(status).toContain("\nStatus:\n?? f001.txt\n?? f002.txt\n");
+      expect(status).toEndWith(
+        [
+          "?? f166.txt",
+          "?? f167.",
+          '... (truncated because it exceeds 2k characters. If you need more information, run "git status" using Bash)',
+          "",
+          `Recent commits:\n${GIT_STATUS_CLOSING}`,
+        ].join("\n"),
+      );
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// The live run lays nothing under its homes but the paths the plug-in lists, so a configuration under either home
+// is read by neither side: the reads switch the global and system configuration off. The broken case is the OS
+// home's alone; a broken configuration under the harness home is the slot rule's reading, another file's.
+test(
+  "a .gitconfig under the OS home or the harness home changes nothing derived: no user line, no status setting; a broken one under the OS home breaks nothing",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const placement = oneCommitRepository(scratch);
+      writeFileSync(join(placement.tree, "loose.txt"), "loose\n");
+      const expected = [
+        "\nMain branch (you will usually use this for PRs): main",
+        "",
+        "Status:",
+        "?? loose.txt",
+        "",
+        "Recent commits:",
+        "74d0105 add notes\n",
+      ].join("\n");
+      const configured = "[user]\n\tname = Someone Else\n[status]\n\tshowUntrackedFiles = no\n";
+
+      writeFileSync(join(scratch, ".gitconfig"), configured);
+      expect(statusOf(foreign, placement)).toContain(expected);
+      writeFileSync(join(placement.home, ".gitconfig"), configured);
+      expect(statusOf(foreign, placement)).toContain(expected);
+
+      writeFileSync(join(scratch, ".gitconfig"), "[[[\n");
+      expect(statusOf(foreign, placement)).toContain(expected);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// A reading leaves the repository as it found it: git refreshes a stale index entry under `git status` unless the
+// optional lock is declined (a touched tracked file rewrote .git/index without it).
+test(
+  "the derive rewrites no index: a touched tracked file leaves .git/index byte for byte",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch(async (scratch) => {
+      const placement = authoredRepository(scratch);
+      const index = join(placement.tree, ".git", "index");
+      const before = readFileSync(index);
+      const later = new Date(Date.now() + 5_000);
+      utimesSync(join(placement.tree, "hello.sh"), later, later);
+
+      derive(foreign, { type: "user", text: "Next." }, placement, {});
+
+      expect(readFileSync(index).equals(before)).toBe(true);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// The status is read with the repository's own filters off, so a tracked change a clean filter hides shows, with
+// the harness's note beside it; a status git refuses outright, and a configuration with an include, plain or
+// conditional, each render as unavailable before the commits (all measured on 2.1.353).
+test(
+  "a tracked change a clean filter hides shows with the filters off and the harness's note; a status git refuses and a configuration with an include, plain or conditional, read as unavailable before the commits",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      const unavailable = "\nStatus:\n(unavailable)\n\nRecent commits:\n74d0105 add notes\n";
+
+      const filtered = oneCommitRepository(scratch, "filtered");
+      git(filtered.tree, scratch, ["config", "filter.hide.clean", "printf 'probe notes\\n'"]);
+      git(filtered.tree, scratch, ["config", "filter.hide.smudge", "cat"]);
+      writeFileSync(join(filtered.tree, ".git", "info", "attributes"), "notes.txt filter=hide\n");
+      // A change of the same length, which this git hides under the filter; whether plain git hides it is left
+      // unasserted, since its size shortcut is version-bound: the pin is the derive's listing with the filter off.
+      writeFileSync(join(filtered.tree, "notes.txt"), "PROBE NOTES\n");
+      expect(statusOf(foreign, filtered)).toContain(
+        [
+          "Status:",
+          " M notes.txt",
+          "This status was taken with the repository's own git filters off, so a file it lists may be unchanged.",
+          "",
+          "Recent commits:",
+          "74d0105 add notes\n",
+        ].join("\n"),
+      );
+      // A truncated listing with a tracked change draws the note (measured); git lists tracked entries before
+      // untracked ones, so the cut never hides the only tracked entry and the whole listing is the judge.
+      const cut = oneCommitRepository(scratch, "cut");
+      git(cut.tree, scratch, ["mv", "notes.txt", "zz.txt"]);
+      git(cut.tree, scratch, ["commit", "-q", "-m", "rename"], "2026-01-02T10:00:00Z");
+      git(cut.tree, scratch, ["config", "filter.pass.clean", "cat"]);
+      for (let index = 1; index <= 250; index += 1) {
+        writeFileSync(join(cut.tree, `f${String(index).padStart(3, "0")}.txt`), `${index}\n`);
+      }
+      writeFileSync(join(cut.tree, "zz.txt"), "probe notes\nmore\n");
+      const past = statusOf(foreign, cut);
+      expect(past).toContain("\nStatus:\n M zz.txt\n?? f001.txt\n");
+      expect(past).toContain(
+        [
+          '... (truncated because it exceeds 2k characters. If you need more information, run "git status" using Bash)',
+          "This status was taken with the repository's own git filters off, so a file it lists may be unchanged.",
+          "",
+          "Recent commits:",
+        ].join("\n"),
+      );
+
+      // The control: the same filter over an untracked-only listing draws no note, a branch header above it or not.
+      writeFileSync(join(filtered.tree, "notes.txt"), "probe notes\n");
+      writeFileSync(join(filtered.tree, "loose.txt"), "loose\n");
+      expect(statusOf(foreign, filtered)).toContain(
+        "\nStatus:\n?? loose.txt\n\nRecent commits:\n74d0105 add notes\n",
+      );
+      git(filtered.tree, scratch, ["config", "status.branch", "true"]);
+      expect(statusOf(foreign, filtered)).toContain(
+        "\nStatus:\n## main\n?? loose.txt\n\nRecent commits:\n74d0105 add notes\n",
+      );
+
+      // A filter whose name carries `=`: the harness's own override splits at the first `=` and its status reads
+      // as unavailable (measured), so the name is unavailable here before any override.
+      const named = oneCommitRepository(scratch, "named");
+      git(named.tree, scratch, ["config", "filter.a=b.clean", "printf 'probe notes\\n'"]);
+      writeFileSync(join(named.tree, ".git", "info", "attributes"), "notes.txt filter=a=b\n");
+      writeFileSync(join(named.tree, "notes.txt"), "PROBE NOTES\n");
+      expect(statusOf(foreign, named)).toContain(unavailable);
+
+      const refused = oneCommitRepository(scratch, "refused");
+      git(refused.tree, scratch, ["config", "status.showUntrackedFiles", "bogus"]);
+      expect(statusOf(foreign, refused)).toContain(unavailable);
+
+      const included = oneCommitRepository(scratch, "included");
+      writeFileSync(join(included.tree, ".git", "empty.cfg"), "");
+      git(included.tree, scratch, ["config", "include.path", "./empty.cfg"]);
+      writeFileSync(join(included.tree, "notes.txt"), "probe notes\nmore\n");
+      expect(statusOf(foreign, included)).toContain(unavailable);
+
+      const conditional = oneCommitRepository(scratch, "conditional");
+      git(conditional.tree, scratch, ["config", "includeIf.gitdir:/nowhere/.path", "./none.cfg"]);
+      expect(statusOf(foreign, conditional)).toContain(unavailable);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// Settings the harness neutralizes in its readings (measured on 2.1.353 against repositories configured for each):
+// a dirty submodule worktree is ignored, color is off, the log shows no signature and re-encodes nothing, and the
+// user's name is trimmed, its line gone when empty.
+test(
+  "a dirty submodule reads clean, forced color leaves no escapes, a signature and encoding setting leave the log plain, and the user's name is trimmed or omitted",
+  async () => {
+    const foreign = foreignDocument();
+    await withScratch((scratch) => {
+      // The submodule as `git submodule add` leaves it: a gitlink in the parent's index and the child's own
+      // checkout under it, laid directly since that command is a shell script wanting more of PATH than a test has.
+      const child = oneCommitRepository(scratch, "child");
+      const parent = oneCommitRepository(scratch, "parent");
+      const childHead = git(child.tree, scratch, ["rev-parse", "HEAD"]);
+      cpSync(child.tree, join(parent.tree, "child"), { recursive: true });
+      git(parent.tree, scratch, [
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        `160000,${childHead},child`,
+      ]);
+      git(parent.tree, scratch, ["commit", "-q", "-m", "add child"], "2026-01-02T10:00:00Z");
+      writeFileSync(join(parent.tree, "child", "notes.txt"), "dirty\n");
+      expect(statusOf(foreign, parent)).toContain("\nStatus:\n(clean)\n");
+
+      const colored = oneCommitRepository(scratch, "colored");
+      git(colored.tree, scratch, ["config", "color.ui", "always"]);
+      writeFileSync(join(colored.tree, "notes.txt"), "probe notes\nmore\n");
+      const plain = statusOf(foreign, colored);
+      expect(plain).toContain("\nStatus:\n M notes.txt\n\nRecent commits:\n74d0105 add notes\n");
+      expect(plain).not.toContain("\u001b[");
+
+      const configured = oneCommitRepository(scratch, "configured");
+      git(configured.tree, scratch, ["config", "log.showSignature", "true"]);
+      git(configured.tree, scratch, ["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
+      writeFileSync(join(configured.tree, "b.txt"), "b\n");
+      git(configured.tree, scratch, ["add", "b.txt"]);
+      git(configured.tree, scratch, ["commit", "-q", "-m", "se\u00f1or"], "2026-01-02T10:00:00Z");
+      expect(statusOf(foreign, configured)).toContain(
+        "\nRecent commits:\n4d0c29e se\u00f1or\n74d0105 add notes\n",
+      );
+
+      const padded = oneCommitRepository(scratch, "padded");
+      git(padded.tree, scratch, ["config", "user.name", "  Leading  "]);
+      expect(statusOf(foreign, padded)).toContain("\n\nGit user: Leading\n\nStatus:\n");
+
+      const unnamed = oneCommitRepository(scratch, "unnamed");
+      git(unnamed.tree, scratch, ["config", "user.name", ""]);
+      expect(statusOf(foreign, unnamed)).toContain(
+        "\nMain branch (you will usually use this for PRs): main\n\nStatus:\n",
+      );
+      expect(statusOf(foreign, unnamed)).not.toContain("Git user");
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// The environment line as the full fixture renders it, and as a session in a repository would.
+const NO_REPOSITORY_LINE = " - Is a git repository: false";
+const REPOSITORY_LINE = " - Is a git repository: true";
+
+// The full fixture's home under `home` with its main transcript recording a repository, which the fixture's own
+// workspace is not: the environment row's snapshot and rendered text, the opening blob's text and its hash by the
+// store's rule, and the request index's tail entry for it; the sidechain copied as it is. The session a reopening
+// in a repository continues.
+async function repositorySession(home: string): Promise<SessionDocument> {
+  const rows = await rowsOf<Row>(FULL_SESSION);
+  const inRepository = (text: string): string => text.replace(NO_REPOSITORY_LINE, REPOSITORY_LINE);
+  const hashes = new Map<string, string>();
+  const flipped = rows.map((row): Row => {
+    if (row.type === "attachment" && isJsonObject(row.attachment.snapshot)) {
+      return {
+        ...row,
+        attachment: {
+          ...row.attachment,
+          snapshot: { ...row.attachment.snapshot, isGitRepo: true },
+        },
+        rendered: row.rendered?.map((piece) =>
+          typeof piece.content === "string"
+            ? { ...piece, content: inRepository(piece.content) }
+            : piece,
+        ),
+      };
+    }
+    if (row.type === "api-request-blob") {
+      const { content } = row.message;
+      const message = {
+        ...row.message,
+        content:
+          typeof content === "string"
+            ? inRepository(content)
+            : content.map((block) =>
+                typeof block.text === "string"
+                  ? { ...block, text: inRepository(block.text) }
+                  : block,
+              ),
+      };
+      const hash = messageHash(message);
+      hashes.set(row.hash, hash);
+
+      return { ...row, hash, message };
+    }
+
+    return row;
+  });
+  const retailed = flipped.map(
+    (row): Row =>
+      row.type === "api-request"
+        ? { ...row, tail: row.tail.map((hash) => hashes.get(hash) ?? hash) }
+        : row,
+  );
+
+  return readSession(await fullHomeWith(home, "main", retailed));
+}
+
+// The turn after the harness's own compaction gets the git status again, its first sentence naming the compaction
+// (measured on the after-compaction suite: four characters longer, the rest alike).
+test(
+  "the first turn after the harness's own compaction carries the git status again, worded for the compaction, before the attribution",
+  async () => {
+    await withScratch(async (scratch) => {
+      const placement = { ...authoredRepository(scratch), workspace: WORKSPACE };
+      const document = await repositorySession(placement.home);
+      // The session's environment as its rows record it, the repository among it, so the reopening announces no change.
+      const request = derive(document, { type: "user", text: "And now?" }, placement, {
+        ...FULL_SLOTS,
+        git: "true",
+      });
+      const reopening = texts(request.messages?.[4]);
+      expect(reopening.map((text) => text.slice(0, 29))).toEqual([
+        "<system-reminder>\nCodebase an",
+        "<system-reminder>\nAs you answ",
+        "<system-reminder>\nAttribution",
+        "<local-command-caveat>The com",
+        "<local-command-stdout>Session",
+        "And now?",
+      ]);
+      expect(reopening[1]).toStartWith(
+        `${GIT_STATUS_OPENING}\nThis is the git status after the conversation was compacted. ${GIT_STATUS_NOTE}\n\nCurrent branch: main\n`,
+      );
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+// A compaction on a session the harness opens carries the instruction files and the git status before the prompt
+// (measured on written one-exchange sessions in a repository, the prompt standing alone after the response), the
+// date after it as before.
+test(
+  "a compact turn on a session the harness never opened, in a repository, carries the git status before the prompt and the date after it",
+  async () => {
+    const exchange = suiteDocument("probe-fresh", [userStep("Say hello."), agentStep("Hello.")]);
+    await withScratch((scratch) => {
+      const placement = authoredRepository(scratch);
+      const request = derive(exchange, { type: "compact" }, placement, {});
+      const messages = request.messages ?? [];
+      expect(messages.map((message) => message.role)).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "user",
+      ]);
+      expect(messages[3]).toMatchObject({ extras: { role: "system" } });
+      const [instructions, status, prompt] = texts(messages[2]);
+      expect(texts(messages[2])).toHaveLength(3);
+      expect(instructions).toStartWith("<system-reminder>\nCodebase and user instructions");
+      expect(status).toStartWith(
+        `${GIT_STATUS_OPENING}\nThis is the git status at the start of the conversation.`,
+      );
+      expect(status).toEndWith("</system-reminder>\n");
+      expect(prompt).toBe(COMPACTION_PROMPT_ONE_TURN);
+      expect(texts(messages[3])).toEqual([`Today's date is ${localDate()}.`]);
+    });
+  },
+  REPOSITORY_CAP,
+);
+
+test("a reminder for a file the placement lacks is left out rather than quoted empty", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const request = derive(
+      foreign,
+      { type: "user", text: "Next." },
+      { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
+      {},
+    );
+    expect(texts(request.messages?.at(-2)).map((text) => text.slice(0, 29))).toEqual([
+      "<system-reminder>\nAttribution",
+      "Next.",
+    ]);
+  });
+});
+
 test("a slot the caller fixes wins over the rule: the date and the model as given", async () => {
   const foreign = foreignDocument();
   await withScratch((scratch) => {
@@ -631,9 +1165,10 @@ test("a result the boundary kept without its call is left out of the request aft
   });
 });
 
-// The e2e's written members showed it: a compaction on a session the harness opens carries the date alone, after
-// the prompt, none of the reminders a user turn opens with.
-test("a compact turn on a session the harness never opened carries the date alone, after the prompt", async () => {
+// A compaction on a session the harness opens carries the instruction files before the prompt and the date alone
+// after it (fenced compactions of written sessions, with and without a CLAUDE.md), none of the other reminders a
+// user turn opens with.
+test("a compact turn on a session the harness never opened carries the instruction files before the prompt and the date alone after it", async () => {
   const foreign = foreignDocument();
   await withScratch((scratch) => {
     const home = join(scratch, "home");
@@ -650,7 +1185,9 @@ test("a compact turn on a session the harness never opened carries the date alon
     expect(texts(prompt).at(-1)).toBe(COMPACTION_PROMPT);
     expect(date).toMatchObject({ extras: { role: "system" } });
     expect(texts(date)).toEqual([`Today's date is ${localDate()}.`]);
-    expect(JSON.stringify(request.messages)).not.toContain("Codebase and user instructions");
+    expect(texts(prompt)[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
+    expect(JSON.stringify(request.messages)).not.toContain("Attribution for git commits");
+    expect(JSON.stringify(request.messages)).not.toContain("# gitStatus");
   });
 });
 
@@ -1652,7 +2189,7 @@ test(
       // The reminder without its PR heading: the strings have no line to replace.
       const headless = updateInUnsafe(
         lab.profile,
-        ["request", "turn", "body", "messages", 0, "content", 2, "text"],
+        ["request", "turn", "body", "messages", 0, "content", 3, "text"],
         (text: string) => text.replace(`${prHeading}\n`, ""),
       ) as Profile;
       set(files.user, { attribution: { commit: "Probe trailer", pr: "Probe footer" } });
