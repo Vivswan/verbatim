@@ -42,6 +42,8 @@ import {
   type RowRecord,
   type RowTail,
   type StoreRow,
+  SYNTHETIC_KIND,
+  SYNTHETIC_MODEL,
   type TrajectoryRecord,
 } from "../harness/records.ts";
 import {
@@ -140,6 +142,8 @@ import {
   STRING_FRAGMENT,
   SUMMARY_ROW_UNWRITTEN,
   type Surviving,
+  SYNTHETIC_EMPTY,
+  SYNTHETIC_RESPONSE,
   TAIL_BEHIND,
   TAIL_EMPTY,
   TAIL_NOT_TURN,
@@ -688,14 +692,18 @@ function callIdsOf(row: StoreRow): string[] {
   );
 }
 
-// A model is written by its name: a record with nothing carried, or with no name (verbatim's namespace alone
-// included), goes whole, else its keys outside the table.
+// A model is written by its name: one naming the synthetic model goes whole (the harness's own row, which the
+// reader gives back as a system step), as does a record with nothing carried or with no name (verbatim's
+// namespace alone included); else its keys outside the table go. A response's and the trajectory's agent's model
+// are judged here alike, the trajectory's standing in for a response naming none.
 export function checkModel(
   out: Out,
   model: NonNullable<Step["model"]>,
   at: readonly FieldKey[],
 ): void {
-  if (allRefused(model, KEPT.model)) {
+  if (model.name === SYNTHETIC_MODEL) {
+    refuseField(out, at, SYNTHETIC_RESPONSE);
+  } else if (allRefused(model, KEPT.model)) {
     refuseField(out, at, ALL_REFUSED);
   } else if (model.name === undefined) {
     refuseField(out, at, NAMELESS_MODEL);
@@ -868,12 +876,15 @@ export function injectedLeft(step: Step): string | undefined {
   return injectedOf({ ...step, content: texts });
 }
 
-// The mark a step's row gives its text parts back where the row is no attachment (whose kind is the mark): a
-// compact summary row its own, the meta row its own; a person's or the model's row none.
-function carriedMark(step: Step): string | undefined {
+// The mark a step's row gives its text parts back where the row is no attachment (whose kind is the mark): the
+// kind of the row the step maps to (turnRowOf) where the reader writes that kind as a mark (a compact summary's,
+// the harness's own response's), else meta for any other row of the harness's; a person's or the model's row none.
+function carriedMark(step: Step, record: RowRecord | undefined): string | undefined {
   if (step.source !== "system") return undefined;
 
-  return injectedLeft(step) === COMPACT_SUMMARY_KIND ? COMPACT_SUMMARY_KIND : META_KIND;
+  const { kind } = turnRowOf(step, record?.entries[0], injectedLeft(step));
+
+  return kind === COMPACT_SUMMARY_KIND || kind === SYNTHETIC_KIND ? kind : META_KIND;
 }
 
 // The row a system step restores, decided as the writer decides it (turnRowOf): a compaction writes its boundary
@@ -1033,7 +1044,8 @@ function noticeTextStands(
 // row holds none (its content went whole with its calls), an attachment row's fill its fragments
 // (checkAttachmentContent), a notice row's one text is its bare string, a person's row every part with the markers
 // of its calls going as the calls do. An empty content is a list the row cannot tell from none, and a person's row
-// opening with a result block is read as a result; a tail's parts go back after its row's results (`tailed`),
+// opening with a result block is read as a result (the harness's own response row never is); a tail's parts go
+// back after its row's results (`tailed`),
 // where any result block would read as one past the row's others. What comes back is how many parts stand, since
 // a tail left with none would vanish from its row.
 function checkTurnContent(
@@ -1060,14 +1072,23 @@ function checkTurnContent(
     return 0;
   }
 
-  const { judged, openers } = judgedParts(step, [...parts.keys()], at, walk.blobs, !tailed, notice);
+  // The harness's own response row is never read as a result row, so no block of it opens one.
+  const synthetic = turnRowOf(step, record?.entries[0], injectedLeft(step)).kind === SYNTHETIC_KIND;
+  const { judged, openers } = judgedParts(
+    step,
+    [...parts.keys()],
+    at,
+    walk.blobs,
+    !tailed && !synthetic,
+    notice,
+  );
   const standing = judged.filter(({ index, stands }) => stands && !openers.includes(index));
   refuseUncarriedMarks(
     out,
     parts,
     standing.map(({ index }) => index),
     [...at, "content"],
-    tail === undefined ? carriedMark(step) : markOfRow(tail),
+    tail === undefined ? carriedMark(step, record) : markOfRow(tail),
   );
 
   return pushJudged(out, judged, openers, parts, [...at, "content"], tailed);
@@ -1429,7 +1450,8 @@ interface TurnPlacement {
 }
 
 // A turn's or a compaction's own fields and content, then its judgment: a standing tail, a notice placed back, or
-// the rows it writes.
+// the rows it writes. The harness's own response row holds a block or none at all, so a step mapping to one with
+// no part standing goes whole, its claim given back.
 function checkTurn(
   out: Out,
   own: Out,
@@ -1444,6 +1466,16 @@ function checkTurn(
     refuseNamespaces(own, step.compaction, [...at, "compaction"]);
   }
   const left = checkTurnContent(own, step, at, walk, record, tail?.row);
+  if (
+    left === 0 &&
+    turnRowOf(step, record?.entries[0], injectedLeft(step)).kind === SYNTHETIC_KIND
+  ) {
+    refuseField(out, at, SYNTHETIC_EMPTY);
+    if (record !== undefined) walk.uuids.release(record);
+
+    return REFUSED_STEP;
+  }
+
   const emptied = tail !== undefined && left === 0;
   if (emptied) refuseField(own, [...at, "extensions", NAMESPACE, "tail"], TAIL_EMPTY);
   out.push(...own);

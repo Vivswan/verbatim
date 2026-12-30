@@ -22,6 +22,7 @@ import {
   type Block,
   COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
+  isSyntheticRow,
   META_KIND,
   NOTICE_KIND,
   type RowEntry,
@@ -32,6 +33,7 @@ import {
   type StoreRow,
   SUBAGENT_FILE_PREFIX,
   SUBAGENTS_DIR,
+  SYNTHETIC_KIND,
   type TrajectoryRecord,
 } from "../harness/records.ts";
 import { blockIdentities, identityBlocksOf } from "./parts.ts";
@@ -57,17 +59,22 @@ export const TAIL_RECORD = "rowTail";
 const ROOT = "/session";
 
 /** The row kinds a step that is not a response or a compaction writes as. */
-export type TurnRowKind = "user" | "meta" | "compact_summary" | "attachment" | "notice";
+export type TurnRowKind =
+  "user" | "meta" | "compact_summary" | "attachment" | "notice" | "synthetic";
 
-/** The row a turn step maps to: a turn row of a kind, or the recorded attachment or notice row it was read from. */
+/** The turn row kinds a step restores from the row it was read from alone, never from an exemplar: an attachment, a notice, the harness's own response. */
+export type RestoredKind = "attachment" | "notice" | "synthetic";
+
+/** The row a turn step maps to: a turn row of a kind, or the recorded row of a kind restored as read. */
 export type TurnRow =
-  | { readonly kind: Exclude<TurnRowKind, "attachment" | "notice"> }
-  | { readonly kind: "attachment" | "notice"; readonly entry: RowEntry };
+  | { readonly kind: Exclude<TurnRowKind, RestoredKind> }
+  | { readonly kind: RestoredKind; readonly entry: RowEntry };
 
 /** The kind a retained row is as a turn row, or nothing for a row no turn step writes (a response's, a boundary). */
 export function rowKindOf(row: StoreRow): TurnRowKind | undefined {
   if (row.type === "attachment") return "attachment";
   if (row.type === "system") return row.subtype === COMPACT_BOUNDARY ? undefined : NOTICE_KIND;
+  if (row.type === "assistant") return isSyntheticRow(row) ? SYNTHETIC_KIND : undefined;
   if (row.type !== "user") return undefined;
   if (row.isCompactSummary === true) return COMPACT_SUMMARY_KIND;
 
@@ -486,9 +493,9 @@ export function emittedGroups<T extends { readonly line?: number }>(
 
 /**
  * The row a turn step maps to, as the writer restores it: a person's step a user row; the harness's its summary
- * row where `injected` (the mark its texts carry) says compact summary, else the notice row `entry` holds, else
- * the attachment row `entry` holds unless the mark says meta, else a user row marked meta, as for a step from
- * elsewhere this store has no row for.
+ * row where `injected` (the mark its texts carry) says compact summary, else the notice row or the harness's own
+ * response row `entry` holds, else the attachment row `entry` holds unless the mark says meta, else a user row
+ * marked meta, as for a step from elsewhere this store has no row for.
  */
 export function turnRowOf(
   step: Step,
@@ -497,10 +504,12 @@ export function turnRowOf(
 ): TurnRow {
   if (step.source !== "system") return { kind: "user" };
   if (injected === COMPACT_SUMMARY_KIND) return { kind: COMPACT_SUMMARY_KIND };
-  if (entry !== undefined && rowKindOf(entry.row) === NOTICE_KIND) {
-    return { kind: NOTICE_KIND, entry };
+
+  const kind = entry === undefined ? undefined : rowKindOf(entry.row);
+  if (entry !== undefined && (kind === NOTICE_KIND || kind === SYNTHETIC_KIND)) {
+    return { kind, entry };
   }
-  if (entry !== undefined && entry.row.type === "attachment" && injected !== META_KIND) {
+  if (entry !== undefined && kind === "attachment" && injected !== META_KIND) {
     return { kind: "attachment", entry };
   }
 

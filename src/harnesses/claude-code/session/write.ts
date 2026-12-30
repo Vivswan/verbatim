@@ -46,6 +46,7 @@ import {
   SUBAGENT_META_KIND,
   SUBAGENT_META_SUFFIX,
   type SubagentMeta,
+  SYNTHETIC_KIND,
 } from "../harness/records.ts";
 import { composeMessages, LAYOUTS } from "../request/wire.ts";
 import { type HashedMessage, messageHash, resultDigest } from "../store/hash.ts";
@@ -63,6 +64,7 @@ import {
   inFileOrder,
   noticeText,
   type RecordedBlock,
+  type RestoredKind,
   type ResultGroup,
   type ResultPlace,
   type ResultPlan,
@@ -260,11 +262,33 @@ function noticeRow(row: StoreRow, step: Step): StoreRow {
   return content === undefined ? row : { ...row, content };
 }
 
+// The harness's own response row with the step's parts as its blocks after `model`, where a response keeps its
+// content; its flag, model, and zero usage stand as read (GAPS synthetic-row). The walk left at least one part.
+function syntheticRow(row: StoreRow, step: Step, context: Context): StoreRow {
+  const blocks = (step.content ?? []).map((part) => blockOfPart(part, [], context.blobs));
+
+  return messageRow(row, "model", blocks);
+}
+
+// A row restored as read, the step's content put back where that row keeps it: an attachment's in its fragments, a
+// notice's as its text, the harness's own response's as its blocks.
+function restoredTurnRow(
+  kind: RestoredKind,
+  row: StoreRow,
+  step: Step,
+  context: Context,
+): StoreRow {
+  if (kind === "attachment") return renderedAttachment(row, step, context);
+  if (kind === NOTICE_KIND) return noticeRow(row, step);
+
+  return syntheticRow(row, step, context);
+}
+
 // A turn row of `kind`: the recorded row where the record holds one of that kind, the exemplar's row otherwise,
 // with the step's content after `role`.
 function turnRow(
   step: Step,
-  kind: Exclude<TurnRowKind, "attachment" | "notice">,
+  kind: Exclude<TurnRowKind, RestoredKind>,
   entry: RowEntry | undefined,
   context: Context,
   chain: Chain,
@@ -665,9 +689,17 @@ function plannedRows(
   return { restored: false, rows, recorded, identities };
 }
 
-/** The rows the writer plans for a response, as `write` gives them: each row's template, in writing order; none for a step that is no response. */
+/**
+ * The assistant rows the writer plans for a step, as `write` gives them: a response's templates in writing order;
+ * the retained row of a step mapping to the harness's own response row, restored as read; none for any other
+ * step. The one reading of a step's `perTurnEffort` the derive shares with the launcher's over the written file.
+ */
 export function responseRowTemplates(step: Step, profile: Profile, blobs: Blobs): StoreRow[] {
-  if (step.source !== "agent") return [];
+  if (step.source !== "agent") {
+    const mapped = turnRowOf(step, recordOf(step)?.entries[0], injectedOf(step));
+
+    return mapped.kind === SYNTHETIC_KIND ? [mapped.entry.row] : [];
+  }
 
   const exemplar = (): StoreRow =>
     (profile.exemplars.assistant as StoreRow | undefined) ?? { type: "assistant" };
@@ -859,12 +891,10 @@ function stepRows(step: Step, context: Context, chain: Chain): Emitted[] {
   const [group] = stepGroups(step);
   const entry = group?.entries[0];
   const mapped = turnRowOf(step, entry, injectedOf(step));
-  if (mapped.kind === "attachment" || mapped.kind === NOTICE_KIND) {
+  if ("entry" in mapped) {
     const row = restoredAt(mapped.entry, chain, context, step.start_time);
-    const written =
-      mapped.kind === "attachment" ? renderedAttachment(row, step, context) : noticeRow(row, step);
 
-    return [placed(group, [written])];
+    return [placed(group, [restoredTurnRow(mapped.kind, row, step, context)])];
   }
 
   const kept = entry !== undefined && rowKindOf(entry.row) === mapped.kind ? entry : undefined;

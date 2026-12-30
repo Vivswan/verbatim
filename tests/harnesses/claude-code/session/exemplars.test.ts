@@ -124,19 +124,42 @@ test("the system exemplar is the compaction boundary, not a notice that came bef
   });
 });
 
-test("the extracted exemplars are enough to write a document from another harness, which reads back whole", async () => {
-  const got = await exemplars(files);
+// The harness writes a response of its own when a request fails (GAPS synthetic-row), and a probe's session can
+// open with one: cloned as the assistant exemplar, its `isApiErrorMessage` flag would ride on every fresh response,
+// which then reads back as the harness's step, not the model's.
+function syntheticFirst(rows: StoreRow[]): StoreRow[] {
+  const first = rows.findIndex((row) => row.type === "assistant");
+  const response = rows[first] as StoreRow & { message: Record<string, unknown> };
+  const own: StoreRow = {
+    ...response,
+    uuid: "00000000-0000-4000-8000-0000000000e1",
+    message: {
+      ...response.message,
+      id: "00000000-0000-4000-8000-0000000000e2",
+      model: "<synthetic>",
+      content: [{ type: "text", text: "API Error: 500" }],
+    },
+    isApiErrorMessage: true,
+  };
+
+  return rows.toSpliced(first, 0, own);
+}
+
+test("the extracted exemplars are enough to write a document from another harness, which reads back whole, from the fixture and from a session opening with a response the harness made up", async () => {
   const document = foreignDocument();
   await withScratch(async (home) => {
-    const written = await writeChecked(
-      document,
-      { ...profile(), exemplars: got },
-      { home, workspace: WORKSPACE },
-    );
-    const back = (await readSession(written.paths[0] ?? "")).trajectory;
-    expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(
-      document.trajectory.trajectories[0]?.steps.map((step) => step.source),
-    );
+    const sets = [await exemplars(files), await exemplarsOf(home, syntheticFirst)];
+    for (const [index, got] of sets.entries()) {
+      const written = await writeChecked(
+        document,
+        { ...profile(), exemplars: got },
+        { home: join(home, `written-${index}`), workspace: WORKSPACE },
+      );
+      const back = (await readSession(written.paths[0] ?? "")).trajectory;
+      expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(
+        document.trajectory.trajectories[0]?.steps.map((step) => step.source),
+      );
+    }
   });
 });
 

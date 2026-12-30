@@ -2,19 +2,25 @@
 // read as text, an image without its bytes, a sidechain detached from the call that spawned it) would still produce
 // a valid document.
 import { expect, test } from "bun:test";
-import type { Step } from "../../../../src/atif/document/records.ts";
+import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
-import { blockOfPart, partsOfContent } from "../../../../src/harnesses/claude-code/store/parts.ts";
+import {
+  blockOfPart,
+  injectedKindOf,
+  partsOfContent,
+} from "../../../../src/harnesses/claude-code/store/parts.ts";
+import { recordOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
   FULL_SESSION,
+  OWN_ROWS_SESSION,
   oneBlockSession,
   SESSION_ID,
   SEVERAL_BLOCK_SESSION,
@@ -33,14 +39,6 @@ function step(index: number): Step {
   if (found === undefined) throw new Error(`no step ${index}`);
 
   return found;
-}
-
-function injectedKind(
-  part: Step["content"] extends readonly (infer P)[] | undefined ? P : never,
-): string | undefined {
-  return (
-    part.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as { injected?: { kind: string } } | undefined
-  )?.injected?.kind;
 }
 
 test("the document is valid ATIF v2 with one session, the main trajectory, and the sidechain", () => {
@@ -80,7 +78,9 @@ test("a user text row is a user step with its text as one bare part", () => {
 });
 
 test("each attachment row is a system step whose parts name the injected kind; an unrendered one has no parts", () => {
-  const kinds = [2, 3, 4, 5].map((index) => injectedKind((step(index).content ?? [])[0] as never));
+  const kinds = [2, 3, 4, 5].map((index) =>
+    injectedKindOf((step(index).content ?? [])[0] as ContentPart),
+  );
   expect(kinds).toEqual(["environment", "model", "instructions", "date"]);
   expect(step(2).content?.[0]).toMatchObject({
     type: "text",
@@ -180,7 +180,7 @@ test("a compaction boundary and its summary row are one system step with the com
     source: "system",
     content: [{ type: "text", text: expect.stringContaining("local-command-caveat") }],
   });
-  expect(injectedKind((step(16).content ?? [])[0] as never)).toBe("meta");
+  expect(injectedKindOf((step(16).content ?? [])[0] as ContentPart)).toBe("meta");
   expect(steps).toHaveLength(18);
 });
 
@@ -371,6 +371,108 @@ test("a row of several blocks, a response's or a result's, reads as the one-bloc
     ]);
     expect(unsupportedFields(several.trajectory, WORKSPACE, several.blobs)).toEqual([]);
   });
+});
+
+// The harness writes an assistant row of its own when a request fails (`isApiErrorMessage`, model `<synthetic>`)
+// or a turn is interrupted (the model alone), text no model wrote: the field tier saw the trajectory's model read
+// as `<synthetic>` off such a row standing last. The control is the same session's real responses, read as ever.
+test("an assistant row the harness wrote itself, flagged or by the synthetic model, is a system step marked synthetic, its row retained whole, and the trajectory's model is the last real response's", async () => {
+  const { trajectory } = await readSession(OWN_ROWS_SESSION);
+  const [main] = trajectory.trajectories;
+  const steps = main?.steps ?? [];
+  expect(steps.map((step) => step.source)).toEqual([
+    "user",
+    "agent",
+    "user",
+    "system",
+    "user",
+    "system",
+    "system",
+    "system",
+    "agent",
+    "user",
+    "system",
+  ]);
+  expect(main?.trajectory.agent.model).toEqual({ name: "example-model" });
+
+  const own = (index: number) => {
+    const step = steps[index] as Step;
+
+    return {
+      kind: injectedKindOf((step.content ?? [])[0] as ContentPart),
+      text: step.content?.map((part) => (part.type === "text" ? part.text : part.type)),
+      keys: Object.keys(step).sort(),
+      row: recordOf(step)?.entries.map((entry) => [
+        entry.row.type,
+        entry.row.isApiErrorMessage,
+        entry.row.message,
+      ]),
+    };
+  };
+  expect(own(3)).toEqual({
+    kind: "synthetic",
+    text: [
+      'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}',
+    ],
+    keys: ["content", "extensions", "source", "start_time"],
+    row: [
+      [
+        "assistant",
+        true,
+        expect.objectContaining({ model: "<synthetic>", content: [{ type: "text" }] }),
+      ],
+    ],
+  });
+  expect(own(10)).toEqual({
+    kind: "synthetic",
+    text: ["[Request interrupted by user]"],
+    keys: ["content", "extensions", "source", "start_time"],
+    row: [["assistant", undefined, expect.objectContaining({ model: "<synthetic>" })]],
+  });
+  // The real responses read as ever, the control.
+  expect(steps[1]).toMatchObject({
+    source: "agent",
+    model: { name: "example-model" },
+    metrics: { input_tokens: 30, output_tokens: 3, response_id: "msg_501" },
+  });
+  expect(steps[8]?.metrics?.response_id).toBe("msg_509");
+});
+
+test("an attachment row's nested isMeta changes nothing of the step: a rendered queued command reads its fragment, not its prompt, marked by the attachment's kind; an unrendered one has no parts; the flag rides under the record", async () => {
+  const { trajectory } = await readSession(OWN_ROWS_SESSION);
+  const steps = trajectory.trajectories[0]?.steps ?? [];
+  const attachmentOf = (index: number) =>
+    recordOf(steps[index] as Step)?.entries[0]?.row.attachment;
+  expect(steps[5]).toEqual({
+    source: "system",
+    start_time: "2026-03-05T09:00:04.000Z",
+    content: [
+      {
+        type: "text",
+        text: "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nAlso note the time, as rendered.",
+        extensions: {
+          [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "queued_command" } },
+        },
+      },
+    ],
+    extensions: expect.anything(),
+  });
+  expect(attachmentOf(5)).toEqual({
+    type: "queued_command",
+    prompt: "Also note the time.",
+    isMeta: true,
+  });
+  for (const index of [6, 7]) {
+    expect(steps[index]).toEqual({
+      source: "system",
+      start_time: "2026-03-05T09:00:04.000Z",
+      extensions: expect.anything(),
+    });
+  }
+  expect([attachmentOf(6), attachmentOf(7)]).toEqual([
+    { type: "queued_command", prompt: "And keep it short.", isMeta: false },
+    { type: "queued_command", prompt: "The notes changed on disk.", isMeta: true },
+  ]);
 });
 
 test("a text part's own text and kind win over the keys its block carried", () => {

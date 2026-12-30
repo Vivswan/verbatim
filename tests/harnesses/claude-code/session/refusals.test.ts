@@ -22,6 +22,7 @@ import {
   blockIdentities,
   blockOfPart,
   identityBlocksOf,
+  injectedKindOf,
 } from "../../../../src/harnesses/claude-code/store/parts.ts";
 import {
   EMPTY_NAMESPACE,
@@ -32,6 +33,7 @@ import { withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,
+  OWN_ROWS_SESSION,
   oneBlockSession,
   profile,
   SESSION_ID,
@@ -58,6 +60,7 @@ import {
 import {
   type Case,
   DUPLICATE_ROWS,
+  type Edit,
   type Extended,
   entriesOf,
   expectIds,
@@ -66,11 +69,14 @@ import {
   FROM_LAST_RESPONSE,
   fixture,
   MARK_NOT_CARRIED,
+  markGone,
   NOT_A_FIELD,
   NOTHING_LEFT,
   NS,
   ONE_ROW_END,
+  outOfShape,
   RESULT_END,
+  type Refusal,
   recordOf,
   recordPath,
   refusedFields,
@@ -3067,3 +3073,118 @@ test("a response whose first result lost its record keeps its end, which the rec
     expect(stepOf(back, [1, 3])?.end_time).toBe(stepOf(given.trajectory, [1, 3])?.end_time);
   });
 });
+
+const SYNTHETIC_RESPONSE =
+  "the synthetic model marks the harness's own row, which the reader gives back as a system step marked synthetic; a response names the model that wrote it, else the trajectory's stands in";
+const SYNTHETIC_EMPTY =
+  "the harness's own response row holds a block, and no part of this step would stand, so the step has no row";
+
+const OWN_ROWS_DOCUMENT = await readSession(OWN_ROWS_SESSION);
+
+// A case on the own-rows fixture: step `at` edited, and what it reads back as, through the step and its row.
+function ownRowCase(
+  name: string,
+  at: number,
+  edit: Edit<Step>,
+  refused: readonly Refusal[],
+  back: (step: Step | undefined, row: JsonObject | undefined) => unknown,
+  expected: unknown,
+): Case {
+  return {
+    name,
+    document: () => structuredClone(OWN_ROWS_DOCUMENT),
+    edit: (document) => withStep(document, at, edit),
+    refused,
+    back: (_reduced, read) => {
+      const step = stepOf(read, [0, at]);
+      const row = entriesOf(recordOf(step as Step))[0]?.row as JsonObject | undefined;
+      expect(back(step, row), name).toEqual(expected);
+    },
+  };
+}
+
+const modelOf = (row: JsonObject | undefined) => (row?.message as JsonObject | undefined)?.model;
+
+// The harness's own response row (GAPS synthetic-row) comes back by the rule the reader read it with, and what no
+// row would give back is refused: a user step over it maps to a user row (its record goes whole, a fresh user row
+// is written); a text marked otherwise loses its mark (the row carries synthetic back); a step left with no part
+// has no row; a response or the trajectory's agent naming the synthetic model goes whole at its model (one path,
+// its keys unjudged), and a response record holding such a row is off its shape; a fresh step marked synthetic
+// has no row of its own and writes as a meta row.
+const OWN_ROW_CASES: Case[] = [
+  ownRowCase(
+    "a user step over the row",
+    3,
+    (step) => ({
+      ...step,
+      source: "user",
+      content: [omit(step.content?.[0] as ContentPart, ["extensions"]) as ContentPart],
+    }),
+    [wholeRecord("steps[3]", rowReplaced("user", "synthetic"))],
+    (step, row) => [step?.source, row?.type, row?.isApiErrorMessage],
+    ["user", "user", undefined],
+  ),
+  ownRowCase(
+    "a text marked meta over the row",
+    3,
+    (step) =>
+      withPart(step, 0, (part) => ({
+        ...part,
+        extensions: { [NS]: { injected: { kind: "meta" } } },
+      })),
+    [markGone("steps[3].content[0]")],
+    (step, row) => [injectedKindOf(step?.content?.[0] as ContentPart), row?.isApiErrorMessage],
+    ["synthetic", true],
+  ),
+  ownRowCase(
+    "the step left with no part",
+    3,
+    (step) => omit(step, ["content"]),
+    [{ path: "steps[3]", why: SYNTHETIC_EMPTY }],
+    (step) => step?.content?.map((part) => (part.type === "text" ? part.text : part.type)),
+    ["Try again."],
+  ),
+  ownRowCase(
+    "a response naming the synthetic model, with a key beside the name",
+    1,
+    (step) => ({ ...step, model: { name: "<synthetic>", provider: "example" } }),
+    [{ path: "steps[1].model", why: SYNTHETIC_RESPONSE }],
+    (step, row) => [step?.model, modelOf(row), row?.uuid],
+    [{ name: "example-model" }, "example-model", "00000000-0000-4000-8000-000000000502"],
+  ),
+  ownRowCase(
+    "a response over the harness's own row",
+    3,
+    (step) => ({ ...step, source: "agent", model: { name: "<synthetic>" } }),
+    [
+      wholeRecord("steps[3]", outOfShape("entries[0].row.isApiErrorMessage: must NOT be valid")),
+      { path: "steps[3].model", why: SYNTHETIC_RESPONSE },
+      { path: `steps[3].content[0].extensions["${NS}"].injected`, why: MARK_NOT_CARRIED },
+    ],
+    (step, row) => [step?.source, step?.model, modelOf(row)],
+    ["agent", { name: "example-model" }, "example-model"],
+  ),
+  ownRowCase(
+    "a fresh step marked synthetic",
+    10,
+    (step) => omit(step, ["extensions"]),
+    [{ path: `steps[10].content[0].extensions["${NS}"].injected`, why: MARK_NOT_CARRIED }],
+    (step, row) => [step?.source, injectedKindOf(step?.content?.[0] as ContentPart), row?.isMeta],
+    ["system", "meta", true],
+  ),
+  {
+    name: "the trajectory's agent naming the synthetic model, with a key beside the name",
+    document: () => structuredClone(OWN_ROWS_DOCUMENT),
+    edit: (document) =>
+      withHeader(document, (header) => ({
+        ...header,
+        agent: { ...header.agent, model: { name: "<synthetic>", provider: "example" } },
+      })),
+    refused: [{ path: "agent.model", why: SYNTHETIC_RESPONSE }],
+    back: (_reduced, read) => {
+      expect(read.trajectories[0]?.trajectory.agent.model).toEqual({ name: "example-model" });
+    },
+  },
+];
+
+test.each(OWN_ROW_CASES)("the harness's own response row holds its kind: $name", expectRefused);

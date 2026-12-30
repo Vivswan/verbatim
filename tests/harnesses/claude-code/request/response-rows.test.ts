@@ -4,12 +4,17 @@
 // does the session `to` writes from either, whose result and turn rows the harness merges on send
 // (`adjacent-user-rows`); the per-turn effort the derive reads off the rows the writer plans included.
 import { expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { omit } from "es-toolkit";
-import type { Action } from "../../../../src/atif/document/records.ts";
-import type { Row } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import type { Action, Step } from "../../../../src/atif/document/records.ts";
+import type { Row, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import {
+  responseRowTemplates,
+  writeRows,
+} from "../../../../src/harnesses/claude-code/session/write.ts";
+import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type {
   Placement,
   SessionDocument,
@@ -17,11 +22,15 @@ import type {
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { edited } from "../../census/record-contract.ts";
 import {
   filledProfile,
   fullHomeWith,
+  OWN_ROWS_HOME,
+  OWN_ROWS_SESSION,
   oneBlockSession,
   profile,
+  rowsOf,
   SEVERAL_BLOCK_SESSION,
   WORKSPACE,
   withResultRow,
@@ -210,5 +219,100 @@ test("a fresh result with an empty output derives an empty list before writing a
     const back = await readSession(written.paths[0] ?? "");
     expect(partsOf(back)).toEqual([[]]);
     expect(derive(back)).toEqual(derive(fresh));
+  });
+});
+
+// What each message carries: its role (the system turn's, which the neutral request keeps in its extras), and each
+// part's text, or its kind for a part with none.
+function rolesAndTexts(request: Request): [string, string[]][] {
+  return (request.messages ?? []).map((message) => [
+    typeof message.extras?.role === "string" ? message.extras.role : message.role,
+    message.parts.map((part) => (part.type === "text" ? part.text : part.type)),
+  ]);
+}
+
+// The harness's own rows as its resume sends them, measured in the fence on planted rows under claude-fable-5-1
+// (GAPS synthetic-row, attachment-meta): a row flagged isApiErrorMessage is dropped and the user turn before it
+// merges into the next user message with no response of the harness's own between; an unflagged synthetic row goes
+// out as the assistant message it stores and closes the turn before it; a queued command rendered in the file
+// replays its fragment as stored (worded apart from its prompt, so a regeneration would show), one not rendered
+// goes into the system turn in its row's order, worded by its nested flag, true and false alike. The controls: the
+// same session cut after a user turn draws `No response requested.` (GAPS dangling-user-turn).
+test("the own-rows session derives as the harness resumes it: the flagged row dropped and its turn merged, the unflagged row sent, the queued commands by their rendering, and no response of the harness's own after a synthetic row", async () => {
+  await withScratch(async (home) => {
+    const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const derive = (document: SessionDocument) =>
+      deriveRequest(document, filledProfile(placement), TURN, placement, {});
+    const read = await readSession(OWN_ROWS_SESSION);
+    const cut = (count: number): SessionDocument =>
+      edited(read, ["trajectories", 0, "steps"], (steps: readonly Step[]) => steps.slice(0, count));
+
+    const whole = rolesAndTexts(derive(read));
+    expect(whole.slice(0, 7)).toEqual([
+      ["user", ["Say ready."]],
+      ["assistant", ["Ready."]],
+      ["user", ["Now summarize.\n", "Try again."]],
+      [
+        "system",
+        [
+          [
+            "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nAlso note the time, as rendered.",
+            "The user sent a new message while you were working:\nAnd keep it short.",
+            "This is how Claude Code surfaces messages the user sends mid-turn \u2014 within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.",
+            "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nThe notes changed on disk.",
+          ].join("\n\n"),
+        ],
+      ],
+      ["assistant", ["Ready again."]],
+      ["user", ["Stop."]],
+      ["assistant", ["[Request interrupted by user]"]],
+    ]);
+    expect(whole[7]?.[0]).toBe("user");
+    expect(whole[7]?.[1].at(-1)).toBe(TURN.text);
+    expect(whole.flatMap(([, texts]) => texts)).not.toContain("No response requested.");
+
+    // Cut after the flagged row: the user turn before it merges into the new turn's message, no response between,
+    // the turn's system turn after it as ever.
+    const afterFlagged = rolesAndTexts(derive(cut(4)));
+    expect(afterFlagged.slice(2).map(([role]) => role)).toEqual(["user", "system"]);
+    expect(afterFlagged[2]?.[1][0]).toBe("Now summarize.");
+    expect(afterFlagged[2]?.[1].at(-1)).toBe(TURN.text);
+
+    // The control: cut after the user turn alone, the harness's own response stands between.
+    const dangling = rolesAndTexts(derive(cut(3)));
+    expect(dangling.slice(2, 4)).toEqual([
+      ["user", ["Now summarize."]],
+      ["assistant", ["No response requested."]],
+    ]);
+  });
+});
+
+// The launcher passes a resume the last `perTurnEffort` of every assistant row in the written file, the harness's
+// own response row among them (GAPS per-turn-control, synthetic-row); the derive reads each step's rows through
+// responseRowTemplates, so a synthetic row's effort must reach it as the file gives it to the launcher.
+test("the derive reads a turn's effort off the harness's own response row as the launcher reads it off the written file", async () => {
+  const efforts: Record<string, string> = {
+    "00000000-0000-4000-8000-000000000509": "medium",
+    "00000000-0000-4000-8000-000000000511": "xhigh",
+  };
+  const rows = (await rowsOf<StoreRow>(OWN_ROWS_SESSION)).map((row) => {
+    const effort = efforts[String(row.uuid)];
+
+    return effort === undefined ? row : { ...row, perTurnEffort: effort };
+  });
+  await withScratch(async (home) => {
+    const given = join(home, "given", relative(OWN_ROWS_HOME, OWN_ROWS_SESSION));
+    await writeRows(given, rows);
+    const read = await readSession(given);
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    const launcher = lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
+    const steps = read.trajectory.trajectories[0]?.steps ?? [];
+    const derive = lastPerTurnEffort(
+      steps.flatMap((step) => responseRowTemplates(step, profile(), read.blobs)),
+    );
+    expect([launcher, derive]).toEqual(["xhigh", "xhigh"]);
   });
 });

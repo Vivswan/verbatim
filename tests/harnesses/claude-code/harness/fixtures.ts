@@ -101,6 +101,25 @@ export const SEVERAL_BLOCK_SIDECHAIN = join(
   "agent-bbbb000000000001.jsonl",
 );
 
+/** The example session id the own-rows home uses. */
+export const OWN_ROWS_SESSION_ID = "55555555-5555-4555-8555-555555555555";
+
+/**
+ * The hand-authored home whose chain carries the harness's own assistant rows and attachment rows with the nested
+ * flag: an API error row (`isApiErrorMessage`, model `<synthetic>`), an interrupt row (the model alone), a rendered
+ * `queued_command` attachment with `attachment.isMeta` true (its fragment worded apart from its prompt), and
+ * unrendered ones with it false and true, beside two real responses (GAPS `synthetic-row`, `attachment-meta`).
+ */
+export const OWN_ROWS_HOME = join(ROOT, "own-rows", "home");
+
+/** The session file inside the own-rows home; it has no sidechain. */
+export const OWN_ROWS_SESSION = join(
+  OWN_ROWS_HOME,
+  "projects",
+  "-home-example-project",
+  `${OWN_ROWS_SESSION_ID}.jsonl`,
+);
+
 /** A hand-authored ATIF document from another harness. */
 export const FOREIGN_ATIF = join(ROOT, "foreign.atif.jsonl");
 

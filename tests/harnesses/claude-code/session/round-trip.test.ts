@@ -39,6 +39,8 @@ import {
   FULL_SIDECHAIN,
   foreignDocument,
   fullHomeWith,
+  OWN_ROWS_HOME,
+  OWN_ROWS_SESSION,
   oneBlockResponses,
   profile,
   rowsOf,
@@ -53,7 +55,7 @@ import {
   withTextAfterResult,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { fixture, refusedFields, withStep } from "../harness/refusal-cases.ts";
+import { fixture, refusedFields, withPart, withStep } from "../harness/refusal-cases.ts";
 
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])], ["steps"]);
@@ -268,6 +270,60 @@ test("to(from(s)) of a response answered by two result rows each with a text aft
     expect(results(back).map((row) => row.message)).toEqual(
       results(rows).map((row) => row.message),
     );
+  });
+});
+
+// The harness's own assistant rows and the attachment rows with the nested flag (GAPS synthetic-row,
+// attachment-meta) are restored whole: a synthetic row around the text its step carries, flag and model as read.
+test("to(from(s)) of the own-rows session writes it byte for byte, and a synthetic row's text edited writes into its row with its flag and model standing", async () => {
+  const read = await readSession(OWN_ROWS_SESSION);
+  await withScratch(async (home) => {
+    const same = await writeChecked(read, profile(), {
+      home: join(home, "same"),
+      workspace: WORKSPACE,
+    });
+    expect(same.paths).toHaveLength(1);
+    expect(readFileSync(same.paths[0] ?? "", "utf8")).toBe(readFileSync(OWN_ROWS_SESSION, "utf8"));
+
+    const text = "API Error: 529 overloaded";
+    const edited = withStep(read, 3, (step) => withPart(step, 0, (part) => ({ ...part, text })));
+    const written = await writeChecked(edited, profile(), {
+      home: join(home, "edited"),
+      workspace: WORKSPACE,
+    });
+    const rows = await rowsOf<JsonObject>(written.paths[0] ?? "");
+    const given = await rowsOf<JsonObject>(OWN_ROWS_SESSION);
+    const error = given[3] as JsonObject;
+    expect(rows[3]).toEqual({
+      ...error,
+      message: { ...(error.message as JsonObject), content: [{ type: "text", text }] },
+    });
+    expect(rows.filter((_row, index) => index !== 3)).toEqual(
+      given.filter((_row, index) => index !== 3),
+    );
+    const back = await readSession(written.paths[0] ?? "");
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(edited.trajectory));
+  });
+});
+
+// A real response row carrying the flag as false is the model's own, so its record stands and the row writes back.
+test("a response row flagged isApiErrorMessage false is the model's response: read as an agent step, its record stands, and the row writes back as read", async () => {
+  const rows = (await rowsOf<StoreRow>(OWN_ROWS_SESSION)).map((row) =>
+    row.uuid === "00000000-0000-4000-8000-000000000502"
+      ? { ...row, isApiErrorMessage: false }
+      : row,
+  );
+  await withScratch(async (home) => {
+    const given = join(home, "given", relative(OWN_ROWS_HOME, OWN_ROWS_SESSION));
+    await writeRows(given, rows);
+    const read = await readSession(given);
+    expect(read.trajectory.trajectories[0]?.steps[1]?.source).toBe("agent");
+    expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(given, "utf8"));
   });
 });
 
@@ -1616,5 +1672,36 @@ test("a time finer than a millisecond reads back as the text written", async () 
     const written = await writeChecked(edited, profile(), { home, workspace: WORKSPACE });
     const back = await readSession(written.paths[0] ?? "");
     expect(back.trajectory.trajectories[0]?.steps[index]?.start_time).toBe(given);
+  });
+});
+
+// The reader never reads the harness's own response row as a result row, whatever block it opens with, so the walk
+// judges its parts as a response row's blocks and the row writes back as read (GAPS synthetic-row).
+test("a synthetic row opening with a tool_result block reads as the harness's step with a data part, the walk names nothing, and the row writes back byte for byte", async () => {
+  const opener = { type: "tool_result", tool_use_id: "toolu_501", content: "ok" };
+  const rows = (await rowsOf<StoreRow>(OWN_ROWS_SESSION)).map((row) =>
+    row.uuid === "00000000-0000-4000-8000-000000000511"
+      ? {
+          ...row,
+          message: {
+            ...(row.message as JsonObject),
+            content: [opener, { type: "text", text: "done" }],
+          },
+        }
+      : row,
+  );
+  await withScratch(async (home) => {
+    const given = join(home, "given", relative(OWN_ROWS_HOME, OWN_ROWS_SESSION));
+    await writeRows(given, rows);
+    const read = await readSession(given);
+    const step = read.trajectory.trajectories[0]?.steps[10];
+    expect(step?.source).toBe("system");
+    expect(step?.content?.map((part) => part.type)).toEqual(["data", "text"]);
+    expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(given, "utf8"));
   });
 });

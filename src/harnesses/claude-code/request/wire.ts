@@ -29,6 +29,7 @@ import {
   NOTICE_KIND,
   type RenderedRole,
   type StoreRow,
+  SYNTHETIC_KIND,
 } from "../harness/records.ts";
 import { sideRowsOf } from "../session/unsupported.ts";
 import { resultBlock } from "../session/write.ts";
@@ -55,12 +56,20 @@ const SYSTEM_TURN_JOINER = "\n\n";
 /** The role of the system turn the harness sends under the system-turns layout. */
 export const SYSTEM_ROLE = "system";
 const NO_RESPONSE = "No response requested.";
-// The one attachment row the harness keeps unrendered in the file and renders when it sends the row's message.
+// An attachment row the harness keeps unrendered in the file and renders when it sends the row's message
+// (renderedAtRequest); the queued command below is the other.
 const AUTO_MODE_RULES_KIND = "auto_mode_rules";
 // The note a compaction leaves per file read before it: the one reminder the harness joins to a note before it with
 // the seam newline (the after-compaction suite; a session with two such rows before a session_context row).
 const FILE_REFERENCE_KIND = "compact_file_reference";
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
+// A queued command the harness kept unrendered renders at request time under the heading its nested flag picks: a
+// command the harness queued itself, or one the person typed while the model worked (GAPS attachment-meta).
+const QUEUED_COMMAND_KIND = "queued_command";
+const QUEUED_META_HEADING = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n";
+const QUEUED_PERSON_HEADING = "The user sent a new message while you were working:\n";
+const QUEUED_PERSON_TRAILER =
+  "\n\nThis is how Claude Code surfaces messages the user sends mid-turn \u2014 within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.";
 // The rows the harness writes around a slash command in the user's voice, each a sequence of wrapped elements and
 // nothing else (measured on /compact: the caveat, the command with its message and args, the output); its resume
 // never answers them.
@@ -163,7 +172,6 @@ interface Composed {
   readonly message: ComposedMessage;
   readonly rows: ReadonlySet<string>;
   readonly owner: boolean;
-  readonly awaited: boolean;
 
   /** Whether the message opens with a piece that takes the seam newline from a text before it: a row's text or the turn's, never a reminder. */
   readonly seamed: boolean;
@@ -278,7 +286,6 @@ function mergedUser(a: Composed, b: Composed, seam: boolean): Composed {
     },
     rows: new Set([...a.rows, ...b.rows]),
     owner: a.owner || b.owner,
-    awaited: b.owner ? b.awaited : a.awaited,
     seamed: a.seamed,
     tailReference: b.tailReference,
   };
@@ -289,7 +296,6 @@ function composedOf(item: Item, role: WireMessage["role"]): Composed {
     message: { role, content: item.blocks, origin: item.origin, blockOrigins: item.blockOrigins },
     rows: new Set(item.rows),
     owner: item.owner,
-    awaited: item.awaited,
     seamed: item.kind !== "attachment",
     tailReference: item.reference,
   };
@@ -450,7 +456,6 @@ function collapsed(walk: readonly Composed[]): Composed[] {
         },
         rows: new Set(systems.flatMap((item) => [...item.rows])),
         owner: true,
-        awaited: false,
         seamed: false,
         tailReference: false,
       });
@@ -557,15 +562,31 @@ function attachmentKindOf(step: Step): unknown {
   return attachmentOf(step)?.type;
 }
 
-// The blocks of a row the harness keeps unrendered in the file and renders when it sends the row's message: the
-// auto-mode rules, from the row's own text, under their heading; none for any other row.
-function renderedAtRequest(step: Step): Block[] | undefined {
+/** What a row the harness renders at request time sends: its blocks, on the side they go. */
+interface RenderedAtRequest {
+  readonly side: Exclude<RenderedRole, null>;
+  readonly blocks: readonly Block[];
+}
+
+// The blocks of a row the harness keeps unrendered in the file and renders when it sends the row's message, on the
+// side it sends them: the auto-mode rules, from the row's own text under their heading, on the user's side; a
+// queued command's prompt under the heading its nested flag picks, on the system side in its row's order among the
+// turn's pieces (fenced resumes of planted rows under claude-fable-5-1, GAPS attachment-meta); none for any other row.
+function renderedAtRequest(step: Step): RenderedAtRequest | undefined {
   const attachment = attachmentOf(step);
-  if (attachment?.type !== AUTO_MODE_RULES_KIND || typeof attachment.text !== "string") {
-    return undefined;
+  if (attachment?.type === AUTO_MODE_RULES_KIND && typeof attachment.text === "string") {
+    return { side: "user", blocks: [{ type: TEXT, text: autoModeRulesText(attachment.text) }] };
+  }
+  if (attachment?.type === QUEUED_COMMAND_KIND && typeof attachment.prompt === "string") {
+    const text =
+      attachment.isMeta === true
+        ? `${QUEUED_META_HEADING}${attachment.prompt}`
+        : `${QUEUED_PERSON_HEADING}${attachment.prompt}${QUEUED_PERSON_TRAILER}`;
+
+    return { side: "system", blocks: [{ type: TEXT, text }] };
   }
 
-  return [{ type: TEXT, text: autoModeRulesText(attachment.text) }];
+  return undefined;
 }
 
 /**
@@ -607,16 +628,23 @@ class Composer {
     return this.#items.filter((item) => item.kind === "user" && !item.meta).length;
   }
 
+  // Whether the history's tail awaits a response: the last row that sends as a user message after the last
+  // response row decides, as the merged message's last row does (mergedUser): a person's prompt or a tool result
+  // awaits one, the harness's own text does not. The harness's own response row counts as a response though an
+  // API error's sends nothing.
+  get #awaited(): boolean {
+    const items = paired(this.#items);
+    const response = items.findLastIndex((item) => item.kind === "assistant");
+    const last = items.slice(response + 1).findLast((item) => item.owner && !sendsNothing(item));
+
+    return last?.awaited ?? false;
+  }
+
   /** What the steps compose, with `turn` added as the harness adds it: the messages, every message seen on the way, whether the history's tail awaited a response, and the first message's text. */
   finish(turn: TurnItems | undefined): Composition {
-    const history = compose(this.#items, this.#layout);
-    // A prompt or tool result after the last response awaits one, whether or not a system turn follows it.
-    const tail = history.slice(
-      history.findLastIndex((item) => item.message.role === "assistant") + 1,
-    );
-    const awaited = tail.some((item) => item.message.role === "user" && item.awaited);
+    const awaited = this.#awaited;
     const items = turn === undefined ? this.#items : this.#withTurn(turn, awaited);
-    const composed = turn === undefined ? history : compose(items, this.#layout);
+    const composed = compose(items, this.#layout);
 
     return {
       messages: composed.map((item) => item.message),
@@ -761,8 +789,13 @@ class Composer {
   // A system step sent as a user message is a meta row (what a step from elsewhere becomes) or a compaction
   // summary, neither of which the harness's resume answers, and a meta row is never the conversation's first
   // message; a reminder is an attachment on its row's side, a row the harness renders at request time on the
-  // user's side with the blocks it renders.
+  // side it renders them with the blocks it renders; the harness's own response row goes as a response of its own.
   #addSystem(step: Step, stepId: number): void {
+    if (turnKindOf(step) === SYNTHETIC_KIND) {
+      this.#addSynthetic(step, stepId);
+      return;
+    }
+
     const record = recordOf(step);
     const notice = isNoticeStep(step, record) ? noticeText(step, record) : undefined;
     const content = step.content ?? [];
@@ -771,8 +804,8 @@ class Composer {
       const rendered = renderedAtRequest(step);
       if (rendered !== undefined) {
         this.#items.push({
-          ...this.#item("attachment", "user", step, stepId, false, rendered),
-          blockOrigins: rendered.map(() => undefined),
+          ...this.#item("attachment", rendered.side, step, stepId, false, rendered.blocks),
+          blockOrigins: rendered.blocks.map(() => undefined),
         });
       }
       return;
@@ -791,6 +824,19 @@ class Composer {
     }
 
     this.#items.push(this.#item("attachment", placement, step, stepId, false));
+  }
+
+  // The harness's own response row closes the turn before it as any response does, and goes out by its flag
+  // (fenced resumes of planted rows under claude-fable-5-1, GAPS synthetic-row): one flagged as an API error's
+  // sends nothing, so the user turn before it merges into the next user message; one under the synthetic model
+  // alone (an interrupt's) is sent as the assistant message it stores.
+  #addSynthetic(step: Step, stepId: number): void {
+    const row = recordOf(step)?.entries[0]?.row;
+    const blocks = row?.isApiErrorMessage === true ? [] : blocksOf(step.content ?? [], this.#blobs);
+    this.#items.push({
+      ...this.#item("assistant", null, step, stepId, false, blocks),
+      origin: responseOrigin(stepId, blocks),
+    });
   }
 
   // The list restarts with the summary; the rows the boundary preserved come back right after its anchor (the

@@ -172,6 +172,10 @@ export const META_LINK =
   "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, so it goes whole";
 export const NO_DESTINATION =
   "no record places its transcript, and its id carries a path separator, so it names none under the session folder's subagents/; the sidechain has no file";
+export const SYNTHETIC_RESPONSE =
+  "the synthetic model marks the harness's own row, which the reader gives back as a system step marked synthetic; a response names the model that wrote it, else the trajectory's stands in";
+export const SYNTHETIC_EMPTY =
+  "the harness's own response row holds a block, and no part of this step would stand, so the step has no row";
 // Claude Code's JSONL keeps a lone surrogate as its escape and a row's timestamp as the text written, so only
 // numbers are held to the encoding.
 export const LIMITS = { strings: "any", times: "text" } as const;

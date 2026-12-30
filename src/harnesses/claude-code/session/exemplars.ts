@@ -18,12 +18,14 @@ import {
   type Block,
   COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
+  isSyntheticRow,
   META_KIND,
   ROW_REFERENCES,
   type Row,
   SESSION_SUFFIX,
   SUBAGENT_META_KIND,
   SUBAGENT_META_SUFFIX,
+  SYNTHETIC_KIND,
   type UserRow,
 } from "../harness/records.ts";
 import { readRows, StoreError } from "../store/rows.ts";
@@ -99,11 +101,14 @@ function kindOfUser(row: UserRow): string {
     : USER_KIND;
 }
 
-// A notice is no boundary: cloned for a fresh compaction, its subtype would read back as a notice.
+// A notice is no boundary: cloned for a fresh compaction, its subtype would read back as a notice. A response the
+// harness made up itself is no response: cloned, every fresh response would carry its error flag and its shape.
 function kindOf(row: Row): string {
   switch (row.type) {
     case "user":
       return kindOfUser(row);
+    case "assistant":
+      return isSyntheticRow(row) ? SYNTHETIC_KIND : row.type;
     case "attachment":
       return `${ATTACHMENT_PREFIX}${(row as AttachmentRow).attachment.type}`;
     case "system":

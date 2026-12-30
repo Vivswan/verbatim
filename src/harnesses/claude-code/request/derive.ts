@@ -39,11 +39,17 @@ import { wire } from "../../../request/util.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
-import { type Block, configFileOf, PROJECTS_DIR, SETTINGS_FILE } from "../harness/records.ts";
+import {
+  type Block,
+  configFileOf,
+  PROJECTS_DIR,
+  SETTINGS_FILE,
+  SYNTHETIC_KIND,
+} from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
 import { responseRowTemplates } from "../session/write.ts";
 import { responseBlocks } from "../store/parts.ts";
-import { recordOf, recordOfAction } from "../store/retained.ts";
+import { recordOf, recordOfAction, rowKindOf } from "../store/retained.ts";
 import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
@@ -395,6 +401,12 @@ function taskReminderDue(
         row.attachment.type === TASK_KIND);
     if (resets) {
       rows = 0;
+      continue;
+    }
+    // The harness's own response row (GAPS synthetic-row) is one assistant row of the file, as the reminder's
+    // count reads the file; whether the harness counts it is unmeasured.
+    if (row !== undefined && rowKindOf(row) === SYNTHETIC_KIND) {
+      rows += 1;
       continue;
     }
     if (step.source !== "agent") continue;

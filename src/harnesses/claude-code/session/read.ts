@@ -43,6 +43,7 @@ import {
   COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
   isChainRow,
+  isSyntheticRow,
   META_KIND,
   type NamespaceKey,
   type RowEntry,
@@ -54,6 +55,7 @@ import {
   SUBAGENT_META_SUFFIX,
   SUBAGENTS_DIR,
   type SubagentMeta,
+  SYNTHETIC_KIND,
   type SystemRow,
   type TrajectoryRecord,
   type UserRow,
@@ -469,6 +471,11 @@ class Builder {
   // A row holds one block in the measured store and several under a write path no probe drives (GAPS
   // several-block-row); either way its blocks are one run at its index, in the row's order.
   #addAssistant(row: AssistantRow, line: number): void {
+    if (isSyntheticRow(row)) {
+      this.#addSynthetic(row, line);
+      return;
+    }
+
     this.#model = row.message.model;
     const reads = partsOfContent(row.message.content);
     this.#take(reads);
@@ -506,6 +513,18 @@ class Builder {
       (draft): draft is AgentDraft =>
         draft.kind === "agent" && draft.first.message.id === messageId,
     );
+  }
+
+  // A response the harness made up itself is text no model wrote (GAPS synthetic-row): the harness's own step,
+  // its text marked, the row kept whole with its flag and model; the trajectory's model never comes from it.
+  #addSynthetic(row: AssistantRow, line: number): void {
+    const parts = this.#take(partsOfContent(row.message.content, SYNTHETIC_KIND));
+    this.#pushStep({
+      source: "system",
+      start_time: row.timestamp,
+      ...(parts.length === 0 ? {} : { content: parts }),
+      extensions: recordExtension({ entries: [this.#entry(withoutContent(row), line)] }),
+    });
   }
 
   // A notice (a system row of a subtype beside the boundary) rides whole. Where its subtype carries a text, the

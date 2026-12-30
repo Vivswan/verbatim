@@ -43,6 +43,8 @@ export interface Refusal {
 /** A document edited into one the rows cannot hold as given, and the fields the refusal must name for it. */
 export interface Case {
   readonly name: string;
+  /** The document the edit starts from; the full fixture's when absent. */
+  readonly document?: () => SessionDocument;
   readonly edit: (document: SessionDocument) => SessionDocument;
   readonly refused: readonly Refusal[];
   /** A step whose read back equals the document less the refused paths, as trajectory and step index. */
@@ -270,8 +272,15 @@ export function expectIds(
   };
 }
 
-export async function expectRefused({ name, edit, refused, same, back }: Case): Promise<void> {
-  const given = edit(fixture());
+export async function expectRefused({
+  name,
+  document = fixture,
+  edit,
+  refused,
+  same,
+  back,
+}: Case): Promise<void> {
+  const given = edit(document());
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
     const fields = await refusedFields(() =>

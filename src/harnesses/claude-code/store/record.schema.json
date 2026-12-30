@@ -318,12 +318,48 @@
             },
             "apiBlockIndex": {
               "type": "number"
+            },
+            "isApiErrorMessage": {
+              "type": "boolean"
             }
           }
         }
       ]
     },
     "assistantRecordRow": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/assistantRow"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "isApiErrorMessage": {
+              "not": {
+                "const": true
+              }
+            },
+            "message": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "not": {
+                    "const": "<synthetic>"
+                  }
+                },
+                "content": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/identityBlock"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "syntheticRecordRow": {
       "allOf": [
         {
           "$ref": "#/$defs/assistantRow"
@@ -342,7 +378,31 @@
                 }
               }
             }
-          }
+          },
+          "anyOf": [
+            {
+              "type": "object",
+              "required": ["isApiErrorMessage"],
+              "properties": {
+                "isApiErrorMessage": {
+                  "const": true
+                }
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "object",
+                  "properties": {
+                    "model": {
+                      "const": "<synthetic>"
+                    }
+                  }
+                }
+              }
+            }
+          ]
         }
       ]
     },
@@ -704,7 +764,7 @@
             }
           },
           "then": {
-            "$ref": "#/$defs/assistantRecordRow"
+            "$ref": "#/$defs/syntheticRecordRow"
           }
         },
         {

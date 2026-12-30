@@ -303,24 +303,41 @@ function response(over: Record<string, unknown>): string {
       id: "msg_s1",
       type: "message",
       role: "assistant",
-      model: "<synthetic>",
-      content: [{ type: "text", text: "No response requested." }],
-      stop_reason: "stop_sequence",
+      model: "example-model",
+      content: [{ type: "text", text: "Nothing to do." }],
+      stop_reason: "end_turn",
       stop_sequence: null,
-      usage: { input_tokens: 0, output_tokens: 0 },
+      usage: { input_tokens: 1, output_tokens: 1 },
     },
     ...over,
   });
 }
 
-test("a response the harness made up, which carries no apiBlockIndex, reads as one agent step", async () => {
-  await withSession([row({}), response({})], async (path) => {
+// A response row without a block index is the one block of its response; the harness's own response (the
+// synthetic model) is no response at all (GAPS synthetic-row, read.test.ts), whatever index it carries.
+test("a response row with no apiBlockIndex reads as one agent step, and one the harness made up as the harness's own step", async () => {
+  const synthetic = response({
+    uuid: "00000000-0000-4000-8000-000000000003",
+    parentUuid: "00000000-0000-4000-8000-000000000002",
+    message: {
+      ...responseMessage({ type: "text", text: "No response requested." }),
+      model: "<synthetic>",
+      stop_reason: "stop_sequence",
+    },
+  });
+  await withSession([row({}), response({}), synthetic], async (path) => {
     const [main] = (await readSession(path)).trajectory.trajectories;
-    expect(main?.steps.map((step) => step.source)).toEqual(["user", "agent"]);
+    expect(main?.steps.map((step) => step.source)).toEqual(["user", "agent", "system"]);
     expect(main?.steps[1]).toMatchObject({
-      model: { name: "<synthetic>" },
-      content: [{ type: "text", text: "No response requested." }],
+      model: { name: "example-model" },
+      metrics: { response_id: "msg_s1" },
+      content: [{ type: "text", text: "Nothing to do." }],
     });
+    expect(main?.steps[2]?.content?.[0]).toMatchObject({
+      type: "text",
+      text: "No response requested.",
+    });
+    expect(main?.trajectory.agent.model).toEqual({ name: "example-model" });
   });
 });
 
@@ -333,6 +350,17 @@ test("an assistant row with no block is refused at its row", async () => {
   await withSession([row({}), empty], async (path) => {
     await expect(readSession(path)).rejects.toThrow(
       /:2: row type assistant lacks a valid message\.content: must NOT have fewer than 1 items/,
+    );
+  });
+});
+
+// The flag decides whether a row is the harness's own (GAPS synthetic-row), so a value that is no boolean is
+// refused where the row is read, never read as the model's response by accident.
+test("an assistant row whose isApiErrorMessage is no boolean is refused at its row", async () => {
+  const flagged = response({ isApiErrorMessage: "true" });
+  await withSession([row({}), flagged], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
+      /:2: row type assistant lacks a valid isApiErrorMessage: must be boolean/,
     );
   });
 });

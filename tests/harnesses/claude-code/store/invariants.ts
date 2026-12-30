@@ -11,6 +11,7 @@ import type { ReferenceField } from "../../../../src/harnesses/claude-code/harne
 import {
   COMPACT_BOUNDARY,
   isChainKind,
+  isSyntheticRow,
   RESULT_CALL_FIELD,
   RESULT_SOURCE_FIELD,
   referencesOf,
@@ -328,13 +329,13 @@ function number(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
-// The agent steps of the trajectory against the response rows of the file, in order: the counts the step speaks
-// for and the text of every text part are in the rows.
+// The agent steps of the trajectory against the response rows of the file, in order (the harness's own synthetic
+// rows are no response): the counts the step speaks for and the text of every text part are in the rows.
 function contentViolations(steps: readonly Step[], rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const responses: Row[][] = [];
   for (const row of rows) {
-    if (row.type !== "assistant") continue;
+    if (row.type !== "assistant" || isSyntheticRow(row)) continue;
 
     const last = responses.at(-1);
     if (last !== undefined && last[0]?.message?.id === row.message?.id) last.push(row);

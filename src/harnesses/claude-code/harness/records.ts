@@ -4,7 +4,7 @@
 // bookkeeping between them. Every row keeps keys this file does not name, so each shape is open-ended.
 
 import { join } from "node:path";
-import type { JsonObject, JsonValue } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { type HomePath, isDefaultLayout, type Placement } from "../../contract/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
@@ -18,6 +18,10 @@ export const COMPACT_SUMMARY_KIND = "compact_summary";
 export const META_KIND = "meta";
 /** The turn row kind of a notice (a system row beside the boundary), which the writer restores as read. */
 export const NOTICE_KIND = "notice";
+/** The model string of a response the harness made up itself: an API error's row, an interrupt's. */
+export const SYNTHETIC_MODEL = "<synthetic>";
+/** The mark the reader gives the text of the harness's own response row, and that row's turn kind, which the writer restores as read. */
+export const SYNTHETIC_KIND = "synthetic";
 /** The exemplar kind of a sidechain's meta file. */
 export const SUBAGENT_META_KIND = "subagent-meta";
 
@@ -252,12 +256,13 @@ export interface AssistantMessage {
 /**
  * The blocks of one model response a row holds, one in the measured store; rows sharing `message.id` are one
  * response, ordered by `apiBlockIndex`. A response the harness made up itself (model `<synthetic>`, closing a
- * turn it could not answer) has one block and no index.
+ * turn it could not answer) has one block and no index, and an API error's carries `isApiErrorMessage`.
  */
 export interface AssistantRow extends ChainFields {
   readonly type: "assistant";
   readonly message: AssistantMessage;
   readonly apiBlockIndex?: number;
+  readonly isApiErrorMessage?: boolean;
 }
 
 /** How a field of an assistant row relates to its response: the response's, the row's own identity, or the call's. */
@@ -450,6 +455,19 @@ export function isChainKind(type: string): type is ChainKind {
 /** Whether a row links by `parentUuid`. */
 export function isChainRow(row: Row): row is ChainRow {
   return isChainKind(row.type);
+}
+
+/**
+ * Whether an assistant row is the harness's own, text no model wrote: an API error's row, flagged, or any row under
+ * the synthetic model (an interrupt's; an older API error's, which carried no flag).
+ */
+export function isSyntheticRow(row: StoreRow): boolean {
+  if (row.type !== "assistant") return false;
+
+  return (
+    row.isApiErrorMessage === true ||
+    (isJsonObject(row.message) && row.message.model === SYNTHETIC_MODEL)
+  );
 }
 
 /** Whether a row kind is one the harness writes between chain rows. */

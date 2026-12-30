@@ -23,6 +23,7 @@ import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts"
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   FULL_SESSION,
+  OWN_ROWS_SESSION,
   profile,
   SEVERAL_BLOCK_SESSION,
   WORKSPACE,
@@ -254,10 +255,43 @@ test("the tail of the several-block fixture's turn is held: a mutation is named 
   expect(silent).toEqual([]);
 });
 
-test("every object the schema declares is reached by some retained record of the two fixtures", async () => {
+// The own-rows home carries the records the full fixture cannot: the harness's own assistant rows (GAPS
+// synthetic-row) and attachment rows with the nested flag (attachment-meta), each a person-record shape of its
+// own under the same holders.
+test("every record of the own-rows fixture's harness steps is held: a mutation is named on pass one, or comes back as planted", async () => {
+  const read = await readSession(OWN_ROWS_SESSION);
+  const steps = read.trajectory.trajectories[0]?.steps ?? [];
+  const own = holdersOf(read.trajectory).filter(
+    (holder) =>
+      holder.keys[0] === 0 &&
+      holder.keys[1] === "steps" &&
+      steps[Number(holder.keys[2])]?.source === "system",
+  );
+  expect(own.map((holder) => holder.label)).toEqual([
+    "step 0.3",
+    "part 0.3.0",
+    "step 0.5",
+    "part 0.5.0",
+    "step 0.6",
+    "step 0.7",
+    "step 0.10",
+    "part 0.10.0",
+  ]);
+  const silent = await withScratch(async (home) => {
+    const labels: string[] = [];
+    for (const holder of own) labels.push(...(await silentAt(holder, read, home)));
+
+    return labels;
+  });
+
+  expect(silent).toEqual([]);
+}, 60_000);
+
+test("every object the schema declares is reached by some retained record of the three fixtures", async () => {
   const documents = [
     (await readSession(FULL_SESSION)).trajectory,
     (await readSession(SEVERAL_BLOCK_SESSION)).trajectory,
+    (await readSession(OWN_ROWS_SESSION)).trajectory,
   ];
   const records = documents
     .flatMap(holdersOf)
