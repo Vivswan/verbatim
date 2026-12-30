@@ -1,67 +1,35 @@
-// The next-turn Chat Completions request as agy would send it. The profile arrives with its measured fields filled
-// for this request, so its live request is the base: its wire body is parsed, and only what the trajectory and the
-// placement decide is recomputed, each by one rule here. The rules are what the probes showed on agy 1.6.5; the
-// tests' profile fixture holds the exemplar of each block they produce. A compaction is the `/compact` turn: the
-// history behind the compaction body's opening message, that turn, the notice, and agy's summary instruction, both
-// taken from the profile's compaction body.
+// The messages agy sends for a conversation's history, each step as the writer writes it (the writer's own
+// placement decides what a kept step still holds) and rendered as agy spells it on the wire, measured on agy 1.6.5:
+// a user step wrapped with its local time, its mentions and the settings change where one is due, a model step as
+// its reply and its calls with each result a message of its own, the body as agy's Go marshals it, a compaction as
+// the context summary that replaces everything before it, an injected system message wrapped as one. Every message
+// names the step it renders.
 
 import { Buffer } from "node:buffer";
-import { resolve, sep } from "node:path";
 import stableStringify from "json-stable-stringify";
-import {
-  modelOf,
-  rootTrajectory,
-  stepIdAt,
-  UnwritableDocumentError,
-} from "../../../atif/document/model.ts";
+import { stepIdAt, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { parseTimestamp, textOf } from "../../../atif/document/util.ts";
-import { localDate } from "../../../profile/measure/slots.ts";
-import {
-  ISO_TIMESTAMP,
-  spanNamer,
-  type UnstableRule,
-  UUID_PATTERN,
-} from "../../../profile/measure/unstable.ts";
-import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
-import { openaiChat } from "../../../request/openai-chat.ts";
+import type { Profile } from "../../../profile/store/records.ts";
 import {
   callsOrigin,
   type Extras,
   type Message,
   type Origin,
-  originsOf,
-  type Request,
-  type SystemBlock,
   type ToolCallPart,
   withExtras,
-  withOrigins,
 } from "../../../request/records.ts";
-import { splitExtras } from "../../../request/util.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { fieldPath } from "../../contract/paths.ts";
+import { RECORD_KEYS } from "../../contract/records.ts";
 import {
-  claimedPath,
-  type HomePath,
-  type Placement,
-  RECORD_KEYS,
-  type SessionDocument,
-  type Turn,
-} from "../../contract/records.ts";
-import {
-  EXEMPLAR,
   HARNESS_NAME,
-  homeOf,
   INJECTED_SYSTEM_MESSAGE,
-  modelDisplayOf,
-  modelIdOf,
-  PROBE_INPUT_TOKENS,
   STEP_STATUS,
   type StoredStep,
   type UserInput,
-  UUID_SOURCE,
 } from "../harness/records.ts";
 import { RENDERING_IDENTITY, storedStepsOf, type WrittenPlace } from "../session/render.ts";
 import {
@@ -70,26 +38,7 @@ import {
   resultRecordOf,
   writesResultStep,
 } from "../session/retained.ts";
-import { tokensOf } from "../session/util.ts";
-import { conversationIdOf } from "../session/write.ts";
-import {
-  HOME_PATHS,
-  placementSkills,
-  rulesBlock,
-  type Skill,
-  skillRoots,
-} from "./customizations.ts";
 
-// The conversation id agy spells twice in its system prompt, and the wall clock it stamps into the new turn's local
-// time line (ISO 8601 with the machine's offset) and a resumed turn's restart notice (UTC seconds).
-const UNSTABLE_RULES: readonly UnstableRule[] = [
-  { pattern: UUID_PATTERN, kind: "conversation-id" },
-  ISO_TIMESTAMP,
-];
-const SKILLS_HEADER = "Available skills:\n";
-const SKILLS_CLOSE = "</skills>\n";
-const SKILL_LINE = /^- (?<name>.*?) \((?<path>.*?)\): (?<description>.*)$/;
-const USER_RULES_SPAN = /<user_rules>\n[\s\S]*?<\/user_rules>\n/;
 const SYSTEM_MESSAGE_PREAMBLE =
   "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n";
 const RESUME_NOTICE =
@@ -104,29 +53,18 @@ const CONTEXT_SUMMARY_TAIL =
   "- `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`\n" +
   "- `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`\n" +
   "</CONTEXT_SUMMARY>";
-const COMPACT_TURN = "/compact";
 
 // agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
 const CAPTURED_REQUESTS = 10;
 
-// Once the last reply agy itself recorded reported more input tokens than this, agy drops the first user message
-// from a compaction request and compacts on its own before answering a plain turn (measured on 1.6.5 through its
-// gateway under a name it does not recognize: kept at 27,050, dropped at 27,060); a written step's usage moves
-// nothing. Under a name it recognizes the probe's 95,000-token reply drew no trim (gemini-3.1-pro-high,
-// claude-sonnet-5-5), so there the bound lies above the measured count and is unmeasured past it.
-const CONTEXT_BOUND = 27_050;
-
 // The display of a model that is not the one the gateway serves now: agy prints the name only for the current one.
-const OTHER_MODEL = "";
+export const OTHER_MODEL = "";
 
 // What agy opens a failed call's replayed result with, the stored `short_error` after it (`unanswered-call`).
 const TOOL_ERROR_PREFIX = "Encountered error in tool execution: ";
 
 // agy's answer for a replayed call whose result step was canceled or still running, a text or none (1.6.5).
 const CANCELED_RESULT = "Tool execution was canceled";
-
-// What a compaction body opens with once agy trimmed the first user message before a tool-calling assistant message.
-const TRIMMED_OPENING = "Continue";
 
 // agy lists the scope items a user step's record mentions beside its text, in the item order; a slash command is
 // listed by its name with the text agy shows the model for it (measured on 1.6.5 with one and two commands).
@@ -137,33 +75,14 @@ const SLASH_COMMAND_ITEM = "slash_command";
 // What Go's encoding/json escapes beyond JSON's own set: the HTML characters, and the two line separators.
 const GO_ESCAPED = /[<>&\u2028\u2029]/g;
 
-// The blocks agy puts in that no step holds, by the names GAPS.md gives them.
-const RESUME_NOTICE_KIND = "resume-notice";
-const COMPACTION_OPENING = "compaction-opening";
-const COMPACTION_INSTRUCTION = "compaction-instruction";
-const LOCAL_DATE = /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})$/;
-const UUID_IN_TEXT = new RegExp(UUID_SOURCE, "gi");
-
-/** The conversation the prompt names: the probe's own ids as the profile's prompt spells them, and the one to write. */
-interface ConversationName {
-  readonly probeIds: readonly string[];
-  readonly id: string;
-}
-
 /** What agy puts beside a replayed call, as the profile's own replayed messages show it: on the first call of a message, and on the calls after it. */
-interface CallExtras {
+export interface CallExtras {
   readonly first: Extras;
   readonly rest: Extras;
 }
 
-/** The profile's live bodies, each parsed once: the turn's, and the compaction's where the probe made one. */
-interface LiveBodies {
-  readonly turn: Request;
-  readonly compact: Request | undefined;
-}
-
 /** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder, configured name, and the gateway's answer, its usage. */
-interface Generation {
+export interface Generation {
   readonly lastRow: number;
   readonly placeholder: string | undefined;
   readonly name: string | undefined;
@@ -172,7 +91,7 @@ interface Generation {
 }
 
 /** What the generator rows the writer keeps say, placed as the writer would write them: each model call agy made, in row order, its last row the last written position of a step it produced, and where each step sits. */
-interface Generations {
+export interface Generations {
   readonly calls: readonly Generation[];
   readonly places: readonly WrittenPlace[];
 }
@@ -197,7 +116,7 @@ interface SentCall {
 }
 
 /** A step as the writer writes it, from the writer's own retention decision: kept as read, or rendered anew from the ATIF. */
-interface WrittenStep {
+export interface WrittenStep {
   /** The ATIF step itself. */
   readonly step: Step;
 
@@ -212,7 +131,7 @@ interface WrittenStep {
 }
 
 /** What the history walk carries from step to step, and what its first message came from once one is there. */
-interface History {
+export interface History {
   /** The messages built so far, in order. */
   readonly messages: Message[];
 
@@ -245,7 +164,7 @@ interface History {
 }
 
 /** The messages a history walk produced, what the first of them came from, whether the last user step was under the current model, and each step as written. */
-interface HistoryWalk {
+export interface HistoryWalk {
   /** The messages of the whole history, in order. */
   readonly messages: Message[];
 
@@ -257,23 +176,6 @@ interface HistoryWalk {
 
   /** Each step as the writer writes it, in written order. */
   readonly written: readonly WrittenStep[];
-}
-
-/** The two parts of a compaction request no trajectory changes: agy's summary instruction at the end, and the `Continue` it opens a trimmed history with, where the profile's body shows one. */
-interface CompactionFrame {
-  /** The `Continue` the body opens a trimmed history with; none where the probe's history was not trimmed. */
-  readonly opening: Message | undefined;
-
-  /** agy's summary instruction, the body's last message. */
-  readonly instruction: Message;
-}
-
-/**
- * A slot's text as agy prints it, wherever it refers to it. A path slot is resolved: agy prints its cwd and home
- * with no trailing separator, and one would leave a double slash in every path built on it.
- */
-export function slotSite(name: SlotName, value: string): SlotSites {
-  return [{ before: "", text: name === "cwd" || name === "home" ? resolve(value) : value }];
 }
 
 function pad(value: number): string {
@@ -300,7 +202,11 @@ function utcSeconds(date: Date): string {
 // agy prints the local time of a user step from the step's own creation time: a step written without one, as a
 // document from elsewhere may give it, is replayed without the line (measured on 1.6.5). The mentions follow the
 // time line, and stand alone without one; neither leaves no metadata block.
-function userRequest(text: string, time: Date | undefined, mentions: readonly string[]): string {
+export function userRequest(
+  text: string,
+  time: Date | undefined,
+  mentions: readonly string[],
+): string {
   const request = `<USER_REQUEST>\n${text}\n</USER_REQUEST>`;
   if (time === undefined && mentions.length === 0) return request;
 
@@ -357,7 +263,7 @@ function mentionsOf(input: UserInput | undefined, index: number): string[] {
   return mentions;
 }
 
-function settingsChange(from: string, to: string): string {
+export function settingsChange(from: string, to: string): string {
   return (
     "\n<USER_SETTINGS_CHANGE>\n" +
     `The user changed setting \`Model Selection\` from ${from} to ${to}. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n` +
@@ -372,7 +278,7 @@ function settingsChange(from: string, to: string): string {
 // gemini-3.1-pro-preview, a labeled id under its label, on 1.6.5). The steps are placed as the writer places them (the one operation,
 // `storedStepsOf`), so a row's indices are written rows and each step's retention is the writer's, whether or not
 // the header changed; the conversation read back after a write derives the same.
-function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profile): Generations {
+export function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profile): Generations {
   const stored = storedStepsOf(
     trajectory.steps,
     (kind) => exemplarRecord(profile, kind),
@@ -410,71 +316,11 @@ function modelNamesOf(generations: readonly Generation[]): Map<string, string> {
   return names;
 }
 
-// The body's model under the asked name: the gateway's answer in the rows naming it, since a session read under a
-// label agy gives a model (`model-labels`) names a string the provider refuses, and the rows carry the id it served;
-// with no such row the profile's own body model, which a build under the name spells the same. Either passes the
-// launcher's map (a store from a run handed the label answers with it), so no label reaches a provider. A row whose
-// steps are all gone names no answer, since agy's reading of it is unmeasured (`model-name`). Rows that answer
-// apart name no one model.
-function bodyModelOf(
-  generations: readonly Generation[],
-  display: string,
-  profiled: string,
-): string {
-  const answers = new Set<string>();
-  for (const { lastRow, name, gateway } of generations) {
-    if (lastRow !== -1 && name === display && gateway) answers.add(modelIdOf(gateway));
-  }
-  if (answers.size > 1) {
-    const listed = [...answers].map((answer) => JSON.stringify(answer)).join(", ");
-    throw new Error(
-      `the generator rows naming ${JSON.stringify(display)} answer ${answers.size} gateway models (${listed}), so the body names no one model`,
-    );
-  }
-
-  return [...answers][0] ?? modelIdOf(profiled);
-}
-
-// The input tokens the last call agy made reported, which it measures its context by: the last generator row's,
-// unless a checkpoint came after it, whose summary call leaves no generator row and keeps its usage on the
-// checkpoint step, read back as agy's own count, the cache counts the file's input covers taken off again (measured:
-// the turn after a compaction of a 95,000-token history was not trimmed). After is in the written order: the
-// checkpoint's step past the step holding the generator's last written row (a copied step holds the row twice,
-// and the last copy counts, as it does once written); a generation placed at no step (its steps gone) yields to
-// any checkpoint, and counts where there is none.
-function lastReportedInput(generations: Generations, written: readonly WrittenStep[]): number {
-  const generation = generations.calls.at(-1);
-  const generationAt =
-    generation === undefined
-      ? -1
-      : generations.places.findIndex(
-          (place) =>
-            generation.lastRow >= place.first &&
-            generation.lastRow < place.first + place.records.length,
-        );
-  const checkpointAt = written.findLastIndex(
-    (entry) =>
-      entry.step.compaction !== undefined && entry.step.metrics?.input_tokens !== undefined,
-  );
-  if (checkpointAt !== -1 && (generationAt === -1 || checkpointAt > generationAt)) {
-    return tokensOf(written[checkpointAt]?.step.metrics).input_tokens ?? 0;
-  }
-
-  return generation?.inputTokens ?? 0;
-}
-
 // The placeholder a configuration snapshot names, as agy keeps it under `planner_config.plan_model`.
-function placeholderOf(config: JsonObject | undefined): string | undefined {
+export function placeholderOf(config: JsonObject | undefined): string | undefined {
   const planner = isJsonObject(config?.planner_config) ? config.planner_config : undefined;
 
   return typeof planner?.plan_model === "string" ? planner.plan_model : undefined;
-}
-
-// The placeholder the profile's user-step exemplar names, which the writer gives every rendered user step.
-function exemplarPlaceholder(profile: Profile): string | undefined {
-  const input = exemplarRecord(profile, EXEMPLAR.userInput)?.payload.user_input;
-
-  return placeholderOf(input?.user_config);
 }
 
 // The pair the writer wrote a user step with, off its written record (render.ts decides it: a kept step's own, a
@@ -541,11 +387,11 @@ function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
   };
 }
 
-function systemMessage(text: string): string {
+export function systemMessage(text: string): string {
   return `${SYSTEM_MESSAGE_PREAMBLE}<SYSTEM_MESSAGE>\n${text}\n</SYSTEM_MESSAGE>`;
 }
 
-function resumeNotice(time: Date): string {
+export function resumeNotice(time: Date): string {
   return `[Message] timestamp=${utcSeconds(time)} sender=system priority=MESSAGE_PRIORITY_LOW content=${RESUME_NOTICE}`;
 }
 
@@ -564,143 +410,8 @@ function contextSummary(step: Step, requests: readonly string[], time: Date): st
   );
 }
 
-function text(content: string, origin: Origin): Message {
+export function text(content: string, origin: Origin): Message {
   return { role: "user", parts: [{ type: "text", text: content }], origin };
-}
-
-function byName(a: Skill, b: Skill): number {
-  if (a.name < b.name) return -1;
-  if (a.name > b.name) return 1;
-
-  return 0;
-}
-
-function skillLine(skill: Skill): string {
-  return `- ${skill.name} (${skill.path}): ${skill.description}`;
-}
-
-/**
- * The prompt with its skills list rebuilt: the lines under a root the placement's discovery reads (`roots`) are
- * the probe placement's own and are replaced by `skills`; every other line is the binary's own and is kept; all
- * sorted by name. Every path is resolved as the roots are, so a kept line never carries the separator a filled
- * slot brought. Pure: the placement's roots and skills are read by the derive and handed in.
- */
-export function withSkills(
-  prompt: string,
-  roots: readonly string[],
-  skills: readonly Skill[],
-): string {
-  const header = prompt.indexOf(SKILLS_HEADER);
-  if (header === -1) return prompt;
-
-  const listStart = header + SKILLS_HEADER.length;
-  const close = prompt.indexOf(SKILLS_CLOSE, listStart);
-  if (close === -1) throw new Error("the system prompt's skills block has no closing tag");
-
-  const own = roots.map((root) => `${resolve(root)}${sep}`);
-  const lines = prompt.slice(listStart, close).split("\n");
-  const listed: Skill[] = [];
-  const rest: string[] = [];
-  for (const line of lines) {
-    const groups = SKILL_LINE.exec(line)?.groups;
-    if (groups === undefined) {
-      rest.push(line);
-      continue;
-    }
-
-    const path = resolve(groups.path as string);
-    if (!own.some((root) => path.startsWith(root))) {
-      listed.push({
-        name: groups.name as string,
-        path,
-        description: groups.description as string,
-      });
-    }
-  }
-  const sorted = [...listed, ...skills].sort(byName).map(skillLine);
-
-  return `${prompt.slice(0, listStart)}${[...sorted, ...rest].join("\n")}${prompt.slice(close)}`;
-}
-
-// The placement's rules go into one block right after the skills, in place of the probe's; none means no block.
-function withUserRules(prompt: string, placement: Placement): string {
-  const block = rulesBlock(placement);
-  const stripped = prompt.replace(USER_RULES_SPAN, "");
-  if (block === undefined) return stripped;
-  if (!stripped.includes(SKILLS_CLOSE)) {
-    throw new Error("the system prompt has no skills block to put the user rules after");
-  }
-
-  return stripped.replace(SKILLS_CLOSE, () => `${SKILLS_CLOSE}${block}`);
-}
-
-// agy sends its system prompt as a content list of one text part; a block whose text is rewritten keeps that
-// spelling, so the wire carries the new text where the live request carries its own.
-function withText(block: SystemBlock, text: string): SystemBlock {
-  const content = block.extras?.content;
-  if (!Array.isArray(content) || content.length !== 1 || !isJsonObject(content[0])) {
-    return { ...block, text };
-  }
-
-  return { ...block, text, extras: { ...block.extras, content: [{ ...content[0], text }] } };
-}
-
-// The prompt names the conversation agy runs, twice on 1.6.5 (its id line and its artifact directory); the probe's
-// own id is every UUID the profile's unstable spans lie in, and the derive writes the id the session is written
-// under in its place, so the span matches by rule and not by where it sits.
-function probeConversationIds(profile: Profile): string[] {
-  const ids = new Set<string>();
-  for (const match of profile.prompt.text.matchAll(UUID_IN_TEXT)) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (profile.prompt.unstable.some((span) => span.start >= start && span.end <= end)) {
-      ids.add(match[0]);
-    }
-  }
-
-  return [...ids];
-}
-
-function conversationNameOf(
-  profile: Profile,
-  id: string | undefined,
-): ConversationName | undefined {
-  if (id === undefined) return undefined;
-  const probeIds = probeConversationIds(profile);
-
-  return probeIds.length === 0 ? undefined : { probeIds, id };
-}
-
-function withConversation(text: string, conversation: ConversationName | undefined): string {
-  if (conversation === undefined) return text;
-
-  return conversation.probeIds.reduce(
-    (out, probeId) => out.replaceAll(probeId, conversation.id),
-    text,
-  );
-}
-
-// Every block is the profile's prompt, its skills list and its rule files rewritten in place.
-function systemBlocks(
-  blocks: readonly SystemBlock[],
-  placement: Placement,
-  conversation: ConversationName | undefined,
-): SystemBlock[] {
-  // The roots are read under the tree and named under the workspace, as the prompt's own lines name them.
-  const named = (path: string): string => claimedPath(placement, path);
-  const skills = placementSkills(placement).map((skill) => ({ ...skill, path: named(skill.path) }));
-  const roots = skillRoots(placement).map(named);
-
-  return blocks.map((block) => ({
-    ...withText(
-      block,
-      withConversation(
-        withUserRules(withSkills(block.text, roots, skills), placement),
-        conversation,
-      ),
-    ),
-    origin: { from: "prompt" },
-  }));
 }
 
 // agy prints the time to the second, so the Date is the whole seconds the text names (a leap second as the next),
@@ -935,7 +646,7 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
   history.messages.push(...added);
 }
 
-function historyMessages(
+export function historyMessages(
   trajectory: TrajectoryWithSteps,
   generations: Generations,
   display: string,
@@ -965,235 +676,3 @@ function historyMessages(
     written: history.written,
   };
 }
-
-// Past the context bound agy drops the first user message, and puts the compaction body's opening (`Continue`)
-// before a tool-calling assistant message left first; measured on 1.6.5 with one, two, three, and six turns. A
-// history opening with a context summary is unmeasured past the bound and keeps its summary.
-function trimmed(history: HistoryWalk, opening: Message): Message[] {
-  const [first, ...rest] = history.messages;
-  if (history.opening !== "user" || first === undefined) return history.messages;
-
-  const next = rest[0];
-  const toolCalls =
-    next?.role === "assistant" && next.parts.some((part) => part.type === "tool_call");
-
-  return toolCalls ? [opening, ...rest] : rest;
-}
-
-// The turn's instant: the date slot, else today, at midnight local; a derivation never reads the wall clock's time.
-function turnTime(date: string): Date {
-  const groups = LOCAL_DATE.exec(date)?.groups;
-  if (groups === undefined) throw new Error(`date ${JSON.stringify(date)} is not YYYY-MM-DD`);
-
-  const [year, month, day] = [groups.year, groups.month, groups.day].map(Number) as [
-    number,
-    number,
-    number,
-  ];
-  const time = new Date(year, month - 1, day, 0, 0, 0, 0);
-  if (time.getFullYear() !== year || time.getMonth() !== month - 1 || time.getDate() !== day) {
-    throw new Error(`date ${JSON.stringify(date)} is not a calendar date`);
-  }
-
-  return time;
-}
-
-// The `Continue` a compaction body opens with where the probe's history was trimmed before a tool-calling assistant
-// message; a body opening with the first user request, or no body, shows no trim.
-function trimmedOpening(compact: Request | undefined): Message | undefined {
-  const first = compact?.messages?.[0];
-  const opening = first?.parts[0];
-
-  return opening?.type === "text" && opening.text === TRIMMED_OPENING ? first : undefined;
-}
-
-// The compaction body's last message is agy's summary instruction; its `Continue` opening, where it has one, stands
-// in for the first user message on the trimmed route.
-function compactionFrame(compaction: Request): CompactionFrame {
-  const instruction = compaction.messages?.at(-1);
-  if (instruction === undefined)
-    throw new Error("the profile's compaction request has no messages");
-  const opening = trimmedOpening(compaction);
-
-  return {
-    opening:
-      opening === undefined
-        ? undefined
-        : { ...opening, origin: { from: "injected", kind: COMPACTION_OPENING } },
-    instruction: { ...instruction, origin: { from: "injected", kind: COMPACTION_INSTRUCTION } },
-  };
-}
-
-// The new turn's settings change: the current model from None when no user step is there yet, an emptied other
-// name to the current one when the last user step was taken under another (`from  to model-b`, measured), none
-// when it was taken under the current one.
-function turnSettingsChange(last: History["lastUnderCurrent"], display: string): string {
-  if (last === null) return settingsChange("None", display);
-
-  return last ? "" : settingsChange(OTHER_MODEL, display);
-}
-
-function liveBodies(profile: Profile): LiveBodies {
-  const { turn, compact } = profile.request;
-
-  return {
-    turn: openaiChat.parse(turn, profile.harness),
-    compact: compact === null ? undefined : openaiChat.parse(compact, profile.harness),
-  };
-}
-
-// What a call carries beside its id and function; the probe's own arguments, kept under `function` as the wire
-// spelled them, are that call's alone.
-function besideFunction(call: ToolCallPart | undefined): Extras {
-  if (call === undefined) return {};
-
-  const [, beside] = splitExtras(call.extras, "function");
-
-  return beside;
-}
-
-// agy puts beside a replayed call what the model's family needs there: under gemini-3.1-pro-high a thought-signature
-// placeholder on the first call of each message and nothing on the calls after it, under the probe model and
-// claude-sonnet-5-5 nothing (measured on 1.6.5, the probe's parallel pair among the calls). The profile's own
-// replayed messages show both positions, so a rendered call carries what the matching position carries there.
-function replayedCallExtras(bodies: LiveBodies): CallExtras {
-  const calls: ToolCallPart[][] = [];
-  for (const body of [bodies.turn, bodies.compact]) {
-    for (const message of body?.messages ?? []) {
-      const own = message.parts.flatMap((part) => (part.type === "tool_call" ? [part] : []));
-      if (own.length > 0) calls.push(own);
-    }
-  }
-
-  return {
-    first: besideFunction(calls[0]?.[0]),
-    rest: besideFunction(calls.find((message) => message.length > 1)?.[1]),
-  };
-}
-
-// The bound the profile's model has: the measured one where the profile's compaction body shows the trim, none
-// where it does not (no trim at the probe's count, the bound above it unmeasured).
-function contextBoundOf(compact: Request | undefined): number | undefined {
-  return trimmedOpening(compact) === undefined ? undefined : CONTEXT_BOUND;
-}
-
-// Whether the last reply agy recorded puts the history past the bound; past the measured count under a model whose
-// bound is unmeasured, nothing is derived.
-function pastBound(bodies: LiveBodies, reported: number, model: string): boolean {
-  const bound = contextBoundOf(bodies.compact);
-  if (bound !== undefined) return reported > bound;
-  if (reported <= PROBE_INPUT_TOKENS) return false;
-
-  throw new Error(
-    `the last reply agy recorded reported ${reported} input tokens, past the ${PROBE_INPUT_TOKENS} the build measured under ${model}, whose context bound is unmeasured; use --live`,
-  );
-}
-
-// The live body the turn clones from: the compaction body for a compaction, else the turn body.
-function baseOf(bodies: LiveBodies, turn: Turn): Request {
-  if (turn.type !== "compact") return bodies.turn;
-  if (bodies.compact === undefined) {
-    throw new Error(
-      "the profile holds no compaction request; the probe build found none for this version",
-    );
-  }
-
-  return bodies.compact;
-}
-
-/**
- * The request agy would send for `turn` on the document's trajectory, in the neutral shape.
- *
- * @throws {UnwritableDocumentError} the document holds more than one trajectory, or a kept user step's record
- *   holds a scope item that is no slash command, named by the item's path
- * @throws {Error} the placement's harness home is not its OS home, the trajectory names no model and the slots give
- *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, the profile holds no
- *   compaction request for a compaction turn, the last reply reported more input tokens than the build measured
- *   under a model whose context bound is unmeasured, the generator rows naming the model answer with two gateway
- *   models, or a background task of the conversation was canceled, whose queued message the store does not carry
- */
-export function deriveRequest(
-  document: SessionDocument,
-  profile: Profile,
-  turn: Turn,
-  placement: Placement,
-  slots: SlotValues,
-): Request {
-  // A document with no trajectory is unwritable the way every plug-in says it; one with more is agy's own limit.
-  const { trajectories } = document.trajectory;
-  const trajectory = rootTrajectory(document.trajectory);
-  if (trajectories.length > 1) {
-    throw new UnwritableDocumentError(
-      `antigravity derives one trajectory per conversation; the document has ${trajectories.length}`,
-      { harness: HARNESS_NAME },
-    );
-  }
-  // agy has one home, which the home slot already filled; a placement with two is for a run it cannot make.
-  homeOf(placement);
-  const model = slots.model ?? modelOf(document.trajectory);
-  if (model === undefined) {
-    throw new Error("the trajectory names no model, so there is no model to ask for");
-  }
-
-  const now = turnTime(slots.date ?? localDate());
-  const { steps } = trajectory;
-  const turnText = turn.type === "compact" ? COMPACT_TURN : turn.text;
-  // The notice says the server restarted; a conversation agy starts on this turn gets none.
-  const notice =
-    steps.length === 0
-      ? []
-      : [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
-  const bodies = liveBodies(profile);
-  const generations = keptGenerations(trajectory, profile);
-  // agy prints a model by its label where it gives one (`model-labels`), so the blocks compare and print that name.
-  const display = modelDisplayOf(model);
-  const history = historyMessages(
-    trajectory,
-    generations,
-    display,
-    now,
-    replayedCallExtras(bodies),
-    exemplarPlaceholder(profile),
-  );
-  const change = turnSettingsChange(history.lastUnderCurrent, display);
-  // agy compacts only a conversation it generated in: `/compact` on another goes as a plain turn (measured on a
-  // written document). A plain turn past the bound is its own compaction first, the turn's text where `/compact`
-  // would stand.
-  const over =
-    generations.calls.length > 0 &&
-    pastBound(bodies, lastReportedInput(generations, history.written), model);
-  const compacting = generations.calls.length > 0 && (turn.type === "compact" || over);
-  const base = baseOf(bodies, compacting ? { type: "compact" } : turn);
-  const frame = compacting ? compactionFrame(base) : undefined;
-  const kept =
-    frame?.opening !== undefined && over ? trimmed(history, frame.opening) : history.messages;
-  const messages = [
-    ...kept,
-    text(`${userRequest(turnText, now, [])}${change}`, { from: "turn" }),
-    ...notice,
-    ...(frame === undefined ? [] : [frame.instruction]),
-  ];
-  const conversation = conversationNameOf(profile, conversationIdOf(trajectory));
-  const request = {
-    ...base,
-    model: bodyModelOf(generations.calls, display, base.model),
-    system: systemBlocks(base.system ?? [], placement, conversation),
-    messages,
-  };
-
-  // The same gate every derivation passes: every block and message names what it renders, or the derive is wrong.
-  return withOrigins(request, originsOf(request));
-}
-
-/** What agy reads under its home for a request: its rule files and folder and its skill roots; the workspace's own are read whole. */
-export function placementPaths(): readonly HomePath[] {
-  return HOME_PATHS;
-}
-
-/**
- * What varies where the two probe runs disagreed, by the token around the span: a UUID is the conversation id, an
- * ISO 8601 time is `timestamp`.
- *
- * Nothing comes back for a variation no rule holds on both sides.
- */
-export const unstableSpan = spanNamer(UNSTABLE_RULES);

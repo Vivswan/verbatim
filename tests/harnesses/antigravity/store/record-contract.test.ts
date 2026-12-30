@@ -9,7 +9,7 @@ import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
-import { deriveRequest } from "../../../../src/harnesses/antigravity/request/request.ts";
+import { deriveRequest } from "../../../../src/harnesses/antigravity/request/derive.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
