@@ -240,6 +240,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## OpenCode packages
+
+The `@opencode/` packages the bundle inlines ship no license file; each names the MIT license in its `package.json`, and the OpenCode repository's license is reproduced in full below.
+
+```text
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Bundled packages
 
 The built programs and library inline every runtime dependency, so a copy of this package carries the packages below, direct dependencies and what they pull in. Each entry is read from the installed package: `package.json` for its name, version, and license identifier, and the license files at its root, reproduced whole. `bun run notices` rewrites the region between the markers, and `tests/scripts/third_party_notices.test.ts` fails when it is stale.
@@ -249,6 +277,8 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | Package                       | Version | License       |
 | ----------------------------- | ------- | ------------- |
 | `@nodable/entities`           | 3.1.0   | MIT           |
+| `@opencode/core`              | 2.6.7   | MIT           |
+| `@opencode/schema`            | 2.6.7   | MIT           |
 | `@sec-ant/readable-stream`    | 0.4.1   | MIT           |
 | `@sindresorhus/is`            | 4.6.0   | MIT           |
 | `@sindresorhus/merge-streams` | 4.0.0   | MIT           |
@@ -263,6 +293,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `commander`                   | 15.1.0  | MIT           |
 | `detect-libc`                 | 2.1.2   | Apache-2.0    |
 | `diff`                        | 10.0.1  | BSD-3-Clause  |
+| `effect`                      | 4.1.0   | MIT           |
 | `es-toolkit`                  | 1.54.0  | MIT           |
 | `execa`                       | 10.2.1  | MIT           |
 | `fast-deep-equal`             | 3.1.5   | MIT           |
@@ -316,6 +347,14 @@ The built programs and library inline every runtime dependency, so a copy of thi
 ### @nodable/entities 3.1.0
 
 The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@nodable/entities/v/3.1.0.
+
+### @opencode/core 2.6.7
+
+The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/core/v/2.6.7.
+
+### @opencode/schema 2.6.7
+
+The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/schema/v/2.6.7.
 
 ### @sec-ant/readable-stream 0.4.1
 
@@ -1772,6 +1811,34 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### effect 4.1.0
+
+`LICENSE`:
+
+```text
+MIT License
+
+Copyright (c) 2023 Effectful Technologies Inc
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### es-toolkit 1.54.0

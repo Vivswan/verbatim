@@ -45,6 +45,30 @@ const PLANTED: Readonly<Record<string, string>> = {
   "node_modules/object-license/index.js": "",
 };
 const DOCUMENT = `# Third-party notices\n\nHand-written, kept.\n\n${BEGIN}\nstale\n${END}\n`;
+// The OpenCode repository's license at the pinned tag, which its published packages name and do not ship.
+const OPENCODE_LICENSE = [
+  "MIT License",
+  "",
+  "Copyright (c) 2025 opencode",
+  "",
+  "Permission is hereby granted, free of charge, to any person obtaining a copy",
+  'of this software and associated documentation files (the "Software"), to deal',
+  "in the Software without restriction, including without limitation the rights",
+  "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell",
+  "copies of the Software, and to permit persons to whom the Software is",
+  "furnished to do so, subject to the following conditions:",
+  "",
+  "The above copyright notice and this permission notice shall be included in all",
+  "copies or substantial portions of the Software.",
+  "",
+  'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR',
+  "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,",
+  "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE",
+  "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+  "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,",
+  "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE",
+  "SOFTWARE.",
+].join("\n");
 const REGION = `${BEGIN}
 
 | Package         | Version | License                  |
@@ -125,6 +149,29 @@ test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed
 
   expect(withNotices(document, packages)).toBe(document);
   expect(Object.keys(manifest.dependencies).filter((name) => !listed.has(name))).toEqual([]);
+});
+
+// The OpenCode packages publish no license file, so the generated region can only point at the registry; the
+// hand-written section outside the markers carries their MIT text, and this holds the two together: every inlined
+// `@opencode/` package is still license-file-less, and the section carries the repository's license whole.
+test("the inlined OpenCode packages, which ship no license file, have their MIT text in the hand-written section outside the generated region", async () => {
+  const packages = await bundledPackages(BUNDLES);
+  const document = readFileSync(NOTICES, "utf8");
+  const begin = document.indexOf(BEGIN);
+  const end = document.indexOf(END, begin + BEGIN.length);
+  expect(begin).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(begin);
+
+  const handWritten = document.slice(0, begin) + document.slice(end + END.length);
+  const opencode = packages.filter((pkg) => pkg.name.startsWith("@opencode/"));
+  expect(opencode.length).toBeGreaterThan(0);
+  expect(opencode.map((pkg) => [pkg.name, pkg.license, pkg.files.length])).toEqual(
+    opencode.map((pkg) => [pkg.name, "MIT", 0]),
+  );
+  expect(handWritten).toContain(
+    "## OpenCode packages\n\nThe `@opencode/` packages the bundle inlines ship no license file",
+  );
+  expect(handWritten).toContain(`\`\`\`text\n${OPENCODE_LICENSE}\n\`\`\``);
 });
 
 test("the planted tree's packages come out in name order, nested and scoped ones included, each in the region's shape", async () => {

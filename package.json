@@ -67,6 +67,8 @@
     "typescript": "7.1.2"
   },
   "dependencies": {
+    "@opencode/core": "2.6.7",
+    "@opencode/schema": "2.6.7",
     "@thi.ng/paths": "5.2.52",
     "@thi.ng/transducers": "9.7.4",
     "ajv": "8.21.0",
@@ -74,6 +76,7 @@
     "commander": "15.1.0",
     "detect-libc": "2.1.2",
     "diff": "10.0.1",
+    "effect": "4.1.0",
     "es-toolkit": "1.54.0",
     "execa": "10.2.1",
     "fast-xml-parser": "5.12.2",
