@@ -4,11 +4,12 @@
 // drops, a time the wire does not keep to the instant), a part with no home or out of the place the reader gives
 // it, a call no marker names, an empty list, an extension under a namespace verbatim does not write, a compaction
 // on a person's or the model's step, content on a checkpoint or an error step, calls or a stop reason off the
-// model's step, a second workspace, a retained record that is not the shape the reader wrote (record-schema.ts)
-// or that the wire would not give back, a value no encoding gives back as given (the shared leaf check), and a
-// trajectory record past the conversation's own. Last, each step the drops leave is rendered as the writer would
-// render it and read back through the wire, and any field the reader would not give back as given is refused by
-// its path, so the writer's own read-back has nothing left to find. The tables name what the store does carry;
+// model's step, a second workspace, a retained record that is not the shape the reader wrote (record-schema.ts),
+// whose generator rows the reader cannot decode, or that the wire would not give back, a value no encoding gives
+// back as given (the shared leaf check), and a trajectory record past the conversation's own. Last, each step the
+// drops leave is rendered as the writer would render it, under the names the kept generator rows give, and read
+// back through the wire, and any field the reader would not give back as given is refused by its path, so the
+// writer's own read-back has nothing left to find. The tables name what the store does carry;
 // GAPS `atif-fields` lists the rest. Every path named is one the CLI can drop, and no path is named under a
 // record refused whole.
 
@@ -66,21 +67,32 @@ import {
   type ConversationHeader,
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,
+  type KeptHeader,
   KIND_OF_TYPE,
   MODEL_ENUM,
   type ProtoTimestamp,
   SIDE_TABLES,
+  SIZED_TABLE,
+  type SideRow,
+  type SideTables,
   STEP_TYPE,
   STORE_VERSION,
+  type StepNames,
   type StoredStep,
   type TrajectoryMetadata,
 } from "../harness/records.ts";
 import { differences } from "../store/difference.ts";
 import { recordFault } from "../store/record-schema.ts";
 import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
-import { stepsOf } from "./read.ts";
-import { storedStepsOf, wiredSteps } from "./render.ts";
-import { storedRecord, unchangedHeader, unchangedSinceRead, writesResultStep } from "./retained.ts";
+import { generationsOf, modelNameOf, stepNamesOf, stepsOf, unresolvedWords } from "./read.ts";
+import { RENDERING_IDENTITY, storedStepsOf, wiredSteps } from "./render.ts";
+import {
+  keptHeaderOf,
+  storedRecord,
+  unchangedHeader,
+  unchangedSinceRead,
+  writesResultStep,
+} from "./retained.ts";
 import { isoToTimestamp, timestampToIso } from "./util.ts";
 
 /** The enum a stop reason must name. */
@@ -88,12 +100,6 @@ const STOP_REASON_ENUM = "exa.codeium_common_pb.StopReason";
 
 /** A text that spells a decimal. */
 const DIGITS = /^\d+$/;
-
-/** What the walk renders the steps under to read them back: any identity, since the comparison sets it aside. */
-const RENDERING_IDENTITY = {
-  conversationId: "00000000-0000-4000-8000-000000000000",
-  trajectoryId: "00000000-0000-4000-8000-000000000001",
-} as const;
 
 /**
  * The leaf check's limits for agy: numbers alone, since a lone surrogate travels where the wire carries a string
@@ -330,14 +336,18 @@ function timestampsDefect(metadata: unknown): string | undefined {
   return undefined;
 }
 
-// A step record the writer may trust: the shape the reader wrote (the schema), times the reader can spell, and a
-// payload the wire gives back as it is (a value the codec coerces or drops, a zero the wire omits).
-function storedStepDefect(record: unknown): string | undefined {
+// A step record the writer may trust: the shape the reader wrote (the schema), times the reader can spell, a
+// payload the wire gives back as it is (a value the codec coerces or drops, a zero the wire omits), and a model
+// name the generator rows leave the reader to give.
+function storedStepDefect(record: unknown, names: StepNames): string | undefined {
   const fault = recordFault("step", record);
   if (fault !== undefined) return fault;
 
-  const { payload } = record as StoredStep;
+  const stored = record as StoredStep;
+  const { payload } = stored;
   const { type, status } = payload;
+  const model = modelNameOf(stored, names);
+  if (model.kind === "unresolved") return unresolvedWords(model);
 
   return (
     timestampsDefect(payload.metadata) ??
@@ -381,22 +391,35 @@ function sideRowsDefect(
   return undefined;
 }
 
+// The generator rows the reader decodes for the model names: one it cannot decode is no row the reader gave back.
+function generatorRowsDefect(rows: readonly SideRow[]): string | undefined {
+  try {
+    generationsOf(rows);
+
+    return undefined;
+  } catch (error) {
+    return messageOf(error);
+  }
+}
+
 // A header record the writer may trust: the shape the reader wrote (the schema), metadata the wire gives back
-// with times the reader can spell and a workspace it can place, and side tables as the reader orders them.
+// with times the reader can spell and a workspace it can place, side tables as the reader orders them, and
+// generator rows it decodes.
 function headerRecordDefect(record: unknown): string | undefined {
   const fault = recordFault("header", record);
   if (fault !== undefined) return fault;
 
   const { metadata, tables } = record as {
     readonly metadata: TrajectoryMetadata;
-    readonly tables: Readonly<Record<string, readonly { readonly idx: number }[]>>;
+    readonly tables: SideTables;
   };
 
   return (
     metadataDefect(metadata) ??
-    SIDE_TABLES.map((table) => sideRowsDefect(table, tables[table] ?? [])).find(
+    SIDE_TABLES.map((table) => sideRowsDefect(table, tables[table])).find(
       (defect) => defect !== undefined,
-    )
+    ) ??
+    generatorRowsDefect(tables[SIZED_TABLE])
   );
 }
 
@@ -422,10 +445,14 @@ function withoutRecord<T extends Extensible>(owner: T): T {
 // The step with every retained record the store could not take back set aside, so the rules, and the writer after
 // them, see the step the drop leaves: rendered from the ATIF. The records' refusals are returned, not named yet,
 // since a record under an owner the rules refuse whole goes with the owner.
-function recordFaults(step: Step, at: readonly FieldKey[]): { step: Step; faults: Out } {
+function recordFaults(
+  step: Step,
+  at: readonly FieldKey[],
+  names: StepNames,
+): { step: Step; faults: Out } {
   const faults: Out = [];
   const own = verbatimExtension("step", step)?.record;
-  const defect = own === undefined ? undefined : storedStepDefect(own);
+  const defect = own === undefined ? undefined : storedStepDefect(own, names);
   if (defect !== undefined)
     refuseField(faults, [...at, ...RECORD_KEYS], `${NOT_A_RECORD}: ${defect}`);
   const kept = defect === undefined ? step : withoutRecord(step);
@@ -433,7 +460,7 @@ function recordFaults(step: Step, at: readonly FieldKey[]): { step: Step; faults
 
   const actions = kept.actions.map((action, index) => {
     const record = verbatimExtension("action", action)?.record;
-    const fault = record === undefined ? undefined : storedStepDefect(record);
+    const fault = record === undefined ? undefined : storedStepDefect(record, names);
     if (fault === undefined) return action;
 
     refuseField(faults, [...at, "actions", index, ...RECORD_KEYS], `${NOT_A_RECORD}: ${fault}`);
@@ -911,13 +938,20 @@ function knownActions(
 // A step's own rules, the ones its fields answer for, judged on the step less the retained records the store
 // could not take back; a record's refusal is named only when no rule refused its owner whole. A step kept of a
 // kind the reader never renders stays as read or goes whole: changed since read, or with anything named on it.
-function knownStep(out: Out, given: Step, at: readonly FieldKey[], document: AtifTrajectory): void {
-  const { step, faults } = recordFaults(given, at);
+function knownStep(
+  out: Out,
+  given: Step,
+  at: readonly FieldKey[],
+  document: AtifTrajectory,
+  names: StepNames,
+): void {
+  const { step, faults } = recordFaults(given, at, names);
   const own = storedRecord(step);
   const foreign = own !== undefined && !(own.payload.type in KIND_OF_TYPE);
+  const unchanged = unchangedSinceRead(step, names) !== undefined;
   const fields: Out = [];
-  if (!foreign || unchangedSinceRead(step) !== undefined) stepRules(fields, step, at, document);
-  if (foreign && (fields.length > 0 || unchangedSinceRead(step) === undefined)) {
+  if (!foreign || unchanged) stepRules(fields, step, at, document);
+  if (foreign && (fields.length > 0 || !unchanged)) {
     refuseField(out, at, FOREIGN_KIND_CHANGED);
     return;
   }
@@ -979,10 +1013,10 @@ function stepRules(out: Out, step: Step, at: readonly FieldKey[], document: Atif
 
 // The tool step a step read as one of its own is written back as, when kept as read: the reader gives it as a
 // step of its own again, never as the model's step that folds results.
-function keptGeneric(step: Step): StoredStep | undefined {
+function keptGeneric(step: Step, names: StepNames): StoredStep | undefined {
   const record = storedRecord(step);
 
-  return record?.payload.type === STEP_TYPE.generic && unchangedSinceRead(step) !== undefined
+  return record?.payload.type === STEP_TYPE.generic && unchangedSinceRead(step, names) !== undefined
     ? record
     : undefined;
 }
@@ -997,6 +1031,19 @@ function droppedFrom(
     document,
     foldEmptied(document, fields).map((field) => field.path),
   );
+}
+
+// What the writer keeps of the header's record, read off the header as the refusals so far leave it: the names
+// the rows gave at read judge every step's retention, and the tables are the written conversation's (none once the
+// header changed or its record went, so a kept step's name is stamped into its record).
+function keptOf(
+  document: AtifTrajectory,
+  root: TrajectoryWithSteps,
+  out: readonly UnsupportedField[],
+): KeptHeader {
+  const left = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
+
+  return keptHeaderOf(left ?? root.trajectory);
 }
 
 // The root's steps as the drops `own` names leave them, each at its place on the document given: the fields named
@@ -1022,8 +1069,8 @@ function survivingSteps(
 // The calls a step as written leaves without a result step: kept as read, the calls the written step holds no
 // record for (a record is written back as it was, whatever the call produced); rendered, the calls that left no
 // trace of running.
-function unansweredIds(step: Step): Set<string> {
-  const records = unchangedSinceRead(step);
+function unansweredIds(step: Step, names: StepNames): Set<string> {
+  const records = unchangedSinceRead(step, names);
 
   return new Set(
     (step.actions ?? []).flatMap((action) =>
@@ -1036,15 +1083,15 @@ function unansweredIds(step: Step): Set<string> {
 // as the step has calls, and stops at the first it cannot. A tool step kept as read, standing there in the written
 // list and naming a call the written step leaves without a result, would come back as that call's answer; it goes
 // whole, and a refused copy frees no place, since its drop moves the next copy up, so every consecutive one goes.
-function absorbedCopies(surviving: readonly Surviving[]): Set<number> {
+function absorbedCopies(surviving: readonly Surviving[], names: StepNames): Set<number> {
   const absorbed = new Set<number>();
   for (const [position, { step }] of surviving.entries()) {
-    if (step.source !== "agent" || keptGeneric(step) !== undefined) continue;
+    if (step.source !== "agent" || keptGeneric(step, names) !== undefined) continue;
 
-    const wanted = unansweredIds(step);
+    const wanted = unansweredIds(step, names);
     for (let next = position + 1; next < surviving.length; next += 1) {
       const entry = surviving[next] as Surviving;
-      const id = keptGeneric(entry.step)?.payload.metadata?.tool_call?.id;
+      const id = keptGeneric(entry.step, names)?.payload.metadata?.tool_call?.id;
       if (id === undefined || !wanted.has(id)) break;
 
       absorbed.add(entry.index);
@@ -1097,11 +1144,12 @@ function emptiedRecords(
   root: TrajectoryWithSteps,
   at: readonly FieldKey[],
   judged: readonly Out[],
+  names: StepNames,
 ): Out[] {
   const folded = foldEmptied(document, judged.flat());
   const out: Out[] = root.steps.map(() => []);
   for (const { step, index } of survivingSteps(document, root, at, judged)) {
-    if (unchangedSinceRead(step) !== undefined) continue;
+    if (unchangedSinceRead(step, names) !== undefined) continue;
 
     const stepKeys = [...at, "steps", index];
     const removed = removedUnder(document, stepKeys, folded);
@@ -1122,21 +1170,24 @@ function emptiedRecords(
   return out;
 }
 
-// Each surviving step, as reduced, rendered and read back through the wire: a field the reader would not give back
-// is refused by its path, spelled in the step's own keys (keysBefore); nothing is named under a drop of the step's
-// own, and a container that would not come back subsumes whatever is named beneath it. A whole step the reader
-// folds away, or a field it adds, is the step whole. No edit that passes the rules reaches here today.
+// Each surviving step, as reduced, rendered beside the kept header and read back through the wire under the
+// names the written generator rows give: a field the reader would not give back is refused by its path, spelled in
+// the step's own keys (keysBefore); nothing is named under a drop of the step's own, and a container that would
+// not come back subsumes whatever is named beneath it. A whole step the reader folds away, or a field it adds, is
+// the step whole. No edit that passes the rules reaches here today.
 function readBackRefusals(
   out: Out,
   document: AtifTrajectory,
   root: TrajectoryWithSteps,
   at: readonly FieldKey[],
   own: readonly Out[],
+  kept: KeptHeader,
 ): void {
   const folded = foldEmptied(document, own.flat());
   const surviving = survivingSteps(document, root, at, own);
   const steps = surviving.map((entry) => entry.step);
-  const produced = stepsOf(wiredSteps(storedStepsOf(steps, () => undefined, RENDERING_IDENTITY)));
+  const stored = storedStepsOf(steps, () => undefined, RENDERING_IDENTITY, kept);
+  const produced = stepsOf(wiredSteps(stored.steps), stepNamesOf(stored.generations));
   const extra: Out = [];
   for (const difference of differences(steps, produced, ["steps"])) {
     const index = difference[1];
@@ -1193,10 +1244,11 @@ function stepRefusals(
   document: AtifTrajectory,
   root: TrajectoryWithSteps,
   at: readonly FieldKey[],
+  names: StepNames,
 ): { readonly own: Out[]; readonly leaves: Out } {
   const rules = root.steps.map((step, position) => {
     const fields: Out = [];
-    knownStep(fields, step, [...at, "steps", position], document);
+    knownStep(fields, step, [...at, "steps", position], document, names);
 
     return fields;
   });
@@ -1205,9 +1257,9 @@ function stepRefusals(
   refuseEncoding(encoded, document, ENCODING);
   const leaves = encoded.slice(named);
   const judged = rules.map((fields, position) => [...fields, ...underStep(leaves, at, position)]);
-  const emptied = emptiedRecords(document, root, at, judged);
+  const emptied = emptiedRecords(document, root, at, judged, names);
   const decided = judged.map((fields, position) => [...fields, ...(emptied[position] ?? [])]);
-  const absorbed = absorbedCopies(survivingSteps(document, root, at, decided));
+  const absorbed = absorbedCopies(survivingSteps(document, root, at, decided), names);
   const whole = (position: number): Out => [
     { path: fieldPath(...at, "steps", position), why: RETAINED_RESULT },
   ];
@@ -1286,14 +1338,15 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
   knownHeader(out, root.trajectory, at);
   // A faulty record is gone from the header by now, so what follows judges a record the reader could have written.
   headerRecordRefusals(out, document, at);
+  const kept = keptOf(document, root, out);
   const others: Out = [];
   for (const [index, entry] of document.trajectories.entries()) {
     if (entry !== root) refuseField(others, ["trajectories", index], ONE_CONVERSATION);
   }
   refuseDocumentRecords(others, document);
-  const { own, leaves } = stepRefusals(out, others, document, root, at);
+  const { own, leaves } = stepRefusals(out, others, document, root, at, kept.names);
   out.push(...own.flat(), ...others, ...leaves);
-  readBackRefusals(out, document, root, at, own);
+  readBackRefusals(out, document, root, at, own, kept);
   refuseDerived(out, document);
 
   return out;

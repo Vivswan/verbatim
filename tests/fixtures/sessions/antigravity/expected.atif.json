@@ -51,7 +51,7 @@
           "start_time": "2026-01-01T00:00:02.000000000Z",
           "end_time": "2026-01-01T00:00:02.250000000Z",
           "model": {
-            "name": "MODEL_PLACEHOLDER_M341"
+            "name": "probe-model"
           },
           "content": [
             {
@@ -97,7 +97,7 @@
           "source": "agent",
           "start_time": "2026-01-01T00:00:03.000000000Z",
           "model": {
-            "name": "MODEL_PLACEHOLDER_M341"
+            "name": "probe-model"
           },
           "content": [
             {
@@ -135,7 +135,7 @@
           "source": "agent",
           "start_time": "2026-01-01T00:00:04.000000000Z",
           "model": {
-            "name": "MODEL_PLACEHOLDER_M341"
+            "name": "probe-model"
           },
           "content": [
             {
@@ -189,7 +189,7 @@
           "source": "agent",
           "start_time": "2026-01-01T00:01:45.000000000Z",
           "model": {
-            "name": "MODEL_PLACEHOLDER_M341"
+            "name": "probe-model"
           },
           "content": [
             {
@@ -208,7 +208,7 @@
           "source": "agent",
           "start_time": "2026-01-01T00:02:00.000000000Z",
           "model": {
-            "name": "MODEL_PLACEHOLDER_M341"
+            "name": "probe-model"
           },
           "content": [
             {

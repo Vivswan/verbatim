@@ -108,6 +108,14 @@ export const SIDE_TABLES = [
 ] as const;
 export const SIZED_TABLE = "gen_metadata";
 
+/** The side tables of a conversation written from nowhere: a trajectory from elsewhere, or one started empty. */
+export const NO_TABLES: SideTables = {
+  gen_metadata: [],
+  executor_metadata: [],
+  parent_references: [],
+  battle_mode_infos: [],
+};
+
 /** A `google.protobuf.Timestamp` as the decoder renders it: seconds as a decimal string, nanos as a number. */
 export interface ProtoTimestamp {
   readonly seconds?: string;
@@ -300,12 +308,34 @@ export interface GeneratorMetadata {
   };
 }
 
-/** The four tables beside the steps, kept whole as read; the derive decodes `gen_metadata` for the model names. */
+/**
+ * The configured model names (`model_display_name`) the generator rows give: one per stored step's row they name,
+ * and every one they give a placeholder enum, in row order (GAPS `model-name`).
+ */
+export interface StepNames {
+  readonly byRow: ReadonlyMap<number, string>;
+  readonly byPlaceholder: ReadonlyMap<string, readonly string[]>;
+}
+
+/** The four tables beside the steps, kept as read but for `gen_metadata`'s step indices, which follow the written rows; the reader and the derive decode `gen_metadata` for the model names. */
 export interface SideTables {
   readonly gen_metadata: readonly SideRow[];
   readonly executor_metadata: readonly SideRow[];
   readonly parent_references: readonly SideRow[];
   readonly battle_mode_infos: readonly SideRow[];
+}
+
+/**
+ * What the writer keeps of the header's record, decoded once: the record itself while the header is unchanged
+ * since read, else none (GAPS `header-fields`), with the side tables the written conversation starts from and their
+ * generator rows decoded; and the names those rows gave the steps at read, which decide whether a step is kept as
+ * read whether or not the header changed.
+ */
+export interface KeptHeader {
+  readonly retained: ConversationHeader | undefined;
+  readonly names: StepNames;
+  readonly tables: SideTables;
+  readonly generations: readonly (GeneratorMetadata | undefined)[];
 }
 
 /** One conversation as the store holds it. */

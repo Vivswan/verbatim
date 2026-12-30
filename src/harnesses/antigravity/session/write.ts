@@ -1,6 +1,7 @@
 // ATIF v2 into the conversation store: the steps as render.ts holds them (a step unchanged since read from its
 // retained records, a changed one from the ATIF with the profile's exemplar of its kind), under the trajectory row,
-// metadata, and side tables the header retained or the exemplar supplies. Before anything is built, every key the
+// metadata, and side tables the header retained (the generator rows' step indices moved to the written rows) or
+// the exemplar supplies. Before anything is built, every key the
 // store has no home for, every value a field cannot hold, and every field the reader would not give back is
 // refused by path, all at once (unsupported.ts); the read-back of the whole conversation before the write is the
 // writer's own last assertion, which the walk's pass leaves nothing for.
@@ -19,25 +20,21 @@ import {
   type SessionFiles,
   type SessionTarget,
 } from "../../contract/records.ts";
-import type {
-  Conversation,
-  SideTables,
-  TrajectoryMetadata,
-  TrajectoryRow,
-} from "../harness/records.ts";
+import type { Conversation, TrajectoryMetadata, TrajectoryRow } from "../harness/records.ts";
 import {
   CONVERSATION_ID_GRAMMAR,
   EXEMPLAR,
   HARNESS_NAME,
+  NO_TABLES,
   TRAJECTORY_META,
   UUID_SOURCE,
 } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { writeConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
-import { stepsOf, trajectoryHeader } from "./read.ts";
+import { generationsOf, stepNamesOf, stepsOf, trajectoryHeader } from "./read.ts";
 import { type Identity, storedStepsOf, throughWire } from "./render.ts";
-import { contentOf, exemplarRecord, retainedConversation } from "./retained.ts";
+import { contentOf, exemplarRecord, keptHeaderOf } from "./retained.ts";
 import { walk } from "./unsupported.ts";
 import { isoToTimestamp } from "./util.ts";
 
@@ -50,14 +47,6 @@ const UUID = new RegExp(`^${UUID_SOURCE}$`, "i");
 /** Decoded protobuf fields under construction. */
 type Fields = Record<string, unknown>;
 
-/** The side tables of a conversation written from nowhere. */
-const NO_TABLES: SideTables = {
-  gen_metadata: [],
-  executor_metadata: [],
-  parent_references: [],
-  battle_mode_infos: [],
-};
-
 // The read-back names the first differing field by its keys; the refusal spells them in the one grammar every
 // writer uses.
 function refuse(keys: readonly FieldKey[], detail: string): never {
@@ -65,15 +54,17 @@ function refuse(keys: readonly FieldKey[], detail: string): never {
 }
 
 // What the reader makes of the whole conversation, back from the wire, is the trajectory as given: the header's
-// content and every step, extensions aside and times by instant, each under the grammar's root so a tool's JSON
-// is known by its position. The first field that is not is refused by its path, so a loss shows whichever
-// conversion makes it and whichever step boundary it crosses.
+// content and every step, under the names the written generator rows give the written rows, extensions aside and
+// times by instant, each under the grammar's root so a tool's JSON is known by its position. The first field that
+// is not is refused by its path, so a loss shows whichever conversion makes it and whichever step boundary it
+// crosses.
 function verified(trajectory: TrajectoryWithSteps, conversation: Conversation): void {
   const wired = throughWire(conversation);
   const header = contentOf(trajectoryHeader(wired, "trajectory"));
+  const names = stepNamesOf(generationsOf(wired.tables.gen_metadata));
   const difference =
     firstDifference(contentOf(trajectory.trajectory), header, []) ??
-    firstDifference(trajectory.steps, stepsOf(wired.steps), ["steps"]);
+    firstDifference(trajectory.steps, stepsOf(wired.steps, names), ["steps"]);
   if (difference !== undefined) {
     refuse(
       difference,
@@ -194,16 +185,22 @@ export async function writeTrajectory(
   const trajectory = rootTrajectory(document.trajectory);
   const header = trajectory.trajectory;
   const identity = identityOf(trajectory);
-  const retained = retainedConversation(header);
-  const base: TrajectoryMetadata = retained?.metadata ?? {
+  const kept = keptHeaderOf(header);
+  const base: TrajectoryMetadata = kept.retained?.metadata ?? {
     project_id: DEFAULT_PROJECT,
     ...(profile.exemplars[EXEMPLAR.trajectoryMetadata] as TrajectoryMetadata | undefined),
   };
+  const stored = storedStepsOf(
+    trajectory.steps,
+    (kind) => exemplarRecord(profile, kind),
+    identity,
+    kept,
+  );
   const conversation: Conversation = {
-    trajectory: rowOf(retained?.trajectory, identity),
+    trajectory: rowOf(kept.retained?.trajectory, identity),
     metadata: metadataOf(header, base, identity, target),
-    tables: retained?.tables ?? NO_TABLES,
-    steps: storedStepsOf(trajectory.steps, (kind) => exemplarRecord(profile, kind), identity),
+    tables: stored.tables,
+    steps: stored.steps,
   };
   verified(trajectory, conversation);
 

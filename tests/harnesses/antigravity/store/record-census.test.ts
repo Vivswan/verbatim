@@ -357,11 +357,11 @@ test("every object kind the reader's contract declares is censused, each object 
       const missing = READER_OBJECTS[kind].filter((object) => !reached[kind].has(object));
       expect([kind, missing]).toEqual([kind, []]);
     }
-    // 222 objects over both fixtures and the planted instances, three mutations each: the schema, the wire, and
-    // the emptied-message rule name 621 at the record; 45 come back as planted, emptied messages where nothing
+    // 223 objects over both fixtures and the planted instances, three mutations each: the schema, the wire, and
+    // the emptied-message rule name 624 at the record; 45 come back as planted, emptied messages where nothing
     // surfaces in the ATIF on a step or header unchanged since read, the restamped step info and workspace entry
     // among them.
-    expect({ count: plantings.length, ...tally }).toEqual({ count: 666, named: 621, carried: 45 });
+    expect({ count: plantings.length, ...tally }).toEqual({ count: 669, named: 624, carried: 45 });
   });
 });
 

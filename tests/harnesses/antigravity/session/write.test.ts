@@ -14,10 +14,12 @@ import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
+import { base64ToBlob } from "../../../../src/harnesses/antigravity/session/util.ts";
 import {
   startConversation,
   writeTrajectory,
 } from "../../../../src/harnesses/antigravity/session/write.ts";
+import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import {
   readConversation,
   writeConversation,
@@ -34,10 +36,12 @@ import {
   CONVERSATION,
   FIXTURES,
   fixtureDb,
+  generatorRow,
   profileFixture,
   respellings,
   withoutRecords,
   withScratch,
+  withTwoNames,
 } from "../harness/shared.ts";
 
 // Nearly every test builds the conversation database and writes it, so the file runs under the store cap.
@@ -59,6 +63,17 @@ function reduced(document: SessionDocument): SessionDocument {
   const paths = unsupportedFields(document.trajectory).map((field) => field.path);
 
   return { ...document, trajectory: withoutFields(document.trajectory, paths) };
+}
+
+/** Each generator row's blob size and the step indices it names, in row order. */
+function generatorIndices(
+  conversation: Conversation,
+): (number | readonly number[] | undefined)[][] {
+  return conversation.tables.gen_metadata.map((row) => {
+    const decoded = GENERATOR_METADATA.decode(base64ToBlob(row.data as string));
+
+    return [row.size, decoded.step_indices ?? []];
+  });
 }
 
 function withSteps(document: SessionDocument, edit: (steps: Step[]) => Step[]): SessionDocument {
@@ -93,7 +108,10 @@ test("a conversation read, written, and read again keeps every ATIF field, recor
   });
 });
 
-test("a removed action is gone from the written conversation, its result step with it", async () => {
+// The generator rows name the steps' rows, and the reader takes a kept step's model name from the row naming it:
+// left where they were, the rows would name the wrong steps. This fixture's rows give the placeholder one name,
+// which would hide a stale index behind the step's placeholder, so the indices themselves are asserted.
+test("a removed action is gone from the written conversation, its result step with it, and the generator rows follow the kept records to their rows", async () => {
   const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
@@ -113,6 +131,120 @@ test("a removed action is gone from the written conversation, its result step wi
     expect(conversation.steps).toHaveLength(12);
     expect(conversation.steps[1]?.payload.planner_response?.tool_calls).toBeUndefined();
     expect(conversation.steps[2]?.payload.type).toBe("CORTEX_STEP_TYPE_PLANNER_RESPONSE");
+    // The edited step keeps its row (1) for its re-rendering; the rows after the removed result (2) move up one.
+    expect(generatorIndices(conversation)).toEqual([
+      [46, [1]],
+      [46, [2]],
+      [46, [4]],
+      [46, [8]],
+      [46, [9]],
+    ]);
+    const back = await readTrajectory(written.paths[0] as string);
+    expect(withoutRecords(back.trajectory)).toEqual(withoutRecords(edited.trajectory));
+  });
+});
+
+// A step whose own record went but whose result keeps its record is rendered anew with the result's record at the
+// second position; a generator row naming both rows must keep the result's, not move it onto the planner's.
+test("a planner whose own record went keeps its result's generator row at the result, not the planner", async () => {
+  const profile = profileFixture();
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const path = join(dir, "both-rows.db");
+    writeConversation(path, {
+      ...fixture,
+      tables: {
+        ...fixture.tables,
+        gen_metadata: [
+          generatorRow(0, [1, 2], "MODEL_PLACEHOLDER_M341", "probe-model"),
+          ...fixture.tables.gen_metadata.slice(1),
+        ],
+      },
+    });
+    const document = await readTrajectory(path);
+    const recordless = withSteps(document, (steps) => {
+      const { extensions: _gone, ...planner } = steps[1] as Step;
+      steps[1] = planner;
+
+      return steps;
+    });
+    expect(unsupportedFields(recordless.trajectory)).toEqual([]);
+
+    const written = await writeTrajectory(recordless, profile, { home: dir, workspace: WORKSPACE });
+    const conversation = readConversation(written.paths[0] as string);
+
+    expect(generatorIndices(conversation)[0]?.[1]).toEqual([2]);
+    expect(conversation.steps[1]?.payload.metadata?.model_info).toEqual({
+      model_name: "probe-model",
+    });
+    const back = await readTrajectory(written.paths[0] as string);
+    expect(withoutRecords(back.trajectory)).toEqual(withoutRecords(recordless.trajectory));
+  });
+});
+
+// A changed header drops the side tables (`header-fields`), the generator rows among them, which the reader took
+// the steps' names from; the steps themselves did not change, so their records ride whole, the name stamped into
+// each record's model info, and nothing agy stored on them (a background task's record, say) goes.
+test("a header whose start moved keeps every unchanged step's record, its configured name stamped into the model info, and reads back the same", async () => {
+  const profile = profileFixture();
+  await withScratch(async (dir) => {
+    const document = await readTrajectory(fixtureDb(dir));
+    const [trajectory] = document.trajectory.trajectories;
+    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+
+    const restarted: SessionDocument = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: [
+          {
+            ...trajectory,
+            trajectory: { ...trajectory.trajectory, start_time: "2026-01-01T00:00:00.500000000Z" },
+          },
+        ],
+      },
+    };
+    expect(unsupportedFields(restarted.trajectory)).toEqual([]);
+
+    const written = await writeTrajectory(restarted, profile, { home: dir, workspace: WORKSPACE });
+    const conversation = readConversation(written.paths[0] as string);
+    const planner = conversation.steps[1];
+
+    expect(conversation.tables.gen_metadata).toEqual([]);
+    // The record rode whole: the placeholder stands beside the stamped name, where a rendered record carries none.
+    expect(planner?.payload.metadata).toMatchObject({
+      model_info: { model_name: "probe-model" },
+      model_usage: { model: "MODEL_PLACEHOLDER_M341", input_tokens: "10" },
+    });
+    const back = await readTrajectory(written.paths[0] as string);
+    expect(withoutRecords(back.trajectory)).toEqual(withoutRecords(restarted.trajectory));
+  });
+});
+
+// A reply copied with its retained record is two kept steps on one read row; the generator row naming the row
+// names both written rows, so each copy reads back under its name, and under a placeholder the rows name twice
+// the walk names nothing and throws nothing.
+test("a reply copied with its record under a placeholder the rows name twice passes the walk and reads back named on both rows", async () => {
+  const profile = profileFixture();
+  await withScratch(async (dir) => {
+    const path = join(dir, "two-names.db");
+    writeConversation(path, withTwoNames(readFixture(CONVERSATION)));
+    const document = await readTrajectory(path);
+    // The text-only reply (read row 5) copied after itself: a copy of a step with calls would repeat its call ids.
+    const copied = withSteps(document, (steps) => [
+      ...steps.slice(0, 4),
+      steps[3] as Step,
+      ...steps.slice(4),
+    ]);
+    expect(unsupportedFields(copied.trajectory)).toEqual([]);
+
+    const written = await writeTrajectory(copied, profile, { home: dir, workspace: WORKSPACE });
+    const conversation = readConversation(written.paths[0] as string);
+    expect(generatorIndices(conversation)[2]).toEqual([47, [5, 6]]);
+    const back = await readTrajectory(written.paths[0] as string);
+    const names = (back.trajectory.trajectories[0]?.steps ?? []).map((step) => step.model?.name);
+    expect(names.slice(3, 5)).toEqual(["probe-model", "probe-model"]);
+    expect(withoutRecords(back.trajectory)).toEqual(withoutRecords(copied.trajectory));
   });
 });
 
@@ -252,13 +384,17 @@ test("a step whose input the cache covers whole writes no input count, which agy
       workspace: WORKSPACE,
     });
     const [, planner] = readConversation(written.paths[0] as string).steps;
-    expect(planner?.payload.metadata?.model_usage).toEqual({
-      model: "MODEL_PLACEHOLDER_M341",
-      output_tokens: "3",
-      cache_read_tokens: "10",
-      cache_write_tokens: "5",
-      response_id: "chatcmpl-000001",
+    // The changed step renders anew under its configured name, which lies outside agy's enum (`model-name`).
+    expect(planner?.payload.metadata).toMatchObject({
+      model_info: { model_name: "probe-model" },
+      model_usage: {
+        output_tokens: "3",
+        cache_read_tokens: "10",
+        cache_write_tokens: "5",
+        response_id: "chatcmpl-000001",
+      },
     });
+    expect(planner?.payload.metadata?.model_usage?.model).toBeUndefined();
     const back = await readTrajectory(written.paths[0] as string);
     expect(back.trajectory.trajectories[0]?.steps[1]?.metrics).toEqual(metrics);
   });
@@ -338,7 +474,7 @@ test("the tables beside the steps come back from the trajectory's record, row fo
   await withScratch(async (dir) => {
     const source = join(dir, "sides.db");
     const tables = {
-      gen_metadata: [{ idx: 0, data: "ZXhhbXBsZQ==", size: 7 }],
+      gen_metadata: readFixture(CONVERSATION).tables.gen_metadata.slice(0, 1),
       executor_metadata: [{ idx: 0, data: "ZXhhbXBsZSB0d28=" }],
       parent_references: [],
       battle_mode_infos: [{ idx: 0, data: "ZXhhbXBsZSB0aHJlZQ==" }],
@@ -352,17 +488,18 @@ test("the tables beside the steps come back from the trajectory's record, row fo
   });
 });
 
-// The walk holds a side row to its shape, its index, and its order, not to agy's protobuf: a blob of any bytes
-// passes and is copied as read, which the side-tables row says.
+// The walk holds a side row to its shape, its index, and its order, not to agy's protobuf, except a generator row,
+// which the reader decodes: a blob of any bytes in the other three tables passes and is copied as read, which the
+// side-tables row says.
 test("a side row whose blob is no protobuf passes the walk and is written back as read", async () => {
   const profile = profileFixture();
   await withScratch(async (dir) => {
     const source = join(dir, "bytes.db");
     const tables = {
-      gen_metadata: [{ idx: 0, data: "/w==", size: 1 }],
+      gen_metadata: [],
       executor_metadata: [{ idx: 0, data: "//8=" }],
-      parent_references: [],
-      battle_mode_infos: [],
+      parent_references: [{ idx: 0, data: "/w==" }],
+      battle_mode_infos: [{ idx: 0, data: "AA==" }],
     };
     writeConversation(source, { ...readFixture(CONVERSATION), tables });
     const document = await readTrajectory(source);

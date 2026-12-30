@@ -4,11 +4,15 @@
 // metrics.
 
 import type { Action, ContentPart, StepMetrics } from "../../../atif/document/records.ts";
-import { compareTimestamps, elapsedMs, type Mutable } from "../../../atif/document/util.ts";
+import {
+  compareTimestamps,
+  elapsedMs,
+  type Mutable,
+  parseTimestamp,
+} from "../../../atif/document/util.ts";
 import type { ProtoTimestamp, UsageCounts } from "../harness/records.ts";
 
 const EPOCH = "1970-01-01T00:00:00Z";
-const FRACTION = /(?<=[Tt ]\d{2}:\d{2}:\d{2})\.(?<digits>\d+)/;
 // The seconds RFC 3339 can spell: years 0000 through 9999.
 const MIN_SECONDS = -62167219200;
 const MAX_SECONDS = 253402300799;
@@ -51,20 +55,20 @@ export function instantOf(text: string): number | undefined {
 }
 
 /**
- * The protobuf timestamp of an RFC 3339 text, any offset or separator: the whole seconds come from the ATIF
- * module's parser over the text without its fraction, signed around the epoch, and the nanoseconds from the
- * fraction digits as written.
+ * The protobuf timestamp of an RFC 3339 text, any offset or separator, through the ATIF module's parser: its UTC
+ * seconds (a leap second landing on the next second, as `elapsedMs` counts it) and its fraction digits as written,
+ * to the nanosecond.
  *
  * @throws {Error} the text is not an RFC 3339 date-time
  */
 export function isoToTimestamp(text: string): ProtoTimestamp {
-  const ms = instantOf(text.replace(FRACTION, ""));
-  if (ms === undefined)
+  const parsed = parseTimestamp(text);
+  if (parsed === undefined)
     throw new Error(`timestamp ${JSON.stringify(text)} is not an RFC 3339 date-time`);
 
-  const digits = FRACTION.exec(text)?.groups?.digits ?? "";
-  const nanos = Number(digits.padEnd(9, "0").slice(0, 9));
-  const timestamp: Mutable<ProtoTimestamp> = { seconds: String(Math.floor(ms / 1000)) };
+  const seconds = parsed.seconds + (parsed.leap ? 1 : 0);
+  const nanos = Number(parsed.fraction.padEnd(9, "0").slice(0, 9));
+  const timestamp: Mutable<ProtoTimestamp> = { seconds: String(seconds) };
   if (nanos !== 0) timestamp.nanos = nanos;
 
   return timestamp;

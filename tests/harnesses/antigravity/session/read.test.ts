@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { setInManyUnsafe } from "@thi.ng/paths";
+import { modelOf } from "../../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
   VerbatimTrajectoryExtension,
@@ -28,6 +29,7 @@ import {
   fixtureDb,
   withoutRecords,
   withScratch,
+  withTwoNames,
 } from "../harness/shared.ts";
 
 // Every record the reader placed, on steps and on actions, back in store order.
@@ -226,6 +228,7 @@ test("two calls sharing an id take their results by position, the repeat named b
   expect(() => writeAtifV2(trajectory)).not.toThrow();
 });
 
+// The summary call leaves no generator row, so the checkpoint's name is the one the rows give its placeholder.
 test("a checkpoint reads as a compaction step with its summary, model, and usage", async () => {
   const fixture = readFixture(CONVERSATION);
   const checkpoint: Conversation["steps"][number] = {
@@ -256,7 +259,7 @@ test("a checkpoint reads as a compaction step with its summary, model, and usage
   expect(step).toMatchObject({
     source: "system",
     start_time: "2026-01-01T00:01:50.000000000Z",
-    model: { name: "MODEL_PLACEHOLDER_M341" },
+    model: { name: "probe-model" },
     metrics: { input_tokens: 50, output_tokens: 9 },
     compaction: { summary: "<summary>Read notes.txt; the missing file was missing.</summary>" },
   });
@@ -448,5 +451,133 @@ test("a user step whose text items say nothing reads as its response text, as a 
     const command = steps.find((step) => storedRecord(step)?.columns.idx === 6);
 
     expect(command?.content).toEqual([{ type: "text", text: "/compact" }]);
+  });
+});
+
+/** The fixture with its first model step's placeholder replaced and the generator row naming that step gone. */
+function withUnnamedStep(fixture: Conversation, placeholder: string): Conversation {
+  return {
+    ...fixture,
+    tables: {
+      ...fixture.tables,
+      gen_metadata: fixture.tables.gen_metadata.filter((row) => row.idx !== 0),
+    },
+    steps: fixture.steps.map((step) =>
+      step.columns.idx === 1
+        ? {
+            ...step,
+            payload: {
+              ...step.payload,
+              metadata: {
+                ...step.payload.metadata,
+                model_usage: { ...step.payload.metadata?.model_usage, model: placeholder },
+              },
+            },
+          }
+        : step,
+    ),
+  };
+}
+
+// agy keeps a placeholder enum for the gateway model on each step (`MODEL_PLACEHOLDER_M341` for a name it does
+// not recognize) and the configured name in the generator row that names the step's row; a reader giving the
+// placeholder derives a request the provider refuses (`model_not_supported`). The writer puts a name outside the
+// enum in `model_info.model_name`, which comes first; a step no row names (a checkpoint's summary call leaves
+// none) takes the one name the rows give its placeholder, else the placeholder.
+test.each([
+  [
+    "the configured name of the generator row naming the step's row, before the names the rows give its placeholder",
+    (fixture: Conversation): Conversation => withTwoNames(fixture),
+    "probe-model",
+  ],
+  [
+    "the model info's own name before the row's",
+    (fixture: Conversation): Conversation => ({
+      ...fixture,
+      steps: fixture.steps.map((step) =>
+        step.columns.idx === 1
+          ? {
+              ...step,
+              payload: {
+                ...step.payload,
+                metadata: { ...step.payload.metadata, model_info: { model_name: "written-model" } },
+              },
+            }
+          : step,
+      ),
+    }),
+    "written-model",
+  ],
+  [
+    "the one name the rows give its placeholder where no row names the step's row",
+    (fixture: Conversation): Conversation => withUnnamedStep(fixture, "MODEL_PLACEHOLDER_M341"),
+    "probe-model",
+  ],
+  [
+    "the placeholder where no row names the step's row or its placeholder",
+    (fixture: Conversation): Conversation => withUnnamedStep(fixture, "MODEL_PLACEHOLDER_M357"),
+    "MODEL_PLACEHOLDER_M357",
+  ],
+])("a stored step's model name is %s", async (_name, edit, name) => {
+  const conversation = edit(readFixture(CONVERSATION));
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "named.db");
+    writeConversation(path, conversation);
+
+    return readTrajectory(path);
+  });
+  const step = (trajectory.trajectories[0]?.steps ?? []).find(
+    (candidate) => storedRecord(candidate)?.columns.idx === 1,
+  );
+
+  expect(step?.model).toEqual({ name });
+});
+
+// Two gateway configurations agy does not recognize may share one stored enum; the rows tell their steps apart, so
+// each keeps its own name and the trajectory's model (`modelOf`, the last named step) is the one switched to.
+test("two gateway names under one placeholder keep distinct names by row, the last the trajectory's model", async () => {
+  const { trajectory } = await withScratch(async (dir) => {
+    const path = join(dir, "two-names.db");
+    writeConversation(path, withTwoNames(readFixture(CONVERSATION)));
+
+    return readTrajectory(path);
+  });
+  const steps = trajectory.trajectories[0]?.steps ?? [];
+  const nameAt = (idx: number) =>
+    steps.find((step) => storedRecord(step)?.columns.idx === idx)?.model?.name;
+
+  expect([nameAt(1), nameAt(9), nameAt(10)]).toEqual(["probe-model", "probe-model", "other-model"]);
+  expect(modelOf(trajectory)).toBe("other-model");
+});
+
+// A name agy does not recognize takes a placeholder two names may share, so a conversation that switched
+// between two such names gives the placeholder two configured names; a step no row names is then unnamed, and
+// the read refuses rather than take one.
+test("a step no row names whose placeholder the rows name twice refuses the read by the step's row and both names", async () => {
+  const fixture = withTwoNames(
+    withUnnamedStep(readFixture(CONVERSATION), "MODEL_PLACEHOLDER_M341"),
+  );
+  await withScratch(async (dir) => {
+    const path = join(dir, "twice-named.db");
+    writeConversation(path, fixture);
+
+    await expect(readTrajectory(path)).rejects.toThrow(
+      'step 1: no generator row names its row, and the rows give its placeholder MODEL_PLACEHOLDER_M341 2 configured names ("probe-model", "other-model"); this plug-in is verified at 1.6.5',
+    );
+  });
+});
+
+test("a generator row that does not decode refuses the read by the row's index", async () => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const path = join(dir, "garbage-row.db");
+    writeConversation(path, {
+      ...fixture,
+      tables: { ...fixture.tables, gen_metadata: [{ idx: 7, data: "/w==", size: 1 }] },
+    });
+
+    await expect(readTrajectory(path)).rejects.toThrow(
+      "gen_metadata row 7 does not decode as agy's CortexStepGeneratorMetadata",
+    );
   });
 });

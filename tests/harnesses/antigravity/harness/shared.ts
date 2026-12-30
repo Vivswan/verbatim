@@ -8,6 +8,12 @@ import { modelOf } from "../../../../src/atif/document/model.ts";
 import type { AtifTrajectory, Extensible } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
+import type {
+  Conversation,
+  SideRow,
+} from "../../../../src/harnesses/antigravity/harness/records.ts";
+import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
+import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import {
   fillProfile,
@@ -109,6 +115,46 @@ export function withoutRecords(document: AtifTrajectory): AtifTrajectory {
         return { ...stripped, actions: stripped.actions.map(withoutRecord) };
       }),
     })),
+  };
+}
+
+/**
+ * A `gen_metadata` row as agy writes one: the rows of the steps the call produced, its placeholder, the configured
+ * name, and the gateway's own answer (`response_model`, another string for a name agy recognizes).
+ */
+export function generatorRow(
+  idx: number,
+  steps: readonly number[],
+  placeholder: string,
+  name: string,
+): SideRow {
+  const bytes = GENERATOR_METADATA.encode({
+    step_indices: steps,
+    chat_model: { model: placeholder, response_model: `${name}-api`, model_display_name: name },
+  });
+
+  return { idx, data: blobToBase64(bytes), size: bytes.length };
+}
+
+/**
+ * The fixture with its last generator row (naming its last model step, row 10) renaming that step's model
+ * `other-model`, so the placeholder M341 has two configured names, as a conversation that switched between two
+ * names agy does not recognize may have (a placeholder goes by the name's spelling, which two names may share).
+ */
+export function withTwoNames(fixture: Conversation): Conversation {
+  const rows = fixture.tables.gen_metadata;
+  const last = rows.at(-1);
+  if (last === undefined) throw new Error("the fixture has no generator row");
+
+  return {
+    ...fixture,
+    tables: {
+      ...fixture.tables,
+      gen_metadata: [
+        ...rows.slice(0, -1),
+        generatorRow(last.idx, [10], "MODEL_PLACEHOLDER_M341", "other-model"),
+      ],
+    },
   };
 }
 

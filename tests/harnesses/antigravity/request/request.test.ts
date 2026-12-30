@@ -19,6 +19,7 @@ import {
   withSkills,
 } from "../../../../src/harnesses/antigravity/request/request.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { storedRecord } from "../../../../src/harnesses/antigravity/session/retained.ts";
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
@@ -29,8 +30,10 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
-import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+
+import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import {
@@ -38,6 +41,7 @@ import {
   FIXTURES,
   filledFor,
   fixtureDb,
+  generatorRow,
   profileFixture,
   withScratch,
 } from "../harness/shared.ts";
@@ -103,9 +107,10 @@ function normalized(request: Request, placement: Placement): Request {
   return JSON.parse(text) as Request;
 }
 
-// The fixture's generator rows name the gateway model `probe-model` while its steps keep agy's placeholder, so the
-// turn asks for the gateway name, as the CLI's --model does for a conversation read from the store.
-test("the fixture conversation plus one user turn derives the expected request", async () => {
+// The fixture's generator rows name the gateway model `probe-model` while its steps keep agy's placeholder; the
+// reader gives each step the configured name (`model-name`), so a derive with no --model asks the gateway for it,
+// as the derive under --model does (the control): a placeholder asked for is refused by the provider.
+test("the fixture conversation plus one user turn derives the expected request, under the configured name with or without --model", async () => {
   const fixture = profileFixture();
   const expected = (await Bun.file(join(FIXTURES, "request.json")).json()) as Request;
   const gateway = { model: "probe-model" };
@@ -119,6 +124,12 @@ test("the fixture conversation plus one user turn derives the expected request",
 
     expect(tools).toEqual(profile.tools);
     expect(rest).toEqual(expected);
+    expect(request.model).toBe("probe-model");
+    const unslotted = filledFor(fixture, document, placement);
+    expect(unslotted.values.model).toBe("probe-model");
+    expect(
+      deriveRequest(document, unslotted.profile, SAY_HELLO, placement, unslotted.values),
+    ).toEqual(request);
 
     // agy's cwd and home never end in a separator, so a placement spelled with them, filled and derived as the
     // CLI would, derives the same request.
@@ -919,21 +930,13 @@ test("a user step with no start time derives without the local time line, one wi
 test("a conversation that switched gateway models renders each user step's settings change from the stored placeholders, named by the configured name only for the current model", async () => {
   const fixture = readFixture(CONVERSATION);
   const placeholders = { first: "MODEL_PLACEHOLDER_M341", second: "MODEL_PLACEHOLDER_M357" };
-  const row = (idx: number, placeholder: string, name: string, step: number) => {
-    const bytes = GENERATOR_METADATA.encode({
-      step_indices: [step],
-      chat_model: { model: placeholder, response_model: `${name}-api`, model_display_name: name },
-    });
-
-    return { idx, data: blobToBase64(bytes), size: bytes.length };
-  };
   const switched: Conversation = {
     ...fixture,
     tables: {
       ...fixture.tables,
       gen_metadata: [
-        row(0, placeholders.first, "probe-model", 1),
-        row(1, placeholders.second, "model-b", 9),
+        generatorRow(0, [1], placeholders.first, "probe-model"),
+        generatorRow(1, [9], placeholders.second, "model-b"),
       ],
     },
     steps: fixture.steps.map((step) => {
@@ -1303,29 +1306,169 @@ test("under a profile whose compaction body opens with the first user request no
       text: expect.stringContaining("<CONTEXT_SUMMARY>"),
     });
     expect(() => deriveOf(moved)).toThrow("reported 95001 input tokens");
-    // The heavy step retyped is rendered anew in its rows, which the writer gives it again while the header keeps
-    // the generator row naming them, so the row's count stands past the checkpoint before it as it did kept.
-    const retypedHeavy = setInUnsafe(
+    // The heavy step retyped is rendered anew in its rows, which the writer gives it again, moving the generator
+    // row's indices with them, so the row's count stands past the checkpoint before it as it did kept, and the
+    // conversation written and read again derives the same.
+    const retypedHeavy = updateInUnsafe(
       moved,
       ["trajectory", "trajectories", 0, "steps", heavyAt + 1, "content"],
-      [{ type: "text", text: "Retyped reply." }],
+      (content: Step["content"]) =>
+        (content ?? []).map((part) =>
+          part.type === "text" ? { ...part, text: "Retyped reply." } : part,
+        ),
     ) as SessionDocument;
     expect(() => deriveOf(retypedHeavy)).toThrow("reported 95001 input tokens");
+    const written = await writeTrajectory(retypedHeavy, untrimmed, {
+      home: join(dir, "retyped-home"),
+      workspace: join(dir, "workspace"),
+    });
+    const reread = await readTrajectory(written.paths[0] as string);
+    expect(() => deriveOf(reread)).toThrow("reported 95001 input tokens");
   });
 });
 
-// The walk copies a side-table row as read (`side-tables`), so the derive meets a blob that is not agy's protobuf
-// only here; the shapes fixture's own retained row is one.
+// The derive places the steps as the writer writes them, so a conversation derives the same before a write and
+// after it is read back: a generation's step copied past a checkpoint counts from its last copy (the writer gives
+// the row both written rows, and the last is the generation's), and a step whose result lost its record keeps its
+// own row (the writer moves every read row it holds, whatever the step's retention).
+test("a generation's step copied past a checkpoint, and one whose result lost its record, derive the same before a write and after a reread", async () => {
+  const fixture = readFixture(CONVERSATION);
+  // The conversation up to its text-only reply at row 9, that reply's generator row reporting 95,001 tokens.
+  const textOnly = withLastUsage(
+    {
+      ...fixture,
+      steps: fixture.steps.slice(0, 10),
+      tables: { ...fixture.tables, gen_metadata: fixture.tables.gen_metadata.slice(0, 4) },
+    },
+    95_001,
+  );
+  const lightCheckpoint: Conversation["steps"][number] = {
+    columns: { idx: 10, step_format: 0, has_subtrajectory: 0 },
+    payload: {
+      type: "CORTEX_STEP_TYPE_CHECKPOINT",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: {
+        created_at: { seconds: "1767225710" },
+        source: "CORTEX_STEP_SOURCE_SYSTEM",
+        model_usage: { model: "MODEL_PLACEHOLDER_M341", input_tokens: "1200", output_tokens: "9" },
+      },
+      checkpoint: {
+        session_summary: "<summary>Read and replied.</summary>",
+        included_step_index_end: 10,
+        captured_user_requests: [{ text: "One more turn." }],
+      },
+    },
+  };
+  const fixtureProfile = profileFixture();
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    // Whether the derive compacts first: the generation's 95,001 tokens lie past the bound, the checkpoint's 1,200 do not.
+    const compactsFirst = (document: SessionDocument): boolean => {
+      const filled = filledFor(fixtureProfile, document, placement, { model: "probe-model" });
+      const request = deriveRequest(document, filled.profile, SAY_HELLO, placement, filled.values);
+
+      return JSON.stringify(request.messages).includes("ON-DEMAND COMPACTION");
+    };
+    const rereadOf = async (document: SessionDocument, name: string) => {
+      const written = await writeTrajectory(document, fixtureProfile, {
+        home: join(dir, name),
+        workspace: join(dir, "workspace"),
+      });
+
+      return readTrajectory(written.paths[0] as string);
+    };
+    const path = join(dir, "text-only-checkpointed.db");
+    writeConversation(path, { ...textOnly, steps: [...textOnly.steps, lightCheckpoint] });
+    const checkpointed = await readTrajectory(path);
+    const [trajectory] = checkpointed.trajectory.trajectories;
+    if (trajectory === undefined) throw new Error("the fixture changed shape");
+    const replyAt = trajectory.steps.findIndex((step) => storedRecord(step)?.columns.idx === 9);
+    if (replyAt < 0) throw new Error("the fixture changed shape");
+
+    // The control: the checkpoint after the heavy reply holds the count, before and after a write.
+    expect(compactsFirst(checkpointed)).toBe(false);
+    expect(compactsFirst(await rereadOf(checkpointed, "control"))).toBe(false);
+
+    const copiedPast = setInUnsafe(
+      checkpointed,
+      ["trajectory", "trajectories", 0, "steps"],
+      [...trajectory.steps, trajectory.steps[replyAt]],
+    ) as SessionDocument;
+    expect(compactsFirst(copiedPast)).toBe(true);
+    expect(compactsFirst(await rereadOf(copiedPast, "copied"))).toBe(true);
+
+    // The heavy reply with calls (the fixture's last, row 10) behind a checkpoint, its first result's record gone.
+    const heavyPath = join(dir, "heavy-after-checkpoint.db");
+    const heavyUsage = withLastUsage(fixture, 95_001);
+    writeConversation(heavyPath, {
+      ...heavyUsage,
+      steps: [
+        ...fixture.steps.slice(0, 10),
+        { ...lightCheckpoint, columns: { ...lightCheckpoint.columns, idx: 10 } },
+        ...fixture.steps.slice(10).map((step) => ({
+          ...step,
+          columns: { ...step.columns, idx: step.columns.idx + 1 },
+        })),
+      ],
+      tables: {
+        ...fixture.tables,
+        // The heavy row names the reply at its moved row, 11, its 95,001 tokens kept.
+        gen_metadata: heavyUsage.tables.gen_metadata.map((row, index) => {
+          if (index !== 4) return row;
+
+          const decoded = GENERATOR_METADATA.decode(Buffer.from(row.data as string, "base64"));
+          const bytes = GENERATOR_METADATA.encode({ ...decoded, step_indices: [11] });
+
+          return { ...row, data: blobToBase64(bytes), size: bytes.length };
+        }),
+      },
+    });
+    const heavy = await readTrajectory(heavyPath);
+    const [heavyTrajectory] = heavy.trajectory.trajectories;
+    const heavyAt = heavyTrajectory?.steps.findIndex((step) => (step.actions ?? []).length === 2);
+    if (heavyTrajectory === undefined || heavyAt === undefined || heavyAt < 0) {
+      throw new Error("the fixture changed shape");
+    }
+    const recordless = updateInUnsafe(
+      heavy,
+      ["trajectory", "trajectories", 0, "steps", heavyAt, "actions", 0],
+      (action: Action) => {
+        const { extensions: _gone, ...rest } = action;
+
+        return rest;
+      },
+    ) as SessionDocument;
+    expect(compactsFirst(heavy)).toBe(true);
+    expect(compactsFirst(recordless)).toBe(true);
+    expect(compactsFirst(await rereadOf(recordless, "recordless"))).toBe(true);
+  });
+}, 20_000);
+
+// The reader refuses a store whose generator row is not agy's protobuf and the walk a header record holding one
+// (`side-tables`), so the derive, which runs no walk, meets one only on a document edited after the read.
 test("a retained gen_metadata row that is not agy's protobuf refuses the derive by its index", async () => {
   const fixture = profileFixture();
   await withScratch(async (dir) => {
     const placement = placementIn(dir, false);
-    const path = join(dir, "shapes.db");
-    buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
-    const document = await readTrajectory(path);
-    const { profile, values } = filledFor(fixture, document, placement);
-    expect(() => deriveRequest(document, profile, SAY_HELLO, placement, values)).toThrow(
-      /^gen_metadata row 0 does not decode as agy's CortexStepGeneratorMetadata \(.+\), which the derive reads the model names and the context measure from$/,
+    const document = await readTrajectory(fixtureDb(dir));
+    const garbage = updateInUnsafe(
+      document,
+      [
+        "trajectory",
+        "trajectories",
+        0,
+        "trajectory",
+        "extensions",
+        "com.github.vivswan.verbatim",
+        "record",
+        "tables",
+        "gen_metadata",
+      ],
+      () => [{ idx: 0, data: "/w==", size: 1 }],
+    ) as SessionDocument;
+    const { profile, values } = filledFor(fixture, garbage, placement, { model: "probe-model" });
+    expect(() => deriveRequest(garbage, profile, SAY_HELLO, placement, values)).toThrow(
+      /^gen_metadata row 0 does not decode as agy's CortexStepGeneratorMetadata: .+$/,
     );
   });
 });
@@ -1554,6 +1697,14 @@ test("a call whose result step became a background task replays as the task noti
     expect(() => resultOf(canceled)).toThrow(
       `background task ${task.id} was canceled, and agy delivers its queued cancel message on the next turn from the brain folder's queue, which the store does not carry; neither the derive nor a live run of the written conversation sends it`,
     );
+    // A changed header drops the generator rows the steps' names came from; the steps stand as read all the same,
+    // so the canceled task's record still speaks.
+    const restarted = setInUnsafe(
+      canceled,
+      ["trajectory", "trajectories", 0, "trajectory", "start_time"],
+      "2026-01-01T00:00:00.500000000Z",
+    ) as SessionDocument;
+    expect(() => resultOf(restarted)).toThrow(`background task ${task.id} was canceled`);
     const answered = [{ type: "text" as const, text: JSON.stringify({ output: "Edited" }) }];
     expect(resultOf(edited(running))).toEqual(answered);
     expect(resultOf(edited(canceled))).toEqual(answered);

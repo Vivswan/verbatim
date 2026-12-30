@@ -43,6 +43,7 @@ import {
   fixtureDb,
   profileFixture,
   withScratch,
+  withTwoNames,
 } from "../harness/shared.ts";
 
 // Every test builds the conversation database and most write a trajectory into it, so the file runs under the store cap.
@@ -1143,9 +1144,18 @@ test("a header record the store could not take back is refused whole, and the he
       [
         "two side rows under one index",
         (record) => {
+          const [first, second] = readFixture(CONVERSATION).tables.gen_metadata;
           (record.tables as Record<string, unknown>).gen_metadata = [
-            { idx: 0, data: "AA==", size: 1 },
-            { idx: 0, data: "AQ==", size: 1 },
+            { ...first, idx: 0 },
+            { ...second, idx: 0 },
+          ];
+        },
+      ],
+      [
+        "a generator row that does not decode",
+        (record) => {
+          (record.tables as Record<string, unknown>).gen_metadata = [
+            { idx: 0, data: "/w==", size: 1 },
           ];
         },
       ],
@@ -1342,26 +1352,23 @@ test("a header record whose side rows the store could not take back is refused w
         ],
       } as AtifTrajectory;
     };
+    // Two generator rows as the fixture spells them, so a shape or order fault is the one defect of its case.
+    const [first, second] = readFixture(CONVERSATION).tables.gen_metadata;
+    if (first === undefined || second === undefined) throw new Error("the fixture has one row");
+
     const rows: readonly [string, readonly JsonObject[], readonly string[]][] = [
-      ["an index past the integers SQLite keeps", [{ idx: 1e20, data: "AA==", size: 1 }], [RECORD]],
-      ["an index of negative zero", [{ idx: -0, data: "AA==", size: 1 }], [RECORD]],
-      ["a row without its size", [{ idx: 0, data: "AA==" }], [RECORD]],
+      ["an index past the integers SQLite keeps", [{ ...first, idx: 1e20 }], [RECORD]],
+      ["an index of negative zero", [{ ...first, idx: -0 }], [RECORD]],
+      ["a row without its size", [{ idx: 0, data: first.data as string }], [RECORD]],
       [
         "rows out of index order",
         [
-          { idx: 1, data: "AA==", size: 1 },
-          { idx: 0, data: "AQ==", size: 1 },
+          { ...first, idx: 1 },
+          { ...second, idx: 0 },
         ],
         [RECORD],
       ],
-      [
-        "rows in index order, the control",
-        [
-          { idx: 0, data: "AA==", size: 1 },
-          { idx: 1, data: "AQ==", size: 1 },
-        ],
-        [],
-      ],
+      ["rows in index order, the control", [{ ...first }, { ...second }], []],
     ];
     for (const [name, table, refused] of rows) {
       const edited = withRows(table);
@@ -1614,5 +1621,43 @@ test("an empty extensions map under a modified_fields entry named arguments is c
   await withScratch(async (dir) => {
     const { trajectory } = await readTrajectory(fixtureDb(dir));
     expectCoveredByPosition(unsupportedFields, trajectory);
+  });
+});
+
+// A name agy does not recognize takes a placeholder two names may share, so a conversation's rows may give it two
+// names; a step added with that placeholder as its name has no row, and the reader would refuse it unnamed. The
+// writer puts the name in the record's model info, so the walk names nothing and the step reads back as given.
+test("a fresh model step named by a placeholder the rows name twice passes the walk and reads back under that name", async () => {
+  const profile = profileFixture();
+  await withScratch(async (dir) => {
+    const path = join(dir, "two-names.db");
+    writeConversation(path, withTwoNames(readFixture(CONVERSATION)));
+    const document = await readTrajectory(path);
+    const [trajectory] = document.trajectory.trajectories;
+    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+
+    const fresh: Step = {
+      source: "agent",
+      model: { name: "MODEL_PLACEHOLDER_M341" },
+      content: [{ type: "text", text: "A fresh reply." }],
+    };
+    const appended: SessionDocument = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: [{ ...trajectory, steps: [...trajectory.steps, fresh] }],
+      },
+    };
+    expect(unsupportedFields(appended.trajectory)).toEqual([]);
+
+    const written = await writeTrajectory(appended, profile, { home: dir, workspace: WORKSPACE });
+    const conversation = readConversation(written.paths[0] as string);
+    expect(conversation.steps.at(-1)?.payload.metadata).toMatchObject({
+      model_info: { model_name: "MODEL_PLACEHOLDER_M341" },
+    });
+    const back = await readTrajectory(written.paths[0] as string);
+    expect(back.trajectory.trajectories[0]?.steps.at(-1)?.model).toEqual({
+      name: "MODEL_PLACEHOLDER_M341",
+    });
   });
 });

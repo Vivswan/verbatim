@@ -1,16 +1,23 @@
 // A trajectory's steps as the store holds them: a step unchanged since the reader produced it is written from
 // the record it retained, identity restamped, so everything agy stored survives; a step that changed is rendered
 // from the ATIF alone, with the exemplar of its kind supplying what agy needs beside the text, so nothing removed
-// in ATIF lingers. The writer builds the conversation from these; the walk renders the same way to see what the
-// reader would give back, before anything is written.
+// in ATIF lingers. The generator rows beside them name the steps' rows, so their indices follow the kept records
+// to their written rows. The writer builds the conversation from these; the walk renders the same way to see what
+// the reader would give back, before anything is written.
 
+import { isDeepStrictEqual } from "node:util";
 import type { Action, Step } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type {
   Conversation,
+  GeneratorMetadata,
+  KeptHeader,
   ModelUsage,
+  ProtoTimestamp,
+  SideTables,
   StepKind,
+  StepNames,
   StepPayload,
   StoredStep,
   StoredToolCall,
@@ -22,12 +29,19 @@ import {
   STEP_STATUS,
   STEP_TYPE,
 } from "../harness/records.ts";
-import { hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
-import { unchangedSinceRead } from "./retained.ts";
-import { isoToTimestamp, ran, reasoningOf, textOf, tokensOf } from "./util.ts";
+import { GENERATOR_METADATA, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
+import { modelNameOf, stepNamesOf } from "./read.ts";
+import { readRowsOf, unchangedSinceRead } from "./retained.ts";
+import { blobToBase64, isoToTimestamp, ran, reasoningOf, textOf, tokensOf } from "./util.ts";
 
 // agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
 const CAPTURED_REQUESTS = 10;
+
+/** What a rendering read for its places alone (the walk's read-back, the derive) stamps: any identity, since the comparison sets it aside. */
+export const RENDERING_IDENTITY = {
+  conversationId: "00000000-0000-4000-8000-000000000000",
+  trajectoryId: "00000000-0000-4000-8000-000000000001",
+} as const;
 
 /** Decoded protobuf fields under construction. */
 type Fields = Record<string, unknown>;
@@ -41,6 +55,34 @@ export interface Identity {
 /** The profile's blanked exemplar of a step kind, or none, which leaves a bare record. */
 export type ExemplarOf = (kind: string) => StoredStep | undefined;
 
+/** Where a trajectory's step sits in the written conversation: its first written row, the records it is written as, and its retained records when kept as read. */
+export interface WrittenPlace {
+  readonly first: number;
+  readonly records: readonly StoredStep[];
+  readonly retained: readonly StoredStep[] | undefined;
+}
+
+/** The stored steps a trajectory's steps become, where each step sits among them, and the side tables beside them with the generator rows' step indices moved to the written rows, those rows decoded. */
+export interface StoredSteps {
+  readonly steps: StoredStep[];
+  readonly places: readonly WrittenPlace[];
+  readonly tables: SideTables;
+  readonly generations: readonly (GeneratorMetadata | undefined)[];
+}
+
+/** The side tables with their generator rows renumbered, those rows decoded, and the names they give the written rows. */
+interface Renumbered {
+  readonly tables: SideTables;
+  readonly generations: readonly (GeneratorMetadata | undefined)[];
+  readonly names: StepNames;
+}
+
+/** One record on its way to the store: the record, and the model name of the step it belongs to where it is the step's own. */
+interface Outgoing {
+  readonly record: StoredStep;
+  readonly name: string | undefined;
+}
+
 /** A stored step as this module renders it: the envelope, the metadata, and one body under its field name. */
 interface Built {
   readonly type: StepKind;
@@ -50,10 +92,21 @@ interface Built {
   readonly error?: Fields;
 }
 
+// A time that is no RFC 3339 date-time refuses by its field, the name the derive's own refusal carries; the walk
+// refuses it by path before the writer renders.
+function timestampOf(field: string, text: string): ProtoTimestamp {
+  try {
+    return isoToTimestamp(text);
+  } catch {
+    throw new Error(`${field} ${JSON.stringify(text)} is not an RFC 3339 date-time`);
+  }
+}
+
 function timesOf(owner: { readonly start_time?: string; readonly end_time?: string }): Fields {
   const times: Fields = {};
-  if (owner.start_time !== undefined) times.created_at = isoToTimestamp(owner.start_time);
-  if (owner.end_time !== undefined) times.completed_at = isoToTimestamp(owner.end_time);
+  if (owner.start_time !== undefined)
+    times.created_at = timestampOf("start_time", owner.start_time);
+  if (owner.end_time !== undefined) times.completed_at = timestampOf("end_time", owner.end_time);
 
   return times;
 }
@@ -334,35 +387,121 @@ export function throughWire(conversation: Conversation): Conversation {
   };
 }
 
+// The generator rows name the steps' rows, which the reader takes a step's model name from and the derive its
+// context measure (`readRowsOf`). A step's read rows move to its written rows, kept or rendered anew in their
+// place, so a conversation written back places each generation as before; a read row with no written row behind it
+// (a result the edit removed) goes, a row with the same indices is written byte for byte.
+function renumbered(
+  tables: SideTables,
+  generations: readonly (GeneratorMetadata | undefined)[],
+  rows: ReadonlyMap<number, readonly number[]>,
+): Renumbered {
+  const moved = generations.map((generation) => {
+    if (generation === undefined) return undefined;
+
+    const indices = (generation.step_indices ?? []).flatMap((read) => rows.get(read) ?? []);
+
+    return { ...generation, step_indices: indices };
+  });
+  const gen_metadata = tables.gen_metadata.map((row, position) => {
+    const generation = moved[position];
+    const before = generations[position]?.step_indices ?? [];
+    if (generation === undefined || isDeepStrictEqual(generation.step_indices, before)) return row;
+
+    const bytes = GENERATOR_METADATA.encode(generation);
+
+    return { ...row, data: blobToBase64(bytes), size: bytes.length };
+  });
+
+  return { tables: { ...tables, gen_metadata }, generations: moved, names: stepNamesOf(moved) };
+}
+
+// A step's own record reads back under the written rows; where they would not give the step its name (a changed
+// header drops them, GAPS `header-fields`; a row names a rendered placeholder), or would leave it unnamed, the
+// name goes into the record's model info, where the renderer puts a name outside agy's enum.
+function withModelName(record: StoredStep, name: string | undefined, names: StepNames): StoredStep {
+  if (name === undefined) return record;
+
+  const read = modelNameOf(record, names);
+  if (read.kind === "named" && read.name === name) return record;
+
+  const metadata = record.payload.metadata ?? {};
+  const info = isJsonObject(metadata.model_info) ? metadata.model_info : {};
+  const payload: Fields = {
+    ...record.payload,
+    metadata: { ...metadata, model_info: { ...info, model_name: name } },
+  };
+
+  return { ...record, payload: payload as unknown as StepPayload };
+}
+
+// A step's records on their way to the store, from `row`: its read rows move to its written rows position for
+// position, into `rows`; the step's name is its own record's, and the records after it are its results, which
+// carry none.
+function placed(
+  step: Step,
+  records: readonly StoredStep[],
+  row: number,
+  rows: Map<number, number[]>,
+): Outgoing[] {
+  const read = readRowsOf(step);
+
+  return records.map((record, offset) => {
+    const from = read[offset];
+    if (from !== undefined) rows.set(from, [...(rows.get(from) ?? []), row + offset]);
+
+    return { record, name: offset === 0 ? step.model?.name : undefined };
+  });
+}
+
 /**
- * The stored steps a trajectory's steps become: a step unchanged since read as its retained records, any other
- * rendered from the ATIF with the exemplar of its kind, each stamped with its place and the identity.
+ * The stored steps a trajectory's steps become, the one placement the writer and the derive share: a step
+ * unchanged since read (under the names the generator rows gave at read, `kept.names`) as its retained records,
+ * any other rendered from the ATIF with the exemplar of its kind, each stamped with its place and the identity;
+ * `kept.tables` with the generator rows renumbered to the written rows; and each step's own name stamped into its
+ * record where those rows would not give it.
  */
 export function storedStepsOf(
   steps: readonly Step[],
   exemplarOf: ExemplarOf,
   identity: Identity,
-): StoredStep[] {
-  const stored: StoredStep[] = [];
+  kept: KeptHeader,
+): StoredSteps {
+  const outgoing: Outgoing[] = [];
+  const placed_: {
+    readonly first: number;
+    readonly count: number;
+    readonly retained: StoredStep[] | undefined;
+  }[] = [];
+  const rows = new Map<number, number[]>();
   const requests: string[] = [];
   const userConfig = exemplarOf(KIND_OF_TYPE[STEP_TYPE.userInput])?.payload.user_input?.user_config;
   let checkpoints = 0;
   let lastCheckpointRow = 0;
   for (const step of steps) {
-    const place = { row: stored.length, ordinal: checkpoints, previousRow: lastCheckpointRow };
+    const place = { row: outgoing.length, ordinal: checkpoints, previousRow: lastCheckpointRow };
     const lastConfig = step.source === "user" && requests.length > 0 ? userConfig : undefined;
+    const retained = unchangedSinceRead(step, kept.names);
     const records =
-      unchangedSinceRead(step) ??
+      retained ??
       renderedBuilt(step, requests, place, lastConfig).map((built) => rendered(built, exemplarOf));
-    stored.push(
-      ...records.map((record, offset) => stamped(record, stored.length + offset, identity)),
-    );
+    outgoing.push(...placed(step, records, place.row, rows));
+    placed_.push({ first: place.row, count: records.length, retained });
     if (step.source === "user") requests.push(textOf(step.content));
     if (step.compaction !== undefined) {
       checkpoints += 1;
       lastCheckpointRow = place.row;
     }
   }
+  const written = renumbered(kept.tables, kept.generations, rows);
+  const stored = outgoing.map(({ record, name }, idx) =>
+    withModelName(stamped(record, idx, identity), name, written.names),
+  );
+  const places = placed_.map(({ first, count, retained }) => ({
+    first,
+    records: stored.slice(first, first + count),
+    retained,
+  }));
 
-  return stored;
+  return { steps: stored, places, tables: written.tables, generations: written.generations };
 }

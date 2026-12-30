@@ -12,7 +12,18 @@
     "project_id": "default-cli-project"
   },
   "tables": {
-    "gen_metadata": [{ "idx": 0, "data": "ZXhhbXBsZQ==", "size": 7 }],
+    "gen_metadata": [
+      {
+        "idx": 0,
+        "data": "CigYvQoiBwi9ChAEGAeaAQtwcm9iZS1tb2RlbKoBC3Byb2JlLW1vZGVsEgEB",
+        "size": 45
+      },
+      {
+        "idx": 1,
+        "data": "CigYvQoiBwi9ChAUGAOaAQtwcm9iZS1tb2RlbKoBC3Byb2JlLW1vZGVsEgED",
+        "size": 45
+      }
+    ],
     "executor_metadata": [],
     "parent_references": [],
     "battle_mode_infos": []

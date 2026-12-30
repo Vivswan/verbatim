@@ -52,8 +52,10 @@ const PLANNER = 1;
 const LOCAL_TIME = /The current local time is: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:)(\d{2})/;
 
 // A leaf the writer restamps on read back: a valid value planted there conflicts with what the writer derives,
-// passes the walk unnamed, and comes back as the fixture's own. `infoKeys` is a function declaration
-// below, hoisted.
+// passes the walk unnamed, and comes back as the fixture's own. A step's column index also names the generator
+// row the reader takes its model name from; off its row the step reads by the one name the rows give its
+// placeholder (`model-name`), the same name, so it stays as read. `infoKeys` is a function declaration below,
+// hoisted.
 const OWNED: readonly Owned[] = [
   { label: "a step's column index", keys: stepKeys(PLANNER, "columns", "idx"), plant: 99 },
   { label: "a step's stamped index", keys: infoKeys(PLANNER, "step_index"), plant: 99 },

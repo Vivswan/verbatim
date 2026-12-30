@@ -1,6 +1,7 @@
 // What a step retained from the read: its store record under verbatim's namespace, the records of the actions that
-// ran, and whether the reader, given them, would produce this very step; the writer keeps such a step byte for
-// byte, and its walk refuses a changed step of a kind the reader never renders. The header likewise: its record,
+// ran, and whether the reader, given them under the names the generator rows gave at read, would produce this very
+// step; the writer keeps such a step's records as read (its name stamped in where the written rows would not give
+// it), and its walk refuses a changed step of a kind the reader never renders. The header likewise: its record,
 // and whether the reader would produce this very header from it.
 
 import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
@@ -11,14 +12,17 @@ import type { FieldKey } from "../../contract/paths.ts";
 import { DERIVED_HEADER, OWN_HEADER } from "../../contract/records.ts";
 import {
   type ConversationHeader,
+  type KeptHeader,
+  NO_TABLES,
   type SideTables,
   STEP_TYPE,
+  type StepNames,
   type StoredStep,
   type TrajectoryMetadata,
   type TrajectoryRow,
 } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
-import { stepsOf, trajectoryHeader } from "./read.ts";
+import { generationsOf, stepNamesOf, stepsOf, trajectoryHeader } from "./read.ts";
 import { ran } from "./util.ts";
 
 /** Where the read-back comparison places the one step it compares. */
@@ -57,14 +61,28 @@ export function retainedOf(step: Step): StoredStep[] | undefined {
 }
 
 /**
- * The retained records when the step is unchanged since read: the reader, given them, produces this very step,
- * times by instant and extensions aside as the read-back compares.
+ * The read rows of the records a step holds, by the position the writer writes them at: its own record's at the
+ * first (none where the own record is gone, so the results stay at theirs), then its actions' in store order. The
+ * writer moves them to the step's written rows position for position, kept or rendered anew, and the derive
+ * places each generation by the same move.
  */
-export function unchangedSinceRead(step: Step): StoredStep[] | undefined {
+export function readRowsOf(step: Step): readonly (number | undefined)[] {
+  const results = (step.actions ?? []).flatMap((action) => storedRecord(action) ?? []);
+  results.sort((a, b) => a.columns.idx - b.columns.idx);
+
+  return [storedRecord(step)?.columns.idx, ...results.map((record) => record.columns.idx)];
+}
+
+/**
+ * The retained records when the step is unchanged since read: the reader, given them and the names the generator
+ * rows gave their rows at read (`keptHeaderOf`, whether or not the writer keeps the rows), produces this very
+ * step, times by instant and extensions aside as the read-back compares.
+ */
+export function unchangedSinceRead(step: Step, names: StepNames): StoredStep[] | undefined {
   const records = retainedOf(step);
   if (records === undefined) return undefined;
 
-  const [produced, ...rest] = stepsOf(records);
+  const [produced, ...rest] = stepsOf(records, names);
   if (rest.length > 0) return undefined;
 
   return firstDifference(step, produced, STEP_POSITION) === undefined ? records : undefined;
@@ -107,11 +125,23 @@ export function trajectoryRecord(header: Trajectory): ConversationHeader | undef
   };
 }
 
-/** The record the writer keeps for a header: the retained one while the header is unchanged since read, else none. */
-export function retainedConversation(header: Trajectory): ConversationHeader | undefined {
+/**
+ * What the writer keeps of the header's record, its generator rows decoded once: the record itself while the header
+ * is unchanged since read, with its tables and their decoded rows (none otherwise, so a kept step's name is then
+ * stamped into its record); and the names the record's rows gave the steps at read, which judge a step's retention
+ * as the reader produced it whether or not the writer keeps the rows.
+ *
+ * @throws {Error} a generator row does not decode, named by its index
+ */
+export function keptHeaderOf(header: Trajectory): KeptHeader {
   const record = trajectoryRecord(header);
+  const generations = generationsOf(record?.tables.gen_metadata ?? []);
+  const names = stepNamesOf(generations);
+  if (record === undefined || !unchangedHeader(header, record)) {
+    return { retained: undefined, names, tables: NO_TABLES, generations: [] };
+  }
 
-  return record !== undefined && unchangedHeader(header, record) ? record : undefined;
+  return { retained: record, names, tables: record.tables, generations };
 }
 
 /**

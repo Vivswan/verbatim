@@ -3,7 +3,7 @@
 // model step of its own holding that one action, and a checkpoint becomes a compaction step. Nothing is dropped:
 // each step's decoded payload and row columns ride under verbatim's namespace on the ATIF step or action it
 // became, the text agy injected on its own behalf is marked `injected`, and the trajectory keeps the store's own
-// identity rows and side tables.
+// identity rows and side tables. A step's model name comes from the generator rows, decoded once per read.
 
 import { fileURLToPath } from "node:url";
 import type {
@@ -34,6 +34,9 @@ import type {
   Conversation,
   ConversationHeader,
   ErrorDetails,
+  GeneratorMetadata,
+  SideRow,
+  StepNames,
   StepPayload,
   StoredStep,
   StoredToolCall,
@@ -48,9 +51,10 @@ import {
   STORE_VERSION,
   type TrajectoryMetadata,
 } from "../harness/records.ts";
+import { GENERATOR_METADATA } from "../store/schema.ts";
 import { readConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
-import { timestampToIso } from "./util.ts";
+import { base64ToBlob, timestampToIso } from "./util.ts";
 
 const SOURCE_OF: Readonly<Record<string, StepSource>> = {
   [STEP_SOURCE.user]: "user",
@@ -159,13 +163,107 @@ function metricsOf(payload: StepPayload): StepMetrics | undefined {
   return Object.keys(metrics).length === 0 ? undefined : metrics;
 }
 
-// The model name and usage of the call behind a step, where the step has one.
-function modelFields(step: StoredStep): Pick<Step, "model" | "metrics"> {
-  const fields: Mutable<Pick<Step, "model" | "metrics">> = {};
+// A generator row the reader cannot decode is no row agy wrote: the derive reads the model names and the context
+// measure from the rows, so it is refused by its index (the conversion adds the verified version), never read as
+// naming nothing.
+function decodedGeneration(row: SideRow): GeneratorMetadata | undefined {
+  if (typeof row.data !== "string") return undefined;
+
+  try {
+    return GENERATOR_METADATA.decode(base64ToBlob(row.data));
+  } catch (error) {
+    throw new Error(
+      `gen_metadata row ${row.idx} does not decode as agy's CortexStepGeneratorMetadata: ${messageOf(error)}`,
+    );
+  }
+}
+
+/**
+ * The `gen_metadata` rows decoded, one entry per row in row order, a row without a blob `undefined`.
+ *
+ * @throws {Error} a row's blob does not decode as agy's generator metadata, named by the row's index
+ */
+export function generationsOf(
+  rows: readonly SideRow[],
+): readonly (GeneratorMetadata | undefined)[] {
+  return rows.map(decodedGeneration);
+}
+
+/** The configured names the generator rows give, by the rows of the steps each names and by the placeholder each names; a row naming no model gives none. */
+export function stepNamesOf(generations: readonly (GeneratorMetadata | undefined)[]): StepNames {
+  const byRow = new Map<number, string>();
+  const byPlaceholder = new Map<string, string[]>();
+  for (const generation of generations) {
+    const { step_indices, chat_model } = generation ?? {};
+    const name = chat_model?.model_display_name;
+    if (name === undefined) continue;
+
+    for (const row of step_indices ?? []) byRow.set(row, name);
+    const placeholder = chat_model?.model;
+    if (placeholder === undefined) continue;
+
+    const given = byPlaceholder.get(placeholder) ?? [];
+    if (!given.includes(name)) byPlaceholder.set(placeholder, [...given, name]);
+  }
+
+  return { byRow, byPlaceholder };
+}
+
+/**
+ * A stored step's model name under the names the generator rows give (GAPS `model-name`): resolved to a name, or to
+ * none where the step has no model; or unresolved, where no row names the step's row and the rows give its
+ * placeholder two or more configured names.
+ */
+export type ModelName =
+  | { readonly kind: "named"; readonly name: string | undefined }
+  | {
+      readonly kind: "unresolved";
+      readonly placeholder: string;
+      readonly names: readonly string[];
+    };
+
+/** The words a refusal gives an unresolved name: the placeholder, how many names the rows give it, and which. */
+export function unresolvedWords(model: ModelName & { readonly kind: "unresolved" }): string {
+  const names = model.names.map((name) => JSON.stringify(name)).join(", ");
+
+  return `no generator row names its row, and the rows give its placeholder ${model.placeholder} ${model.names.length} configured names (${names})`;
+}
+
+// agy keeps a placeholder enum on the step and the configured name in the generator rows, which resolve the
+// placeholder and nothing else: a step without one has no model, whatever row names its row. A checkpoint's
+// summary call leaves no row, and a name agy does not recognize takes a placeholder by its spelling, which two
+// names may share.
+//   model_info.model_name        -> a name outside the enum, kept there by the writer
+//   the row's model_display_name -> the configured name, by the step's row
+//   the placeholder's name       -> the one configured name the rows give the step's placeholder
+//   model_usage.model            -> the placeholder, where the rows give it no name
+export function modelNameOf(step: StoredStep, names: StepNames): ModelName {
   const { model_info, model_usage } = step.payload.metadata ?? {};
-  const model =
-    (isJsonObject(model_info) ? model_info.model_name : undefined) ?? model_usage?.model;
-  if (typeof model === "string") fields.model = { name: model };
+  const own = isJsonObject(model_info) ? model_info.model_name : undefined;
+  if (typeof own === "string") return { kind: "named", name: own };
+
+  const placeholder = model_usage?.model;
+  if (placeholder === undefined) return { kind: "named", name: undefined };
+
+  const byRow = names.byRow.get(step.columns.idx);
+  if (byRow !== undefined) return { kind: "named", name: byRow };
+
+  const given = names.byPlaceholder.get(placeholder);
+  if (given === undefined) return { kind: "named", name: placeholder };
+  if (given.length === 1) return { kind: "named", name: given[0] };
+
+  return { kind: "unresolved", placeholder, names: given };
+}
+
+// The model name of the call behind a step, where the step has one, and the call's usage; a step the rows leave
+// unresolved refuses the read rather than guess between the names.
+function modelFields(step: StoredStep, names: StepNames): Pick<Step, "model" | "metrics"> {
+  const fields: Mutable<Pick<Step, "model" | "metrics">> = {};
+  const model = modelNameOf(step, names);
+  if (model.kind === "unresolved") {
+    throw new Error(`step ${step.columns.idx}: ${unresolvedWords(model)}`);
+  }
+  if (model.name !== undefined) fields.model = { name: model.name };
   const metrics = metricsOf(step.payload);
   if (metrics !== undefined) fields.metrics = metrics;
 
@@ -174,8 +272,8 @@ function modelFields(step: StoredStep): Pick<Step, "model" | "metrics"> {
 
 // What every stored step gives its ATIF step besides its body: times, model and usage, the step's own error, and
 // its record.
-function envelopeOf(step: StoredStep, source: StepSource): Mutable<Step> {
-  const atif: Mutable<Step> = { source, ...timesOf(step), ...modelFields(step) };
+function envelopeOf(step: StoredStep, source: StepSource, names: StepNames): Mutable<Step> {
+  const atif: Mutable<Step> = { source, ...timesOf(step), ...modelFields(step, names) };
   if (step.payload.type !== STEP_TYPE.errorMessage && step.payload.type !== STEP_TYPE.generic) {
     const error = errorInfo(step.payload);
     if (error !== undefined) atif.error = error;
@@ -185,10 +283,15 @@ function envelopeOf(step: StoredStep, source: StepSource): Mutable<Step> {
   return atif;
 }
 
-function agentStep(step: StoredStep, content: ContentPart[], actions: readonly Action[]): Step {
+function agentStep(
+  step: StoredStep,
+  content: ContentPart[],
+  actions: readonly Action[],
+  names: StepNames,
+): Step {
   for (const action of actions) content.push({ type: "action", action_id: action.action_id });
 
-  const atif = envelopeOf(step, "agent");
+  const atif = envelopeOf(step, "agent", names);
   if (content.length > 0) atif.content = content;
   if (actions.length > 0) atif.actions = [...actions];
   const stop = step.payload.planner_response?.stop_reason;
@@ -199,7 +302,11 @@ function agentStep(step: StoredStep, content: ContentPart[], actions: readonly A
 
 // agy 1.6.5 stores two calls the model sent under one id as given and replays the first alone; ATIF holds one
 // action per id, so the repeat is named by its ordinal, its result taken by position among the calls sharing the id.
-function plannerStep(step: StoredStep, results: ReadonlyMap<string, StoredStep[]>): Step {
+function plannerStep(
+  step: StoredStep,
+  results: ReadonlyMap<string, StoredStep[]>,
+  names: StepNames,
+): Step {
   const response = step.payload.planner_response ?? {};
   const content: ContentPart[] = [];
   const reasoning: Mutable<ReasoningContent> = {};
@@ -223,24 +330,24 @@ function plannerStep(step: StoredStep, results: ReadonlyMap<string, StoredStep[]
     return ordinal === 1 ? action : { ...action, action_id: repeatedCallId(call.id, ordinal) };
   });
 
-  return agentStep(step, content, actions);
+  return agentStep(step, content, actions, names);
 }
 
 // A tool step with no call before it to answer: a model step holding the one action it names, the step's own
 // record on the step, so that it writes back as the one tool step it was.
-function orphanToolStep(step: StoredStep): Step {
+function orphanToolStep(step: StoredStep, names: StepNames): Step {
   const call = step.payload.metadata?.tool_call;
-  if (call === undefined) return { ...agentStep(step, [], []), extensions: recordOf(step) };
+  if (call === undefined) return { ...agentStep(step, [], [], names), extensions: recordOf(step) };
 
   const { extensions: _onAction, ...action } = actionOf(call, step);
 
-  return { ...agentStep(step, [], [action]), extensions: recordOf(step) };
+  return { ...agentStep(step, [], [action], names), extensions: recordOf(step) };
 }
 
 // The user's text parts are agy's text items while any of them says something; a store whose items say nothing (a
 // slash command is an item of its own beside an empty text chunk) keeps the one response text, as agy's own list
 // of the user's requests does.
-function userStep(step: StoredStep): Step {
+function userStep(step: StoredStep, names: StepNames): Step {
   const input = step.payload.user_input ?? {};
   const items = (input.items ?? []).flatMap((item) =>
     typeof item.text === "string" ? [textPart(item.text)] : [],
@@ -248,15 +355,15 @@ function userStep(step: StoredStep): Step {
   const response = input.user_response ?? "";
   const content =
     items.every((item) => item.text === "") && response !== "" ? [textPart(response)] : items;
-  const atif = envelopeOf(step, "user");
+  const atif = envelopeOf(step, "user", names);
   if (content.length > 0) atif.content = content;
 
   return atif;
 }
 
-function systemMessageStep(step: StoredStep): Step {
+function systemMessageStep(step: StoredStep, names: StepNames): Step {
   const message = step.payload.system_message?.message ?? "";
-  const atif = envelopeOf(step, "system");
+  const atif = envelopeOf(step, "system", names);
   if (message !== "") {
     atif.content = [
       {
@@ -272,8 +379,8 @@ function systemMessageStep(step: StoredStep): Step {
   return atif;
 }
 
-function errorMessageStep(step: StoredStep): Step {
-  const atif = envelopeOf(step, "system");
+function errorMessageStep(step: StoredStep, names: StepNames): Step {
+  const atif = envelopeOf(step, "system", names);
   const error = errorInfo(step.payload);
   if (error !== undefined) atif.error = error;
 
@@ -282,17 +389,17 @@ function errorMessageStep(step: StoredStep): Step {
 
 // agy's checkpoint is the model's summary of everything before it; the `/compact` user step before it is the
 // trigger, so the compaction carries only the summary.
-function checkpointStep(step: StoredStep): Step {
+function checkpointStep(step: StoredStep, names: StepNames): Step {
   const summary = step.payload.checkpoint?.session_summary ?? "";
-  const atif = envelopeOf(step, "system");
+  const atif = envelopeOf(step, "system", names);
   atif.compaction = summary === "" ? {} : { summary };
 
   return atif;
 }
 
 // A step of a type the probe never produced keeps its record, its envelope, and the source its metadata names.
-function opaqueStep(step: StoredStep): Step {
-  return envelopeOf(step, SOURCE_OF[step.payload.metadata?.source ?? ""] ?? "system");
+function opaqueStep(step: StoredStep, names: StepNames): Step {
+  return envelopeOf(step, SOURCE_OF[step.payload.metadata?.source ?? ""] ?? "system", names);
 }
 
 // The tool steps right after a model step answer its calls, matched by the id agy stamps on them; an id takes as
@@ -322,37 +429,40 @@ function resultsAfter(
   return { results, consumed };
 }
 
-/** The ATIF steps of a stored step sequence, in order; a tool step folds into the call before it that it answers. */
-export function stepsOf(steps: readonly StoredStep[]): Step[] {
+/**
+ * The ATIF steps of a stored step sequence, in order, each named by the model its row's generator row gives
+ * (`stepNamesOf`); a tool step folds into the call before it that it answers.
+ */
+export function stepsOf(steps: readonly StoredStep[], names: StepNames): Step[] {
   const atif: Step[] = [];
   let index = 0;
   while (index < steps.length) {
     const step = steps[index] as StoredStep;
     switch (step.payload.type) {
       case STEP_TYPE.userInput:
-        atif.push(userStep(step));
+        atif.push(userStep(step, names));
         break;
       case STEP_TYPE.plannerResponse: {
         const calls = step.payload.planner_response?.tool_calls ?? [];
         const { results, consumed } = resultsAfter(steps, index, calls);
-        atif.push(plannerStep(step, results));
+        atif.push(plannerStep(step, results, names));
         index += consumed;
         break;
       }
       case STEP_TYPE.generic:
-        atif.push(orphanToolStep(step));
+        atif.push(orphanToolStep(step, names));
         break;
       case STEP_TYPE.systemMessage:
-        atif.push(systemMessageStep(step));
+        atif.push(systemMessageStep(step, names));
         break;
       case STEP_TYPE.errorMessage:
-        atif.push(errorMessageStep(step));
+        atif.push(errorMessageStep(step, names));
         break;
       case STEP_TYPE.checkpoint:
-        atif.push(checkpointStep(step));
+        atif.push(checkpointStep(step, names));
         break;
       default:
-        atif.push(opaqueStep(step));
+        atif.push(opaqueStep(step, names));
     }
     index += 1;
   }
@@ -397,7 +507,10 @@ function trajectoryOf(conversation: Conversation, path: string): TrajectoryWithS
     session_id: conversation.trajectory.cascade_id,
     trajectory_id: conversation.trajectory.trajectory_id,
     trajectory: trajectoryHeader(conversation, path),
-    steps: stepsOf(conversation.steps),
+    steps: stepsOf(
+      conversation.steps,
+      stepNamesOf(generationsOf(conversation.tables.gen_metadata)),
+    ),
   };
 }
 

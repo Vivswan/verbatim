@@ -48,7 +48,6 @@ import {
 } from "../../contract/records.ts";
 import {
   EXEMPLAR,
-  type GeneratorMetadata,
   HARNESS_NAME,
   homeOf,
   INJECTED_SYSTEM_MESSAGE,
@@ -57,17 +56,15 @@ import {
   type StoredStep,
   UUID_SOURCE,
 } from "../harness/records.ts";
+import { RENDERING_IDENTITY, storedStepsOf, type WrittenPlace } from "../session/render.ts";
 import {
   exemplarRecord,
+  keptHeaderOf,
   resultRecordOf,
-  retainedConversation,
-  storedRecord,
-  unchangedSinceRead,
   writesResultStep,
 } from "../session/retained.ts";
-import { answered, base64ToBlob, instantOf, textOf, tokensOf } from "../session/util.ts";
+import { answered, instantOf, textOf, tokensOf } from "../session/util.ts";
 import { conversationIdOf } from "../session/write.ts";
-import { GENERATOR_METADATA } from "../store/schema.ts";
 import {
   HOME_PATHS,
   placementSkills,
@@ -152,6 +149,12 @@ interface Generation {
   readonly inputTokens: number;
 }
 
+/** What the generator rows the writer keeps say, placed as the writer would write them: each model call agy made, in row order, its last row the last written position of a step it produced, and where each step sits. */
+interface Generations {
+  readonly calls: readonly Generation[];
+  readonly places: readonly WrittenPlace[];
+}
+
 /** The task a command moved to the background became, as the result step's record keeps it. */
 interface BackgroundTask {
   readonly id: string;
@@ -159,7 +162,7 @@ interface BackgroundTask {
   readonly canceled: boolean;
 }
 
-/** A user step's configuration pair as the writer writes it, as placeholders: kept, its own; rendered, the exemplar's, with no last on the first user step. */
+/** A user step's configuration pair as the writer wrote it, as placeholders: `user_config`'s and `last_user_config`'s. */
 interface Snapshot {
   readonly model: string | undefined;
   readonly last: string | undefined;
@@ -169,9 +172,6 @@ interface Snapshot {
 interface WrittenStep {
   /** The ATIF step itself. */
   readonly step: Step;
-
-  /** The rows the step's records were read at, the frame `gen_metadata` names rows in; none on a step from elsewhere. */
-  readonly readRows: ReadonlySet<number>;
 
   /** The calls agy sends, in order: one per stored id on a kept step (the first under a repeated id), each call that ran on a rendered one. */
   readonly calls: readonly Action[];
@@ -199,6 +199,9 @@ interface History {
 
   /** The configured name the generator rows give each placeholder they name. */
   readonly names: ReadonlyMap<string, string>;
+
+  /** Where each step sits as the writer would write it, its retained records where it is kept as read. */
+  readonly places: readonly WrittenPlace[];
 
   /** What the profile's own replayed calls carry beside the call, by position in the message. */
   readonly callExtras: CallExtras;
@@ -286,41 +289,36 @@ function settingsChange(from: string, to: string): string {
   );
 }
 
-// A retained row the walk copies as read (`side-tables`) refuses here where it is not agy's protobuf, by its index:
-// the derive reads the model names and the context measure from it.
-function decodedGeneration(idx: number, data: string): GeneratorMetadata {
-  try {
-    return GENERATOR_METADATA.decode(base64ToBlob(data));
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-
-    throw new Error(
-      `gen_metadata row ${idx} does not decode as agy's CortexStepGeneratorMetadata (${reason}), which the derive reads the model names and the context measure from`,
-    );
-  }
-}
-
 // The model calls agy itself made in the conversation, from the `gen_metadata` rows the writer keeps: the retained
 // ones while the header is unchanged since read, none otherwise, as for a document from elsewhere, which agy treats
 // as a conversation it never generated in. The name is the configured one agy prints (`model_display_name`);
 // `response_model` is the gateway's own answer, which agy rewrites for a name it recognizes (gemini-3.1-pro-high
-// answered as gemini-3.1-pro-preview on 1.6.5).
-function generationsOf(trajectory: TrajectoryWithSteps): Generation[] {
-  const rows = retainedConversation(trajectory.trajectory)?.tables.gen_metadata ?? [];
-  const generations: Generation[] = [];
-  for (const row of rows) {
-    if (typeof row.data !== "string") continue;
+// answered as gemini-3.1-pro-preview on 1.6.5). The steps are placed as the writer places them (the one operation,
+// `storedStepsOf`), so a row's indices are written rows and each step's retention is the writer's, whether or not
+// the header changed; the conversation read back after a write derives the same.
+function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profile): Generations {
+  const stored = storedStepsOf(
+    trajectory.steps,
+    (kind) => exemplarRecord(profile, kind),
+    RENDERING_IDENTITY,
+    keptHeaderOf(trajectory.trajectory),
+  );
+  const calls = stored.generations.flatMap((generation) => {
+    if (generation === undefined) return [];
 
-    const { step_indices, chat_model } = decodedGeneration(row.idx, row.data);
-    generations.push({
-      lastRow: Math.max(-1, ...(step_indices ?? [])),
-      placeholder: chat_model?.model,
-      name: chat_model?.model_display_name,
-      inputTokens: Number(chat_model?.usage?.input_tokens ?? 0),
-    });
-  }
+    const { step_indices, chat_model } = generation;
 
-  return generations;
+    return [
+      {
+        lastRow: Math.max(-1, ...(step_indices ?? [])),
+        placeholder: chat_model?.model,
+        name: chat_model?.model_display_name,
+        inputTokens: Number(chat_model?.usage?.input_tokens ?? 0),
+      },
+    ];
+  });
+
+  return { calls, places: stored.places };
 }
 
 // The gateway model each stored step ran on, by the placeholder agy keeps on the step (measured with two gateway
@@ -338,17 +336,19 @@ function modelNamesOf(generations: readonly Generation[]): Map<string, string> {
 // unless a checkpoint came after it, whose summary call leaves no generator row and keeps its usage on the
 // checkpoint step, read back as agy's own count, the cache counts the file's input covers taken off again (measured:
 // the turn after a compaction of a 95,000-token history was not trimmed). After is in the written order: the
-// checkpoint's step past the step whose records the generator's last row was read among, kept or rendered anew in
-// their place (the row's count stands while the header keeps the row); a row naming no step's rows counts as last.
-function lastReportedInput(
-  generations: readonly Generation[],
-  written: readonly WrittenStep[],
-): number {
-  const generation = generations.at(-1);
+// checkpoint's step past the step holding the generator's last written row (a copied step holds the row twice,
+// and the last copy counts, as it does once written); a generation placed at no step (its steps gone) yields to
+// any checkpoint, and counts where there is none.
+function lastReportedInput(generations: Generations, written: readonly WrittenStep[]): number {
+  const generation = generations.calls.at(-1);
   const generationAt =
     generation === undefined
       ? -1
-      : written.findIndex((entry) => entry.readRows.has(generation.lastRow));
+      : generations.places.findIndex(
+          (place) =>
+            generation.lastRow >= place.first &&
+            generation.lastRow < place.first + place.records.length,
+        );
   const checkpointAt = written.findLastIndex(
     (entry) =>
       entry.step.compaction !== undefined && entry.step.metrics?.input_tokens !== undefined,
@@ -374,18 +374,12 @@ function exemplarPlaceholder(profile: Profile): string | undefined {
   return placeholderOf(input?.user_config);
 }
 
-// The pair the writer writes a user step with: a kept step's own, a rendered step the exemplar's, which stands as
-// the last of every user step after the first (render.ts); a step that is no user step has none.
-function snapshotOf(
-  step: Step,
-  records: readonly StoredStep[] | undefined,
-  exemplar: string | undefined,
-  firstUser: boolean,
-): Snapshot {
+// The pair the writer wrote a user step with, off its written record (render.ts decides it: a kept step's own, a
+// rendered step the exemplar's, with no last on the first user step); a step that is no user step has none.
+function snapshotOf(step: Step, place: WrittenPlace | undefined): Snapshot {
   if (step.source !== "user") return { model: undefined, last: undefined };
-  if (records === undefined) return { model: exemplar, last: firstUser ? undefined : exemplar };
 
-  const input = records[0]?.payload.user_input;
+  const input = place?.records[0]?.payload.user_input;
 
   return { model: placeholderOf(input?.user_config), last: placeholderOf(input?.last_user_config) };
 }
@@ -430,19 +424,12 @@ function sentActions(step: Step, records: readonly StoredStep[] | undefined): Ac
   return sent;
 }
 
-// The rows a step's records were read at, which the writer gives a step rendered anew in their place again (a
-// renumbering before it is agy's own unmeasured reading, `compaction-opening`); a step from elsewhere has none.
-function readRowsOf(step: Step): Set<number> {
-  return new Set(
-    [step, ...(step.actions ?? [])].flatMap((owner) => storedRecord(owner)?.columns.idx ?? []),
-  );
-}
-
-// Each step as the writer writes it, from one retention decision per step: what the derive reads of a step comes
-// from here and never from a raw record, so a record the writer discards, rewrites or renumbers is never sent. The
-// steps stand in written order, so which of two records the written conversation holds later is their steps' order.
-function writtenStep(step: Step, exemplar: string | undefined, firstUser: boolean): WrittenStep {
-  const records = unchangedSinceRead(step);
+// Each step as the writer writes it, from the writer's one placement of it (`place`: its retained records where
+// kept as read, its written records): what the derive reads of a step comes from here and never from a raw record,
+// so a record the writer discards, rewrites or renumbers is never sent. The steps stand in written order, so which
+// of two records the written conversation holds later is their steps' order.
+function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
+  const records = place?.retained;
   const calls = sentActions(step, records).filter((action) => writesResultStep(action, records));
   const tasks = new Map<Action, BackgroundTask>();
   for (const action of calls) {
@@ -452,11 +439,10 @@ function writtenStep(step: Step, exemplar: string | undefined, firstUser: boolea
 
   return {
     step,
-    readRows: readRowsOf(step),
     calls,
     tasks,
     canceled: (records ?? []).map((record) => taskOf(record)).find((task) => task?.canceled),
-    snapshot: snapshotOf(step, records, exemplar, firstUser),
+    snapshot: snapshotOf(step, place),
   };
 }
 
@@ -761,9 +747,9 @@ function settingsChangeOf(history: History, snapshot: Snapshot): string {
 // One step's messages, each naming the step: a compaction replaces everything before it with its summary, a user
 // step is wrapped with its time and its settings change where one is due, a model step is itself and its results,
 // and an injected system message is wrapped as one.
-function addStep(history: History, step: Step, stepId: number, now: Date): void {
+function addStep(history: History, step: Step, stepId: number, now: Date, index: number): void {
   const origin: Origin = { from: "step", step: stepId };
-  const written = writtenStep(step, history.exemplar, history.lastUnderCurrent === null);
+  const written = writtenStep(step, history.places[index]);
   history.written.push(written);
   refuseCanceled(written);
   if (step.compaction !== undefined) {
@@ -794,7 +780,7 @@ function addStep(history: History, step: Step, stepId: number, now: Date): void 
 
 function historyMessages(
   trajectory: TrajectoryWithSteps,
-  generations: readonly Generation[],
+  generations: Generations,
   model: string,
   now: Date,
   callExtras: CallExtras,
@@ -804,14 +790,15 @@ function historyMessages(
     messages: [],
     requests: [],
     model,
-    names: modelNamesOf(generations),
+    names: modelNamesOf(generations.calls),
+    places: generations.places,
     callExtras,
     exemplar,
     written: [],
     lastUnderCurrent: null,
   };
   for (const [index, step] of trajectory.steps.entries()) {
-    addStep(history, step, stepIdAt(trajectory, index), now);
+    addStep(history, step, stepIdAt(trajectory, index), now, index);
   }
 
   return {
@@ -998,7 +985,7 @@ export function deriveRequest(
       ? []
       : [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
   const bodies = liveBodies(profile);
-  const generations = generationsOf(trajectory);
+  const generations = keptGenerations(trajectory, profile);
   const history = historyMessages(
     trajectory,
     generations,
@@ -1012,9 +999,9 @@ export function deriveRequest(
   // written document). A plain turn past the bound is its own compaction first, the turn's text where `/compact`
   // would stand.
   const over =
-    generations.length > 0 &&
+    generations.calls.length > 0 &&
     pastBound(bodies, lastReportedInput(generations, history.written), model);
-  const compacting = generations.length > 0 && (turn.type === "compact" || over);
+  const compacting = generations.calls.length > 0 && (turn.type === "compact" || over);
   const base = baseOf(bodies, compacting ? { type: "compact" } : turn);
   const frame = compacting ? compactionFrame(base) : undefined;
   const kept =
