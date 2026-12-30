@@ -9,12 +9,14 @@ import {
   mkdirSync,
   mkdtempDisposableSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
+import which from "which";
 import { PLACE_THEN_EXEC, unshare } from "../../../../src/sandbox/fence/backends/unshare.ts";
-import type { RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
+import { CONTROL_FAILED, type RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
 
 const SCRIPT = "/opt/verbatim/src/sandbox/process/inside.ts";
 const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];
@@ -40,7 +42,7 @@ test("unshare opens the user and network namespaces, raises loopback, and starts
     "--net",
     "sh",
     "-c",
-    'ip link set lo up && exec "$0" "$@"',
+    `ip link set lo up || exit ${CONTROL_FAILED}; exec "$0" "$@"`,
     process.execPath,
     SCRIPT,
     ...ARGS,
@@ -91,9 +93,10 @@ test("with a plan: the mount namespace too, the prelude given the entry, the tre
 // claim is detached and removed, and one that will not detach stops the run; a stage no longer a mount point (a
 // claim under the temp root's own entry covered it, and the rebound root holds an empty copy) is left as it is,
 // since no path inside reaches the mount and an `rmdir` of that copy would fail as busy, which the stubs cannot
-// show. mountpoint exits 32 for a directory that is no mount point and 0 for one that is.
+// show. mountpoint exits 32 for a directory that is no mount point, 0 for one that is, 1 when it could not look.
 interface Prelude {
   readonly status: number | null;
+  readonly stderr: string;
   readonly log: string[];
   readonly root: string;
   readonly entry: string;
@@ -105,7 +108,18 @@ interface Prelude {
   readonly stageLeft: boolean;
 }
 
-function runPrelude(mountpointExit: number, umountExit: number, count: number): Prelude {
+interface PreludeRun {
+  readonly mountpointExit?: number;
+  readonly umountExit?: number;
+  readonly mountExit?: number;
+  readonly ipExit?: number;
+  readonly count?: number;
+  /** A program left out of the stubs' bin, so the prelude cannot find it. */
+  readonly without?: string;
+}
+
+function runPrelude(run: PreludeRun): Prelude {
+  const { mountpointExit = 0, umountExit = 0, mountExit = 0, ipExit = 0, count = 1, without } = run;
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prelude-test-"));
   const root = scratch.path;
   const bin = join(root, "bin");
@@ -118,11 +132,24 @@ function runPrelude(mountpointExit: number, umountExit: number, count: number): 
     );
     chmodSync(join(bin, tool), 0o755);
   };
-  stub("mount");
-  stub("ip");
-  stub("unshare");
-  stub("mountpoint", mountpointExit);
-  stub("umount", umountExit);
+  const stubs: [tool: string, exit: number][] = [
+    ["mount", mountExit],
+    ["ip", ipExit],
+    ["unshare", 0],
+    ["mountpoint", mountpointExit],
+    ["umount", umountExit],
+  ];
+  for (const [tool, exit] of stubs) {
+    if (tool !== without) stub(tool, exit);
+  }
+  // The host's own mkdir, dirname, and rmdir beside the stubs, so the bin is the whole PATH and a program left
+  // out is not found; the host's mount tools never run here.
+  for (const program of ["mkdir", "dirname", "rmdir"]) {
+    const found = which.sync(program, { nothrow: true });
+    if (found === null) throw new Error(`${program} is not on PATH, so the prelude cannot be run`);
+
+    symlinkSync(found, join(bin, program));
+  }
   const entry = join(root, "entry");
   const tree = join(root, "tree");
   const at = join(entry, "example", "project");
@@ -146,15 +173,29 @@ function runPrelude(mountpointExit: number, umountExit: number, count: number): 
     "/opt/verbatim/inside.ts",
     "in.json",
   ];
-  const result = spawnSync("sh", argv, {
+  const sh = which.sync("sh", { nothrow: true });
+  if (sh === null) throw new Error("sh is not on PATH, so the prelude cannot be run");
+
+  const result = spawnSync(sh, argv, {
     cwd: root,
-    env: { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), PRELUDE_LOG: log },
+    env: { PATH: bin, PRELUDE_LOG: log },
     encoding: "utf8",
   });
   const lines = existsSync(log) ? readFileSync(log, "utf8").trimEnd().split("\n") : [];
   const stageLeft = existsSync(stage);
 
-  return { status: result.status, log: lines, root, entry, tree, at, stage, rebinds, stageLeft };
+  return {
+    status: result.status,
+    stderr: result.stderr,
+    log: lines,
+    root,
+    entry,
+    tree,
+    at,
+    stage,
+    rebinds,
+    stageLeft,
+  };
 }
 
 const PRELUDE_RUN =
@@ -162,7 +203,7 @@ const PRELUDE_RUN =
   "binds the tree at the claim, moves onto the claim, detaches and removes a stage still a mount point, raises loopback, and execs the program there";
 
 test(PRELUDE_RUN, () => {
-  const run = runPrelude(0, 0, 11);
+  const run = runPrelude({ count: 11 });
   const { root, entry, tree, at, stage } = run;
 
   expect(run.status).toBe(0);
@@ -179,8 +220,8 @@ test(PRELUDE_RUN, () => {
   expect(run.stageLeft).toBe(false);
 });
 
-test("a stage no longer a mount point is left as it is; one that will not detach stops the run before loopback and the program", () => {
-  const covered = runPrelude(32, 0, 1);
+test("a stage no longer a mount point is left as it is; one that will not detach, or one mountpoint cannot look at, stops the run as the prelude's own failure before loopback and the program", () => {
+  const covered = runPrelude({ mountpointExit: 32 });
   expect(covered.status).toBe(0);
   expect(covered.log.slice(-3)).toEqual([
     `mountpoint @${covered.at} -q ${covered.stage}`,
@@ -189,7 +230,35 @@ test("a stage no longer a mount point is left as it is; one that will not detach
   ]);
   expect(covered.stageLeft).toBe(true);
 
-  const stuck = runPrelude(0, 1, 1);
-  expect(stuck.status).toBe(1);
+  const stuck = runPrelude({ umountExit: 1 });
+  expect(stuck.status).toBe(CONTROL_FAILED);
   expect(stuck.log.at(-1)).toBe(`umount @${stuck.at} -l ${stuck.stage}`);
+
+  const unlooked = runPrelude({ mountpointExit: 1 });
+  expect(unlooked.status).toBe(CONTROL_FAILED);
+  expect(unlooked.log.at(-1)).toBe(`mountpoint @${unlooked.at} -q ${unlooked.stage}`);
+});
+
+// What the prelude exits with is what the pick reads: a mount the kernel refused keeps mount's 32, any other
+// failure of mount is the prelude's own, and a program it cannot find is 127 named on stderr before any step runs.
+test("the prelude's exit names the failing step, and the backend reads it: mount's 32 passes through as refused, mount's other failures and ip's are the prelude's own, broken, and a missing program is 127 by name before any mount, absent", () => {
+  const refused = runPrelude({ mountExit: 32 });
+  expect(refused.status).toBe(32);
+  expect(refused.log).toEqual([`mount @${refused.root} --rbind / ${refused.stage}`]);
+  expect(unshare.exited(32)).toBe("refused");
+
+  const odd = runPrelude({ mountExit: 1 });
+  expect(odd.status).toBe(CONTROL_FAILED);
+  expect(odd.log).toEqual([`mount @${odd.root} --rbind / ${odd.stage}`]);
+
+  const loopbackDown = runPrelude({ ipExit: 2 });
+  expect(loopbackDown.status).toBe(CONTROL_FAILED);
+  expect(loopbackDown.log.at(-1)).toBe(`ip @${loopbackDown.at} link set lo up`);
+  expect(unshare.exited(CONTROL_FAILED)).toBe("broken");
+
+  const missing = runPrelude({ without: "mount" });
+  expect(missing.status).toBe(127);
+  expect(missing.stderr).toBe("mount: not found\n");
+  expect(missing.log).toEqual([]);
+  expect(unshare.exited(127)).toBe("absent");
 });

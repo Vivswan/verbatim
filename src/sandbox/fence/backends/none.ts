@@ -17,10 +17,11 @@ function wrap(program: FencedProgram): readonly string[] {
   return hostCommand(program.script, program.args);
 }
 
-/** The backend that fences nothing; its tool is the interpreter running verbatim. */
+/** The backend that fences nothing; its tool is the interpreter running verbatim, and no control is run under it, so no exit is ever read. */
 export const none: FenceBackend = {
   name: "none",
   tool: process.execPath,
   absent: () => undefined,
   wrap,
+  exited: () => "broken",
 };

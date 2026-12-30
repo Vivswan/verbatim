@@ -67,10 +67,9 @@ import {
   withOrigins,
 } from "../request/records.ts";
 import { translate } from "../request/translate.ts";
-import { onOneLine } from "../sandbox/fence/select/plan.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../sandbox/process/home.ts";
-import { openSandbox, type Sandbox } from "../sandbox/process/run.ts";
+import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
 import { tempRoot } from "../shared/temp.ts";
@@ -488,69 +487,14 @@ async function afterDrop<T>(
   }
 }
 
-const ENVIRONMENTS_KEY = "environments";
-
-// Whether a refused path is the cwd the fence was asked for, recorded as a trajectory's first environment's as
-// `workspaceOf` reads it, or that environment or the list folded whole around it: the keys name the environments,
-// the first one, or its `cwd`, and the first environment records the claim.
-function namesRecordedCwd(document: AtifTrajectory, path: string, claim: string): boolean {
-  const [, index, record, ...inside] = documentKeys(document, path);
-  const recorded = document.trajectories[Number(index)]?.trajectory.environments?.[0]?.cwd;
-  if (record !== "trajectory" || inside[0] !== ENVIRONMENTS_KEY || recorded !== claim) return false;
-
-  const [, position, field] = inside;
-
-  return inside.length === 1 || (position === 0 && (inside.length === 2 || field === "cwd"));
-}
-
-// The session written for the placement the turn runs in. A fence that could not show the workspace at the claim
-// leaves the session claiming the tree, so the store refuses the recorded cwd as `to` would for that path; the
-// refusal then says why the claim did not hold, since the fence, not the document, stood in the way. With the drop
-// allowed the write drops and lists it as `to` does, the pick's notice having named the fence and the path.
-async function writtenFor(
-  run: Prepared,
-  sandbox: Sandbox,
-  placement: Placement,
-): Promise<DroppedWrite> {
-  const { plugin, settings, profile } = run;
-  try {
-    return await writeSession(plugin, settings.session, profile, placement, settings.drop);
-  } catch (error) {
-    const { placing } = sandbox;
-    if (placing?.placed !== false || !(error instanceof UnsupportedFieldsError)) throw error;
-
-    const note = onOneLine(
-      `the ${sandbox.fence} fence leaves the workspace in the sandbox's own tree, not at ${placing.at}: ${placing.reason}`,
-    );
-    // A field the store would refuse with the workspace at the claim too (a store that carries no environment at
-    // all) is not the fence's doing, so it keeps its own reason alone.
-    const atClaim = refusalOf(plugin.name, settings.session.trajectory, (reduced) =>
-      plugin.session.walk(
-        { ...settings.session, trajectory: reduced },
-        { home: placement.home, workspace: placing.at },
-      ),
-    );
-    const unconditional = new Set(atClaim?.paths ?? []);
-    throw new UnsupportedFieldsError(
-      error.harness,
-      error.fields.map((field) =>
-        namesRecordedCwd(settings.session.trajectory, field.path, placing.at) &&
-        !unconditional.has(field.path)
-          ? { ...field, why: `${field.why}; ${note}` }
-          : field,
-      ),
-    );
-  }
-}
-
 // The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
 // plug-in reads), the session written into the sandbox's home as `to` writes it, one turn taken, the first scripted
 // call kept. The binary and the sandbox go on the caller's stack, so a comparison that follows reads the placement
 // the turn ran in. A harness home the caller named apart from its default place is laid apart from the OS home, as
 // the caller has it, so a file under the OS home's default tree never lands on one of its files. A cwd the
-// trajectory records is asked of the sandbox, whose fence shows the laid workspace there when it can.
+// trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
-  const { resolved, plugin, settings, fence, notice } = run;
+  const { resolved, plugin, settings, fence, notice, profile } = run;
   await fetchForFence(fence, notice);
   const binary = stack.use(await heldBinary(resolved, notice));
   const claim = claimOf(settings);
@@ -579,7 +523,13 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     }),
   );
   const placement = sandboxPlacement(sandbox);
-  const { written, ...reduced } = await writtenFor(run, sandbox, placement);
+  const { written, ...reduced } = await writeSession(
+    plugin,
+    settings.session,
+    profile,
+    placement,
+    settings.drop,
+  );
   const { dropped } = reduced;
   const outcome = await afterDrop(dropped, () =>
     runTurn(sandbox, settings.turn, written.sessionId, [SUMMARY_TURN], "the live request"),
@@ -670,7 +620,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {InexactProfileError} derived, and the profile's derivation is inexact
  * @throws {UnwritableDocumentError} the document holds no trajectory, no drop makes it writable for the store, or the derive gives no request for a field of it, named by its path on the caller's document
  * @throws {WriteAfterDropError} the write less the fields the writer refused failed
- * @throws {TurnExitError} the live turn exited non-zero
+ * @throws {TurnExitError | NoFenceError} live: the turn exited non-zero, or, under `auto`, no fence shows the workspace at the cwd the session claims (the refusal carries every fence's probe, each failed by kind)
  * @throws {Error} no plug-in, no model call in the live turn, a refusal of a path the document lacks, or no binary to build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)
  */
 export async function request(options: RequestOptions): Promise<RequestResult> {

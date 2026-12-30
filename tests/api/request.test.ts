@@ -19,6 +19,7 @@ import {
   calendarDay,
   InexactProfileError,
   MissingModelError,
+  NoFenceError,
   type ResolvedHarness,
   renderRequest,
   request,
@@ -35,15 +36,9 @@ import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
 import type { AtifTrajectory, ContentPart } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../src/harnesses/claude-code/harness/harness.ts";
-import { stripFields, trajectoryKeys, withoutFields } from "../../src/harnesses/contract/paths.ts";
-import {
-  droppedBefore,
-  refusalOf,
-  refuseField,
-  type UnsupportedField,
-} from "../../src/harnesses/contract/records.ts";
+import { stripFields, withoutFields } from "../../src/harnesses/contract/paths.ts";
+import { droppedBefore } from "../../src/harnesses/contract/records.ts";
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
-import { walk as exampleWalk } from "../../src/harnesses/example/session/write.ts";
 import {
   agentStep,
   childTrajectory,
@@ -56,7 +51,6 @@ import { readProfile, storedProfile, writeProfile } from "../../src/profile/stor
 import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
-import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { reasonedDocument } from "../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
 import { atifText } from "../helpers/atif/text.ts";
@@ -67,11 +61,12 @@ import {
   builtExample,
   builtProfile,
   EXAMPLE_KEY,
+  exampleBinary,
   exampleProfile,
   type SuiteFixture,
 } from "../helpers/profile/example.ts";
 import { fixtureProfile } from "../helpers/profile/fixtures.ts";
-import { CLAIM, measuredClaim } from "../sandbox/process/fixtures.ts";
+import { CLAIM, claimingAtif, failedAs, measuredClaim } from "../sandbox/process/fixtures.ts";
 
 const TURN = { type: "user", text: "Next." } as const;
 // The one field of the after-compaction member the example's store has no place for.
@@ -588,70 +583,22 @@ test("a live turn that exits non-zero rejects with TurnExitError, carrying what 
   });
 }, 120_000);
 
-// A trajectory that records a cwd has the live run claim it: the fence shows the laid workspace there when it can,
-// and a store that holds the recorded cwd against the claim, as claude-code's does, then refuses nothing. Where the
-// fence cannot, the run stays in the sandbox's own tree and the store's refusal says which fence and which path;
-// with dropUnsupported the field is dropped and listed as `to` lists it. The unit tier runs no real harness and the
-// example's own file carries any cwd, so a store that claims the cwd is the example's writer under a spy, refusing
-// through the contract's own fold as a plug-in's walk does. The fence auto picks here is measured once at load.
-const CLAIMS_CWD =
-  "the store's rows carry the session's cwd, so a recorded one apart from it has no place";
-const EXAMPLE_BINARY = (await exampleHarness.launch.binary()) ?? { path: "", version: "" };
-const CLAIMING = await measuredClaim(CLAIM, EXAMPLE_BINARY);
-const PLACED = CLAIMING.placed;
+// A trajectory that records a cwd has the live run claim it: the fence shows the laid workspace there, so every
+// session write targets the recorded cwd and a store that holds the cwd against its target, as claude-code's
+// does, refuses nothing. Where no fence shows it, the run is refused by name before any write, so no store sees
+// the session claiming another tree, and dropUnsupported drops nothing for it. The unit tier runs no real harness,
+// so the example's writer under a call-through spy shows the target each write got. The case under auto measures
+// the fence once, so it runs the branch that measurement names.
 
-function refusingCwd(document: AtifTrajectory, workspace: string): UnsupportedField[] {
-  const out: UnsupportedField[] = [];
-  for (const [index, record] of document.trajectories.entries()) {
-    for (const [position, environment] of (record.trajectory.environments ?? []).entries()) {
-      if (environment.cwd !== undefined && environment.cwd !== workspace) {
-        refuseField(
-          out,
-          [...trajectoryKeys(document, index), "environments", position, "cwd"],
-          CLAIMS_CWD,
-        );
-      }
-    }
-  }
-
-  return out;
-}
-
-// The example's writer holding the recorded cwd against the claim, for the span of the spy.
-function claimingStore() {
-  const { session } = exampleHarness;
-  const write = session.write.bind(session);
-
-  return spyOn(session, "write").mockImplementation(async (document, profile, target) => {
-    const refused = refusalOf("example", document.trajectory, (reduced) => [
-      ...exampleWalk({ ...document, trajectory: reduced }, target),
-      ...refusingCwd(reduced, target.workspace),
-    ]);
-    if (refused !== undefined) throw refused;
-
-    return write(document, profile, target);
-  });
-}
-
-// The fresh member with the claim recorded as its cwd, as a file.
-async function claimingAtif(): Promise<string> {
-  const path = join(fx.work, "claiming.atif.jsonl");
-  const recorded = withRecordedCwd((await readAtifFile(fx.atif("fresh"))).document, CLAIM);
-  await writeFile(path, atifText(recorded));
-
-  return path;
-}
-
-const KEPT_IN_TREE =
-  "a live run under none, which shows no tree at the recorded cwd, runs in the sandbox's own tree: " +
-  "a store that claims the cwd refuses it naming the fence and the path; dropUnsupported drops and lists it as to does; " +
-  "a trajectory recording no cwd asks the fence for nothing";
+const REFUSED_UNDER_NONE =
+  "a live run under none, which shows no tree at the recorded cwd, is refused by name before any write, dropUnsupported or not; " +
+  "a trajectory recording no cwd asks the fence for nothing; a directory the caller names is the claim, refused the same way";
 
 test(
-  KEPT_IN_TREE,
+  REFUSED_UNDER_NONE,
   async () => {
-    const atif = await claimingAtif();
-    using store = claimingStore();
+    const atif = await claimingAtif(fx.atif("fresh"), fx.work);
+    using write = spyOn(exampleHarness.session, "write");
     const notices: string[] = [];
     const inputs = {
       harness: example,
@@ -661,74 +608,69 @@ test(
       isolate: "none" as const,
       notice: (line: string) => notices.push(line),
     };
-    const note = `the none fence leaves the workspace in the sandbox's own tree, not at ${CLAIM}: ${NONE_UNPLACED}`;
-    const kept = (at: string) =>
-      `${NONE_NOTICE}; the workspace stays in the sandbox's own tree, not at ${at}: ${NONE_UNPLACED}`;
+    const refused = (at: string) =>
+      `--isolate none: ${NONE_UNPLACED}, so it shows no tree at ${at}`;
 
-    const refusal = request(inputs);
-    await expect(refusal).rejects.toBeInstanceOf(UnsupportedFieldsError);
-    await expect(refusal).rejects.toMatchObject({
-      fields: [
-        { path: expect.stringMatching(/^environments/), why: expect.stringContaining(`; ${note}`) },
-      ],
-    });
-    expect(notices).toEqual([kept(CLAIM)]);
+    await expect(request(inputs)).rejects.toThrow(refused(CLAIM));
+    await expect(request({ ...inputs, dropUnsupported: true })).rejects.toThrow(refused(CLAIM));
+    expect(write).not.toHaveBeenCalled();
+    expect(notices).toEqual([]);
 
-    const dropped = await request({ ...inputs, dropUnsupported: true });
-    expect(dropped.dropped).toHaveLength(1);
-    expect(dropped.dropped[0]?.path).toMatch(/^environments/);
-    expect(dropped.dropped[0]?.why).not.toContain("fence");
-    expect(store).toHaveBeenCalled();
-
-    // A field the store refuses with the workspace at the claim too is not the fence's doing: with the example's
-    // walk made to refuse the recorded cwd under any workspace, the refusal keeps its own reason alone.
-    using walk = spyOn(exampleHarness.session, "walk").mockImplementation((document) =>
-      refusingCwd(document.trajectory, "/nowhere/else"),
-    );
-    const unconditional = request(inputs);
-    await expect(unconditional).rejects.toBeInstanceOf(UnsupportedFieldsError);
-    await expect(unconditional).rejects.toMatchObject({
-      fields: [
-        { path: expect.stringMatching(/^environments/), why: expect.not.stringContaining("fence") },
-      ],
-    });
-    walk.mockRestore();
-
-    notices.length = 0;
     const plain = await request({ ...inputs, atif: fx.atif("fresh") });
     expect(plain.dropped).toEqual([]);
+    expect(write).toHaveBeenCalledTimes(1);
     expect(notices).toEqual([NONE_NOTICE]);
 
     // A directory the caller names is the claim when nothing is recorded, so the fence is asked for it.
     notices.length = 0;
     const named = join(fx.work, "named-workspace");
     await mkdir(named, { recursive: true });
-    const given = await request({ ...inputs, atif: fx.atif("fresh"), workspace: named });
-    expect(given.dropped).toEqual([]);
-    expect(notices).toEqual([kept(await realpath(named))]);
+    await expect(request({ ...inputs, atif: fx.atif("fresh"), workspace: named })).rejects.toThrow(
+      refused(await realpath(named)),
+    );
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(notices).toEqual([]);
   },
   BUILD_CAP,
 );
 
 const AT_THE_RECORDED_CWD =
-  "through the fence auto picks here, the live run has its workspace at the recorded cwd: a store that claims the cwd refuses nothing, the check is empty, and the notice names the claim";
+  "through the fence auto picks here, the live run has its workspace at the recorded cwd (every session write targets it, the check is empty, and the notice names the claim), " +
+  "or the check is refused naming every fence's reason, the refusal carrying each backend's failure as measured, before any write";
 
-test.skipIf(!PLACED)(
-  `${AT_THE_RECORDED_CWD}${CLAIMING.skipped}`,
+test(
+  AT_THE_RECORDED_CWD,
   async () => {
-    const atif = await claimingAtif();
-    using _store = claimingStore();
+    const atif = await claimingAtif(fx.atif("fresh"), fx.work);
+    const CLAIMING = await measuredClaim(CLAIM, await exampleBinary());
+    using write = spyOn(exampleHarness.session, "write");
     const notices: string[] = [];
 
-    const checked = await requestCheck({
+    const checking = requestCheck({
       harness: example,
       atif,
       turn: TURN,
       notice: (line) => notices.push(line),
     });
+    if (!CLAIMING.placed) {
+      await expect(checking).rejects.toBeInstanceOf(NoFenceError);
+      await expect(checking).rejects.toThrow(`no fence shows the workspace at ${CLAIM}: `);
+      await expect(checking).rejects.toMatchObject({
+        at: CLAIM,
+        probes: failedAs(CLAIMING.probes),
+      });
+      expect(write).not.toHaveBeenCalled();
+      expect(notices.some((line) => line.startsWith("isolate: "))).toBe(false);
+      return;
+    }
 
+    const checked = await checking;
     expect(checked.dropped).toEqual([]);
     expect(checked.entries).toEqual([]);
+    expect(write).toHaveBeenCalled();
+    expect(write.mock.calls.map(([, , target]) => target.workspace)).toEqual(
+      write.mock.calls.map(() => CLAIM),
+    );
     expect(notices).toContain(
       `isolate: ${CLAIMING.fence} (${CLAIMING.tool}), the workspace at ${CLAIM}`,
     );

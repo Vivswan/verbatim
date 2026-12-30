@@ -37,8 +37,9 @@ import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
-import { builtProfile, exampleProfile } from "../../helpers/profile/example.ts";
+import { builtProfile, exampleBinary, exampleProfile } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import { CLAIM, claimingAtif, measuredClaim } from "../../sandbox/process/fixtures.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 import { fixture, nestedRootFile } from "./commands.ts";
 
@@ -309,16 +310,24 @@ test("--date takes a calendar day, a leap day included; the example's prompt car
   expect(dated.stdout).toBe(undated.stdout);
 });
 
-test("--check with a workspace holding an AGENTS.md derives against the placement the live turn ran in", async () => {
+// The claim is the trajectory's recorded cwd, a path every host's planner accepts, so where the scratch sits (a
+// TMPDIR under /dev, say, which the planner refuses as a claim) decides nothing; the workspace supplies the files.
+const AT_THE_RECORDED_CWD =
+  "--check on a trajectory recording a cwd, with a workspace holding an AGENTS.md: the live turn runs with the workspace at the recorded cwd and the check is empty, " +
+  "or is refused naming the cwd and every fence's failure; the derivation reads the AGENTS.md either way";
+
+test(AT_THE_RECORDED_CWD, async () => {
   const workspace = join(fx.work, "agents-workspace");
   await mkdir(workspace, { recursive: true });
   await writeFile(join(workspace, "AGENTS.md"), "Answer in one line.\n");
+  const atif = await claimingAtif(fx.atif("fresh"), fx.work);
+  const claiming = await measuredClaim(CLAIM, await exampleBinary());
 
   const check = await verbatim(
     "request",
     "example",
     "--atif",
-    fx.atif("fresh"),
+    atif,
     "--turn",
     "Next.",
     "--workspace",
@@ -329,7 +338,7 @@ test("--check with a workspace holding an AGENTS.md derives against the placemen
     "request",
     "example",
     "--atif",
-    fx.atif("fresh"),
+    atif,
     "--turn",
     "Next.",
     "--workspace",
@@ -338,8 +347,22 @@ test("--check with a workspace holding an AGENTS.md derives against the placemen
     "wire",
   );
 
-  expect(check).toMatchObject({ code: 0, stdout: "" });
   expect(JSON.parse(derived.stdout).system).toContain("Answer in one line.");
+  if (!claiming.placed) {
+    expect(check.code).toBe(2);
+    expect(check.stderr).toContain(`no fence shows the workspace at ${CLAIM}: `);
+    // Every backend's failure, named in the pick's order.
+    const named = claiming.probes.map(({ fence, tool }) =>
+      check.stderr.indexOf(`${fence} (${tool}): `),
+    );
+    expect(named.every((index, position) => index > (named[position - 1] ?? -1))).toBe(true);
+    return;
+  }
+
+  expect(check).toMatchObject({ code: 0, stdout: "" });
+  expect(check.stderr).toContain(
+    `isolate: ${claiming.fence} (${claiming.tool}), the workspace at ${CLAIM}`,
+  );
 });
 
 test("--home fills the home slot as given, and without it the harness home sits where the plug-in lays it under --os-home", async () => {

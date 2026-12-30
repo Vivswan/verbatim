@@ -13,31 +13,64 @@
 // inside a nested user namespace that keeps the uid and loopback and holds no capability over these mounts, so it
 // cannot lift the cover.
 
-import type { FenceBackend, FencedProgram, RootPlan } from "../select/records.ts";
+import {
+  CONTROL_FAILED,
+  type FailureKind,
+  type FenceBackend,
+  type FencedProgram,
+  type RootPlan,
+} from "../select/records.ts";
 import { hostCommand, toolAbsent } from "../select/util.ts";
 
 const TOOL = "unshare";
 const LOOPBACK_TOOL = "ip";
 const NAMESPACES = ["--user", "--map-current-user", "--keep-caps", "--net"];
 const MOUNT_NAMESPACE = ["--mount", "--propagation", "unchanged"];
-const RAISE_LOOPBACK_THEN_EXEC = 'ip link set lo up && exec "$0" "$@"';
+// Loopback raised, then the program; ip's failure is the control's own, never a refusal of the fence's.
+const RAISE_LOOPBACK_THEN_EXEC = `ip link set lo up || exit ${CONTROL_FAILED}; exec "$0" "$@"`;
+// The programs the prelude runs beyond sh's builtins, each looked up before any step, so a missing one exits 127
+// by name and no mount is attempted without the means to undo it.
+const PRELUDE_PROGRAMS = [
+  "mkdir",
+  "dirname",
+  "rmdir",
+  "mount",
+  "umount",
+  "mountpoint",
+  "ip",
+  "unshare",
+];
 
-/** The prelude a plan runs: the entry, the tree, the claim, the scratch, then the counted rebinds as source and path pairs, each taken off the front, then the program. */
+/**
+ * The prelude a plan runs: the entry, the tree, the claim, the scratch, then the counted rebinds as source and
+ * path pairs, each taken off the front, then the program. Its exit names the step that failed: 127 a program it
+ * could not find, 32 a mount the kernel refused (util-linux's mount failure, the one status passed through), the
+ * nested unshare's own 1, and `CONTROL_FAILED` for anything else, a step of its own included.
+ */
 export const PLACE_THEN_EXEC = [
   "entry=$1 tree=$2 at=$3 stage=$4 n=$5",
   "shift 5",
-  'mkdir -p "$stage" && mount --rbind / "$stage" && cd "$stage" && mount -t tmpfs tmpfs "$entry" || exit 1',
+  `for p in ${PRELUDE_PROGRAMS.join(" ")}; do command -v "$p" >/dev/null || { echo "$p: not found" >&2; exit 127; }; done`,
+  `mnt() { mount "$@" && return 0; [ "$?" -eq 32 ] && exit 32; exit ${CONTROL_FAILED}; }`,
+  `mkdir -p "$stage" || exit ${CONTROL_FAILED}`,
+  'mnt --rbind / "$stage"',
+  `cd "$stage" || exit ${CONTROL_FAILED}`,
+  'mnt -t tmpfs tmpfs "$entry"',
   "k=0",
   'while [ "$k" -lt "$n" ]; do',
   "  src=$1 dst=$2",
   "  shift 2",
-  '  if [ -d ".$src" ]; then mkdir -p "$dst"; else mkdir -p "$(dirname "$dst")" && : > "$dst"; fi || exit 1',
-  '  mount --rbind ".$src" "$dst" || exit 1',
+  `  if [ -d ".$src" ]; then mkdir -p "$dst"; else mkdir -p "$(dirname "$dst")" && : > "$dst"; fi || exit ${CONTROL_FAILED}`,
+  '  mnt --rbind ".$src" "$dst"',
   "  k=$((k + 1))",
   "done",
-  'mkdir -p "$at" && mount --rbind ".$tree" "$at" && cd "$at" || exit 1',
-  'if mountpoint -q "$stage"; then umount -l "$stage" && rmdir "$stage" || exit 1; fi',
-  'ip link set lo up && exec unshare --user --map-current-user "$0" "$@"',
+  `mkdir -p "$at" || exit ${CONTROL_FAILED}`,
+  'mnt --rbind ".$tree" "$at"',
+  `cd "$at" || exit ${CONTROL_FAILED}`,
+  'mountpoint -q "$stage"; m=$?',
+  `if [ "$m" -eq 0 ]; then umount -l "$stage" && rmdir "$stage" || exit ${CONTROL_FAILED}; elif [ "$m" -ne 32 ]; then exit ${CONTROL_FAILED}; fi`,
+  `ip link set lo up || exit ${CONTROL_FAILED}`,
+  'exec unshare --user --map-current-user "$0" "$@"',
 ].join("\n");
 
 function absent(): string | undefined {
@@ -64,6 +97,17 @@ function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
   ];
 }
 
+// How a control's exit reads under unshare: unshare's own failure, a namespace, a propagation, or a uid map the
+// kernel refused, is 1, and util-linux's mount failure 32, the one status the prelude passes through; sh's 127 is
+// a program it could not find, which the prelude names; every other failure, ip's and umount's included, is the
+// prelude's or the control's own, CONTROL_FAILED.
+function exited(code: number): FailureKind {
+  if (code === 127) return "absent";
+  if (code === 1 || code === 32) return "refused";
+
+  return "broken";
+}
+
 function wrap(program: FencedProgram): readonly string[] {
   if (program.plan !== undefined) return placing(program.plan, program);
 
@@ -83,4 +127,5 @@ export const unshare: FenceBackend = {
   tool: TOOL,
   absent,
   wrap,
+  exited,
 };

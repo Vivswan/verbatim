@@ -1,6 +1,6 @@
 // The temp tree a run lives in: a temp root holding the OS home, the harness home the plug-in lays under it, the
 // OS home's config dir, and the workspace's tree, with the placement files laid in. The workspace the plug-in is
-// told is the path the run claims when the fence shows the tree there, so a path derived from it (a memory file
+// told is the path the run claims, which the fence shows the tree at, so a path derived from it (a memory file
 // under its slug) is laid for that path. Disposed whole, and removed too when laying fails.
 
 import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -93,7 +93,7 @@ async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void>
  * @param layout - whether the harness home is the plug-in's default under the OS home or a directory apart
  * @param homeUnder - the plug-in's rule for the harness home under an OS home
  * @param files - the entries to lay, given the placement as the run has it
- * @param claim - the path the run claims as the workspace, when the fence shows the tree there
+ * @param claim - the path the run claims as the workspace, which the fence shows the tree at; absent, the tree itself
  * @throws {Error} a default harness home is not under the OS home, a placement file's path escapes its root, or the
  *   tree could not be written; nothing is left behind
  */

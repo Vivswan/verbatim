@@ -64,7 +64,7 @@ export interface SandboxOptions {
   /** The fence to run through, or the first that works here. */
   readonly fence: FenceChoice;
 
-  /** The path the session claims as its cwd, which the fence shows the laid workspace at; absent, the workspace sits at its own path under the temp root. */
+  /** The path the session claims as its cwd, which the fence shows the laid workspace at, the open refusing where none can; absent, the workspace sits at its own path under the temp root. */
   readonly workspaceAt?: string;
 
   /** Where a notice goes: the fence picked when none was named, or the real network left reachable. */
@@ -74,7 +74,7 @@ export interface SandboxOptions {
 /**
  * The temp tree a sandbox owns: one root, removed whole when the sandbox is disposed, holding the placement's
  * three roots. The workspace's files are laid at `tree`, under the root; `workspace` is the path the harness has
- * them at, the claim when the fence shows the tree there, else the tree itself.
+ * them at, the claim when the run made one, else the tree itself.
  */
 export interface SandboxPaths extends Placement {
   /** The canonical mkdtemp root everything below is under. */

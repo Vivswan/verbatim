@@ -5,7 +5,7 @@
 // tmpfs, never on this host. `--cap-drop ALL` takes every capability from the program, a UID 0 caller's included,
 // which bwrap would otherwise let it keep, so the cover stays.
 
-import type { FenceBackend, FencedProgram, RootPlan } from "../select/records.ts";
+import type { FailureKind, FenceBackend, FencedProgram, RootPlan } from "../select/records.ts";
 import { hostCommand, toolAbsent } from "../select/util.ts";
 
 const TOOL = "bwrap";
@@ -43,10 +43,18 @@ function wrap(program: FencedProgram): readonly string[] {
   ];
 }
 
+// How a control's exit reads under bwrap: bwrap exits 1 for a failure of its own setup, a namespace or a mount the
+// kernel refused under these fixed flags, the one program it runs being the interpreter running verbatim; the
+// control's own failures carry CONTROL_FAILED.
+function exited(code: number): FailureKind {
+  return code === 1 ? "refused" : "broken";
+}
+
 /** The bwrap backend. */
 export const bwrap: FenceBackend = {
   name: "bwrap",
   tool: TOOL,
   absent: () => toolAbsent(TOOL),
   wrap,
+  exited,
 };

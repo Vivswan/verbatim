@@ -55,12 +55,24 @@ export const BINDINGS: Readonly<Record<Fence, Binding>> = {
   none: "none",
 };
 
-/** One backend: the tool it is made with, the reason it cannot be tried here, and the argv that runs a program inside it. */
+/** The exit code a control's own step ends with (the prelude's, the script's), apart from a fence tool's own 1 and util-linux's 32, so the pick tells a broken control from a refused one. */
+export const CONTROL_FAILED = 70;
+
+/**
+ * Why a backend failed its probe here: `absent`, nothing to run (its tool off PATH, its image not inspectable, a
+ * program its wrapper could not find); `refused`, the kernel refused a control a namespace or a mount, by the fence
+ * tool's own exit; `no-plan`, the claim has no plan under it on this host; `broken`, a control could not start,
+ * failed a step of its own, wrote no reading, or stood elsewhere: a defect to investigate.
+ */
+export type FailureKind = "absent" | "refused" | "no-plan" | "broken";
+
+/** One backend: the tool it is made with, the reason it cannot be tried here, the argv that runs a program inside it, and how a control's non-zero exit reads under it. */
 export interface FenceBackend {
   readonly name: Fence;
   readonly tool: string;
   absent(): string | undefined;
   wrap(program: FencedProgram): readonly string[];
+  exited(code: number): FailureKind;
 }
 
 /** What the outbound connection showed: no route, an answering host, or nothing conclusive. */
@@ -78,19 +90,19 @@ export interface NetworkCheck {
   readonly outbound: OutboundProbe;
 }
 
-/** A backend that passed its network control here; `unplaced` is why its placement control did not pass, when a run asked for one. */
+/** A backend that passed every control asked of it here: the network control, and the placement control when a run claimed a path. */
 export interface WorkingFence {
   readonly fence: Fence;
   readonly tool: string;
   readonly works: true;
-  readonly unplaced?: string;
 }
 
-/** A backend that is absent or failed its control here, and why. */
+/** A backend that is absent or failed a control here: why, in kind and in words. */
 export interface FailedFence {
   readonly fence: Fence;
   readonly tool: string;
   readonly works: false;
+  readonly kind: FailureKind;
   readonly reason: string;
 }
 
@@ -103,25 +115,26 @@ export interface Placing {
   mounts(root: string): FenceMounts;
 }
 
-/** The fence shows the laid tree at the claim. */
-export interface Placed {
-  readonly at: string;
-  readonly placed: true;
-}
-
-/** The fence cannot show the laid tree at the claim, and why; the run stays in the sandbox's own tree. */
-export interface Unplaced {
-  readonly at: string;
-  readonly placed: false;
-  readonly reason: string;
-}
-
-/** How the pick answered a run's claim. */
-export type PlacingOutcome = Placed | Unplaced;
-
-/** What a pick settled on: the backend to run through, every probe that led there, and its answer to the claim when a run made one. */
+/** What a pick settled on: the backend to run through, which shows the laid tree at the claim when a run made one, and every probe that led there. */
 export interface PickedFence {
   readonly backend: FenceBackend;
   readonly probes: readonly FenceProbe[];
-  readonly placing?: PlacingOutcome;
+}
+
+/** How a search of the backends ended: the first passing every control, with every probe on the way; or none, every probe failed. */
+export type FirstWorking =
+  | { readonly working: FenceBackend; readonly probes: readonly FenceProbe[] }
+  | { readonly working: undefined; readonly probes: readonly FailedFence[] };
+
+/** The refusal of a claim no fence shows a tree at: the claim, and every backend's probe behind the message, each failed. */
+export class NoFenceError extends Error {
+  readonly at: string;
+  readonly probes: readonly FailedFence[];
+
+  constructor(message: string, at: string, probes: readonly FailedFence[]) {
+    super(message);
+    this.name = "NoFenceError";
+    this.at = at;
+    this.probes = probes;
+  }
 }

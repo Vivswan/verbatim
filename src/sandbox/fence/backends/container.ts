@@ -9,8 +9,15 @@
 // The image is the container's root, so a plan is the tree bound at the claim and the program started there: the
 // runtime makes the mount point in that root, and nothing of the host's tree stands at the claim's ancestors.
 
+import { stringify } from "csv-stringify/sync";
 import { execa, execaSync } from "execa";
-import type { FenceBackend, FencedProgram, FenceMounts, RootPlan } from "../select/records.ts";
+import type {
+  FailureKind,
+  FenceBackend,
+  FencedProgram,
+  FenceMounts,
+  RootPlan,
+} from "../select/records.ts";
 import { toolAbsent } from "../select/util.ts";
 
 /** The image the container backends run; it must already be present, since the fence pulls nothing. */
@@ -52,17 +59,13 @@ const PODMAN: Runtime = {
   userFlags: () => ["--userns=keep-id"],
 };
 
-// A --mount value is one CSV record: a field holding a comma, a quote, or a line break is quoted, its quotes
-// doubled, as the runtimes' CSV readers expect; a claim is a path the trajectory spells, so its field may hold any.
-function csvField(text: string): string {
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
+// A --mount value is one CSV record to the runtimes' readers, and a claim is a path the trajectory spells, so a
+// field may hold a comma, a quote, or a line break: csv-stringify quotes such a field and doubles its quotes.
 function bind(source: string, target: string, readOnly: boolean): readonly string[] {
   const fields = ["type=bind", `source=${source}`, `target=${target}`];
   if (readOnly) fields.push("readonly");
 
-  return ["--mount", fields.map(csvField).join(",")];
+  return ["--mount", stringify([fields], { eof: false })];
 }
 
 function bindFlags(mounts: FenceMounts): readonly string[] {
@@ -86,11 +89,18 @@ function imageAbsent(tool: string): string | undefined {
   return `image ${CONTAINER_IMAGE} not inspectable under ${tool} (exit ${inspected.exitCode ?? "none"})`;
 }
 
+// How a control's exit reads under a runtime: its 127 is the image lacking the interpreter; its 125, the runtime's
+// own error, and 126 are nothing the kernel refused the control, so they are a defect to investigate.
+function exited(code: number): FailureKind {
+  return code === 127 ? "absent" : "broken";
+}
+
 function backendOn(runtime: Runtime): FenceBackend {
   return {
     name: "container",
     tool: runtime.tool,
     absent: () => toolAbsent(runtime.tool) ?? imageAbsent(runtime.tool),
+    exited,
     wrap: (program: FencedProgram) => [
       runtime.tool,
       "run",

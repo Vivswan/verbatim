@@ -46,8 +46,8 @@ import { laidText } from "../../../src/profile/probe/runner/records.ts";
 import type { Fence } from "../../../src/profile/store/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readLog } from "../../../src/recorder/log.ts";
-import { NONE_NOTICE, NONE_UNPLACED } from "../../../src/sandbox/fence/backends/none.ts";
-import type { FenceChoice } from "../../../src/sandbox/fence/select/records.ts";
+import { NONE_UNPLACED } from "../../../src/sandbox/fence/backends/none.ts";
+import { type FenceChoice, NoFenceError } from "../../../src/sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../src/sandbox/process/home.ts";
 import type { SandboxOptions } from "../../../src/sandbox/process/records.ts";
 import {
@@ -69,8 +69,9 @@ import {
 } from "../../harnesses/example/harness/fixtures.ts";
 import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { type TmpdirScope, tmpdirScope, withVariable } from "../../helpers/host/env.ts";
+import { exampleBinary } from "../../helpers/profile/example.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
-import { CLAIM, measuredClaim } from "./fixtures.ts";
+import { CLAIM, failedAs, measuredClaim } from "./fixtures.ts";
 
 // Most tests run the example as the sandbox's process, so the file runs under the sandbox cap.
 setDefaultTimeout(SANDBOX_CAP);
@@ -78,7 +79,7 @@ setDefaultTimeout(SANDBOX_CAP);
 const HELLO: Turn = { type: "user", text: "--hello: say hello." };
 const NOTES_QUESTION: Turn = { type: "user", text: "What does notes.txt say?" };
 const COMPACT: Turn = { type: "compact" };
-const BINARY = (await example.launch.binary()) ?? { path: "", version: EXAMPLE_VERSION };
+const BINARY = await exampleBinary();
 const FILES = (placement: Placement) =>
   probe.flatMap((suite) => suite.files(placement)).map(laidText);
 const PROFILE = exampleProfile();
@@ -469,38 +470,45 @@ test.skipIf(INSIDE_PACKAGE)(
   },
 );
 
-// A run that claims a path for its workspace: under none the sandbox says the claim did not hold and runs in its
-// own tree; under a fence passing the placement control the script's cwd is the claim and holds the laid files,
-// the host having nothing there; under one failing it, the reason is on record and the run goes on in the tree.
-// The fence auto picks here is measured once, so each case runs or skips by that measurement, never by a guess.
-const CLAIMING = await measuredClaim(CLAIM, BINARY);
-const PLACED = CLAIMING.placed;
-
-test("under none, a claimed workspace stays in the sandbox's own tree: the outcome and the notice say why, the paths agree, and the run goes on there", async () => {
+// A run that claims a path for its workspace: under none the open refuses by name, since none shows no tree at
+// another path; through the fence auto picks here, the script's cwd is the claim and holds the laid files, the host
+// having nothing there, or the open refuses naming every fence's reason, each failure as the host gave it, nothing
+// made. The case under auto measures the fence once, so it runs the branch that measurement names, never a guess,
+// and neither case skips.
+test("under none, a claimed workspace is refused by name before any tree is made, with no notice and nothing left behind", async () => {
+  using tmp = tmpdirScope("verbatim-run-test-");
   const notices: string[] = [];
-  await using sandbox = await openSandbox({ ...options("none", notices), workspaceAt: CLAIM });
 
-  expect(sandbox.placing).toEqual({ at: CLAIM, placed: false, reason: NONE_UNPLACED });
-  expect(sandbox.workspace).toBe(sandbox.tree);
-  expect(notices).toEqual([
-    `${NONE_NOTICE}; the workspace stays in the sandbox's own tree, not at ${CLAIM}: ${NONE_UNPLACED}`,
-  ]);
-  const sessionId = await seeded(sandbox);
-  const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
-  expect(run.exitCode).toBe(0);
-  const [request] = await scriptedRequests(run.requestsLog);
-  expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
+  await expect(openSandbox({ ...options("none", notices), workspaceAt: CLAIM })).rejects.toThrow(
+    `--isolate none: ${NONE_UNPLACED}, so it shows no tree at ${CLAIM}`,
+  );
+  expect(notices).toEqual([]);
+  expect(tmp.leftovers()).toEqual([]);
 });
 
-const SHOWN_AT_CLAIM =
-  "through the fence auto picks here, a claimed workspace is shown at the claim: the script reads the laid files at its cwd there, the request derives for that placement, and the host is left as it was";
+const CLAIMED =
+  "through the fence auto picks here, a claimed workspace is shown at the claim (the script reads the laid files at its cwd there, the request derives for that placement, the host is left as it was), " +
+  "or the open is refused naming every fence's reason, the refusal carrying each backend's failure as measured, with no notice and nothing left behind";
 
-test.skipIf(!PLACED)(`${SHOWN_AT_CLAIM}${CLAIMING.skipped}`, async () => {
+test(CLAIMED, async () => {
+  const CLAIMING = await measuredClaim(CLAIM, BINARY);
+  if (!CLAIMING.placed) {
+    using tmp = tmpdirScope("verbatim-run-test-");
+    const notices: string[] = [];
+
+    const opening = openSandbox({ ...options("auto", notices), workspaceAt: CLAIM });
+    await expect(opening).rejects.toBeInstanceOf(NoFenceError);
+    await expect(opening).rejects.toThrow(`no fence shows the workspace at ${CLAIM}: `);
+    await expect(opening).rejects.toMatchObject({ at: CLAIM, probes: failedAs(CLAIMING.probes) });
+    expect(notices).toEqual([]);
+    expect(tmp.leftovers()).toEqual([]);
+    return;
+  }
+
   const stood = existsSync(CLAIM);
   const notices: string[] = [];
   await using sandbox = await openSandbox({ ...options("auto", notices), workspaceAt: CLAIM });
 
-  expect(sandbox.placing).toEqual({ at: CLAIM, placed: true });
   expect(sandbox.workspace).toBe(CLAIM);
   expect(sandbox.tree).toBe(join(sandbox.root, "workspace"));
   expect(notices).toEqual([
@@ -526,29 +534,4 @@ test.skipIf(!PLACED)(`${SHOWN_AT_CLAIM}${CLAIMING.skipped}`, async () => {
   const steps = (await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps ?? [];
   expect(steps[1]?.actions?.[0]?.output).toEqual([{ type: "text", text: "Milk, eggs, bread.\n" }]);
   expect(existsSync(CLAIM)).toBe(stood);
-});
-
-const KEPT_IN_TREE =
-  "through the fence auto picks here, which shows no tree at the claim, the run stays in the sandbox's own tree with the reason on record";
-const SKIP_KEPT =
-  PLACED || CLAIMING.fence === "none"
-    ? ` (skipped: ${PLACED ? "the fence shows the tree at the claim" : "no fence works here"})`
-    : "";
-
-test.skipIf(PLACED || CLAIMING.fence === "none")(`${KEPT_IN_TREE}${SKIP_KEPT}`, async () => {
-  const notices: string[] = [];
-  await using sandbox = await openSandbox({ ...options("auto", notices), workspaceAt: CLAIM });
-
-  expect(sandbox.placing).toMatchObject({ at: CLAIM, placed: false });
-  expect(sandbox.placing?.placed === false && sandbox.placing.reason !== "").toBe(true);
-  expect(sandbox.workspace).toBe(sandbox.tree);
-  expect(notices[0]).toContain(
-    `; the workspace stays in the sandbox's own tree, not at ${CLAIM}: `,
-  );
-  const sessionId = await seeded(sandbox);
-  const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
-  expect(run.stderr).toBe("");
-  expect(run.exitCode).toBe(0);
-  const [request] = await scriptedRequests(run.requestsLog);
-  expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
 });

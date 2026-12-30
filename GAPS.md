@@ -24,9 +24,11 @@ A single row or field a store spells as one string (a JSON Lines row, a JSON col
 
 A claude-code message is bounded by the canonical JSON of one block and by the one text its system pieces join into, each refused by name with the limit where it is spelled, since no probe has drawn one.
 
-Across harnesses, a fence that cannot show the laid tree at the trajectory's recorded cwd says so in the `isolate:` notice (the fence, the path, the reason), and the live run has the sandbox's own tree as its cwd; `request --check` derives in that placement, so every slot and path follows the tree and the notice is informational (antigravity 1.6.5 and claude-code 2.1.353 under an unshare that places no claim).
+Across harnesses, a live run whose session claims a cwd needs a fence that can bind the laid workspace at that path: bwrap and `unshare` need a host that lets them mount inside a new mount namespace (`unshare` from an unprivileged user namespace), docker needs its daemon, docker and podman the image; where none can, `request --live` and `--check` refuse by name, never running in another tree.
 
-Across harnesses, a store that holds the recorded cwd against the session's claim (claude-code's environment attachment) refuses it under such a fence with the notice's reason, or drops and lists it under `--drop-unsupported`, and the check is then exact; a store that writes the placement's workspace (antigravity's) refuses nothing and is exact as it is.
+In a pod under the containerd default AppArmor profile, which carries `deny mount`, the `unshare` fence's `open_tree` succeeds and `move_mount` returns EACCES, which util-linux prints as `bind / failed`; the refusal quotes that line, spelled in the C locale on every host.
+
+The pick reads a refusal off a fence tool's own exit alone: under `unshare`, unshare's 1 (a namespace the kernel refused) and mount's 32 (a mount it refused), with 127 a program not found and 70 a step of the prelude's or the control's own; bwrap's 1 covers any fatal setup error of its own, so under bwrap the refusal carries bwrap's line.
 
 Across harnesses, a path reaches the kernel as spelled: the staged sibling and the blobs/ tree stand beside the document by its spelling, last component replaced (src/shared/fs.ts), so a `..` after a linked directory or a name outside UTF-8 lands where the kernel puts the document; the temp root sits under the OS temp directory as realpathSync.native resolves it, and one whose resolved name is outside UTF-8 is refused.
 

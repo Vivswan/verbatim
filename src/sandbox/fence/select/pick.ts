@@ -1,9 +1,9 @@
 // Which fence a run goes through. A named backend is probed and refused when its network control fails; `auto`
 // takes the first of bwrap, unshare, the container runtimes whose control passes, else none with a notice naming
 // each failure. The controls are the shipped scripts run inside the backend, never the backend's own word. A run
-// that claims a path asks a second control of each backend, that it shows a tree at that path: `auto` then prefers
-// a backend passing both, else the first passing the network control alone, the run staying in the sandbox's own
-// tree with a notice saying why; a named backend passing the network control alone is taken the same way.
+// that claims a path asks a second control of each backend, that it shows a tree at that path, and a backend
+// failing it fails its probe: `auto` takes the first passing both, and with none left the run is refused naming
+// every backend's reason, never run in another tree; none shows no tree at a claim, so a claim under it is refused.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,38 +27,51 @@ import { parsePlacementReading, placementMismatch } from "../control/placement.t
 import { onOneLine, planFor, treesFor } from "./plan.ts";
 import {
   BINDINGS,
+  type FailedFence,
+  type FailureKind,
   type FenceBackend,
   type FenceChoice,
   type FenceProbe,
+  type FirstWorking,
+  NoFenceError,
   type PickedFence,
   type Placing,
-  type PlacingOutcome,
-  type WorkingFence,
 } from "./records.ts";
 
-const AUTO_ORDER: readonly FenceBackend[] = [bwrap, unshare, ...containers];
+/** The backends `auto` tries, in order: bwrap, unshare, then the container runtimes. */
+export const AUTO_ORDER: readonly FenceBackend[] = [bwrap, unshare, ...containers];
 const PLACEMENT_PREFIX = "verbatim-placement-";
 const TREE_DIR = "tree";
 const MARKER_FILE = "marker";
 const MARKER_TEXT = "placed\n";
 
-function failed(backend: FenceBackend, reason: string): FenceProbe {
-  return { fence: backend.name, tool: backend.tool, works: false, reason };
+interface Failure {
+  readonly kind: FailureKind;
+  readonly reason: string;
 }
 
-function reasons(probes: readonly FenceProbe[]): string {
-  return probes
-    .flatMap((probe) => (probe.works ? [] : [`${probe.fence} (${probe.tool}): ${probe.reason}`]))
-    .join("; ");
+function failed(backend: FenceBackend, kind: FailureKind, reason: string): FailedFence {
+  return { fence: backend.name, tool: backend.tool, works: false, kind, reason };
 }
 
-// Why a backend shows no tree at the claim, or nothing when its placement control passed. A fence that binds
-// nothing is refused by that; one binding over the host's tree needs the claim's entry to stand there; the rest is
-// the control's word, run over a scratch root laid like a run's, since the plan binds the root back under the entry
-// and the run reads its input under it. A control that cannot start is a refusal with the reason, never a throw.
-async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<string | undefined> {
+function reasons(probes: readonly FailedFence[]): string {
+  return probes.map((probe) => `${probe.fence} (${probe.tool}): ${probe.reason}`).join("; ");
+}
+
+// A control's diagnostic comes back in the refusal, and GAPS names util-linux's `bind / failed`, so the controls
+// run in the C locale on every host; a run through the fence keeps the caller's environment.
+function controlEnv(): Readonly<Record<string, string | undefined>> {
+  return { ...process.env, LC_ALL: "C" };
+}
+
+// Why a backend shows no tree at the claim, in kind and in words, or nothing when its placement control passed. A
+// fence that binds nothing has no plan; one binding over the host's tree needs the claim's entry to stand there; the
+// rest is the control's word, run over a scratch root laid like a run's, since the plan binds the root back under
+// the entry and the run reads its input under it. A control that cannot start is a failure with the reason, never a
+// throw.
+async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Failure | undefined> {
   const binding = BINDINGS[backend.name];
-  if (binding === "none") return NONE_UNPLACED;
+  if (binding === "none") return { kind: "no-plan", reason: NONE_UNPLACED };
 
   using scratch = tempRoot(PLACEMENT_PREFIX);
   const tree = join(scratch.path, TREE_DIR);
@@ -72,13 +85,22 @@ async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<stri
     root: scratch.path,
     ...treesFor(backend.name, mounts),
   });
-  if ("refused" in planned) return planned.refused;
+  if ("refused" in planned) return { kind: "no-plan", reason: planned.refused };
   if (binding === "host") {
     const entry = planned.entry;
     try {
-      if (!isPresent(entry)) return `its top-level entry ${entry} does not exist on this host`;
+      if (!isPresent(entry)) {
+        return {
+          kind: "no-plan",
+          reason: `its top-level entry ${entry} does not exist on this host`,
+        };
+      }
     } catch (error) {
-      return `its top-level entry ${entry} cannot be looked up on this host: ${messageOf(error)}`;
+      const detail = messageOf(error);
+      return {
+        kind: "broken",
+        reason: `its top-level entry ${entry} cannot be looked up on this host: ${detail}`,
+      };
     }
   }
 
@@ -91,31 +113,42 @@ async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<stri
   });
   let result: Awaited<ReturnType<typeof runCollected>>;
   try {
-    result = await runCollected(argv, { cwd: tree, env: process.env });
+    result = await runCollected(argv, { cwd: tree, env: controlEnv() });
   } catch (error) {
     const detail = firstLine(messageOf(error));
-    return `the ${backend.name} fence could not start its placement control: ${detail}`;
+    return {
+      kind: "broken",
+      reason: `the ${backend.name} fence could not start its placement control: ${detail}`,
+    };
   }
   if (result.code !== 0) {
     const detail = firstLine(result.stderr);
-    return `the ${backend.name} fence could not show a tree at ${placing.at} (exit ${result.code}): ${detail}`;
+    return {
+      kind: backend.exited(result.code),
+      reason: `the ${backend.name} fence could not show a tree at ${placing.at} (exit ${result.code}): ${detail}`,
+    };
   }
 
   const reading = parsePlacementReading(parsedObject(result.stdout));
   if (reading === undefined) {
     const detail = firstLine(result.stdout);
-    return `the control under ${backend.tool} wrote no placement reading: ${detail}`;
+    return {
+      kind: "broken",
+      reason: `the control under ${backend.tool} wrote no placement reading: ${detail}`,
+    };
   }
 
   const mismatch = placementMismatch(reading, { at: placing.at, tree, marker: MARKER_TEXT });
 
-  return mismatch === undefined ? undefined : `under ${backend.tool}, ${mismatch}`;
+  return mismatch === undefined
+    ? undefined
+    : { kind: "broken", reason: `under ${backend.tool}, ${mismatch}` };
 }
 
 /** Run the controls inside one backend; the result says whether the backend can be trusted here, and with a claim, whether it shows a tree there. */
 export async function probeFence(backend: FenceBackend, placing?: Placing): Promise<FenceProbe> {
   const absent = backend.absent();
-  if (absent !== undefined) return failed(backend, absent);
+  if (absent !== undefined) return failed(backend, "absent", absent);
 
   const root = packageRoot();
   const argv = backend.wrap({
@@ -126,104 +159,96 @@ export async function probeFence(backend: FenceBackend, placing?: Placing): Prom
   });
   let result: Awaited<ReturnType<typeof runCollected>>;
   try {
-    result = await runCollected(argv, { cwd: root, env: process.env });
+    result = await runCollected(argv, { cwd: root, env: controlEnv() });
   } catch (error) {
+    const detail = firstLine(messageOf(error));
     return failed(
       backend,
-      `the control under ${backend.tool} could not start: ${firstLine(messageOf(error))}`,
+      "broken",
+      `the control under ${backend.tool} could not start: ${detail}`,
     );
   }
   if (result.code !== 0) {
     const detail = firstLine(result.stderr);
-    return failed(backend, `the control under ${backend.tool} exited ${result.code}: ${detail}`);
+    const reason = `the control under ${backend.tool} exited ${result.code}: ${detail}`;
+    return failed(backend, backend.exited(result.code), reason);
   }
 
   const check = parseNetworkCheck(parsedObject(result.stdout));
   if (check === undefined) {
     const detail = firstLine(result.stdout);
-    return failed(backend, `the control under ${backend.tool} wrote no reading: ${detail}`);
+    return failed(
+      backend,
+      "broken",
+      `the control under ${backend.tool} wrote no reading: ${detail}`,
+    );
   }
 
-  if (!fenceHolds(check)) return failed(backend, `under ${backend.tool}, ${describeCheck(check)}`);
+  if (!fenceHolds(check)) {
+    return failed(backend, "broken", `under ${backend.tool}, ${describeCheck(check)}`);
+  }
 
   const unplaced = placing === undefined ? undefined : await unplacedBy(backend, placing);
+  if (unplaced !== undefined) return failed(backend, unplaced.kind, unplaced.reason);
 
-  return {
-    fence: backend.name,
-    tool: backend.tool,
-    works: true,
-    ...(unplaced === undefined ? {} : { unplaced }),
-  };
+  return { fence: backend.name, tool: backend.tool, works: true };
 }
 
-interface Working {
-  readonly backend: FenceBackend;
-  readonly probe: WorkingFence;
-}
-
-/** The first backend passing every control asked, else the first passing the network control, else none; every probe on the way. */
+/** The first backend passing every control asked, with every probe on the way; else none, every probe failed. */
 export async function firstWorking(
   candidates: readonly FenceBackend[],
   placing: Placing | undefined,
-): Promise<{ readonly working: Working | undefined; readonly probes: readonly FenceProbe[] }> {
-  const probes: FenceProbe[] = [];
-  let fallback: Working | undefined;
+): Promise<FirstWorking> {
+  const failed: FailedFence[] = [];
   for (const backend of candidates) {
     const probe = await probeFence(backend, placing);
-    probes.push(probe);
-    if (!probe.works) continue;
-    if (probe.unplaced === undefined) return { working: { backend, probe }, probes };
+    if (probe.works) return { working: backend, probes: [...failed, probe] };
 
-    fallback ??= { backend, probe };
+    failed.push(probe);
   }
 
-  return { working: fallback, probes };
-}
-
-function outcomeOf(at: string, unplaced: string | undefined): PlacingOutcome {
-  return unplaced === undefined ? { at, placed: true } : { at, placed: false, reason: unplaced };
-}
-
-// What the notice says of a run's claim: where the workspace is, or why it stays in the sandbox's own tree.
-function placingNote(outcome: PlacingOutcome | undefined): string {
-  if (outcome === undefined) return "";
-
-  return outcome.placed
-    ? `, the workspace at ${outcome.at}`
-    : `; the workspace stays in the sandbox's own tree, not at ${outcome.at}: ${outcome.reason}`;
+  return { working: undefined, probes: failed };
 }
 
 /**
- * Settle the fence a run goes through, and with a claim, whether it shows the laid tree there.
+ * Settle the fence a run goes through, one that shows the laid tree at the claim when the run made one.
  *
- * @throws {Error} a backend named outright is absent or failed its network control here
+ * @throws {Error} a backend named outright is absent or failed a control here, or none shows a tree at a claim
+ * @throws {NoFenceError} no backend `auto` tries shows a tree at the claim; it carries every probe
  */
 export async function pickFence(
   choice: FenceChoice,
   notice: (line: string) => void,
   placing?: Placing,
 ): Promise<PickedFence> {
-  const unplaced =
-    placing === undefined
-      ? undefined
-      : { at: placing.at, placed: false as const, reason: NONE_UNPLACED };
   if (choice === "none") {
-    notice(onOneLine(`${NONE_NOTICE}${placingNote(unplaced)}`));
-    return { backend: none, probes: [], ...(unplaced === undefined ? {} : { placing: unplaced }) };
+    if (placing !== undefined) {
+      throw new Error(
+        onOneLine(`--isolate none: ${NONE_UNPLACED}, so it shows no tree at ${placing.at}`),
+      );
+    }
+
+    notice(NONE_NOTICE);
+    return { backend: none, probes: [] };
   }
 
   const candidates = choice === "auto" ? AUTO_ORDER : AUTO_ORDER.filter((b) => b.name === choice);
-  const { working, probes } = await firstWorking(candidates, placing);
-  if (working !== undefined) {
-    const { backend, probe } = working;
-    const outcome = placing === undefined ? undefined : outcomeOf(placing.at, probe.unplaced);
-    notice(onOneLine(`isolate: ${backend.name} (${backend.tool})${placingNote(outcome)}`));
-    return { backend, probes, ...(outcome === undefined ? {} : { placing: outcome }) };
+  const found = await firstWorking(candidates, placing);
+  if (found.working !== undefined) {
+    const { working, probes } = found;
+    const at = placing === undefined ? "" : `, the workspace at ${placing.at}`;
+    notice(onOneLine(`isolate: ${working.name} (${working.tool})${at}`));
+    return { backend: working, probes };
   }
 
-  if (choice !== "auto") throw new Error(`--isolate ${choice}: ${reasons(probes)}`);
+  const { probes } = found;
+  if (choice !== "auto") throw new Error(onOneLine(`--isolate ${choice}: ${reasons(probes)}`));
+  if (placing !== undefined) {
+    const message = onOneLine(`no fence shows the workspace at ${placing.at}: ${reasons(probes)}`);
+    throw new NoFenceError(message, placing.at, probes);
+  }
 
-  notice(onOneLine(`${NONE_NOTICE} (${reasons(probes)})${placingNote(unplaced)}`));
+  notice(onOneLine(`${NONE_NOTICE} (${reasons(probes)})`));
 
-  return { backend: none, probes, ...(unplaced === undefined ? {} : { placing: unplaced }) };
+  return { backend: none, probes };
 }

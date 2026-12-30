@@ -51,11 +51,13 @@ const SOURCE_PREFIX = "CORTEX_STEP_SOURCE_";
 /** The disagreements of one step, each named by the field it is on. */
 class Findings {
   readonly lines: string[] = [];
+  private readonly idx: number;
+  private readonly mirror: TranscriptStep;
 
-  constructor(
-    private readonly idx: number,
-    private readonly mirror: TranscriptStep,
-  ) {}
+  constructor(idx: number, mirror: TranscriptStep) {
+    this.idx = idx;
+    this.mirror = mirror;
+  }
 
   /** Record a field whose two values differ. */
   equal(field: string, ours: unknown, theirs: unknown): void {

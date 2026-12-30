@@ -34,7 +34,7 @@ A settled harness from `resolveHarness` is what the operations that run or read 
 | `verbatim from <harness> --home H --out run.atif.jsonl`                | a session in a harness home | ATIF, its blobs in a `blobs/` directory beside it, or one `.atif.tar.zst` with `--tar` |
 | `verbatim request <harness> --atif run.atif.jsonl --turn "..." --live` | ATIF and a turn             | the next request, as JSON                                                              |
 
-`request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--os-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files when it can.
+`request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--os-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files.
 
 `--os-home` and `--workspace` default to new temp directories, so a real home enters a request only when named: `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --os-home ~ --live`.
 
@@ -101,11 +101,11 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 
 A real one carries the whole system prompt and every tool as the harness sends them.
 
-`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else none with a notice). The binary is the installed one, or a version named whose current profile the cache already holds, fetched for the run; a stored profile built under other probe suites or slot rules is refused, naming the `prefetch` that rebuilds it.
+`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice). The binary is the installed one, or a named version whose current profile the cache holds, fetched for the run; a stored profile built under other probe suites or slot rules is refused, naming the `prefetch` that rebuilds it.
 
-A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then prefers a fence passing that placement control too.
+A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then takes the first fence passing that placement control too.
 
-Where no fence can, the run stays in the sandbox's own tree and says so, and a store that holds the recorded cwd against the session's refuses or drops it, as for any session written for another tree.
+Where no fence can, the run refuses and names each fence's reason, never running in another tree; `--isolate none` refuses a claim outright, since it runs in the host's tree. What a fence needs from the host to show a tree is in [GAPS.md](GAPS.md).
 
 `request --as` renders a provider's shape instead (`wire`, `anthropic`, `openai-responses`, or `openai-chat`); the wire is the provider's body as sent.
 
