@@ -664,7 +664,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
   return {
     harness: harnessId(run.resolved),
     request,
-    body: JSON.stringify(DIALECTS[run.plugin.dialect].render(request)),
+    body: JSON.stringify(DIALECTS[run.plugin.dialect(run.settings.model)].render(request)),
     dropped: reduced.dropped,
   };
 }
@@ -764,7 +764,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
       derived,
       live,
       fillPrompt(run.profile.prompt, values, rendererOf(run.plugin), rulesOf(run.plugin)),
-      DIALECTS[run.plugin.dialect],
+      DIALECTS[run.plugin.dialect(checked.settings.model)],
       { paths: run.profile.unstable_leaves, namer: run.plugin },
       callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),
     );

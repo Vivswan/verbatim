@@ -1,0 +1,880 @@
+// A step as the harness itself builds it for the model (runner/to-llm-message.ts), in @opencode/ai 2.6.7's own
+// message vocabulary, which that package's request compiler then spells for the dialect (compileRequest, measured
+// byte-equal to every fenced live request of the three families). What a response replays of its parts follows
+// the same source: a cut response withholds the native data of its last part where that part is a text and drops
+// the calls it never ran, and native data follows the model that produced it. Each message is counted as the
+// harness estimates it (compaction.ts estimatePart): every text on its own, a reasoning row's text, an image and a
+// pdf at their flat rates.
+//
+// @opencode/core 2.6.7 exports these rules themselves (session/runner/to-llm-message.ts toLLMMessages and
+// userContent, session/model-request.ts unsupportedParts, boundMedia and outputLimit, session/compaction.ts
+// estimatePart); inlined for node its session modules weigh 11.6 MB and the bundle fails to import under node 24
+// (Bun-only code in their closure), so those rules are ported here from the tagged source and the package serves
+// as the oracle in the tests, which run under bun. Its mime and pdf modules import under node on their own, so the
+// media checks call them.
+
+import { win32 } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  Media,
+  type MediaPart as MediaPartInput,
+  Message,
+  type ReasoningPart,
+  type TextPart,
+  type ToolCallPart,
+  type ToolResultPart,
+} from "@opencode/ai";
+import { Mime } from "@opencode/core/mime";
+import { Pdf } from "@opencode/core/pdf";
+import { estimate as estimateTokens } from "@opencode/core/util/token";
+import type { Blobs } from "../../../atif/document/blobs.ts";
+import { markedContent } from "../../../atif/document/model.ts";
+import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
+import type { Origin } from "../../../request/records.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { spellingOf, withCalls } from "../harness/end-state.ts";
+import {
+  attachmentBytes,
+  attachmentPlacements,
+  type MessageModel,
+  namedActions,
+  type PartPlacement,
+  partIdentityOf,
+  partPlacements,
+  responseModel,
+  takesPdf,
+  toolOutcome,
+} from "../harness/records.ts";
+import { callExecuted, callJudged, partAsRead, callInput as rowInput } from "../session/write.ts";
+
+// The harness counts a text by the core package's own estimate (util/token.ts), an image and a pdf at a flat rate,
+// and audio and video by their base64 size (compaction.ts estimateMedia).
+export { estimateTokens };
+
+const IMAGE_TOKENS = 1_500;
+const PDF_TOKENS = 2_000;
+const VIDEO_BASE64_PER_TOKEN = 500;
+const AUDIO_BASE64_PER_TOKEN = 650;
+
+const PDF_MIME = "application/pdf";
+const TEXT_MIME = "text/plain";
+const DIRECTORY_MIME = "application/x-directory";
+
+// The images the harness sends as media (to-llm-message.ts imageMimes); with a pdf and the audio and video
+// containers mime.ts lists, any other mime is a file its tools can open, which goes without a stored path.
+const IMAGE_MIMES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+
+// The media the harness keeps within a request (session/model-request.ts boundMedia): the images' base64 bytes up
+// to a trigger, cut back to a target from the oldest; audio and video within a budget and a count of their own.
+const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024;
+const IMAGE_BYTES_TARGET = 15 * 1024 * 1024;
+const AUDIO_VIDEO_TRIGGER = { bytes: 60 * 1024 * 1024, count: 4 };
+const AUDIO_VIDEO_TARGET = { bytes: 30 * 1024 * 1024, count: 2 };
+const IMAGE_REMOVED =
+  "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]";
+
+// The marker a provider-run call's record carries when its text result encodes JSON the provider's own item
+// (to-llm-message.ts HOSTED_JSON_RESULT_KEY).
+const HOSTED_JSON_RESULT_KEY = "$opencodeJsonResult";
+
+// A cut response keeps a call whose error names its input, and loses nothing after an abort (runner/to-llm-message.ts).
+const INPUT_ERROR_PREFIX = "tool.input";
+
+const ABORTED = "aborted";
+
+/** A canonical message, as `Message.make` builds one. */
+export type Canonical = ReturnType<typeof Message.make>;
+
+type Native = NonNullable<TextPart["native"]>;
+type UserPart = TextPart | MediaPartInput;
+type AssistantPart = TextPart | ReasoningPart | ToolCallPart | ToolResultPart;
+
+/** How a built message's rendered messages are named: by one fixed origin, or by the step's calls rule (callsOrigin) over the calls and texts each rendered message holds. */
+export type Naming = { readonly fixed: Origin } | { readonly calls: number };
+
+/** One canonical message with the harness's count of it and how its rendered messages are named. */
+export interface Built {
+  readonly message: Canonical;
+  readonly estimate: number;
+  readonly naming: Naming;
+}
+
+/** What a response's row names where the step names none: the session's model as its row spells it, and the agent the probe ran as; `pinned` is the provider entry the request's model runs under. */
+export interface RowDefaults {
+  readonly session: Pick<MessageModel, "id" | "providerID"> | undefined;
+  readonly agent: string | undefined;
+  readonly pinned: string;
+}
+
+/** A person's attachment as the store holds it beside its bytes (2.6.7 prompt.ts FileAttachment): the record the reader kept, else the part alone. */
+interface StoredFile {
+  readonly data: string;
+  readonly mime: string;
+  readonly name: string | undefined;
+  readonly description: string | undefined;
+  readonly mention: string | undefined;
+  readonly source: JsonObject;
+}
+
+function estimateMedia(mime: string, base64Length: number): number {
+  const type = mime.toLowerCase();
+  if (type.startsWith("image/")) return IMAGE_TOKENS;
+  if (type === PDF_MIME) return PDF_TOKENS;
+  if (type.startsWith("video/")) {
+    return Math.max(IMAGE_TOKENS, Math.ceil(base64Length / VIDEO_BASE64_PER_TOKEN));
+  }
+  if (type.startsWith("audio/")) return Math.ceil(base64Length / AUDIO_BASE64_PER_TOKEN);
+
+  return 0;
+}
+
+// The bytes a media part counts for, in its estimate and in the bound: its base64 length (session/model-request.ts
+// mediaBytes).
+function base64Length(media: MediaPartInput["media"]): number {
+  const { source } = media;
+
+  return source.type === "base64" ? source.data.length : 0;
+}
+
+// A result as the harness counts it (compaction.ts estimatePart).
+function estimateResult(result: ToolResultPart["result"]): number {
+  if (result.type === "content") {
+    return result.value.reduce(
+      (sum, item) => sum + (item.type === "text" ? estimateTokens(item.text) : 0),
+      0,
+    );
+  }
+
+  return estimateTokens(
+    typeof result.value === "string" ? result.value : (JSON.stringify(result.value) ?? ""),
+  );
+}
+
+// A part as the harness counts it (compaction.ts estimatePart).
+function estimatePart(part: UserPart | AssistantPart): number {
+  switch (part.type) {
+    case "text":
+    case "reasoning":
+      return estimateTokens(part.text);
+    case "media":
+      return estimateMedia(part.media.source.mediaType ?? "", base64Length(part.media));
+    case "tool-call":
+      return estimateTokens(`${part.name}${JSON.stringify(part.input) ?? ""}`);
+    case "tool-result":
+      return estimateResult(part.result);
+  }
+}
+
+function estimateContent(parts: readonly (UserPart | AssistantPart)[]): number {
+  return parts.reduce((sum, part) => sum + estimatePart(part), 0);
+}
+
+function text(value: string): TextPart {
+  return { type: "text", text: value };
+}
+
+// The modality a mime names (session/model-request.ts mimeToModality).
+function modalityOf(mime: string): string | undefined {
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("audio/")) return "audio";
+  if (mime.startsWith("video/")) return "video";
+
+  return mime === PDF_MIME ? "pdf" : undefined;
+}
+
+/**
+ * A media part as the harness sends it once it has checked the model takes it (session/model-request.ts
+ * unsupportedMedia, the checks the core package's own mime and pdf modules): an image's bytes are validated as
+ * base64 and sniffed, a sniffed type standing in for the declared one and a type that is no image refused; a
+ * modality the model's input lacks is refused; a pdf that needs a password is refused; each refusal is the
+ * harness's own error text, named by the file where it has a name, else by the modality. A pdf is taken by the
+ * models the catalog gives it to (takesPdf); no model here takes audio or video.
+ */
+function supportedMedia(part: MediaPartInput, pdf: boolean): UserPart {
+  const { source } = part.media;
+  const declared = Mime.essence(source.mediaType ?? "");
+  const modality = modalityOf(declared);
+  if (modality === undefined) return part;
+
+  const label = part.filename ? `"${part.filename}"` : modality;
+  const image = modality === "image" && source.type === "base64" ? imageBytes(source.data) : {};
+  if ("error" in image)
+    return text(`ERROR: Cannot read ${label} (${image.error}). Inform the user.`);
+
+  const inputs = ["text", "image", ...(pdf ? ["pdf"] : [])];
+  if (!inputs.some((input) => input.startsWith(modality))) {
+    return text(
+      `ERROR: Cannot read ${label} (this model does not support ${modality} input). Inform the user.`,
+    );
+  }
+  if (
+    modality === "pdf" &&
+    source.type === "base64" &&
+    Pdf.needsPassword(Buffer.from(source.data, "base64"))
+  ) {
+    return text(
+      `ERROR: Cannot read ${part.filename ? `"${part.filename}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`,
+    );
+  }
+  if (image.mime === undefined || image.mime === declared || source.type !== "base64") return part;
+
+  return { ...part, media: Media.base64(source.data, image.mime) };
+}
+
+// An image's bytes checked as the harness checks them (mime.ts): base64 that decodes, and a signature that is an
+// image's where one is sniffed, which then names the type.
+function imageBytes(data: string): { readonly error: string } | { readonly mime?: string } {
+  if (!Mime.isValidBase64(data)) return { error: "the image data is empty or not valid base64" };
+  const detected = Mime.detectMediaFromBase64(data);
+  if (detected !== undefined && !detected.startsWith("image/")) {
+    return { error: `unsupported image format: ${detected}` };
+  }
+
+  return detected === undefined ? {} : { mime: detected };
+}
+
+function isMediaAttachment(file: StoredFile): boolean {
+  return IMAGE_MIMES.has(file.mime) || file.mime === PDF_MIME || Mime.audioVideo.has(file.mime);
+}
+
+function media(file: StoredFile): MediaPartInput {
+  return {
+    type: "media",
+    media: Media.base64(file.data, file.mime),
+    ...(file.name === undefined ? {} : { filename: file.name }),
+  };
+}
+
+// The path a `file:` URI source names (to-llm-message.ts attachmentLocation); nothing for a URI node cannot turn
+// into a local path (a host, a bad escape).
+function attachmentLocation(file: StoredFile): string | undefined {
+  const uri =
+    file.source.type === "uri" && typeof file.source.uri === "string" ? file.source.uri : "";
+  const url = URL.parse(uri);
+  if (url?.protocol !== "file:") return undefined;
+  try {
+    return fileURLToPath(url);
+  } catch {
+    return undefined;
+  }
+}
+
+function sourceName(file: StoredFile, fallback: string): string {
+  if (file.name !== undefined) return file.name;
+  if (file.source.type === "uri" && typeof file.source.uri === "string") return file.source.uri;
+
+  return fallback;
+}
+
+function lines(entries: readonly (string | undefined)[]): string {
+  return entries.filter((line): line is string => line !== undefined).join("\n");
+}
+
+// A text or directory attachment as the harness inlines it (to-llm-message.ts textAttachment, directoryAttachment).
+function textAttachment(file: StoredFile): TextPart {
+  const body = Buffer.from(file.data, "base64").toString("utf8");
+  if (file.mime === DIRECTORY_MIME) {
+    const empty = file.data.length === 0;
+
+    return text(
+      `\n\n${lines([
+        `Attached directory: ${attachmentLocation(file) ?? sourceName(file, "directory")}`,
+        file.description === undefined ? undefined : `Description: ${file.description}`,
+        empty ? undefined : "",
+        empty ? undefined : body,
+      ])}`,
+    );
+  }
+
+  return text(
+    `\n\n${lines([
+      `Attached file: ${sourceName(file, "inline attachment")}`,
+      file.description === undefined ? undefined : `Description: ${file.description}`,
+      "",
+      body,
+    ])}`,
+  );
+}
+
+// The label a mentioned inline attachment goes under (to-llm-message.ts mediaLabel).
+function mediaLabel(file: StoredFile, labelAllInline: boolean): string | undefined {
+  if (file.source.type !== "inline") return undefined;
+  const mention = file.mention;
+  const mentionName = mention?.startsWith("@") ? mention.slice(1) : undefined;
+  if (mentionName) {
+    if (file.name && file.name !== mentionName && win32.basename(file.name) !== mentionName) {
+      return `Attached file (${mention}): ${file.name}`;
+    }
+
+    return `Attached file: ${file.name ?? mentionName}`;
+  }
+  if (labelAllInline) {
+    if (mention)
+      return file.name ? `Attached file (${mention}): ${file.name}` : `Attached file: ${mention}`;
+    if (file.name) return `Attached file: ${file.name}`;
+  }
+
+  return undefined;
+}
+
+// One attachment's parts (to-llm-message.ts attachmentContent): a text or directory inlined, a media after the
+// path its `file:` URI names or the label its mention gives it, any other kind nothing, since the harness names
+// such a file by a stored path the derive has none of.
+function attachmentContent(file: StoredFile, labelAllInline: boolean): UserPart[] {
+  if (file.mime === TEXT_MIME || file.mime === DIRECTORY_MIME) return [textAttachment(file)];
+  if (!isMediaAttachment(file)) return [];
+
+  const location = attachmentLocation(file);
+  if (location !== undefined) return [text(`Attached file: ${location}`), media(file)];
+
+  const label = mediaLabel(file, labelAllInline);
+
+  return [...(label === undefined ? [] : [text(label)]), media(file)];
+}
+
+// The attachments' parts (to-llm-message.ts userAttachmentContent): every one labeled once two or more inline media
+// with a mention are present, a repeat of one (its mime, name, description, mention and bytes) sent once.
+function attachmentsContent(files: readonly StoredFile[]): UserPart[] {
+  const mentioned = (file: StoredFile) =>
+    isMediaAttachment(file) && file.source.type === "inline" && Boolean(file.mention);
+  const labelAllInline = files.some((file) => mentioned(file) && file.mention?.startsWith("@"));
+  if (files.filter(mentioned).length < 2) {
+    return files.flatMap((file) => attachmentContent(file, labelAllInline));
+  }
+
+  const seen = new Map<string, Set<string>>();
+
+  return files.flatMap((file) => {
+    if (!mentioned(file)) return attachmentContent(file, labelAllInline);
+    const metadata = JSON.stringify([
+      file.mime,
+      file.name ?? null,
+      file.description ?? null,
+      file.mention,
+    ]);
+    const payloads = seen.get(metadata) ?? new Set<string>();
+    if (payloads.has(file.data)) return [];
+    payloads.add(file.data);
+    seen.set(metadata, payloads);
+
+    return attachmentContent(file, labelAllInline);
+  });
+}
+
+// The step's attachments as the store holds them: each part over the record it takes (attachmentPlacements, the
+// walk's and the writer's own resolution), a part without one as an inline file.
+function storedFiles(step: Step, blobs: Blobs, where: string): StoredFile[] {
+  return attachmentPlacements(step).map(({ part, slot, kept }) => {
+    const entry = kept?.record ?? {};
+    const mention = isJsonObject(entry.mention) ? entry.mention.text : undefined;
+
+    return {
+      data: Buffer.from(attachmentBytes(part, blobs, `${where}.content[${slot}]`)).toString(
+        "base64",
+      ),
+      mime: part.source.media_type,
+      name: part.source.filename,
+      description: typeof entry.description === "string" ? entry.description : undefined,
+      mention: typeof mention === "string" ? mention : undefined,
+      source: isJsonObject(entry.source) ? entry.source : { type: "inline" },
+    };
+  });
+}
+
+// The texts of the skills a person's row activated (to-llm-message.ts userContent); the row keeps them under
+// `skills`, each with a `text` where it has one.
+function skillTexts(step: Step): string[] {
+  const record = verbatimExtension("step", step)?.record;
+  const skills = isJsonObject(record) && Array.isArray(record.skills) ? record.skills : [];
+
+  return skills.flatMap((skill) =>
+    isJsonObject(skill) && typeof skill.text === "string" ? [skill.text] : [],
+  );
+}
+
+function userTexts(step: Step): string[] {
+  return (step.content ?? []).flatMap((part) =>
+    part.type === "text" && part.text !== "" ? [part.text] : [],
+  );
+}
+
+/**
+ * A person's turn as the harness builds it (runner/to-llm-message.ts userContent): the activated skills' texts,
+ * its own text unless empty, then its attachments, each media the model takes or the harness's error text in its
+ * place; nothing where all that is empty, as the harness sends no message for it.
+ */
+export function userBuilt(
+  step: Step,
+  stepId: number,
+  blobs: Blobs,
+  where: string,
+  model: string,
+): Built | undefined {
+  const pdf = takesPdf(model);
+  const content: UserPart[] = [
+    ...skillTexts(step).map(text),
+    ...userTexts(step).map(text),
+    ...attachmentsContent(storedFiles(step, blobs, where)).map((part) =>
+      part.type === "media" ? supportedMedia(part, pdf) : part,
+    ),
+  ];
+  if (content.length === 0) return undefined;
+
+  return {
+    message: Message.make({ role: "user", content }),
+    estimate: estimateContent(content),
+    naming: { fixed: { from: "step", step: stepId } },
+  };
+}
+
+/** A message of one text under a fixed origin: the turn, a compaction prompt, a checkpoint. */
+export function textBuilt(value: string, origin: Origin): Built {
+  return {
+    message: Message.make({ role: "user", content: [text(value)] }),
+    estimate: estimateTokens(value),
+    naming: { fixed: origin },
+  };
+}
+
+// A call the harness counts as run (runner/to-llm-message.ts ranTool): one with a start, or completed.
+function ranCall(action: Action): boolean {
+  return action.start_time !== undefined || toolOutcome(action, "").kind === "completed";
+}
+
+// A call the harness replays on a response it cut (runner/to-llm-message.ts assistant): one that ran, or one
+// whose error is the call's own input, which the model may reissue.
+function replayedOnCut(action: Action): boolean {
+  if (ranCall(action)) return true;
+
+  const outcome = toolOutcome(action, "");
+
+  return outcome.kind === "failed" && outcome.error.type.startsWith(INPUT_ERROR_PREFIX);
+}
+
+/**
+ * The parts a response replays (runner/to-llm-message.ts assistant), each with its holder. One that ended early
+ * (`cut`): a call it holds that never ran goes, unless its error is the call's input; after an error that is no
+ * abort, everything past the last local call that ran goes too.
+ */
+function replayedPlacements(
+  step: Step,
+  placements: readonly PartPlacement[],
+  cut: boolean,
+  executed: ReadonlyMap<string, boolean | undefined>,
+): readonly PartPlacement[] {
+  if (!cut) return placements;
+
+  let kept = placements;
+  if (step.error !== undefined && step.error.code !== ABORTED) {
+    const last = placements.findLastIndex(
+      (placement) =>
+        placement.action !== undefined &&
+        executed.get(placement.action.action_id) !== true &&
+        ranCall(placement.action),
+    );
+    kept = placements.slice(0, last + 1);
+  }
+
+  return kept.filter(
+    (placement) => placement.action === undefined || replayedOnCut(placement.action),
+  );
+}
+
+/**
+ * What a response replays of its parts' native data (to-llm-message.ts assistant): `model` says the producing
+ * model is the request's, so item ids, encrypted reasoning and signatures follow (canReplay, the credential taken
+ * as the run's own); `provider` says the producing provider entry is, so a provider-run call's result data follows;
+ * `cut` says the response ended early (an error, or no finish word), and `tail` is its last part, whose native data
+ * a cut response withholds where it is a text.
+ */
+export interface Replay {
+  readonly model: boolean;
+  readonly provider: boolean;
+  readonly cut: boolean;
+  readonly tail: ContentPart | undefined;
+}
+
+export function replayOf(step: Step, model: string, defaults: RowDefaults, where: string): Replay {
+  const row = responseModel(step, defaults.session, where);
+  const provider = row.providerID === defaults.pinned;
+  const cut =
+    step.error !== undefined ||
+    step.stop_reason === undefined ||
+    spellingOf(step.stop_reason, withCalls(step)).finish === undefined;
+
+  return {
+    model: provider && row.id === model,
+    provider,
+    cut,
+    tail: cut ? markedContent(step).at(-1) : undefined,
+  };
+}
+
+// The native replay data a record keeps, under the protocol's key (to-llm-message.ts nativeMetadata), an empty
+// object kept as the harness keeps it; a call's or result's loses the hosted-result marker alone
+// (stripHostedJsonMarker), which leaves nothing where the marker was all of it. Nothing where the record keeps none.
+function nativeOf(native: unknown, key: string, tool = false): { readonly native?: Native } {
+  if (!isJsonObject(native)) return {};
+  if (!tool) return { native: { [key]: native } };
+  const { [HOSTED_JSON_RESULT_KEY]: marker, ...rest } = native;
+
+  return marker !== undefined && Object.keys(rest).length === 0 ? {} : { native: { [key]: rest } };
+}
+
+// A text as the response keeps it (to-llm-message.ts): an empty one goes, and on a cut response a blank one too
+// (meaningful); its native data follows from the producing model while the text is as read and not the tail.
+function textPart(
+  part: ContentPart & { type: "text" },
+  where: string,
+  replay: Replay,
+  key: string,
+): TextPart | undefined {
+  if (replay.cut ? part.text.trim() === "" : part.text === "") return undefined;
+
+  const native =
+    replay.model && part !== replay.tail && partAsRead(part, undefined, where)
+      ? nativeOf(partIdentityOf(part).native, key)
+      : {};
+
+  return { type: "text", text: part.text, ...native };
+}
+
+// A reasoning row as the harness keeps it (to-llm-message.ts): nothing when a cut response has no call or
+// non-blank text after it; from the producing model its text with its native data, for the protocol to replay;
+// from another model its text alone, where it has one; nothing with neither. The row's data is what the writer
+// writes, so the same data renders the same whichever record the part came with.
+function reasoningPart(
+  part: ContentPart & { type: "data" },
+  after: readonly ContentPart[],
+  replay: Replay,
+  key: string,
+): ReasoningPart | undefined {
+  const data = isJsonObject(part.data) ? part.data : {};
+  if (data.type !== "reasoning") return undefined;
+
+  const ends =
+    replay.cut &&
+    !after.some(
+      (next) => next.type === "action" || (next.type === "text" && next.text.trim() !== ""),
+    );
+  if (ends) return undefined;
+
+  const value = typeof data.text === "string" ? data.text : "";
+  if (replay.model) {
+    const native = nativeOf(data.native, key);
+
+    return value === "" && native.native === undefined
+      ? undefined
+      : { type: "reasoning", text: value, ...native };
+  }
+
+  return value === "" ? undefined : { type: "reasoning", text: value };
+}
+
+// A call's result as the harness carries it (to-llm-message.ts toolResult, completedResult): one text as text, or
+// as the JSON it encodes where the provider ran the call and marked the result so, several texts as content
+// items, a failure as its stored error whole (the row's own object while the call is as read, else the error in
+// the store's form, which toolOutcome spells) with the texts it produced; nothing for a call without a result.
+function toolResult(
+  action: Action,
+  where: string,
+  jsonResult: boolean,
+  asRead: boolean,
+): ToolResultPart["result"] | undefined {
+  const outcome = toolOutcome(action, where);
+  if (outcome.kind === "unanswered") return undefined;
+  if (outcome.kind === "failed") {
+    const content = (outcome.output ?? []).map((part) => ({
+      type: "text" as const,
+      text: part.text,
+    }));
+    const state = partIdentityOf(action).state;
+    const stored =
+      asRead && isJsonObject(state) && isJsonObject(state.error) ? state.error : undefined;
+
+    return {
+      type: "error",
+      value: { error: stored ?? outcome.error, content },
+    };
+  }
+
+  const [only, ...more] = outcome.output;
+  if (only !== undefined && more.length === 0) {
+    if (jsonResult) {
+      try {
+        return { type: "json", value: JSON.parse(only.text) };
+      } catch {
+        return { type: "text", value: only.text };
+      }
+    }
+
+    return { type: "text", value: only.text };
+  }
+
+  return {
+    type: "content",
+    value: outcome.output.map((part) => ({ type: "text" as const, text: part.text })),
+  };
+}
+
+function hostedJson(action: Action, executed: boolean): boolean {
+  const native = partIdentityOf(action).native;
+
+  return executed && isJsonObject(native) && native[HOSTED_JSON_RESULT_KEY] === true;
+}
+
+// A call and, where the provider ran it, its result, as the response's own content (to-llm-message.ts): the row's
+// executed flag on each as the row carries it, the call's native data from the producing model, a provider-run
+// result's from the producing provider.
+function callParts(
+  placement: PartPlacement & { readonly action: Action },
+  where: string,
+  replay: Replay,
+  key: string,
+  executed: boolean | undefined,
+): AssistantPart[] {
+  const { part, action, call } = placement;
+  const at = `${where}.actions[${call}]`;
+  const asRead = callNative(part, action, at);
+  const native = (allowed: boolean) =>
+    allowed && asRead ? nativeOf(partIdentityOf(action).native, key, true) : {};
+  const flag = executed === undefined ? {} : { providerExecuted: executed };
+  const callPart: ToolCallPart = {
+    type: "tool-call",
+    id: action.action_id,
+    name: action.name,
+    input: callInput(action, at),
+    ...flag,
+    ...native(replay.model),
+  };
+  if (executed !== true) return [callPart];
+
+  const result = toolResult(action, at, hostedJson(action, true), asRead);
+  if (result === undefined) return [callPart];
+
+  return [
+    callPart,
+    {
+      type: "tool-result",
+      id: action.action_id,
+      name: action.name,
+      result,
+      ...flag,
+      ...native(replay.provider),
+    },
+  ];
+}
+
+// A call's input as the harness sends it (to-llm-message.ts toolInput): the input its row writes, and where the
+// row's state is streaming, the text received so far decoded as JSON, or kept as the text where it is none; a call
+// no row can be judged for (callNative) sends its arguments.
+function callInput(action: Action, at: string): unknown {
+  if (!callJudged(action, at)) return action.arguments ?? {};
+  const { status, input } = rowInput(action, at);
+  if (status !== "streaming" || typeof input !== "string") return input;
+  try {
+    return JSON.parse(input) as unknown;
+  } catch {
+    return input;
+  }
+}
+
+// Whether a call's native data rides: on a call still as its record read it. A call with no result and no
+// unfinished state has no record to judge by: the walk refuses it before a row is built, and the derive sends it
+// without a result (GAPS `pending`), so it carries none.
+function callNative(marker: ContentPart, action: Action, at: string): boolean {
+  return callJudged(action, at) && partAsRead(marker, action, at);
+}
+
+/** A response as the harness builds it: its own message, where it keeps a meaningful part, and one tool message per result of a call it ran locally. */
+export interface AgentBuilt {
+  readonly assistant: Built | undefined;
+  readonly results: readonly Built[];
+}
+
+export function agentBuilt(
+  step: Step,
+  stepId: number,
+  where: string,
+  replay: Replay,
+  key: string,
+  exemplar: JsonObject,
+): AgentBuilt {
+  // The refusals for a marker naming no action and an action no marker names; the placements pair the rest.
+  namedActions(step, where);
+  const placements = partPlacements(step);
+  // The executed flag as the row carries it, resolved once with the writer (callExecuted).
+  const executed = new Map(
+    placements.flatMap((placement) =>
+      placement.action === undefined
+        ? []
+        : [
+            [
+              placement.action.action_id,
+              callExecuted(placement.action, exemplar, `${where}.actions[${placement.call}]`),
+            ] as const,
+          ],
+    ),
+  );
+  const kept = replayedPlacements(step, placements, replay.cut, executed);
+  const parts = kept.map((placement) => placement.part);
+  const content = kept.flatMap((placement, index): AssistantPart[] => {
+    const { part } = placement;
+    if (part.type === "text") {
+      const made = textPart(part, where, replay, key);
+
+      return made === undefined ? [] : [made];
+    }
+    if (part.type === "data") {
+      const reasoning = reasoningPart(part, parts.slice(index + 1), replay, key);
+
+      return reasoning === undefined ? [] : [reasoning];
+    }
+    if (placement.action === undefined) return [];
+    const flag = executed.get(placement.action.action_id);
+
+    return callParts({ ...placement, action: placement.action }, where, replay, key, flag);
+  });
+  const results = kept.flatMap((placement): Built[] => {
+    const { action, call } = placement;
+    if (action === undefined || executed.get(action.action_id) === true) return [];
+
+    const at = `${where}.actions[${call}]`;
+    const asRead = callNative(placement.part, action, at);
+    const result = toolResult(action, at, false, asRead);
+    if (result === undefined) return [];
+
+    const flag = executed.get(action.action_id);
+    const part: ToolResultPart = {
+      type: "tool-result",
+      id: action.action_id,
+      name: action.name,
+      result,
+      ...(flag === undefined ? {} : { providerExecuted: flag }),
+      ...(replay.model && asRead ? nativeOf(partIdentityOf(action).native, key) : {}),
+    };
+
+    return [
+      {
+        message: Message.make({ role: "tool", content: [part] }),
+        estimate: estimatePart(part),
+        naming: { calls: stepId },
+      },
+    ];
+  });
+
+  return {
+    assistant:
+      content.length === 0
+        ? undefined
+        : {
+            message: Message.make({ role: "assistant", content }),
+            estimate: estimateContent(content),
+            naming: { calls: stepId },
+          },
+    results,
+  };
+}
+
+// The note that stands in for a media the request no longer carries (session/model-request.ts removedNote).
+function removedNote(mime: string, name: string | undefined): string {
+  const kind = modalityOf(Mime.essence(mime));
+  if (kind === "image") return IMAGE_REMOVED;
+  const label = kind === "pdf" ? "PDF" : (kind ?? "attachment");
+
+  return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${name ?? "the file"} again or ask the user to attach it again.]`;
+}
+
+/** A budget of the bound: bytes, and a count where one applies. */
+interface Budget {
+  readonly bytes: number;
+  readonly count?: number;
+}
+
+// How many of the media, oldest first, fall before the cut (session/model-request.ts bound): replayed in order,
+// the oldest dropped down to the target whenever the kept payload passes the trigger.
+function cutBefore(sizes: readonly number[], trigger: Budget, target: Budget): number {
+  let cut = 0;
+  let kept = 0;
+  sizes.forEach((size, index) => {
+    kept += size;
+    if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) return;
+    while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) {
+      kept -= sizes[cut] ?? 0;
+      cut += 1;
+    }
+  });
+
+  return cut;
+}
+
+// The built messages with the media of one kind beyond the bound replaced by its note, the oldest first.
+function boundKind(
+  history: readonly Built[],
+  matches: (mime: string) => boolean,
+  trigger: Budget,
+  target: Budget,
+): Built[] {
+  const mimeOf = (part: MediaPartInput) => part.media.source.mediaType ?? "";
+  const media = history.flatMap((built) =>
+    built.message.content.flatMap((part) =>
+      part.type === "media" && matches(mimeOf(part)) ? [part] : [],
+    ),
+  );
+  const sizes = media.map((part) => base64Length(part.media));
+  const cut = cutBefore(sizes, trigger, target);
+  if (cut === 0) return [...history];
+
+  let position = 0;
+
+  return history.map((built) => {
+    let changed = false;
+    const content = built.message.content.map((part) => {
+      if (part.type !== "media" || !matches(mimeOf(part))) return part;
+      const at = position;
+      position += 1;
+      // Remote media in the trimmed prefix only helps satisfy a count limit.
+      if (at >= cut || (trigger.count === undefined && sizes[at] === 0)) return part;
+      changed = true;
+
+      return text(removedNote(mimeOf(part), part.filename));
+    });
+    if (!changed) return built;
+    const message = Message.make({ ...built.message, content } as Parameters<
+      typeof Message.make
+    >[0]);
+
+    return {
+      ...built,
+      message,
+      estimate: estimateContent(content as readonly (UserPart | AssistantPart)[]),
+    };
+  });
+}
+
+/**
+ * The built messages within the harness's media budgets (session/model-request.ts boundMedia): the images' base64
+ * bytes cut back from 25 MiB to 15 MiB, audio and video from 60 MiB or four items to 30 MiB or two, the oldest
+ * first, each removed one replaced by the harness's note.
+ */
+export function boundMedia(history: readonly Built[]): Built[] {
+  const kindOf = (mime: string) => modalityOf(Mime.essence(mime));
+
+  return boundKind(
+    boundKind(
+      history,
+      (mime) => kindOf(mime) === "image",
+      { bytes: IMAGE_BYTES_TRIGGER },
+      { bytes: IMAGE_BYTES_TARGET },
+    ),
+    (mime) => kindOf(mime) === "audio" || kindOf(mime) === "video",
+    AUDIO_VIDEO_TRIGGER,
+    AUDIO_VIDEO_TARGET,
+  );
+}

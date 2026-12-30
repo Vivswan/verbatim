@@ -35,7 +35,7 @@ import {
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
 } from "../../../src/harnesses/example/harness/records.ts";
-import { probe } from "../../../src/harnesses/example/launch/probe.ts";
+import { PROBE } from "../../../src/harnesses/example/launch/probe.ts";
 import {
   deriveRequest,
   promptFor,
@@ -81,7 +81,7 @@ const NOTES_QUESTION: Turn = { type: "user", text: "What does notes.txt say?" };
 const COMPACT: Turn = { type: "compact" };
 const BINARY = await exampleBinary();
 const FILES = (placement: Placement) =>
-  probe.flatMap((suite) => suite.files(placement)).map(laidText);
+  PROBE.flatMap((suite) => suite.files(placement)).map(laidText);
 const PROFILE = exampleProfile();
 
 function options(fence: FenceChoice, notices: string[]): SandboxOptions {

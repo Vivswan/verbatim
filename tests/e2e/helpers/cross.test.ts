@@ -45,13 +45,13 @@ const CALLING: ProbeSuite = {
 };
 
 test("the opening suite is one segment, the earlier user turn whose replies script a call, with its suite's files", () => {
-  const suite = openingSuite({ name: "p", probe: [MUTE, CALLING] });
+  const suite = openingSuite({ name: "p", probe: () => [MUTE, CALLING] }, "probe-model");
 
   // The whole segment, its call with its arguments and expectation and the reply after it, reaches the runner.
   expect(suite.steps).toEqual(CALLING.steps.slice(2, 5));
   expect(segmentsOf(suite)).toHaveLength(1);
   expect(suite.files(PLACEMENT)).toEqual(CALLING.files(PLACEMENT));
-  expect(() => openingSuite({ name: "p", probe: [MUTE] })).toThrow(
+  expect(() => openingSuite({ name: "p", probe: () => [MUTE] }, "probe-model")).toThrow(
     "no probe suite of p scripts a tool call after a user turn",
   );
 });

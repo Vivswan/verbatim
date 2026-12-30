@@ -357,10 +357,14 @@ export interface SlotValueRule {
 export interface Harness {
   readonly name: string;
   readonly verifiedVersion: string;
-  readonly dialect: DialectName;
   readonly launch: Launch;
   readonly session: SessionStore;
-  readonly probe: readonly ProbeSuite[];
+
+  /** The wire the harness speaks under `model`: one name for most harnesses, the model's family's where the harness picks its provider by the model. */
+  dialect(model: string): DialectName;
+
+  /** The suites the binary is driven through under `model`: one list for most harnesses, the family's where a tool the suite calls follows the model. */
+  probe(model: string): readonly ProbeSuite[];
 
   /**
    * The harness's built-in provider identities under which it sends another request shape than under the launcher's

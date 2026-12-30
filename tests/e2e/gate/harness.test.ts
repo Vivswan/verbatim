@@ -646,7 +646,7 @@ async function capturedSource(
   let capture: ProbeCapture;
   try {
     capture = await timed("cross", timings, async () =>
-      runProbe(openingSuite(source.plugin), {
+      runProbe(openingSuite(source.plugin, PROBE_MODEL), {
         plugin: source.plugin,
         binary: source.binary,
         model: PROBE_MODEL,

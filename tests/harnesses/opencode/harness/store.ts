@@ -39,6 +39,12 @@ export const TABLES: readonly [string, string][] = [
 /** The profile the fixture store was built with, under the current probe digest so it reads as current. */
 export const PROFILE: Profile = fixtureProfile(harness);
 
+/** The same fixture's bodies in the Responses shape, as 2.6.7 sends them under a gpt id (one fenced build per family). */
+export const RESPONSES_PROFILE = fixture<Profile>("profile-responses.json");
+
+/** The same fixture's bodies in the Chat Completions shape, as 2.6.7 sends them under a gemini id. */
+export const CHAT_PROFILE = fixture<Profile>("profile-chat.json");
+
 // The fixture's message ids the tests edit by.
 export const U2 = "msg_example0000000000000000u2";
 export const A1 = "msg_example0000000000000000a1";

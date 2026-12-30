@@ -47,5 +47,5 @@ export function fixtureProfile(harness: Harness, stem = "profile"): Profile {
     readFileSync(join(FIXTURES, harness.name, `${stem}.json`), "utf8"),
   ) as Profile;
 
-  return { ...authored, probe_digest: probeDigest(harness) };
+  return { ...authored, probe_digest: probeDigest(harness, authored.model) };
 }

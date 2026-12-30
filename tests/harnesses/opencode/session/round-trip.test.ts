@@ -34,7 +34,7 @@ import {
   projectIdOf,
 } from "../../../../src/harnesses/opencode/session/project.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
-import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
@@ -1130,4 +1130,73 @@ test("a .git git reads as no repository (an empty directory) leaves the director
   mkdirSync(join(broken, ".git"), { recursive: true });
 
   expect(projectIdOf(place.at(broken))).toBe(directoryId(broken));
+});
+
+// The Responses body names the session in prompt_cache_key, so the derive must name the session the write gives
+// the document: the id follows the trajectory id and its start, never a draw.
+test("a document whose id is no ses_ one writes under the same session id in two homes, derived from the id and the first step's start, else its digest, and one with a ses_ id keeps it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-ids-"));
+  try {
+    const foreign: SessionDocument = {
+      ...FRESH,
+      trajectory: {
+        ...FRESH.trajectory,
+        sessions: FRESH.trajectory.sessions.map((session) => ({ ...session, session_id: "doc-1" })),
+        trajectories: FRESH.trajectory.trajectories.map((trajectory) => ({
+          ...trajectory,
+          session_id: "doc-1",
+          trajectory_id: "doc-1",
+        })),
+      },
+    };
+    const first = await write(foreign, PROFILE, {
+      home: join(root, "one"),
+      osHome: join(root, "one"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const second = await write(foreign, PROFILE, {
+      home: join(root, "two"),
+      osHome: join(root, "two"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const [trajectory] = foreign.trajectory.trajectories;
+    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
+
+    expect(first.sessionId).toBe(second.sessionId);
+    expect(first.sessionId).toBe(sessionIdOf(trajectory));
+    expect(first.sessionId).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    expect(sessionIdOf({ ...trajectory, trajectory_id: "doc-2" })).not.toBe(first.sessionId);
+
+    // The time half is the trajectory's start, else its first step's, else the digest's: never the clock, which
+    // the derive could not repeat.
+    const tail = first.sessionId.slice(16);
+    const at = (iso: string) => Date.parse(iso).toString(16).padStart(12, "0");
+    const { start_time: _start, ...withoutStart } = trajectory.trajectory;
+    expect(first.sessionId).toBe(`ses_${at(trajectory.trajectory.start_time ?? "")}${tail}`);
+    const [firstStep] = trajectory.steps;
+    if (firstStep?.start_time === undefined)
+      throw new Error("the fixture's first step has no start");
+    expect(sessionIdOf({ ...trajectory, trajectory: withoutStart })).toBe(
+      `ses_${at(firstStep.start_time)}${tail}`,
+    );
+    const timeless = {
+      ...trajectory,
+      trajectory: withoutStart,
+      steps: trajectory.steps.map(({ start_time: _step, ...step }) => step),
+    };
+    expect(sessionIdOf(timeless)).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    expect(sessionIdOf(timeless).slice(16)).toBe(tail);
+
+    const kept = await write(FRESH, PROFILE, {
+      home: join(root, "kept"),
+      osHome: join(root, "kept"),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    expect(kept.sessionId).toBe("ses_fresh00000000000000000000001");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -42,8 +42,8 @@ import {
 import {
   HARNESS_NAME,
   isAttachment,
-  PROVIDER_ID,
   SESSION_TITLE,
+  WIRES,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
@@ -1442,7 +1442,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     ),
     named(
       `${agent} model nameless beside the agent's`,
-      edited(shape.agent, (step) => ({ ...step, model: { provider: PROVIDER_ID } })),
+      edited(shape.agent, (step) => ({ ...step, model: { provider: WIRES.anthropic.provider } })),
       [`${agent}.model`],
     ),
     named(
@@ -1637,7 +1637,10 @@ function storeFilledStep(
   const model =
     step.model === undefined
       ? agentModel
-      : { ...step.model, provider: step.model.provider ?? agentModel?.provider ?? PROVIDER_ID };
+      : {
+          ...step.model,
+          provider: step.model.provider ?? agentModel?.provider ?? WIRES.anthropic.provider,
+        };
   const actions = step.actions?.map((action) =>
     action.error !== undefined && action.errored === undefined
       ? { ...action, errored: true }
@@ -1664,7 +1667,7 @@ function storeFilled(document: SessionDocument): AtifTrajectory {
       const filledAgent =
         agentModel === undefined
           ? undefined
-          : { ...agentModel, provider: agentModel.provider ?? PROVIDER_ID };
+          : { ...agentModel, provider: agentModel.provider ?? WIRES.anthropic.provider };
 
       return {
         ...entry,
@@ -1748,7 +1751,7 @@ function providerCases(document: SessionDocument): Case[] {
       document: withStep(document, at, index, { ...step, model }),
       expected: withStep(document, at, index, {
         ...step,
-        model: { ...model, provider: agentProvider ?? PROVIDER_ID },
+        model: { ...model, provider: agentProvider ?? WIRES.anthropic.provider },
       }).trajectory,
     });
 
@@ -1761,7 +1764,10 @@ function providerCases(document: SessionDocument): Case[] {
       };
       const back = {
         ...entry.trajectory,
-        agent: { ...entry.trajectory.agent, model: { ...agentModelKept, provider: PROVIDER_ID } },
+        agent: {
+          ...entry.trajectory.agent,
+          model: { ...agentModelKept, provider: WIRES.anthropic.provider },
+        },
       };
       cases.push({
         name: `${entry.trajectory_id}: agent.model.provider deleted`,
@@ -1779,7 +1785,10 @@ function providerCases(document: SessionDocument): Case[] {
         trajectory: withTrajectory(agentless, at, { ...entry.trajectory, agent }),
       },
       expected: withTrajectory(
-        withStep(document, at, index, { ...step, model: { ...model, provider: PROVIDER_ID } }),
+        withStep(document, at, index, {
+          ...step,
+          model: { ...model, provider: WIRES.anthropic.provider },
+        }),
         at,
         { ...entry.trajectory, agent },
       ),

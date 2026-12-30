@@ -77,6 +77,7 @@ import {
   recordedIdOf,
   recordedUsageOf,
   refusal,
+  responseModel,
   SESSION_TITLE,
   SESSION_USAGE_COLUMNS,
   type SessionRow,
@@ -358,7 +359,12 @@ function recordedColumn<T extends string | number | null>(
   return (exemplar[column] ?? null) as T | null;
 }
 
-function exemplarOf(profile: Profile, kind: ExemplarKind): JsonObject {
+/**
+ * The profile's exemplar of a row kind, a copy.
+ *
+ * @throws {Error} the profile holds none of that kind
+ */
+export function exemplarOf(profile: Profile, kind: ExemplarKind): JsonObject {
   const found = profile.exemplars[kind];
   if (found === undefined) {
     throw new Error(
@@ -395,88 +401,6 @@ function attachment(
   };
 
   return overStored(kept ?? {}, fresh, FILE_KEYS);
-}
-
-// The call's status from its outcome; an unanswered call keeps the unfinished state it was read in, the one the
-// store has for it: streaming with the input text so far, or running.
-function toolStatus(outcome: ToolOutcome, stored: JsonObject, where: string): string {
-  if (outcome.kind === "failed") return "error";
-  if (outcome.kind === "completed") return "completed";
-  if (unfinishedAs(stored) !== undefined) return stored.status as string;
-
-  throw refusal(
-    where,
-    "an unanswered call has no state the store holds; the walk refuses one before a row is built",
-  );
-}
-
-// Whether the call's times are the ones its record read: its start the recorded `ran`, its end the recorded
-// `completed`, each absent together or equal.
-function timesAsRead(recorded: JsonObject, action: Action): boolean {
-  const time = isJsonObject(recorded.time) ? recorded.time : {};
-  const same = (given: Timestamp | undefined, kept: unknown): boolean =>
-    given === undefined ? kept === undefined : typeof kept === "number" && ms(given, -1) === kept;
-
-  return same(action.start_time, time.ran) && same(action.end_time, time.completed);
-}
-
-// Whether the call is the one the record read: the same id, tool, status, input, result, error, and times, so the
-// record's own keys (its metadata, its native data, its executed flag) still describe it; the retained input is
-// the baseline the action's arguments are judged against, and a call whose input differs is rendered from the
-// ATIF alone, its metadata gone, since that metadata described another input.
-function unchangedCall(
-  stored: JsonObject,
-  recorded: JsonObject,
-  action: Action,
-  input: unknown,
-  outcome: ToolOutcome,
-  status: string,
-): boolean {
-  const content = Array.isArray(stored.content)
-    ? stored.content.map((item) => {
-        const { type, text } = (item ?? {}) as JsonObject;
-
-        return { type, text };
-      })
-    : undefined;
-  const error = isJsonObject(stored.error)
-    ? { type: stored.error.type, message: stored.error.message }
-    : undefined;
-  const output = outcome.kind === "unanswered" ? undefined : outcome.output;
-
-  return (
-    recorded.id === action.action_id &&
-    recorded.name === action.name &&
-    stored.status === status &&
-    isDeepStrictEqual(stored.input, input) &&
-    isDeepStrictEqual(content, output) &&
-    isDeepStrictEqual(error, outcome.kind === "failed" ? outcome.error : undefined) &&
-    timesAsRead(recorded, action)
-  );
-}
-
-// A call as its row sees it, see callOf.
-interface Call {
-  readonly stored: JsonObject;
-  readonly state: JsonObject;
-  readonly outcome: ToolOutcome;
-  readonly status: string;
-  readonly input: unknown;
-  readonly unchanged: boolean;
-}
-
-// A call as its row sees it: the record's data, the state it read, the outcome and status the step gives it, the
-// input the row writes, and whether it is still the call the record read.
-function callOf(action: Action, where: string): Call {
-  const stored = partFields(partIdentityOf(action));
-  const state = isJsonObject(stored.state) ? stored.state : {};
-  const outcome = toolOutcome(action, where);
-  const status = toolStatus(outcome, state, where);
-  const input = status === "streaming" ? state.input : (action.arguments ?? {});
-  const unchanged =
-    isJsonObject(stored.state) && unchangedCall(state, stored, action, input, outcome, status);
-
-  return { stored, state, outcome, status, input, unchanged };
 }
 
 // The call's state: as its record read it, for the call the record read; else rendered from the ATIF alone,
@@ -523,7 +447,7 @@ function toolData(
 ): Record<string, unknown> {
   const call = callOf(action, where);
   const { stored, unchanged } = call;
-  const executed = unchanged ? stored.executed : (exemplar.executed ?? false);
+  const executed = executedFlag(unchanged ? stored : undefined, exemplar);
   const fresh = {
     type: "tool",
     id: action.action_id,
@@ -536,9 +460,12 @@ function toolData(
   return overStored(unchanged ? stored : {}, fresh, TOOL_KEYS);
 }
 
-// Whether a part is still the one its record read: a text by its text, a call by callOf, a part of a row kind
-// the reader has no part for by its whole data.
-function partAsRead(part: ContentPart, action: Action | undefined, where: string): boolean {
+/**
+ * Whether a part is still the one its record read: a text by its text, a call by its state and input, a part of a
+ * row kind the reader has no part for by its whole data. The derive replays a record's native data on such a part
+ * alone, as the writer keeps it there alone.
+ */
+export function partAsRead(part: ContentPart, action: Action | undefined, where: string): boolean {
   if (action !== undefined) return callOf(action, where).unchanged;
   if (part.type === "text") return partFields(partIdentityOf(part)).text === part.text;
 
@@ -715,6 +642,126 @@ function messageRow(
   };
 }
 
+// Whether the call's times are the ones its record read: its start the recorded `ran`, its end the recorded
+// `completed`, each absent together or equal.
+function timesAsRead(recorded: JsonObject, action: Action): boolean {
+  const time = isJsonObject(recorded.time) ? recorded.time : {};
+  const same = (given: Timestamp | undefined, kept: unknown): boolean =>
+    given === undefined ? kept === undefined : typeof kept === "number" && ms(given, -1) === kept;
+
+  return same(action.start_time, time.ran) && same(action.end_time, time.completed);
+}
+// The call's status from its outcome; an unanswered call keeps the unfinished state it was read in, the one the
+// store has for it: streaming with the input text so far, or running.
+function toolStatus(outcome: ToolOutcome, stored: JsonObject, where: string): string {
+  if (outcome.kind === "failed") return "error";
+  if (outcome.kind === "completed") return "completed";
+  if (unfinishedAs(stored) !== undefined) return stored.status as string;
+
+  throw refusal(
+    where,
+    "an unanswered call has no state the store holds; the walk refuses one before a row is built",
+  );
+}
+// Whether the call is the one the record read: the same id, tool, status, input, result, error, and times, so the
+// record's own keys (its metadata, its native data, its executed flag) still describe it; the retained input is
+// the baseline the action's arguments are judged against, and a call whose input differs is rendered from the
+// ATIF alone, its metadata gone, since that metadata described another input.
+function unchangedCall(
+  stored: JsonObject,
+  recorded: JsonObject,
+  action: Action,
+  input: unknown,
+  outcome: ToolOutcome,
+  status: string,
+): boolean {
+  const content = Array.isArray(stored.content)
+    ? stored.content.map((item) => {
+        const { type, text } = (item ?? {}) as JsonObject;
+
+        return { type, text };
+      })
+    : undefined;
+  const error = isJsonObject(stored.error)
+    ? { type: stored.error.type, message: stored.error.message }
+    : undefined;
+  const output = outcome.kind === "unanswered" ? undefined : outcome.output;
+
+  return (
+    recorded.id === action.action_id &&
+    recorded.name === action.name &&
+    stored.status === status &&
+    isDeepStrictEqual(stored.input, input) &&
+    isDeepStrictEqual(content, output) &&
+    isDeepStrictEqual(error, outcome.kind === "failed" ? outcome.error : undefined) &&
+    timesAsRead(recorded, action)
+  );
+}
+// A call as its row sees it, see callOf.
+interface Call {
+  readonly stored: JsonObject;
+  readonly state: JsonObject;
+  readonly outcome: ToolOutcome;
+  readonly status: string;
+  readonly input: unknown;
+  readonly unchanged: boolean;
+}
+// A call as its row sees it: the record's data, the state it read, the outcome and status the step gives it, the
+// input the row writes, and whether it is still the call the record read.
+function callOf(action: Action, where: string): Call {
+  const stored = partFields(partIdentityOf(action));
+  const state = isJsonObject(stored.state) ? stored.state : {};
+  const outcome = toolOutcome(action, where);
+  const status = toolStatus(outcome, state, where);
+  const input = status === "streaming" ? state.input : (action.arguments ?? {});
+  const unchanged =
+    isJsonObject(stored.state) && unchangedCall(state, stored, action, input, outcome, status);
+
+  return { stored, state, outcome, status, input, unchanged };
+}
+// The call's executed flag as the row carries it: the record's while the call is the one the record read, else
+// the exemplar's as for a call from elsewhere (2.6.7 has the flag optional).
+function executedFlag(stored: JsonObject | undefined, exemplar: JsonObject): boolean | undefined {
+  const flag = stored === undefined ? (exemplar.executed ?? false) : stored.executed;
+
+  return typeof flag === "boolean" ? flag : undefined;
+}
+/**
+ * Whether a call's record can be judged against the call (callOf): a call with no result and no unfinished state
+ * has no row to judge by; the walk refuses it before a row is built, and the derive sends it without a result.
+ */
+export function callJudged(action: Action, where: string): boolean {
+  const state = partFields(partIdentityOf(action)).state;
+
+  return (
+    toolOutcome(action, where).kind !== "unanswered" ||
+    (isJsonObject(state) && unfinishedAs(state) !== undefined)
+  );
+}
+/** The executed flag the call's row carries (executedFlag), as the derive reads it; a call no record can be judged by takes the exemplar's. */
+export function callExecuted(
+  action: Action,
+  exemplar: JsonObject,
+  where: string,
+): boolean | undefined {
+  if (!callJudged(action, where)) return executedFlag(undefined, exemplar);
+
+  const call = callOf(action, where);
+
+  return executedFlag(call.unchanged ? call.stored : undefined, exemplar);
+}
+/**
+ * The input a call's row writes, under the status it writes it with (callOf): the text a streaming state received
+ * so far, else the action's arguments.
+ *
+ * @param where - the action's path in the document, named by the refusal
+ */
+export function callInput(action: Action, where: string): Pick<Call, "status" | "input"> {
+  const { status, input } = callOf(action, where);
+
+  return { status, input };
+}
+
 // A user row's data over the row's: the attachments in the step's order, each over the record it takes
 // (attachmentPlacements), and the `files` list only where the step has some or the row had one (2.6.7 has it
 // optional).
@@ -749,27 +796,15 @@ function userData(
   return rowData(read, fresh, USER_KEYS, asRead);
 }
 
-// The message's model: the step's, else the session's. A variant only where the record kept one for this very
-// model: the harness writes none of its own, and a model the step moved off takes no stale variant along.
+// The message's model: the step's, else the session's, a variant only where the record kept one for this very
+// model (responseModel, the one resolution the derive reads by).
 function assistantModel(
   step: Step,
   record: JsonObject,
   session: SessionRow,
   where: string,
 ): JsonObject {
-  const sessionModel = sessionModelOf(session.model);
-  const kept = isJsonObject(record.model) ? record.model : {};
-  const model = modelSpelling(
-    step.model?.name ?? sessionModel?.id,
-    step.model?.provider ?? sessionModel?.providerID,
-    where,
-  );
-  const same = kept.id === model.id && kept.providerID === model.providerID;
-
-  return {
-    ...model,
-    ...(same && typeof kept.variant === "string" ? { variant: kept.variant } : {}),
-  };
+  return { ...responseModel(step, sessionModelOf(session.model), where, record.model) };
 }
 
 // The step's own times, with the stream marks ATIF has no field for (the first token, the end of the stream)

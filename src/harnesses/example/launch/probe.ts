@@ -9,7 +9,7 @@ const NOTES_FILE = "notes.txt";
 const NOTES_TEXT = "Milk, eggs, bread.\n";
 
 /** The example's probe, bare before placed. */
-export const probe: readonly ProbeSuite[] = [
+export const PROBE: readonly ProbeSuite[] = [
   {
     name: "bare",
     steps: [

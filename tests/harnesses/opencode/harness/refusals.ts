@@ -9,7 +9,6 @@ import {
   type Action,
   ATIF_SCHEMA_VERSION,
   type AtifTrajectory,
-  type ContentPart,
   type Step,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -105,20 +104,19 @@ export const PARENTED_ROOT = {
 };
 
 /**
- * A document the store carries whole but for `before`: a user step, then an agent step holding `before`, a reasoning
- * row (a data part), and its text. The derivation refuses the row by its path, so a part the store drops before it
- * moves the row's place on the written document, and the refusal a caller reads must name the caller's own.
+ * A document the store carries whole but for `between`: a user step, an agent step, the steps of `between`, then a
+ * completed compaction the history ends on. A compaction turn on it is refused by the derivation, which names the
+ * compaction's step by its path, so a step the store drops before it moves the compaction's place on the written
+ * document, and the refusal a caller reads must name the caller's own.
  */
-export function reasonedDocument(before: readonly ContentPart[]): AtifTrajectory {
-  const row: ContentPart = { type: "data", data: { type: "reasoning", text: "Weighing it." } };
-
+export function endedDocument(between: readonly Step[]): AtifTrajectory {
   return {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
     sessions: [],
     trajectories: [
       {
         type: "trajectory",
-        trajectory_id: "probe-reasoned",
+        trajectory_id: "probe-ended",
         trajectory: {
           agent: { name: "verbatim-probe", version: "0", model: { name: PROFILE.model } },
         },
@@ -131,9 +129,14 @@ export function reasonedDocument(before: readonly ContentPart[]): AtifTrajectory
           {
             source: "agent",
             start_time: "2026-01-02T10:00:01.000Z",
-            content: [...before, row, { type: "text", text: "Two." }],
+            content: [{ type: "text", text: "Two." }],
             stop_reason: "completed",
-            metrics: { input_tokens: 100, output_tokens: 10 },
+          },
+          ...between,
+          {
+            source: "system",
+            start_time: "2026-01-02T10:00:09.000Z",
+            compaction: { trigger: "auto", summary: "## Objective\n- x" },
           },
         ],
       },

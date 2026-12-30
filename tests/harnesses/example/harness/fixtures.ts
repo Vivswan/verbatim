@@ -115,7 +115,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       binary: "script.ts",
       os: "linux 6.0",
       built_at: "2026-01-02T00:00:00Z",
-      probe_digest: probeDigest(harness),
+      probe_digest: probeDigest(harness, PROBE_MODEL),
       fence: "none",
       prompt: { text: EXAMPLE_PROMPT, slots: [], unstable: [] },
       tools: EXAMPLE_TOOLS,

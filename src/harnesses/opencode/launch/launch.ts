@@ -4,10 +4,9 @@
 // over its own HTTP API for a compaction.
 //
 // Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced request
-// equalled the unfenced one byte for byte. The context limit sits above the input tokens the plug-in has the
-// recorder report on the reply before a compaction, plus the output limit, so only the probe's own compaction runs.
-//
-// A new session is started with `--title`, which keeps the harness from naming it through a model call; the
+// equalled the unfenced one byte for byte. The probe's context limit sits above the input tokens the plug-in has
+// the recorder report on the reply before a compaction, plus the output limit, so only the probe's own compaction
+// runs. A new session is started with `--title`, which keeps the harness from naming it through a model call; the
 // writer titles every session it writes for the same reason.
 //
 // Every run turn goes to the config's model pin; the compact route follows the stored model instead (GAPS
@@ -40,9 +39,9 @@ import type {
 import {
   CONTEXT_LIMIT,
   OUTPUT_LIMIT,
-  PROVIDER_ID,
   SESSION_TITLE,
   TOKENS_BEFORE_COMPACT,
+  wireOf,
 } from "../harness/records.ts";
 import { standing } from "../session/locate.ts";
 
@@ -95,15 +94,20 @@ function homeEnv(placement: Roots): HomeEnv {
   };
 }
 
+// The model's limits are the probe's window. The model is pinned under its family's provider entry, which names the
+// entrypoint speaking the family's dialect, so no built-in provider plug-in of the harness runs; every entry's base is
+// the recorder's origin with `/v1`, where its SDK appends `/messages`, `/responses` or `/chat/completions`.
 function config(recorderUrl: string, model: string): Record<string, unknown> {
-  const pinned = `${PROVIDER_ID}${MODEL_SEPARATOR}${model}`;
+  const wire = wireOf(model);
+  const pinned = `${wire.provider}${MODEL_SEPARATOR}${model}`;
 
   return {
     update: "disable",
     share: "disabled",
     model: pinned,
     providers: {
-      [PROVIDER_ID]: {
+      [wire.provider]: {
+        ...(wire.entrypoint === undefined ? {} : { package: wire.entrypoint }),
         settings: { baseURL: `${recorderUrl}/v1`, apiKey: API_KEY },
         models: {
           [model]: { name: model, limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT } },

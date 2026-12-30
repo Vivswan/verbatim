@@ -16,7 +16,7 @@ import { HARNESS_NAME, STORE_VERSION } from "./records.ts";
 export const harness: Harness = {
   name: HARNESS_NAME,
   verifiedVersion: STORE_VERSION,
-  dialect: "openai-chat",
+  dialect: () => "openai-chat",
   launch,
   session: {
     mint,
@@ -29,7 +29,7 @@ export const harness: Harness = {
     write: writeTrajectory,
     exemplars,
   },
-  probe: PROBE,
+  probe: () => PROBE,
   // No git state: agy writes none into a request, and two tool descriptions spell the word `false` as prose.
   slots: ["cwd", "home", "model", "os", "shell"],
   placementPaths,

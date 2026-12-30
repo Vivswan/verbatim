@@ -94,7 +94,7 @@ function read(path: string, expect: string): ToolCall {
 }
 
 /** The suites, each a whole session: the plain run, the same run with a memory file, and the run compacted. */
-export const probe: readonly ProbeSuite[] = [
+export const PROBE: readonly ProbeSuite[] = [
   {
     name: "fresh-session",
     files: placementFiles,

@@ -2,7 +2,7 @@
 // tool requires, two members with different skills so the listing is seen computed, and the memory file where the
 // store's slug rule puts it. None of these is visible in the suite data alone.
 import { expect, test } from "bun:test";
-import { probe } from "../../../../src/harnesses/claude-code/launch/probe.ts";
+import { PROBE } from "../../../../src/harnesses/claude-code/launch/probe.ts";
 import { skillOfText } from "../../../../src/harnesses/claude-code/request/skills.ts";
 import type { ModelStep, ProbeStep } from "../../../../src/profile/probe/runner/records.ts";
 
@@ -18,7 +18,7 @@ function modelSteps(steps: readonly ProbeStep[]): ModelStep[] {
 }
 
 function suite(name: string): { steps: readonly ProbeStep[]; calls: ModelStep["tool_calls"] } {
-  const found = probe.find((candidate) => candidate.name === name);
+  const found = PROBE.find((candidate) => candidate.name === name);
   if (found === undefined) throw new Error(`no suite ${name}`);
 
   return { steps: found.steps, calls: modelSteps(found.steps).flatMap((step) => step.tool_calls) };
@@ -40,7 +40,7 @@ test("the fresh suite edits a file it read first, as the harness's Edit tool req
 
 test("two members place different skills, so a listing cloned from one would be wrong for the other", () => {
   const skillsOf = (name: string): string[] =>
-    (probe.find((candidate) => candidate.name === name)?.files(PLACEMENT) ?? [])
+    (PROBE.find((candidate) => candidate.name === name)?.files(PLACEMENT) ?? [])
       .filter((file) => file.path.endsWith("SKILL.md"))
       .map((file) => skillOfText(file.text, "").name);
   const fresh = skillsOf("fresh-session");
@@ -51,7 +51,7 @@ test("two members place different skills, so a listing cloned from one would be 
 });
 
 test("the memory suite places the memory file under the home by the store's slug rule", () => {
-  const memory = probe.find((candidate) => candidate.name === "with-memory");
+  const memory = PROBE.find((candidate) => candidate.name === "with-memory");
   expect(memory?.files(PLACEMENT).find((file) => file.root === "home")?.path).toBe(
     "projects/-tmp-example-work/memory/MEMORY.md",
   );

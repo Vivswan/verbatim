@@ -56,7 +56,7 @@ if (RESOLVED === undefined) {
   test(
     `${TITLE}: to(from(s)) on the session the binary writes for the probe's two-call turn gives every file back byte for byte`,
     async () => {
-      const suite = openingSuite(harness);
+      const suite = openingSuite(harness, PROBE_MODEL);
       // The proof is of a parallel call: the segment scripts a reply of two calls, else the probe moved under it.
       expect(suite.steps.some((step) => step.type === "model" && step.tool_calls.length > 1)).toBe(
         true,

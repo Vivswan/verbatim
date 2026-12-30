@@ -348,3 +348,55 @@ test("compact starts the server, posts the compaction and then the wait under it
     await api.stop(true);
   }
 });
+
+// The model's family picks the provider entry: one named after the dialect it speaks, with the entrypoint that speaks
+// it, so none of the harness's built-in provider plug-ins runs. Every entry's base is the recorder's origin with /v1,
+// where its SDK appends /messages, /responses or /chat/completions. Measured by one fenced build per family.
+test.each([
+  ["claude-opus-5", "anthropic", undefined],
+  ["gpt-6.3-astra", "openai-responses", "@opencode/ai/providers/openai/responses"],
+  ["grok-4.7", "openai-responses", "@opencode/ai/providers/openai/responses"],
+  ["mai-code-2", "openai-responses", "@opencode/ai/providers/openai/responses"],
+  ["gemini-4-neon", "openai-chat", "@opencode/ai/providers/openai-compatible"],
+  ["gpt-4o", "openai-chat", "@opencode/ai/providers/openai-compatible"],
+])(
+  "env pins %s under the %s entry with its entrypoint, the recorder's origin taking /v1",
+  async (model, provider, entrypoint) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+    const root = scratch.path;
+    const env = await launch.env({
+      home: join(root, "home"),
+      osHome: join(root, "os-home"),
+      workspace: join(root, "ws"),
+      recorderUrl: "http://127.0.0.1:4242",
+      model,
+      sessionId: SESSION,
+    });
+    const recorded = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
+      model: string;
+      providers: Record<string, { package?: string; settings: { baseURL: string } }>;
+    };
+
+    expect(Object.keys(recorded.providers)).toEqual([provider]);
+    expect(recorded.model).toBe(`${provider}/${model}`);
+    expect(recorded.providers[provider]?.package).toBe(entrypoint);
+    expect(recorded.providers[provider]?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
+  },
+);
+
+test("env refuses a model string the endpoint serves as an embedding, image, or decision model, by name", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+  const root = scratch.path;
+  for (const model of ["text-embedding-3-small", "gpt-image-2.5-flare", "gpt-6-luna-decisions"]) {
+    await expect(
+      launch.env({
+        home: join(root, "home"),
+        osHome: join(root, "os-home"),
+        workspace: join(root, "ws"),
+        recorderUrl: "http://127.0.0.1:4242",
+        model,
+        sessionId: SESSION,
+      }),
+    ).rejects.toThrow(`${JSON.stringify(model)} names no chat model`);
+  }
+});

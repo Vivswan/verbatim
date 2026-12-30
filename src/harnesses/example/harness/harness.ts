@@ -2,7 +2,7 @@
 
 import type { Harness } from "../../contract/records.ts";
 import { launch } from "../launch/launch.ts";
-import { probe } from "../launch/probe.ts";
+import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
@@ -15,10 +15,10 @@ import { EXAMPLE_NAME, EXAMPLE_VERSION } from "./records.ts";
 export const harness: Harness = {
   name: EXAMPLE_NAME,
   verifiedVersion: EXAMPLE_VERSION,
-  dialect: "anthropic",
+  dialect: () => "anthropic",
   launch,
   session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
-  probe,
+  probe: () => PROBE,
   // The example sends one shape under either identity; the declaration shows the field, and the profile commands
   // and `request` have a declared provider to run under in the unit tier.
   providers: [{ id: "example-provider", compaction: "local" }],

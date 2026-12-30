@@ -11,7 +11,7 @@ import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
 import { isDirectorySync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
-import { probe } from "../launch/probe.ts";
+import { PROBE } from "../launch/probe.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 import { isSetWord } from "./settings.ts";
 
@@ -182,7 +182,7 @@ function nameOfEntry(line: string): string {
 function probeSkillNames(): Set<string> {
   const names = new Set<string>();
   const placement: Placement = { home: "", osHome: "", workspace: "", tree: "" };
-  for (const suite of probe) {
+  for (const suite of PROBE) {
     for (const file of suite.files(placement)) {
       if (!file.path.endsWith(SKILL_FILE)) continue;
 

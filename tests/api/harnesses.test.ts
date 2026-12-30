@@ -214,7 +214,7 @@ test(
     expect(notices[0]).toBe(
       "the probe suites or slot rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding it",
     );
-    expect(rebuilt.probe_digest).toBe(probeDigest(exampleHarness));
+    expect(rebuilt.probe_digest).toBe(probeDigest(exampleHarness, PROBE_MODEL));
     expect(rebuilt.built_at).not.toBe(stale.built_at);
     expect(again).toEqual(rebuilt);
     expect(notices).toHaveLength(heard);

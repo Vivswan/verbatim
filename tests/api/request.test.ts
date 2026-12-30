@@ -37,7 +37,7 @@ import {
 } from "../../src/api/index.ts";
 import { callerAlignmentOf, callerOrigin, callerRefusal } from "../../src/api/request.ts";
 import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
-import type { AtifTrajectory, ContentPart } from "../../src/atif/document/records.ts";
+import type { AtifTrajectory, ContentPart, Step } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../src/harnesses/claude-code/harness/harness.ts";
 
@@ -64,7 +64,7 @@ import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/non
 import { messageOf } from "../../src/shared/error.ts";
 import * as temp from "../../src/shared/temp.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
-import { reasonedDocument } from "../harnesses/opencode/harness/refusals.ts";
+import { endedDocument } from "../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
 import { atifText } from "../helpers/atif/text.ts";
 import { STORE_CAP, scaled } from "../helpers/host/constants.ts";
@@ -92,8 +92,8 @@ const CLAUDE_CODE: ResolvedHarness = {
   ...fixtureProfile(claudeCodeHarness).harness,
   binary: undefined,
 };
-// The opencode fixture profile's version, settled with no binary: its store drops the reasoning part the ATIF schema
-// spells, and its derive refuses the reasoning row by its path.
+// The opencode fixture profile's version, settled with no binary: its store drops a system step without a compaction,
+// and its derive refuses a compaction turn whose history ends on a completed compaction, by that step's path.
 const OPENCODE: ResolvedHarness = { ...OPENCODE_PROFILE.harness, binary: undefined };
 // Most cases plant a profile in a cache of their own or write a session, so the file, its in-memory tests included,
 // runs under the store cap.
@@ -791,50 +791,51 @@ test("callerRefusal spells a derive refusal's path on the caller's document thro
   expect(read(plain)).toBe(plain);
 });
 
-// opencode's derive refuses a reasoning row by its path, and its store refuses the reasoning part the ATIF schema
-// spells, which the drop takes off before the derive numbers the parts: the refusal a caller reads names the
-// caller's own part, the one after the dropped one, read back as every origin is. The document with nothing before
-// the row is the control, named the same with the flag and without.
-test("a derive refusal after a drop names the caller's path: opencode names the reasoning row after a dropped part as content[1], where the written document has it at content[0]", async () => {
+// opencode's derive refuses a compaction turn whose history ends on a completed compaction, naming that step by
+// its path, and its store refuses a system step without a compaction, which the drop takes off before the derive
+// numbers the steps: the refusal a caller reads names the caller's own step, the one after the dropped one, read
+// back as every origin is. The document with nothing before the compaction is the control, named the same with
+// the flag and without.
+test("a derive refusal after a drop names the caller's path: opencode names the compaction after a dropped step as steps[3], where the written document has it at steps[2]", async () => {
   using cache = cacheScope();
   await writeProfile(cache.root, OPENCODE_PROFILE);
 
-  const reasoned = async (name: string, before: readonly ContentPart[]) => {
+  const ended = async (name: string, between: readonly Step[]) => {
     const path = join(fx.work, `${name}.atif.jsonl`);
-    await writeFile(path, atifText(reasonedDocument(before)));
+    await writeFile(path, atifText(endedDocument(between)));
 
     return path;
   };
   const requestRefusal = async (atif: string, dropUnsupported: boolean) => {
     try {
-      await request({ harness: OPENCODE, atif, turn: TURN, dropUnsupported });
+      await request({ harness: OPENCODE, atif, turn: { type: "compact" }, dropUnsupported });
     } catch (error) {
       if (error instanceof UnwritableDocumentError) return error;
       throw error;
     }
     throw new Error("the request was not refused");
   };
-  const control = await reasoned("reasoned-control", []);
-  const shifted = await reasoned("reasoned-shifted", [
-    { type: "reasoning", reasoning: { text: "Hmm." } },
+  const control = await ended("ended-control", []);
+  const shifted = await ended("ended-shifted", [
+    {
+      source: "system",
+      start_time: "2026-01-02T10:00:05.000Z",
+      content: [{ type: "text", text: "note" }],
+    },
   ]);
 
   const plain = await requestRefusal(control, false);
   const flagged = await requestRefusal(control, true);
   const read = await requestRefusal(shifted, true);
 
-  expect([plain.path, flagged.path, droppedBefore(flagged)]).toEqual([
-    "steps[1].content[0]",
-    "steps[1].content[0]",
-    [],
-  ]);
-  expect(droppedBefore(read).map((field) => field.path)).toEqual(["steps[1].content[0]"]);
+  expect([plain.path, flagged.path, droppedBefore(flagged)]).toEqual(["steps[2]", "steps[2]", []]);
+  expect(droppedBefore(read).map((field) => field.path)).toEqual(["steps[2]"]);
   expect({ harness: read.harness, path: read.path, why: read.why }).toEqual({
     harness: "opencode",
-    path: "steps[1].content[1]",
+    path: "steps[3]",
     why: plain.why,
   });
-  expect(read.message).toBe(`opencode cannot write steps[1].content[1]: ${plain.why}`);
+  expect(read.message).toBe(`opencode cannot write steps[3]: ${plain.why}`);
 });
 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a

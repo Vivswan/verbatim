@@ -732,13 +732,15 @@ function valuesOf(turn: AnsweredTurn, where: string): SlotValues {
   return turn.slots.values;
 }
 
-// A plug-in that declares one dialect while the harness speaks another is refused at the first capture that shows it.
-function checkDialect(plugin: Plugin, capture: ProbeCapture): void {
+// A plug-in that declares one dialect under the model while the harness speaks another is refused at the first
+// capture that shows it.
+function checkDialect(input: BuildInput, capture: ProbeCapture): void {
+  const declared = input.plugin.dialect(input.model);
   for (const turn of capture.turns) {
     const dialect = turn.first?.dialect;
-    if (dialect !== undefined && dialect !== plugin.dialect) {
+    if (dialect !== undefined && dialect !== declared) {
       throw new Error(
-        `the recorder saw ${dialect} calls from ${plugin.name}, whose plug-in declares ${plugin.dialect}`,
+        `the recorder saw ${dialect} calls from ${input.plugin.name} under ${input.model}, whose plug-in declares ${declared}`,
       );
     }
   }
@@ -852,7 +854,7 @@ async function captureSuite(
     sandboxes,
     ...(input.evidence === undefined ? {} : { evidence: join(input.evidence, `run-${run}`) }),
   });
-  checkDialect(input.plugin, capture);
+  checkDialect(input, capture);
 
   return capture;
 }
@@ -867,9 +869,11 @@ async function captureRun(
   sandboxes: AsyncDisposableStack,
 ): Promise<Run> {
   const captures = await settledInOrder(
-    input.plugin.probe.map((suite) =>
-      underPermit(fenced.pool, () => captureSuite(input, fenced.picked, suite, run, sandboxes)),
-    ),
+    input.plugin
+      .probe(input.model)
+      .map((suite) =>
+        underPermit(fenced.pool, () => captureSuite(input, fenced.picked, suite, run, sandboxes)),
+      ),
   );
   const base = captures[0];
   if (base === undefined) throw new Error(`${input.plugin.name} declares no probe suite`);
@@ -992,17 +996,20 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
   return Object.fromEntries(merged);
 }
 
-/** What the digest reads of a plug-in: its suites, its slot declaration, and its declared providers. */
-export type Digested = Pick<Plugin, "probe" | "slots" | "slotSite" | "slotRules" | "providers">;
+/** What the digest reads of a plug-in: its suites and dialect under the model, its slot declaration and rules, and its declared providers. */
+export type Digested = Pick<
+  Plugin,
+  "probe" | "dialect" | "slots" | "slotSite" | "slotRules" | "providers"
+>;
 
 /**
- * The digest a profile is built under: the plug-in's probe suites with their files laid at a fixed placement, the
+ * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement, the
  * suite trajectories, the slot rules' identity, and the declared providers (a provider whose compaction policy
  * moved has its profile rebuilt). A stored profile under another digest is unproven and is rebuilt on first use.
  */
-export function probeDigest(plugin: Digested): string {
+export function probeDigest(plugin: Digested, model: string): string {
   const hash = createHash("sha256");
-  const probe = plugin.probe.map((suite) => ({
+  const probe = plugin.probe(model).map((suite) => ({
     name: suite.name,
     steps: suite.steps,
     files: suite.files(DIGEST_PLACEMENT),
@@ -1010,6 +1017,7 @@ export function probeDigest(plugin: Digested): string {
   hash.update(
     JSON.stringify({
       probe,
+      dialect: plugin.dialect(model),
       suite: SUITE_TRAJECTORIES,
       slots: slotIdentity(plugin),
       providers: plugin.providers ?? [],
@@ -1019,9 +1027,9 @@ export function probeDigest(plugin: Digested): string {
   return `sha256:${hash.digest("hex")}`;
 }
 
-/** Whether a stored profile is current: built under the plug-in's probe digest as it is now. */
+/** Whether a stored profile is current: built under the plug-in's probe digest for its model as it is now. */
 export function builtUnder(profile: Profile, plugin: Digested): boolean {
-  return profile.probe_digest === probeDigest(plugin);
+  return profile.probe_digest === probeDigest(plugin, profile.model);
 }
 
 // A suite's compact step is missing from its capture where the suite has none, or where a provider that compacts
@@ -1087,7 +1095,7 @@ function turnGaps(
     derived,
     turn.first,
     fillPrompt(draft.prompt, values, render),
-    DIALECTS[input.plugin.dialect],
+    DIALECTS[input.plugin.dialect(input.model)],
     { paths: draft.unstable_leaves, namer: input.plugin },
     alignRequest(derived, rootTrajectory(turn.before.trajectory)),
   );
@@ -1361,7 +1369,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     binary: input.binary.path,
     os: first.base.os,
     built_at: new Date().toISOString(),
-    probe_digest: probeDigest(input.plugin),
+    probe_digest: probeDigest(input.plugin, input.model),
     fence: first.base.fence,
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
     tools: firstRequest(first.base).tools ?? [],
@@ -1468,7 +1476,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
       ...framing.unverified,
       ...compactionGaps(
         first.captures,
-        input.plugin.probe,
+        input.plugin.probe(input.model),
         compactsRemotely(input.plugin, input.provider),
       ),
       ...undeclared,

@@ -51,7 +51,7 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   binary: "/opt/example/bin/example",
   os: "linux",
   built_at: "2026-01-02T10:00:00.000Z",
-  probe_digest: probeDigest(example),
+  probe_digest: probeDigest(example, PROBE_MODEL),
   fence: "none",
   prompt: {
     text: "You are example, working in {cwd}.\nModel: {model}.",

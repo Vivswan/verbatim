@@ -106,7 +106,7 @@ test.concurrent(
     const [kept] = await prefetch(example, { name: "example" }, options(root));
 
     expect(replaced).toMatchObject({ key, built: true, fetched: undefined });
-    expect(fresh.probe_digest).toBe(probeDigest(example));
+    expect(fresh.probe_digest).toBe(probeDigest(example, PROBE_MODEL));
     expect(kept).toMatchObject({ key, built: false });
   },
   BUILD_CAP,
@@ -189,7 +189,14 @@ test.concurrent(
     expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["run-1", "run-2"]);
     expect(
       existsSync(
-        join(kept, "evidence", "run-1", example.probe[0]?.name ?? "", "1-user", "requests.jsonl"),
+        join(
+          kept,
+          "evidence",
+          "run-1",
+          example.probe(PROBE_MODEL)[0]?.name ?? "",
+          "1-user",
+          "requests.jsonl",
+        ),
       ),
     ).toBe(true);
     // The link is copied as the relative path it was, so it resolves inside the kept folder once the fetched

@@ -1,19 +1,20 @@
-// The probe suite in the harness's own vocabulary: every tool call names a tool the 2.6.7 request lists and
-// spells its arguments as that tool's schema does, file paths are absolute through the workspace placeholder,
-// the compaction is answered with the template the harness checks, and the two members differ in the placement
-// text the prompt quotes. A wrong name runs under a repair note, a wrong key fails as invalid arguments, a summary
-// off the template fails the compaction, and identical placements would let a cloned prompt pass as derived.
-
+// The probe suite in the harness's own vocabulary: every tool call names a tool the 2.6.7 request lists under the
+// model and spells its arguments as that tool's schema does, file paths are absolute through the workspace
+// placeholder, the compaction is answered with the template the harness checks, and the two members differ in the
+// placement text the prompt quotes. A wrong name runs under a repair note, a wrong key fails as invalid arguments, a
+// summary off the template fails the compaction, and identical placements would let a cloned prompt pass as
+// derived. The edit step follows the tool the harness offers: patch under the gpt ids it gates, edit elsewhere.
 import { expect, test } from "bun:test";
 import { basename } from "node:path";
 import { Glob } from "bun";
 import { parse as parseYaml } from "yaml";
-import { PROBE } from "../../../../src/harnesses/opencode/launch/probe.ts";
+import { probe } from "../../../../src/harnesses/opencode/launch/probe.ts";
 import type {
   ModelStep,
   ProbeStep,
   ProbeSuite,
 } from "../../../../src/profile/probe/runner/records.ts";
+import { PROBE_MODEL } from "../../../../src/profile/store/records.ts";
 
 // The tool names and required keys as the 2.6.7 request lists them, and the headings of its compaction template,
 // copied from the probe's evidence: the test guards the probe against a renamed tool, a wrong key, or a dropped
@@ -22,11 +23,14 @@ const TOOLS: Readonly<Record<string, readonly string[]>> = {
   edit: ["path", "oldString", "newString"],
   glob: ["pattern"],
   grep: ["pattern"],
+  patch: ["patchText"],
   read: ["path"],
   shell: ["command"],
   skill: ["id"],
   write: ["path", "content"],
 };
+// One id per edit tool: the probe name takes edit, a gpt-5 id patch (model-policy.ts gates edit and write under it).
+const MODELS = [PROBE_MODEL, "gpt-6.3-astra"] as const;
 const PATH_KEYS = new Set(["path"]);
 const PLACEMENT = {
   home: "/home/example",
@@ -48,10 +52,13 @@ const TEMPLATE_HEADINGS = [
   "## Important Context",
 ];
 
-const ALL_STEPS: readonly ProbeStep[] = PROBE.flatMap((suite) => suite.steps);
+const PROBE = probe(PROBE_MODEL);
 
-function modelSteps(steps: readonly ProbeStep[] = ALL_STEPS): ModelStep[] {
+function modelStepsOf(steps: readonly ProbeStep[]): ModelStep[] {
   return steps.filter((step): step is ModelStep => step.type === "model");
+}
+function modelSteps(model: string): ModelStep[] {
+  return modelStepsOf(probe(model).flatMap((suite) => suite.steps));
 }
 
 // What `rg --files` lists under a member's workspace: its laid files and the ones a `write` call adds before the
@@ -61,7 +68,7 @@ function listable(suite: ProbeSuite, before: number): string[] {
     .files(PLACEMENT)
     .filter((file) => file.root === "workspace")
     .map((file) => file.path);
-  const written = modelSteps(suite.steps.slice(0, before))
+  const written = modelStepsOf(suite.steps.slice(0, before))
     .flatMap((step) => step.tool_calls)
     .filter((call) => call.name === "write")
     .map((call) => String(call.arguments.path).replace("{workspace}/", ""));
@@ -71,17 +78,30 @@ function listable(suite: ProbeSuite, before: number): string[] {
   );
 }
 
-test("every tool call names a known tool and spells its required arguments", () => {
-  for (const call of modelSteps().flatMap((step) => step.tool_calls)) {
-    const required = TOOLS[call.name];
-    expect(required, `${call.name} is not a tool the harness lists`).toBeDefined();
-    for (const key of required ?? [])
-      expect(Object.keys(call.arguments), `${call.name} lacks ${key}`).toContain(key);
-  }
+test.each(MODELS)(
+  "every tool call under %s names a known tool and spells its required arguments",
+  (model) => {
+    for (const call of modelSteps(model).flatMap((step) => step.tool_calls)) {
+      const required = TOOLS[call.name];
+      expect(required, `${call.name} is not a tool the harness lists`).toBeDefined();
+      for (const key of required ?? [])
+        expect(Object.keys(call.arguments), `${call.name} lacks ${key}`).toContain(key);
+    }
+  },
+);
+
+test("the edit step calls edit under the probe name and patch under a gated gpt id", () => {
+  const names = (model: string) =>
+    modelSteps(model).flatMap((step) => step.tool_calls.map((call) => call.name));
+  expect(names(PROBE_MODEL)).toContain("edit");
+  expect(names(PROBE_MODEL)).not.toContain("patch");
+  expect(names("gpt-6.3-astra")).toContain("patch");
+  expect(names("gpt-6.3-astra")).not.toContain("edit");
+  expect(names("gpt-4o")).toContain("edit");
 });
 
 test("file paths go through the workspace placeholder, so absolute-path-only tools resolve", () => {
-  for (const call of modelSteps().flatMap((step) => step.tool_calls)) {
+  for (const call of modelSteps(PROBE_MODEL).flatMap((step) => step.tool_calls)) {
     for (const [key, value] of Object.entries(call.arguments)) {
       if (PATH_KEYS.has(key)) expect(String(value)).toStartWith("{workspace}/");
     }

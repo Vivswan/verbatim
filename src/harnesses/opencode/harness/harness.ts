@@ -2,23 +2,23 @@
 
 import type { Harness } from "../../contract/records.ts";
 import { launch } from "../launch/launch.ts";
-import { PROBE } from "../launch/probe.ts";
+import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
 import { admit, mint, write } from "../session/write.ts";
-import { HARNESS_NAME, OPENCODE_VERSION } from "./records.ts";
+import { HARNESS_NAME, OPENCODE_VERSION, wireOf } from "./records.ts";
 
-/** OpenCode: Messages dialect, one SQLite store under the home, headless through `run` and `serve`. */
+/** OpenCode: the dialect its model's family speaks, one SQLite store under the home, headless through `run` and `serve`. */
 export const harness: Harness = {
   name: HARNESS_NAME,
   verifiedVersion: OPENCODE_VERSION,
-  dialect: "anthropic",
   launch,
   session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
-  probe: PROBE,
+  dialect: (model) => wireOf(model).dialect,
+  probe,
   slots: ["cwd", "home", "model", "date", "os", "shell", "git"],
   placementPaths,
   slotSite,

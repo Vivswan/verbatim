@@ -19,8 +19,8 @@ import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
  *
  * @throws {Error} no suite of the plug-in scripts a tool call after a user turn
  */
-export function openingSuite(plugin: Pick<Harness, "name" | "probe">): ProbeSuite {
-  for (const suite of plugin.probe) {
+export function openingSuite(plugin: Pick<Harness, "name" | "probe">, model: string): ProbeSuite {
+  for (const suite of plugin.probe(model)) {
     for (const { turn, replies } of segmentsOf(suite)) {
       if (turn.type === "user" && replies.some((reply) => reply.tool_calls.length > 0)) {
         return { name: `${suite.name} opening`, steps: [turn, ...replies], files: suite.files };

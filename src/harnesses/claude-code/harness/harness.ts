@@ -11,7 +11,7 @@ import {
   seed,
   tokensBeforeCompact,
 } from "../launch/launch.ts";
-import { probe } from "../launch/probe.ts";
+import { PROBE } from "../launch/probe.ts";
 import { shellRule } from "../launch/shell.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { exemplars } from "../session/exemplars.ts";
@@ -26,7 +26,7 @@ import { unstableSpan } from "./unstable.ts";
 export const harness: Harness = {
   name: HARNESS_NAME,
   verifiedVersion: STORE_VERSION,
-  dialect: "anthropic",
+  dialect: () => "anthropic",
   launch: {
     binary,
     latest,
@@ -49,7 +49,7 @@ export const harness: Harness = {
     write: writeSession,
     exemplars,
   },
-  probe,
+  probe: () => PROBE,
   slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "git", "token-budget"],
   slotRules: { shell: shellRule },
   placementPaths,

@@ -19,6 +19,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../atif/document/records.ts";
+import type { DialectName } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { FieldKey } from "../../contract/paths.ts";
 import { underLimit } from "../../contract/records.ts";
@@ -36,8 +37,63 @@ export const HARNESS_NAME = "opencode";
 /** The OpenCode version these shapes were measured at, from verified-version.json, which the nightly's bump moves with the pin; a store with these tables reads whatever version its rows say, and a refusal names this one. */
 export const OPENCODE_VERSION = verified.version;
 
-/** The provider entry the plug-in's config pins every model under; a trajectory naming no provider gets it. */
-export const PROVIDER_ID = "anthropic";
+// The ids the endpoint serves through its embedding, image, and decision routes, which no chat session takes.
+const NOT_CHAT: readonly RegExp[] = [/text-embedding/, /gpt-image/, /-decisions(?![0-9a-z])/];
+
+// The families whose ids the endpoint serves under Chat Completions alone (gemini, and the azure gpt-3 and gpt-4
+// ids) and under Responses alone (gpt-5 and later, grok, mai); every other id takes the plug-in's own Messages entry.
+const CHAT_FAMILY = /gemini|gpt-[34](?![0-9])/;
+const RESPONSES_FAMILY = /gpt-[0-9]|grok|mai-/;
+
+// 2.6.7 hides edit and write behind patch under a gpt- id that is not a gpt-4 or an oss one (tool/model-policy.ts).
+const PATCH_FAMILY = /gpt-/;
+const PATCH_EXEMPT = /oss|gpt-4/;
+
+// The models whose bundled catalog entry declares pdf input: the `anthropic` row of the catalog the installed
+// @opencode/core 2.6.7 ships (`models-dev/bundled`, the gzip-and-base64 text its `base` carries), every id with
+// `pdf` among the input modalities. The config entry overlays that row, so such a model takes a pdf as
+// a document block (anthropic-messages.ts); a model outside the catalog starts from the default capabilities, text
+// and image (schema/model.ts), and gets the harness's error text for one. The list is data read off that catalog,
+// pinned to it by records.test.ts, so a package bump surfaces drift. The catalog chunk is 0.85 MB of gzip text,
+// and importing it would carry that into each bundle for twenty-one ids.
+const CATALOG_PDF_INPUT: ReadonlySet<string> = new Set([
+  "claude-fable-5",
+  "claude-fable-5-1",
+  "claude-fable-5-2",
+  "claude-fable-5-2-fast",
+  "claude-haiku-4-5",
+  "claude-haiku-4-5-20251001",
+  "claude-haiku-5-5",
+  "claude-opus-4-5",
+  "claude-opus-4-5-20251101",
+  "claude-opus-4-6",
+  "claude-opus-4-7",
+  "claude-opus-4-8",
+  "claude-opus-5",
+  "claude-opus-5-5",
+  "claude-opus-5-5-fast",
+  "claude-opus-5-6",
+  "claude-opus-5-fast",
+  "claude-sonnet-4-6",
+  "claude-sonnet-5",
+  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
+]);
+
+/** The provider entries the launch pins a model under, one per dialect and named after it; the anthropic entry's catalog default speaks Messages, the two others name the @opencode/ai entrypoint that speaks their dialect. */
+export const WIRES: Readonly<Record<DialectName, Omit<Wire, "editTool">>> = {
+  anthropic: { dialect: "anthropic", provider: "anthropic" },
+  "openai-responses": {
+    dialect: "openai-responses",
+    provider: "openai-responses",
+    entrypoint: "@opencode/ai/providers/openai/responses",
+  },
+  "openai-chat": {
+    dialect: "openai-chat",
+    provider: "openai-chat",
+    entrypoint: "@opencode/ai/providers/openai-compatible",
+  },
+};
 
 /** The context limit the launch's config gives the model: the window the derivation's compaction rules measure against. */
 export const CONTEXT_LIMIT = 100000;
@@ -222,6 +278,17 @@ export const TABLE_COLUMNS = {
 
 /** A table the plug-in reads or writes. */
 export type Table = keyof typeof TABLE_COLUMNS;
+
+/** The tool the harness edits files with under a model: `patch` under the gpt ids it gates, `edit` elsewhere. */
+export type EditTool = "edit" | "patch";
+
+/** How a model string runs through the harness: the dialect its provider entry speaks, that entry's id and entrypoint, and the tool the harness edits with under it. */
+export interface Wire {
+  readonly dialect: DialectName;
+  readonly provider: string;
+  readonly entrypoint?: string;
+  readonly editTool: EditTool;
+}
 
 /** A `project` row: the workspace a session belongs to, keyed by a digest of its path. */
 export interface ProjectRow {
@@ -1026,8 +1093,71 @@ export function attachmentBytes(part: MediaPart, blobs: Blobs, where: string): U
   return bytes;
 }
 
+// The dialect a model's family speaks, by the id alone; a string outside every family takes the plug-in's own entry.
+function dialectOf(id: string): DialectName {
+  if (id.includes("claude")) return "anthropic";
+  if (CHAT_FAMILY.test(id)) return "openai-chat";
+  if (RESPONSES_FAMILY.test(id)) return "openai-responses";
+
+  return "anthropic";
+}
+
 /**
- * A model as the store spells it, under the plug-in's provider where none is named; `holder` is the path of what
+ * The wire a model string runs through. Measured on 2.6.7 with one fenced build per family, and the catalog row the
+ * binary carries for the endpoint routes the same way: claude under Messages, gpt-5 and later, grok and mai under
+ * Responses, gemini and the gpt-3 and gpt-4 ids under Chat Completions.
+ *
+ * @throws {Error} the string names an embedding, image, or decision model, which no chat route serves
+ */
+export function wireOf(model: string): Wire {
+  const id = model.toLowerCase();
+  if (NOT_CHAT.some((pattern) => pattern.test(id))) {
+    throw new Error(
+      `${JSON.stringify(model)} names no chat model: text-embedding-*, gpt-image-* and *-decisions ids are served through other routes, which no opencode session takes`,
+    );
+  }
+
+  const editTool = PATCH_FAMILY.test(id) && !PATCH_EXEMPT.test(id) ? "patch" : "edit";
+
+  return { ...WIRES[dialectOf(id)], editTool };
+}
+
+/** Whether a model takes a pdf attachment as a document block: one the catalog's `anthropic` row lists with pdf input, under the entry of that name. */
+export function takesPdf(model: string): boolean {
+  return wireOf(model).provider === WIRES.anthropic.provider && CATALOG_PDF_INPUT.has(model);
+}
+
+/**
+ * The model a response's row names, as the writer spells it and the derive reads it: the step's name and provider
+ * each where given, else the session's (the agent's as its row spells it), the family's provider where neither
+ * names one; `holder` is the step's path. A variant only where the row's record (`record`, the step record's
+ * `model`) kept one for this very model: the harness writes none of its own, and a model the step moved off takes
+ * no stale variant along.
+ *
+ * @throws {Error} no name on the step nor the session, or an empty name or provider (modelSpelling)
+ */
+export function responseModel(
+  step: Step,
+  session: Pick<MessageModel, "id" | "providerID"> | undefined,
+  holder: string,
+  record?: unknown,
+): MessageModel {
+  const spelled = modelSpelling(
+    step.model?.name ?? session?.id,
+    step.model?.provider ?? session?.providerID,
+    holder,
+  );
+  const kept = isJsonObject(record) ? record : {};
+  const same = kept.id === spelled.id && kept.providerID === spelled.providerID;
+
+  return {
+    ...spelled,
+    ...(same && typeof kept.variant === "string" ? { variant: kept.variant } : {}),
+  };
+}
+
+/**
+ * A model as the store spells it, under its family's provider where none is named; `holder` is the path of what
  * names the model (a step, the agent).
  *
  * @throws {Error} no name at all (the holder names no model, nor does the agent), or an empty name or provider:
@@ -1037,14 +1167,14 @@ export function modelSpelling(
   name: string | undefined,
   provider: string | undefined,
   holder: string,
-): JsonObject {
+): Pick<MessageModel, "id" | "providerID"> {
   if (name === undefined) {
     throw refusal(
       holder,
       "it names no model, nor does agent.model, and the store holds a model on every response row; name one on either",
     );
   }
-  const providerID = provider ?? PROVIDER_ID;
+  const providerID = provider ?? wireOf(name).provider;
   if (name === "" || providerID === "") {
     throw refusal(
       `${holder}.model`,

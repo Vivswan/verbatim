@@ -597,9 +597,11 @@ async function shapeVerdict(
   plugin: Harness,
   made: Request,
 ): Promise<Verdict<"shape">> {
+  // The plug-in's dialect under the request's model, where a harness picks its wire by the model's family.
+  const dialect = plugin.dialect(made.model);
   const rendered = renderRequest({
     request: { ...made, params: { ...made.params, max_tokens: budgetOf(made) } },
-    dialect: plugin.dialect,
+    dialect,
   });
   // The request's own headers as the derive filled them, a user's line over one of the same name, the key last.
   const headers: Record<string, string> = {

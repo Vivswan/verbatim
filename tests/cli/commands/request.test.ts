@@ -31,7 +31,7 @@ import {
 import { type Profile, profileOf } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { FOREIGN_ATIF } from "../../harnesses/claude-code/harness/fixtures.ts";
-import { reasonedDocument } from "../../harnesses/opencode/harness/refusals.ts";
+import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
@@ -48,8 +48,8 @@ import { verbatim, verbatimWith } from "../app/run.ts";
 // The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
 // test's own cache: a real store whose refusal the with-image suite member meets, at the image's path.
 const CLAUDE_CODE = printHarnessRef(fixtureProfile(claudeCodeHarness).harness);
-// The opencode fixture profile's version, which derives with no binary the same way: its store drops the reasoning
-// part the ATIF schema spells, and its derive refuses the reasoning row after it by path.
+// The opencode fixture profile's version, which derives with no binary the same way: its store drops a system step
+// without a compaction, and its derive refuses a compaction turn whose history ends on a completed compaction, by path.
 const OPENCODE = printHarnessRef(OPENCODE_PROFILE.harness);
 // The image's output list, which the drop of its one element empties, so the writer names the list whole.
 const IMAGE_OUTPUT = "steps[1].actions[0].output";
@@ -1152,17 +1152,26 @@ test("request claude-code on the with-image member refuses the image's path as `
   );
 });
 
-// opencode's store drops the reasoning part the ATIF schema spells and its derive refuses the reasoning row after
-// it by path: the printed refusal names the caller's part, content[1], after the dropped line that names
-// content[0]; a path on the written document would send the reader to the part that was dropped.
+// opencode's store drops a system step without a compaction and its derive refuses a compaction turn whose history
+// ends on a completed compaction, by that step's path: the printed refusal names the caller's step, steps[3], after
+// the dropped line that names steps[2]; a path on the written document would send the reader to the step that was
+// dropped.
 test("request --drop-unsupported prints a derive refusal's path on the caller's document, after the dropped line", async () => {
   using cache = cacheScope();
   await writeProfile(cache.root, OPENCODE_PROFILE);
 
-  const atif = join(fx.work, "request-reasoned.atif.jsonl");
+  const atif = join(fx.work, "request-ended.atif.jsonl");
   await writeFile(
     atif,
-    atifText(reasonedDocument([{ type: "reasoning", reasoning: { text: "Hmm." } }])),
+    atifText(
+      endedDocument([
+        {
+          source: "system",
+          start_time: "2026-01-02T10:00:05.000Z",
+          content: [{ type: "text", text: "note" }],
+        },
+      ]),
+    ),
   );
 
   const outcome = await verbatim(
@@ -1170,16 +1179,15 @@ test("request --drop-unsupported prints a derive refusal's path on the caller's 
     OPENCODE,
     "--atif",
     atif,
-    "--turn",
-    "Next.",
+    "--compact",
     "--drop-unsupported",
   );
 
   expect([outcome.code, outcome.stdout]).toEqual([1, ""]);
-  expect(droppedPaths(outcome.stderr)).toEqual(["steps[1].content[0]"]);
+  expect(droppedPaths(outcome.stderr)).toEqual(["steps[2]"]);
   const [dropped, refused, ...rest] = ownLines(outcome.stderr).split("\n");
-  expect(dropped).toStartWith("verbatim request: dropped steps[1].content[0]: ");
-  expect(refused).toStartWith("verbatim request: opencode cannot write steps[1].content[1]: ");
+  expect(dropped).toStartWith("verbatim request: dropped steps[2]: ");
+  expect(refused).toStartWith("verbatim request: opencode cannot write steps[3]: ");
   expect(rest).toEqual([""]);
 });
 

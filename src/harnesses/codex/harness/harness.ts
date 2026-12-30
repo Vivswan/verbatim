@@ -16,10 +16,10 @@ import { CODEX_VERSION, HARNESS_NAME, OPENAI_PROVIDER } from "./records.ts";
 export const harness: Harness = {
   name: HARNESS_NAME,
   verifiedVersion: CODEX_VERSION,
-  dialect: "openai-responses",
+  dialect: () => "openai-responses",
   launch,
   session: { mint, pick, read: readSession, files, lay, walk, admit, write, exemplars },
-  probe: PROBE,
+  probe: () => PROBE,
   // The built-in provider keeps Codex's own request shape (`is_openai` in `client.rs`), so a profile is built under
   // it; it compacts through the provider's route (`compact_remote_v2`), which the recorder cannot answer.
   providers: [{ id: OPENAI_PROVIDER, compaction: "remote" }],

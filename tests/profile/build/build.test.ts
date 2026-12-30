@@ -113,15 +113,17 @@ const clockNaming = {
   unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]),
 };
 // Every probe turn, labelled as the build labels it; each of the example's draws a call.
-const PROBE_TURNS = example.probe.flatMap((suite) =>
-  suite.steps
-    .filter((step) => step.type !== "model")
-    .map((turn, at) => `${suite.name} ${turn.type} turn ${at + 1}`),
-);
+const PROBE_TURNS = example
+  .probe(PROBE_MODEL)
+  .flatMap((suite) =>
+    suite.steps
+      .filter((step) => step.type !== "model")
+      .map((turn, at) => `${suite.name} ${turn.type} turn ${at + 1}`),
+  );
 // Every compact turn the build derives, in build order: each probe suite's, by its place among the suite's turns,
 // then the writer's suite's, one per member.
 const COMPACT_TURNS = [
-  ...example.probe.map((suite) => {
+  ...example.probe(PROBE_MODEL).map((suite) => {
     const turns = suite.steps.filter((step) => step.type !== "model");
     const at = turns.findIndex((turn) => turn.type === "compact");
 
@@ -282,7 +284,7 @@ test.concurrent(
 test.concurrent(
   "a base suite with no compact step leaves the compaction body to the next suite that compacted, marked with that suite's placement, and is the one suite unverified for it",
   async () => {
-    const [bare, placed] = example.probe;
+    const [bare, placed] = example.probe(PROBE_MODEL);
     if (bare === undefined || placed === undefined) throw new Error("the example has two suites");
     const uncompacted = { ...bare, steps: bare.steps.filter((step) => step.type !== "compact") };
     const naming = {
@@ -297,7 +299,7 @@ test.concurrent(
       ],
     };
 
-    const profile = await buildProfile(input({ ...example, probe: [uncompacted, naming] }));
+    const profile = await buildProfile(input({ ...example, probe: () => [uncompacted, naming] }));
 
     expect(profile.request.compact).toMatchObject({
       body: { model: "{model}", system: `${EXAMPLE_PROMPT}\n\nWork in {cwd}.\n` },
@@ -383,10 +385,10 @@ test.concurrent(
 test.concurrent(
   "a plug-in whose declared dialect is not the one the recorder saw is refused by name",
   async () => {
-    const mislabeled: Harness = { ...example, dialect: "openai-chat" };
+    const mislabeled: Harness = { ...example, dialect: () => "openai-chat" };
 
     await expect(buildProfile(input(mislabeled))).rejects.toThrow(
-      "the recorder saw anthropic calls from example, whose plug-in declares openai-chat",
+      "the recorder saw anthropic calls from example under probe-model, whose plug-in declares openai-chat",
     );
   },
   BUILD_CAP,
@@ -578,7 +580,7 @@ function countingExample(hold: (seeded: number) => Promise<void> = asyncNoop): {
   plugin: Harness;
   reading: () => SandboxReading;
 } {
-  const probeLeaves = 2 * example.probe.length;
+  const probeLeaves = 2 * example.probe(PROBE_MODEL).length;
   let seeded = 0;
   let ended = 0;
   let peak = 0;
@@ -615,7 +617,7 @@ test(
   "both runs' suites are measured at once, as many as the fence's cap admits and never more, each in a sandbox of its own, and the build stays exact",
   async () => {
     const fence = (await pickFence("auto", () => {})).backend.name;
-    const probeLeaves = 2 * example.probe.length;
+    const probeLeaves = 2 * example.probe(PROBE_MODEL).length;
     const together = Math.min(sandboxCap(fence), probeLeaves);
     const enoughSeeded = Promise.withResolvers<void>();
     const counted = countingExample(async (seeded) => {
@@ -653,7 +655,7 @@ test(
 
     expect(profile.derived_exact).toBe(true);
     expect(counted.reading()).toEqual({
-      seeded: 2 * example.probe.length + SUITE_TRAJECTORIES.length,
+      seeded: 2 * example.probe(PROBE_MODEL).length + SUITE_TRAJECTORIES.length,
       peak: 1,
     });
     await expect(
@@ -1308,19 +1310,33 @@ test(
 // The digest decides a rebuild on first use, so it covers what the build read of the plug-in: its suites, its slot
 // declaration, how it spells a slot, and its own reading of one, and of the rules their kinds, which decide what a
 // build lists; a declaration's order is no fact, so a reordered one keeps every stored profile current.
-test("probeDigest moves with a probe suite, a declared slot, a slot's spelling, and a rule of the plug-in's own, not with the declaration's order", () => {
-  const digest = probeDigest(example);
+test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, and a rule of the plug-in's own, not with the declaration's order", () => {
+  const digest = probeDigest(example, PROBE_MODEL);
 
-  expect(probeDigest({ ...example, slots: [...example.slots].reverse() })).toBe(digest);
-  expect(probeDigest({ ...example, slots: example.slots.slice(1) })).not.toBe(digest);
-  expect(probeDigest({ ...example, probe: example.probe.slice(1) })).not.toBe(digest);
+  // A plug-in that now routes the model to another dialect serves another body from the same suites: a stored
+  // Messages profile would pass as current and the derive would meet a tool shape it has no reading for.
+  expect(probeDigest({ ...example, dialect: () => "openai-chat" }, PROBE_MODEL)).not.toBe(digest);
+
+  expect(probeDigest({ ...example, slots: [...example.slots].reverse() }, PROBE_MODEL)).toBe(
+    digest,
+  );
+  expect(probeDigest({ ...example, slots: example.slots.slice(1) }, PROBE_MODEL)).not.toBe(digest);
   expect(
-    probeDigest({ ...example, slotSite: (_name, value) => [{ before: "at ", text: value }] }),
+    probeDigest({ ...example, probe: (model) => example.probe(model).slice(1) }, PROBE_MODEL),
   ).not.toBe(digest);
   expect(
-    probeDigest({
-      ...example,
-      slotRules: { model: { note: "the model the plug-in reads", value: () => "own" } },
-    }),
+    probeDigest(
+      { ...example, slotSite: (_name, value) => [{ before: "at ", text: value }] },
+      PROBE_MODEL,
+    ),
+  ).not.toBe(digest);
+  expect(
+    probeDigest(
+      {
+        ...example,
+        slotRules: { model: { note: "the model the plug-in reads", value: () => "own" } },
+      },
+      PROBE_MODEL,
+    ),
   ).not.toBe(digest);
 });
