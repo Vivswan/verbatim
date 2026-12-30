@@ -62,7 +62,15 @@ import {
 } from "../../../src/profile/store/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+
 import { withVariable } from "../../helpers/host/env.ts";
+import {
+  FIRST_RESULT,
+  folded,
+  SECOND_RESULT,
+  type ToolResult,
+} from "../../helpers/profile/batch.ts";
+
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
 import { freshPool } from "../../helpers/profile/pool.ts";
@@ -1160,6 +1168,36 @@ test("the build's three leaf lists: grammar-named leaves (reorders among them) f
   expect(leafLists(mixed)).toEqual({ unstable: [pattern], owned: [], varied: [pattern] });
   expect(siblings.map((leaf) => leaf.owned)).toEqual([true, false]);
   expect(leafLists(siblings)).toEqual({ unstable: [pattern], owned: [], varied: [pattern] });
+});
+
+// The two parallel results of one turn landed in the other order between the two runs, the budget reminder the
+// harness folds after the last one riding with them: a reorder, so no leaf goes to `varied`, which would set every
+// result's content aside whole for `profile check`.
+test("a batch swapped between the two runs with the folded piece on each run's last result is a reorder: its four leaves stay out of every list", () => {
+  const results = (blocks: readonly ToolResult[]): RunRequest => ({
+    live: { query: "", headers: {}, body: { messages: [{ role: "user", content: [...blocks] }] } },
+    values: {},
+    sessionId: "",
+  });
+  const reminders = {
+    slots: [] as const,
+    slotSite: example.slotSite,
+    unstableSpan: claudeCodeSpans,
+  };
+
+  const leaves = variedLeaves(
+    reminders,
+    results([FIRST_RESULT, folded(SECOND_RESULT)]),
+    results([SECOND_RESULT, folded(FIRST_RESULT)]),
+  );
+
+  expect(leaves.map((leaf) => [leaf.path, leaf.reordered, leaf.owned]).sort()).toEqual([
+    ["body.messages[0].content[0].content", true, false],
+    ["body.messages[0].content[0].tool_use_id", true, false],
+    ["body.messages[0].content[1].content", true, false],
+    ["body.messages[0].content[1].tool_use_id", true, false],
+  ]);
+  expect(leafLists(leaves)).toEqual({ unstable: [], owned: [], varied: [] });
 });
 
 // The build also carries the incident behind the slot readings: the shared shell rule once read this process's

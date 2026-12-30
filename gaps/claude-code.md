@@ -35,6 +35,7 @@ A profile is built under the exact model string a request names (`request --mode
 - `message-id` the response ids the recorder assigns, stored on every assistant row
 - `request-id` the `api-request` ids and digests
 - `file-reference` the reminders a compaction leaves for the files read before it (`Note: the file ... was read or changed before this conversation was summarized`), which the two builds gave in different orders; a build whose two runs run at once records the reorder where a sequential pair agreed by chance, and a named row one build alone holds is the harness's own variation
+- `result-order` the two parallel results of one turn land as they finish, in either order between one build's two runs and between builds (`claude-sonnet-4-5` and `claude-opus-4-6` at 2.1.358); under the wrapped-block strings that draw the budget (`layout`) the reminder rides inside the last result, so `profile check` lifts it off that result at its blank-line seam and reads the swapped batch as a reorder, never as drift
 
 ### open
 

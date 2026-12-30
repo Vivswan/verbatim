@@ -1,10 +1,11 @@
 // `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so a leaf
 // of a live request (its head's or its body's) either build measured as varying past its grammar is not drift, one
-// the grammar owned throughout is held to the grammar, a message's blocks in another order are the harness's own,
-// each request's own session is a placement, a body that carries the prompt is judged by the prompt's spans, an
-// exemplar is held to its shape, the first turn's framing is held to the grammar, and an undeclared-site row one
-// build alone lists at a leaf either measured as varying is that build's own reading of it. The build time, the
-// binary path, and the sessions are each build's own and expected; every other difference is drift.
+// the grammar owned throughout is held to the grammar, a message's blocks in another order are the harness's own
+// (a piece folded after the last of them riding with them), each request's own session is a placement, a body that
+// carries the prompt is judged by the prompt's spans, an exemplar is held to its shape, the first turn's framing is
+// held to the grammar, and an undeclared-site row one build alone lists at a leaf either measured as varying is
+// that build's own reading of it. The build time, the binary path, and the sessions are each build's own and
+// expected; every other difference is drift.
 
 import { difference, differenceBy } from "es-toolkit";
 import { atOrUnder } from "../../harnesses/contract/paths.ts";
