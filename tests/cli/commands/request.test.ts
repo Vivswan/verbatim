@@ -7,7 +7,7 @@
 // as `to` does and the one flag drops and lists.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync } from "node:fs";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { printHarnessRef } from "../../../src/api/index.ts";
@@ -1181,4 +1181,38 @@ test("request --drop-unsupported prints a derive refusal's path on the caller's 
   expect(dropped).toStartWith("verbatim request: dropped steps[1].content[0]: ");
   expect(refused).toStartWith("verbatim request: opencode cannot write steps[1].content[1]: ");
   expect(rest).toEqual([""]);
+});
+
+// The refusal is the placement's, before a profile is built (through a sandbox, when the cache lacks it) or a fence
+// picked, so every mode ends the same way on an empty cache: exit 2, the one line naming the workspace and the
+// repository above it, and the cache still empty.
+test("a workspace inside a repository is refused by name in every mode, before a profile is built or a fence runs: the cache stays empty", async () => {
+  const repository = join(fx.work, "repository");
+  const inside = join(repository, "packages", "inside");
+  await mkdir(join(repository, ".git"), { recursive: true });
+  await mkdir(inside, { recursive: true });
+  const line = `verbatim request: the workspace ${await realpath(inside)} is inside the repository at ${await realpath(repository)}, which the fence does not carry: name a workspace that is a repository or stands in none\n`;
+
+  for (const { mode } of MODES) {
+    using cache = mkdtempDisposableSync(join(tmpdir(), "verbatim-request-cache-"));
+    const outcome = await verbatimWith(
+      { XDG_CACHE_HOME: cache.path },
+      "request",
+      "example",
+      "--atif",
+      fx.atif("fresh"),
+      "--turn",
+      "Next.",
+      "--workspace",
+      inside,
+      ...mode,
+    );
+
+    expect({ ...outcome, stderr: ownLines(outcome.stderr) }).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: line,
+    });
+    expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
+  }
 });

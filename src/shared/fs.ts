@@ -315,6 +315,36 @@ export function realInside(root: string, path: string): string | undefined {
 }
 
 /**
+ * The repository root of `directory`: the nearest of it and its ancestors holding one of `markers`, the `.git`
+ * entry unless the caller's harness reads another too; nothing when none does.
+ */
+export function repositoryRoot(
+  directory: string,
+  markers: readonly RepositoryMarker[] = [GIT_MARKER],
+): string | undefined {
+  const climbed = ancestorsOf(directory, (candidate) =>
+    markers.some((marker) => marks(candidate, marker)),
+  );
+
+  return climbed.stopped ? climbed.directories.at(-1) : undefined;
+}
+
+/**
+ * Every directory from `start` upward, nearest first, through `stop`, the file system's root when none is given.
+ *
+ * @throws {Error} `stop` is neither `start` nor one of its ancestors, where the walk would never end
+ */
+export function ancestorDirectories(start: string, stop?: string): string[] {
+  const from = resolve(start);
+  if (stop === undefined) return ancestorsOf(from, () => false).directories;
+
+  const end = resolve(stop);
+  if (!within(end, from)) throw new Error(`${stop} is not ${start} or a directory above it`);
+
+  return ancestorsOf(from, (directory) => directory === end).directories;
+}
+
+/**
  * Whether `path` ends in a component a sibling can replace: a name, not `.`, `..`, or a trailing separator (`/`, or
  * the platform's own). What comes before it is the kernel's to walk.
  */

@@ -2,10 +2,12 @@
 // session row's project_id and the request's x-opencode-project header carry it, so the writer and the derive spell
 // it by one rule. git runs as the harness runs it, without the network: the configured origin is read as text.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { FSUtil } from "@opencode/util/fs-util";
 import { runCollectedSync } from "../../../sandbox/process/util.ts";
-import type { Placement } from "../../contract/records.ts";
+import { repositoryRoot } from "../../../shared/fs.ts";
+import type { HomePath, Placement } from "../../contract/records.ts";
 
 // The file the harness caches a resolved id in, under the repository's common directory (project.ts cached).
 const ID_FILE = "opencode";
@@ -18,6 +20,12 @@ const SCP_FORM = /^([^@/:]+@)?([^/:]+):(.+)$/;
 const LINE = /\r?\n/;
 const WORKTREE_LINE = "worktree ";
 
+/** The files git reads its user-level configuration from under the OS home, `.gitconfig` and `.config/git/config` (`GitEnv`); a live placement lays them, so the fenced harness's git reads what the derive's did. */
+export const GIT_CONFIGURATION_PATHS: readonly HomePath[] = [
+  { root: "osHome", path: ".gitconfig" },
+  { root: "osHome", path: join(".config", "git", "config") },
+];
+
 /**
  * Where a project id is resolved: the files under `tree` (the host directory holding the workspace's files, where
  * git looks), named under `workspace` (the directory the session claims, which a digest spells), git run under
@@ -27,6 +35,7 @@ export type ProjectRoots = Pick<Placement, "workspace" | "tree" | "osHome">;
 
 // What git runs with, as the `git` slot runs it: the caller's PATH, the OS home a `~` in the repository's
 // configuration needs, and none of the caller's git variables (a GIT_DIR would answer for another repository).
+// With no XDG_CONFIG_HOME, git reads `.config/git/config` under that home, where the launch points the variable.
 type GitEnv = {
   readonly PATH: string;
   readonly HOME: string;
@@ -46,28 +55,6 @@ interface GitResult {
 
 function digest(kind: string, value: string): string {
   return createHash("sha1").update(`${kind}:${value}`).digest("hex");
-}
-
-// `path.resolve`, then the real path where one exists (fs-util resolve).
-function realDirectory(path: string): string {
-  const resolved = resolve(path);
-  try {
-    return realpathSync.native(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
-// The nearest `target` at `start` or above it (fs-util up, mode first).
-function up(start: string, target: string): string | undefined {
-  let current = start;
-  for (;;) {
-    const candidate = join(current, target);
-    if (existsSync(candidate)) return candidate;
-    const parent = dirname(current);
-    if (parent === current) return undefined;
-    current = parent;
-  }
 }
 
 // What git answers, or nothing where it cannot run (no git on PATH).
@@ -184,13 +171,13 @@ function canonical(repository: Repository, tree: string, workspace: string, env:
  */
 export function projectIdOf(roots: ProjectRoots): string {
   const env: GitEnv = { PATH: process.env.PATH ?? "", HOME: roots.osHome };
-  const tree = realDirectory(roots.tree);
-  const dotGit = up(tree, ".git");
-  const repository = dotGit === undefined ? undefined : discover(dirname(dotGit), env);
-  if (repository === undefined) return digest("directory", realDirectory(roots.workspace));
+  const tree = FSUtil.resolve(roots.tree);
+  const root = repositoryRoot(tree);
+  const repository = root === undefined ? undefined : discover(root, env);
+  if (repository === undefined) return digest("directory", FSUtil.resolve(roots.workspace));
   const id = remoteId(repository, env) ?? cachedId(repository) ?? rootCommit(repository, env);
 
   return (
-    id ?? digest("directory", realDirectory(canonical(repository, tree, roots.workspace, env)))
+    id ?? digest("directory", FSUtil.resolve(canonical(repository, tree, roots.workspace, env)))
   );
 }

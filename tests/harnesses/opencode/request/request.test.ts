@@ -6,9 +6,8 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { omit } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import {
@@ -51,7 +50,18 @@ import {
 } from "../../../../src/profile/measure/slots.ts";
 import type { LiveRequest, Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
+import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
+import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { tempRoot } from "../../../../src/shared/temp.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
+import {
+  NORMALIZED_ORIGIN,
+  originUnder,
+  REWRITTEN_ORIGIN,
+  rewrittenRepository,
+  SPELLED_ORIGIN,
+} from "../../../helpers/host/git.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
@@ -67,6 +77,9 @@ import {
   tableRows,
 } from "../harness/store.ts";
 
+// A test that spawns git on the host: init, config and remote calls stretch far past the default cap under load.
+const GIT_CAP = scaled(60_000);
+
 const MEMORY = "# Example memory\n\nKeep answers short.\n";
 const PLACEMENT = "# Example placement\n\nRun the tests first.\n";
 const SKILL =
@@ -81,19 +94,19 @@ interface Scratch {
 }
 
 async function scratch(): Promise<Scratch> {
-  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-request-"));
-  const dispose = (): void => rmSync(root, { recursive: true, force: true });
+  const root = tempRoot("verbatim-opencode-request-");
+  const dispose = (): void => root[Symbol.dispose]();
   try {
-    const home = join(root, "home");
-    const osHome = join(root, "os-home");
-    const workspace = join(root, "workspace");
+    const home = join(root.path, "home");
+    const osHome = join(root.path, "os-home");
+    const workspace = join(root.path, "workspace");
     mkdirSync(home, { recursive: true });
     mkdirSync(join(osHome, ".config", "opencode"), { recursive: true });
     mkdirSync(join(workspace, ".opencode", "skill", "example-skill"), { recursive: true });
     writeFileSync(join(osHome, ".config", "opencode", "AGENTS.md"), MEMORY);
     writeFileSync(join(workspace, "AGENTS.md"), PLACEMENT);
     writeFileSync(join(workspace, ".opencode", "skill", "example-skill", "SKILL.md"), SKILL);
-    const store = join(root, "store");
+    const store = join(root.path, "store");
     buildStore(store, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
     const document = await read(locate(store));
 
@@ -295,55 +308,152 @@ test("a fork with a boundary names itself in x-opencode-session-id and its sourc
 // tree holding the workspace's files, a digest spells the claimed workspace, and git runs under the OS home. A
 // repository at the tree with an origin names the remote's digest whatever the claim, in the header and in the
 // written row alike; a plain tree under a claimed cwd absent on this host names the claim's digest.
-test("a repository at the tree with an origin names the remote's digest under a claimed cwd absent on this host, in the header and the written row; a plain tree names the claim's digest", async () => {
-  using place = await scratch();
-  const claimed = "/home/example/claimed";
-  const roots = { ...placementOf(place), workspace: claimed, tree: place.workspace };
-  const turn = { type: "user", text: "x" } as const;
-  const plain = derive(place.document, turn, roots).headers["x-opencode-project"];
-  expect(plain).toBe(createHash("sha1").update(`directory:${claimed}`).digest("hex"));
+test(
+  "a repository at the tree with an origin names the remote's digest under a claimed cwd absent on this host, in the header and the written row; a plain tree names the claim's digest",
+  async () => {
+    using place = await scratch();
+    const claimed = "/home/example/claimed";
+    const roots = { ...placementOf(place), workspace: claimed, tree: place.workspace };
+    const turn = { type: "user", text: "x" } as const;
+    const plain = derive(place.document, turn, roots).headers["x-opencode-project"];
+    expect(plain).toBe(createHash("sha1").update(`directory:${claimed}`).digest("hex"));
 
-  const env = { PATH: process.env.PATH ?? "", HOME: place.osHome, GIT_CONFIG_NOSYSTEM: "1" };
-  execFileSync("git", ["init", "-q", place.workspace], { env });
-  execFileSync("git", ["remote", "add", "origin", "https://Example.com/octocat/Example.git"], {
-    cwd: place.workspace,
-    env,
-  });
-  const expected = createHash("sha1")
-    .update("git-remote:example.com/octocat/Example")
-    .digest("hex");
-  const files = await write(FRESH, PROFILE, roots);
-  const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
+    const env = { PATH: process.env.PATH ?? "", HOME: place.osHome, GIT_CONFIG_NOSYSTEM: "1" };
+    execFileSync("git", ["init", "-q", place.workspace], { env });
+    execFileSync("git", ["remote", "add", "origin", "https://Example.com/octocat/Example.git"], {
+      cwd: place.workspace,
+      env,
+    });
+    const expected = createHash("sha1")
+      .update("git-remote:example.com/octocat/Example")
+      .digest("hex");
+    const files = await write(FRESH, PROFILE, roots);
+    const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
 
-  expect(derive(place.document, turn, roots).headers["x-opencode-project"]).toBe(expected);
-  expect(row?.project_id).toBe(expected);
-});
+    expect(derive(place.document, turn, roots).headers["x-opencode-project"]).toBe(expected);
+    expect(row?.project_id).toBe(expected);
+  },
+  GIT_CAP,
+);
 
 // git runs under the OS home on both sides, as the harness's launch has it: a `url.<base>.insteadOf` in the OS
 // home's .gitconfig rewrites the origin before the harness reads it, where the harness's own home, apart from the
 // OS home, holds no such configuration.
-test("the OS home's git configuration shapes the project id in the derived header and the written row alike, the harness home apart", async () => {
-  using place = await scratch();
-  const env = { PATH: process.env.PATH ?? "", HOME: place.osHome, GIT_CONFIG_NOSYSTEM: "1" };
-  writeFileSync(
-    join(place.osHome, ".gitconfig"),
-    '[url "https://example.com/"]\n\tinsteadOf = example:\n',
-  );
-  execFileSync("git", ["init", "-q", place.workspace], { env });
-  execFileSync("git", ["remote", "add", "origin", "example:octocat/Example.git"], {
-    cwd: place.workspace,
-    env,
-  });
-  const rewritten = createHash("sha1")
-    .update("git-remote:example.com/octocat/Example")
-    .digest("hex");
-  const files = await write(FRESH, PROFILE, placementOf(place));
-  const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
+test(
+  "the OS home's git configuration shapes the project id in the derived header and the written row alike, the harness home apart",
+  async () => {
+    using place = await scratch();
+    rewrittenRepository(place.osHome, place.workspace);
+    const rewritten = createHash("sha1").update(`git-remote:${NORMALIZED_ORIGIN}`).digest("hex");
+    const files = await write(FRESH, PROFILE, placementOf(place));
+    const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
 
-  expect(
-    derive(place.document, { type: "user", text: "x" }, place).headers["x-opencode-project"],
-  ).toBe(rewritten);
-  expect(row?.project_id).toBe(rewritten);
+    expect(
+      derive(place.document, { type: "user", text: "x" }, place).headers["x-opencode-project"],
+    ).toBe(rewritten);
+    expect(row?.project_id).toBe(rewritten);
+  },
+  GIT_CAP,
+);
+
+// What the derive's git read under the OS home must reach the fenced harness's git: the live placement lays the
+// two files git reads its user-level configuration from, so git under the sandbox's HOME, as the launch sets it,
+// rewrites the origin as git under the caller's did, and the derive at the sandbox's placement names the same id.
+// The control lists neither file, and its sandbox's git reads the origin as spelled.
+test.each([".gitconfig", join(".config", "git", "config")])(
+  "the OS home's %s is laid into the sandbox's OS home, where git rewrites the origin as the derive's git did; unlisted, the sandbox's git reads the origin as spelled",
+  async (file) => {
+    using place = await scratch();
+    rewrittenRepository(place.osHome, place.workspace, { file });
+    const placement = placementOf(place);
+    const layout = layoutOf(harness, placement);
+    const unlisted = { ...harness, placementPaths: () => [] };
+
+    await using laid = await makeHome(
+      layout,
+      harness.launch.homeUnder,
+      await placementLayout(harness, placement),
+    );
+    await using bare = await makeHome(
+      layout,
+      harness.launch.homeUnder,
+      await placementLayout(unlisted, placement),
+    );
+
+    expect(originUnder(place.osHome, place.workspace)).toBe(REWRITTEN_ORIGIN);
+    expect(originUnder(laid.osHome, laid.tree)).toBe(REWRITTEN_ORIGIN);
+    expect(originUnder(bare.osHome, bare.tree)).toBe(SPELLED_ORIGIN);
+    expect(
+      derive(place.document, { type: "user", text: "x" }, sandboxPlacement(laid)).headers[
+        "x-opencode-project"
+      ],
+    ).toBe(createHash("sha1").update(`git-remote:${NORMALIZED_ORIGIN}`).digest("hex"));
+  },
+  GIT_CAP,
+);
+
+// The fence lays the tree alone, so what the harness reads above it is refused by its path: an instruction file
+// between a workspace under the OS home and that home, through a linked home too (both roots are read real), the
+// global file met at an ancestor's position, and a project folder's skill root under an ancestor. The OS home's
+// laid compatibility root above the workspace is the control.
+test("an instruction file or a skill root above the workspace is refused by its path, a linked home and the global file as an ancestor's included, where the OS home's laid roots above it are not", async () => {
+  using place = await scratch();
+  const workspace = join(place.osHome, "code", "app");
+  const under = { ...place, workspace, tree: workspace };
+  const turn = { type: "user", text: "x" } as const;
+  const refused = (path: string, tree: string = workspace): string =>
+    `the harness reads ${path} above the workspace ${tree}, which the fence does not carry: name a workspace with no instruction file or skill root above it`;
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(place.osHome, ".agents", "skills", "tide"), { recursive: true });
+  writeFileSync(join(place.osHome, ".agents", "skills", "tide", "SKILL.md"), SKILL);
+
+  expect(() => derive(place.document, turn, under)).not.toThrow();
+
+  const between = join(place.osHome, "code", "AGENTS.md");
+  writeFileSync(between, "above\n");
+  expect(() => derive(place.document, turn, under)).toThrow(refused(between));
+  const link = join(dirname(place.osHome), "home-link");
+  symlinkSync(place.osHome, link);
+  expect(() => derive(place.document, turn, { ...under, osHome: link })).toThrow(refused(between));
+  rmSync(between);
+
+  const project = join(place.osHome, ".claude", "project");
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(place.osHome, ".claude", "CLAUDE.md"), "# Home\n");
+  expect(() =>
+    derive(place.document, turn, { ...under, workspace: project, tree: project }),
+  ).toThrow(refused(join(place.osHome, ".claude", "CLAUDE.md"), project));
+
+  mkdirSync(join(place.osHome, ".opencode", "skill", "far"), { recursive: true });
+  writeFileSync(join(place.osHome, ".opencode", "skill", "far", "SKILL.md"), SKILL);
+  expect(() => derive(place.document, turn, under)).toThrow(
+    refused(join(place.osHome, ".opencode", "skill")),
+  );
+});
+
+// The harness's loaders skip an empty skill file before parsing it, so one under a later root never replaces an
+// earlier root's skill of the same id; the same later file with content, the control, replaces it.
+test("an empty skill file under a later root leaves the earlier root's skill of the same id listed; one with content replaces it", async () => {
+  using place = await scratch();
+  const earlier = join(place.osHome, ".config", "opencode", "skill", "example-skill", "SKILL.md");
+  mkdirSync(dirname(earlier), { recursive: true });
+  writeFileSync(
+    earlier,
+    "---\nname: Earlier Skill\ndescription: From the config directory\n---\n\nEarlier.\n",
+  );
+  const later = join(place.workspace, ".opencode", "skill", "example-skill", "SKILL.md");
+  const listing = (): string => {
+    const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
+
+    return long.slice(long.indexOf("<available_skills>"), long.indexOf("</available_skills>"));
+  };
+
+  expect(listing()).toContain("<name>Example Skill</name>");
+  expect(listing()).not.toContain("Earlier Skill");
+
+  writeFileSync(later, "");
+  expect(listing()).toContain("<name>Earlier Skill</name>");
+  expect(listing()).not.toContain("Example Skill");
 });
 
 // The writer spells an untimed trajectory's session id from the trajectory alone, and the derive names that
@@ -1234,28 +1344,34 @@ test("rules denying every skill against a prompt whose guidance lacks its openin
   ).not.toThrow();
 });
 
-test("the instruction files: the config directory's AGENTS.md, else the home's .claude/CLAUDE.md; one per directory from the workspace up to the project root, AGENTS.md before CLAUDE.md, nearest first; a file past 512 KiB is passed over", async () => {
+test("the instruction files: the config directory's AGENTS.md, else the home's .claude/CLAUDE.md; the workspace's AGENTS.md before its CLAUDE.md, a file past 512 KiB passed over; one above the workspace is refused by its path", async () => {
   using place = await scratch();
-  const sub = join(place.workspace, "sub");
-  mkdirSync(join(place.workspace, ".git"), { recursive: true });
-  mkdirSync(sub, { recursive: true });
-  writeFileSync(join(sub, "CLAUDE.md"), "# Sub\n\nNearest first.\n");
-  const nested = { home: place.home, osHome: place.osHome, workspace: sub };
+  writeFileSync(join(place.workspace, "CLAUDE.md"), "# Claude\n\nSecond.\n");
 
-  const long = systemText(wire(place.document, { type: "user", text: "x" }, nested), 2);
+  const long = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
   expect(long).toContain(
-    `Instructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${sub}/CLAUDE.md\n# Sub\n\nNearest first.\n\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
+    `Instructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
   );
 
   rmSync(join(place.osHome, ".config", "opencode", "AGENTS.md"));
   mkdirSync(join(place.osHome, ".claude"), { recursive: true });
   writeFileSync(join(place.osHome, ".claude", "CLAUDE.md"), "# Home\n\nThe global fallback.\n");
-  writeFileSync(join(sub, "CLAUDE.md"), "x".repeat(512 * 1024 + 1));
-  const fallen = systemText(wire(place.document, { type: "user", text: "x" }, nested), 2);
+  writeFileSync(join(place.workspace, "AGENTS.md"), "x".repeat(512 * 1024 + 1));
+  const fallen = systemText(wire(place.document, { type: "user", text: "x" }, place), 2);
   expect(fallen).toContain(
-    `Instructions from: ${place.osHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}\n\nToday's date: `,
+    `Instructions from: ${place.osHome}/.claude/CLAUDE.md\n# Home\n\nThe global fallback.\n\n\nInstructions from: ${place.workspace}/CLAUDE.md\n# Claude\n\nSecond.\n\n\nToday's date: `,
   );
-  expect(fallen).not.toContain(`${sub}/CLAUDE.md`);
+  expect(fallen).not.toContain(`${place.workspace}/AGENTS.md`);
+
+  // A workspace under a repository root reads the root's file on this host and none in the fence, so the derive
+  // refuses by the first file it would read there: the oversized AGENTS.md is passed over here as in the listing.
+  const sub = join(place.workspace, "sub");
+  mkdirSync(join(place.workspace, ".git"), { recursive: true });
+  mkdirSync(sub, { recursive: true });
+  const nested = { home: place.home, osHome: place.osHome, workspace: sub };
+  expect(() => wire(place.document, { type: "user", text: "x" }, nested)).toThrow(
+    `the harness reads ${place.workspace}/CLAUDE.md above the workspace ${sub}, which the fence does not carry: name a workspace with no instruction file or skill root above it`,
+  );
 });
 
 test("a caller's fixed slot values win over the rules, and today's date is the default", async () => {
@@ -1311,22 +1427,30 @@ test("the shell slot is marked where the shell tool's description names the logi
   );
 });
 
-test("the env block says no for a workspace without a .git entry and for an empty .git directory, which git rejects, and yes for a repository git accepts and for a subdirectory of it, as the harness asks git itself", async () => {
-  using place = await scratch();
-  const turn = { type: "user", text: "x" } as const;
-  const line = (roots: Roots): string => systemText(wire(place.document, turn, roots), 2);
-  expect(line(place)).toContain("Is directory a git repo: no\n");
+test(
+  "the env block says no for a workspace without a .git entry and for an empty .git directory, which git rejects, and yes for a repository git accepts and for a subdirectory of it, as the harness asks git itself",
+  async () => {
+    using place = await scratch();
+    const turn = { type: "user", text: "x" } as const;
+    const line = (roots: Roots): string => systemText(wire(place.document, turn, roots), 2);
+    expect(line(place)).toContain("Is directory a git repo: no\n");
 
-  mkdirSync(join(place.workspace, ".git"));
-  expect(line(place)).toContain("Is directory a git repo: no\n");
+    mkdirSync(join(place.workspace, ".git"));
+    expect(line(place)).toContain("Is directory a git repo: no\n");
 
-  execFileSync("git", ["init", "-q", place.workspace], { env: { PATH: process.env.PATH } });
-  expect(line(place)).toContain("Is directory a git repo: yes\n");
+    execFileSync("git", ["init", "-q", place.workspace], { env: { PATH: process.env.PATH } });
+    expect(line(place)).toContain("Is directory a git repo: yes\n");
 
-  const sub = join(place.workspace, "sub");
-  mkdirSync(sub);
-  expect(line({ ...place, workspace: sub })).toContain("Is directory a git repo: yes\n");
-});
+    // The derive refuses what it would read above the tree, so the root's instruction file and skill folder go
+    // before the subdirectory is derived; the slot's answer is git's for the repository above.
+    const sub = join(place.workspace, "sub");
+    mkdirSync(sub);
+    rmSync(join(place.workspace, "AGENTS.md"));
+    rmSync(join(place.workspace, ".opencode"), { recursive: true });
+    expect(line({ ...place, workspace: sub })).toContain("Is directory a git repo: yes\n");
+  },
+  GIT_CAP,
+);
 
 test("a document naming no model anywhere, with no model slot, is refused by the agent model's path", async () => {
   using place = await scratch();

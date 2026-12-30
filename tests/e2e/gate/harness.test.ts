@@ -24,13 +24,15 @@
 //   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCommand } from "commander";
 import { sessionOf } from "../../../src/api/atif.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
+import { EXIT_USAGE } from "../../../src/cli/app/records.ts";
 import { isolateOption } from "../../../src/cli/app/util.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import {
@@ -54,10 +56,11 @@ import {
 } from "../../../src/profile/store/records.ts";
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
+import { BINDINGS } from "../../../src/sandbox/fence/select/records.ts";
 import { openSandbox } from "../../../src/sandbox/process/run.ts";
 import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../src/shared/error.ts";
-import type { JsonObject } from "../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
 import { droppedPaths } from "../../helpers/atif/dropped.ts";
 import {
@@ -67,6 +70,7 @@ import {
 } from "../../helpers/atif/read_back.ts";
 import { scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
+import { NORMALIZED_ORIGIN, rewrittenRepository } from "../../helpers/host/git.ts";
 import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
 import { gapKindVerdicts, settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
 import { gapsPage, ownFieldsOf, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
@@ -115,6 +119,19 @@ const HOME = process.env.HOME ?? "";
 const SCRATCH = join(HOME, "e2e");
 const HARNESS_TIMEOUT_MS = scaled(30 * 60 * 1000);
 const SESSION_TURN = { type: "user", text: "Say hello." } as const;
+// The header a harness's request carries its repository's origin in, as the digest its own rule makes of the
+// rewritten origin (GAPS `project-id`): the one reading that shows the rewrite reached the fence, since a check
+// derives at the sandbox's own placement and agrees with the live run whether or not the configuration was laid.
+const ORIGIN_HEADERS: ReadonlyMap<string, { readonly name: string; readonly value: string }> =
+  new Map([
+    [
+      "opencode",
+      {
+        name: "x-opencode-project",
+        value: createHash("sha1").update(`git-remote:${NORMALIZED_ORIGIN}`).digest("hex"),
+      },
+    ],
+  ]);
 const READINGS = { labels: { before: "first reading", after: "second reading" } } as const;
 const HELLO: ScriptedTurn = {
   text: "Hello.",
@@ -454,6 +471,80 @@ async function requestRuns(
   return verdicts;
 }
 
+// The placement rows, on one member's user turn: a workspace inside a repository, which every mode refuses before
+// a profile is acquired or a fence picked; `request --check` with an OS home whose git configuration rewrites the
+// repository names, exact under the profile's own exactness; and, for a harness whose request carries the origin's
+// digest, `request --live` with that placement, the header pinned to the rewritten origin's digest. A fence binding
+// into an image of its own has no git there (`node:24-slim` ships none), so the two fenced rows are one line saying
+// so under it, never a measurement of a repository the live run cannot see.
+async function placementRuns(
+  cli: Run,
+  ref: string,
+  profile: Profile,
+  member: Carried,
+  work: string,
+): Promise<Verdict[]> {
+  const osHome = join(work, "os-home");
+  const repository = join(work, "repository");
+  const inside = join(repository, "packages", "inside");
+  mkdirSync(inside, { recursive: true });
+  writeFileSync(join(inside, "notes.txt"), "the note\n");
+  rewrittenRepository(osHome, repository, { commit: true });
+  const turn = ["--turn", member.file.entry.turn.text];
+  const name = `${member.file.entry.name} ${turn[0]}`;
+  const flags = requestArgs(ref, member.file.path, turn);
+  const placed = `${name} with the OS home's insteadOf rewrite and the workspace a repository`;
+
+  const refused = await cli("request", ...flags, "--workspace", inside);
+  const named = `the workspace ${realpathSync(inside)} is inside the repository at ${realpathSync(repository)}`;
+  const verdicts = [
+    verdict(
+      `request ${name} with a workspace inside a repository refuses by name`,
+      refused.code === EXIT_USAGE && refused.stderr.includes(named)
+        ? undefined
+        : `exit ${refused.code}:\n${refused.stderr}`,
+    ),
+  ];
+  if (BINDINGS[profile.fence] === "image") {
+    verdicts.push(
+      verdict(
+        `request --check and --live ${placed}: not measured, the ${profile.fence} fence's image carries no git, so the live run sees no repository`,
+      ),
+    );
+
+    return verdicts;
+  }
+
+  const fenced = [
+    ...flags,
+    "--os-home",
+    osHome,
+    "--workspace",
+    repository,
+    "--isolate",
+    profile.fence,
+  ];
+  const check = await cli("request", ...fenced, "--check");
+  verdicts.push(checkVerdict(placed, member.dropped, check, profile.derived_exact));
+  const header = ORIGIN_HEADERS.get(profile.harness.name);
+  if (header === undefined) return verdicts;
+
+  const live = printedRequest(await cli("request", ...fenced, "--live"));
+  const headers = live.request?.headers;
+  const sent = isJsonObject(headers) ? headers[header.name] : undefined;
+  verdicts.push(
+    verdict(
+      `request --live ${placed} carries ${header.name} as the rewritten origin's digest`,
+      live.failure ??
+        (sent === header.value
+          ? undefined
+          : `${header.name} is ${JSON.stringify(sent)}, not ${header.value}: the rewrite did not reach the fence`),
+    ),
+  );
+
+  return verdicts;
+}
+
 // The live request must carry the session's own text, else the harness started an empty session and said nothing.
 function carriesTexts(request: JsonObject, texts: readonly string[]): string | undefined {
   const missing = missingTexts(request, texts);
@@ -785,6 +876,15 @@ for (const subject of RUNS) {
             await sessionRoundTrip(subject, profile, cli, ref, own, join(work, "session")),
           );
           verdicts.push(...(await requestRuns(cli, ref, profile, probe.carried)));
+          verdicts.push(
+            ...(await placementRuns(
+              cli,
+              ref,
+              profile,
+              checkedMember(probe.carried),
+              join(work, "placement"),
+            )),
+          );
           verdicts.push(
             ...(await crossSessions(
               { subject, profile, cli: cross, ref, own, timings },

@@ -10,6 +10,7 @@
         "@commander-js/extra-typings": "15.1.0",
         "@opencode/core": "2.6.7",
         "@opencode/schema": "2.6.7",
+        "@opencode/util": "2.6.7",
         "@thi.ng/paths": "5.2.52",
         "@thi.ng/transducers": "9.7.4",
         "@types/bun": "1.5.0",

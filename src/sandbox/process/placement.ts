@@ -1,8 +1,9 @@
 // The placement a request runs in: three roots, the harness home, the OS home the harness reads `~/...` paths by,
 // and the workspace, each the caller's when named and a temp directory otherwise, the workspace claiming the path
-// the session claims; what a live run lays from it into the sandbox; and where the sandbox lays the harness home. Under the homes, the plug-in's listed paths alone
-// are read, and what a link under the workspace or a listed path points at, so nothing else under a caller's real
-// home is ever opened.
+// the session claims; what a live run lays from it into the sandbox; and where the sandbox lays the harness home.
+// Under the homes, the plug-in's listed paths alone are read, and what a link under the workspace or a listed path
+// points at, so nothing else under a caller's real home is ever opened. A workspace inside a repository is refused:
+// the fence lays the workspace's tree alone, and a derive on this host would read the repository above it.
 import { constants, type Dirent, type Stats } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, posix, relative, resolve, sep } from "node:path";
@@ -14,7 +15,7 @@ import {
   type PlacementRoot,
   type Harness as Plugin,
 } from "../../harnesses/contract/records.ts";
-import { isMissing, within } from "../../shared/fs.ts";
+import { isMissing, repositoryRoot, within } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import type { HomeLayout, Laid, LaidFile } from "./records.ts";
 
@@ -196,6 +197,18 @@ async function checkGiven(root: PlacementRoot, dir: string): Promise<void> {
   if (!info.isDirectory()) throw new Error(`the ${ROOT_NAMES[root]} ${dir} is not a directory`);
 }
 
+// A derive on this host finds a repository above the tree (a project id's origin, an instruction walk's root) where
+// a fenced run, which has the tree alone, finds none, so the two would differ by construction: a tree inside a
+// repository is refused before either reads it.
+function checkRepository(tree: string): void {
+  const root = repositoryRoot(tree);
+  if (root === undefined || root === tree) return;
+
+  throw new Error(
+    `the workspace ${tree} is inside the repository at ${root}, which the fence does not carry: name a workspace that is a repository or stands in none`,
+  );
+}
+
 /**
  * Where the sandbox lays a caller's harness home: the default layout when it is the plug-in's own place under the
  * caller's OS home, so the binary runs as a default install does, else apart from the OS home's default tree.
@@ -245,7 +258,7 @@ export async function placementLayout(
  * directory under the temp root is made; the plug-in's default under a caller's OS home is read as it is. The temp
  * root's removal is registered the moment it exists, so a failure while laying it out leaves nothing.
  *
- * @throws {Error} a directory the caller named is missing or not a directory
+ * @throws {Error} a directory the caller named is missing or not a directory, or the workspace is inside a repository
  */
 export async function placementOf(
   plugin: Plugin,
@@ -263,6 +276,7 @@ export async function placementOf(
       ? stack.use(tempRoot("verbatim-request-")).path
       : undefined;
   const dirs = await rootsOf(plugin, given, scratch, claim);
+  checkRepository(dirs.tree);
 
   const kept = stack.move();
 

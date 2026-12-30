@@ -693,3 +693,42 @@ test("the tree is the real path of the workspace named, through a link too; with
   expect(claimed.workspace).toBe("/home/example/project");
   expect(above.tree).toBe(realpathSync(nested));
 });
+
+// A derive on this host finds a repository above the tree (opencode's project id, codex's and antigravity's
+// instruction walks) where a fenced run, which has the tree alone, finds none: a workspace inside a repository is
+// refused where the placement is made, before either side reads it. A linked worktree marks its root with a `.git`
+// file, which git honors as the directory.
+test("a workspace inside a repository, a .git directory or a linked worktree's .git file above it and none at it, is refused naming both paths and leaving no scratch root; one that is a repository, or sits in none, is placed", async () => {
+  using root = tmpdirScope("verbatim-placement-");
+  const repository = join(root.path, "mono");
+  const linked = join(root.path, "linked");
+  const own = join(root.path, "own");
+  const plain = join(root.path, "plain");
+  const insideMono = join(repository, "packages", "inside");
+  const insideLinked = join(linked, "sub");
+  for (const dir of [
+    join(repository, ".git"),
+    insideMono,
+    insideLinked,
+    join(own, ".git"),
+    plain,
+  ]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(join(linked, ".git"), "gitdir: /home/user/mono/.git/worktrees/linked\n");
+
+  for (const [workspace, above] of [
+    [insideMono, repository],
+    [insideLinked, linked],
+  ] as const) {
+    await expect(placementOf(example, { workspace })).rejects.toThrow(
+      `the workspace ${realpathSync(workspace)} is inside the repository at ${realpathSync(above)}, which the fence does not carry: name a workspace that is a repository or stands in none`,
+    );
+  }
+  expect(root.leftovers()).toEqual(["linked", "mono", "own", "plain"]);
+
+  await using owned = await placementOf(example, { workspace: own });
+  await using alone = await placementOf(example, { workspace: plain });
+  expect(owned.tree).toBe(realpathSync(own));
+  expect(alone.tree).toBe(realpathSync(plain));
+});

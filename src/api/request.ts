@@ -206,10 +206,11 @@ interface Settings {
   readonly drop: boolean;
 }
 
-/** What both paths run with, settled before either runs: the harness and its plug-in, the profile, the inputs. */
-interface Prepared {
+/** What both paths run with, settled before either runs: the harness and its plug-in, the placement, the profile, the inputs; disposed, the placement's scratch roots go. */
+interface Prepared extends AsyncDisposable {
   readonly resolved: ResolvedHarness;
   readonly plugin: Plugin;
+  readonly placement: Placement;
   readonly profile: Profile;
   readonly provider: string | undefined;
   readonly settings: Settings;
@@ -341,20 +342,39 @@ function writtenProvider(plugin: Plugin, settings: Settings): string | undefined
   return namedProvider(plugin, written);
 }
 
-// The plug-in is looked up first, then the inputs are read, then the profile: an unknown harness is named before a
-// fault in the file or the document, and that before a missing profile.
+// The plug-in is looked up first, then the inputs are read, then the placement is made, then the profile: an
+// unknown harness is named before a fault in the file or the document, that before a workspace the fence
+// cannot carry, and that before a missing profile, whose build would run a sandbox and a live path fetch a binary.
 async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prepared> {
   const notice = options.notice ?? SILENT;
   const resolved = options.harness;
   const plugin = pluginOf(resolved);
   const fence = options.isolate ?? "auto";
-  // The document comes before the profile, so a document with no trajectory is the unwritable error on every
-  // path, a missing profile notwithstanding.
   const settings = await settingsOf(options, date);
+  await using stack = new AsyncDisposableStack();
+  const placement = stack.use(
+    await placementOf(
+      plugin,
+      { home: settings.home, osHome: settings.osHome, workspace: settings.workspace },
+      claimOf(settings),
+    ),
+  );
   const provider = writtenProvider(plugin, settings);
   const profile = await profileFor(resolved, settings.model, fence, notice, provider);
 
-  return { resolved, plugin, profile, provider, settings, fence, notice };
+  const kept = stack.move();
+
+  return {
+    resolved,
+    plugin,
+    placement,
+    profile,
+    provider,
+    settings,
+    fence,
+    notice,
+    [Symbol.asyncDispose]: () => kept.disposeAsync(),
+  };
 }
 
 function valuesIn(placement: Placement, settings: Settings): SlotValues {
@@ -510,20 +530,13 @@ async function afterDrop<T>(
 // the caller has it, so a file under the OS home's default tree never lands on one of its files. A cwd the
 // trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
-  const { resolved, plugin, settings, fence, notice, profile } = run;
+  const { resolved, plugin, settings, fence, notice, profile, placement: given } = run;
   // The live run writes the session, whose store reads a profile under every string its request index records; the
   // derive composes no index and reads none.
   const under = profilesUnder(resolved, profile, fence, notice, run.provider);
   await fetchForFence(fence, notice);
   const binary = await binaryFor(resolved, notice);
   const claim = claimOf(settings);
-  const given = stack.use(
-    await placementOf(
-      plugin,
-      { home: settings.home, osHome: settings.osHome, workspace: settings.workspace },
-      claim,
-    ),
-  );
   const files = await placementLayout(plugin, given);
   // The fence is asked for the workspace the session claims when the trajectory records one or the caller named
   // the directory; a temp tree claims nothing, so the run sits in the sandbox's own.
@@ -596,12 +609,7 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
 // input's fault before the profile's), in the placement given, the rest of it empty temp directories; no session
 // is written, since a derived request lays nothing in the placement's home.
 async function derivedOf(run: Prepared): Promise<Mapped> {
-  const { settings } = run;
-  await using placement = await placementOf(
-    run.plugin,
-    { home: settings.home, osHome: settings.osHome, workspace: settings.workspace },
-    claimOf(settings),
-  );
+  const { settings, placement } = run;
   // The document is judged against the workspace `to` claims for the same line (the trajectory's recorded cwd,
   // else the directory given as spelled, else the process's), so the two commands refuse and drop alike; the
   // derive's own placement claims the recorded cwd, else its tree, and reads the files under the tree.
@@ -645,12 +653,13 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {UnwritableDocumentError} the document holds no trajectory, no drop makes it writable for the store, or the derive gives no request for a field of it, named by its path on the caller's document
  * @throws {WriteAfterDropError} the write less the fields the writer refused failed
  * @throws {TurnExitError | NoFenceError} live: the turn exited non-zero, or, under `auto`, no fence shows the workspace at the cwd the session claims (the refusal carries every fence's probe, each failed by kind)
+ * @throws {Error} a workspace inside a repository, which the fence does not carry, named with the repository
  * @throws {Error} no plug-in, no model call in the live turn, a refusal of a path the document lacks, or no binary to build a profile the cache lacks (MissingProfileError) or holds from other probe suites or slot rules (StaleProfileError)
  */
 export async function request(options: RequestOptions): Promise<RequestResult> {
-  const run = await prepare(options, dateOf(options));
+  await using run = await prepare(options, dateOf(options));
 
-  return options.live === true ? liveRequest(run) : derivedRequest(run);
+  return await (options.live === true ? liveRequest(run) : derivedRequest(run));
 }
 
 // The derived request for the placement a live turn ran in and the document as its write left it, as the reference
@@ -692,7 +701,7 @@ async function liveMapped(run: Prepared): Promise<Mapped> {
  * @throws as `request`
  */
 export async function requestMap(options: RequestMapOptions): Promise<RequestMapResult> {
-  const run = await prepare(options, dateOf(options));
+  await using run = await prepare(options, dateOf(options));
   const mapped = options.live === true ? await liveMapped(run) : await derivedOf(run);
   const alignment = await afterDrop(mapped.reduced.dropped, async () =>
     callerAlignmentOf(run.settings.session.trajectory, mapped),
@@ -714,7 +723,7 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
  * @throws as `request` with `live`
  */
 export async function requestCheck(options: RequestCheckOptions): Promise<RequestCheckResult> {
-  const run = await prepare(options);
+  await using run = await prepare(options);
 
   await using stack = new AsyncDisposableStack();
   const { live, day, placement, reduced } = await captureLive(run, stack);

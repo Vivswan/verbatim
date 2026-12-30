@@ -7,16 +7,17 @@
 // measured by the last counted response, the ceiling, the fit beside the summary prompt, and the kept tail.
 
 import { randomBytes } from "node:crypto";
-import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { SkillFile } from "@opencode/core/config/plugin/skill-file";
 import { PermissionPolicy } from "@opencode/core/permission/policy";
 import { SessionAffinity } from "@opencode/core/session/affinity";
 import { Permission } from "@opencode/schema/permission";
 import { Session } from "@opencode/schema/session";
 import { SessionFork } from "@opencode/schema/session-fork";
+import { FSUtil } from "@opencode/util/fs-util";
 import { Option, Schema } from "effect";
 import { mapValues, partition } from "es-toolkit";
-import { parse as parseYaml } from "yaml";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { markedContent, modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type {
@@ -45,7 +46,7 @@ import {
   type SystemBlock,
   withOrigins,
 } from "../../../request/records.ts";
-import { within } from "../../../shared/fs.ts";
+import { ancestorDirectories, repositoryRoot, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
@@ -74,6 +75,7 @@ import {
   toolOutcome,
 } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
+import { GIT_CONFIGURATION_PATHS } from "../session/project.ts";
 import { sessionIdOf, writtenProjectId } from "../session/write.ts";
 
 const UNSTABLE_RULES: readonly UnstableRule[] = [
@@ -167,9 +169,13 @@ const BROWSER_NAMESPACE_LINE = `- ${BROWSER_NAMESPACE} // ${BROWSER_NAMESPACE_DE
 const NAMESPACE_INTRO =
   "A namespace is not a tool. Call `search({ namespace })` to find its tools.";
 const NAMESPACE_ENTRY = /^- (\S+)/;
-const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/;
-const INSTRUCTIONS_PREFIX = "Instructions from: ";
 const DATE_PREFIX = "Today's date: ";
+// The instruction filenames, the block's shape and the size limit as the harness has them (instruction-discovery.ts
+// filenames and render, session/instructions.ts MAX_BYTES): those exports sit behind core's whole module graph, in
+// which jsonc-parser's CommonJS build requires paths the bundle does not carry, so the built CLI would not start.
+const INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
+const INSTRUCTIONS_PREFIX = "Instructions from: ";
+const INSTRUCTION_MAX_BYTES = 512 * 1024;
 // Where 2.6.7 looks under the OS home and up from the workspace (config/discovery.ts, config/plugin/skill.ts,
 // config/plugin/instruction.ts): the XDG config directory, the two compatibility trees, and the project folder; the
 // harness home holds the store alone.
@@ -179,36 +185,17 @@ const AGENTS_DIR = ".agents";
 const OPENCODE_DIR = ".opencode";
 const COMPATIBILITY_SKILLS = "skills";
 const SKILL_FOLDERS = ["skill", "skills"] as const;
-const INSTRUCTION_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
 const GLOBAL_INSTRUCTIONS = [join(CONFIG_DIR, "AGENTS.md"), join(CLAUDE_DIR, "CLAUDE.md")] as const;
-const INSTRUCTION_MAX_BYTES = 512 * 1024;
-const PROJECT_MARKER = ".git";
-// The skill scan (config/plugin/skill-scan.ts): six levels deep, dot entries and these folders skipped.
+// What the derive reads under the OS home, which the live placement lays there: the global instruction files, the
+// compatibility trees' skills, the config directory's skill folders.
+const HOME_PATHS: readonly string[] = [
+  ...GLOBAL_INSTRUCTIONS,
+  ...[CLAUDE_DIR, AGENTS_DIR].map((tree) => join(tree, COMPATIBILITY_SKILLS)),
+  ...SKILL_FOLDERS.map((folder) => join(CONFIG_DIR, folder)),
+];
+// The skill scan (config/plugin/skill-scan.ts): six levels deep, dot entries and the harness's ignored directories skipped.
 const SCAN_DEPTH = 6;
-const SCAN_SKIPPED: ReadonlySet<string> = new Set([
-  "node_modules",
-  ".git",
-  ".venv",
-  "venv",
-  "__pycache__",
-]);
 const MARKDOWN = ".md";
-const AUTOINVOKE_KEY = "opencode/autoinvoke";
-const OPT_OUT_KEY = "disable-model-invocation";
-const FLAG_WORDS: ReadonlyMap<string, boolean> = new Map([
-  ["true", true],
-  ["yes", true],
-  ["on", true],
-  ["1", true],
-  ["false", false],
-  ["no", false],
-  ["off", false],
-  ["0", false],
-]);
-const FLAG_NUMBERS: ReadonlyMap<number, boolean> = new Map([
-  [1, true],
-  [0, false],
-]);
 // A person's attachment the pinned model cannot take renders as the harness's own error text (session/model-request.ts
 // unsupportedMedia), named by the file, else by its modality; the model declares none of these three inputs.
 const UNSUPPORTED_MODALITIES: ReadonlyMap<MediaPart["type"], string> = new Map([
@@ -280,6 +267,12 @@ interface Skill {
   readonly name: string;
   readonly description: string;
   readonly advertised: boolean;
+}
+
+/** One instruction file as the block lists it: its path under the claim, and its text. */
+interface InstructionFile {
+  readonly path: string;
+  readonly content: string;
 }
 
 /** One message as the store sends it, and what it renders: a step, one call's result, or the turn. */
@@ -460,49 +453,9 @@ function liveRequest(profile: Profile, kind: Turn["type"]): LiveRequest {
   return structuredClone(live);
 }
 
-// The frontmatter as gray-matter reads it, or nothing where it does not parse, which skips the file.
-function frontmatter(text: string): Record<string, unknown> | undefined {
-  const block = FRONTMATTER.exec(text)?.[1];
-  if (block === undefined) return {};
-
-  try {
-    const parsed: unknown = parseYaml(block);
-
-    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return undefined;
-  }
-}
-
-// A flag's value as the harness reads it (skill-file.ts booleanValue): a boolean, 1 or 0, or one of the words.
-function flagOf(value: unknown): boolean | undefined {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "number") return FLAG_NUMBERS.get(value);
-  if (typeof value !== "string") return undefined;
-
-  return FLAG_WORDS.get(value.trim().toLowerCase());
-}
-
-/** Every directory from `start` upward, nearest first, through `stop` when given (session/instructions.ts ancestors). */
-function ancestorsOf(start: string, stop?: string): string[] {
-  const dirs: string[] = [];
-  let current = resolve(start);
-  for (;;) {
-    dirs.push(current);
-    if (stop !== undefined && current === resolve(stop)) break;
-
-    const parent = dirname(current);
-    if (parent === current) break;
-
-    current = parent;
-  }
-
-  return dirs;
-}
-
 // The project the harness places the workspace in: the nearest directory up from it holding a repository, else itself.
 function projectRootOf(workspace: string): string {
-  return ancestorsOf(workspace).find((dir) => existsSync(join(dir, PROJECT_MARKER))) ?? workspace;
+  return repositoryRoot(workspace) ?? workspace;
 }
 
 type EntryKind = "file" | "directory" | "other";
@@ -526,6 +479,8 @@ function entryKind(dir: string, entry: Dirent): EntryKind {
 
 // The skill files under a root as the harness scans it (skill-scan.ts): a folder holding a SKILL.md is one skill and
 // is not entered, the root's own markdown files are skills, and the walk goes six levels through non-dot folders.
+// The harness's own SkillScan.scan runs on an asynchronous Effect file system service, and the derive is synchronous
+// by contract, so the scan stays ported.
 function scanSkills(root: string): string[] {
   const files: string[] = [];
   const queue = [{ dir: root, depth: 0 }];
@@ -538,7 +493,9 @@ function scanSkills(root: string): string[] {
     }
 
     const children = entries
-      .filter((entry) => !entry.name.startsWith(".") && !SCAN_SKIPPED.has(entry.name))
+      .filter(
+        (entry) => !entry.name.startsWith(".") && !FSUtil.ignoredDirectories.includes(entry.name),
+      )
       .map((entry) => ({
         name: entry.name,
         path: join(item.dir, entry.name),
@@ -569,27 +526,21 @@ function scanSkills(root: string): string[] {
   return files.sort();
 }
 
-// A skill file as the harness parses it (skill-file.ts): the id from the folder, or from the file's own name at the
-// root; a name and description that are not strings skip the file; the autoinvoke flag over the opt-out.
+// A skill file as the harness parses it (SkillFile.parse): the id from the folder, or from the file's own name at
+// the root; a frontmatter the schema refuses skips the file; the listing's description is the parsed one or empty.
+// An empty file is skipped before the parse, as the harness's loaders skip it, so it replaces no earlier skill.
 function skillOf(root: string, file: string): Skill | undefined {
-  const fields = frontmatter(readFileSync(file, "utf8"));
-  if (fields === undefined) return undefined;
+  const content = readFileSync(file, "utf8");
+  if (content === "") return undefined;
 
-  const { name, description } = fields;
-  if (name !== undefined && typeof name !== "string") return undefined;
-  if (description !== undefined && typeof description !== "string") return undefined;
+  const parsed = SkillFile.parse(root, file, content);
+  if (parsed._tag !== "Parsed") return undefined;
 
-  const id =
-    dirname(file) === root && basename(file) !== SKILL_FILE
-      ? basename(file, MARKDOWN)
-      : basename(dirname(file));
-  const metadata = isJsonObject(fields.metadata) ? fields.metadata : {};
-  const autoinvoke =
-    flagOf(metadata[AUTOINVOKE_KEY]) ?? (flagOf(fields[OPT_OUT_KEY]) === true ? false : undefined);
+  const { id, name, description, autoinvoke } = parsed.skill;
 
   return {
     id,
-    name: name ?? id,
+    name,
     description: description ?? "",
     advertised: description !== undefined && autoinvoke !== false,
   };
@@ -601,8 +552,8 @@ function skillOf(root: string, file: string): Skill | undefined {
  * directory's and each project folder's `skill` and `skills` (config/discovery.ts, config/plugin/skill.ts).
  */
 function skillRoots(placement: Placement): string[] {
-  const home = resolve(placement.osHome);
-  const far = ancestorsOf(placement.tree).reverse();
+  const home = placement.osHome;
+  const far = ancestorDirectories(placement.tree).reverse();
   const compatibility = [CLAUDE_DIR, AGENTS_DIR].flatMap((tree) =>
     [join(home, tree), ...far.map((dir) => join(dir, tree))].map((dir) =>
       join(dir, COMPATIBILITY_SKILLS),
@@ -732,7 +683,7 @@ function renderSkills(
   return `${SKILLS_OPEN}\n${entries.join("\n")}\n${SKILLS_CLOSE}`;
 }
 
-// An instruction file the harness reads: a file of at most 512 KiB (session/instructions.ts readFile).
+// An instruction file the harness reads: a file of at most the session's limit (session/instructions.ts readFile).
 function instructionText(file: string): string | undefined {
   try {
     const stat = statSync(file);
@@ -744,28 +695,42 @@ function instructionText(file: string): string | undefined {
   }
 }
 
-/**
- * The instruction files as the harness lists them (config/plugin/instruction.ts): the global one, the config
- * directory's AGENTS.md or else the home's .claude/CLAUDE.md; then one per directory from the workspace up, nearest
- * first, AGENTS.md before CLAUDE.md, through the OS home when the workspace is under it and the project root otherwise.
- */
-function instructionFiles(
-  placement: Placement,
-): { readonly path: string; readonly text: string }[] {
-  const home = resolve(placement.osHome);
-  const workspace = resolve(placement.tree);
-  const stop = within(home, workspace) ? home : projectRootOf(workspace);
-  const candidates = [
-    GLOBAL_INSTRUCTIONS.map((name) => join(home, name)),
-    ...ancestorsOf(workspace, stop).map((dir) => INSTRUCTION_NAMES.map((name) => join(dir, name))),
-  ];
-  const files: { readonly path: string; readonly text: string }[] = [];
-  for (const names of candidates) {
-    for (const path of names) {
-      const text = instructionText(path);
-      if (text === undefined) continue;
+// The placement with its roots real, as the harness resolves its directories (fs-util resolve): one home for the
+// discovery and for naming what it finds under the claim.
+function realPlacement(placement: Placement): Placement {
+  return {
+    ...placement,
+    home: FSUtil.resolve(placement.home),
+    osHome: FSUtil.resolve(placement.osHome),
+    tree: FSUtil.resolve(placement.tree),
+  };
+}
 
-      files.push({ path: claimedPath(placement, path), text });
+// The instruction candidates in the harness's order (config/plugin/instruction.ts), over a placement whose roots
+// are real: the global group first, the config directory's AGENTS.md else the home's .claude/CLAUDE.md; then one
+// group per directory from the workspace up, nearest first, AGENTS.md before CLAUDE.md, through the OS home when
+// the workspace sits under it and through the project root otherwise.
+function instructionCandidates(placement: Placement): string[][] {
+  const { osHome: home, tree: workspace } = placement;
+  const stop = within(home, workspace) ? home : projectRootOf(workspace);
+
+  return [
+    GLOBAL_INSTRUCTIONS.map((name) => join(home, name)),
+    ...ancestorDirectories(workspace, stop).map((dir) =>
+      INSTRUCTION_NAMES.map((name) => join(dir, name)),
+    ),
+  ];
+}
+
+/** The instruction files as the harness lists them: the first readable candidate of each group, named under the claim. */
+function instructionFiles(placement: Placement): InstructionFile[] {
+  const files: InstructionFile[] = [];
+  for (const names of instructionCandidates(placement)) {
+    for (const path of names) {
+      const content = instructionText(path);
+      if (content === undefined) continue;
+
+      files.push({ path: claimedPath(placement, path), content });
       break;
     }
   }
@@ -773,10 +738,37 @@ function instructionFiles(
   return files;
 }
 
+/**
+ * What the derive would read above the tree and the fence does not reproduce, by its path; nothing when the walks
+ * stay in the tree and the laid roots. The global group is read through the laid home on both sides, so only the
+ * per-directory groups are judged, by the tree alone. A skill root is exempt only as one of the laid home roots.
+ */
+function readAboveTree(placement: Placement): string | undefined {
+  const { tree, osHome: home } = placement;
+  const [, ...perDirectory] = instructionCandidates(placement);
+  const instruction = perDirectory
+    .flat()
+    .filter((path) => !within(tree, path))
+    .find((path) => instructionText(path) !== undefined);
+  if (instruction !== undefined) return instruction;
+
+  const laid = HOME_PATHS.map((path) => join(home, path));
+
+  return skillRoots(placement)
+    .filter((root) => !within(tree, root) && !laid.includes(root))
+    .find((root) => scanSkills(root).length > 0);
+}
+
+// The block as the harness renders it (instruction-discovery.ts render), then the separator before the date line.
 function renderInstructions(placement: Placement): string {
-  return instructionFiles(placement)
-    .map((file) => `${INSTRUCTIONS_PREFIX}${file.path}\n${file.text}\n\n`)
-    .join("");
+  const files = instructionFiles(placement);
+  if (files.length === 0) return "";
+
+  const block = files
+    .map((file) => `${INSTRUCTIONS_PREFIX}${file.path}\n${file.content}`)
+    .join("\n\n");
+
+  return `${block}\n\n`;
 }
 
 /** The injected block kinds, each regenerated by its rule: the catalog's namespace list and the skill listing from the session's rules and the placement, then the instruction files. */
@@ -1507,6 +1499,14 @@ export function deriveRequest(
     );
   }
 
+  const placed = realPlacement(placement);
+  const above = readAboveTree(placed);
+  if (above !== undefined) {
+    throw new Error(
+      `the harness reads ${above} above the workspace ${placed.tree}, which the fence does not carry: name a workspace with no instruction file or skill root above it`,
+    );
+  }
+
   const harness = { name: HARNESS_NAME, version: profile.harness.version };
   const policy = policyOf(sessionRules(root.trajectory));
   const { steps } = root;
@@ -1520,7 +1520,7 @@ export function deriveRequest(
     turnMessage === undefined
       ? rendered
       : [...rendered, { step: steps.length, message: turnMessage, reply: false }];
-  const live = cloneLive(profile, turn.type, placement, policy, harness);
+  const live = cloneLive(profile, turn.type, placed, policy, harness);
   const frame: Frame = { system: live.system.map((block) => block.text), tools: live.tools };
   const defaults: RowDefaults = {
     model: modelOf(trajectory),
@@ -1533,13 +1533,13 @@ export function deriveRequest(
   const compacting = turnMessage === undefined || due;
   const chosen =
     due && turnMessage !== undefined
-      ? cloneLive(profile, "compact", placement, policy, harness)
+      ? cloneLive(profile, "compact", placed, policy, harness)
       : live;
   const turnText = turn.type === "user" ? turn.text : undefined;
   const messages = compacting
     ? compactionMessages({ rendered: context, steps, from, size, frame, turnText }, profile)
     : [...rendered.map((entry) => entry.message), turnMessage];
-  const head = headOf(chosen.head, sessionIdsOf(root), writtenProjectId(root, placement));
+  const head = headOf(chosen.head, sessionIdsOf(root), writtenProjectId(root, placed));
   const carried = anthropic.parse({ ...chosen.body, messages: markLast(messages) }, harness, head);
 
   return withOrigins(
@@ -1552,14 +1552,12 @@ export function deriveRequest(
   );
 }
 
-/** What OpenCode reads under the homes for a request: the OS home's global instruction files and its skill roots. */
+/** What OpenCode reads under the homes for a request: the OS home's global instruction files, its skill roots, and the git configuration the project id runs git under. */
 export function placementPaths(): readonly HomePath[] {
-  const roots = [
-    ...[CLAUDE_DIR, AGENTS_DIR].map((tree) => join(tree, COMPATIBILITY_SKILLS)),
-    ...SKILL_FOLDERS.map((folder) => join(CONFIG_DIR, folder)),
+  return [
+    ...HOME_PATHS.map((path): HomePath => ({ root: "osHome", path })),
+    ...GIT_CONFIGURATION_PATHS,
   ];
-
-  return [...GLOBAL_INSTRUCTIONS, ...roots].map((path) => ({ root: "osHome", path }));
 }
 
 /**
