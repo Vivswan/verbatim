@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import {
+  type AssistantRow,
   configFileOf,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
@@ -268,8 +269,11 @@ interface SnapshotRowFixture {
   readonly rowOf: (names: readonly string[], document?: SessionDocument) => SessionDocument;
 }
 
-async function snapshotRowFixture(home: string): Promise<SnapshotRowFixture> {
-  const read = await readSession(await beforeCompaction(home));
+async function snapshotRowFixture(
+  home: string,
+  edit?: (row: StoreRow) => StoreRow,
+): Promise<SnapshotRowFixture> {
+  const read = await readSession(await beforeCompaction(home, [], edit));
   const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
   const latest = snapshotSteps(read).at(-1);
   if (latest === undefined) throw new Error("the fixture lost its snapshot rows");
@@ -367,6 +371,97 @@ test("a snapshot row's extra tools follow the own tool each followed in the row,
     ).toThrow("without a name");
   });
 });
+
+// The store writes `caller: {type: "direct"}` on every tool_use block of a response; the fixture's rows carry none,
+// so a test of what the resume does with it adds it to each.
+function withCallers(row: StoreRow): StoreRow {
+  if (row.type !== "assistant") return row;
+
+  const assistant = row as AssistantRow;
+  const content = assistant.message.content.map((block) =>
+    block.type === "tool_use" ? { ...block, caller: { type: "direct" } } : block,
+  );
+
+  return { ...assistant, message: { ...assistant.message, content } };
+}
+
+// A snapshot row without ToolSearch, where the string's own tools have it, resumes with tool search off (fenced
+// resumes of a planted row under fable and sonnet-5-5, GAPS tool-order and tool-caller), which nothing but this test
+// holds the derive to: every tool inline in name order with the row's definitions and no placeholder, and no `caller`
+// on any tool_use block, where the control row keeps the string's list and the callers the store wrote.
+test(
+  "a snapshot row without ToolSearch sends the own tools and the deferred listing inline in name order with the row's definitions and no caller on a tool_use block; " +
+    "a name the row lacks, or the placeholder named, refuses; a row lacking another own tool refuses by the deferral it draws",
+  async () => {
+    await withScratch(async (home) => {
+      const { placement, rowOf } = await snapshotRowFixture(home, withCallers);
+      const turn = { type: "user", text: "And now?" } as const;
+      // The string's own tools with ToolSearch among them and the placeholder deferred, as the fenced controls carry
+      // it; its deferred listing is the fixture's, WebFetch alone; its beta set carries the advanced-tool-use beta
+      // between the fixture's two.
+      const placeholder = { ...ownTool("DeferredToolPlaceholder"), defer_loading: true };
+      const searchOn = ownProfileOf(placement, [
+        ...["Agent", "Bash", "ToolSearch"].map(ownTool),
+        placeholder,
+        ownTool("Write"),
+      ]);
+      const betas = "example-beta-2026-01-01,advanced-tool-use-2025-11-20,fixture-beta-2026-02-02";
+      const own = {
+        ...searchOn,
+        request: {
+          ...searchOn.request,
+          turn: {
+            ...searchOn.request.turn,
+            headers: { ...searchOn.request.turn.headers, "anthropic-beta": betas },
+          },
+        },
+      };
+      const requestOf = (names: readonly string[]): Request =>
+        deriveRequest(rowOf(names), own, turn, placement, {});
+      // Each tool_call's `caller` key: its value where the key is present, "absent" where the block has none.
+      const callers = (request: Request): JsonValue[] =>
+        (request.messages ?? []).flatMap((message) =>
+          message.parts.flatMap((part) => {
+            if (part.type !== "tool_call") return [];
+
+            const extras = part.extras ?? {};
+
+            return ["caller" in extras ? extras.caller : "absent"];
+          }),
+        );
+      const rowLine = (name: string): string => `${name}: ${name}, as the row says.`;
+
+      // The off row names an extra beyond the own tools and the listing, which the harness drops there.
+      const off = requestOf(["Write", "WebFetch", "AskUserQuestion", "Bash", "Agent"]);
+      expect(toolLines(off)).toEqual(["Agent", "Bash", "WebFetch", "Write"].map(rowLine));
+      // The control: a row naming the string's own tools, as the harness writes one, resumes with tool search on.
+      const on = requestOf(["Agent", "Bash", "ToolSearch", "Write"]);
+      expect(toolLines(on)).toEqual([
+        rowLine("Agent"),
+        rowLine("Bash"),
+        rowLine("ToolSearch"),
+        "DeferredToolPlaceholder: DeferredToolPlaceholder (own) (deferred)",
+        rowLine("Write"),
+      ]);
+      expect(callers(on).length).toBeGreaterThan(0);
+      expect(callers(on)).toEqual(callers(on).map(() => ({ type: "direct" })));
+      expect(callers(off)).toEqual(callers(on).map(() => "absent"));
+      expect(on.headers["anthropic-beta"]).toBe(betas);
+      expect(off.headers["anthropic-beta"]).toBe("example-beta-2026-01-01,fixture-beta-2026-02-02");
+
+      expect(() => requestOf(["Write", "Bash", "Agent"])).toThrow(
+        "lacks ToolSearch, so the harness sends every tool inline, and lacks WebFetch",
+      );
+      expect(() =>
+        requestOf(["Agent", "Bash", "DeferredToolPlaceholder", "WebFetch", "Write"]),
+      ).toThrow("names DeferredToolPlaceholder");
+      expect(() => requestOf(["WebFetch", "Bash", "Agent"])).toThrow("lacks ToolSearch and Write");
+      expect(() => requestOf(["ToolSearch", "Bash", "Agent"])).toThrow(
+        "lacks Write of the model string's own tools; the harness sends such a tool deferred",
+      );
+    });
+  },
+);
 
 // The derive holds a stored reference to the string's own tools: the fixture profile's inline Read and Bash and
 // its deferred WebFetch stand, a name none of them has goes, and the text the composer adds names its kind.
@@ -525,6 +620,14 @@ test(
         "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
         rowLine(zeta),
       ]);
+      // With tool search off (a row without ToolSearch where the string's own tools have it) the kept tools follow the
+      // inline list in name order, the row's definitions, and `other`'s drops the same way (fable, GAPS mcp-row-tool).
+      const searchOn = withTools(
+        ["Agent", "Bash", "ToolSearch", "DeferredToolPlaceholder", "Write"].map(ownTool),
+      );
+      expect(sent(["Write", zeta, "WebFetch", "Agent", alpha, "Bash", delta], searchOn)).toEqual(
+        ["Agent", "Bash", "WebFetch", "Write", alpha, zeta].map(rowLine),
+      );
 
       // A server is matched in the form its tools carry: `my.server`'s tools are `mcp__my_server__`; the one
       // configured name prefixing the rest decides the server, `a__b`'s `lookup` or `a`'s `b__lookup`, and both

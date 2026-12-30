@@ -25,7 +25,7 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
-import { callsOrigin, type Origin } from "../../../request/records.ts";
+import { callsOrigin, type Head, type Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   type Block,
@@ -117,6 +117,13 @@ const TOOL_LOADED_ORIGIN: Origin = { from: "injected", kind: "tool-loaded" };
 // turn to their message with no response of its own between (GAPS `max-turns-stop`).
 const MAX_TURNS_KIND = "max_turns_reached";
 const EXIT_COMMITTED = "exitCommitted";
+
+// The key the store writes on a tool_use block (`{type: "direct"}`), which goes out under tool search alone (GAPS `tool-caller`).
+const CALLER_KEY = "caller";
+
+// The header the betas ride in, and the one a resume with tool search off leaves out of it (GAPS `beta-header`).
+const BETA_HEADER = "anthropic-beta";
+const ADVANCED_TOOL_USE_BETA = "advanced-tool-use-2025-11-20";
 
 /**
  * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it bare in a
@@ -360,6 +367,36 @@ function hoisted(blocks: readonly Originated[]): Originated[] {
 // stored response on resume, from one row or one per row (GAPS response-block-order); the file keeps block order.
 function callsLast(blocks: readonly Block[]): Block[] {
   return partition(blocks, (block) => block.type !== TOOL_USE).flat();
+}
+
+function withoutCaller(block: Block): Block {
+  const { [CALLER_KEY]: _caller, ...rest } = block;
+
+  return rest;
+}
+
+/** The composed messages with no `caller` on any tool_use block: what the harness sends with tool search off, whatever the store wrote (every block under fable and sonnet-5-5, GAPS `tool-caller`); every other key of a block stands. */
+export function withoutCallers(messages: readonly ComposedMessage[]): ComposedMessage[] {
+  return messages.map((message) => {
+    if (message.role !== "assistant") return message;
+
+    return {
+      ...message,
+      content: message.content.map((block) =>
+        block.type === TOOL_USE ? withoutCaller(block) : block,
+      ),
+    };
+  });
+}
+
+/** The head's betas without the advanced-tool-use beta, which a resume with tool search off leaves out (fable and sonnet-5-5, GAPS `beta-header`); a head without the header is sent as measured. */
+export function withoutAdvancedToolUse(headers: Head["headers"]): Head["headers"] {
+  const betas = headers[BETA_HEADER];
+  if (betas === undefined) return headers;
+
+  const kept = betas.split(",").filter((beta) => beta !== ADVANCED_TOOL_USE_BETA);
+
+  return { ...headers, [BETA_HEADER]: kept.join(",") };
 }
 
 // A reminder row's piece of texts alone, which the harness folds into a tool result it joins; a block of the turn's

@@ -808,11 +808,12 @@ function withRowsBefore(
 /**
  * The full fixture written under `home` up to its last response, before the compaction that follows it; `efforts`
  * sets `perTurnEffort` on each response's rows in order of first appearance, a response past the list keeping its
- * rows as they are. The written file's path comes back for the reader.
+ * rows as they are, and `edit` rewrites each row after that. The written file's path comes back for the reader.
  */
 export async function beforeCompaction(
   home: string,
   efforts: readonly string[] = [],
+  edit: (row: StoreRow) => StoreRow = (row) => row,
 ): Promise<string> {
   const all = await rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
   const boundary = all.findIndex(
@@ -829,7 +830,7 @@ export async function beforeCompaction(
       const effort =
         row.type === "assistant" ? efforts[responses.indexOf(row.message?.id)] : undefined;
 
-      return effort === undefined ? row : { ...row, perTurnEffort: effort };
+      return edit(effort === undefined ? row : { ...row, perTurnEffort: effort });
     }),
   );
 

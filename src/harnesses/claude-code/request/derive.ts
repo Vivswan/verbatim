@@ -3,7 +3,8 @@
 // steps compose with the turn, the file-quoting reminders and the git status regenerated from the placement, the
 // billing header's suffix recomputed for the conversation's first message, the messages sent in the forms the
 // harness gives them, and the HTTP head (the query, the headers with their betas) as the probe sent it under the
-// string. The profile was built under the model string the request names, so what it shows is what that model
+// string, less the advanced-tool-use beta under a resume with tool search off (GAPS `beta-header`). The
+// profile was built under the model string the request names, so what it shows is what that model
 // draws: where the context pieces go (a system turn, bare or each piece in a reminder, or wrapped blocks of the user message), whether a token
 // budget reminder rides with every turn, whether the task reminder fires, whether an auto-mode note goes out with
 // the date and in which wording, and whether a per-turn control rides on a system message, its value the session's
@@ -102,15 +103,16 @@ import {
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
   type DeferredListing,
+  inlineResumeOf,
   loadedToolsOf,
   mcpRuleRefusal,
   refuseDenyUnmeasured,
   refuseDroppedLoaded,
   resolvedServer,
-  resumeTools,
   SNAPSHOT_KIND,
   type Snapshot,
   snapshotOf,
+  toolListOf,
   toolSetOf,
 } from "./tools.ts";
 import {
@@ -132,6 +134,8 @@ import {
   turnControlOf,
   type WireMessage,
   withBillingSuffix,
+  withoutAdvancedToolUse,
+  withoutCallers,
 } from "./wire.ts";
 
 const EPHEMERAL = { type: "ephemeral" };
@@ -1434,15 +1438,15 @@ function metadataOf(values: Values, sessionId: string, deviceId: string): JsonOb
   };
 }
 
-// The probe's head with the session's own id where the harness names the session; a head without the header (a
-// profile of a version that sends none) is sent as measured.
-function headOf(live: LiveRequest, sessionId: string): Head {
-  const headers =
+// The probe's head with the session's own id where the harness names the session (a head without the header, a
+// profile of a version that sends none, is sent as measured), and one beta fewer under a resume with tool search off.
+function headOf(live: LiveRequest, sessionId: string, toolSearch: boolean): Head {
+  const named =
     live.headers[SESSION_HEADER] === undefined
       ? live.headers
       : { ...live.headers, [SESSION_HEADER]: sessionId };
 
-  return { query: live.query, headers };
+  return { query: live.query, headers: toolSearch ? named : withoutAdvancedToolUse(named) };
 }
 
 /**
@@ -1518,7 +1522,7 @@ function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
  * come from the document's blobs.
  *
  * @throws {Error} no main trajectory, a compaction request with no prompt, an image naming a blob the document lacks,
- *   rows recording auto mode, a snapshot row refused by name, an MCP tool of a plugin's server or beside a loaded
+ *   rows recording auto mode, a snapshot row refused by name (a tool it lacks among them), an MCP tool of a plugin's server or beside a loaded
  *   tool the listing lacks, a configured MCP server with no tool in the latest snapshot row or the deferred
  *   listing, a withdrawal with no listing to place it in or on the turn after the harness's own compaction, or a
  *   settings file out of shape or unmeasured
@@ -1543,7 +1547,8 @@ export function deriveRequest(
   const loaded = loadedToolsOf(main);
   refuseDroppedLoaded(snapshot, loaded);
   const exemplars = profile.request;
-  // The live request of the turn's kind: its body is cloned below, and its head goes out as measured.
+  // The live request of the turn's kind: its body is cloned below, and its head goes out as measured, less the
+  // advanced-tool-use beta under a resume with tool search off (`headOf`).
   const live =
     turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
   const { body } = live;
@@ -1585,10 +1590,8 @@ export function deriveRequest(
       ? { [CONTROL_KEY]: { ...body[CONTROL_KEY], effort: effort.body } }
       : {};
   const shaped: JsonObject = { ...body, ...own };
-  const tools = toolsOf(
-    resumeTools(shaped.tools, snapshot, loaded, new Set(deferred.names)),
-    inputs,
-  );
+  const inline = inlineResumeOf(shaped.tools, snapshot);
+  const tools = toolsOf(toolListOf(shaped.tools, snapshot, inline, loaded, deferred), inputs);
   const available = toolSetOf(tools, deferred);
   const composition = composeMessages(
     withOwnThinking(main, model),
@@ -1601,7 +1604,10 @@ export function deriveRequest(
       controls,
     },
   );
-  const messages = withTurnBreakpoint(composition.messages, turn);
+  const messages = withTurnBreakpoint(
+    inline === undefined ? composition.messages : withoutCallers(composition.messages),
+    turn,
+  );
   const system = withPrompt(withBillingSuffix(shaped.system, composition.firstText), snapshot);
   const sessionId = sessionIdOf(main.trajectory_id);
   const wire: JsonObject = {
@@ -1612,7 +1618,11 @@ export function deriveRequest(
     metadata: metadataOf(values, sessionId, settings.deviceId),
     messages: messages.map(asSent),
   };
-  const parsed = anthropic.parse(wire, profile.harness, headOf(live, sessionId));
+  const parsed = anthropic.parse(
+    wire,
+    profile.harness,
+    headOf(live, sessionId, inline === undefined),
+  );
 
   return withOrigins(
     parsed,
