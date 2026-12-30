@@ -25,6 +25,7 @@ import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import { fieldPath } from "../../contract/paths.ts";
 import { RECORD_KEYS } from "../../contract/records.ts";
 import {
+  capturedRequests,
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,
   STEP_STATUS,
@@ -53,9 +54,6 @@ const CONTEXT_SUMMARY_TAIL =
   "- `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`\n" +
   "- `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`\n" +
   "</CONTEXT_SUMMARY>";
-
-// agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
-const CAPTURED_REQUESTS = 10;
 
 /** The display of a model that is not the one the gateway serves now: agy prints the name only for the current one. */
 export const OTHER_MODEL = "";
@@ -135,7 +133,7 @@ export interface History {
   /** The messages built so far, in order. */
   readonly messages: Message[];
 
-  /** The user requests seen so far, which a checkpoint captures the last ten of. */
+  /** The user texts seen so far; `capturedRequests` picks what a checkpoint captures of them. */
   readonly requests: string[];
 
   /** The name agy prints for the model the request is for, the one the gateway serves now. */
@@ -398,8 +396,7 @@ export function resumeNotice(time: Date): string {
 // The block that stands in for everything before a compaction: when it was made, the user requests before it,
 // and the summary the model wrote.
 function contextSummary(step: Step, requests: readonly string[], time: Date): string {
-  const listed = requests
-    .slice(-CAPTURED_REQUESTS)
+  const listed = capturedRequests(requests)
     .map((text, index) => `${index + 1}. ${text}`)
     .join("\n");
 

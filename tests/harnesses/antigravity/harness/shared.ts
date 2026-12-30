@@ -1,11 +1,13 @@
 // Shared by the antigravity tests: the fixture paths, a scratch directory removed on every path, the fixture
-// database built into it, a hand-authored ATIF fixture parsed, the profile filled as the derive is handed it, and
-// the record extensions stripped from a document so the ATIF fields can be compared on their own.
+// database built into it, a hand-authored ATIF fixture parsed, the profile filled as the derive is handed it, the
+// record extensions stripped from a document so the ATIF fields can be compared on their own, and a document with
+// its steps replaced.
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { updateIn } from "@thi.ng/paths";
 import { modelOf } from "../../../../src/atif/document/model.ts";
-import type { AtifTrajectory, Extensible } from "../../../../src/atif/document/records.ts";
+import type { AtifTrajectory, Extensible, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
@@ -183,4 +185,17 @@ export function respellings(time: string): string[] {
   if (unfractioned !== time) spellings.push(unfractioned);
 
   return spellings;
+}
+
+/** The document with its one trajectory's steps replaced by what `edit` makes of a copy of them, the rest as given. */
+export function withSteps(
+  document: SessionDocument,
+  edit: (steps: Step[]) => Step[],
+): SessionDocument {
+  if (document.trajectory.trajectories[0] === undefined)
+    throw new Error("the fixture has no trajectory");
+
+  return updateIn(document, ["trajectory", "trajectories", 0, "steps"], (steps) =>
+    edit([...steps]),
+  );
 }

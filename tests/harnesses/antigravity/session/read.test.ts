@@ -563,7 +563,7 @@ test("a step no row names whose placeholder the rows name twice refuses the read
     writeConversation(path, fixture);
 
     await expect(readTrajectory(path)).rejects.toThrow(
-      'step 1: no generator row names its row, and the rows give its placeholder MODEL_PLACEHOLDER_M341 2 configured names ("probe-model", "other-model"); this plug-in is verified at 1.6.5',
+      'step 1: no generator row names its row, and the rows give its placeholder MODEL_PLACEHOLDER_M341 2 configured names ("probe-model", "other-model"); this plug-in is verified at 1.6.6',
     );
   });
 });

@@ -25,7 +25,7 @@ import type {
   ResumeInput,
 } from "../../contract/records.ts";
 import { unlimited } from "../../contract/records.ts";
-import { homeOf, modelIdOf, PROBE_INPUT_TOKENS } from "../harness/records.ts";
+import { COMPACT_TURN, homeOf, modelIdOf, PROBE_INPUT_TOKENS } from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 import { startConversation } from "../session/write.ts";
 
@@ -38,7 +38,6 @@ const ARCH_NAMES: Readonly<Record<string, string>> = { x64: "amd64", arm64: "arm
 const GATEWAY_WIRE_PROTOCOL = "openai";
 const GATEWAY_API_KEY = "verbatim";
 const PRINT_ARGS = ["--output-format", "json", "--dangerously-skip-permissions"];
-const COMPACT_COMMAND = "/compact";
 const TOKENS_BEFORE_COMPACT = unlimited(PROBE_INPUT_TOKENS);
 
 interface Manifest {
@@ -251,7 +250,7 @@ async function resume(input: ResumeInput): Promise<void> {
 
 // agy compacts a conversation when told `/compact` as a turn, headless included.
 async function compact(input: CompactInput): Promise<void> {
-  await printTurn(input.binary, homeOf(input), input.workspace, input.sessionId, COMPACT_COMMAND);
+  await printTurn(input.binary, homeOf(input), input.workspace, input.sessionId, COMPACT_TURN);
 }
 
 /** The launch half of the plug-in. */

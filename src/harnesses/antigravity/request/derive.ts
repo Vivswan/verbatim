@@ -1,6 +1,6 @@
 // The next-turn Chat Completions request as agy would send it. The profile arrives with its measured fields filled
 // for this request, so its live request is the base: its wire body is parsed, and only what the trajectory and the
-// placement decide is recomputed, each by one rule here. The rules are what the probes showed on agy 1.6.5; the
+// placement decide is recomputed, each by one rule here. The rules are what the fenced probes showed; the
 // tests' profile fixture holds the exemplar of each block they produce. A compaction is the `/compact` turn: the
 // history behind the compaction body's opening message, that turn, the notice, and agy's summary instruction, both
 // taken from the profile's compaction body.
@@ -30,6 +30,7 @@ import {
   type Turn,
 } from "../../contract/records.ts";
 import {
+  COMPACT_TURN,
   EXEMPLAR,
   HARNESS_NAME,
   homeOf,
@@ -71,7 +72,6 @@ const SKILLS_HEADER = "Available skills:\n";
 const SKILLS_CLOSE = "</skills>\n";
 const SKILL_LINE = /^- (?<name>.*?) \((?<path>.*?)\): (?<description>.*)$/;
 const USER_RULES_SPAN = /<user_rules>\n[\s\S]*?<\/user_rules>\n/;
-const COMPACT_TURN = "/compact";
 
 // Once the last reply agy itself recorded reported more input tokens than this, agy drops the first user message
 // from a compaction request and compacts on its own before answering a plain turn (measured on 1.6.5 through its

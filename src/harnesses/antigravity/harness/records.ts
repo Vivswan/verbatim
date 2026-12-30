@@ -56,10 +56,11 @@ export const EXEMPLAR = {
 /** The text agy injected as a system message, not typed by the user. */
 export const INJECTED_SYSTEM_MESSAGE = "system_message";
 
-/** The ATIF action id of the `ordinal`-th call stored under one id, the first keeping the id itself. */
-export function repeatedCallId(id: string, ordinal: number): string {
-  return `${id}#${ordinal}`;
-}
+/** The turn that compacts a conversation, as the user types it and the launcher sends it. */
+export const COMPACT_TURN = "/compact";
+
+/** How many user requests agy's checkpoint captures, measured on 1.6.5 with thirteen before a compaction. */
+const CAPTURED_REQUESTS = 10;
 
 /** The id grammar a conversation database is named by: one path segment of plain characters. */
 export const CONVERSATION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -364,6 +365,16 @@ export interface Conversation {
 
 /** A conversation's header, what the reader retains of it on the trajectory record: everything but the steps. */
 export type ConversationHeader = Omit<Conversation, "steps">;
+
+/** The ATIF action id of the `ordinal`-th call stored under one id, the first keeping the id itself. */
+export function repeatedCallId(id: string, ordinal: number): string {
+  return `${id}#${ordinal}`;
+}
+
+/** The requests agy's checkpoint captures and its context summary lists, of the user texts before it in order: the last ten, a bare `/compact` turn left out (measured on 1.6.6; 1.6.5 captured it). */
+export function capturedRequests(texts: readonly string[]): string[] {
+  return texts.filter((text) => text !== COMPACT_TURN).slice(-CAPTURED_REQUESTS);
+}
 
 /**
  * The one home agy has: it keeps its store and its app data under HOME alone, so a placement names one directory as

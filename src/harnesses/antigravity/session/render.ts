@@ -24,6 +24,7 @@ import type {
   StoredToolCall,
 } from "../harness/records.ts";
 import {
+  capturedRequests,
   KIND_OF_TYPE,
   MODEL_ENUM,
   STEP_SOURCE,
@@ -34,9 +35,6 @@ import { GENERATOR_METADATA, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../
 import { modelNameOf, stepNamesOf } from "./read.ts";
 import { readRowsOf, storedRecord, unchangedSinceRead } from "./retained.ts";
 import { blobToBase64, isoToTimestamp, ran, reasoningOf, tokensOf } from "./util.ts";
-
-// agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
-const CAPTURED_REQUESTS = 10;
 
 /** What a rendering read for its places alone (the walk's read-back, the derive) stamps: any identity, since the comparison sets it aside. */
 export const RENDERING_IDENTITY = {
@@ -256,12 +254,12 @@ interface CheckpointPlace {
   readonly previousRow: number;
 }
 
-// A compaction step is agy's checkpoint: the summary, the last ten user requests it stood for, and its place as
-// agy 1.6.5 stamps it (the ordinal and the previous checkpoint's row, a zero dropped as the wire drops it).
+// A compaction step is agy's checkpoint: the summary, the user requests it captured, and its place as agy 1.6.5
+// stamps it (the ordinal and the previous checkpoint's row, a zero dropped as the wire drops it).
 function checkpointBuilt(step: Step, requests: readonly string[], place: CheckpointPlace): Built {
   const body: Fields = {
     session_summary: step.compaction?.summary ?? "",
-    captured_user_requests: requests.slice(-CAPTURED_REQUESTS).map((text) => ({ text })),
+    captured_user_requests: capturedRequests(requests).map((text) => ({ text })),
     included_step_index_end: place.row,
     render_latest_checkpoint: true,
   };

@@ -1,4 +1,4 @@
-// The protobuf side of the conversation store: the `.proto` closure recovered from agy 1.6.4, which 1.6.5 kept, as one protobufjs root, loaded
+// The protobuf side of the conversation store: the `.proto` closure recovered from agy 1.6.4, which 1.6.5 and 1.6.6 kept, as one protobufjs root, loaded
 // from the JSON descriptor beside this file (built by scripts/build_antigravity_descriptor.ts from the recovered
 // sources), and the codec of each message the store keeps. Decoding renders enums by name and 64-bit counts as
 // decimal strings, so a decoded record is JSON and loses nothing; encoding takes that same JSON back.

@@ -41,6 +41,7 @@ import {
   respellings,
   withoutRecords,
   withScratch,
+  withSteps,
   withTwoNames,
 } from "../harness/shared.ts";
 
@@ -70,19 +71,6 @@ function generatorIndices(
 
     return [row.size, decoded.step_indices ?? []];
   });
-}
-
-function withSteps(document: SessionDocument, edit: (steps: Step[]) => Step[]): SessionDocument {
-  const [trajectory] = document.trajectory.trajectories;
-  if (trajectory === undefined) throw new Error("the fixture has no trajectory");
-
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...trajectory, steps: edit([...trajectory.steps]) }],
-    },
-  };
 }
 
 test("a conversation read, written, and read again keeps every ATIF field, records aside", async () => {
@@ -702,10 +690,35 @@ test("a header unchanged since read keeps its further workspace URIs, its trajec
   });
 });
 
+// The fixture's trajectory with `steps` alone, written through the profile fixture into a scratch home and read back
+// as stored. The fixture's totals, and the session record's end and totals, were derived from its own steps, which
+// are gone, and the agent's model is the replaced steps' own.
+async function writtenSteps(steps: Step[]): Promise<Conversation["steps"]> {
+  const replaced = withSteps(
+    lessRefused(fromAtifFixture("text-turn.atif.jsonl"), "text-turn.atif.jsonl"),
+    () => steps,
+  );
+  const document = withoutFields(replaced.trajectory, [
+    "agent.model",
+    "final_metrics",
+    "sessions[0].session.end_time",
+    "sessions[0].session.final_metrics",
+  ]);
+
+  return withScratch(async (dir) => {
+    const written = await writeTrajectory(
+      { trajectory: document, blobs: new Map() },
+      profileFixture(),
+      { home: dir, workspace: WORKSPACE },
+    );
+
+    return readConversation(written.paths[0] as string).steps;
+  });
+}
+
 // agy 1.6.5 stamps a checkpoint with its ordinal, the previous checkpoint's row, and its own row (the zeros dropped),
 // measured on two compactions; a rendered checkpoint cloned the probe's start row and sections instead.
 test("rendered checkpoints carry their place by position: the row they end at, their ordinal, and the previous checkpoint's row", async () => {
-  const profile = profileFixture();
   const exchange = (text: string): Step[] => [
     { source: "user", content: [{ type: "text", text }] },
     {
@@ -715,49 +728,62 @@ test("rendered checkpoints carry their place by position: the row they end at, t
     },
   ];
   const compaction = (summary: string): Step => ({ source: "system", compaction: { summary } });
-  const replaced = withSteps(
-    lessRefused(fromAtifFixture("text-turn.atif.jsonl"), "text-turn.atif.jsonl"),
-    () => [
-      ...exchange("One."),
-      compaction("<summary>one</summary>"),
-      ...exchange("Two."),
-      compaction("<summary>two</summary>"),
-    ],
-  );
-  // The fixture's totals, and the session record's end and totals, were derived from its own steps, which are gone,
-  // and the agent's model is the replaced steps' own.
-  const document = withoutFields(replaced.trajectory, [
-    "agent.model",
-    "final_metrics",
-    "sessions[0].session.end_time",
-    "sessions[0].session.final_metrics",
-  ]);
-  await withScratch(async (dir) => {
-    const written = await writeTrajectory({ trajectory: document, blobs: new Map() }, profile, {
-      home: dir,
-      workspace: WORKSPACE,
-    });
-    const checkpoints = readConversation(written.paths[0] as string).steps.filter(
-      (step) => step.payload.type === "CORTEX_STEP_TYPE_CHECKPOINT",
-    );
 
-    expect(checkpoints.map((step) => step.columns.idx)).toEqual([2, 5]);
-    expect(checkpoints.map((step) => step.payload.checkpoint as Record<string, unknown>)).toEqual([
-      {
-        session_summary: "<summary>one</summary>",
-        captured_user_requests: [{ text: "One." }],
-        included_step_index_end: 2,
-        render_latest_checkpoint: true,
-      },
-      {
-        session_summary: "<summary>two</summary>",
-        captured_user_requests: [{ text: "One." }, { text: "Two." }],
-        checkpoint_index: 1,
-        included_step_index_start: 2,
-        included_step_index_end: 5,
-        render_latest_checkpoint: true,
-      },
-    ]);
+  const steps = await writtenSteps([
+    ...exchange("One."),
+    compaction("<summary>one</summary>"),
+    ...exchange("Two."),
+    compaction("<summary>two</summary>"),
+  ]);
+  const checkpoints = steps.filter((step) => step.payload.type === "CORTEX_STEP_TYPE_CHECKPOINT");
+
+  expect(checkpoints.map((step) => step.columns.idx)).toEqual([2, 5]);
+  expect(checkpoints.map((step) => step.payload.checkpoint as Record<string, unknown>)).toEqual([
+    {
+      session_summary: "<summary>one</summary>",
+      captured_user_requests: [{ text: "One." }],
+      included_step_index_end: 2,
+      render_latest_checkpoint: true,
+    },
+    {
+      session_summary: "<summary>two</summary>",
+      captured_user_requests: [{ text: "One." }, { text: "Two." }],
+      checkpoint_index: 1,
+      included_step_index_start: 2,
+      included_step_index_end: 5,
+      render_latest_checkpoint: true,
+    },
+  ]);
+});
+
+// Measured on agy 1.6.6: the `/compact` turn stays a user step in the store, and the checkpoint it made does not
+// capture it among the requests (1.6.5 captured it last).
+test("a /compact user step before a compaction is written as a user step and left out of the checkpoint's captured requests", async () => {
+  const user = (text: string): Step => ({ source: "user", content: [{ type: "text", text }] });
+
+  const steps = await writtenSteps([
+    user("One."),
+    {
+      source: "agent",
+      content: [{ type: "text", text: "Ok One." }],
+      model: { name: "MODEL_PLACEHOLDER_M341" },
+    },
+    user("/compact"),
+    { source: "system", compaction: { summary: "<summary>one</summary>" } },
+  ]);
+
+  expect(steps.map((step) => step.payload.type)).toEqual([
+    "CORTEX_STEP_TYPE_USER_INPUT",
+    "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+    "CORTEX_STEP_TYPE_USER_INPUT",
+    "CORTEX_STEP_TYPE_CHECKPOINT",
+  ]);
+  expect(steps[2]?.payload.user_input?.user_response).toBe("/compact");
+  expect(steps[3]?.payload.checkpoint as Record<string, unknown>).toEqual({
+    session_summary: "<summary>one</summary>",
+    captured_user_requests: [{ text: "One." }],
+    included_step_index_end: 3,
+    render_latest_checkpoint: true,
   });
 });
 

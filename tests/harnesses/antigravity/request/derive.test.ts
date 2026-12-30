@@ -47,6 +47,7 @@ import {
   profileFixture,
   type RowModel,
   withScratch,
+  withSteps,
 } from "../harness/shared.ts";
 
 // Nearly every test builds the conversation database and reads it, so the file runs under the store cap.
@@ -426,20 +427,17 @@ test("an action that ran without an output derives its call with an empty output
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const [trajectory] = document.trajectory.trajectories;
-    const steps = [...(trajectory?.steps ?? [])];
-    const planner = steps[1];
-    const [action] = planner?.actions ?? [];
-    if (trajectory === undefined || planner === undefined || action === undefined) {
-      throw new Error("the fixture changed shape");
-    }
+    const edited = withSteps(document, (steps) => {
+      const planner = steps[1];
+      const [action] = planner?.actions ?? [];
+      if (planner === undefined || action === undefined)
+        throw new Error("the fixture changed shape");
 
-    const { output: _dropped, ...pending } = action;
-    steps[1] = { ...planner, actions: [pending] };
-    const edited = {
-      ...document,
-      trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
-    };
+      const { output: _dropped, ...pending } = action;
+      steps[1] = { ...planner, actions: [pending] };
+
+      return steps;
+    });
     const { profile, values } = filledFor(profileFixture(), edited, placement);
 
     const request = deriveRequest(
@@ -572,64 +570,61 @@ test("a call's arguments spell as Go marshals them, keys in UTF-8 byte order at 
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const [trajectory] = document.trajectory.trajectories;
-    const steps = [...(trajectory?.steps ?? [])];
-    const reading = steps[1];
-    const failing = steps[2];
-    const [read] = reading?.actions ?? [];
-    const [missing] = failing?.actions ?? [];
-    if (
-      trajectory === undefined ||
-      reading === undefined ||
-      failing === undefined ||
-      read === undefined ||
-      missing === undefined
-    ) {
-      throw new Error("the fixture changed shape");
-    }
+    const edited = withSteps(document, (steps) => {
+      const reading = steps[1];
+      const failing = steps[2];
+      const [read] = reading?.actions ?? [];
+      const [missing] = failing?.actions ?? [];
+      if (
+        reading === undefined ||
+        failing === undefined ||
+        read === undefined ||
+        missing === undefined
+      ) {
+        throw new Error("the fixture changed shape");
+      }
 
-    const {
-      errored: _flag,
-      error: _error,
-      start_time: _start,
-      extensions: _record,
-      ...bare
-    } = missing;
-    steps[1] = {
-      ...reading,
-      actions: [
-        {
-          ...read,
-          arguments: {
-            path: "notes.txt & more",
-            old: {
-              z: 1,
-              a: "<beta>",
-              rows: { "10": "a", "2": "b" },
-              deep: { "\ud800": "a\ud800" },
+      const {
+        errored: _flag,
+        error: _error,
+        start_time: _start,
+        extensions: _record,
+        ...bare
+      } = missing;
+      steps[1] = {
+        ...reading,
+        actions: [
+          {
+            ...read,
+            arguments: {
+              path: "notes.txt & more",
+              old: {
+                z: 1,
+                a: "<beta>",
+                rows: { "10": "a", "2": "b" },
+                deep: { "\ud800": "a\ud800" },
+              },
+              new: "beta\ngamma\u2028\u2029",
+              "\uff5e": "wide",
+              "\u{1f600}": "emoji",
             },
-            new: "beta\ngamma\u2028\u2029",
-            "\uff5e": "wide",
-            "\u{1f600}": "emoji",
           },
-        },
-      ],
-    };
-    steps[2] = { ...failing, actions: [bare] };
-    const pairAt = steps.findIndex((step) => (step.actions ?? []).length === 2);
-    const pair = steps[pairAt];
-    const [pairFirst, pairSecond] = pair?.actions ?? [];
-    if (pair === undefined || pairFirst === undefined || pairSecond === undefined) {
-      throw new Error("the fixture changed shape");
-    }
-    steps[pairAt] = {
-      ...pair,
-      actions: [pairFirst, { ...pairSecond, arguments: { ...pairSecond.arguments, Start: 1 } }],
-    };
-    const edited = {
-      ...document,
-      trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
-    };
+        ],
+      };
+      steps[2] = { ...failing, actions: [bare] };
+      const pairAt = steps.findIndex((step) => (step.actions ?? []).length === 2);
+      const pair = steps[pairAt];
+      const [pairFirst, pairSecond] = pair?.actions ?? [];
+      if (pair === undefined || pairFirst === undefined || pairSecond === undefined) {
+        throw new Error("the fixture changed shape");
+      }
+      steps[pairAt] = {
+        ...pair,
+        actions: [pairFirst, { ...pairSecond, arguments: { ...pairSecond.arguments, Start: 1 } }],
+      };
+
+      return steps;
+    });
     const { profile, values } = filledFor(profileFixture(), edited, placement);
 
     const request = deriveRequest(
@@ -864,29 +859,15 @@ test("after a compaction step the history is one context summary and what follow
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const [trajectory] = document.trajectory.trajectories;
-    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
-
-    const compacted = {
-      ...document,
-      trajectory: {
-        ...document.trajectory,
-        trajectories: [
-          {
-            ...trajectory,
-            steps: [
-              ...trajectory.steps.slice(0, 5),
-              {
-                source: "system" as const,
-                start_time: "2026-01-01T00:02:00Z",
-                compaction: { summary: "<summary>Nothing is left.</summary>" },
-              },
-              { source: "user" as const, content: [{ type: "text" as const, text: "And then?" }] },
-            ],
-          },
-        ],
+    const compacted = withSteps(document, (steps) => [
+      ...steps.slice(0, 5),
+      {
+        source: "system",
+        start_time: "2026-01-01T00:02:00Z",
+        compaction: { summary: "<summary>Nothing is left.</summary>" },
       },
-    };
+      { source: "user", content: [{ type: "text", text: "And then?" }] },
+    ]);
     const { profile, values } = filledFor(profileFixture(), compacted, placement);
 
     const request = deriveRequest(
@@ -977,9 +958,6 @@ test("a context summary lists the last ten user requests before the compaction, 
   await withScratch(async (dir) => {
     const placement = placementIn(dir, false);
     const document = await readTrajectory(fixtureDb(dir));
-    const [trajectory] = document.trajectory.trajectories;
-    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
-
     const exchanges = Array.from({ length: 12 }, (_, index) => [
       {
         source: "user" as const,
@@ -987,21 +965,10 @@ test("a context summary lists the last ten user requests before the compaction, 
       },
       { source: "agent" as const, content: [{ type: "text" as const, text: `Ok ${index + 1}.` }] },
     ]).flat();
-    const compacted = {
-      ...document,
-      trajectory: {
-        ...document.trajectory,
-        trajectories: [
-          {
-            ...trajectory,
-            steps: [
-              ...exchanges,
-              { source: "system" as const, compaction: { summary: "<summary>Twelve.</summary>" } },
-            ],
-          },
-        ],
-      },
-    };
+    const compacted = withSteps(document, () => [
+      ...exchanges,
+      { source: "system", compaction: { summary: "<summary>Twelve.</summary>" } },
+    ]);
     const { profile, values } = filledFor(profileFixture(), compacted, placement, {
       model: "probe-model",
     });
@@ -1016,6 +983,34 @@ test("a context summary lists the last ten user requests before the compaction, 
       ),
     });
     expect(summary).toMatchObject({ text: expect.not.stringContaining("Request 2.") });
+  });
+});
+
+// Measured on agy 1.6.6 in both probe suites: the `/compact` turn that made the checkpoint is not among the requests
+// its context summary lists (1.6.5 listed it last), so a conversation read from the store derives the list without it.
+test("a context summary leaves the /compact turn out of the request list", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const document = await readTrajectory(fixtureDb(dir));
+    const compacted = withSteps(document, (steps) => [
+      ...steps.slice(0, 5),
+      { source: "user", content: [{ type: "text", text: "/compact" }] },
+      { source: "system", compaction: { summary: "<summary>Nothing is left.</summary>" } },
+    ]);
+    const { profile, values } = filledFor(profileFixture(), compacted, placement, {
+      model: "probe-model",
+    });
+
+    const request = deriveRequest(compacted, profile, SAY_HELLO, placement, values);
+    const summary = request.messages?.[0]?.parts[0];
+
+    expect(summary).toMatchObject({
+      type: "text",
+      text: expect.stringContaining(
+        "chronological order:\n1. Read notes.txt, then the missing one.\n2. One more turn.\n\n# Previous Session Summary:",
+      ),
+    });
+    expect(summary).toMatchObject({ text: expect.not.stringContaining("/compact") });
   });
 });
 
@@ -1079,11 +1074,9 @@ test("a step whose store holds two calls under one id derives one tool call and 
     const repeat: Action = { ...second, output: first.output };
     const other: Action = { ...first, action_id: "call_other" };
     const sentOf = (actions: readonly Action[]): string[] => {
-      const steps = trajectory.steps.map((step, idx) => (idx === 1 ? { ...step, actions } : step));
-      const changed = {
-        ...document,
-        trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
-      };
+      const changed = withSteps(document, (steps) =>
+        steps.map((step, idx) => (idx === 1 ? { ...step, actions } : step)),
+      );
       const sent = deriveRequest(changed, profile, SAY_HELLO, placement, values);
 
       return (sent.messages?.find((message) => message.role === "assistant")?.parts ?? []).flatMap(
@@ -1102,22 +1095,10 @@ test("a user step with no start time derives without the local time line, one wi
   await withScratch(async (dir) => {
     const placement = placementIn(dir, false);
     const document = await readTrajectory(fixtureDb(dir));
-    const [trajectory] = document.trajectory.trajectories;
-    if (trajectory === undefined) throw new Error("the fixture has no trajectory");
-
     const timed = { ...document };
-    const timeless = {
-      ...document,
-      trajectory: {
-        ...document.trajectory,
-        trajectories: [
-          {
-            ...trajectory,
-            steps: trajectory.steps.map(({ start_time: _start, end_time: _end, ...step }) => step),
-          },
-        ],
-      },
-    };
+    const timeless = withSteps(document, (steps) =>
+      steps.map(({ start_time: _start, end_time: _end, ...step }) => step),
+    );
     const fixture = profileFixture();
     const firstText = (session: SessionDocument): string => {
       const { profile, values } = filledFor(fixture, session, placement);
