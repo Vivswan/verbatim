@@ -5,6 +5,7 @@ import { parseHarnessRef, printProfileKey, profileCheck, resolveHarness } from "
 import { EXIT_DRIFT, EXIT_OK } from "../app/records.ts";
 import {
   action,
+  concurrencyOption,
   type FlagsOf,
   harnessArgument,
   isolateOption,
@@ -22,7 +23,8 @@ function line() {
     .addArgument(harnessArgument())
     .addOption(modelOption("rebuilt"))
     .addOption(providerOption("rebuilt"))
-    .addOption(isolateOption("the rebuild"));
+    .addOption(isolateOption("the rebuild"))
+    .addOption(concurrencyOption("the rebuild"));
 }
 
 // The harness settles inside the action, after commander has read the whole line; the profile is read after it.
@@ -33,6 +35,7 @@ async function runProfileCheck(text: string, flags: FlagsOf<typeof line>): Promi
     model: flags.model,
     provider: flags.provider,
     isolate: flags.isolate,
+    concurrency: flags.concurrency,
     notice,
   });
   const key = printProfileKey(drift);

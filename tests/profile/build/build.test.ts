@@ -8,7 +8,7 @@
 // another would pass every other test here, slower by the sum.
 import { beforeAll, expect, test } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { countBy, withTimeout } from "es-toolkit";
+import { asyncNoop, countBy, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/request/unstable.ts";
@@ -30,6 +30,8 @@ import {
 import {
   type BuildInput,
   buildProfile,
+  ConcurrencyError,
+  concurrencyOf,
   framingVariation,
   inDocumentOrder,
   leafLists,
@@ -61,6 +63,7 @@ import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
+import { freshPool } from "../../helpers/profile/pool.ts";
 import { settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
 import { gapRows, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
 import { MINTED_KIND, MINTED_LEAF, MINTING_SCRIPT, mintingExample } from "./minting.ts";
@@ -553,55 +556,116 @@ test.concurrent(
   BUILD_CAP,
 );
 
-// The example with its seed and its session files logged: `seeded` counts the sandboxes seeded so far, `ended` the
-// probe suites that handed their files back, and each of the first seeds holds until as many sandboxes are seeded
-// as the cap admits of the probe stage, so that many are in flight at once, failing the build when the hold
-// expires, which only suites running one after another do. Above one run's suite count only both runs' suites at
-// once reach that many. A writer member's sandbox seeds too, but hands no files back, so the in-flight reading
-// stops at the probe stage. The semaphore is the process's, so the case runs with no sibling build beside it and
-// the peak it reads is its own.
+/** The sandboxes a build opened, read off the example's seed and its session files: how many seeded so far, and the most in flight at once during the probe stage. */
+interface SandboxReading {
+  readonly seeded: number;
+  readonly peak: number;
+}
+
+// The example with its sandboxes counted: `seeded` on each seed, `ended` on each probe suite handing its files back
+// (a writer member's sandbox seeds too, but hands no files back, so the peak reads the probe stage alone), and
+// `hold` awaited in each seed before the example's own, given the count so far.
+function countingExample(hold: (seeded: number) => Promise<void> = asyncNoop): {
+  plugin: Harness;
+  reading: () => SandboxReading;
+} {
+  const probeLeaves = 2 * example.probe.length;
+  let seeded = 0;
+  let ended = 0;
+  let peak = 0;
+  const plugin: Harness = {
+    ...example,
+    launch: {
+      ...example.launch,
+      seed: async (home) => {
+        seeded += 1;
+        if (ended < probeLeaves) peak = Math.max(peak, seeded - ended);
+        await hold(seeded);
+
+        return example.launch.seed(home);
+      },
+    },
+    session: {
+      ...example.session,
+      files: (home, id) => {
+        ended += 1;
+
+        return example.session.files(home, id);
+      },
+    },
+  };
+
+  return { plugin, reading: () => ({ seeded, peak }) };
+}
+
+// Each of the first seeds holds until as many sandboxes are seeded as the cap admits of the probe stage, so that
+// many are in flight at once, failing the build when the hold expires, which only suites running one after another
+// do. Above one run's suite count only both runs' suites at once reach that many. The semaphore is the process's,
+// so the case runs with no sibling build beside it and the peak it reads is its own.
 test(
   "both runs' suites are measured at once, as many as the fence's cap admits and never more, each in a sandbox of its own, and the build stays exact",
   async () => {
     const fence = (await pickFence("auto", () => {})).backend.name;
-    const cap = sandboxCap(fence);
     const probeLeaves = 2 * example.probe.length;
-    const together = Math.min(cap, probeLeaves);
+    const together = Math.min(sandboxCap(fence), probeLeaves);
     const enoughSeeded = Promise.withResolvers<void>();
-    let seeded = 0;
-    let ended = 0;
-    let mostInFlight = 0;
-    const observed: Harness = {
-      ...example,
-      launch: {
-        ...example.launch,
-        seed: async (home) => {
-          seeded += 1;
-          if (seeded >= together) enoughSeeded.resolve();
-          if (ended < probeLeaves) mostInFlight = Math.max(mostInFlight, seeded - ended);
-          if (seeded <= together) await withTimeout(() => enoughSeeded.promise, OVERLAP_HOLD_MS);
+    const counted = countingExample(async (seeded) => {
+      if (seeded >= together) enoughSeeded.resolve();
+      if (seeded <= together) await withTimeout(() => enoughSeeded.promise, OVERLAP_HOLD_MS);
+    });
 
-          return example.launch.seed(home);
-        },
-      },
-      session: {
-        ...example.session,
-        files: (home, id) => {
-          ended += 1;
-
-          return example.session.files(home, id);
-        },
-      },
-    };
-
-    const profile = await buildProfile(input(observed));
+    const profile = await buildProfile(input(counted.plugin));
 
     expect(profile.derived_exact).toBe(true);
-    expect(mostInFlight).toBe(together);
-    expect(seeded).toBe(probeLeaves + SUITE_TRAJECTORIES.length);
+    expect(counted.reading()).toEqual({
+      seeded: probeLeaves + SUITE_TRAJECTORIES.length,
+      peak: together,
+    });
   },
   BUILD_CAP,
 );
+
+// The pool a build's sandboxes draw permits from is the process's, one per fence, sized at its first use by the
+// build's `concurrency` or the fence's cap. The none fence's entry is the case's own for its scope, so the fence,
+// which runs the example unfenced, gets its first use here and the pool goes with the case: one permit runs the
+// probe leaves one at a time, and a later build asking another size is refused naming both sizes, since keeping
+// the pool in silence would drift the asked bound.
+test(
+  "concurrency sizes the fence's pool at its first use in the process: one permit runs the leaves one at a time, and a later build asking another size is refused naming both",
+  async () => {
+    using pool = freshPool("none");
+    const counted = countingExample();
+
+    const profile = await buildProfile({
+      ...input(counted.plugin),
+      fence: "none",
+      concurrency: concurrencyOf(1),
+    });
+
+    expect(profile.derived_exact).toBe(true);
+    expect(counted.reading()).toEqual({
+      seeded: 2 * example.probe.length + SUITE_TRAJECTORIES.length,
+      peak: 1,
+    });
+    await expect(
+      buildProfile({ ...input(example), fence: "none", concurrency: concurrencyOf(2) }),
+    ).rejects.toThrow("concurrency 2 asked, the none fence's pool holds 1 permit in this process");
+    void pool;
+  },
+  2 * BUILD_CAP,
+);
+
+// The one rule a concurrency meets where a number enters (the public operations, the CLI's parser); the build takes
+// the checked value alone, so nothing inside it checks again.
+test("concurrencyOf takes a whole number of 1 or more and refuses the rest by name, as its own error", () => {
+  expect<number[]>([concurrencyOf(1), concurrencyOf(8)]).toEqual([1, 8]);
+  for (const value of [0, 1.5, -1, Number.NaN]) {
+    expect(() => concurrencyOf(value)).toThrow(ConcurrencyError);
+    expect(() => concurrencyOf(value)).toThrow(
+      `concurrency must be a whole number of 1 or more, not ${value}`,
+    );
+  }
+});
 
 // The stage join: a sandbox leaf that failed first by time is not the failure the build throws, and no leaf is
 // still running when it is thrown, since the build's stack then removes every sandbox's tree.

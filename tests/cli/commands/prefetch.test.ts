@@ -56,7 +56,7 @@ test(
 );
 
 test(
-  "--model builds one profile per string named, each line naming its key and none the probe name's note",
+  "--model builds one profile per string named, each line naming its key and none the probe name's note; --concurrency takes a whole number",
   async () => {
     const env = { XDG_CACHE_HOME: cache };
     const under = join(cache, "verbatim", "profiles", "example@1.0.0");
@@ -69,6 +69,8 @@ test(
       "a-model",
       "--model",
       "b/model:1[1m]",
+      "--concurrency",
+      "1",
     );
 
     expect(outcome.code).toBe(0);
@@ -79,6 +81,30 @@ test(
     expect(existsSync(join(under, "probe-model.json"))).toBe(false);
   },
   2 * BUILD_CAP,
+);
+
+// The flag's value is read by its spelling, so a fraction that rounds to a whole number is refused with every
+// other non-integer, then by the library's rule, so a whole number below 1 is refused too; commander names the flag
+// beside the rule before any binary is probed, which the planted claude's marker would show, and nothing is built.
+test.each(["0", "-1", "0.99999999999999999", "1e0", "x"])(
+  "--concurrency %s is refused naming the rule, before any probe, and nothing is built",
+  async (value) => {
+    const claude = nonsenseClaude(cache);
+
+    const outcome = await verbatimWith(
+      { XDG_CACHE_HOME: cache, ...claude.env },
+      "prefetch",
+      "--concurrency",
+      value,
+    );
+
+    expect(outcome.code).toBe(2);
+    expect(outcome.stderr).toContain(
+      `option '--concurrency <n>' argument '${value}' is invalid. a whole number of sandboxes, 1 or more`,
+    );
+    expect(existsSync(claude.marker)).toBe(false);
+    expect(existsSync(join(cache, "verbatim"))).toBe(false);
+  },
 );
 
 // A sandbox leaf holds one permit of the fence's semaphore and nothing else, so a host with one thread, where the

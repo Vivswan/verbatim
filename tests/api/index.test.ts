@@ -30,6 +30,7 @@ const CONSUMER_DEPENDENCIES = ["typescript", join("@types", "node")];
 const SURFACE = [
   "AtifError",
   "CalendarDayError",
+  "ConcurrencyError",
   "DEFAULT_TURN",
   "InexactProfileError",
   "MismatchedHarnessError",
@@ -44,6 +45,7 @@ const SURFACE = [
   "VERIFY_STEPS",
   "WriteAfterDropError",
   "calendarDay",
+  "concurrencyOf",
   "droppedBefore",
   "from",
   "gapKinds",
@@ -90,6 +92,7 @@ import {
   type Binary,
   type CalendarDayError,
   type BinaryState,
+  type ConcurrencyError,
   type DerivedRequestOptions,
   type DiffEntry,
   type Drift,
@@ -176,6 +179,7 @@ export const nested = {
   text: (error: CalendarDayError) => error.text,
   nameless: (error: MissingModelError) => error.name,
   inexact: (error: InexactProfileError) => error.message,
+  refused: (error: ConcurrencyError) => error.message,
   detail: (error: TurnExitError) => error.detail,
 };
 

@@ -30,7 +30,7 @@ import {
   profilePath,
 } from "../store/records.ts";
 import { storedProfile, writeProfile } from "../store/store.ts";
-import { buildProfile, builtUnder, settledInOrder } from "./build.ts";
+import { buildProfile, builtUnder, type Concurrency, settledInOrder } from "./build.ts";
 
 const LATEST = "latest";
 const KEPT_BINARY = "binary";
@@ -52,6 +52,9 @@ export interface PrefetchOptions {
   readonly notice: (line: string) => void;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly each?: (outcome: PrefetchOutcome) => void;
+
+  /** How many sandboxes each build runs at once, as `BuildInput.concurrency`. */
+  readonly concurrency?: Concurrency;
 }
 
 /** What every outcome carries: the key, the profile's path, the profile reported, and the version the plug-in is verified at, which a line on a profile of another version names. */
@@ -166,6 +169,7 @@ async function buildAndKeep(
     notice: options.notice,
     env: options.env,
     ...(evidence === undefined ? {} : { evidence: evidence.path }),
+    concurrency: options.concurrency,
   });
   await writeProfile(options.root, profile);
   if (evidence === undefined) return { profile, kept: undefined };
@@ -238,7 +242,7 @@ async function reportedAfter(
 /**
  * Make the profiles of a reference exist, one per model string. `--keep` means keep: every build runs even when
  * the profile is present, so there is evidence to keep, and the installed binary is left where it is while a fetched
- * one is copied. The models build at once, their sandboxes under the build's own cap, and are reported and handed
+ * one is copied. The models build at once, their sandboxes under the fence's shared pool, and are reported and handed
  * back in order; a version that is not installed comes from the cache's binaries folder, fetched there at the first
  * build that needs it unless an earlier run did, and not at all when no wanted profile is to be built.
  *

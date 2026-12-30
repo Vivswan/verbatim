@@ -7,7 +7,7 @@
 // which the slot marker, the slot filler, and the probe's placement substitution map a wire body through.
 // The order Go's encoding/json and serde_json write an object's keys in, UTF-8 byte order, is one comparator here.
 import { Buffer } from "node:buffer";
-import { isNumber, isSafeNumber } from "lossless-json";
+import { isInteger, isNumber, isSafeNumber } from "lossless-json";
 import { transform, visit as visitNodes } from "neotraverse/safe";
 import { visit } from "tree-visit";
 
@@ -49,6 +49,11 @@ function isJsonNumberText(text: string): text is JsonNumberText {
 /** Whether value is a kept number literal: raw JSON whose text is a JSON number. */
 export function isNumberLiteral(value: unknown): value is NumberLiteral {
   return JSON.isRawJSON(value) && isJsonNumberText(value.rawJSON);
+}
+
+/** The whole number a string spells as a minus sign or none, then digits (lossless-json's integer grammar, which takes `01` and refuses `+1`), else nothing. */
+export function integerOf(text: string): number | undefined {
+  return isInteger(text) ? Number(text) : undefined;
 }
 
 /** Whether value is a JSON object: not null, not a list, not a kept number literal. */

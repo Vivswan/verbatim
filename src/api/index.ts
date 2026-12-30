@@ -87,6 +87,11 @@ export {
   WriteAfterDropError,
   withDropped,
 } from "../harnesses/contract/records.ts";
+export {
+  type Concurrency,
+  ConcurrencyError,
+  concurrencyOf,
+} from "../profile/build/build.ts";
 export type { Drift } from "../profile/build/check.ts";
 export type {
   BuiltOutcome,

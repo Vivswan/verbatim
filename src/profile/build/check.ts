@@ -34,7 +34,7 @@ import {
   type Prompt,
   type UnstableRow,
 } from "../store/records.ts";
-import { measureProfile, withinReordered } from "./build.ts";
+import { type Concurrency, measureProfile, withinReordered } from "./build.ts";
 
 // Not diffed: identity by construction, and the measurement itself, which the rules below read.
 const SET_ASIDE: readonly (readonly string[])[] = [
@@ -71,6 +71,9 @@ export interface CheckInput {
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
   readonly env: Readonly<Record<string, string | undefined>>;
+
+  /** How many sandboxes the rebuild runs at once, as `BuildInput.concurrency`. */
+  readonly concurrency?: Concurrency;
 }
 
 /** The two profiles a check compares, the grammar an owned leaf is held to, and the wire leaves the rebuild's two runs disagreed in, named by the grammar or not. */
@@ -332,6 +335,7 @@ export async function checkProfile(input: CheckInput): Promise<Drift> {
     fence: input.fence,
     notice: input.notice,
     env: input.env,
+    concurrency: input.concurrency,
   });
 
   return profileDrift(input.stored, profile, input.plugin, varied);

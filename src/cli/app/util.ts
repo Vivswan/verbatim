@@ -10,6 +10,9 @@ import {
   Option,
 } from "commander";
 import {
+  type Concurrency,
+  ConcurrencyError,
+  concurrencyOf,
   droppedBefore,
   type FenceChoice,
   type HarnessStatus,
@@ -18,10 +21,13 @@ import {
   UnwritableDocumentError,
   WriteAfterDropError,
 } from "../../api/index.ts";
+import { integerOf } from "../../shared/json.ts";
 import { labelOf } from "./help.ts";
 import { EXIT_DRIFT, EXIT_USAGE } from "./records.ts";
 
 const NOTICES_GIVEN = new Set<string>();
+
+const CONCURRENCY_RULE = "a whole number of sandboxes, 1 or more";
 
 const DROP_FLAG = "--drop-unsupported";
 
@@ -167,6 +173,30 @@ export function isolateOption(around: string): FenceOption<"--isolate <fence>"> 
 /** The `--fence <fence>` option a runner takes: commander admits the fence names alone and defaults to auto. */
 export function fenceOption(around: string): FenceOption<"--fence <fence>"> {
   return fenceChoice("--fence <fence>", around);
+}
+
+// The value by its spelling first, so a fraction that rounds to a whole number is refused with every other
+// non-integer; then the library states the rule and commander names the flag beside it, before any probe runs.
+function concurrencyArgument(text: string): Concurrency {
+  const count = integerOf(text);
+  if (count === undefined) throw new InvalidArgumentError(CONCURRENCY_RULE);
+
+  try {
+    return concurrencyOf(count);
+  } catch (error) {
+    if (!(error instanceof ConcurrencyError)) throw error;
+    throw new InvalidArgumentError(CONCURRENCY_RULE);
+  }
+}
+
+/** The `--concurrency <n>` option a command that builds a profile takes; `around` names what runs under it. */
+export function concurrencyOption(
+  around: string,
+): Option<"--concurrency <n>", undefined, undefined, Concurrency> {
+  return new Option(
+    "--concurrency <n>",
+    `how many sandboxes ${around} runs at once, a whole number of 1 or more (default: the host's threads, half under the container fence, at most eight)`,
+  ).argParser(concurrencyArgument);
 }
 
 /**

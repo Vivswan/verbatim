@@ -1,5 +1,5 @@
 // Builds the profile of one harness version under one model string: the plug-in's probe suites run twice, each in a
-// sandbox of its own and as many at once as the fence's cap admits, asking for that model; the prompt,
+// sandbox of its own and as many at once as the fence's pool admits (the cap, unless a build sized it), asking for that model; the prompt,
 // tools, wrapping, and side calls are read off the first run, the exemplars off its session files through the
 // plug-in, and the unstable spans off the two runs' disagreement, the first turn's framing diffed as the prompt
 // is; derived_exact is decided by deriving every
@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { Effect, Semaphore } from "effect";
+import { Effect, identity, Result, Semaphore } from "effect";
 import { clamp, difference, memoize, partition, uniqBy } from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
 import pMemoize from "p-memoize";
@@ -124,6 +124,10 @@ const DIGEST_PLACEMENT: Placement = {
 // The one key every image pull shares, whatever notice the caller gave.
 const IMAGE_PULL_KEY = "image";
 
+// The brand a checked concurrency carries, so the build takes no number the rule has not seen. The module's own,
+// not effect's: the type ships in the package's declarations, which carry no type of a package the bundle inlines.
+declare const CONCURRENCY_BRAND: unique symbol;
+
 // One pull per process, shared while it runs, its result kept, a failure forgotten so the next build tries again.
 const pullImageOnce = pMemoize(pullImage, { cacheKey: () => IMAGE_PULL_KEY });
 
@@ -172,6 +176,24 @@ export interface BuildInput {
 
   /** Where the probe's requests and session files are copied; absent keeps nothing. */
   readonly evidence?: string;
+
+  /**
+   * How many sandboxes the build runs at once: the fence's pool, one per fence for the process, is made with this
+   * many permits at its first use, and a build asking another size of a pool already made is refused; absent, the
+   * pool as it is, or the fence's cap at its first use.
+   */
+  readonly concurrency?: Concurrency;
+}
+
+/** How many sandboxes a build may run at once, checked once where a number enters through `concurrencyOf`: a whole number of 1 or more. */
+export type Concurrency = number & { readonly [CONCURRENCY_BRAND]: true };
+
+/** A concurrency the rule refuses; the CLI maps it to its own usage error beside the flag. */
+export class ConcurrencyError extends Error {
+  constructor(value: number) {
+    super(`concurrency must be a whole number of 1 or more, not ${value}`);
+    this.name = "ConcurrencyError";
+  }
 }
 
 interface Run {
@@ -618,37 +640,86 @@ type Settled<T extends readonly unknown[]> = { -readonly [P in keyof T]: Awaited
  *
  * @throws the first rejection in the tasks' order
  */
-export async function settledInOrder<T extends readonly unknown[] | []>(
+export async function settledInOrder<T extends readonly Promise<unknown>[] | []>(
   tasks: T,
 ): Promise<Settled<T>> {
-  const settled = await Promise.allSettled(tasks);
-  const values: unknown[] = [];
-  for (const outcome of settled) {
-    if (outcome.status === "rejected") throw outcome.reason;
+  // `mode: "result"` has every task settle and keeps each outcome in the tasks' order; the default mode would fail
+  // at the first failure by time and interrupt the rest.
+  const outcomes = await Effect.runPromise(
+    Effect.all(
+      tasks.map((task) => Effect.tryPromise({ try: () => task, catch: identity })),
+      { concurrency: "unbounded", mode: "result" },
+    ),
+  );
 
-    values.push(outcome.value);
-  }
-
-  return values as Settled<T>;
+  return Result.getOrThrow(Result.all(outcomes)) as Settled<T>;
 }
 
-/** How many sandboxes this process drives at once under `fence`: one per fence-weighted host thread, at least one, at most eight. */
+/** The default permits of a fence's pool, what a build asking none sizes it with at its first use: one per fence-weighted host thread, at least one, at most eight. */
 export function sandboxCap(fence: Fence): number {
   return clamp(Math.floor(availableParallelism() / THREADS_PER_SANDBOX[fence]), 1, MOST_SANDBOXES);
 }
 
-// The semaphore of each fence, made at its cap on the first build under it and shared by every build in the process.
-const sandboxSlots = memoize((fence: Fence) => Semaphore.makeUnsafe(sandboxCap(fence)));
+/** The sandboxes a fence admits at once in this process: the semaphore and the permits it was made with. */
+interface SandboxPool {
+  readonly slots: Semaphore.Semaphore;
+  readonly permits: number;
+}
 
-// A leaf (one sandbox opened, driven and read) runs under one permit of the picked fence's semaphore, and holds no
-// other while it does, so no leaf waits on a permit a waiting leaf holds. effect's `forEach` and `all` are not used
-// here: a leaf that failed would interrupt its siblings, and an interrupted `Effect.promise` leaves the sibling's
-// sandbox running while the build's disposal stack removes its tree. `runPromise` hands a rejected promise back as
-// the same Error.
-function underPermit<T>(picked: PickedFence, leaf: () => Promise<T>): Promise<T> {
-  const slots = sandboxSlots(picked.backend.name);
+/** What a build's sandboxes run under: the picked fence, and the pool their permits come from. */
+interface BuildFence {
+  readonly picked: PickedFence;
+  readonly pool: SandboxPool;
+}
 
-  return Effect.runPromise(slots.withPermits(1)(Effect.promise(leaf)));
+/**
+ * A concurrency as given, checked: a whole number of 1 or more.
+ *
+ * @throws {ConcurrencyError} anything else, naming the value
+ */
+export function concurrencyOf(value: number): Concurrency {
+  if (!Number.isInteger(value) || value < 1) throw new ConcurrencyError(value);
+
+  return value as Concurrency;
+}
+
+// The pool of each fence, made with the permits of the first build under it in this process and shared by every
+// build after.
+const sandboxPool = memoize(
+  ({ permits }: { readonly fence: Fence; readonly permits: number }): SandboxPool => ({
+    slots: Semaphore.makeUnsafe(permits),
+    permits,
+  }),
+  { getCacheKey: ({ fence }) => fence },
+);
+
+/** Forget the fence's pool, so the next build under it gives the fence a first use: for a test that sizes one. */
+export function resetSandboxPool(fence: Fence): void {
+  sandboxPool.cache.delete(fence);
+}
+
+// The pool is the fence's for the process, made with the permits the first build under it asked, or the fence's
+// cap; a build asking another size of a pool already made is refused, since keeping the pool in silence would
+// drift the bound it asked.
+function fenceFor(picked: PickedFence, asked: Concurrency | undefined): BuildFence {
+  const fence = picked.backend.name;
+  const pool = sandboxPool({ fence, permits: asked ?? sandboxCap(fence) });
+  if (asked !== undefined && pool.permits !== asked) {
+    const held = `${pool.permits} permit${pool.permits === 1 ? "" : "s"}`;
+    throw new Error(
+      `concurrency ${asked} asked, the ${fence} fence's pool holds ${held} in this process`,
+    );
+  }
+
+  return { picked, pool };
+}
+
+// A leaf (one sandbox opened, driven and read) runs under one permit of the pool, and holds no other while it does,
+// so no leaf waits on a permit a waiting leaf holds.
+function underPermit<T>(pool: SandboxPool, leaf: () => Promise<T>): Promise<T> {
+  return Effect.runPromise(
+    pool.slots.withPermit(Effect.tryPromise({ try: leaf, catch: identity })),
+  );
 }
 
 async function captureSuite(
@@ -678,12 +749,12 @@ async function captureSuite(
 async function captureRun(
   input: BuildInput,
   run: number,
-  picked: PickedFence,
+  fenced: BuildFence,
   sandboxes: AsyncDisposableStack,
 ): Promise<Run> {
   const captures = await settledInOrder(
     input.plugin.probe.map((suite) =>
-      underPermit(picked, () => captureSuite(input, picked, suite, run, sandboxes)),
+      underPermit(fenced.pool, () => captureSuite(input, fenced.picked, suite, run, sandboxes)),
     ),
   );
   const base = captures[0];
@@ -1090,11 +1161,11 @@ async function writerGaps(
 async function suiteGaps(
   input: BuildInput,
   draft: Profile,
-  picked: PickedFence,
+  fenced: BuildFence,
 ): Promise<MemberGaps> {
   const members = await settledInOrder(
     SUITE_TRAJECTORIES.map((entry) =>
-      underPermit(picked, () => writerGaps(input, picked, draft, entry)),
+      underPermit(fenced.pool, () => writerGaps(input, fenced.picked, draft, entry)),
     ),
   );
 
@@ -1243,13 +1314,13 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
  */
 export async function measureProfile(input: BuildInput): Promise<Measured> {
   await fetchForFence(input.fence, input.notice);
-  // The one pick of the build, after the pull a container's control needs: it sizes the permits and every sandbox
+  // The one pick of the build, after the pull a container's control needs: it names the pool and every sandbox
   // opens under it.
-  const picked = await pickFence(input.fence, input.notice);
+  const fenced = fenceFor(await pickFence(input.fence, input.notice), input.concurrency);
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
   const [first, second] = await settledInOrder(
-    RUNS.map((run) => captureRun(input, run, picked, sandboxes)),
+    RUNS.map((run) => captureRun(input, run, fenced, sandboxes)),
   );
   if (first === undefined || second === undefined) throw new Error("two probe runs are needed");
 
@@ -1294,7 +1365,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     settled: [],
   };
   const draft = profileOf(fields, known);
-  const members = await suiteGaps(input, draft, picked);
+  const members = await suiteGaps(input, draft, fenced);
 
   return {
     profile: profileOf(fields, {

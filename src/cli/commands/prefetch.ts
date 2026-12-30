@@ -12,7 +12,14 @@ import {
   verifiedClauseFor,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
-import { action, type FlagsOf, isolateOption, notice, probeFailures } from "../app/util.ts";
+import {
+  action,
+  concurrencyOption,
+  type FlagsOf,
+  isolateOption,
+  notice,
+  probeFailures,
+} from "../app/util.ts";
 
 function line() {
   return new Command("prefetch")
@@ -40,7 +47,8 @@ function line() {
       "build even when a profile is present, and keep the probe's evidence under the cache's kept folder, a copy of a fetched binary beside it",
     )
     .option("--rebuild", "build a profile again when one is stored")
-    .addOption(isolateOption("the profile build"));
+    .addOption(isolateOption("the profile build"))
+    .addOption(concurrencyOption("a profile build"));
 }
 
 // A probe that failed is refused before anything is prefetched, since that harness may well be installed.
@@ -109,6 +117,7 @@ async function runPrefetch(texts: string[], flags: FlagsOf<typeof line>): Promis
       keep: flags.keep === true,
       rebuild: flags.rebuild === true,
       isolate: flags.isolate,
+      concurrency: flags.concurrency,
       notice,
       each: (outcome) => process.stdout.write(describe(outcome, explicit)),
     });
