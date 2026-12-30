@@ -24,6 +24,7 @@ import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   FULL_SESSION,
   profile,
+  SEVERAL_BLOCK_SESSION,
   WORKSPACE,
   withScratch,
   writeChecked,
@@ -43,6 +44,7 @@ const OBJECTS = schemaObjects({
     "compactionRecord",
     "personRecord",
     "resultRecord",
+    "rowTail",
     "partRecord",
   ].map((name) => `${SCHEMA_ID}#/$defs/${name}`),
 });
@@ -100,15 +102,17 @@ function stepHolders(
     path: fieldPath(...stepPath, ...grammar, "extensions", NS),
     root,
   });
-  const record = (holder: Omit<Holder, "value">): Omit<Holder, "value"> => ({
+  const under = (key: "record" | "tail", holder: Omit<Holder, "value">): Omit<Holder, "value"> => ({
     ...holder,
-    keys: [...holder.keys, "record"],
-    path: `${holder.path}.record`,
+    keys: [...holder.keys, key],
+    path: `${holder.path}.${key}`,
   });
+  const record = (holder: Omit<Holder, "value">) => under("record", holder);
   const part = rootOf("partRecord");
 
   return [
     record(at(`step ${k}.${i}`, [], [], stepRoot(step))),
+    under("tail", at(`tail ${k}.${i}`, [], [], rootOf("rowTail"))),
     ...(step.content ?? []).map((_part, j) =>
       at(`part ${k}.${i}.${j}`, ["content", j], ["content", j], part),
     ),
@@ -230,11 +234,34 @@ test("every object of every retained record is held: a mutation is named on pass
   expect([holders.length, census]).toEqual([46, 370]);
 }, 60_000);
 
-test("every object the schema declares is reached by some retained record of the fixture", async () => {
-  const holders = holdersOf((await readSession(FULL_SESSION)).trajectory);
-  const records = holders.flatMap((holder) =>
-    holder.root === undefined ? [] : [[holder.root, holder.value] as const],
-  );
+// The several-block home carries the one object the full fixture cannot: the `tail` of the turn read from a result
+// row's trailing blocks, written beside no record (GAPS several-block-result-row). Its other records are outside
+// this census: a several-block response renders one row per block and re-identifies the rows a result's source
+// names (GAPS several-block-row), so a planted key there comes back on a record of another shape.
+test("the tail of the several-block fixture's turn is held: a mutation is named on pass one, or comes back as planted", async () => {
+  const read = await readSession(SEVERAL_BLOCK_SESSION);
+  const tails = holdersOf(read.trajectory).filter((holder) => holder.label.startsWith("tail "));
+  expect(tails.map((holder) => holder.value)).toEqual([
+    { row: "00000000-0000-4000-8000-000000000406" },
+  ]);
+  const silent = await withScratch(async (home) => {
+    const labels: string[] = [];
+    for (const holder of tails) labels.push(...(await silentAt(holder, read, home)));
+
+    return labels;
+  });
+
+  expect(silent).toEqual([]);
+});
+
+test("every object the schema declares is reached by some retained record of the two fixtures", async () => {
+  const documents = [
+    (await readSession(FULL_SESSION)).trajectory,
+    (await readSession(SEVERAL_BLOCK_SESSION)).trajectory,
+  ];
+  const records = documents
+    .flatMap(holdersOf)
+    .flatMap((holder) => (holder.root === undefined ? [] : [[holder.root, holder.value] as const]));
 
   expect(uncoveredObjects(OBJECTS, records)).toEqual([]);
 });

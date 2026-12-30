@@ -54,6 +54,7 @@ import {
 } from "../harness/records.ts";
 import {
   emittedGroups,
+  type ResultPlan,
   recordKeys,
   recordOf,
   recordOfTrajectory,
@@ -64,8 +65,10 @@ import {
   checkIdentities,
   FileUuids,
   isSidechainOf,
+  REFUSED_STEP,
   type Refused,
   refusedOf,
+  type StepJudgment,
 } from "./identities.ts";
 import { environmentOf, systemInstructionsOf, toolDefinitionOf } from "./read.ts";
 import {
@@ -115,9 +118,21 @@ import {
 
 // Every side row the trajectory's records carry, in the order the writer emits them: the steps' groups as the
 // writer lays them out (stepGroups, a notice's back among the step before's, emittedGroups), each group's side rows
-// ahead of it; then the rows that trailed the file.
-export function sideRowsOf(trajectory: TrajectoryWithSteps): StoreRow[] {
-  const emitted = emittedGroups(trajectory.steps, stepGroups, (_step, groups) => groups);
+// ahead of it; then the rows that trailed the file. `planAt` is the plan a walk kept for the step at an index,
+// where one holds them; the composer, holding none, builds each.
+export function sideRowsOf(
+  trajectory: TrajectoryWithSteps,
+  planAt: (index: number) => ResultPlan | undefined = () => undefined,
+): StoreRow[] {
+  const emitted = emittedGroups(
+    trajectory.steps,
+    (step, index) => {
+      const plan = planAt(index);
+
+      return stepGroups(step, plan === undefined ? undefined : { plan });
+    },
+    (_step, groups) => groups,
+  );
 
   return [
     ...emitted.flatMap((group) => group.entries.flatMap((entry) => entry.before)),
@@ -159,9 +174,10 @@ function checkDerivedHeader(
   trajectory: TrajectoryWithSteps,
   at: readonly FieldKey[],
   workspace: string,
+  planAt: (index: number) => ResultPlan | undefined,
 ): void {
   const { agent, environments, start_time } = trajectory.trajectory;
-  const shape = sideRowsOf(trajectory).findLast((row) => row.type === SHAPE_ROW) as
+  const shape = sideRowsOf(trajectory, planAt).findLast((row) => row.type === SHAPE_ROW) as
     | ApiRequestShapeRow
     | undefined;
   const instructions = shape === undefined ? undefined : systemInstructionsOf(shape);
@@ -248,6 +264,22 @@ function stopsSummaryWalk(step: Step): boolean {
 // The harness the namespace names on a header: the plug-in's name and the version its rows say (the shared harness mark rule).
 const HARNESS_WORDS = { value: HARNESS_VALUE, key: HARNESS_KEY };
 
+// One step judged: a compact summary a boundary before it folds goes whole, any other step by its rules; the row a
+// standing tail names comes back, for the file's open rows (FileUuids.settle).
+function judgedStep(
+  own: Out,
+  step: Step,
+  open: Step | undefined,
+  stepAt: readonly FieldKey[],
+  walk: Walk,
+): StepJudgment {
+  if (!foldedSummary(step, open, stepAt, walk)) return checkStep(own, step, stepAt, walk);
+
+  refuseField(own, stepAt, SUMMARY_FOLDED);
+
+  return REFUSED_STEP;
+}
+
 // A trajectory's fields and steps; a sidechain left with no step has no file the reader takes, so it goes whole
 // in place of its steps' paths, as does one no record places whose id names no transcript.
 function checkTrajectory(
@@ -283,31 +315,37 @@ function checkTrajectory(
     refuseField(own, [...at, "parent_reason"], SIDECHAIN_REASON);
   }
   checkAgent(own, header.agent, [...at, "agent"]);
-  const stepsGone = new Set<string>();
-  let open: Step | undefined;
-  for (const [index, step] of trajectory.steps.entries()) {
-    const stepAt = [...at, "steps", index];
-    const before = own.length;
-    if (foldedSummary(step, open, stepAt, walk)) {
-      refuseField(own, stepAt, SUMMARY_FOLDED);
-    } else {
-      checkStep(own, step, stepAt, walk);
-    }
-
-    const gone = own.slice(before).some((field) => field.path === fieldPath(...stepAt));
-    walk.uuids.settle(!gone);
-    if (gone) {
-      stepsGone.add(fieldPath(...stepAt));
-    } else if (stopsSummaryWalk(step)) {
-      open = step;
-    }
-  }
+  const stepsGone = walkSteps(own, trajectory, at, walk);
   if (sidechain && stepsGone.size === trajectory.steps.length) {
     refuseField(out, at, NO_STEP);
     return;
   }
 
   out.push(...own);
+}
+
+// The steps in order, each judged and settled by its judgment (the file's state following the writer, FileUuids);
+// the paths of the steps refused whole come back.
+function walkSteps(
+  own: Out,
+  trajectory: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  walk: Walk,
+): Set<string> {
+  const stepsGone = new Set<string>();
+  let open: Step | undefined;
+  for (const [index, step] of trajectory.steps.entries()) {
+    const stepAt = [...at, "steps", index];
+    const judgment = judgedStep(own, step, open, stepAt, walk);
+    walk.uuids.settle(judgment);
+    if (judgment.kind === "refused") {
+      stepsGone.add(fieldPath(...stepAt));
+    } else if (stopsSummaryWalk(step)) {
+      open = step;
+    }
+  }
+
+  return stepsGone;
 }
 
 // The meta file is written from the sidechain's parent action, which the reader takes back from the file, so a
@@ -383,6 +421,7 @@ function checkOnWhatIsLeft(
   document: AtifTrajectory,
   main: TrajectoryWithSteps,
   workspace: string,
+  plans: ReadonlyMap<string, ResultPlan>,
 ): void {
   const { gone, recordGone } = refusedOf(out);
   const left = withoutFields(
@@ -403,7 +442,14 @@ function checkOnWhatIsLeft(
     const entry = left.trajectories[position];
     if (entry === undefined || (trajectory !== main && !isSidechainOf(main, trajectory))) continue;
 
-    checkDerivedHeader(out, entry, trajectoryKeys(document, index), workspace);
+    // The reduced trajectory's k-th step is the k-th step the drops left, whose plan the walk kept by its path.
+    const keys = trajectoryKeys(document, index);
+    const standing = trajectory.steps.flatMap((_step, at) => {
+      const stepAt = [...keys, "steps", at];
+
+      return gone(stepAt) ? [] : [fieldPath(...stepAt)];
+    });
+    checkDerivedHeader(out, entry, keys, workspace, (at) => plans.get(standing[at] ?? ""));
   }
 }
 
@@ -474,6 +520,7 @@ export function unsupportedFields(
   const out: Out = [];
   const main = rootTrajectory(document);
   const faults = encodingFaultsOf(document);
+  const plans = new Map<string, ResultPlan>();
   for (const [index, trajectory] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
     const walk: Walk = {
@@ -481,6 +528,7 @@ export function unsupportedFields(
       faults,
       uuids: new FileUuids(),
       agentId: trajectory === main ? undefined : trajectory.trajectory_id,
+      plans,
     };
     if (trajectory === main) {
       checkTrajectory(out, trajectory, at, false, walk);
@@ -492,7 +540,7 @@ export function unsupportedFields(
   }
   refuseDocumentRecords(out, document);
   checkIdentities(out, document, main);
-  checkOnWhatIsLeft(out, document, main, workspace);
+  checkOnWhatIsLeft(out, document, main, workspace, plans);
   refuseUnwrittenNamespace(out, document, writesNamespace);
   refuseEncoding(out, document, LIMITS);
   refuseDerived(out, document);

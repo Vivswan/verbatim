@@ -17,6 +17,8 @@ import type {
 } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import {
+  type Block,
+  isChainKind,
   isChainRow,
   type Row,
   type StoreRow,
@@ -26,17 +28,18 @@ import { unsupportedFields } from "../../../../src/harnesses/claude-code/session
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,
   chained,
-  derivedSession,
   FULL_HOME,
   FULL_SESSION,
   FULL_SIDECHAIN,
   foreignDocument,
-  oneBlockSession,
+  fullHomeWith,
+  oneBlockResponses,
   profile,
   rowsOf,
   SESSION_ID,
@@ -45,7 +48,9 @@ import {
   SEVERAL_BLOCK_SIDECHAIN,
   sidechainPathOf,
   WORKSPACE,
+  withResultRow,
   withScratch,
+  withTextAfterResult,
   writeChecked,
 } from "../harness/fixtures.ts";
 import { fixture, refusedFields, withStep } from "../harness/refusal-cases.ts";
@@ -55,11 +60,9 @@ function stepsOf(document: AtifTrajectory): Step[] {
 }
 
 // A file's rows less the identities the writer mints: a chain row's uuid, its link, and a result's source.
-function unidentified(rows: readonly Row[]): Record<string, unknown>[] {
+function unidentified(rows: readonly StoreRow[]): Record<string, unknown>[] {
   return rows.map((row) =>
-    isChainRow(row)
-      ? omit(row as StoreRow, ["uuid", "parentUuid", "sourceToolAssistantUUID"])
-      : row,
+    isChainKind(row.type) ? omit(row, ["uuid", "parentUuid", "sourceToolAssistantUUID"]) : row,
   );
 }
 
@@ -139,30 +142,132 @@ test("to(from(s)) under a profile without an assistant exemplar still writes a s
   });
 });
 
-// A several-block response row is the harness's own write under a path no probe drives; the writer keeps the
-// measured form, one row per block, as it writes any response whose blocks changed (GAPS several-block-row,
-// lost-block-rows), so the written rows are the one-block control's but for the identities the writer mints.
-test("to(from(s)) of a session holding several-block response rows writes one row per block, the one-block control's rows but for their identities, and reads back as read", async () => {
+// The structured copy each written result row carries, by the call it answers.
+function resultCopies(rows: readonly Row[]): Map<unknown, unknown> {
+  return new Map(
+    rows.flatMap((row) => {
+      if (row.type !== "user" || typeof row.message.content === "string") return [];
+
+      const [block] = row.message.content;
+
+      return block?.type === "tool_result" ? [[block.tool_use_id, row.toolUseResult]] : [];
+    }),
+  );
+}
+
+// A several-block row, a response's or a result's, is the harness's own write under a path no probe drives. A
+// response renders one row per block, as it writes any response whose blocks changed (GAPS several-block-row,
+// lost-block-rows); a result row writes back whole, its results over their recorded blocks and the turn after
+// them in the row (GAPS several-block-result-row). So the written rows are the fixture's with the responses alone
+// split, but for the identities the writer mints.
+test("to(from(s)) of a session holding several-block rows writes a response's blocks one row apiece and a result row whole, and reads back as read", async () => {
   const read = await readSession(SEVERAL_BLOCK_SESSION);
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), {
       home: join(home, "written"),
       workspace: WORKSPACE,
     });
-    const control = await oneBlockSession(join(home, "control"));
-    const controlSidechain = join(
-      home,
-      "control",
-      relative(SEVERAL_BLOCK_HOME, SEVERAL_BLOCK_SIDECHAIN),
-    );
     expect(unidentified(await rowsOf<Row>(written.paths[0] ?? ""))).toEqual(
-      unidentified(await rowsOf<Row>(control)),
+      unidentified(oneBlockResponses(await rowsOf<Row>(SEVERAL_BLOCK_SESSION))),
     );
     expect(unidentified(await rowsOf<Row>(sidechainPathOf(written.paths)))).toEqual(
-      unidentified(await rowsOf<Row>(controlSidechain)),
+      unidentified(oneBlockResponses(await rowsOf<Row>(SEVERAL_BLOCK_SIDECHAIN))),
     );
     const back = await readSession(written.paths[0] ?? "");
     expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
+  });
+});
+
+// A result row's text reads as the turn after it and writes back into the row, under the row's identity, so the
+// file comes back byte for byte and the boundary that preserved the row still names every block of it.
+test("to(from(s)) of a session whose boundary preserves a result row with a text after it writes the file byte for byte, and reads back as read", async () => {
+  const rows = await withTextAfterResult("toolu_004", "Keep this instruction.");
+  await withScratch(async (home) => {
+    const given = await fullHomeWith(join(home, "given"), "main", rows);
+    const read = await readSession(given);
+    expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
+
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(given, "utf8"));
+    const back = await readSession(written.paths[0] ?? "");
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
+  });
+});
+
+// The Messages API lets a result leave its content out; the record keeps the block without its content, so the
+// writer spells an empty output as the block did: the file comes back byte for byte, the request index's entry
+// for the row with it, and the harness's structured copy stands, since the results hash as recorded.
+test("a result whose content the harness left out writes back without one, byte for byte, the request index entry standing", async () => {
+  const rows = await withResultRow("toolu_004", (row) => {
+    const [result] = row.message.content as readonly JsonObject[];
+    const { content: _content, ...contentless } = result ?? {};
+
+    return { ...row, message: { role: "user", content: [contentless] } } as unknown as typeof row;
+  });
+  await withScratch(async (home) => {
+    const given = await fullHomeWith(join(home, "given"), "main", rows);
+    const read = await readSession(given);
+    expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
+
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(given, "utf8"));
+    const back = await readSession(written.paths[0] ?? "");
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
+  });
+});
+
+// Two result rows of one response, each with a text after its result, read as two turns in a row, each the tail
+// of its own row; the first turn takes its row alone, so the second still names an open one, and both write back.
+test("to(from(s)) of a response answered by two result rows each with a text after its result writes both rows back as they were", async () => {
+  const rows = (await rowsOf<Row>(SEVERAL_BLOCK_SESSION)).flatMap((row): Row[] => {
+    if (row.type !== "user" || typeof row.message.content === "string") return [row];
+
+    const [first, second] = row.message.content;
+    if (first?.tool_use_id !== "toolu_401" || second === undefined) return [row];
+
+    const texted = (block: Block, text: string) => [block, { type: "text", text }];
+
+    return [
+      { ...row, message: { role: "user", content: texted(first, "After the first.") } },
+      {
+        ...row,
+        uuid: `${row.uuid}-1`,
+        parentUuid: row.uuid,
+        message: { role: "user", content: texted(second, "After the second.") },
+      },
+    ];
+  });
+  await withScratch(async (home) => {
+    const given = join(home, "given", relative(SEVERAL_BLOCK_HOME, SEVERAL_BLOCK_SESSION));
+    await writeRows(given, rows);
+    const read = await readSession(given);
+    expect(read.trajectory.trajectories[0]?.steps.map((step) => step.source)).toEqual([
+      "user",
+      "agent",
+      "user",
+      "user",
+      "agent",
+      "user",
+      "agent",
+    ]);
+    expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
+
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    const back = await rowsOf<Row>(written.paths[0] ?? "");
+    const results = (file: readonly Row[]) =>
+      file.filter((row) => row.type === "user" && typeof row.message.content !== "string");
+    expect(results(back).map((row) => row.message)).toEqual(
+      results(rows).map((row) => row.message),
+    );
   });
 });
 
@@ -1138,22 +1243,13 @@ test("a result's own structured copy stands while its content is unchanged, and 
       ],
     },
   };
-  interface ResultRow {
-    type: string;
-    toolUseResult?: unknown;
-    message?: { content?: { type: string; tool_use_id?: string }[] };
-  }
-  const resultsOf = async (path: string) =>
-    new Map(
-      (await rowsOf<ResultRow>(path))
-        .filter((row) => row.message?.content?.[0]?.type === "tool_result")
-        .map((row) => [row.message?.content?.[0]?.tool_use_id, row.toolUseResult]),
-    );
   await withScratch(async (home) => {
     const written = await writeChecked(edited, profile(), { home, workspace: WORKSPACE });
-    const results = await resultsOf(written.paths[0] ?? "");
+    const results = resultCopies(await rowsOf<Row>(written.paths[0] ?? ""));
     expect(results.get("toolu_001")).toBe("ok");
-    expect(results.get("toolu_002")).toEqual((await resultsOf(FULL_SESSION)).get("toolu_002"));
+    expect(results.get("toolu_002")).toEqual(
+      resultCopies(await rowsOf<Row>(FULL_SESSION)).get("toolu_002"),
+    );
   });
 });
 
@@ -1357,7 +1453,7 @@ test("a new block of a recorded response takes the response's fields only: a fie
       : row,
   );
   await withScratch(async (home) => {
-    const read = await readSession(await derivedSession(join(home, "derived"), rows));
+    const read = await readSession(await fullHomeWith(join(home, "derived"), "sidechain", rows));
     const [main, side] = read.trajectory.trajectories;
     if (main === undefined || side === undefined) throw new Error("no sidechain");
 
@@ -1454,7 +1550,11 @@ test("a response's rows restore byte for byte, each with its own time, in every 
         ...rows.slice(at + 2, -1),
         ...pick(unanswered),
       ]);
-      const main = await derivedSession(join(home, `derived-${index}`), file as StoreRow[]);
+      const main = await fullHomeWith(
+        join(home, `derived-${index}`),
+        "sidechain",
+        file as StoreRow[],
+      );
       const sidechain = join(join(home, `derived-${index}`), relative(FULL_HOME, FULL_SIDECHAIN));
       const read = await readSession(main);
       const written = await writeChecked(read, profile(), {

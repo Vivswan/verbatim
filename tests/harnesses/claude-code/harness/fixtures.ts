@@ -6,16 +6,20 @@ import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { Array as Arr } from "effect";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
+  type Block,
   isChainKind,
   type Row,
   SESSION_FILE_SUFFIX,
   type StoreRow,
+  type UserRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type {
   Placement,
@@ -195,18 +199,69 @@ function metaPathOf(transcript: string): string {
   return transcript.replace(SESSION_FILE_SUFFIX, ".meta.json");
 }
 
+/** A transcript of the full fixture's home: the session's own file, or its sidechain's. */
+export type Transcript = "main" | "sidechain";
+
 /**
- * A home derived from the fixture under `home`: the main transcript and the sidechain's meta copied byte for byte,
- * the sidechain's rows as given; the main file's path comes back for the reader.
+ * A home derived from the full fixture under `home`: the `transcript` written as `rows`, the other transcript and
+ * the sidechain's meta copied byte for byte; the main file's path comes back for the reader.
  */
-export async function derivedSession(home: string, rows: readonly StoreRow[]): Promise<string> {
+export async function fullHomeWith(
+  home: string,
+  transcript: Transcript,
+  rows: readonly StoreRow[],
+): Promise<string> {
   const main = join(home, relative(FULL_HOME, FULL_SESSION));
   const sidechain = join(home, relative(FULL_HOME, FULL_SIDECHAIN));
-  await writeRows(sidechain, rows);
-  copyFileSync(FULL_SESSION, main);
+  mkdirSync(dirname(sidechain), { recursive: true });
+  if (transcript === "main") {
+    await writeRows(main, rows);
+    copyFileSync(FULL_SIDECHAIN, sidechain);
+  } else {
+    copyFileSync(FULL_SESSION, main);
+    await writeRows(sidechain, rows);
+  }
   copyFileSync(metaPathOf(FULL_SIDECHAIN), metaPathOf(sidechain));
 
   return main;
+}
+
+/**
+ * The full fixture's rows with the result row answering `callId` as `edit` gives it, the request index's entry for
+ * that row rehashed as the harness hashes the message it sent.
+ */
+export async function withResultRow(
+  callId: string,
+  edit: (row: UserRow) => UserRow,
+): Promise<Row[]> {
+  const rows = await rowsOf<Row>(FULL_SESSION);
+  const hashes = new Map<string, string>();
+  const edited = rows.map((row): Row => {
+    if (row.type !== "user" || typeof row.message.content === "string") return row;
+    if (row.message.content[0]?.tool_use_id !== callId) return row;
+
+    const own = edit(row);
+    hashes.set(messageHash(row.message), messageHash(own.message));
+
+    return own;
+  });
+
+  return edited.map((row) =>
+    row.type === "api-request"
+      ? { ...row, tail: row.tail.map((hash) => hashes.get(hash) ?? hash) }
+      : row,
+  );
+}
+
+/** The full fixture's rows with a text block appended after the result `callId` answers. */
+export function withTextAfterResult(callId: string, text: string): Promise<Row[]> {
+  return withResultRow(callId, (row) => ({
+    ...row,
+    message: {
+      role: "user",
+      content: [...(row.message.content as readonly Block[]), { type: "text", text }],
+    },
+  }));
 }
 
 // The row among `rows` holding the call a result answers, which the result's source field names.
@@ -218,33 +273,79 @@ function callRowOf(rows: readonly Row[], callId: unknown): Row | undefined {
   );
 }
 
-/**
- * `rows` in the measured one-block form, the control for a session of several-block response rows: each
- * assistant row's blocks one row apiece at their index, the uuid suffixed past the first, the chain relinked, and
- * every result's source the row that now holds its call.
- */
-export function oneBlockRows(rows: readonly Row[]): Row[] {
-  const split = chained(
-    rows.flatMap((row): Row[] => {
-      if (row.type !== "assistant") return [row];
+// The rows `row` splits into, the uuid suffixed past the first.
+function suffixed(row: Row, split: readonly Row[]): Row[] {
+  return split.map((one, index) => (index === 0 ? one : { ...one, uuid: `${row.uuid}-${index}` }));
+}
 
-      return row.message.content.map((block, index) => ({
+// Each assistant row's blocks one row apiece at their index; any other row stays.
+function splitResponses(rows: readonly Row[]): Row[] {
+  return rows.flatMap((row): Row[] => {
+    if (row.type !== "assistant") return [row];
+
+    return suffixed(
+      row,
+      row.message.content.map((block, index) => ({
         ...row,
         message: { ...row.message, content: [block] },
         apiBlockIndex: index,
-        uuid: index === 0 ? row.uuid : `${row.uuid}-${index}`,
-      }));
-    }),
-  );
+      })),
+    );
+  });
+}
 
-  return split.map((row) => {
+// Each result row's results one row apiece, then its other blocks as they are in one user row; any other row
+// stays.
+function splitResults(rows: readonly Row[]): Row[] {
+  return rows.flatMap((row): Row[] => {
+    if (row.type !== "user" || typeof row.message.content === "string") return [row];
+
+    const { content } = row.message;
+    if (content[0]?.type !== "tool_result") return [row];
+
+    const [results, rest] = Arr.span(content, (block) => block.type === "tool_result");
+    const own: Row[] = results.map((block) => ({
+      ...row,
+      message: { role: "user", content: [block] },
+    }));
+    const turn: Row[] =
+      rest.length === 0 ? [] : [{ ...row, message: { role: "user", content: rest } }];
+
+    return suffixed(row, [...own, ...turn]);
+  });
+}
+
+// `rows` linked as the store links a file: the chain by parentUuid, every result's source the row holding its call.
+function relinked(rows: readonly Row[]): Row[] {
+  const linked = chained(rows);
+
+  return linked.map((row) => {
     if (row.type !== "user" || typeof row.message.content === "string") return row;
 
     const [block] = row.message.content;
     if (block?.type !== "tool_result") return row;
 
-    return { ...row, sourceToolAssistantUUID: callRowOf(split, block.tool_use_id)?.uuid };
+    return { ...row, sourceToolAssistantUUID: callRowOf(linked, block.tool_use_id)?.uuid };
   });
+}
+
+/**
+ * `rows` in the measured one-block form, the control for a session of several-block rows: each assistant row's
+ * blocks one row apiece at their index, each result row's results one row apiece and its other blocks a user row
+ * after them, the uuid suffixed past the first, the chain relinked, and every result's source the row that now
+ * holds its call.
+ */
+export function oneBlockRows(rows: readonly Row[]): Row[] {
+  return relinked(splitResults(splitResponses(rows)));
+}
+
+/**
+ * `rows` with the responses alone split one row per block, relinked: what `to` writes for a session of
+ * several-block rows, since a response renders one row per block (GAPS `several-block-row`) while a result row
+ * writes back whole (`several-block-result-row`).
+ */
+export function oneBlockResponses(rows: readonly Row[]): Row[] {
+  return relinked(splitResponses(rows));
 }
 
 /**

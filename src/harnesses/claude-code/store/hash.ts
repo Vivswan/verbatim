@@ -47,7 +47,10 @@ export function messageHash(message: HashedMessage): string {
   return hash.digest("hex");
 }
 
-/** The hash of a result block, content and all, as the record keeps it to tell an unchanged result from an edit. */
-export function resultDigest(block: Block): string {
-  return messageHash({ role: "user", content: [block] });
+/**
+ * The hash of a row's result blocks, content and all, as the record keeps it to tell an unchanged result from an
+ * edit: the harness's structured copy of the result stands while the blocks written hash the same.
+ */
+export function resultDigest(results: readonly Block[]): string {
+  return messageHash({ role: "user", content: results });
 }

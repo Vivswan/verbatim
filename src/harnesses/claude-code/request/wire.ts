@@ -10,6 +10,7 @@
 // store also carries the harness's own request index, read here for the system blocks and tools its last request named.
 
 import { constants } from "node:buffer";
+import { partition } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { stepIdAt } from "../../../atif/document/model.ts";
 import type {
@@ -33,14 +34,15 @@ import { sideRowsOf } from "../session/unsupported.ts";
 import { resultBlock } from "../session/write.ts";
 import { contentOfParts, injectedOf, responseBlocks } from "../store/parts.ts";
 import {
-  agentGroups,
-  inFileOrder,
   isNoticeStep,
   noticeText,
+  type ResultPlan,
   recordOf,
   recordOfAction,
+  resultPlanOf,
   rowKindOf,
   type TurnRowKind,
+  tailOf,
   turnRowOf,
 } from "../store/retained.ts";
 import { autoModeRulesText, reminder, unwrapped } from "./blocks.ts";
@@ -151,6 +153,9 @@ interface Item {
 
   /** A compaction's file-reference note, which takes the seam newline from a note before it. */
   readonly reference: boolean;
+
+  /** A turn read from the blocks after a result row's results, which a boundary keeps or leaves behind with the result. */
+  readonly tail: boolean;
 }
 
 /** One message as the harness normalized it, with the rows behind it. */
@@ -246,10 +251,7 @@ function joinedAtSeam(a: readonly Originated[], b: readonly Originated[]): Origi
 
 // Tool results go first in a user message, as the API wants them right after their calls.
 function hoisted(blocks: readonly Originated[]): Originated[] {
-  return [
-    ...blocks.filter((entry) => entry.block.type === TOOL_RESULT),
-    ...blocks.filter((entry) => entry.block.type !== TOOL_RESULT),
-  ];
+  return partition(blocks, (entry) => entry.block.type === TOOL_RESULT).flat();
 }
 
 // The message `b` merged onto `a`, as the harness merges two adjacent user messages: the first row of the two
@@ -641,6 +643,7 @@ class Composer {
         meta: false,
         called: false,
         reference: false,
+        tail: false,
       }),
     );
     const text: Item = {
@@ -655,6 +658,7 @@ class Composer {
       meta: false,
       called: false,
       reference: false,
+      tail: false,
     };
     const response: Item[] =
       awaited && turn.kind === "user"
@@ -671,6 +675,7 @@ class Composer {
               meta: false,
               called: false,
               reference: false,
+              tail: false,
             },
           ]
         : [];
@@ -718,11 +723,13 @@ class Composer {
       meta: false,
       called: false,
       reference: kind === "attachment" && attachmentKindOf(step) === FILE_REFERENCE_KIND,
+      tail: kind === "user" && tailOf(step) !== undefined,
     };
   }
 
   #addAgent(step: Step, stepId: number): void {
-    const answered = inRowOrder(step);
+    const plan = resultPlanOf(step);
+    const answered = inRowOrder(plan);
     const blocks = responseBlocks(step, this.#blobs);
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
@@ -731,7 +738,10 @@ class Composer {
     });
     if (answered.length === 0) return;
 
-    const results = answered.map((action) => resultBlockOf(action, this.#blobs));
+    // Each result over the block its row's record kept for it, the plan the writer writes by (resultPlanOf).
+    const results = answered.map((action) =>
+      resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs),
+    );
     this.#items.push({
       kind: "results",
       side: null,
@@ -744,6 +754,7 @@ class Composer {
       meta: false,
       called: false,
       reference: false,
+      tail: false,
     });
   }
 
@@ -789,11 +800,11 @@ class Composer {
     this.#dropped.push(...compose(this.#items, this.#layout));
     const lastAssistant = this.#items.findLastIndex((item) => item.kind === "assistant");
     const kept = this.#items.filter((item) => item.rows.some((uuid) => preserved.has(uuid)));
-    // A result the boundary did not keep stays behind with its response: the harness sends nothing before its
-    // boundary that the boundary does not name.
+    // A result the boundary did not keep stays behind with its response, and the turn read from its row's other
+    // blocks with it: the harness sends nothing before its boundary that the boundary does not name.
     const tail = this.#items
       .slice(lastAssistant + 1)
-      .filter((item) => item.kind !== "results" && !kept.includes(item));
+      .filter((item) => item.kind !== "results" && !item.tail && !kept.includes(item));
     const summaryUuid = summaryRowUuid(step);
     const summary = step.compaction?.summary;
     const summaryItem: Item[] =
@@ -807,18 +818,24 @@ class Composer {
   }
 }
 
+// The rows a boundary preserves a step or a call by: its record's, and for a turn the row it is the tail of,
+// which the boundary preserved whole with the result.
 function rowUuids(owner: Step | Action): string[] {
   const record = "action_id" in owner ? recordOfAction(owner) : recordOf(owner);
+  const tail = "action_id" in owner ? undefined : tailOf(owner);
 
-  return (record?.entries ?? []).flatMap((entry) =>
-    typeof entry.row.uuid === "string" ? [entry.row.uuid] : [],
-  );
+  return [
+    ...(record?.entries ?? []).flatMap((entry) =>
+      typeof entry.row.uuid === "string" ? [entry.row.uuid] : [],
+    ),
+    ...(tail === undefined ? [] : [tail]),
+  ];
 }
 
 // Results go to the model in the order the harness wrote their rows, the order the calls finished (the build's two
-// runs once had the probe's two reads swapped): where the writer places them (agentGroups), ties in call order.
-function inRowOrder(step: Step): Action[] {
-  return inFileOrder(agentGroups(step).results).map((group) => group.action);
+// runs once had the probe's two reads swapped): where the writer places them, the plan's order (resultPlanOf).
+function inRowOrder(plan: ResultPlan): Action[] {
+  return plan.results.map((group) => group.action);
 }
 
 /** What a compaction's boundary names: the rows preserved after it and the row they are spliced after. */
@@ -859,16 +876,6 @@ function blocksOf(parts: readonly ContentPart[], blobs: Blobs): Block[] {
   const content = contentOfParts(parts, [], blobs);
 
   return typeof content === "string" ? [{ type: TEXT, text: content }] : [...content];
-}
-
-// The block as the harness sends it: its own stored block, content and all, where the record kept one.
-function resultBlockOf(action: Action, blobs: Blobs): Block {
-  const row = recordOfAction(action)?.entries[0]?.row;
-  const content = isJsonObject(row?.message) ? row.message.content : undefined;
-  const template =
-    Array.isArray(content) && isJsonObject(content[0]) ? (content[0] as Block) : undefined;
-
-  return resultBlock(action, template, blobs);
 }
 
 // Text the harness wrote in the user's voice is a user message of its own, and so is a step from elsewhere, which

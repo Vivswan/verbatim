@@ -1,0 +1,290 @@
+// Hand-built Claude Code sessions for the shared-row cases: one response holding one call per row, the measured
+// form, answered by the result rows a spec lays out (several results in one row, blocks after them, a notice or
+// a shape row before one), with the edits the cases make to their records.
+
+import { expect } from "bun:test";
+import { mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Step } from "../../../../src/atif/document/records.ts";
+import {
+  type Block,
+  STORE_VERSION,
+  type StoreRow,
+} from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { profile, WORKSPACE, writeChecked } from "./fixtures.ts";
+import { recordOf, withAction, withRecord, withRow } from "./refusal-cases.ts";
+
+const SHARED_ROW_ID = "55555555-5555-4555-8555-555555555555";
+
+// A chain row of a hand-built session: the fields every chain row carries, the ones given over them.
+function chainRow(over: Record<string, unknown>): StoreRow {
+  return {
+    parentUuid: null,
+    isSidechain: false,
+    type: "user",
+    uuid: "00000000-0000-4000-8000-000000000001",
+    timestamp: "2026-03-04T09:00:00.000Z",
+    userType: "external",
+    entrypoint: "cli",
+    cwd: WORKSPACE,
+    sessionId: SHARED_ROW_ID,
+    version: STORE_VERSION,
+    gitBranch: "main",
+    ...over,
+  };
+}
+
+function callRow(index: number, id: string, uuid: string, parentUuid: string): StoreRow {
+  return chainRow({
+    type: "assistant",
+    uuid,
+    parentUuid,
+    apiBlockIndex: index,
+    message: {
+      id: "msg_shared",
+      type: "message",
+      role: "assistant",
+      model: "example-model",
+      content: [{ type: "tool_use", id, name: "Bash", input: { command: id } }],
+      stop_reason: "tool_use",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+  });
+}
+
+// The uuid of the hand-built session's chain row `index` (the prompt first, then one row per call, then the result rows).
+export function uuidAt(index: number): string {
+  return `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+}
+
+/** One result row of a hand-built session: the calls it answers, the blocks after their results, the fields over the row's, and the rows the file holds just before it (a notice, a side row). */
+export interface ResultRowSpec {
+  readonly ids: readonly string[];
+  readonly after?: readonly Block[];
+  readonly over?: Record<string, unknown>;
+  readonly before?: readonly StoreRow[];
+}
+
+// A result row answering `ids` in order, its source the row of its first call among `calls`.
+function resultRow(
+  spec: ResultRowSpec,
+  calls: readonly string[],
+  uuid: string,
+  parentUuid: string,
+  time: string,
+): StoreRow {
+  const results: Block[] = spec.ids.map((id) => ({
+    tool_use_id: id,
+    type: "tool_result",
+    content: id,
+  }));
+
+  return chainRow({
+    uuid,
+    parentUuid,
+    timestamp: time,
+    message: { role: "user", content: [...results, ...(spec.after ?? [])] },
+    sourceToolAssistantUUID: uuidAt(calls.indexOf(spec.ids[0] ?? "") + 1),
+    ...spec.over,
+  });
+}
+
+// A local command's notice row, as the harness writes one (the full fixture's shape), linked into the chain where
+// it is written.
+export function noticeRow(uuid: string, time: string, text: string): StoreRow {
+  return chainRow({
+    type: "system",
+    subtype: "local_command",
+    content: `<local-command-stdout>${text}</local-command-stdout>`,
+    level: "info",
+    uuid,
+    timestamp: time,
+    isMeta: false,
+    commandRun: { command: "rename", args: text, form: "note" },
+  });
+}
+
+// A request shape side row whose system prompt is `text`, which the reader derives the agent's instructions from
+// (the last one in the file).
+export function shapeRow(text: string, time: string): StoreRow {
+  return {
+    type: "api-request-shape",
+    sessionId: SHARED_ROW_ID,
+    shapeHash: `${text.length}`.padStart(64, "0"),
+    timestamp: time,
+    version: STORE_VERSION,
+    shape: {
+      system: [{ type: "text", text }],
+      tools: [
+        {
+          name: "Bash",
+          description: "Executes a bash command.",
+          input_schema: {
+            type: "object",
+            properties: { command: { type: "string" } },
+            required: ["command"],
+          },
+        },
+      ],
+    },
+  };
+}
+
+// One row of a response of text blocks, `index` of the message `id`, linked into the chain where it is written.
+export function textRow(
+  id: string,
+  index: number,
+  text: string,
+  uuid: string,
+  time: string,
+): StoreRow {
+  return chainRow({
+    type: "assistant",
+    uuid,
+    timestamp: time,
+    apiBlockIndex: index,
+    message: {
+      id,
+      type: "message",
+      role: "assistant",
+      model: "example-model",
+      content: [{ type: "text", text }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+  });
+}
+
+// A compaction's boundary row preserving nothing, linked into the chain where it is written.
+export function boundaryRow(uuid: string, time: string): StoreRow {
+  return chainRow({
+    type: "system",
+    subtype: "compact_boundary",
+    content: "Conversation compacted",
+    isMeta: false,
+    uuid,
+    timestamp: time,
+    level: "info",
+    compactMetadata: {
+      trigger: "manual",
+      preTokens: 500,
+      postTokens: 120,
+      durationMs: 20,
+      preservedMessages: { uuids: [], allUuids: [] },
+    },
+  });
+}
+
+// The summary row a compaction's boundary is followed by.
+export function summaryRow(uuid: string, time: string, text: string): StoreRow {
+  return chainRow({
+    uuid,
+    timestamp: time,
+    message: { role: "user", content: text },
+    isVisibleInTranscriptOnly: true,
+    isCompactSummary: true,
+  });
+}
+
+// The transcript a hand-built session is written to under `home`.
+export function sessionPath(home: string): string {
+  return join(home, "projects", projectSlug(WORKSPACE), `${SHARED_ROW_ID}.jsonl`);
+}
+
+// A hand-built session of one response holding one call per row, the measured form, answered by the result rows
+// `rows` specifies in file order, one second apart; a row's `before` rows go ahead of it, a chain row among them
+// linked in.
+export async function callsSession(
+  home: string,
+  calls: readonly string[],
+  rows: readonly ResultRowSpec[],
+  after: readonly StoreRow[] = [],
+): Promise<SessionDocument> {
+  const chain: StoreRow[] = [
+    chainRow({ message: { role: "user", content: "Run them." } }),
+    ...calls.map((id, index) => callRow(index, id, uuidAt(index + 1), uuidAt(index))),
+  ];
+  let parent = uuidAt(calls.length);
+  const link = (row: StoreRow): void => {
+    if (row.type === "api-request-shape") {
+      chain.push(row);
+    } else if (row.subtype === "compact_boundary") {
+      chain.push({ ...row, parentUuid: null, logicalParentUuid: parent });
+      parent = String(row.uuid);
+    } else {
+      chain.push({ ...row, parentUuid: parent });
+      parent = String(row.uuid);
+    }
+  };
+  for (const [index, spec] of rows.entries()) {
+    for (const row of spec.before ?? []) link(row);
+    const uuid = uuidAt(calls.length + 1 + index);
+    chain.push(resultRow(spec, calls, uuid, parent, `2026-03-04T09:00:0${2 + index}.000Z`));
+    parent = uuid;
+  }
+  for (const row of after) link(row);
+  const path = sessionPath(home);
+  mkdirSync(dirname(path), { recursive: true });
+  await writeRows(path, chain);
+
+  return readSession(path);
+}
+
+// The session written from `document` under `home`, byte for byte the file `original` was read from.
+export async function expectWrittenByteEqual(
+  document: SessionDocument,
+  original: string,
+  home: string,
+): Promise<void> {
+  const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+  expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(original, "utf8"));
+}
+
+// A two-call session answered by one row of both results (`shared`), or by one row per result (the control).
+export function twoCallSession(home: string, shared: boolean): Promise<SessionDocument> {
+  const [a, b] = ["toolu_a", "toolu_b"];
+
+  return callsSession(home, [a, b], shared ? [{ ids: [a, b] }] : [{ ids: [a] }, { ids: [b] }]);
+}
+
+// A recorded row with its message's blocks as `edit` gives them.
+export function withBlocks(
+  row: JsonObject,
+  edit: (blocks: readonly JsonObject[]) => readonly JsonObject[],
+): JsonObject {
+  const message = row.message as JsonObject;
+
+  return { ...row, message: { ...message, content: edit(message.content as JsonObject[]) } };
+}
+
+// The call at `index` of `step` with a later block naming `id` appended to its recorded row, after its results.
+export function namingAfterResults(
+  step: Step,
+  index: number,
+  id: string,
+  extra: JsonObject = {},
+): Step {
+  return withAction(step, index, (action) =>
+    withRecord(
+      action,
+      withRow(recordOf(action), (row) =>
+        withBlocks(row, (blocks) => {
+          const results = blocks.filter((block) => block.type === "tool_result").length;
+
+          return [
+            ...blocks.slice(0, results),
+            { tool_use_id: id, type: "tool_result", ...extra },
+            ...blocks.slice(results),
+          ];
+        }),
+      ),
+    ),
+  );
+}

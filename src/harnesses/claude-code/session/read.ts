@@ -1,10 +1,12 @@
 // One Claude Code session file into an ATIF document with nothing dropped. Each chain row becomes a step, except
-// that the rows of one model response fold into one agent step and a tool result folds into the action it answers;
-// the side rows between chain rows ride on the entry of the row that followed them, and the rows that trail the
-// last chain row ride on the trajectory. Sidechain files beside the session become sibling trajectories.
+// that the rows of one model response fold into one agent step and a tool result folds into the action it answers
+// (the blocks a result row holds after its results are the turn after it); the side rows between chain rows ride
+// on the entry of the row that followed them, and the rows that trail the last chain row ride on the trajectory.
+// Sidechain files beside the session become sibling trajectories.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
+import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
 import { some } from "es-toolkit/map";
 import type { Blobs } from "../../../atif/document/blobs.ts";
@@ -45,6 +47,7 @@ import {
   type NamespaceKey,
   type RowEntry,
   type RowRecord,
+  type RowTail,
   SESSION_FILE_SUFFIX,
   type SideRow,
   type StoreRow,
@@ -58,7 +61,7 @@ import {
 
 import { resultDigest } from "../store/hash.ts";
 import { fragmentFormsOf, identityOf, partsOfContent, type ReadPart } from "../store/parts.ts";
-import { type Line, readRows, StoreError, whereOf } from "../store/rows.ts";
+import { type Line, readRows, StoreError, type Where, whereOf } from "../store/rows.ts";
 import { locate } from "./locate.ts";
 
 const SUBAGENT_REASON = "subagent";
@@ -80,9 +83,9 @@ interface Source {
   };
 }
 
-/** A tool result waiting to join its action. */
+/** A tool result waiting to join its action; `entry` is its row, kept on the row's first result alone. */
 interface ResultDraft {
-  readonly entry: RowEntry;
+  readonly entry?: RowEntry;
   readonly output: readonly OutputContentPart[];
   readonly errored: boolean;
   readonly time: string;
@@ -136,15 +139,41 @@ function withoutFragments(row: AttachmentRow): StoreRow {
   return { ...row, rendered: fragmentFormsOf(row.rendered) };
 }
 
-function withoutResultContent(row: UserRow, block: Block): StoreRow {
-  return { ...row, message: { ...row.message, content: [omit(block, ["content"])] } };
+// A result row keeps its results less their content and its other blocks as their identities, and the row writes
+// back whole (GAPS several-block-result-row). An empty list stays as a result's content, since the writer and the
+// composer spell an empty output as the file did: the list where the block had one, no content where it had none.
+function withoutResultContent(
+  row: UserRow,
+  results: readonly Block[],
+  rest: readonly Block[],
+): StoreRow {
+  const emptied = (block: Block): Block =>
+    Array.isArray(block.content) && block.content.length === 0
+      ? block
+      : (omit(block, ["content"]) as Block);
+  const content = [...results.map(emptied), ...rest.map(identityOf)];
+
+  return { ...row, message: { ...row.message, content } };
 }
+
+/** A key the reader writes under its namespace on a step or an action, with its payload. */
+type StepPayload = Partial<Record<NamespaceKey<"step">, unknown>>;
 
 // The payload is JSON by construction, parsed from the file; the store's own row shapes carry an open index.
 function recordExtension(record: RowRecord): Extensions {
-  const payload = { record } satisfies Record<NamespaceKey<"record">, unknown>;
+  const payload: StepPayload = { record };
 
-  return { [VERBATIM_EXTENSION_NAMESPACE]: payload as unknown as JsonObject };
+  return { [VERBATIM_EXTENSION_NAMESPACE]: payload as JsonObject };
+}
+
+// The turn read from the blocks after a result row's results names the row, whose record the first result keeps,
+// so a boundary preserving the row preserves the turn and the writer's references to the row reach the turn's
+// row too (store/retained.ts tailOf).
+function tailExtension(row: UserRow): Extensions {
+  const tail: RowTail = { row: row.uuid };
+  const payload: StepPayload = { tail };
+
+  return { [VERBATIM_EXTENSION_NAMESPACE]: payload as JsonObject };
 }
 
 function recordOf(step: Step): RowRecord {
@@ -175,7 +204,9 @@ function actionOf(read: ReadPart, result: ResultDraft | undefined): Action | und
     ...(result.errored ? { errored: true } : {}),
     output: result.output,
     end_time: result.time,
-    extensions: recordExtension({ entries: [result.entry] }),
+    ...(result.entry === undefined
+      ? {}
+      : { extensions: recordExtension({ entries: [result.entry] }) }),
   };
 }
 
@@ -295,7 +326,14 @@ class Builder {
       return;
     }
 
-    // The reader never fabricates presence it cannot read: a row with no block gives no content.
+    const entry = this.#entry(withoutContent(row), line);
+    this.#addTurn(row, content, recordExtension({ entries: [entry] }));
+  }
+
+  // A turn of the person's, or the harness's in the person's voice by the row's marks; `extensions` is the row
+  // where the step keeps it, or the row's tail where the result before it keeps the row. The reader never
+  // fabricates presence it cannot read: a row with no block gives no content.
+  #addTurn(row: UserRow, content: string | readonly Block[], extensions: Extensions): void {
     const harnessWrote = row.isMeta === true || row.isCompactSummary === true;
     const kind = row.isCompactSummary === true ? COMPACT_SUMMARY_KIND : META_KIND;
     const parts = this.#take(partsOfContent(content, harnessWrote ? kind : undefined));
@@ -303,7 +341,7 @@ class Builder {
       source: harnessWrote ? "system" : "user",
       start_time: row.timestamp,
       ...(parts.length === 0 ? {} : { content: parts }),
-      extensions: recordExtension({ entries: [this.#entry(withoutContent(row), line)] }),
+      extensions,
     });
   }
 
@@ -343,37 +381,57 @@ class Builder {
     return undefined;
   }
 
+  // A row holds one result in the measured store; one of several, or of a result and blocks after it, comes by a
+  // write path no probe drives (GAPS several-block-result-row): the head run of results each on its call, the row
+  // kept once on the first, and the blocks after the run the turn they read as.
   #addResults(row: UserRow, blocks: readonly Block[], line: number): void {
     const where = whereOf(this.#file, line, row);
-    const [block] = blocks;
-    if (blocks.length !== 1 || block === undefined) {
-      throw new StoreError(where, `a tool result row with ${blocks.length} results, not one`);
+    const [results, rest] = Arr.span(blocks, (block) => block.type === "tool_result");
+    if (rest.some((block) => block.type === "tool_result")) {
+      throw new StoreError(
+        where,
+        "a tool result row with a tool_result block after its other blocks",
+      );
     }
 
-    if (typeof block.tool_use_id !== "string")
-      throw new StoreError(where, "tool result names no tool_use_id");
+    const entry = {
+      ...this.#entry(withoutResultContent(row, results, rest), line),
+      digest: resultDigest(results),
+    };
+    let response: AgentDraft | undefined;
+    for (const [index, block] of results.entries()) {
+      const { draft, id } = this.#answered(where, block);
+      // One row is one record on one call of one response, so its results answer one response.
+      if (response !== undefined && draft !== response) {
+        throw new StoreError(where, "a tool result row answering two responses");
+      }
 
-    const draft = this.#agentDraftWithAction(block.tool_use_id);
-    if (draft === undefined)
-      throw new StoreError(where, `tool result for unknown call ${block.tool_use_id}`);
-
-    const content = block.content as string | readonly Block[] | undefined;
-    const output =
-      content === undefined ? [] : (this.#take(partsOfContent(content)) as OutputContentPart[]);
-    if (draft.results.has(block.tool_use_id)) {
-      throw new StoreError(where, `a second result for call ${block.tool_use_id}`);
+      response = draft;
+      const content = block.content as string | readonly Block[] | undefined;
+      const output =
+        content === undefined ? [] : (this.#take(partsOfContent(content)) as OutputContentPart[]);
+      draft.results.set(id, {
+        ...(index === 0 ? { entry } : {}),
+        output,
+        errored: block.is_error === true,
+        time: row.timestamp,
+      });
+      draft.end = row.timestamp;
     }
 
-    draft.results.set(block.tool_use_id, {
-      entry: {
-        ...this.#entry(withoutResultContent(row, block), line),
-        digest: resultDigest(block),
-      },
-      output,
-      errored: block.is_error === true,
-      time: row.timestamp,
-    });
-    draft.end = row.timestamp;
+    if (rest.length > 0) this.#addTurn(row, rest, tailExtension(row));
+  }
+
+  // The response a result answers, with the call it names: the one that made the call, not yet answered.
+  #answered(where: Where, block: Block): { readonly draft: AgentDraft; readonly id: string } {
+    const id = block.tool_use_id;
+    if (typeof id !== "string") throw new StoreError(where, "tool result names no tool_use_id");
+
+    const draft = this.#agentDraftWithAction(id);
+    if (draft === undefined) throw new StoreError(where, `tool result for unknown call ${id}`);
+    if (draft.results.has(id)) throw new StoreError(where, `a second result for call ${id}`);
+
+    return { draft, id };
   }
 
   #agentDraftWithAction(id: string): AgentDraft | undefined {

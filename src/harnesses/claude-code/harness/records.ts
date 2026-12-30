@@ -373,9 +373,14 @@ export type SideRow = ApiRequestRow | ApiRequestShapeRow | ApiRequestBlobRow | B
 /** Any row of a session file. */
 export type Row = ChainRow | SideRow;
 
-/** The keys the reader writes under verbatim's namespace, by the record they sit on; the walk refuses any other by path. */
+/**
+ * The keys the reader writes under verbatim's namespace, by the record they sit on; the walk refuses any other by
+ * path. A step's `tail` is no record: it names the result row whose blocks after its results the step was read
+ * from, while that row's record sits on the first result.
+ */
 export const NAMESPACE_KEYS = {
-  record: ["record"],
+  step: ["record", "tail"],
+  action: ["record"],
   trajectory: ["harness", "record"],
   part: ["extras", "injected"],
 } as const;
@@ -391,6 +396,11 @@ export interface SubagentMeta {
 
   /** The call that spawned the sidechain, which the file and a retained meta both name. */
   readonly toolUseId: string;
+}
+
+/** What a turn's `tail` holds: the uuid of the result row the turn was read from, after its results. */
+export interface RowTail {
+  readonly row: string;
 }
 
 /** One harness row behind a step or action: the row minus the content the step carries, where it sat, and what led it. */

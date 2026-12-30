@@ -755,6 +755,25 @@
         }
       ]
     },
+    "recordResultBlock": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "const": "tool_result"
+        },
+        "tool_use_id": {
+          "type": "string"
+        },
+        "is_error": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "array",
+          "maxItems": 0
+        }
+      }
+    },
     "resultRow": {
       "allOf": [
         {
@@ -770,21 +789,26 @@
                 "content": {
                   "type": "array",
                   "minItems": 1,
-                  "maxItems": 1,
+                  "prefixItems": [
+                    {
+                      "$ref": "#/$defs/recordResultBlock"
+                    }
+                  ],
                   "items": {
-                    "type": "object",
-                    "required": ["type"],
-                    "properties": {
-                      "type": {
-                        "const": "tool_result"
-                      },
-                      "tool_use_id": {
-                        "type": "string"
-                      },
-                      "is_error": {
-                        "type": "boolean"
-                      },
-                      "content": false
+                    "if": {
+                      "type": "object",
+                      "required": ["type"],
+                      "properties": {
+                        "type": {
+                          "const": "tool_result"
+                        }
+                      }
+                    },
+                    "then": {
+                      "$ref": "#/$defs/recordResultBlock"
+                    },
+                    "else": {
+                      "$ref": "#/$defs/identityBlock"
                     }
                   }
                 }
@@ -993,6 +1017,16 @@
             }
           },
           "required": ["toolUseId"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "rowTail": {
+      "type": "object",
+      "required": ["row"],
+      "properties": {
+        "row": {
+          "type": "string"
         }
       },
       "additionalProperties": false

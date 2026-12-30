@@ -59,22 +59,23 @@ import {
   responseBlocks,
 } from "../store/parts.ts";
 import {
-  type AgentGroups,
-  agentGroups,
   emittedGroups,
   inFileOrder,
   noticeText,
   type RecordedBlock,
+  type ResultGroup,
+  type ResultPlace,
+  type ResultPlan,
   type RowGroup,
   recordedBlocks,
   recordOf,
-  recordOfAction,
   recordOfTrajectory,
-  restoredInPlace,
+  resultPlanOf,
   rowKindOf,
   sidechainDestination,
   stepGroups,
   type TurnRowKind,
+  tailOf,
   turnRowOf,
 } from "../store/retained.ts";
 import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
@@ -110,6 +111,9 @@ interface Context {
   readonly agentId: string | undefined;
   /** The trajectory's own model, for a step that names none; the exemplar's never stands in. */
   readonly model: string | undefined;
+
+  /** The turns read from the blocks after a result row's results, by the row each names as its tail; the row takes their blocks back (resultRow). */
+  readonly tails: ReadonlyMap<string, Step>;
 }
 
 /** The writer's running state over one trajectory: the last row's time, for a row that brings none. */
@@ -492,22 +496,25 @@ function synthesizedAssistantRows(step: Step, context: Context, chain: Chain): S
   }));
 }
 
-/** The tool_result block of `action`: the harness's own block minus its content as `template` where it kept one, `is_error` saying what the action says, present where the harness wrote it or where the action errored. */
+/**
+ * The tool_result block of `action`: the harness's own block minus its content as `template` where a record kept
+ * one, `is_error` saying what the action says, present where the harness wrote it or where the action errored. An
+ * empty output is spelled as the template did, an empty list where the block had one and no content where it had
+ * none (GAPS several-block-result-row); a fresh result, with no template, spells it as an empty list.
+ */
 export function resultBlock(action: Action, template: Block | undefined, blobs: Blobs): Block {
-  const content = contentOfParts(action.output ?? [], [], blobs);
+  const output = action.output ?? [];
   const base: Record<string, unknown> = template ?? {
     tool_use_id: action.action_id,
     type: "tool_result",
   };
   const errored = action.errored === true;
   const withError = "is_error" in base || errored ? { ...base, is_error: errored } : base;
+  const named = { ...withError, tool_use_id: action.action_id };
+  if (output.length === 0 && template !== undefined && !("content" in template))
+    return named as unknown as Block;
 
-  return insertAfter(
-    { ...withError, tool_use_id: action.action_id },
-    "type",
-    "content",
-    content,
-  ) as Block;
+  return insertAfter(named, "type", "content", contentOfParts(output, [], blobs)) as Block;
 }
 
 // The harness keeps a tool's own result beside the block; a synthesized row keeps the result's text there.
@@ -519,32 +526,58 @@ function resultText(action: Action): string {
   return action.errored === true ? `Error: ${text}` : text;
 }
 
-// A recorded result keeps its row at `at`; the harness's own structured copy of the result, `toolUseResult`, stands
-// while the result's content hashes as recorded and is the result's text otherwise.
-function resultRow(action: Action, context: Context, chain: Chain, at: string): StoreRow {
-  const record = recordOfAction(action);
-  const entry = record?.entries[0];
+// The result blocks a recorded result row writes back, by the plan (resultPlan): each call the row holds
+// (`holds`, in the row's order) over the block the record kept for it.
+function recordedResults(
+  step: Step,
+  holds: readonly string[],
+  places: ReadonlyMap<string, ResultPlace>,
+  blobs: Blobs,
+): Block[] {
+  return holds.flatMap((id) => {
+    const answered = (step.actions ?? []).find((action) => action.action_id === id);
+    const template = places.get(id)?.template;
+
+    return answered === undefined || template === undefined
+      ? []
+      : [resultBlock(answered, template, blobs)];
+  });
+}
+
+// A recorded result row writes back whole under its uuid at `at` (GAPS several-block-result-row): its result
+// blocks (recordedResults), then the blocks of the turn read as its tail. The harness's own structured copy of the
+// result, `toolUseResult`, stands while the results hash as recorded and is the row's first result's text
+// otherwise. A result no record holds writes the exemplar's row around a block of its own.
+function resultRow(
+  step: Step,
+  { action, holds, entries }: ResultGroup,
+  places: ReadonlyMap<string, ResultPlace>,
+  context: Context,
+  chain: Chain,
+  at: string,
+): StoreRow {
+  const [entry] = entries;
   if (entry !== undefined) {
     const row = restored(entry, context);
     const message = isJsonObject(row.message) ? row.message : {};
-    const [template] = Array.isArray(message.content) ? (message.content as Block[]) : [];
-    const block = resultBlock(action, template, context.blobs);
-    const unchanged = entry.digest !== undefined && entry.digest === resultDigest(block);
+    const results = recordedResults(step, holds, places, context.blobs);
+    const unchanged = entry.digest !== undefined && entry.digest === resultDigest(results);
+    const tail = context.tails.get(String(row.uuid));
+    const trailing = (tail?.content ?? []).map((part) => blockOfPart(part, [], context.blobs));
 
     return {
       ...timed(row, at, chain),
-      message: { ...message, content: [block] },
+      message: { ...message, content: [...results, ...trailing] },
       ...(unchanged ? {} : { toolUseResult: resultText(action) }),
     };
   }
 
   const exemplar = exemplarOf(context, "tool_result");
   const message = isJsonObject(exemplar.message) ? exemplar.message : {};
-  const [template] = Array.isArray(message.content) ? (message.content as Block[]) : [];
 
   return {
     ...identified(exemplar, context, chain, at),
-    message: { ...message, content: [resultBlock(action, template, context.blobs)] },
+    message: { ...message, content: [resultBlock(action, undefined, context.blobs)] },
     toolUseResult: resultText(action),
   };
 }
@@ -592,21 +625,23 @@ type ResponsePlan =
     };
 
 // The one plan every writer of a response's rows follows, and the derive reads a turn's effort from (GAPS
-// `per-turn-control`): the retained rows restored as they stand (in file order, as `recordOf` lists them) where they
-// stand for the blocks (restoredInPlace: as many, the same identities in order, the rule the store's grouping goes
-// by too); else one row per block, a block a retained row stood for keeping that row, any other taking the first
-// retained row's response fields, the assistant exemplar's where none was retained. The exemplar is asked for only
-// on that last path, so a profile without one still restores a response whose every block has its row.
+// `per-turn-control`): the retained rows restored as they stand (in file order, as `recordOf` lists them) where
+// `restored` says they stand for the blocks (the result plan's decision, restoredInPlace: as many, the same
+// identities in order); else one row per block, a block a retained row stood for keeping that row, any other
+// taking the first retained row's response fields, the assistant exemplar's where none was retained. The exemplar
+// is asked for only on that last path, so a profile without one still restores a response whose every block has
+// its row.
 function plannedRows(
   step: Step,
   record: RowRecord | undefined,
+  restored: boolean,
   exemplar: () => StoreRow,
   blobs: Blobs,
 ): ResponsePlan {
   const blocks = responseBlocks(step, blobs);
   const recorded = record === undefined ? [] : recordedBlocks(record);
   const identities = blockIdentities(blocks);
-  if (restoredInPlace(step.content ?? [], record)) {
+  if (restored) {
     const rows = recorded.map(
       (kept): RestoredRow => ({
         block: blocks[kept.position] as Block,
@@ -637,7 +672,11 @@ export function responseRowTemplates(step: Step, profile: Profile, blobs: Blobs)
   const exemplar = (): StoreRow =>
     (profile.exemplars.assistant as StoreRow | undefined) ?? { type: "assistant" };
 
-  return plannedRows(step, recordOf(step), exemplar, blobs).rows.map((row) => row.template);
+  const { restored } = resultPlanOf(step);
+
+  return plannedRows(step, recordOf(step), restored, exemplar, blobs).rows.map(
+    (row) => row.template,
+  );
 }
 
 // A built run of rows at its group's place in the file, the group's side rows ahead of it.
@@ -728,10 +767,10 @@ function restoredAgentRows(
 }
 
 // A response's own rows: synthesized where no record holds any, else restored or rendered as the plan says, each
-// at its group's place (agentGroups).
+// at its group's place (resultPlanOf).
 function responseRows(
   step: Step,
-  { response }: AgentGroups,
+  { response, restored }: ResultPlan,
   context: Context,
   chain: Chain,
 ): Emitted[] {
@@ -740,7 +779,13 @@ function responseRows(
     return [placed(response[0], synthesizedAssistantRows(step, context, chain))];
   }
 
-  const plan = plannedRows(step, record, () => exemplarOf(context, "assistant"), context.blobs);
+  const plan = plannedRows(
+    step,
+    record,
+    restored,
+    () => exemplarOf(context, "assistant"),
+    context.blobs,
+  );
 
   return plan.restored
     ? restoredAgentRows(step, plan, response, context, chain)
@@ -778,17 +823,23 @@ function endedInFileOrder(groups: readonly Emitted[], end: string, chain: Chain)
 
 // A step's rows keep the order the file had them in (a result row may have sat between two response rows); rows
 // the step gained take the last line the step's rows reach and keep their place among the rows at that line
-// (agentGroups), before a recorded result at that line only by call order (the sort is stable). Steps follow the
+// (resultPlanOf), before a recorded result at that line only by call order (the sort is stable). Steps follow the
 // step list, so a row never leaves its step for the end of the file. A result without an end sits at the end of
-// the result before it, or at the step's start.
+// the result before it, or at the step's start (the plan's times, which the walk reads the same). A result another
+// call's record row holds writes in that row.
 function agentRows(step: Step, context: Context, chain: Chain): Emitted[] {
   const { start, end } = stepTimes(step, chain);
-  const groups = agentGroups(step);
-  const emitted = responseRows(step, groups, context, chain);
-  let last = start;
-  for (const { action, ...group } of groups.results) {
-    last = action.end_time ?? last;
-    emitted.push(placed(group, [resultRow(action, context, chain, last)]));
+  const plan = resultPlanOf(step);
+  const emitted = responseRows(step, plan, context, chain);
+  for (const group of plan.results) {
+    const { action } = group;
+    const holder = plan.places.get(action.action_id)?.holder;
+    const at = plan.times.get(action.action_id) ?? start;
+    const rows =
+      holder !== undefined && holder !== action.action_id
+        ? []
+        : [resultRow(step, group, plan.places, context, chain, at)];
+    emitted.push(placed(group, rows));
   }
 
   return endedInFileOrder(emitted, end, chain);
@@ -797,6 +848,9 @@ function agentRows(step: Step, context: Context, chain: Chain): Emitted[] {
 // A step whose source no longer maps to its recorded row's kind is rendered as the kind it maps to now, under a new
 // identity the references to the recorded row follow.
 function stepRows(step: Step, context: Context, chain: Chain): Emitted[] {
+  // The turn read from the blocks after a result row's results writes no row of its own: the row takes its blocks
+  // back (resultRow).
+  if (tailOf(step) !== undefined) return [];
   if (step.source === "agent") return agentRows(step, context, chain);
 
   if (step.compaction !== undefined) return compactionRows(step, context, chain);
@@ -1078,7 +1132,19 @@ function retimed(groups: readonly Emitted[], time: unknown): Emitted[] {
   }));
 }
 
-function trajectoryRows(trajectory: TrajectoryWithSteps, context: Context): StoreRow[] {
+// The turns read from the blocks after a result row's results, by the row each names as its tail.
+function tailsOf(steps: readonly Step[]): Map<string, Step> {
+  return new Map(
+    steps.flatMap((step) => {
+      const row = tailOf(step);
+
+      return row === undefined ? [] : [[row, step] as const];
+    }),
+  );
+}
+
+function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): StoreRow[] {
+  const context: Context = { ...given, tails: tailsOf(trajectory.steps) };
   const chain: Chain = {
     timestamp: trajectory.trajectory.start_time ?? new Date().toISOString(),
   };
@@ -1212,6 +1278,7 @@ export async function writeSession(
     blobs: document.blobs,
     agentId: undefined,
     model: main.trajectory.agent.model?.name,
+    tails: new Map(),
   };
   const path = sessionPath(target.home, target.workspace, sessionId);
   const rows = trajectoryRows(main, context);

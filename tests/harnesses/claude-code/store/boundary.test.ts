@@ -383,6 +383,152 @@ test("a second result row for one call is refused at that row", async () => {
   });
 });
 
+// A result row's head run of results answers calls and the blocks after it are the turn after it (GAPS
+// several-block-result-row), as the harness sends a message's results first; a result past that run would be lost
+// in the turn, so the row is refused by its shape. The control is the same blocks with the results first.
+test("a tool result row with a result after its other blocks is refused at that row; the same results ahead of the blocks read", async () => {
+  const call = (id: string) => ({ type: "tool_use", id, name: "Bash", input: { command: "ls" } });
+  const calls = response({
+    message: {
+      id: "msg_c2",
+      type: "message",
+      role: "assistant",
+      model: "example-model",
+      content: [call("toolu_a"), call("toolu_b")],
+      stop_reason: "tool_use",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+    apiBlockIndex: 0,
+  });
+  const result = (id: string) => ({ tool_use_id: id, type: "tool_result", content: id });
+  const text = { type: "text", text: "and then" };
+  const results = (content: Record<string, unknown>[]) =>
+    row({
+      uuid: "00000000-0000-4000-8000-000000000003",
+      parentUuid: "00000000-0000-4000-8000-000000000002",
+      message: { role: "user", content },
+    });
+  await withSession(
+    [row({}), calls, results([result("toolu_a"), text, result("toolu_b")])],
+    async (path) => {
+      await expect(readSession(path)).rejects.toThrow(
+        /:3: a tool result row with a tool_result block after its other blocks/,
+      );
+    },
+  );
+  await withSession(
+    [row({}), calls, results([result("toolu_a"), result("toolu_b"), text])],
+    async (path) => {
+      const steps = (await readSession(path)).trajectory.trajectories[0]?.steps ?? [];
+      expect(steps.map((step) => step.source)).toEqual(["user", "agent", "user"]);
+      expect(steps[1]?.actions?.map((action) => action.output)).toEqual([
+        [{ type: "text", text: "toolu_a" }],
+        [{ type: "text", text: "toolu_b" }],
+      ]);
+      expect(steps[2]?.content).toEqual([
+        { type: "text", text: "and then", extensions: expect.anything() },
+      ]);
+    },
+  );
+});
+
+// One result row is one record on one call of one response; a row answering two responses has no step to sit on,
+// so the reader refuses it by name. The control is the same results in one response.
+test("a tool result row answering two responses is refused at that row; the same results answering one response read", async () => {
+  const call = (id: string) => ({ type: "tool_use", id, name: "Bash", input: { command: id } });
+  const responseRow = (uuid: string, parentUuid: string, messageId: string, calls: string[]) =>
+    response({
+      uuid,
+      parentUuid,
+      message: {
+        id: messageId,
+        type: "message",
+        role: "assistant",
+        model: "example-model",
+        content: calls.map(call),
+        stop_reason: "tool_use",
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      apiBlockIndex: 0,
+    });
+  const results = (uuid: string, parentUuid: string, ids: string[]) =>
+    row({
+      uuid,
+      parentUuid,
+      message: {
+        role: "user",
+        content: ids.map((id) => ({ tool_use_id: id, type: "tool_result", content: id })),
+      },
+    });
+  const first = responseRow(
+    "00000000-0000-4000-8000-000000000002",
+    "00000000-0000-4000-8000-000000000001",
+    "msg_t1",
+    ["toolu_a"],
+  );
+  const firstResult = results(
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000002",
+    ["toolu_a"],
+  );
+  const second = responseRow(
+    "00000000-0000-4000-8000-000000000004",
+    "00000000-0000-4000-8000-000000000003",
+    "msg_t2",
+    ["toolu_b"],
+  );
+  const spanning = results(
+    "00000000-0000-4000-8000-000000000005",
+    "00000000-0000-4000-8000-000000000004",
+    ["toolu_b", "toolu_a"],
+  );
+  await withSession([row({}), first, firstResult, second, spanning], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(/:5: a second result for call toolu_a/);
+  });
+
+  const both = responseRow(
+    "00000000-0000-4000-8000-000000000002",
+    "00000000-0000-4000-8000-000000000001",
+    "msg_t1",
+    ["toolu_a", "toolu_b"],
+  );
+  const twoResponses = responseRow(
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000002",
+    "msg_t2",
+    ["toolu_c"],
+  );
+  const across = results(
+    "00000000-0000-4000-8000-000000000004",
+    "00000000-0000-4000-8000-000000000003",
+    ["toolu_a", "toolu_c"],
+  );
+  await withSession([row({}), both, twoResponses, across], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
+      /:4: a tool result row answering two responses/,
+    );
+  });
+  await withSession(
+    [
+      row({}),
+      both,
+      results("00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000002", [
+        "toolu_a",
+        "toolu_b",
+      ]),
+    ],
+    async (path) => {
+      const steps = (await readSession(path)).trajectory.trajectories[0]?.steps ?? [];
+      expect(steps[1]?.actions?.map((action) => action.output)).toEqual([
+        [{ type: "text", text: "toolu_a" }],
+        [{ type: "text", text: "toolu_b" }],
+      ]);
+    },
+  );
+});
+
 test("a dangling symlink under subagents/ is passed over, not read", async () => {
   await withSession([row({})], async (path) => {
     const subagents = join(path.replace(".jsonl", ""), "subagents");
@@ -620,7 +766,7 @@ test("a request shape after a notice placed back among a response's rows stays t
 
 // A response whose blocks changed (a text appended) is rendered, its recorded rows no longer standing for blocks;
 // the side rows that stood before each row stay at its line all the same, and the writer and the header's read-back
-// order (sideRowsOf) place the notice among them by one grouping (agentGroups), so the shapes keep their order and
+// order (sideRowsOf) place the notice among them by one grouping (resultPlanOf), so the shapes keep their order and
 // the instructions read back as the document says. A writer that gathered the rows' side rows into one run put
 // the second shape before the first here, the instructions then reading back as the first.
 test("an edited response keeps the request shapes around a notice in their order, the instructions reading back as given", async () => {

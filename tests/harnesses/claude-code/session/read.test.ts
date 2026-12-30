@@ -269,11 +269,13 @@ test("a document block reads as a document part by digest and writes back with i
   ).toThrow(/a audio part was refused by the walk/);
 });
 
-// A real store holds assistant rows of several blocks, by a write path no probe drives, where the measured path
-// writes one block per row (GAPS several-block-row); the hand-authored home gives a four-block row (two thinkings,
-// two calls), a two-block row (a thinking, a text), and a five-block row on its sidechain. The control is the same
-// session in the one-block form.
-test("an assistant row of several blocks reads as the one-block rows read: one agent step with its parts in the row's order, the row retained once with its blocks' identities", async () => {
+// A real store holds assistant rows of several blocks (GAPS several-block-row) and result rows holding a text
+// block after the result (GAPS several-block-result-row), each by a write path no probe drives, where the measured
+// path writes one block per row; the hand-authored home gives a four-block response row (two thinkings, two calls),
+// a two-result row answering it, a result row with a text after its result, a two-block response row (a thinking,
+// a text), and a five-block response row with a three-result row on its sidechain. The control is the same session
+// in the one-block form.
+test("a row of several blocks, a response's or a result's, reads as the one-block rows read: the parts and results in the row's order, the row retained once with its blocks' identities, the blocks after a result the turn after it", async () => {
   await withScratch(async (home) => {
     const control = await readSession(await oneBlockSession(home));
     const several = await readSession(SEVERAL_BLOCK_SESSION);
@@ -281,18 +283,38 @@ test("an assistant row of several blocks reads as the one-block rows read: one a
 
     const [main, sidechain] = several.trajectory.trajectories;
     const kinds = (trajectory: typeof main) =>
-      trajectory?.steps.map((step) => step.content?.map((part) => part.type));
+      trajectory?.steps.map((step) => [step.source, step.content?.map((part) => part.type)]);
     expect(kinds(main)).toEqual([
-      ["text"],
-      ["reasoning", "reasoning", "action", "action"],
-      ["action"],
-      ["reasoning", "text"],
+      ["user", ["text"]],
+      ["agent", ["reasoning", "reasoning", "action", "action"]],
+      ["agent", ["action"]],
+      ["user", ["text"]],
+      ["agent", ["reasoning", "text"]],
     ]);
-    expect(kinds(sidechain)?.[1]).toEqual(["reasoning", "reasoning", "action", "action", "action"]);
+    expect(kinds(sidechain)?.[1]).toEqual([
+      "agent",
+      ["reasoning", "reasoning", "action", "action", "action"],
+    ]);
     expect(main?.steps[1]?.actions?.map((action) => [action.action_id, action.output])).toEqual([
       ["toolu_401", [{ type: "text", text: "1 notes.txt" }]],
       ["toolu_402", [{ type: "text", text: "12 notes.txt" }]],
     ]);
+    // The text after the one-call response's result reads as the user's, by the row's own marks, with no row of
+    // its own: the result holds the row, which the turn names as its tail.
+    expect(main?.steps[3]).toEqual({
+      source: "user",
+      start_time: "2026-03-04T09:10:04.000Z",
+      content: [
+        {
+          type: "text",
+          text: "One tool call remains in this turn.",
+          extensions: expect.anything(),
+        },
+      ],
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: { tail: { row: "00000000-0000-4000-8000-000000000406" } },
+      },
+    });
 
     const retained = (step: Step | undefined) => {
       const record = verbatimExtension("step", step ?? {})?.record as
@@ -311,6 +333,42 @@ test("an assistant row of several blocks reads as the one-block rows read: one a
     expect(retained(control.trajectory.trajectories[0]?.steps[1])).toEqual(
       identities.map((identity) => [identity]),
     );
+
+    // A result row is kept once, on its first result, its results less their content and its other blocks as
+    // identities; the control keeps one row per result.
+    const retainedResults = (step: Step | undefined) =>
+      step?.actions?.map((action) => {
+        const record = verbatimExtension("action", action)?.record as
+          | { entries: { row: { uuid: string; message: { content: unknown } } }[] }
+          | undefined;
+
+        return record?.entries.map((entry) => [entry.row.uuid, entry.row.message.content]);
+      });
+    const results = [
+      { tool_use_id: "toolu_401", type: "tool_result" },
+      { tool_use_id: "toolu_402", type: "tool_result", cache_control: { type: "ephemeral" } },
+    ];
+    expect(retainedResults(main?.steps[1])).toEqual([
+      [["00000000-0000-4000-8000-000000000403", results]],
+      undefined,
+    ]);
+    expect(retainedResults(control.trajectory.trajectories[0]?.steps[1])).toEqual([
+      [["00000000-0000-4000-8000-000000000403", [results[0]]]],
+      [["00000000-0000-4000-8000-000000000403-1", [results[1]]]],
+    ]);
+    expect(retainedResults(main?.steps[2])).toEqual([
+      [
+        [
+          "00000000-0000-4000-8000-000000000406",
+          [{ tool_use_id: "toolu_403", type: "tool_result" }, { type: "text" }],
+        ],
+      ],
+    ]);
+    expect(retainedResults(sidechain?.steps[1])?.map((records) => records?.length)).toEqual([
+      1,
+      undefined,
+      undefined,
+    ]);
     expect(unsupportedFields(several.trajectory, WORKSPACE, several.blobs)).toEqual([]);
   });
 });

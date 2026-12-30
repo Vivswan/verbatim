@@ -5,8 +5,8 @@
 import type { Action, ContentPart } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/records.ts";
-import type { RowEntry } from "../harness/records.ts";
 import { BUILT_KEYS } from "../store/parts.ts";
+import type { ResultPlan } from "../store/retained.ts";
 
 export const SUBAGENT_REASON = "subagent";
 export const SHAPE_ROW = "api-request-shape";
@@ -139,6 +139,35 @@ export const TEXT_EXTRAS_TYPE =
   "a text's extras carry the block's own keys as the reader writes them, its type text among them; without it, or with another, the reader would give its own";
 export const NAMESPACE_KEY =
   "verbatim's namespace holds what the reader wrote there (a record, a trajectory's harness), and no row has a field for this key";
+export const TAIL_NOT_TURN =
+  "a response or a compaction is no row's tail: the tail rides on the turn read from the blocks after a result row's results";
+export const TAIL_WITH_RECORD =
+  "a step with rows of its own is no row's tail: the tail rides on a turn whose row the result before it keeps";
+export const TAIL_OFF_SHAPE = "the tail is not the shape the reader wrote";
+export const TAIL_UNHELD =
+  "the tail names no result row a record before it holds, so no written row would take the turn's blocks; without it the turn writes fresh";
+export const TAIL_PAST =
+  "a step stands between the tail's row and this turn, or a turn took the row's tail already, so the row would carry the blocks back before them; without the tail the turn writes fresh";
+export const TAIL_BEHIND =
+  "a turn took the tail of a result row after this one in the file, so the row would carry the blocks back before that turn; without the tail the turn writes fresh";
+export const RESULT_PLACED =
+  "a later block of its row names a call the step's rows place already (its own record, or a block before it), and one block writes a result; without the record the results write fresh";
+export const NOTICE_BEHIND =
+  "the notice's row sits before a result row whose tail a turn before this step took, so the writer would carry the notice back ahead of that turn; without the record the notice writes fresh";
+export const RESULT_LATE =
+  "a later result block of its row stands past a block of another kind, where the reader refuses the row; without the record the results write fresh";
+export const RESULT_STRAY =
+  "a block of its row names no answered call of the step, which the row would be written without; without the record the results write fresh";
+export const TAIL_SOURCE =
+  "the tail's turn reads with the source its row's marks give, so another source reads back changed; without the tail the turn writes fresh";
+export const TAIL_TIME =
+  "the tail's turn starts when its row does, at the result's end, so another start reads back changed; without the tail the turn writes fresh";
+export const TAIL_EMPTY =
+  "a tail with no block left writes nothing into its row, and the turn would vanish; without the tail the turn writes fresh";
+export const RESULT_SHARED_END =
+  "the result shares its row with another call's, and the row carries one time, the holder's; an end apart from it reads back as the row's";
+export const TAIL_RESULT_PART =
+  "a tail's blocks go back after its row's results, where a tool_result reads as a result past the row's others and is refused";
 export const META_LINK =
   "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, so it goes whole";
 export const NO_DESTINATION =
@@ -239,20 +268,13 @@ export const RESULT_FIELDS = ["errored", "end_time"] as const;
 
 export type Out = UnsupportedField[];
 
-/**
- * A call as the rows will hold it, and the file line its result row sits at: its recorded line, or past every
- * recorded line where the writer adds a fresh one at the step's last recorded row.
- */
-export interface Call {
-  readonly action: Action;
-  /** The result row entries the call's retained record holds, where the record stands; none for a fresh result. */
-  readonly entries: readonly RowEntry[];
-}
-
 /** The step's surviving parts and calls once its rules ran: what the rows will hold, which the end rule reads. */
 export interface Surviving {
   readonly parts: readonly ContentPart[];
-  readonly calls: readonly Call[];
+  /** The calls the markers name, as given; which of their records stand is the plan's to say. */
+  readonly calls: readonly Action[];
+  /** The plan of the answered calls' results (resultPlan), over the records the walk left standing. */
+  readonly plan: ResultPlan;
 }
 
 /**

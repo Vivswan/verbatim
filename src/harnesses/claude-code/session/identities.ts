@@ -4,11 +4,22 @@
 // step then writes fresh rows, the sidechain under its own id), a sidechain left with no transcript to write whole.
 
 import { munkres } from "munkres";
-import type { AtifTrajectory, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type {
+  Action,
+  AtifTrajectory,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../atif/document/records.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import { refuseField, refuseWhole, type UnsupportedField } from "../../contract/records.ts";
-import { type RowRecord, SESSION_FILE_SUFFIX } from "../harness/records.ts";
-import { recordKeys, recordOfTrajectory, sidechainDestination } from "../store/retained.ts";
+import { type RowRecord, SESSION_FILE_SUFFIX, type StoreRow } from "../harness/records.ts";
+import {
+  type ResultPlan,
+  type RowGroup,
+  recordKeys,
+  recordOfTrajectory,
+  sidechainDestination,
+} from "../store/retained.ts";
 
 type Out = UnsupportedField[];
 
@@ -35,6 +46,9 @@ const YIELDED_NO_DESTINATION =
 // The order a sidechain prefers its landings in, which breaks ties member by member in document order.
 const PREFERENCE: Readonly<Record<Landing, bigint>> = { recorded: 0n, fresh: 1n, nowhere: 2n };
 
+/** The judgment of a step refused whole (StepJudgment). */
+export const REFUSED_STEP: StepJudgment = { kind: "refused" };
+
 /** Whether `trajectory` is a sidechain of `main`, the session. */
 export function isSidechainOf(main: TrajectoryWithSteps, trajectory: TrajectoryWithSteps): boolean {
   return trajectory !== main && trajectory.trajectory.parent_trajectory_id === main.trajectory_id;
@@ -57,15 +71,91 @@ export function refusedOf(out: Out): Refused {
 }
 
 /**
- * The uuids one file's rows take, claimed record by record as the walk reaches each; a step's claims hold once
- * the step stands, since a step refused whole writes no row.
+ * Where a result row stands for a turn's tail: `held` by a settled record of this file and still open, with the
+ * row as recorded and the time it is written at; `past` once any step settled after it or a turn took its tail;
+ * `behind` while open, once a turn took the tail of a row after it in the file.
+ */
+export interface ResultStanding {
+  readonly standing: "held" | "past" | "behind";
+  readonly row: StoreRow;
+  readonly end: string | undefined;
+}
+
+/** A result row a record claims, held until the step settles: its call, its line in the file, and, once the step's plan placed it, the time the row is written at and its rank among the step's result rows. */
+interface HeldResult {
+  readonly uuid: string;
+  readonly row: StoreRow;
+  readonly call: string;
+  readonly line: number;
+  end: string | undefined;
+  rank: number | undefined;
+}
+
+/** A settled result row: as recorded, the time it is written at, its line, and its rank among its response's result rows. */
+interface SettledResult extends Omit<ResultStanding, "standing"> {
+  readonly line: number;
+  readonly rank: number | undefined;
+}
+
+/**
+ * What the walk settles a step by, one of: refused whole; a standing tail, written into the result row it names; a
+ * notice going back to a line among the step before's rows (noticePlace); any other standing step, with the rows it
+ * writes as the writer groups them (stepGroups), which open a span of their own.
+ */
+export type StepJudgment =
+  | { readonly kind: "refused" }
+  | { readonly kind: "tail"; readonly row: string }
+  | { readonly kind: "notice"; readonly line: number }
+  | { readonly kind: "rows"; readonly groups: readonly RowGroup[] };
+
+/**
+ * The span of rows a notice may go back among (emittedGroups), with the cursors that belong to it: the rows of the
+ * last standing step that emitted any, the result rows among them still open for a tail, and the highest rank and
+ * the highest line among the rows tails took. A step that emits rows replaces the span whole, so no cursor outlives
+ * the span it was set in.
+ */
+interface Span {
+  readonly groups: readonly RowGroup[];
+  readonly open: Set<string>;
+  closedTo: number;
+  tailedTo: number;
+}
+
+function spanOf(groups: readonly RowGroup[], open: Iterable<string>): Span {
+  return {
+    groups,
+    open: new Set(open),
+    closedTo: Number.NEGATIVE_INFINITY,
+    tailedTo: Number.NEGATIVE_INFINITY,
+  };
+}
+
+/**
+ * One file's rows as the walk follows the writer: the uuids the rows take, claimed record by record as the walk
+ * reaches each (a step's claims hold once the step stands, since a step refused whole writes no row); the result
+ * rows settled; and the span (Span). A standing response opens its result rows in a span of its own; a standing
+ * tail closes its row, leaving every open row before it behind; a notice going back to a line closes the open rows
+ * at or before it; any other standing step opens a span of its own, closing them all.
  */
 export class FileUuids {
   readonly #taken = new Set<string>();
+  readonly #results = new Map<string, SettledResult>();
+  #span = spanOf([], []);
   #held: string[] = [];
+  #heldResults: HeldResult[] = [];
 
-  /** Whether the record's rows take uuids no row of the file has, holding them for the step under judgment. */
-  claim(record: RowRecord): boolean {
+  /** The rows of the last standing step that emitted any, as the writer groups them: where a notice may go back. */
+  get span(): readonly RowGroup[] {
+    return this.#span.groups;
+  }
+
+  /** Whether a turn before this step took the tail of a result row of the span past `line`, which a notice going back to `line` would then stand ahead of. */
+  tailTakenAfter(line: number): boolean {
+    return line < this.#span.tailedTo;
+  }
+
+  /** Whether the record's rows take uuids no row of the file has, holding them for the step under judgment; `result` is the call whose record it is. */
+  claim(record: RowRecord, result?: Action): boolean {
     const uuids = record.entries.flatMap(({ row }) =>
       typeof row.uuid === "string" ? [row.uuid] : [],
     );
@@ -73,17 +163,97 @@ export class FileUuids {
       (uuid, index) =>
         !this.#taken.has(uuid) && !this.#held.includes(uuid) && uuids.indexOf(uuid) === index,
     );
-    if (free) this.#held.push(...uuids);
+    if (!free) return false;
 
-    return free;
+    this.#held.push(...uuids);
+    if (result !== undefined) {
+      for (const { row, line } of record.entries) {
+        if (typeof row.uuid === "string") {
+          this.#heldResults.push({
+            uuid: row.uuid,
+            row,
+            call: result.action_id,
+            line,
+            end: undefined,
+            rank: undefined,
+          });
+        }
+      }
+    }
+
+    return true;
   }
 
-  /** Settles the step judged: its claims stand with it, or go with a step refused whole. */
-  settle(stands: boolean): void {
-    if (stands) {
+  /** Gives back the claim of a record the step's plan refused after it was claimed, so its rows are held for nothing. */
+  release(record: RowRecord): void {
+    const uuids = new Set(record.entries.map(({ row }) => row.uuid));
+    this.#held = this.#held.filter((uuid) => !uuids.has(uuid));
+    this.#heldResults = this.#heldResults.filter(({ uuid }) => !uuids.has(uuid));
+  }
+
+  /** Places the step's held result rows as the writer will (its plan): the time each is written at, and its rank among the step's result rows in the file. */
+  place(plan: ResultPlan): void {
+    for (const held of this.#heldResults) {
+      const rank = plan.results.findIndex(({ action }) => action.action_id === held.call);
+      held.end = plan.times.get(held.call);
+      held.rank = rank === -1 ? undefined : rank;
+    }
+  }
+
+  /** Settles the step by its judgment: its claims stand with it, or go with a step refused whole. */
+  settle(judgment: StepJudgment): void {
+    if (judgment.kind !== "refused") {
       for (const uuid of this.#held) this.#taken.add(uuid);
+      this.#stand(judgment);
     }
     this.#held = [];
+    this.#heldResults = [];
+  }
+
+  // A standing step moves the open rows and the span (the class doc).
+  #stand(judgment: Exclude<StepJudgment, { kind: "refused" }>): void {
+    const span = this.#span;
+    switch (judgment.kind) {
+      case "rows": {
+        for (const { uuid, row, end, line, rank } of this.#heldResults) {
+          this.#results.set(uuid, { row, end, line, rank });
+        }
+        this.#span = spanOf(
+          judgment.groups,
+          this.#heldResults.map(({ uuid }) => uuid),
+        );
+        return;
+      }
+      case "tail": {
+        const closing = this.#results.get(judgment.row);
+        if (closing === undefined || !span.open.delete(judgment.row)) return;
+
+        span.closedTo = Math.max(span.closedTo, closing.rank ?? Number.NEGATIVE_INFINITY);
+        span.tailedTo = Math.max(span.tailedTo, closing.line);
+        return;
+      }
+      case "notice": {
+        for (const uuid of span.open) {
+          if ((this.#results.get(uuid)?.line ?? Number.NEGATIVE_INFINITY) <= judgment.line) {
+            span.open.delete(uuid);
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  /** Where the result row `uuid` stands for a turn's tail, or nothing when no settled result record holds it. */
+  resultStanding(uuid: string): ResultStanding | undefined {
+    const held = this.#results.get(uuid);
+    if (held === undefined) return undefined;
+
+    const { rank, line: _line, ...row } = held;
+    if (!this.#span.open.has(uuid)) return { ...row, standing: "past" };
+
+    const behind = rank !== undefined && rank < this.#span.closedTo;
+
+    return { ...row, standing: behind ? "behind" : "held" };
   }
 }
 

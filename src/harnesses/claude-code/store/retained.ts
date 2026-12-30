@@ -2,10 +2,11 @@
 // reader wrote (record.schema.json, the deepest reported field out of shape named) and then to what only code can judge
 // across rows: a sidechain's rows carry its id, a response's rows one block index each, a compaction's summary
 // row after its boundary. A sidechain's transcript path is resolved here for the walk and the writer alike, and so
-// is where a step's rows go in the file (agentGroups, noticePlace, emittedGroups).
+// is where a step's rows go in the file (resultPlanOf, noticePlace, emittedGroups).
 
 import { posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { sortBy } from "es-toolkit";
 import type {
   Action,
   ContentPart,
@@ -25,6 +26,7 @@ import {
   NOTICE_KIND,
   type RowEntry,
   type RowRecord,
+  type RowTail,
   SESSION_FILE_SUFFIX,
   SESSION_SUFFIX,
   type StoreRow,
@@ -48,6 +50,9 @@ const RECORD_SHAPES: Readonly<Record<RecordKind, string>> = {
 };
 const TRAJECTORY_RECORD = "trajectoryRecord";
 const PART_RECORD = "partRecord";
+
+/** The schema definition a turn's `tail` is held to: `{ row: <uuid> }`, the result row the turn was read from. */
+export const TAIL_RECORD = "rowTail";
 // The root a sidechain's transcript path is resolved under, so a path leaving the session folder shows.
 const ROOT = "/session";
 
@@ -190,37 +195,229 @@ export interface AnsweredCall {
   readonly entries: readonly RowEntry[];
 }
 
-/** A result's run, with the call it answers. */
+/** A result's run, with the call it answers and, for a call whose own record stands, the calls its row holds in the row's order (itself first); none for a held or a fresh result. */
 export interface ResultGroup extends RowGroup {
   readonly action: Action;
+  readonly holds: readonly string[];
 }
 
-/** A response step's runs: its own rows, restored one per recorded row or rendered into the first, and one per answered call. */
-export interface AgentGroups {
+/** How an answered call's result writes and composes: the call whose record row holds it (its own, or another's), that row's line, the block's rank in the row, and the block the record kept for it. */
+export interface ResultPlace {
+  readonly holder: string;
+  readonly line: number;
+  readonly rank: number;
+  readonly template: Block;
+}
+
+/** Why a result record cannot stand: a later result block of its row names a call the step's rows place already (`placed`), names no call or none answered (`stray`), or stands past a block of another kind, where the reader refuses the row (`late`). */
+export type ResultConflict = "placed" | "stray" | "late";
+
+/**
+ * The one plan every reader of a response's results shares (GAPS `several-block-result-row`), one algorithm for
+ * the writer, the composer and the walk: the writer lays the rows out by it, the composer orders the results and
+ * takes their blocks from it, and the walk reads the ends, the shared rows and a tail's start by it. `refused`
+ * names the records the rows cannot carry, by call id; the rest of the plan is over the records left, as the
+ * writer writes once those records go.
+ */
+export interface ResultPlan {
+  readonly refused: ReadonlyMap<string, ResultConflict>;
   /** Whether the recorded rows are restored in place (restoredInPlace); else the first group holds every rendered row. */
   readonly restored: boolean;
   readonly response: readonly RowGroup[];
+  /** The results' runs in the file's order, as the writer lays them out: by line, a tie by the row's order and then by call order. */
   readonly results: readonly ResultGroup[];
+  /** Each answered call's place in a recorded result row, by call id; a result no record holds has none and writes a row of its own. */
+  readonly places: ReadonlyMap<string, ResultPlace>;
+  /** The time each answered call's result is written at and read back with, by call id (resultTimes). */
+  readonly times: ReadonlyMap<string, string | undefined>;
+}
+
+/** The blocks a recorded row's message holds, as the record keeps them. */
+export function recordedBlocksOf(row: StoreRow): Block[] {
+  const message = isJsonObject(row.message) ? row.message : {};
+
+  return Array.isArray(message.content) ? (message.content as Block[]) : [];
 }
 
 /**
- * A response's rows as the writer groups them, in the order it builds them (the file's order is settled by
- * inFileOrder, ties in that order): a recorded row is a group at its line, its side rows ahead of it, whether the
- * row is restored there or the response is rendered into the first; a response with no rows of its own sits at
- * the first of its results' lines; a result at its recorded row's line, one without a row at the last line the
- * response's rows and recorded results reach, after a recorded result at that line only by call order. The writer,
- * the side-row order the header is read by (sideRowsOf), the order results go to the model in, and the end the walk
- * reads back share this one grouping, so a notice placed back among the groups (noticePlace) lands the same in
- * each. `parts` and `answered` are what the rows will hold: the step's own, or what the walk's drops leave.
+ * The plan of a response's results (ResultPlan) over `answered`, the step's answered calls in their order with the
+ * result row entries each one's record holds, `parts` and `record` what the response's own rows will hold, and
+ * `start` the step's start, or none where unknown.
  */
-export function responseGroups(
+export function resultPlan(
   parts: readonly ContentPart[],
   record: RowRecord | undefined,
   answered: readonly AnsweredCall[],
-): AgentGroups {
+  start: string | undefined,
+): ResultPlan {
+  const { refused, places, rows } = resultPlaces(answered);
+  const standing = answered.map((call) =>
+    refused.has(call.action.action_id) ? { action: call.action, entries: [] } : call,
+  );
+  const groups = responseGroups(parts, record, standing, places, rows);
+
+  return { refused, ...groups, places, times: resultTimes(start, groups.results, places) };
+}
+
+/** A response step's plan (resultPlan) from the step's own parts, record, answered calls, and start. */
+export function resultPlanOf(step: Step): ResultPlan {
+  const answered = (step.actions ?? [])
+    .filter((action) => action.output !== undefined)
+    .map((action) => ({ action, entries: recordOfAction(action)?.entries ?? [] }));
+
+  return resultPlan(step.content ?? [], recordOf(step), answered, step.start_time);
+}
+
+// Each call's place among the recorded rows, the calls each standing row holds in its order, and the records the
+// rows cannot carry. A call's own record holds its result first, whatever id its first block names (the writer
+// sets it); each later `tool_result` block of a row names the call it holds. A record's own faults go first (a
+// block naming no call or none answered, one past a block of another kind, one naming a call a block before it
+// in the row names), each refusing the record whole and placing nothing; then, in call order, a record whose later
+// block names a call another standing record owns, or a standing record before it placed, is refused the same,
+// since the writer would write the row without the block or over the other.
+function resultPlaces(answered: readonly AnsweredCall[]): {
+  readonly refused: Map<string, ResultConflict>;
+  readonly places: Map<string, ResultPlace>;
+  readonly rows: Map<string, readonly string[]>;
+} {
+  const outputs = new Set(answered.map(({ action }) => action.action_id));
+  const scanned = answered.flatMap(({ action, entries }) =>
+    entries[0] === undefined
+      ? []
+      : [{ action, entry: entries[0], ...laterPlaces(action, entries[0], outputs) }],
+  );
+  const refused = new Map(
+    scanned.flatMap(({ action, conflict }) =>
+      conflict === undefined ? [] : [[action.action_id, conflict] as const],
+    ),
+  );
+  const standing = scanned.filter(({ action }) => !refused.has(action.action_id));
+  const owned = new Set(standing.map(({ action }) => action.action_id));
+  const places = new Map<string, ResultPlace>();
+  const rows = new Map<string, readonly string[]>();
+  for (const { action, own } of standing) {
+    if ([...own.keys()].some((call) => owned.has(call) || places.has(call))) {
+      refused.set(action.action_id, "placed");
+      continue;
+    }
+
+    for (const [call, place] of own) places.set(call, place);
+    rows.set(action.action_id, [action.action_id, ...own.keys()]);
+  }
+  for (const { action, entry } of standing) {
+    const [first] = recordedBlocksOf(entry.row);
+    if (refused.has(action.action_id) || first === undefined) continue;
+
+    places.set(action.action_id, {
+      holder: action.action_id,
+      line: entry.line,
+      rank: 0,
+      template: first,
+    });
+  }
+
+  return { refused, places, rows };
+}
+
+// The places a record's later result blocks give the calls they name, or the record's own conflict instead: a block
+// naming no call, or a call with no output of the step, is stray; one past a block of another kind is late, since
+// the reader refuses such a row; one naming the record's own call, or a call a block before it in the row names,
+// is placed.
+function laterPlaces(
+  action: Action,
+  entry: RowEntry,
+  outputs: ReadonlySet<string>,
+): { readonly conflict: ResultConflict | undefined; readonly own: Map<string, ResultPlace> } {
+  const own = new Map<string, ResultPlace>();
+  let conflict: ResultConflict | undefined;
+  let pastResults = false;
+  for (const [rank, block] of recordedBlocksOf(entry.row).entries()) {
+    if (block.type !== "tool_result") {
+      pastResults = true;
+      continue;
+    }
+    if (rank === 0) continue;
+
+    const call = typeof block.tool_use_id === "string" ? block.tool_use_id : undefined;
+    const fault = pastResults ? "late" : conflictOf(call, action.action_id, outputs, own);
+    if (fault !== undefined) conflict ??= fault;
+    else if (call !== undefined) {
+      own.set(call, { holder: action.action_id, line: entry.line, rank, template: block });
+    }
+  }
+
+  return { conflict, own };
+}
+
+// A later result block's own fault, by the call it names: none or none answered is stray; the row's own call, or
+// one a block before it placed, is placed; else none.
+function conflictOf(
+  call: string | undefined,
+  holder: string,
+  outputs: ReadonlySet<string>,
+  own: ReadonlyMap<string, ResultPlace>,
+): ResultConflict | undefined {
+  if (call === undefined || !outputs.has(call)) return "stray";
+
+  return call === holder || own.has(call) ? "placed" : undefined;
+}
+
+// The time each answered call's result is written at and read back with, by call id, over `results` in their
+// order: a result in another call's row takes that row's time, its holder's; any other its own end, else the time
+// of the result before it, else `start`.
+function resultTimes(
+  start: string | undefined,
+  results: readonly ResultGroup[],
+  places: ReadonlyMap<string, ResultPlace>,
+): Map<string, string | undefined> {
+  const times = new Map<string, string | undefined>();
+  let time = start;
+  for (const { action } of results) {
+    const holder = places.get(action.action_id)?.holder;
+    const shared = holder !== undefined && holder !== action.action_id;
+    time = shared ? times.get(holder) : (action.end_time ?? time);
+    times.set(action.action_id, time);
+  }
+
+  return times;
+}
+
+// A response's rows as the writer groups them, in the order it builds them (the file's order is settled by
+// inFileOrder, ties in that order): a recorded row is a group at its line, its side rows ahead of it, whether the
+// row is restored there or the response is rendered into the first; a response with no rows of its own sits at
+// the first of its results' lines; a result at its recorded row's line, one another call's record row holds at
+// that row's line in the row's order (`places`), one without a row at the last line the response's rows and
+// recorded results reach, after a recorded result at that line only by call order. The writer, the side-row order
+// the header is read by (sideRowsOf), the order results go to the model in, and the end the walk reads back share
+// this one grouping (noticePlace lands the same in each); `parts` and `answered` are what the rows will hold.
+function responseGroups(
+  parts: readonly ContentPart[],
+  record: RowRecord | undefined,
+  answered: readonly AnsweredCall[],
+  places: ReadonlyMap<string, ResultPlace>,
+  rows: ReadonlyMap<string, readonly string[]>,
+): Pick<ResultPlan, "restored" | "response" | "results"> {
   const resultLines = answered.flatMap(({ entries }) => entries.map((entry) => entry.line));
   const lines = [...(record?.entries ?? []).map((entry) => entry.line), ...resultLines];
   const anchor = lines.length === 0 ? undefined : Math.max(...lines);
+  // A result sits at its row's place in the row's order; a result in a row of its own keeps its call order.
+  const orderOf = (id: string): number =>
+    answered.findIndex(({ action }) => action.action_id === id);
+  const results = sortBy(
+    answered.map(({ action, entries }, index) => {
+      const own = places.get(action.action_id);
+
+      return {
+        action,
+        entries,
+        holds: rows.get(action.action_id) ?? [],
+        line: entries[0]?.line ?? own?.line ?? anchor,
+        order: own === undefined ? index : orderOf(own.holder),
+        rank: own?.rank ?? 0,
+      };
+    }),
+    [(group) => group.line ?? Number.POSITIVE_INFINITY, "order", "rank"],
+  ).map(({ order: _order, rank: _rank, ...group }) => group);
 
   return {
     restored: restoredInPlace(parts, record),
@@ -228,37 +425,34 @@ export function responseGroups(
       record === undefined
         ? [{ line: resultLines.length === 0 ? undefined : Math.min(...resultLines), entries: [] }]
         : record.entries.map((entry) => ({ line: entry.line, entries: [entry] })),
-    results: answered.map(({ action, entries }) => ({
-      action,
-      entries,
-      line: entries[0]?.line ?? anchor,
-    })),
+    results,
   };
 }
 
-/** A response step's rows as the writer groups them (responseGroups), from the step's own parts, record, and answered calls. */
-export function agentGroups(step: Step): AgentGroups {
-  const answered = (step.actions ?? [])
-    .filter((action) => action.output !== undefined)
-    .map((action) => ({ action, entries: recordOfAction(action)?.entries ?? [] }));
-
-  return responseGroups(step.content ?? [], recordOf(step), answered);
-}
+/** What a step's rows are grouped from: a response's plan, or a turn's or a compaction's record and whether a standing tail writes the turn into its row; the writer reads them off the step, the walk gives what it judged. */
+export type StepRows =
+  | { readonly plan: ResultPlan }
+  | { readonly record: RowRecord | undefined; readonly tailed: boolean };
 
 /**
- * Any step's rows as the writer groups them, in file order: a response's by agentGroups, any other step's recorded
- * rows one group each (a compaction's boundary row and its summary row, a turn's one row).
+ * A step's rows as the writer emits them, in file order, the one emission rule the writer, the header's side-row
+ * order (sideRowsOf) and the walk share: a response's by its plan; a turn's or a compaction's recorded rows one
+ * group each; a fresh one (no record) one group without a line, the row the writer adds at the end; a turn a
+ * standing tail writes into its row none.
  */
-export function stepGroups(step: Step): RowGroup[] {
-  if (step.source === "agent") {
-    const { response, results } = agentGroups(step);
+export function stepGroups(step: Step, rows: StepRows = rowsOf(step)): RowGroup[] {
+  if ("plan" in rows) return inFileOrder([...rows.plan.response, ...rows.plan.results]);
+  if (rows.tailed) return [];
+  if (rows.record === undefined) return [{ line: undefined, entries: [] }];
 
-    return inFileOrder([...response, ...results]);
-  }
+  return inFileOrder(rows.record.entries.map((entry) => ({ line: entry.line, entries: [entry] })));
+}
 
-  return inFileOrder(
-    (recordOf(step)?.entries ?? []).map((entry) => ({ line: entry.line, entries: [entry] })),
-  );
+// What a step's rows are grouped from, read off the step as given.
+function rowsOf(step: Step): StepRows {
+  return step.source === "agent"
+    ? { plan: resultPlanOf(step) }
+    : { record: recordOf(step), tailed: tailOf(step) !== undefined };
 }
 
 /**
@@ -268,17 +462,18 @@ export function stepGroups(step: Step): RowGroup[] {
  */
 export function emittedGroups<T extends { readonly line?: number }>(
   steps: readonly Step[],
-  groupsOf: (step: Step) => T[],
+  groupsOf: (step: Step, index: number) => T[],
   placedBack: (step: Step, groups: T[], before: readonly T[]) => T[],
 ): T[] {
   const emitted: T[] = [];
   // Where the step before's groups begin, so a notice can go back among them.
   let start = 0;
-  for (const step of steps) {
-    const groups = groupsOf(step);
+  for (const [index, step] of steps.entries()) {
+    const groups = groupsOf(step, index);
     const within = noticePlace(step, recordOf(step), groups, emitted.slice(start));
     if (within === -1) {
-      start = emitted.length;
+      // A step emitting no row (a tail's turn, written into its row) leaves the step before's span open.
+      if (groups.length > 0) start = emitted.length;
       emitted.push(...groups);
     } else {
       const place = start + within;
@@ -318,6 +513,14 @@ export type Fault = string | undefined;
 /** The rows a step was read from, as its extension record holds them. */
 export function recordOf(step: Step): RowRecord | undefined {
   return inLineOrder(verbatimExtension("step", step)?.record as RowRecord | undefined);
+}
+
+/** The result row a turn was read from, after its results, by its uuid, as its `tail` names it in the shape the schema holds it to; none for a turn with rows of its own. */
+export function tailOf(step: Step): string | undefined {
+  const tail = verbatimExtension("step", step)?.tail;
+  if (faultOf(TAIL_RECORD, tail) !== undefined) return undefined;
+
+  return (tail as unknown as RowTail).row;
 }
 
 /** The result row a call's answer was read from, as its extension record holds it. */

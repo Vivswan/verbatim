@@ -473,16 +473,28 @@ const RECORD_CASES: RecordCase[] = [
     fault: 'entries[0].row.type: must be "user"',
   },
   {
-    name: "a result row holding two result blocks",
+    name: "a result row's block after its results kept with its text",
     owner: RESULT,
     change: (record) =>
       withRow(record, (row) =>
         withMessage(row, (message) => ({
           ...message,
-          content: [...(message.content as JsonObject[]), ...(message.content as JsonObject[])],
+          content: [...(message.content as JsonObject[]), { type: "text", text: "kept" }],
         })),
       ),
-    fault: "entries[0].row.message.content: must NOT have more than 1 items",
+    fault: `entries[0].row.message.content[1].text: ${NOT_A_FIELD}`,
+  },
+  {
+    name: "a result row opening with a block that is no result",
+    owner: RESULT,
+    change: (record) =>
+      withRow(record, (row) =>
+        withMessage(row, (message) => ({
+          ...message,
+          content: [{ type: "text" }, ...(message.content as JsonObject[])],
+        })),
+      ),
+    fault: 'entries[0].row.message.content[0].type: must be "tool_result"',
   },
   {
     name: "a sidechain record that is no object",
@@ -565,7 +577,7 @@ const RECORD_CASES: RecordCase[] = [
           })),
         })),
       ),
-    fault: `entries[0].row.message.content[0].content: ${NOT_A_FIELD_HERE}`,
+    fault: "entries[0].row.message.content[0].content: must be array",
   },
   // The reader digests a result's entry alone, and strips a person's row of its content.
   {

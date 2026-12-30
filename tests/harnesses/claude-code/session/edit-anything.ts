@@ -35,9 +35,9 @@ import {
 } from "../../contract/derived.ts";
 import {
   chained,
-  derivedSession,
   FULL_SESSION,
   FULL_SIDECHAIN,
+  fullHomeWith,
   rowsOf,
   withScratch,
 } from "../harness/fixtures.ts";
@@ -1273,7 +1273,7 @@ async function derivedDocument(
     }),
   );
   return withScratch(async (home) =>
-    readSession(await derivedSession(home, file as unknown as StoreRow[])),
+    readSession(await fullHomeWith(home, "sidechain", file as unknown as StoreRow[])),
   );
 }
 

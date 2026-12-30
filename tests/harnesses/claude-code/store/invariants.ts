@@ -235,6 +235,22 @@ function resultRowViolations(
   );
 }
 
+// One row's result violations: every result answers an earlier call within its stretch, and the row's source
+// names the row holding its first result's call (a row of several results names one: GAPS
+// several-block-result-row).
+function rowResultViolations(
+  row: Row,
+  rows: readonly Row[],
+  calls: CallSites,
+  boundaries: number,
+): string[] {
+  return chainBlocksOf(row, "tool_result").flatMap((result, rank) =>
+    rank === 0
+      ? resultRowViolations(row, result, rows, calls, boundaries)
+      : (resultViolation(result, calls, boundaries) ?? []),
+  );
+}
+
 function resultViolations(rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const calls: CallSites = new Map();
@@ -244,11 +260,8 @@ function resultViolations(rows: readonly Row[]): string[] {
     for (const call of chainBlocksOf(row, "tool_use")) {
       if (call.id !== undefined) calls.set(call.id, boundaries);
     }
-
-    for (const result of chainBlocksOf(row, "tool_result")) {
-      for (const violation of resultRowViolations(row, result, rows, calls, boundaries)) {
-        violations.push(`row ${index + 1}: ${violation}`);
-      }
+    for (const violation of rowResultViolations(row, rows, calls, boundaries)) {
+      violations.push(`row ${index + 1}: ${violation}`);
     }
   }
 
