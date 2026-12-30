@@ -40,7 +40,7 @@ import {
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import type { Message, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
-import { type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
 
@@ -286,6 +286,25 @@ export const CARRIED_ROWS: readonly JsonObject[] = [
 /** The hand-authored profile for the fixture's store version, under the current probe digest so it reads as current. */
 export function profile(): Profile {
   return fixtureProfile(harness);
+}
+
+/** The fixture profile with its turn body's system message carrying the per-turn control `control` under its key, as the bodies of the 5-5 strings and fable do (GAPS `per-turn-control`). */
+export function profileWithControl(control: JsonObject): Profile {
+  const base = profile();
+  const turn = base.request.turn;
+  const messages = Array.isArray(turn.messages) ? turn.messages : [];
+  const system = messages[1];
+  if (!isJsonObject(system) || system.role !== "system") {
+    throw new Error("the fixture profile's turn body has no system message second");
+  }
+
+  return {
+    ...base,
+    request: {
+      ...base.request,
+      turn: { ...turn, messages: messages.with(1, { ...system, output_config: control }) },
+    },
+  };
 }
 
 /**

@@ -10,7 +10,9 @@
 // loaded text after the message's results, a reminder after it then a block of its own after the text. A tool result
 // the harness's own run left pending under an uncommitted max-turns stop takes the next turn into its message, the
 // turn's reminder rows inside the result's content. Each message names the step it renders, and a block another
-// step or the derive holds names that step and part.
+// step or the derive holds names that step and part. Under the system turns the per-turn control rides on the system message after a
+// user message where a turn's effort begins or changes (GAPS `per-turn-control`), placed here so the derive's
+// request and the writer's answerable forms carry it alike.
 
 import { constants } from "node:buffer";
 import { partition } from "es-toolkit";
@@ -55,6 +57,11 @@ const SYSTEM_TURN_JOINER = "\n\n";
 
 /** The role of the system turn the harness sends under the system-turns layout. */
 export const SYSTEM_ROLE = "system";
+
+/** The per-turn control's key on a system message, an object with the turn's `effort`, under the 5-5 strings and fable. */
+export const CONTROL_KEY = "output_config";
+
+const CONTROL_ORIGIN: Origin = { from: "injected", kind: "output-config" };
 const NO_RESPONSE = "No response requested.";
 // An attachment row the harness keeps unrendered in the file and renders when it sends the row's message
 // (renderedAtRequest); the queued command below is the other.
@@ -140,6 +147,9 @@ export interface ComposedMessage extends WireMessage {
 
   /** The blocks the harness appended to the message in the one request made right after its rows and sends on no later request (the batching reminder's text); absent where it sent none. */
   readonly sentOnce?: readonly [Block, ...Block[]];
+
+  /** The per-turn control the harness put on the message under `CONTROL_KEY`, where its profile shows one and the turn's effort begins or changes; absent otherwise. */
+  readonly control?: JsonValue;
 }
 
 /**
@@ -787,10 +797,109 @@ function renderedAtRequest(step: Step): RenderedAtRequest | undefined {
   return undefined;
 }
 
+/** The `perTurnEffort` the written rows of each step carry, one entry per step in trajectory order, the last row's where several; none for a step that writes no response row, read off the rows as the writer plans them (session/write.ts). */
+export type StepEfforts = readonly (string | undefined)[];
+
+/** What places the per-turn control on the composed messages: the profile's control object, each step's stored effort, and the effort of a turn whose rows carry none (the session's own, else the profile's). */
+export interface TurnControls {
+  readonly control: JsonObject;
+  readonly efforts: StepEfforts;
+  readonly fallback: JsonValue | undefined;
+}
+
+/** The per-turn control as a captured turn body shows it on its own second message, where that one is a system message carrying the key as an object (`effort` inside, measured); none otherwise, and then nothing places one. */
+export function turnControlOf(body: JsonObject): JsonObject | undefined {
+  const second = Array.isArray(body.messages) ? body.messages[1] : undefined;
+  const control =
+    isJsonObject(second) && second.role === SYSTEM_ROLE ? second[CONTROL_KEY] : undefined;
+
+  return isJsonObject(control) ? control : undefined;
+}
+
+// A response's stored `perTurnEffort`, off the rows the step the message renders would be written with: the field
+// the harness reads a turn's effort back from (hand-authored sessions at xhigh under the fence's high drew it at the
+// first system message; a session with the field only on the request index drew nothing); none for a response the
+// derive puts in or rows without it.
+function storedEffort(
+  trajectory: TrajectoryWithSteps,
+  origin: Origin,
+  efforts: StepEfforts,
+): string | undefined {
+  if (!("step" in origin)) return undefined;
+
+  return efforts[origin.step - stepIdAt(trajectory, 0)];
+}
+
+// The effort of the turn the user message at `at` opens: its response's stored one, where a stored response is the
+// next message past a system message, else the fallback: the session's own setting (the new turn's, and a turn
+// whose rows carry none), the profile's where the session has none.
+function turnEffortAt(
+  messages: readonly ComposedMessage[],
+  at: number,
+  trajectory: TrajectoryWithSteps,
+  controls: TurnControls,
+): JsonValue | undefined {
+  let next = at + 1;
+  while (messages[next]?.role === SYSTEM_ROLE) next += 1;
+  const response = messages[next];
+  const stored =
+    response?.role === "assistant"
+      ? storedEffort(trajectory, response.origin, controls.efforts)
+      : undefined;
+
+  return stored ?? controls.fallback;
+}
+
+function controlMessage(control: JsonObject): ComposedMessage {
+  return { role: SYSTEM_ROLE, content: [], control, origin: CONTROL_ORIGIN, blockOrigins: [] };
+}
+
+// The harness puts the control, the profile's with the turn's effort, on the system message right after the first
+// message and after any later user message whose turn's effort differs from the turn's before; where none follows
+// (a history verbatim wrote, the summary after the harness's own compaction, a prompt a response follows at once) a
+// system message with no content stands there to carry it, which neither body the profile keeps shows and every
+// live check did. The derive marks its cache breakpoint on a message with blocks, so the inserted one never carries it.
+function withTurnControls(
+  messages: readonly ComposedMessage[],
+  controls: TurnControls | undefined,
+  trajectory: TrajectoryWithSteps,
+): ComposedMessage[] {
+  if (controls === undefined) return [...messages];
+
+  const sent: ComposedMessage[] = [];
+  let placed = false;
+  let previous: JsonValue | undefined;
+  let pending: JsonObject | undefined;
+  for (const [at, message] of messages.entries()) {
+    if (pending !== undefined && message.role === SYSTEM_ROLE) {
+      sent.push({ ...message, control: pending });
+      pending = undefined;
+      continue;
+    }
+    if (pending !== undefined) {
+      sent.push(controlMessage(pending));
+      pending = undefined;
+    }
+
+    sent.push(message);
+    if (message.role !== "user") continue;
+
+    const effort = turnEffortAt(messages, at, trajectory, controls);
+    if (placed && effort === previous) continue;
+
+    placed = true;
+    previous = effort;
+    pending = { ...controls.control, ...(effort === undefined ? {} : { effort }) };
+  }
+  if (pending !== undefined) sent.push(controlMessage(pending));
+
+  return sent;
+}
+
 /**
  * The composition in progress: the pieces of the conversation in the chain order the harness reads them, a
  * compaction restarting the list with the summary and what the boundary preserved spliced at its anchor, then
- * composed as the harness normalizes them for the API.
+ * composed as the harness normalizes them for the API, the per-turn control placed where the layout sends one.
  */
 class Composer {
   readonly #blobs: Blobs;
@@ -798,7 +907,8 @@ class Composer {
   readonly #layout: Layout;
   readonly #tools: Tools;
   readonly #answers: ReadonlyMap<string, Block>;
-  #dropped: Composed[] = [];
+  readonly #controls: TurnControls | undefined;
+  #dropped: ComposedMessage[] = [];
   #items: Item[] = [];
 
   constructor(
@@ -807,12 +917,14 @@ class Composer {
     layout: Layout,
     tools: Tools,
     answers: ReadonlyMap<string, Block>,
+    controls: TurnControls | undefined,
   ) {
     this.#blobs = blobs;
     this.#trajectory = trajectory;
     this.#layout = layout;
     this.#tools = tools;
     this.#answers = answers;
+    this.#controls = controls;
   }
 
   add(step: Step, index: number): void {
@@ -863,14 +975,24 @@ class Composer {
   finish(turn: TurnItems | undefined): Composition {
     const awaited = this.#awaited;
     const items = turn === undefined ? this.#items : this.#withTurn(turn, awaited);
-    const composed = compose(items, this.#layout, this.#tools);
+    const messages = this.#controlled(compose(items, this.#layout, this.#tools));
 
     return {
-      messages: composed.map((item) => item.message),
-      seen: [...this.#dropped, ...composed].map((item) => item.message),
+      messages,
+      seen: [...this.#dropped, ...messages],
       awaited,
       firstText: firstTextOf(items),
     };
+  }
+
+  // The composed messages with the per-turn control where the layout sends system turns; no string under the
+  // reminders layout drew one (GAPS `per-turn-control`), so there the messages stand as composed.
+  #controlled(composed: readonly Composed[]): ComposedMessage[] {
+    const messages = composed.map((item) => item.message);
+
+    return this.#layout === "reminders"
+      ? messages
+      : withTurnControls(messages, this.#controls, this.#trajectory);
   }
 
   // The turn's pieces as the harness writes them: the text row, then its attachments; a prompt or tool result the
@@ -1100,7 +1222,7 @@ class Composer {
   // summary, else before it), and the turn the harness had not answered yet after them.
   #addCompaction(step: Step, stepId: number): void {
     const { preserved, anchor } = compactMetadataOf(step);
-    this.#dropped.push(...compose(this.#items, this.#layout, this.#tools));
+    this.#dropped.push(...this.#controlled(compose(this.#items, this.#layout, this.#tools)));
     const lastAssistant = this.#items.findLastIndex((item) => item.kind === "assistant");
     const kept = this.#items.filter((item) => item.rows.some((uuid) => preserved.has(uuid)));
     // A result the boundary did not keep stays behind with its response, and the turn read from its row's other
@@ -1216,7 +1338,8 @@ export interface HistoryFacts {
  * The messages a trajectory's steps compose under `layout` with `tools` at hand, with the turn `turnOf` builds from
  * what the history shows, added as the harness adds a turn; the history alone without it. `answers` holds, by call
  * id, the block the harness answers a call with on resume, the first result row in the written file for it (GAPS
- * forked-chain); the derive alone has any, and the writer composes each step's own.
+ * forked-chain); the derive alone has any, and the writer composes each step's own. `controls` places the per-turn
+ * control where the layout sends one; none without.
  */
 export function composeMessages(
   trajectory: TrajectoryWithSteps,
@@ -1225,16 +1348,21 @@ export function composeMessages(
   tools: Tools,
   turnOf?: (history: HistoryFacts) => TurnItems,
   answers: ReadonlyMap<string, Block> = new Map(),
+  controls?: TurnControls,
 ): Composition {
-  const composer = new Composer(blobs, trajectory, layout, tools, answers);
+  const composer = new Composer(blobs, trajectory, layout, tools, answers, controls);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   return composer.finish(turnOf?.({ prompts: composer.prompts }));
 }
 
-/** The forms the harness sent a composed message in, as its request index hashes them: as a later request or a resume sends it, and, where it appended blocks once (the batching reminder's text), with them after the content. */
+/** The forms the harness sent a composed message in, as its request index hashes them: as a later request sends it, its control under `CONTROL_KEY`, and, where it appended blocks once (the batching reminder's text), with them after the content. */
 export function sentForms(message: ComposedMessage): HashedMessage[] {
-  const later: HashedMessage = { role: message.role, content: message.content };
+  const later: HashedMessage = {
+    role: message.role,
+    content: message.content,
+    [CONTROL_KEY]: message.control,
+  };
   if (message.sentOnce === undefined) return [later];
 
   return [later, { ...later, content: [...message.content, ...message.sentOnce] }];

@@ -21,13 +21,10 @@ import {
   composeMessages,
   type Layout,
   sentForms,
+  turnControlOf,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import {
-  mainFileRows,
-  responseRowTemplates,
-  writeRows,
-} from "../../../../src/harnesses/claude-code/session/write.ts";
+import { mainFileRows, writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOf as storeRecordOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
@@ -48,8 +45,10 @@ import {
   OWN_ROWS_HOME,
   OWN_ROWS_SESSION,
   oneBlockSession,
+  PER_TURN_CONTROL_HOME,
   PER_TURN_CONTROL_SESSION,
   profile,
+  profileWithControl,
   rowsOf,
   SEVERAL_BLOCK_SESSION,
   TRAILING_TEXT_HOME,
@@ -315,7 +314,7 @@ test("the own-rows session derives as the harness resumes it: the flagged row dr
 
 // The launcher passes a resume the last `perTurnEffort` of every assistant row in the written file, the harness's
 // own response row among them (GAPS per-turn-control, synthetic-row); the derive reads each step's rows through
-// responseRowTemplates, so a synthetic row's effort must reach it as the file gives it to the launcher.
+// the rows the writer plans (mainFileRows), so a synthetic row's effort must reach it as the file gives it to the launcher.
 test("the derive reads a turn's effort off the harness's own response row as the launcher reads it off the written file", async () => {
   const efforts: Record<string, string> = {
     "00000000-0000-4000-8000-000000000509": "medium",
@@ -335,10 +334,10 @@ test("the derive reads a turn's effort off the harness's own response row as the
       workspace: WORKSPACE,
     });
     const launcher = lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
-    const steps = read.trajectory.trajectories[0]?.steps ?? [];
-    const derive = lastPerTurnEffort(
-      steps.flatMap((step) => responseRowTemplates(step, profile(), read.blobs)),
-    );
+    const derive = mainFileRows(read, profile(), {
+      home: join(home, "derive"),
+      workspace: WORKSPACE,
+    }).efforts.findLast((effort) => effort !== undefined);
     expect([launcher, derive]).toEqual(["xhigh", "xhigh"]);
   });
 });
@@ -559,7 +558,7 @@ test("the first result row in the written file answers its call: a carried row's
       );
     // Each result row the writer lays out, as the harness reads the file: its call and the text it answers with.
     const laidOut = (document: SessionDocument): [string, unknown][] =>
-      mainFileRows(document, filledProfile(placement), placement).flatMap((row) => {
+      mainFileRows(document, filledProfile(placement), placement).rows.flatMap((row) => {
         const content = isJsonObject(row.message) ? row.message.content : undefined;
 
         return Array.isArray(content)
@@ -643,11 +642,13 @@ test("a response whose text follows its calls derives with the text first, as th
   });
 });
 
-// The composer's sent forms against the harness's own request index (GAPS `batching-reminder`, `pruned-requests`):
-// a system turn a `batching_reminder_sent` row follows composes as every later request and a resume send it, the
-// budget alone, and its sent-once form appends the reminder's text as the one request right after those results
-// did, hashing to the session's own blob. A composer that joined the text into the turn would answer no request's
-// hash; one that sent it on the derive would send what the harness's resume does not.
+// The composer's sent forms against the harness's own request index (GAPS `batching-reminder`, `per-turn-control`,
+// `pruned-requests`): a system turn a `batching_reminder_sent` row follows composes as every later request and a
+// resume send it, the budget alone, and its sent-once form appends the reminder's text as the one request right
+// after those results did; the system message after the first carries the per-turn control with the turn's stored
+// effort; each hashes to the session's own blob. A composer that joined the text into the turn, or left the control
+// to the derive, would answer no request's hash; one that sent the text on the derive would send what the harness's
+// resume does not.
 const BATCHING_KIND = "batching_reminder_sent";
 
 // The texts of a message's content as the wire carries it: a bare string, or its text blocks' texts.
@@ -711,7 +712,7 @@ function composedWire(document: SessionDocument, layout: Layout): JsonObject[] {
   ).messages.map(({ role, content }) => ({ role, content }) as JsonObject);
 }
 
-test("a batching reminder row composes as a sent-once block of the system turn after its results: the budget alone as content, the sent-once form hashing to the blob the requests after a result name, the derive sending the turn without it", async () => {
+test("the batching reminder's sent-once form and the per-turn control each hash to the session's blob, so every request's tail is answered; the derive sends the turn without the reminder", async () => {
   const document = await readSession(PER_TURN_CONTROL_SESSION);
   const main = rootTrajectory(document.trajectory);
   const rows = await rowsOf<StoreRow>(PER_TURN_CONTROL_SESSION);
@@ -719,8 +720,8 @@ test("a batching reminder row composes as a sent-once block of the system turn a
   const blobs = rows.filter((row): row is ApiRequestBlobRow => row.type === "api-request-blob");
   const [batching] = attachmentTexts(rows, BATCHING_KIND);
   const [opening, afterResult] = attachmentTexts(rows, "total_tokens_reminder");
-  const control = blobs.find((blob) => "output_config" in blob.message)?.hash;
-  if (batching === undefined || afterResult === undefined || control === undefined) {
+  const controlHash = blobs.find((blob) => "output_config" in blob.message)?.hash;
+  if (batching === undefined || afterResult === undefined || controlHash === undefined) {
     throw new Error("the fixture lost its reminder rows or its control blob");
   }
   expect(afterResult).not.toBe(opening);
@@ -738,20 +739,44 @@ test("a batching reminder row composes as a sent-once block of the system turn a
   ]);
   expect(composition.messages.filter((message) => message.role === "system")).toHaveLength(4);
 
-  // The sent-once form is the blob the requests made right after each result name last, and every hash those
-  // requests name is answered; the opening request's blob hashes its control, which no form carries yet, and the
-  // resume's request names that blob too (GAPS per-turn-control).
-  const forms = new Set(composition.seen.flatMap(sentForms).map(messageHash));
+  // The sent-once form is the blob the requests made right after each result name last. With the profile's
+  // control placed, the system message after the first carries it at the turn's stored effort and hashes to the
+  // opening request's blob, so every hash every request names is answered; without it, the control blob alone is
+  // unanswered, on the opening request and on the resume's, which names the whole history.
+  const controlled = profileWithControl({ effort: "medium" });
+  const control = turnControlOf(controlled.request.turn);
+  if (control === undefined) throw new Error("the controlled profile shows no control");
+  const placed = composeMessages(
+    main,
+    document.blobs,
+    "system-turns",
+    "all",
+    undefined,
+    undefined,
+    {
+      control,
+      efforts: mainFileRows(document, controlled, {
+        home: PER_TURN_CONTROL_HOME,
+        workspace: WORKSPACE,
+      }).efforts,
+      fallback: undefined,
+    },
+  );
   const lastNamed = requests.map((request) => request.tail.at(-1) ?? "");
   expect(once.map((message) => sentForms(message).map(messageHash)[1])).toEqual(
     lastNamed.slice(1, 3),
   );
-  expect(requests.map((request) => request.tail.filter((hash) => !forms.has(hash)))).toEqual([
-    [control],
-    [],
-    [],
-    [control],
-  ]);
+  const [, second] = placed.messages;
+  if (second === undefined) throw new Error("the composition has no second message");
+  expect(second.control).toEqual({ effort: "high" });
+  expect(sentForms(second).map(messageHash)[0]).toBe(controlHash);
+  const unanswered = (seen: readonly ComposedMessage[]): string[][] => {
+    const forms = new Set(seen.flatMap(sentForms).map(messageHash));
+
+    return requests.map((request) => request.tail.filter((hash) => !forms.has(hash)));
+  };
+  expect(unanswered(placed.seen)).toEqual([[], [], [], []]);
+  expect(unanswered(composition.seen)).toEqual([[controlHash], [], [], [controlHash]]);
 
   // Under either layout the messages read as the same session without the reminder rows, nested result content
   // included (the reminders layout folds a system-side piece after a result into the result); the derived next

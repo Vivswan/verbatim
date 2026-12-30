@@ -49,9 +49,15 @@ import {
   SUBAGENT_META_KIND,
   SUBAGENT_META_SUFFIX,
   type SubagentMeta,
-  SYNTHETIC_KIND,
 } from "../harness/records.ts";
-import { composeMessages, LAYOUTS, sentForms } from "../request/wire.ts";
+import {
+  composeMessages,
+  LAYOUTS,
+  type StepEfforts,
+  sentForms,
+  type TurnControls,
+  turnControlOf,
+} from "../request/wire.ts";
 import { deadLines } from "../store/chain.ts";
 import { type HashedMessage, messageHash, resultDigest } from "../store/hash.ts";
 import {
@@ -87,7 +93,7 @@ import {
   tailOf,
   turnRowOf,
 } from "../store/retained.ts";
-import type { Line } from "../store/rows.ts";
+import { type Line, lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
 import { isSidechainOf } from "./identities.ts";
 import { sessionIdOf, sessionPath } from "./locate.ts";
@@ -714,28 +720,6 @@ function plannedRows(
   return { restored: false, rows, recorded, identities };
 }
 
-/**
- * The assistant rows the writer plans for a step, as `write` gives them: a response's templates in writing order;
- * the retained row of a step mapping to the harness's own response row, restored as read; none for any other
- * step. The one reading of a step's `perTurnEffort` the derive shares with the launcher's over the written file.
- */
-export function responseRowTemplates(step: Step, profile: Profile, blobs: Blobs): StoreRow[] {
-  if (step.source !== "agent") {
-    const mapped = turnRowOf(step, recordOf(step)?.entries[0], injectedOf(step));
-
-    return mapped.kind === SYNTHETIC_KIND ? [mapped.entry.row] : [];
-  }
-
-  const exemplar = (): StoreRow =>
-    (profile.exemplars.assistant as StoreRow | undefined) ?? { type: "assistant" };
-
-  const { restored } = resultPlanOf(step);
-
-  return plannedRows(step, recordOf(step), restored, exemplar, blobs).rows.map(
-    (row) => row.template,
-  );
-}
-
 // A built run of rows at its group's place in the file, the group's side rows ahead of it, the chain rows among
 // those (off the chain, GAPS forked-chain) named for the link pass.
 function placed(group: RowGroup | undefined, rows: readonly StoreRow[]): Emitted {
@@ -1352,18 +1336,27 @@ function tailsOf(steps: readonly Step[]): Map<string, Step> {
   );
 }
 
-function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): StoreRow[] {
+/** A trajectory's file as the writer lays it out: its rows, settled, and each step's stored effort as its own written rows carry it (one entry per step, none for a step writing no response row). */
+interface FileRows {
+  readonly rows: readonly StoreRow[];
+  readonly efforts: StepEfforts;
+}
+
+function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): FileRows {
   const context: Context = { ...given, tails: tailsOf(trajectory.steps) };
   const chain: Chain = {
     timestamp: trajectory.trajectory.start_time ?? new Date().toISOString(),
   };
   let clock = chain.timestamp;
+  const efforts: (string | undefined)[] = trajectory.steps.map(() => undefined);
   const emitted = emittedGroups(
     trajectory.steps,
-    (step) => {
+    (step, index) => {
       clock = chain.timestamp;
+      const groups = stepRows(step, context, chain);
+      efforts[index] = lastPerTurnEffort(groups.flatMap((group) => [...liveChainRows(group)]));
 
-      return stepRows(step, context, chain);
+      return groups;
     },
     // A notice went back before rows already written: an untimed one takes the time of the chain row it now
     // follows (the last one among the groups before it, a group holding no chain row passed over), and the clock
@@ -1378,27 +1371,31 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): StoreR
 
   const record = recordOfTrajectory(trajectory.trajectory);
   const renamed = new Map(emitted.flatMap((group) => group.renamed ?? []));
-  // A retained request was made under its own model's layout, which may not be the profile's, with every tool its
-  // results reference at hand: the messages the history composes to under any layout answer its tail, in every
-  // form the harness sent them (sentForms).
-  const composed = new Set(
-    LAYOUTS.flatMap((layout) =>
-      composeMessages(trajectory, context.blobs, layout, "all")
-        .seen.flatMap(sentForms)
-        .map(messageHash),
-    ),
-  );
-
   const after = record?.after ?? [];
   const dead = new Set([...emitted.flatMap((group) => group.dead ?? []), ...chainUuidsOf(after)]);
   // A row off the chain is written under the file's identity as a restored row is.
   const rows = [...emitted.flatMap((group) => group.rows), ...after].map((row) =>
     dead.has(String(row.uuid)) ? withIdentity(row, context) : row,
   );
+  // A retained request was made under its own model's layout, which may not be the profile's: the messages the
+  // history composes to under either layout answer its tail, in every form the harness sent them (sentForms), the
+  // per-turn control with each turn's stored effort (the file's last, else the profile's, for rows without one).
+  const control = turnControlOf(context.profile.request.turn);
+  const controls: TurnControls | undefined =
+    control === undefined
+      ? undefined
+      : { control, efforts, fallback: lastPerTurnEffort(rows) ?? control.effort };
+  const composed = new Set(
+    LAYOUTS.flatMap((layout) =>
+      composeMessages(trajectory, context.blobs, layout, "all", undefined, undefined, controls)
+        .seen.flatMap(sentForms)
+        .map(messageHash),
+    ),
+  );
   const written = settled(rows, renamed, composed, dead);
   checkResume(written, dead);
 
-  return written;
+  return { rows: written, efforts };
 }
 
 // fs-extra's outputFileSync is these two calls behind a name, no input handled differently, so node's own stay.
@@ -1453,7 +1450,7 @@ interface Pending {
 // A sidechain's transcript and, where it has one, its meta file, built and not yet written.
 function sidechainFiles(trajectory: TrajectoryWithSteps, dir: string, context: Context): Pending[] {
   const file = sidechainFile(trajectory, dir);
-  const rows = trajectoryRows(trajectory, context);
+  const { rows } = trajectoryRows(trajectory, context);
   const pending: Pending[] = [{ path: file, write: () => writeRows(file, rows) }];
   const meta = sidechainMeta(trajectory, context);
   if (meta === undefined) return pending;
@@ -1488,7 +1485,7 @@ export function mainFileRows(
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
-): StoreRow[] {
+): FileRows {
   return trajectoryRows(
     rootTrajectory(document.trajectory),
     mainContext(document, profile, target),
@@ -1526,7 +1523,7 @@ export async function writeSession(
   const context = mainContext(document, profile, target);
   const { sessionId } = context;
   const path = sessionPath(target.home, target.workspace, sessionId);
-  const rows = trajectoryRows(main, context);
+  const { rows } = trajectoryRows(main, context);
   const pending: Pending[] = [{ path, write: () => writeRows(path, rows) }];
   const sidechainDir = join(dirname(path), sessionId);
   for (const trajectory of document.trajectory.trajectories) {

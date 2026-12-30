@@ -48,7 +48,9 @@ import {
   OWN_ROWS_HOME,
   OWN_ROWS_SESSION,
   oneBlockResponses,
+  PER_TURN_CONTROL_SESSION,
   profile,
+  profileWithControl,
   rowsOf,
   SESSION_ID,
   SEVERAL_BLOCK_HOME,
@@ -1930,6 +1932,36 @@ test("to(from(s)) of the trailing-text home writes the response's rows back in b
     );
     const back = await readSession(written.paths[0] ?? "");
     expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
+  });
+});
+
+// The harness's own request index spans the control blob and the sent-once form (GAPS per-turn-control,
+// pruned-requests, batching-reminder): under a profile whose body carries the control the writer answers for every
+// hash and the file comes back byte for byte; under one without it the control blob is unanswered and the index
+// goes, so the control's form is what keeps it.
+test("to(from(s)) of the per-turn-control home writes the file byte for byte under a profile carrying the control, its request index whole, and loses the index under one without", async () => {
+  const read = await readSession(PER_TURN_CONTROL_SESSION);
+  const source = await rowsOf<Row>(PER_TURN_CONTROL_SESSION);
+  const indexed = source.filter((row) => row.type === "api-request").length;
+  expect(indexed).toBeGreaterThan(0);
+  await withScratch(async (home) => {
+    const written = await writeChecked(read, profileWithControl({ effort: "medium" }), {
+      home,
+      workspace: WORKSPACE,
+    });
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(
+      readFileSync(PER_TURN_CONTROL_SESSION, "utf8"),
+    );
+    const back = await readSession(written.paths[0] ?? "");
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
+
+    const plain = await writeChecked(read, profile(), {
+      home: join(home, "plain"),
+      workspace: WORKSPACE,
+    });
+    const rows = await rowsOf<Row>(plain.paths[0] ?? "");
+    expect(rows.filter((row) => row.type === "api-request")).toHaveLength(0);
+    expect(rows).toHaveLength(source.length - indexed);
   });
 });
 

@@ -24,8 +24,7 @@
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { difference, union, uniq, uniqBy } from "es-toolkit";
-import type { Blobs } from "../../../atif/document/blobs.ts";
-import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
+import { rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   OutputContentPart,
   Step,
@@ -60,7 +59,7 @@ import {
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
-import { mainFileRows, responseRowTemplates } from "../session/write.ts";
+import { mainFileRows } from "../session/write.ts";
 import { responseBlocks } from "../store/parts.ts";
 import {
   recordOf,
@@ -101,15 +100,19 @@ import {
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
   attachmentOf,
+  CONTROL_KEY,
   type ComposedMessage,
   composeMessages,
   inRowOrder,
   isPersonsTurn,
   type Layout,
   layoutOf,
+  type StepEfforts,
   SYSTEM_ROLE,
   type TurnAttachment,
+  type TurnControls,
   type TurnItems,
+  turnControlOf,
   type WireMessage,
 } from "./wire.ts";
 
@@ -120,18 +123,15 @@ const MEMORY_OPENING = "<system-reminder>\nAuto-memory is shown below.";
 
 // The kinds of the blocks the derive puts in: the two reminders it regenerates, by the attachment kind the reader
 // gives their rows, any other reminder cloned from the probe's opening, the system-side pieces, the two the
-// harness adds by the model (the token budget, the task reminder), by their attachment kinds, the per-turn
-// control's own message, by its key, and the prompt block a resume replays from the session's snapshot row, by
-// that row's attachment kind.
+// harness adds by the model (the token budget, the task reminder), by their attachment kinds, and the prompt block
+// a resume replays from the session's snapshot row, by that row's attachment kind.
 const INSTRUCTIONS_KIND = "instructions";
 const MEMORY_KIND = "memory";
 const REMINDER_KIND = "reminder";
 const SYSTEM_TURN_KIND = "system-turn";
 const BUDGET_KIND = "total_tokens_reminder";
 const TASK_KIND = "task_reminder";
-const CONTROL_KIND = "output-config";
 const SNAPSHOT_KIND = "prompt_snapshot";
-
 // The blocks a resume adds for a placement that changed since the rows were written (GAPS `resume-announcements`),
 // by what each announces, and the rows it reads them against, by the harness's attachment kinds.
 const ENVIRONMENT_UPDATE_KIND = "environment-update";
@@ -140,14 +140,10 @@ const REREAD_KIND = "instructions-reread";
 const ENVIRONMENT_ROW_KIND = "environment";
 const DATE_ROW_KIND = "date";
 const INSTRUCTIONS_ROW_KIND = "instructions";
-
 // The tool the harness lists to keep deferred loading on, which it adds beside the tools a snapshot row names.
 const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
 const RECORD_KIND = "deferred_tools_record";
 const TOOL_REFERENCE = "tool_reference";
-
-// The per-turn control's key on the system message after a user message whose turn's effort differs from the turn's before, the first's always, under the 5-5 strings and fable.
-const CONTROL_KEY = "output_config";
 
 // The system-side pieces the harness opens a session with, by their openings: the context pieces, which it writes
 // at a session's first turn and again after a compaction of its own; the token budget, which some models draw with
@@ -1450,12 +1446,17 @@ function withoutCache(block: Block): Block {
 }
 
 // The harness marks the last block of the last message as the cache breakpoint before a compaction prompt is
-// added, so the mark stays on the message before the one the prompt joined; the derive marks nothing earlier.
+// added, so the mark stays on the message before the one the prompt joined; the derive marks nothing earlier. A
+// message with no blocks (the inserted per-turn control's) carries no mark, so the one before it takes it.
 function withBreakpoint(messages: readonly ComposedMessage[], at: number): ComposedMessage[] {
+  const marked = messages.findLastIndex(
+    (message, index) => index <= at && message.content.length > 0,
+  );
+
   return messages.map((message, index) => {
     const blocks = message.content.map(withoutCache);
     const last = blocks.at(-1);
-    if (index !== at || last === undefined) return { ...message, content: blocks };
+    if (index !== marked || last === undefined) return { ...message, content: blocks };
 
     return { ...message, content: [...blocks.slice(0, -1), withCache(last)] };
   });
@@ -1470,120 +1471,10 @@ function turnMessageIndex(messages: readonly ComposedMessage[]): number {
   );
 }
 
-/** A composed message as it goes out: with the per-turn control the harness puts on a system message where a turn's effort begins or changes, where its profile shows one. */
-interface SentMessage extends ComposedMessage {
-  readonly control?: JsonValue;
-}
-
-// The per-turn control as the profile's cloned body shows it on its own second message, where that one is a system
-// message carrying the key as an object (`effort` inside, measured); none otherwise, and then the derive adds nothing.
-function turnControlOf(body: JsonObject): JsonObject | undefined {
-  const second = Array.isArray(body.messages) ? body.messages[1] : undefined;
-  const control =
-    isJsonObject(second) && second.role === SYSTEM_ROLE ? second[CONTROL_KEY] : undefined;
-
-  return isJsonObject(control) ? control : undefined;
-}
-
-/** The `perTurnEffort` the written rows of each step would carry, one entry per step in trajectory order, the last row's where several, resolved once (a response's blocks are rendered to plan its rows); none for a step that writes no response row. */
-type StepEfforts = readonly (string | undefined)[];
-
-// The effort of every step's written rows, read off the writer's own plan once, as the launcher reads the file.
-function stepEffortsOf(main: TrajectoryWithSteps, profile: Profile, blobs: Blobs): StepEfforts {
-  return main.steps.map((step) => lastPerTurnEffort(responseRowTemplates(step, profile, blobs)));
-}
-
-// A response's stored `perTurnEffort`, off the rows the step the message renders would be written with: the field
-// the harness reads a turn's effort back from (hand-authored sessions at xhigh under the fence's high drew it at the
-// first system message; a session with the field only on the request index drew nothing); none for a response the
-// derive puts in or rows without it.
-function storedEffort(
-  main: TrajectoryWithSteps,
-  origin: Origin,
-  efforts: StepEfforts,
-): string | undefined {
-  if (!("step" in origin)) return undefined;
-
-  return efforts[origin.step - stepIdAt(main, 0)];
-}
-
-// The effort of the turn the user message at `at` opens: its response's stored one, where a stored response is the
-// next message past a system message, else `fallback`: the session's own setting (the new turn's, and a turn whose
-// rows carry none), the profile's where the session has none.
-function turnEffortAt(
-  messages: readonly ComposedMessage[],
-  at: number,
-  main: TrajectoryWithSteps,
-  efforts: StepEfforts,
-  fallback: JsonValue | undefined,
-): JsonValue | undefined {
-  let next = at + 1;
-  while (messages[next]?.role === SYSTEM_ROLE) next += 1;
-  const response = messages[next];
-  const stored =
-    response?.role === "assistant" ? storedEffort(main, response.origin, efforts) : undefined;
-
-  return stored ?? fallback;
-}
-
-function controlMessage(control: JsonObject): SentMessage {
-  return {
-    role: SYSTEM_ROLE,
-    content: [],
-    control,
-    origin: injected(CONTROL_KIND),
-    blockOrigins: [],
-  };
-}
-
-// The harness puts the control, the profile's with the turn's effort, on the system message right after the first
-// message and after any later user message whose turn's effort differs from the turn's before; where none follows
-// (a history verbatim wrote, the summary after the harness's own compaction, a prompt a response follows at once) a
-// system message with no content stands there to carry it, which neither body the profile keeps shows and every
-// live check did. The breakpoint is placed before, so it never lands on a message with no blocks.
-function withTurnControls(
-  messages: readonly ComposedMessage[],
-  control: JsonObject | undefined,
-  main: TrajectoryWithSteps,
-  efforts: StepEfforts,
-  fallback: JsonValue | undefined,
-): readonly SentMessage[] {
-  if (control === undefined) return messages;
-
-  const sent: SentMessage[] = [];
-  let placed = false;
-  let previous: JsonValue | undefined;
-  let pending: JsonObject | undefined;
-  for (const [at, message] of messages.entries()) {
-    if (pending !== undefined && message.role === SYSTEM_ROLE) {
-      sent.push({ ...message, control: pending });
-      pending = undefined;
-      continue;
-    }
-    if (pending !== undefined) {
-      sent.push(controlMessage(pending));
-      pending = undefined;
-    }
-
-    sent.push(message);
-    if (message.role !== "user") continue;
-
-    const effort = turnEffortAt(messages, at, main, efforts, fallback);
-    if (placed && effort === previous) continue;
-
-    placed = true;
-    previous = effort;
-    pending = { ...control, ...(effort === undefined ? {} : { effort }) };
-  }
-  if (pending !== undefined) sent.push(controlMessage(pending));
-
-  return sent;
-}
-
 // A user or system message of one plain text block goes out as a string; a block that carries anything else (a
 // cache mark, a citation) and every response keep the list form, as every request of the probe showed; the
 // per-turn control goes out as the message's own key.
-function asSent(message: SentMessage): JsonObject {
+function asSent(message: ComposedMessage): JsonObject {
   const [block] = message.content;
   const plain =
     message.role !== "assistant" &&
@@ -1794,7 +1685,7 @@ export function deriveRequest(
   }
 
   const written = mainFileRows(document, profile, placement);
-  const answers = firstAnswers(written);
+  const answers = firstAnswers(written.rows);
 
   const settings = requestSettings(placement);
   if (settings.betasOff !== undefined) {
@@ -1833,8 +1724,10 @@ export function deriveRequest(
     settings,
   };
   const control = turnControlOf(body);
-  const efforts = stepEffortsOf(main, profile, document.blobs);
-  const effort = effectiveEffort(settings, efforts, lastPerTurnEffort(written), body, control);
+  const { efforts } = written;
+  const effort = effectiveEffort(settings, efforts, lastPerTurnEffort(written.rows), body, control);
+  const controls: TurnControls | undefined =
+    control === undefined ? undefined : { control, efforts, fallback: effort.fallback };
   // The body's own control follows the new turn's effort (a session at xhigh under the fence's high drew xhigh
   // there); the clone's stands where neither the session nor a settings file names one.
   const own: JsonObject =
@@ -1854,14 +1747,9 @@ export function deriveRequest(
     available,
     (history) => turnItemsOf(inputs, history.prompts),
     answers,
+    controls,
   );
-  const messages = withTurnControls(
-    withTurnBreakpoint(composition.messages, turn),
-    control,
-    main,
-    efforts,
-    effort.fallback,
-  );
+  const messages = withTurnBreakpoint(composition.messages, turn);
   const system = withPrompt(withBillingSuffix(shaped.system, composition.firstText), snapshot);
   const wire: JsonObject = {
     ...shaped,
