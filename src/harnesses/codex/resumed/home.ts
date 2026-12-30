@@ -3,8 +3,9 @@
 // (`laidConfig` in launch.ts: the model, the provider, web search off, the recorder as the endpoint, analytics
 // off), so one of its own keys a resumed home sets to another value is a configuration no fenced run measured;
 // the keys that reach no request stay behind (GAPS `request-settings`). And the dynamic tools a thread restores
-// (`latest_dynamic_tools`), a catalog of the client's that the profile never declared. Each is named for the
-// refusal, on every turn.
+// (`latest_dynamic_tools`), a catalog of the client's that the profile never declared, and the capability roots
+// it restores, which can change the skills catalog Codex renders where the derivation renders a notice. Each is
+// named for the refusal, on every turn.
 import { isDeepStrictEqual } from "node:util";
 import { isPlainObject, pick } from "es-toolkit";
 import { stringify as stringifyToml } from "smol-toml";
@@ -230,5 +231,26 @@ export function refuseRestoredTools(restored: RestoredTools | undefined): void {
 
   throw new Error(
     `the thread restores ${restored.tools.length} dynamic tool(s) from ${restored.source} (\`latest_dynamic_tools\`), which the profile's catalog never declared, so the derivation cannot tell what Codex declares, defers or withdraws; use --live`,
+  );
+}
+
+/**
+ * Stops a turn whose thread restores selected capability roots, which can change the selected-environment skills
+ * catalog Codex renders.
+ *
+ * @throws {Error} naming the field and how many roots it holds
+ */
+// Codex restores the roots `session_meta.selected_capability_roots` names (`get_selected_capability_roots` in
+// `history/src/lib.rs`, read at the thread's start in `session/mod.rs`) and discovers skills under those of the
+// turn's environments (`session/mcp.rs`, `ext/skills/src/provider/executor.rs`), which the selected-environment
+// skills section then lists where a thread with none draws the update the derivation renders (GAPS
+// `skills-update`); what the section renders for a thread with roots is unmeasured.
+export function refuseSelectedRoots(kept: ReturnType<typeof keptExtension>): void {
+  const meta = kept?.rollout.meta.payload as unknown as JsonObject | undefined;
+  const roots = meta === undefined ? undefined : ownValue(meta, "selected_capability_roots");
+  if (!Array.isArray(roots) || roots.length === 0) return;
+
+  throw new Error(
+    `session_meta.selected_capability_roots names ${roots.length} root(s), which can change the selected-environment skills catalog Codex renders where the derivation renders the update; no fenced run measured one, so use --live`,
   );
 }

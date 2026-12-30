@@ -42,13 +42,17 @@ const ENVIRONMENT_LINE = (tag: string): RegExp => new RegExp(`\\n *<${tag}>[^<]*
 
 const ENVIRONMENT_TIME_UNAVAILABLE = '<current_date status="unavailable" />';
 
-// The notices the two skills sections send in place of a listing when the listing is switched off
-// (`HIDDEN_HOST_SKILLS_BODY`, `HIDDEN_EXECUTOR_SKILLS_BODY` in `ext/skills/src/world_state.rs`, each under the
-// skills tags), the host's where its listing stood, the selected environment's after the tools block (its section
-// is an extension's, registered after the built-in sections; measured in both places).
+// The notices the two skills sections send in place of a listing (`ext/skills/src/world_state.rs`, each under the
+// skills tags): with the listing switched off the hidden notices (`HIDDEN_HOST_SKILLS_BODY`,
+// `HIDDEN_EXECUTOR_SKILLS_BODY`), the host's where its listing stood, the selected environment's after the tools
+// block (its section is an extension's, registered after the built-in sections; measured in both places); with
+// it on, the selected environment's, which lists nothing in the local CLI, says so (`NO_EXECUTOR_SKILLS_BODY`;
+// measured on a fresh thread the writer wrote).
 const HIDDEN_HOST_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Host skills update\nHost skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
 
 const HIDDEN_SELECTED_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Skills update\nSelected-environment skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
+
+const NO_SELECTED_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Skills update\nNo selected-environment skills are currently available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
 
 // Where each of the catalog's text updates goes (`top_level_tools.rs`): the hint a prefix item and the notice a
 // standalone fragment, each a message of its own; the namespace instructions a mergeable developer fragment.
@@ -285,11 +289,12 @@ export function environmentDelta(
   return LOCAL_TRIGGERS.some(moved) ? block : withoutLines(block, LOCAL_TRIGGERS);
 }
 
-// Whether a skills section's stored snapshot already holds the listing hidden with no body, the state this turn
-// would write again, which sends nothing (`skills_world_state_section`: the previous body and switch equal).
-function hiddenAlready(snapshot: JsonObject): boolean {
+// Whether a skills section's stored snapshot already holds no body under the listing switch as it stands, the
+// state this turn would write again, which sends nothing (`skills_world_state_section` and the selected
+// environment's: the previous body and switch equal).
+function standsAlready(snapshot: JsonObject, listing: boolean): boolean {
   return (
-    snapshot.includeInstructions === false &&
+    snapshot.includeInstructions === listing &&
     (snapshot.body === undefined || snapshot.body === null)
   );
 }
@@ -307,7 +312,7 @@ export function hostSkillsBlock(
 ): Block[] {
   const snapshot = isJsonObject(stored?.host_skills) ? stored.host_skills : undefined;
   if (listing === undefined) {
-    return snapshot !== undefined && !hiddenAlready(snapshot)
+    return snapshot !== undefined && !standsAlready(snapshot, false)
       ? [{ kind: "skills_instructions", text: HIDDEN_HOST_SKILLS }]
       : [];
   }
@@ -330,21 +335,26 @@ function isSkillsListing(text: string): boolean {
 }
 
 /**
- * The selected environment's skills notice a turn with a turn reference sends with `skills.include_instructions`
- * off, after the tools block: where the section's stored snapshot is known and not already hidden, or where no
- * snapshot is stored and the history retains a skills listing (Unknown, `render_history_diff`); nothing where the
- * section is absent, as every section of a window opened anew is (`render_full`) (measured: the notice after the
- * tools block on a written thread knowing the section alone).
+ * The selected environment's skills notice a turn with a turn reference sends after the tools block: the
+ * unavailable notice under `listing` (`skills.include_instructions` on, the section listing nothing in the local
+ * CLI), the hidden one without it; where the section's stored snapshot is known and does not already hold that
+ * state, or where no snapshot is stored and the history retains a skills listing (Unknown, `render_history_diff`);
+ * nothing where the section is absent, as every section of a window opened anew is (`render_full`). Measured:
+ * each notice after the tools block, the hidden one on a written thread knowing the section alone, the unavailable
+ * one on a fresh thread the writer wrote, the listed skill's file absent from the placement and present alike.
  */
 export function selectedSkillsNotice(
   stored: JsonObject | undefined,
   history: readonly OriginatedItem[],
+  listing: boolean,
 ): Block | undefined {
-  const snapshot = isJsonObject(stored?.skills) ? stored.skills : undefined;
+  // A stored value of any shape is a known section (`previous.section(id)`); only an object can stand.
+  const section = stored?.skills;
   const known =
-    snapshot === undefined
+    section === undefined
       ? retainsFragment(history, "developer", isSkillsListing)
-      : !hiddenAlready(snapshot);
+      : !(isJsonObject(section) && standsAlready(section, listing));
+  if (!known) return undefined;
 
-  return known ? { kind: "selected_skills", text: HIDDEN_SELECTED_SKILLS } : undefined;
+  return { kind: "selected_skills", text: listing ? NO_SELECTED_SKILLS : HIDDEN_SELECTED_SKILLS };
 }

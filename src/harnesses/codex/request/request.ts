@@ -89,6 +89,7 @@ import {
   laidTable,
   refuseHomeDifference,
   refuseRestoredTools,
+  refuseSelectedRoots,
   restoredDynamicTools,
 } from "../resumed/home.ts";
 import { replayOf } from "../resumed/laid.ts";
@@ -1120,8 +1121,9 @@ function deltaBlocks(
       environment === undefined ? undefined : { kind: "environment_context", text: environment },
     tools: toolsDelta(stored, profile),
     // A window opened anew renders the full context, every section absent, so no notice (`render_full`).
-    selectedSkills:
-      configured.skillsListing || opened ? undefined : selectedSkillsNotice(stored, history),
+    selectedSkills: opened
+      ? undefined
+      : selectedSkillsNotice(stored, history, configured.skillsListing),
     sessions: opened ? undefined : sessionsBlock(history, profile),
   };
 }
@@ -1485,7 +1487,8 @@ function laidProvider(trajectory: TrajectoryWithSteps): string {
 }
 
 // What the resumed home and thread bring that the fence's never did stops every turn kind, a compaction too: the
-// dynamic tools the thread restores, and one of the launcher's own config.toml keys set away from the laid value.
+// dynamic tools and the capability roots the thread restores, and one of the launcher's own config.toml keys set
+// away from the laid value.
 function refuseUnmeasuredResume(
   trajectory: TrajectoryWithSteps,
   kept: ReturnType<typeof keptExtension>,
@@ -1496,6 +1499,7 @@ function refuseUnmeasuredResume(
   refuseRestoredTools(
     restoredDynamicTools(trajectory.steps, kept, profile, trajectory.trajectory_id),
   );
+  refuseSelectedRoots(kept);
   // The thread records a provider where the trajectory names one (the writer puts it in the header of the rollout
   // it produces) or where the kept rollout names one as Codex's startup backfill reads it (`providerOf`: the
   // header's, displaced by each decodable settings event's).

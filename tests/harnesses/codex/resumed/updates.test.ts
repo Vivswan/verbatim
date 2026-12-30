@@ -2,7 +2,8 @@
 // in `context_manager/updates.rs`), each placement pinned on its own: an item of its own closes the run before
 // it, a standalone block is a message of its own, mergeable blocks share one run under their role and a new role
 // opens a new run; and the catalog's updates placed under theirs, the declaration update under a fresh `at_` id,
-// refused whole under the built-in provider's shape, whose passthrough on them no probe has measured.
+// refused whole under the built-in provider's shape, whose passthrough on them no probe has measured; and the
+// selected-environment skills notice drawn as Codex's section draws it against the stored world and the history.
 import { expect, test } from "bun:test";
 import type {
   Minted,
@@ -13,6 +14,7 @@ import {
   type ContextUpdate,
   catalogContext,
   mergeUpdates,
+  selectedSkillsNotice,
 } from "../../../../src/harnesses/codex/resumed/updates.ts";
 import { isUuid } from "../request/helpers.ts";
 
@@ -122,3 +124,136 @@ test("the hint and the notice stand alone, the namespace instructions join the d
     "under the built-in provider",
   );
 });
+
+// The developer message the legacy matcher reads: a text part opening and closing on the skills markers, the
+// listing's content aside; a user message, or a text under other markers, is no listing to it.
+const listing = (role: "developer" | "user", text: string): OriginatedItem => ({
+  item: { type: "message", id: "msg_1", role, content: [{ type: "input_text", text }] },
+  origin: { from: "step", step: 1 },
+  parts: [],
+  baseFragment: false,
+});
+const SKILLS_TEXT =
+  "<skills_instructions>\n## Skills\n### Available skills\n- greet: (file: r0/greet/SKILL.md)\n</skills_instructions>";
+const HIDDEN: Block = {
+  kind: "selected_skills",
+  text: "<skills_instructions>\n## Skills update\nSelected-environment skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n</skills_instructions>",
+};
+const UPDATE: Block = {
+  kind: "selected_skills",
+  text: "<skills_instructions>\n## Skills update\nNo selected-environment skills are currently available.\n</skills_instructions>",
+};
+
+// `executor_skills_world_state_section` (`ext/skills/src/world_state.rs`) under `render_history_diff`
+// (`context/world_state/mod.rs`): a stored section is known and stands while its body is none under included
+// instructions; with none stored, a developer `<skills_instructions>` text in the history makes the previous state
+// unknown and draws the update, no such text makes it absent; with the listing switched off the hidden notice
+// stands in the same places. The bodies and the markers are the source's constants; the text is trimmed as Rust trims it (the
+// Unicode White_Space property, U+0085 in it and U+FEFF not) and matched case kept.
+test.each([
+  [
+    "no stored section, a listing in the history",
+    undefined,
+    [listing("developer", SKILLS_TEXT)],
+    true,
+    UPDATE,
+  ],
+  [
+    "no stored section, the listing under a user role",
+    undefined,
+    [listing("user", SKILLS_TEXT)],
+    true,
+    undefined,
+  ],
+  [
+    "no stored section, the tags in upper case",
+    undefined,
+    [listing("developer", SKILLS_TEXT.toUpperCase())],
+    true,
+    undefined,
+  ],
+  [
+    "no stored section, the listing under surrounding whitespace",
+    undefined,
+    [listing("developer", `\n ${SKILLS_TEXT} \n`)],
+    true,
+    UPDATE,
+  ],
+  [
+    "no stored section, a next-line control after the closing tag, which Rust trims",
+    undefined,
+    [listing("developer", `${SKILLS_TEXT}\u0085`)],
+    true,
+    UPDATE,
+  ],
+  [
+    "no stored section, a byte order mark before the opening tag, which Rust keeps",
+    undefined,
+    [listing("developer", `\uFEFF${SKILLS_TEXT}`)],
+    true,
+    undefined,
+  ],
+  [
+    "no stored section, another developer text",
+    undefined,
+    [listing("developer", "<tools>\nnone\n</tools>")],
+    true,
+    undefined,
+  ],
+  ["a stored world without the section", {}, [listing("developer", SKILLS_TEXT)], true, UPDATE],
+  [
+    "a stored section without a body, instructions included",
+    { skills: { includeInstructions: true } },
+    [listing("developer", SKILLS_TEXT)],
+    true,
+    undefined,
+  ],
+  [
+    "a stored section with a null body",
+    { skills: { body: null, includeInstructions: true, lastAvailableFingerprint: null } },
+    [],
+    true,
+    undefined,
+  ],
+  [
+    "a stored section with its instructions off",
+    { skills: { includeInstructions: false } },
+    [],
+    true,
+    UPDATE,
+  ],
+  [
+    "a stored section with a body",
+    { skills: { body: "listed", includeInstructions: true } },
+    [],
+    true,
+    UPDATE,
+  ],
+  ["a stored section of another shape", { skills: null }, [], true, UPDATE],
+  [
+    "the listing switched off, a stored section hidden already",
+    { skills: { includeInstructions: false } },
+    [],
+    false,
+    undefined,
+  ],
+  [
+    "the listing switched off, a stored section listing nothing under the switch on",
+    { skills: { includeInstructions: true } },
+    [],
+    false,
+    HIDDEN,
+  ],
+  [
+    "the listing switched off, no stored section, a listing in the history",
+    undefined,
+    [listing("developer", SKILLS_TEXT)],
+    false,
+    HIDDEN,
+  ],
+] as const)(
+  "the selected-environment skills update: %s",
+  (_name, stored, history, listing, expected) => {
+    expect(selectedSkillsNotice(stored, history, listing)).toEqual(expected);
+  },
+);

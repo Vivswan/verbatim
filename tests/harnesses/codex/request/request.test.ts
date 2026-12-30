@@ -13,9 +13,16 @@ import { dirname, join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { v5, validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import {
+  type ContentPart,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
-import type { StepExtension } from "../../../../src/harnesses/codex/harness/records.ts";
+import type {
+  InjectedKind,
+  StepExtension,
+} from "../../../../src/harnesses/codex/harness/records.ts";
 import {
   deriveRequest,
   slotSite,
@@ -84,6 +91,40 @@ const TOOLS_BLOCK =
   "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n- message_user: Ask the user questions.\n</tools>";
 const SKILLS_INTRO =
   "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";
+
+// The update Codex's selected-environment skills section draws where it has nothing to list (`NO_EXECUTOR_SKILLS_BODY`).
+const SKILLS_UPDATE =
+  "<skills_instructions>\n## Skills update\nNo selected-environment skills are currently available.\n</skills_instructions>";
+const GREET_LISTING =
+  "<skills_instructions>\n## Skills\n### Skill roots\n- `r0` = `/home/example/project/.agents/skills`\n### Available skills\n- greet: (file: r0/greet/SKILL.md)\n</skills_instructions>";
+const GREET_SKILL = "---\nname: greet\ndescription: Greets the person by name.\n---\nSay hello.\n";
+
+/** A text part the harness put in, marked with its block's kind as the reader marks one. */
+function injected(text: string, kind: InjectedKind): ContentPart {
+  return {
+    type: "text",
+    text,
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind } } },
+  };
+}
+
+/** A history opening on a stored skills listing: the harness's developer step, a question, an answer. */
+function listingHistory(): Step[] {
+  return [
+    {
+      source: "system",
+      content: [
+        injected(GREET_LISTING, "skills_instructions"),
+        injected(
+          "<permissions instructions>\nApproval policy is currently never.\n</permissions instructions>",
+          "permissions_instructions",
+        ),
+      ],
+    },
+    { source: "user", content: [{ type: "text", text: "Say hello." }] },
+    { source: "agent", content: [{ type: "text", text: "Hello from the model." }] },
+  ];
+}
 
 function heads(request: ReturnType<typeof deriveRequest>): string[] {
   return inputOf(request).map((item) => firstText(item)?.slice(0, 20) ?? "");
@@ -561,6 +602,126 @@ test("a trajectory no Codex session wrote gets every block Codex injects at the 
     prompt_cache_key: FRESH_THREAD,
     client_metadata: { thread_id: FRESH_THREAD, session_id: FRESH_THREAD },
   });
+});
+
+// Codex's selected-environment skills section (`executor_skills_world_state_section`, `ext/skills/src/world_state.rs`)
+// lists nothing in the local CLI. With no stored `skills` section, its legacy matcher reads a developer
+// `<skills_instructions>` text in the history as a listing it can no longer compare and draws the update
+// (`render_history_diff`); a stored section without a body under included instructions, a history without such a
+// text, and a window opened anew (the full render compares nothing) draw none. The extension sections render
+// after the deferred namespaces, so the update follows that block, after the environment where that stands in its
+// place. Measured on a fresh thread `to` wrote: the update was the live body's one difference, the listed skill's
+// file absent from the placement and present alike, so the placement plays no part.
+test("a skills listing in the history with no stored skills section draws the no-selected-skills update after the namespaces, whatever the placement holds; no listing, a standing stored section, or a window opened anew draws none", async () => {
+  const items = (document: SessionDocument, profile: Profile, placement = PLACEMENT) =>
+    inputOf(deriveRequest(document, profile, { type: "user", text: "Go on." }, placement, RECORDED))
+      .map((item) => [
+        item.role,
+        ...texts(item).map((text) => text.split("\n").slice(0, 2).join(" ")),
+      ])
+      .filter(([role]) => role !== "assistant");
+  const listed = withSteps(fresh(), listingHistory);
+
+  // The environment stands in its section's place on a turn that loads no AGENTS.md text, between the
+  // permissions and the deferred namespaces, so the update is an item of its own on the plain route and joins the
+  // namespaces block on the lite one.
+  expect(items(listed, PROFILE).slice(-5)).toEqual([
+    ["user", "Say hello."],
+    [
+      "developer",
+      "<skills_instructions> ## Skills",
+      "<permissions instructions> Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.",
+    ],
+    ["user", "<environment_context>   <cwd>/home/example/project</cwd>"],
+    ["developer", "<skills_instructions> ## Skills update"],
+    ["user", "Go on."],
+  ]);
+  expect(items(listed, PROFILE_LITE).slice(-3)).toEqual([
+    ["user", "<environment_context>   <cwd>/home/example/project</cwd>"],
+    ["developer", "<tools> Deferred tool namespaces:", "<skills_instructions> ## Skills update"],
+    ["user", "Go on."],
+  ]);
+  const plain = deriveRequest(
+    listed,
+    PROFILE,
+    { type: "user", text: "Go on." },
+    PLACEMENT,
+    RECORDED,
+  );
+  const update = inputOf(plain).at(-2);
+  expect(texts(update)).toEqual([SKILLS_UPDATE]);
+  expect(plain.messages?.at(-2)?.origin).toEqual({ from: "injected", kind: "selected_skills" });
+  expect(plain.messages?.at(-2)?.parts.map((part) => part.origin)).toEqual([
+    { from: "injected", kind: "selected_skills" },
+  ]);
+
+  // The listed skill's file in the placement lists it again and changes nothing of the update.
+  await withPlacement({ "home/skills/greet/SKILL.md": GREET_SKILL }, (laid) => {
+    const laidItems = items(listed, PROFILE, laid);
+
+    expect(laidItems.at(-4)?.[1]).toBe("<skills_instructions> ## Skills");
+    expect(
+      texts(
+        inputOf(
+          deriveRequest(listed, PROFILE, { type: "user", text: "Go on." }, laid, RECORDED),
+        ).at(-4),
+      )[0],
+    ).toContain("- greet: (file: r0/greet/SKILL.md)");
+    expect(laidItems.at(-2)).toEqual(["developer", "<skills_instructions> ## Skills update"]);
+  });
+
+  // No skills text in the history: nothing to read as a listing.
+  const unlisted = withSteps(fresh(), () => listingHistory().slice(1));
+  expect(
+    items(unlisted, PROFILE).some((item) =>
+      item.includes("<skills_instructions> ## Skills update"),
+    ),
+  ).toBe(false);
+
+  // A stored section standing without a body; the same section with its instructions off, or a body, or gone.
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const section = [...worldStatePath(document, true), "skills"];
+  const drawn = (edited: SessionDocument) =>
+    items(edited, PROFILE).some((item) => item.includes("<skills_instructions> ## Skills update"));
+  expect(drawn(planted(document, section, { includeInstructions: true }))).toBe(false);
+  expect(drawn(planted(document, section, { body: null, includeInstructions: true }))).toBe(false);
+  expect(drawn(planted(document, section, { includeInstructions: false }))).toBe(true);
+  expect(
+    drawn(planted(document, section, { body: "listed elsewhere", includeInstructions: true })),
+  ).toBe(true);
+  expect(drawn(without(document, section))).toBe(true);
+
+  // A history of a listing and an answer, no user turn: no turn reference, so the window opens anew.
+  const opened = withSteps(fresh(), () => [
+    listingHistory()[0] as Step,
+    listingHistory()[2] as Step,
+  ]);
+  expect(
+    items(opened, PROFILE_LITE).some((item) =>
+      item.includes("<skills_instructions> ## Skills update"),
+    ),
+  ).toBe(false);
+});
+
+// Codex restores the capability roots a session_meta names (`get_selected_capability_roots`, `history/src/lib.rs`)
+// and discovers skills under them (`ext/skills/src/provider/executor.rs`), which can change the selected-environment
+// skills catalog it renders where the derivation renders the update, so a thread naming any refuses by name; none,
+// or an empty list, derives.
+test("a session_meta naming selected capability roots refuses by name; an empty list derives", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const rootsPath = [...keptRollout(document).path, "meta", "payload", "selected_capability_roots"];
+  const root = {
+    id: "example-root",
+    location: { type: "environment", environmentId: "local", path: "/home/example/selected" },
+  };
+  const derive = (edited: SessionDocument) =>
+    deriveRequest(edited, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+
+  expect(() => derive(planted(document, rootsPath, [root]))).toThrow(
+    "session_meta.selected_capability_roots names 1 root(s), which can change the selected-environment skills catalog Codex renders where the derivation renders the update; no fenced run measured one, so use --live",
+  );
+  expect(() => derive(planted(document, rootsPath, [root, root]))).toThrow("names 2 root(s)");
+  expect(inputOf(derive(planted(document, rootsPath, [])))).toHaveLength(6);
 });
 
 test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {
@@ -1057,20 +1218,27 @@ test("after a kept compaction, input is the base item, the kept history, what ca
     PLACEMENT,
     RECORDED,
   );
-  expect(heads(unstored).slice(-4)).toEqual([
+  // The retained skills listing is one the selected-environment skills section can no longer compare, so its
+  // unavailable notice follows the environment.
+  expect(heads(unstored).slice(-5)).toEqual([
     "# AGENTS.md instruct",
     "<skills_instructions",
     "<environment_context",
+    "<skills_instructions",
     "Third question.",
   ]);
   expect(
     inputOf(unstored)
       .slice(7, -1)
-      .map((item) => texts(item).map((text) => text.split("\n")[0])),
+      .map((item) => texts(item).map((text) => text.split("\n").slice(0, 2).join(" "))),
   ).toEqual([
-    ["# AGENTS.md instructions"],
-    ["<skills_instructions>", "<permissions instructions>"],
-    ["<environment_context>"],
+    ["# AGENTS.md instructions "],
+    [
+      "<skills_instructions> ## Skills",
+      "<permissions instructions> Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.",
+    ],
+    ["<environment_context>   <cwd>/home/example/project</cwd>"],
+    ["<skills_instructions> ## Skills update"],
   ]);
 });
 
@@ -1087,6 +1255,8 @@ test("a compaction step the trajectory added, and an edited summary, are honoure
   const derived = (turned: SessionDocument) =>
     heads(deriveRequest(turned, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED));
 
+  // No world line follows the added compaction, so the retained skills listing draws the selected-environment
+  // skills notice behind the environment.
   expect(derived(added)).toEqual([
     "You are an example c",
     "<skills_instructions",
@@ -1098,6 +1268,7 @@ test("a compaction step the trajectory added, and an edited summary, are honoure
     "# AGENTS.md instruct",
     "<skills_instructions",
     "<environment_context",
+    "<skills_instructions",
     "Next.",
   ]);
   expect(derived(edited)[4]).toBe("New summary.");
