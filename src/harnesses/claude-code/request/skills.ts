@@ -7,6 +7,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
 import { isDirectorySync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
@@ -195,20 +196,21 @@ function probeSkillNames(): Set<string> {
 
 // An entry runs from its dash to the next dash: a description over several lines stays with its skill.
 function entriesOf(lines: readonly string[]): string[] {
-  const entries: string[] = [];
-  for (const line of lines) {
-    if (line.startsWith(ENTRY_PREFIX) || entries.length === 0) entries.push(line);
-    else entries[entries.length - 1] += `\n${line}`;
-  }
-
-  return entries;
+  return [...partitionWhen((line: string) => line.startsWith(ENTRY_PREFIX), lines)].map((entry) =>
+    entry.join("\n"),
+  );
 }
 
 /**
- * `text`, a system turn cloned from the profile, with its skill listing recomputed for `placement`; text without a
- * listing is returned as it is.
+ * `text`, a system turn cloned from the profile, with its skill listing recomputed for `placement`, the bundled
+ * entries named in `hidden` left out (the harness hides a bundled skill with the feature it documents); text without
+ * a listing is returned as it is.
  */
-export function withSkillListing(text: string, placement: Placement): string {
+export function withSkillListing(
+  text: string,
+  placement: Placement,
+  hidden: readonly string[] = [],
+): string {
   const start = text.indexOf(HEADER);
   if (start === -1) return text;
 
@@ -217,7 +219,11 @@ export function withSkillListing(text: string, placement: Placement): string {
   const count = lines.indexOf("");
   const section = count === -1 ? lines : lines.slice(0, count);
   const after = count === -1 ? "" : lines.slice(count + 1).join("\n");
-  const bundled = entriesOf(section).filter((entry) => !PROBE_SKILL_NAMES.has(nameOfEntry(entry)));
+  const bundled = entriesOf(section).filter((entry) => {
+    const name = nameOfEntry(entry);
+
+    return !PROBE_SKILL_NAMES.has(name) && !hidden.includes(name);
+  });
   const entries = [...placementSkills(placement).map(entryOf), ...bundled];
   const before = text.slice(0, start).replace(/\n\n$/, "");
   const listing = entries.length === 0 ? "" : `${HEADER}${SECTION_GAP}${entries.join("\n")}`;

@@ -59,16 +59,28 @@ export const PROFILE_ATTRIBUTION_LINES = {
   pr: "Generated with Example Code",
 } as const;
 
+/** The fields the harness writes on its own attribution row beside the lines; `sendUserFileHint` false is what holds the reminder back on resume (GAPS `listings`). */
+export const ATTRIBUTION_ROW_FIELDS = {
+  sendUserFileHint: false,
+  managedCommit: false,
+  managedPr: false,
+} as const;
+
 /**
  * The attachments of the rows the harness writes when it lists the deferred tools, the agents, and the skills and
- * sends the attribution reminder, hand-authored for the fixture profile's listings and lines: a session carrying
- * them announces none of the four on resume.
+ * sends the attribution reminder, hand-authored for the fixture profile's listings and lines in the harness's own
+ * shape: a session carrying them announces none of the four on resume.
  */
 export const LISTING_ATTACHMENTS: readonly JsonObject[] = [
   { type: "deferred_tools_delta", addedNames: ["WebFetch"], removedNames: [] },
   { type: "agent_listing_delta", addedTypes: ["general-purpose"], removedTypes: [] },
   { type: "skill_listing", content: "- greet: Greets the probe" },
-  { type: "remote_session_change", url: null, ...PROFILE_ATTRIBUTION_LINES },
+  {
+    type: "remote_session_change",
+    url: null,
+    ...PROFILE_ATTRIBUTION_LINES,
+    ...ATTRIBUTION_ROW_FIELDS,
+  },
 ];
 
 /** The row the harness keeps of the attribution it sent, the last of `LISTING_ATTACHMENTS`, so a resume under the fixture profile announces no attribution. */
@@ -916,14 +928,21 @@ export function withRowsBeforeCompaction(
 
 /**
  * The rows the harness writes when it lists the agents and the skills and sends the attribution reminder,
- * hand-authored for a session under its own string, whose commit line is `commit`; the agents row lists the fixture
- * profile's one type and `moreTypes` after it; the deferred and note rows are each test's own.
+ * hand-authored for a session under its own string, whose commit line is `commit`, the attribution row in the
+ * harness's own shape; the agents row lists the fixture profile's one type and `moreTypes` after it; the deferred
+ * and note rows are each test's own.
  */
 export function listingRows(commit: string, moreTypes: readonly string[] = []): JsonObject[] {
   return [
     { type: "agent_listing_delta", addedTypes: ["Explore", ...moreTypes], removedTypes: [] },
     { type: "skill_listing", content: "- dataviz: Charts" },
-    { type: "remote_session_change", url: null, commit, pr: PROFILE_ATTRIBUTION_LINES.pr },
+    {
+      type: "remote_session_change",
+      url: null,
+      commit,
+      pr: PROFILE_ATTRIBUTION_LINES.pr,
+      ...ATTRIBUTION_ROW_FIELDS,
+    },
   ];
 }
 

@@ -75,6 +75,12 @@ import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
 import {
+  ATTRIBUTION_WITHDRAWN,
+  type AttributionAnnouncement,
+  type AttributionState,
+  attributionAnnouncement,
+  attributionReminder,
+  attributionStateUnder,
   dateChangedText,
   type EnvironmentChange,
   environmentChange,
@@ -89,6 +95,7 @@ import {
   unwrapped,
   unwrappedRun,
   type Values,
+  withAttribution,
   withDirectories,
 } from "./blocks.ts";
 import {
@@ -220,12 +227,6 @@ const AGENT_DELTA_KIND = "agent_listing_delta";
 const SKILL_LISTING_KIND = "skill_listing";
 const ATTRIBUTION_ROW_KIND = "remote_session_change";
 
-// The attribution reminder among the opening's user-side blocks, and the headings its two lines follow, which the
-// attribution row records as `commit` and `pr`.
-const ATTRIBUTION_OPENING = "<system-reminder>\nAttribution for git commits";
-const COMMIT_LINE_HEADING = "- End git commit messages with:";
-const PR_LINE_HEADING = "- End pull request descriptions with:";
-
 // The withdrawal of a listed deferred tool or agent type the placement lacks (GAPS `listing-withdrawal`), byte for
 // byte as fenced resumes of 2.1.353 drew it under fable, sonnet-5-5, and sonnet-4-5: a text each, the names in
 // code-unit order, the agent types as entries, each closed by the ambient note after a blank line. An MCP name
@@ -242,6 +243,11 @@ const AMBIENT_NOTE =
 // The tool whose schema loses its `effort` parameter under the effort variable, and that parameter.
 const AGENT_TOOL = "Agent";
 const EFFORT_PARAMETER = "effort";
+
+// What `enableWorkflows` false takes out (GAPS `settings-files`): the Workflow tool where the harness opens or
+// reopens a session (a continued one keeps it), and the bundled skill documenting it from every listing sent.
+const WORKFLOW_TOOL = "Workflow";
+const WORKFLOW_SKILL = "workflow-authoring";
 
 // The tools whose bare deny rule does more or less than remove the tool, so the derive refuses them (GAPS
 // `settings-files`): Read took the CLAUDE.md reminder with it in the one capture; ToolSearch's removal loads the MCP
@@ -273,9 +279,10 @@ interface SystemPiece {
   readonly text: string;
 }
 
-/** What a turn's items are composed from: the turn, the document and its main trajectory, the profile's bodies, the opening's pieces with the deferred listing the settings leave, the placement, and the settings read from it. */
+/** What a turn's items are composed from: the turn, how the harness meets it, the document and its main trajectory, the profile's bodies, the opening's pieces with the deferred listing the settings leave, the placement, and the settings read from it. */
 interface TurnInputs {
   readonly turn: Turn;
+  readonly situation: Situation;
   readonly model: string;
   readonly document: SessionDocument;
   readonly trajectory: TrajectoryWithSteps;
@@ -321,12 +328,6 @@ interface Snapshot {
 /** A tool definition the derive can place: an object with a name. */
 type NamedTool = JsonObject & { readonly name: string };
 
-/** The lines a string's attribution reminder asks for, each the line after its heading, which the attribution row records as `commit` and `pr`. */
-interface AttributionLines {
-  readonly commit: string;
-  readonly pr: string;
-}
-
 /**
  * What a continuing turn announces of the context its rows have not (GAPS `model-switch`, `listings`), a piece per
  * row: the model piece under another string, the deferred names no delta row listed, the agents and skills listings
@@ -341,7 +342,7 @@ interface Announced {
   readonly agents: boolean;
   readonly skills: boolean;
   readonly autoMode: boolean;
-  readonly attribution: boolean;
+  readonly attribution: AttributionAnnouncement;
 }
 
 /** What a resume announces of a placement that changed since the session's rows were written (GAPS `resume-announcements`): the environment change, the date line, and the instruction files re-read. */
@@ -366,6 +367,12 @@ interface TurnPieces {
 
   /** The launch's additional working directories, which the environment piece lists wherever it goes out. */
   readonly directories: readonly string[];
+
+  /** The opening's user-side reminders as the settings leave them: the attribution reminder with the file's strings, or without it where both are empty. */
+  readonly reminders: readonly Block[];
+
+  /** The bundled skills the settings hide from any skills listing a turn sends, the Workflow tool's under the switch off (measured at an opening and on a continuing turn announcing the listing, where the tool itself stays). */
+  readonly hiddenSkills: readonly string[];
 }
 
 const NOTHING_RESUMED: Resumed = {
@@ -596,29 +603,6 @@ function refuseUnseenServers(
     ].join(" "),
   );
 }
-// The attribution reminder among the opening's user-side blocks, as `otherReminders` carries it; none where the
-// opening has none.
-function attributionReminder(exemplar: WireMessage | undefined): Block | undefined {
-  return otherReminders(exemplar).find((block) => isReminderOf(block, ATTRIBUTION_OPENING));
-}
-
-// The lines the string's attribution reminder asks for, each the line after its heading; none where the opening
-// carries no reminder or a heading is missing, and then the reminder is never sent again, having no lines a row
-// could hold.
-function attributionLinesOf(opening: WireMessage | undefined): AttributionLines | undefined {
-  const text = attributionReminder(opening)?.text;
-  const lines = typeof text === "string" ? text.split("\n") : [];
-  const after = (heading: string): string | undefined => {
-    const at = lines.indexOf(heading);
-
-    return at === -1 ? undefined : lines[at + 1];
-  };
-  const commit = after(COMMIT_LINE_HEADING);
-  const pr = after(PR_LINE_HEADING);
-
-  return commit === undefined || pr === undefined ? undefined : { commit, pr };
-}
-
 // The listed deferred tools the placement lacks, as the harness withdraws them (GAPS `listing-withdrawal`,
 // `mcp-row-tool`): a name whose MCP server the config file names stays, the server taken to offer it; the MCP
 // names lead, each group in code-unit order (fenced captures under fable with one, two and four names).
@@ -638,8 +622,8 @@ function withdrawnToolsOf(gone: readonly string[], servers: McpServers): string[
 // one carrying the rows drew none of them; GAPS `listings`): the model piece where the latest model row names
 // another string, nothing with no row (GAPS `model-switch`); the deferred listing cut to the names no delta row
 // listed, whole with none (a switch drew the four Task tools); the agents and skills listings and the auto-mode
-// note where no row of theirs stands; the attribution where the latest attribution row holds other lines than the
-// string's own, or none stands (its commit line names the model, so a switch draws it). A listed deferred tool or
+// note where no row of theirs stands; the attribution as `attributionAnnouncement` reads the latest attribution
+// row (its commit line names the model, so a switch draws the reminder again). A listed deferred tool or
 // agent type the placement lacks is withdrawn, the names in code-unit order whatever the rows' (two planted in
 // reverse drew `Beta` before `alpha`; GAPS `listing-withdrawal`). The rows are read once, by kind.
 function announcedOf(
@@ -647,7 +631,7 @@ function announcedOf(
   model: string,
   listing: readonly string[],
   agentTypes: readonly string[],
-  lines: AttributionLines | undefined,
+  attribution: AttributionState,
   servers: McpServers,
 ): Announced {
   const rows = trajectory.steps.flatMap((step) => {
@@ -663,7 +647,7 @@ function announcedOf(
 
   const identity = ofKind(MODEL_ROW_KIND).at(-1)?.identity;
   const stored = isJsonObject(identity) ? identity.modelId : undefined;
-  const attribution = ofKind(ATTRIBUTION_ROW_KIND).at(-1);
+  const attributionRow = ofKind(ATTRIBUTION_ROW_KIND).at(-1);
 
   return {
     model: typeof stored === "string" && stored !== model,
@@ -673,11 +657,7 @@ function announcedOf(
     agents: agentDeltas.length === 0,
     skills: ofKind(SKILL_LISTING_KIND).length === 0,
     autoMode: ofKind(AUTO_MODE_KIND).length === 0,
-    attribution:
-      lines !== undefined &&
-      (attribution === undefined ||
-        attribution.commit !== lines.commit ||
-        attribution.pr !== lines.pr),
+    attribution: attributionAnnouncement(attribution, attributionRow),
   };
 }
 
@@ -1092,11 +1072,13 @@ function withdrawalsOf({ withdrawnTools, withdrawnAgents }: Announced): Withdraw
 function contextPieces(
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { listing, agents, announced, directories }: TurnPieces,
+  { listing, agents, announced, directories, hiddenSkills }: TurnPieces,
 ): SystemPiece[] {
   const listed = (piece: SystemPiece, names: readonly string[]): SystemPiece => {
     if (piece.kind === "deferred") return withListedTools(piece, names);
-    if (piece.kind === "skills") return { ...piece, text: withSkillListing(piece.text, placement) };
+    if (piece.kind === "skills") {
+      return { ...piece, text: withSkillListing(piece.text, placement, hiddenSkills) };
+    }
     if (piece.kind === "agents") return { ...piece, text: agents.text };
     if (piece.kind === "environment") {
       return { ...piece, text: withDirectories(piece.text, directories) };
@@ -1139,21 +1121,19 @@ function contextPieces(
 // reminder when due, the token budget and the auto-mode note as the profile's system turn orders them (the note
 // first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task's place against the note is
 // unmeasured), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
-// first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. On a
-// later turn `announced` adds the context pieces, the withdrawals, the note, and the user-side reminders its rows
+// first message carried, the attribution as a settings file's strings leave it; a turn on a session the harness
+// wrote gets the task reminder and the budget alone. On a later turn `announced` adds the context pieces, the withdrawals, the note, and the user-side reminders its rows
 // have not announced, each where the opening puts it (GAPS `model-switch`, `listings`, `listing-withdrawal`), and
 // `resumed` adds the changed placement's pieces (GAPS `resume-announcements`): the environment update, or the
 // environment piece again with the launch's directories, first of all; the re-read notice and the memory reminder
 // sent again where the files would go; the date line where the date goes.
 function openingAttachments(
   situation: Situation,
-  messages: readonly WireMessage[],
   pieces: readonly SystemPiece[],
   placement: Placement,
   turnPieces: TurnPieces,
 ): TurnAttachment[] {
-  const { task, announced, resumed, directories } = turnPieces;
-  const [opening] = messages;
+  const { task, announced, resumed, directories, reminders } = turnPieces;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
   const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
@@ -1181,16 +1161,18 @@ function openingAttachments(
     ...perTurnRows,
   ];
   if (situation === "continuing") {
-    const attribution = attributionReminder(opening);
+    const attribution = attributionReminder(reminders);
+    const attributionRows = (): TurnAttachment[] => {
+      if (announced?.attribution === "withdrawal") {
+        return rowsOn("prompt", [{ type: TEXT, text: ATTRIBUTION_WITHDRAWN }], REMINDER_KIND);
+      }
 
-    return [
-      ...lead,
-      ...changed.files,
-      ...changed.date,
-      ...(announced?.attribution === true && attribution !== undefined
+      return announced?.attribution === "reminder" && attribution !== undefined
         ? rowsOn("prompt", [attribution], REMINDER_KIND)
-        : []),
-    ];
+        : [];
+    };
+
+    return [...lead, ...changed.files, ...changed.date, ...attributionRows()];
   }
 
   // The instructions row renders the memory reminder as its second fragment, so no newline parts the two.
@@ -1201,7 +1183,7 @@ function openingAttachments(
       [memoryText(placement), MEMORY_KIND],
     ]),
     ...rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND),
-    ...rowsOn("prompt", otherReminders(opening), REMINDER_KIND),
+    ...rowsOn("prompt", reminders, REMINDER_KIND),
   ];
 }
 
@@ -1318,6 +1300,36 @@ function refuseSwitchesUnmeasured(
   }
 }
 
+// Whether the switch takes the Workflow tool out at this turn: where the harness opens or reopens the session.
+function hidesWorkflows(settings: RequestSettings, situation: Situation, turn: Turn): boolean {
+  return (
+    settings.workflowsOff !== undefined && situation !== "continuing" && turn.type !== "compact"
+  );
+}
+
+// The workflows switch where no capture measured it refuses by file: a compaction's request for a session the
+// harness opens or reopens, and a profile listing the tool among the deferred tools where the switch would remove it.
+function refuseWorkflowsUnmeasured(
+  settings: RequestSettings,
+  situation: Situation,
+  turn: Turn,
+  deferred: DeferredListing,
+): void {
+  const { workflowsOff } = settings;
+  if (workflowsOff === undefined) return;
+
+  if (situation !== "continuing" && turn.type === "compact") {
+    throw new Error(
+      `${refusedBy(workflowsOff)}, unmeasured on a compaction's request for a session the harness opens or reopens (GAPS settings-files); run with --live`,
+    );
+  }
+  if (hidesWorkflows(settings, situation, turn) && deferred.names.includes(WORKFLOW_TOOL)) {
+    throw new Error(
+      `${refusedBy(workflowsOff)} under a profile listing the ${WORKFLOW_TOOL} tool among the deferred tools, where its removal is unmeasured (GAPS settings-files); run with --live`,
+    );
+  }
+}
+
 // The settings whose effect at this turn no capture measured refuse by file before anything is composed.
 function refuseUnmeasured(
   settings: RequestSettings,
@@ -1328,6 +1340,7 @@ function refuseUnmeasured(
   const later = situation !== "opening" || turn.type === "compact";
   refuseDenyUnmeasured(settings, later, deferred);
   refuseSwitchesUnmeasured(settings, later, turn, deferred);
+  refuseWorkflowsUnmeasured(settings, situation, turn, deferred);
 }
 
 // A withdrawal on the turn after the harness's own compaction is unmeasured (the captures of that turn all had the
@@ -1341,14 +1354,35 @@ function refuseReopeningWithdrawal({ withdrawnTools, withdrawnAgents }: Announce
   );
 }
 
+// What a later turn announces (`announcedOf`), the attribution resolved once from the settings and the profile; a
+// reopening's withdrawal refuses, unmeasured.
+function turnAnnouncement(
+  { situation, trajectory, model, deferred, settings }: TurnInputs,
+  reminders: readonly Block[],
+  agentTypes: readonly string[],
+): Announced | undefined {
+  if (situation === "opening") return undefined;
+
+  const announced = announcedOf(
+    trajectory,
+    model,
+    deferred.listing,
+    agentTypes,
+    attributionStateUnder(settings, reminders),
+    settings.mcpServers,
+  );
+  if (situation === "reopening") refuseReopeningWithdrawal(announced);
+
+  return announced;
+}
+
 // The turn as the harness adds it: a user turn's text, and with it the reminders the situation calls for, the
 // listings recomputed for the placement; a compaction on a session the harness opens attaches the turn's own pieces
 // alone, the date and the auto-mode note where the model draws one (the e2e's written members), nothing on one it
 // wrote.
 function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
-  const { turn, document, trajectory, exemplars, messages, placement, settings, pieces, deferred } =
-    inputs;
-  const situation = situationOf(trajectory);
+  const { turn, situation, document, trajectory, exemplars, messages, placement } = inputs;
+  const { settings, pieces, deferred } = inputs;
 
   refuseUnmeasured(settings, situation, turn, deferred);
 
@@ -1381,29 +1415,22 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
     due && text !== undefined ? `${text}${taskList(replayTasks(trajectory))}` : undefined;
 
   const agents = placementAgentListing(pieces, placement);
-  const announced =
-    situation === "opening"
-      ? undefined
-      : announcedOf(
-          trajectory,
-          inputs.model,
-          deferred.listing,
-          agents.types,
-          attributionLinesOf(messages[0]),
-          settings.mcpServers,
-        );
-  if (situation === "reopening" && announced !== undefined) refuseReopeningWithdrawal(announced);
+  // The opening's user-side reminders as the settings leave them, read once for the announcement and the rows.
+  const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
+  const announced = turnAnnouncement(inputs, reminders, agents.types);
 
   return {
     kind: "user",
     text: turn.text,
-    attachments: openingAttachments(situation, messages, pieces, placement, {
+    attachments: openingAttachments(situation, pieces, placement, {
       task,
       listing: deferred.listing,
       agents,
       announced,
       resumed: resumedOf(trajectory, situation, placement, inputs.slots, settings.directories),
       directories: settings.directories,
+      reminders,
+      hiddenSkills: settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL],
     }),
   };
 }
@@ -1669,10 +1696,16 @@ function composedOrigins(
 }
 
 // The tools as the harness sends them under the settings: a bare deny rule's tool gone (measured on an inline
-// tool), and the Agent tool's `effort` parameter gone under the effort variable (every capture with the variable set
-// lacked it, every one without had it; nothing else in the tools moved).
-function toolsOf(tools: JsonValue | undefined, settings: RequestSettings): JsonValue | undefined {
+// tool), the Workflow tool gone where the switch hides it at this turn (`hidesWorkflows`), and the Agent tool's
+// `effort` parameter gone under the effort variable (every capture with the variable set lacked it, every one
+// without had it; nothing else in the tools moved).
+function toolsOf(
+  tools: JsonValue | undefined,
+  { settings, situation, turn }: TurnInputs,
+): JsonValue | undefined {
   if (!Array.isArray(tools)) return tools;
+
+  const hidden = hidesWorkflows(settings, situation, turn) ? [WORKFLOW_TOOL] : [];
 
   const [mcpRule] = settings.denied.mcp;
   const mcpTool = tools.find(
@@ -1682,7 +1715,12 @@ function toolsOf(tools: JsonValue | undefined, settings: RequestSettings): JsonV
 
   return tools.flatMap((tool) => {
     if (!isJsonObject(tool)) return [tool];
-    if (typeof tool.name === "string" && settings.denied.names.has(tool.name)) return [];
+    if (
+      typeof tool.name === "string" &&
+      (settings.denied.names.has(tool.name) || hidden.includes(tool.name))
+    ) {
+      return [];
+    }
     if (
       settings.effort === undefined ||
       tool.name !== AGENT_TOOL ||
@@ -1796,6 +1834,15 @@ function firstAnswers(rows: readonly StoreRow[]): ReadonlyMap<string, Block> {
   );
 }
 
+// A session in auto mode refuses before anything is composed (GAPS `auto-mode-request`).
+function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
+  if (!recordsAutoMode(trajectory)) return;
+
+  throw new Error(
+    "the session ran in auto mode, whose requests carry the server review's safeguards context while that review is on, which the derive cannot reproduce (GAPS auto-mode-request); run with --live",
+  );
+}
+
 /**
  * The request the harness would send next for `document`, at `turn`, placed in `placement`. `profile` arrives with
  * its slots filled by the profile module and was built under the model string the request names, so its turn body
@@ -1817,11 +1864,7 @@ export function deriveRequest(
   slots: SlotValues,
 ): Request {
   const main = rootTrajectory(document.trajectory);
-  if (recordsAutoMode(main)) {
-    throw new Error(
-      "the session ran in auto mode, whose requests carry the server review's safeguards context while that review is on, which the derive cannot reproduce (GAPS auto-mode-request); run with --live",
-    );
-  }
+  refuseAutoMode(main);
 
   const written = mainFileRows(document, profile, placement);
   const answers = firstAnswers(written.rows);
@@ -1850,6 +1893,7 @@ export function deriveRequest(
   const deferred = deferredListingOf(pieces, settings);
   const inputs: TurnInputs = {
     turn,
+    situation: situationOf(main),
     model,
     document,
     trajectory: main,
@@ -1876,7 +1920,7 @@ export function deriveRequest(
   const shaped: JsonObject = { ...body, ...own };
   const tools = toolsOf(
     resumeTools(shaped.tools, snapshot, loaded, new Set(deferred.names)),
-    settings,
+    inputs,
   );
   const available = toolSetOf(tools, deferred);
   const composition = composeMessages(

@@ -2,14 +2,15 @@
 // directory, then the project and local files under the workspace's .claude directory. Their `env` blocks merge a
 // variable at a time, a later file's value over an earlier one's (measured on 2.1.353; GAPS `settings-files`). The
 // shape read is the measured set alone, of three kinds: the keys the derive follows (the effort variable and its cap,
-// the betas and task switches at their measured words, the shell override, the deny rules), the keys a capture showed
-// moving nothing, each at the values measured, and the keys a capture showed moving the body in a way no profile
-// renders, which the derive refuses by file naming the effect. Every other key the settings reference's index names,
-// every variable the env-vars page documents but those read, and every value outside the measured set refuses by
-// name until a capture measures it: a derived request is exact or off, and nothing is classified from the pages
-// alone (the census of both pages, read on 2026-12-29, is settings.test.ts under tests). A variable the page does
-// not document, outside the harness's prefixes, is the user's own and rides along. A file that is not a JSON object,
-// or whose read fails for any reason but absence, is refused by its path.
+// the betas and task switches at their measured words, the shell override, the deny rules, the attribution strings,
+// the workflows switch), the keys a capture showed moving nothing, each at the values measured, and the keys a
+// capture showed moving the body in a way no profile renders, which the derive refuses by file naming the effect.
+// Every other key the settings reference's index names, every variable the env-vars page documents but those read,
+// and every value outside the measured set refuses by name until a capture measures it: a derived request is exact
+// or off, and nothing is classified from the pages alone (the census of both pages, read on 2026-12-29, is
+// settings.test.ts under tests). A variable the page does not document, outside the harness's prefixes, is the
+// user's own and rides along. A file that is not a JSON object, or whose read fails for any reason but absence, is
+// refused by its path.
 
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -244,13 +245,10 @@ const TEAMS_EFFECT =
   "which adds the mode, name, and team_name properties to the Agent tool's schema, text no profile keeps";
 const HOOK_EFFECT =
   "whose hook's output leads the environment message, a command the derive does not run";
-const WORKFLOWS_EFFECT =
-  "which takes the Workflow tool and the workflow-authoring skill out of the request, a rule the derive does not render";
-const ATTRIBUTION_EFFECT =
-  "whose strings the attribution reminder follows, the block gone with both empty, a rule the derive does not render";
 const HOOK_TYPE = "command";
 const ATTRIBUTION_KEY = "attribution";
 const WORKFLOWS_KEY = "enableWorkflows";
+const OFF_WORKFLOWS = "false";
 const HOOKS_KEY = "hooks.SessionStart";
 
 // The words that turn a switch on, in any casing, the env-vars page's list; a settings file's switch reaches here
@@ -273,9 +271,10 @@ const REFUSING_KEYWORDS = new Set(["additionalProperties", "propertyNames"]);
 // nothing beside a deny rule; `effortLevel` and a model's `effortLevel` moved nothing in a headless run, where the
 // launcher's flag names the effort. The allow and ask rules are not read, so their syntax goes unchecked: the
 // settings page skips a malformed rule with a warning and keeps the file. The additional directories are read by
-// `directoriesOf`. The last three keys are read for their effects: `attribution` at
-// its two strings, both required (a partial object is unmeasured), `hooks` as SessionStart groups of command hooks (one group of one hook measured, as were an empty group
-// and an empty list, which moved nothing), `enableWorkflows` at both values, of which `true` moved nothing.
+// `directoriesOf`. The last three keys are read for their effects: `attribution` at its two strings, both required
+// (a partial object is unmeasured), `hooks` as SessionStart groups of command hooks (one group of one hook measured,
+// as were an empty group and an empty list, which moved nothing), `enableWorkflows` at both values, of which `true`
+// moved nothing.
 const SETTINGS_SCHEMA: SchemaObject = {
   type: "object",
   properties: {
@@ -343,7 +342,7 @@ interface Settings {
     readonly additionalDirectories?: readonly string[];
   };
   readonly maxEffortLevel?: string;
-  readonly attribution?: { readonly commit?: string; readonly pr?: string };
+  readonly attribution?: { readonly commit: string; readonly pr: string };
   readonly hooks?: { readonly SessionStart?: readonly { readonly hooks: readonly unknown[] }[] };
   readonly enableWorkflows?: boolean;
 }
@@ -359,6 +358,18 @@ export interface Setting {
 export interface Unrenderable extends Setting {
   readonly effect: string;
 }
+
+/** The `attribution` setting of the one file that sets it: the commit line and the PR line the attribution reminder carries in place of the model's own, either empty to drop its pair. */
+export interface AttributionStrings extends Setting {
+  readonly commit: string;
+  readonly pr: string;
+}
+
+/** A key one file alone may set for the derive to follow: the one file's setting, none, or several files' settings, a combination no capture measured (`refusal` names the last file beside the others). */
+type Single<T extends Setting> =
+  | { readonly kind: "one"; readonly setting: T }
+  | { readonly kind: "none" }
+  | { readonly kind: "several"; readonly refusal: Unrenderable };
 
 /** The deny rules naming tools: the bare built-in rules with their names as a set, and the MCP rules, which remove nothing where no MCP tool stands. */
 export interface DeniedTools {
@@ -412,7 +423,13 @@ export interface RequestSettings {
   /** The tools the files' deny rules remove. */
   readonly denied: DeniedTools;
 
-  /** The settings the derive refuses by file (a measured effect no profile renders, or an unmeasured pair): each file's hook, the single-value keys, the merged switches, an alias target; the derive refuses the first, naming its reason. */
+  /** The attribution strings the reminder's two lines follow where the harness opens or reopens a session, and the lines a continuing turn's announcement holds the stored attribution row against; present where one file sets them. */
+  readonly attribution: AttributionStrings | undefined;
+
+  /** The workflows switch, present where one file turns it off: the Workflow tool leaves the request where the harness opens or reopens a session and stays on a continued one, while its skill's entry leaves every listing a turn sends. */
+  readonly workflowsOff: Setting | undefined;
+
+  /** The settings the derive refuses by file, the first named with its reason: each file's hook (an effect no profile renders), a single-value key set in several files, the merged switches, an alias target (pairs no capture measured). */
   readonly unrenderable: readonly Unrenderable[];
 
   /** The MCP servers the config file's user scope names. */
@@ -433,7 +450,7 @@ interface FileSettings {
   readonly mcp: readonly Setting[];
   readonly cap: Setting | undefined;
   readonly hook: Setting | undefined;
-  readonly attribution: Setting | undefined;
+  readonly attribution: AttributionStrings | undefined;
   readonly workflows: Setting | undefined;
 
   /** The additional directories key as the file sets it, with the file; absent where the file has no key. */
@@ -634,8 +651,7 @@ function settingsOf(file: string): FileSettings | undefined {
     (rule) => isMcpName(rule.value),
   );
   const hooked = (settings.hooks?.SessionStart ?? []).some((group) => group.hooks.length > 0);
-  const setting = (name: string, value: unknown): Setting | undefined =>
-    value === undefined ? undefined : { name, value: JSON.stringify(value), file };
+  const { attribution, enableWorkflows } = settings;
 
   return {
     env: Object.entries(settings.env ?? {}).map(([name, value]) => ({ name, value, file })),
@@ -643,8 +659,14 @@ function settingsOf(file: string): FileSettings | undefined {
     mcp,
     cap: cap === undefined || cap === NO_CAP ? undefined : { name: CAP_KEY, value: cap, file },
     hook: hooked ? { name: HOOKS_KEY, value: HOOK_TYPE, file } : undefined,
-    attribution: setting(ATTRIBUTION_KEY, settings.attribution),
-    workflows: setting(WORKFLOWS_KEY, settings.enableWorkflows),
+    attribution:
+      attribution === undefined
+        ? undefined
+        : { name: ATTRIBUTION_KEY, value: JSON.stringify(attribution), file, ...attribution },
+    workflows:
+      enableWorkflows === undefined
+        ? undefined
+        : { name: WORKFLOWS_KEY, value: String(enableWorkflows), file },
     directories:
       settings.permissions?.additionalDirectories === undefined
         ? undefined
@@ -805,53 +827,43 @@ function mergedEnvironment(files: readonly FileSettings[]): Readonly<Record<stri
   );
 }
 
-// A single-value key across the files: set in one file, the effect its value has (`effectOf` names it, or nothing);
-// set in several, the last file's setting (the settings page's precedence puts the later file over the earlier)
-// beside the others, a combination no capture measured.
-function singleEffect(
-  settings: readonly Setting[],
-  effectOf: (setting: Setting) => string | undefined,
-): Unrenderable | undefined {
+// A single-value key across the files: the one file's setting; set in several, the last file's setting (the
+// settings page's precedence puts the later file over the earlier) beside the others, a combination no capture
+// measured.
+function singleOf<T extends Setting>(
+  files: readonly FileSettings[],
+  pick: (file: FileSettings) => T | undefined,
+): Single<T> {
+  const settings = files.flatMap((file) => pick(file) ?? []);
   const last = settings.at(-1);
-  if (last === undefined) return undefined;
+  if (last === undefined) return { kind: "none" };
+  if (settings.length === 1) return { kind: "one", setting: last };
 
-  if (settings.length > 1) {
-    const others = settings.slice(0, -1).map((setting) => setting.file);
-    return {
+  const others = settings.slice(0, -1).map((setting) => setting.file);
+
+  return {
+    kind: "several",
+    refusal: {
       ...last,
       effect: `beside ${others.join(" and ")}, a combination the settings page's precedence orders and no capture measured`,
-    };
-  }
-
-  const effect = effectOf(last);
-
-  return effect === undefined ? undefined : { ...last, effect };
+    },
+  };
 }
 
-// The settings whose measured effect no profile renders: each file's hook, the attribution and workflows keys
-// across the files, then the merged switches (the betas switch at an on-word, the teams switch), then an alias
-// target under a request naming an alias.
+// The settings whose measured effect no profile renders: each file's hook, a single-value key set in several files,
+// then the merged switches (the betas switch at an on-word, the teams switch), then an alias target under a request
+// naming an alias.
 function unrenderableOf(
   files: readonly FileSettings[],
+  singles: readonly Single<Setting>[],
   merged: Readonly<Record<string, Setting>>,
   model: string | undefined,
 ): Unrenderable[] {
-  const present = (pick: (file: FileSettings) => Setting | undefined): Setting[] =>
-    files.flatMap((file) => pick(file) ?? []);
-  const effects: Unrenderable[] = present((file) => file.hook).map((hook) => ({
-    ...hook,
-    effect: HOOK_EFFECT,
-  }));
-  const attribution = singleEffect(
-    present((file) => file.attribution),
-    () => ATTRIBUTION_EFFECT,
+  const effects: Unrenderable[] = files.flatMap((file) =>
+    file.hook === undefined ? [] : [{ ...file.hook, effect: HOOK_EFFECT }],
   );
-  const workflows = singleEffect(
-    present((file) => file.workflows),
-    (setting) => (setting.value === "false" ? WORKFLOWS_EFFECT : undefined),
-  );
-  for (const effect of [attribution, workflows]) {
-    if (effect !== undefined) effects.push(effect);
+  for (const single of singles) {
+    if (single.kind === "several") effects.push(single.refusal);
   }
 
   const betas = merged[BETAS_VARIABLE];
@@ -898,6 +910,8 @@ export function requestSettings(placement: Placement, model?: string): RequestSe
   const tasksOff = merged[TASKS_VARIABLE];
   const rules = files.flatMap((file) => file.denied);
   const config = configOf(placement);
+  const attribution = singleOf(files, (file) => file.attribution);
+  const workflows = singleOf(files, (file) => file.workflows);
 
   return {
     environment: mapValues(merged, (setting) => setting.value),
@@ -910,7 +924,12 @@ export function requestSettings(placement: Placement, model?: string): RequestSe
       names: new Set(rules.map((rule) => rule.value)),
       mcp: files.flatMap((file) => file.mcp),
     },
-    unrenderable: unrenderableOf(files, merged, model),
+    attribution: attribution.kind === "one" ? attribution.setting : undefined,
+    workflowsOff:
+      workflows.kind === "one" && workflows.setting.value === OFF_WORKFLOWS
+        ? workflows.setting
+        : undefined,
+    unrenderable: unrenderableOf(files, [attribution, workflows], merged, model),
     mcpServers: config.mcpServers,
     deviceId: config.deviceId,
     directories: directoriesOf(placement, read),

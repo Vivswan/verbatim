@@ -142,7 +142,9 @@ test("a switch announces the model piece, the never-listed deferred names, the n
 // Measured on 2.1.353 by a fenced resume of a hand-authored session under its own string with no listing, note, or
 // attribution row (the fixture before its compaction; GAPS `listings`): the harness drew the deferred, agents, and
 // skills listings whole, the auto-mode note, and the attribution reminder, and no model piece; a session carrying
-// the rows drew none of them (the control). Each piece follows its own row.
+// the rows drew none of them (the control). Each piece follows its own row. The attribution row holds the reminder
+// back only with `sendUserFileHint` false beside the string's lines: fenced resumes of the harness's own session
+// with one field varied per run drew it again without the field, with it true, and with another commit line.
 test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribution: boolean }>([
   {
     name: "no listing, note, or attribution row: the three listings whole, the note, and the attribution",
@@ -199,6 +201,28 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
   {
     name: "an attribution row whose commit line names another model: the attribution",
     rows: [DELTA_ROW, ...listingRows(PROFILE_ATTRIBUTION_LINES.commit), NOTE_ROW],
+    system: [],
+    attribution: true,
+  },
+  {
+    name: "an attribution row with the string's lines but without the harness's sendUserFileHint field: the attribution",
+    rows: [
+      DELTA_ROW,
+      ...listingRows(SESSION_COMMIT_LINE).map(({ sendUserFileHint: _hint, ...row }) => row),
+      NOTE_ROW,
+    ],
+    system: [],
+    attribution: true,
+  },
+  {
+    name: "an attribution row with the string's lines and sendUserFileHint true: the attribution",
+    rows: [
+      DELTA_ROW,
+      ...listingRows(SESSION_COMMIT_LINE).map((row) =>
+        row.type === "remote_session_change" ? { ...row, sendUserFileHint: true } : row,
+      ),
+      NOTE_ROW,
+    ],
     system: [],
     attribution: true,
   },

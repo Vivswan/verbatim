@@ -16,9 +16,10 @@ import type { SlotValues } from "../../../profile/store/records.ts";
 import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { claimedPath, type Placement } from "../../contract/records.ts";
-import { PROJECTS_DIR } from "../harness/records.ts";
+import { type Block, PROJECTS_DIR } from "../harness/records.ts";
 import { projectSlug } from "../session/locate.ts";
 import { FRONTMATTER } from "./frontmatter.ts";
+import { type AttributionStrings, type RequestSettings, refusedBy } from "./settings.ts";
 
 const REMINDER_OPEN = "<system-reminder>\n";
 const REMINDER_CLOSE = "\n</system-reminder>";
@@ -59,6 +60,20 @@ const MEMORY_REPLACES = "This replaces any earlier copy of the file.";
 const DATE_CHANGED = (date: string): string =>
   `The date has changed. Today's date is now ${date}. No need to announce the new date \u2014 the user's own clock shows it.`;
 const ENVIRONMENT_UPDATE_HEADING = "# Environment update";
+
+// The attribution reminder among the user-side reminders the harness sends where it opens or reopens a session, and
+// the headings its two lines follow, which the attribution row records as `commit` and `pr` and a settings file's
+// `attribution` strings replace (GAPS `settings-files`): a string stands in for the line after its heading, an
+// empty one takes the heading with it, and both empty take the block.
+const ATTRIBUTION_OPENING = `${REMINDER_OPEN}Attribution for git commits`;
+const COMMIT_LINE_HEADING = "- End git commit messages with:";
+const PR_LINE_HEADING = "- End pull request descriptions with:";
+
+/** The reminder a continuing turn sends where a settings file emptied both attribution strings over a session whose attribution row shows a reminder went out (two fenced resumes at 2.1.353 under fable, byte for byte; GAPS `listings`). */
+export const ATTRIBUTION_WITHDRAWN = `${REMINDER_OPEN}${[
+  "From here on, do not add attribution lines to git commit messages or pull request descriptions",
+  "(this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder, and applies even if a CLAUDE.md or memory rule asks for attribution lines).",
+].join(" ")}${REMINDER_CLOSE}`;
 const UPDATED_LINE = (label: string, now: string, was: string): string =>
   ` - ${label}: ${now} (was ${was})`;
 // The additional working directories, listed one per indented line under their heading: in the environment
@@ -119,6 +134,139 @@ export interface Values {
 /** A block as the harness wraps it when it rides in the user's message. */
 export function reminder(text: string): string {
   return `${REMINDER_OPEN}${text}${REMINDER_CLOSE}`;
+}
+
+/** The lines a string's attribution reminder asks for, each the line after its heading, which the attribution row records as `commit` and `pr`. */
+export interface AttributionLines {
+  readonly commit: string;
+  readonly pr: string;
+}
+
+/** The attribution reminder among `reminders`, the opening's user-side blocks; none where the opening has none. */
+export function attributionReminder(reminders: readonly Block[]): Block | undefined {
+  return reminders.find(
+    (block) => typeof block.text === "string" && block.text.startsWith(ATTRIBUTION_OPENING),
+  );
+}
+
+/**
+ * The lines the string's attribution reminder asks for, each the line after its heading; none where the profile's
+ * opening carries no reminder or a heading is missing, and then the reminder is never sent again, having no lines
+ * a row could hold.
+ */
+export function attributionLinesOf(reminder: Block | undefined): AttributionLines | undefined {
+  const text = reminder?.text;
+  const lines = typeof text === "string" ? text.split("\n") : [];
+  const after = (heading: string): string | undefined => {
+    const at = lines.indexOf(heading);
+
+    return at === -1 ? undefined : lines[at + 1];
+  };
+  const commit = after(COMMIT_LINE_HEADING);
+  const pr = after(PR_LINE_HEADING);
+
+  return commit === undefined || pr === undefined ? undefined : { commit, pr };
+}
+
+// The attribution reminder's lines as a settings file's strings leave them: each string in place of the line after
+// its heading, an empty string taking the heading with it; a reminder without a heading is refused, since the
+// strings have no line to replace (the 2.1.353 reminder carries both). Both headings are found in the reminder as
+// captured before either pair changes, so a string that reads like a heading is never taken for one.
+function withAttributionLines(text: string, strings: AttributionStrings): string {
+  const lines = text.split("\n");
+  const pairs = new Map<number, readonly string[]>();
+  for (const [heading, line] of [
+    [COMMIT_LINE_HEADING, strings.commit],
+    [PR_LINE_HEADING, strings.pr],
+  ] as const) {
+    const at = lines.indexOf(heading);
+    if (at === -1) {
+      throw new Error(
+        `${refusedBy(strings)}, and the profile's attribution reminder carries no ${JSON.stringify(heading)} line to replace (GAPS settings-files); run with --live`,
+      );
+    }
+
+    pairs.set(at, line === "" ? [] : [heading, line]);
+  }
+
+  return lines
+    .flatMap((line, index) => pairs.get(index) ?? (pairs.has(index - 1) ? [] : [line]))
+    .join("\n");
+}
+
+/**
+ * The opening's user-side reminders with the attribution reminder as the settings leave it: its lines replaced by
+ * the strings, or the block gone with both empty (measured: the seam newline then goes on the block before it, as
+ * the composer puts it).
+ */
+export function withAttribution(
+  reminders: readonly Block[],
+  strings: AttributionStrings | undefined,
+): Block[] {
+  if (strings === undefined) return [...reminders];
+
+  return reminders.flatMap((block) => {
+    if (typeof block.text !== "string" || !block.text.startsWith(ATTRIBUTION_OPENING))
+      return [block];
+    if (strings.commit === "" && strings.pr === "") return [];
+
+    return [{ ...block, text: withAttributionLines(block.text, strings) }];
+  });
+}
+
+/** The attribution a turn carries, resolved once from the settings and the profile: the two lines the row is held against, both strings emptied by a settings file, or no reminder at all. */
+export type AttributionState =
+  | { readonly kind: "lines"; readonly lines: AttributionLines }
+  | { readonly kind: "emptied" }
+  | { readonly kind: "absent" };
+
+/** What a continuing turn sends of the attribution: the string's reminder again, the withdrawal where a settings file emptied both strings over a row, or nothing (`attributionAnnouncement`). */
+export type AttributionAnnouncement = "reminder" | "withdrawal" | "none";
+
+/**
+ * What a continuing turn sends of the attribution (GAPS `listings`): the string's reminder where no attribution row
+ * stands, or the latest lacks `sendUserFileHint` false or holds other lines; the withdrawal where a settings file
+ * emptied both strings and a row stands (measured over a row holding the model's own lines; nothing with no row);
+ * nothing where neither the string nor the settings give a reminder, or the row holds the lines behind the field.
+ */
+export function attributionAnnouncement(
+  state: AttributionState,
+  row: JsonObject | undefined,
+): AttributionAnnouncement {
+  switch (state.kind) {
+    case "lines": {
+      const held =
+        row !== undefined &&
+        row.sendUserFileHint === false &&
+        row.commit === state.lines.commit &&
+        row.pr === state.lines.pr;
+
+      return held ? "none" : "reminder";
+    }
+    case "emptied":
+      return row === undefined ? "none" : "withdrawal";
+    case "absent":
+      return "none";
+  }
+}
+
+/**
+ * The attribution the turn carries: a settings file's strings as given (a multiline string or one read like a
+ * heading stays whole), both of them empty, else the profile's reminder's lines, or none where it carries none.
+ */
+export function attributionStateUnder(
+  settings: RequestSettings,
+  reminders: readonly Block[],
+): AttributionState {
+  const strings = settings.attribution;
+  if (strings === undefined) {
+    const lines = attributionLinesOf(attributionReminder(reminders));
+
+    return lines === undefined ? { kind: "absent" } : { kind: "lines", lines };
+  }
+  if (strings.commit === "" && strings.pr === "") return { kind: "emptied" };
+
+  return { kind: "lines", lines: { commit: strings.commit, pr: strings.pr } };
 }
 
 /** The auto-mode rules reminder the harness renders from its `auto_mode_rules` row's text when it sends that row's message: the heading, then the text (measured on 2.1.353 by a fenced check of a session carrying one). */

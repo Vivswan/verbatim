@@ -1,7 +1,7 @@
 // The settings read is the measured set alone (GAPS `settings-files`), of three kinds: what a capture measured is
-// followed; a key a capture showed moving nothing is read and nothing taken from it, at the values measured; a key a
-// capture showed moving the body in a way no profile renders comes back as an `unrenderable` entry naming the effect,
-// which the derive refuses by file. Every other key the settings reference's index names, and every variable the
+// followed (the attribution strings and the workflows switch among them); a key a capture showed moving nothing is
+// read and nothing taken from it, at the values measured; a key a capture showed moving the body in a way no profile
+// renders comes back as an `unrenderable` entry naming the effect, which the derive refuses by file. Every other key the settings reference's index names, and every variable the
 // env-vars page documents but those read, refuses by name until a capture measures it, so a derived request stays
 // exact or off; nothing is classified from the pages alone. The tables below are the census of the settings index
 // (265 rows: 198 top-level keys and 67 sub-keys; `$schema` is read and is no row of it) and the env-vars page's
@@ -40,7 +40,14 @@ const READ_KEYS: readonly (readonly [string, readonly JsonValue[]])[] = [
   ["autoUpdatesChannel", ["latest", "stable"]],
   ["cleanupPeriodDays", [20, 3650]],
   ["editorMode", ["normal", "vim"]],
-  ["enableWorkflows", [true]],
+  ["enableWorkflows", [true, false]],
+  [
+    "attribution",
+    [
+      { commit: "Probe trailer", pr: "Probe footer" },
+      { commit: "", pr: "" },
+    ],
+  ],
   ["preferredNotifChannel", ["auto", "terminal_bell", "notifications_disabled"]],
   ["skipDangerousModePermissionPrompt", [true, false]],
   ["skipWebFetchPreflight", [true, false]],
@@ -58,25 +65,15 @@ const READ_KEYS: readonly (readonly [string, readonly JsonValue[]])[] = [
 ];
 
 // The keys a capture showed moving the body in a way no profile renders, each at a value measured, with the name
-// the entry carries and a phrase of the effect it names: the attribution reminder follows the strings (gone with
-// both empty, a bullet pair gone with one), a SessionStart hook's output leads the environment message (a silent one
-// moved nothing, which the derive cannot know without running it), workflows off take the Workflow tool and its
-// skill line out.
+// the entry carries and a phrase of the effect it names: a SessionStart hook's output leads the environment message
+// (a silent one moved nothing, which the derive cannot know without running it).
 const UNRENDERABLE_KEYS: readonly (readonly [string, JsonValue, string, RegExp])[] = [
-  ["attribution", { commit: "", pr: "" }, "attribution", /attribution reminder/],
-  [
-    "attribution",
-    { commit: "Probe trailer", pr: "Probe footer" },
-    "attribution",
-    /attribution reminder/,
-  ],
   [
     "hooks",
     { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] },
     "hooks.SessionStart",
     /hook's output leads the environment message/,
   ],
-  ["enableWorkflows", false, "enableWorkflows", /Workflow tool/],
 ];
 
 // The index's other top-level keys, every one refused by name until measured (`remote`, which the index names only
@@ -935,6 +932,8 @@ test("every documented variable is read or refused by name as the census says; a
       todoTools: undefined,
       tasksOff: undefined,
       denied: { rules: [], names: new Set(), mcp: [] },
+      attribution: undefined,
+      workflowsOff: undefined,
       unrenderable: [],
       mcpServers: { file: files.config, names: new Map() },
       deviceId: "",
@@ -1149,8 +1148,8 @@ test("the three files merge in order for a variable, the user file first, and th
 // hook, no betas switch), which drew the sum of the single effects and nothing more; the three-file combination
 // below is the reader's own order, not a captured body. A later file's switch word stands over an earlier one's, as
 // the harness merges variables; an empty hook group and an empty SessionStart list left the file read and moved
-// nothing.
-test("the measured effects come back as each file's hook, the single-value keys, then the merged betas and teams switches; a later file's off-word leaves no betas entry, an empty hook group or list none", async () => {
+// nothing; the attribution strings and the workflows switch in one file are followed, not refused.
+test("the measured effects come back as each file's hook, then the merged betas and teams switches; a later file's off-word leaves no betas entry, an empty hook group or list none, and the followed keys no entry", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     set(files.user, {
@@ -1173,8 +1172,6 @@ test("the measured effects come back as each file's hook, the single-value keys,
     expect(names()).toEqual([
       ["hooks.SessionStart", files.user],
       ["hooks.SessionStart", files.local],
-      ["attribution", files.user],
-      ["enableWorkflows", files.user],
       [TEAMS_VARIABLE, files.user],
     ]);
 
@@ -1182,8 +1179,6 @@ test("the measured effects come back as each file's hook, the single-value keys,
     expect(names()).toEqual([
       ["hooks.SessionStart", files.user],
       ["hooks.SessionStart", files.local],
-      ["attribution", files.user],
-      ["enableWorkflows", files.user],
       ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", files.project],
       [TEAMS_VARIABLE, files.user],
     ]);
@@ -1196,13 +1191,16 @@ test("the measured effects come back as each file's hook, the single-value keys,
 });
 
 // The settings page: a single-value key set in several files takes the last file's value; no capture measured the
-// combination, so it refuses naming that precedence, whichever values the files hold.
-test("attribution or enableWorkflows in several files comes back as the last file's entry naming the documented precedence, whatever the values; one file's true leaves none", async () => {
+// combination, so it refuses naming that precedence, whichever values the files hold, and the derive gets neither.
+test("attribution or enableWorkflows in several files comes back as the last file's entry naming the documented precedence, whatever the values, and as no followed setting", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     set(files.user, { enableWorkflows: false, attribution: { commit: "", pr: "" } });
     set(files.local, { enableWorkflows: true, attribution: { commit: "x", pr: "y" } });
-    expect(requestSettings(placement).unrenderable).toEqual([
+    const several = requestSettings(placement);
+    expect(several.attribution).toBeUndefined();
+    expect(several.workflowsOff).toBeUndefined();
+    expect(several.unrenderable).toMatchObject([
       {
         name: "attribution",
         value: JSON.stringify({ commit: "x", pr: "y" }),
