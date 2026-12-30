@@ -3,12 +3,12 @@
 // outside it refused with the file, the line, that version, and the verified one named. Nothing past the shape is
 // interpreted here.
 
-import { readFile } from "node:fs/promises";
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
 import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { fileLines } from "../../../shared/lines.ts";
 import { verifiedAt } from "../../contract/records.ts";
 import {
   type BodyLine,
@@ -115,20 +115,20 @@ function checkedHeader(where: string, value: unknown): SessionMetaLine {
 }
 
 /**
- * Read a rollout file into its lines, the header first.
+ * Read a rollout file into its lines, the header first, line by line (a rollout can outgrow one string).
  *
  * @throws {Error} the file cannot be read, or a line is not one the verified codex-cli writes, in that line's shape
  */
 export async function readRollout(path: string): Promise<Rollout> {
-  const rows = (await readFile(path, "utf8")).split("\n");
-  if (rows.at(-1) === "") rows.pop();
-
-  const [head, ...rest] = rows;
-  const meta = checkedHeader(`${path}:1`, parseJson(`${path}:1`, head ?? ""));
+  await using rows = fileLines(path);
+  const head = await rows.next();
+  const meta = checkedHeader(`${path}:1`, parseJson(`${path}:1`, head.done ? "" : head.value));
   const writtenBy = meta.payload.cli_version;
   const lines: BodyLine[] = [];
-  for (const [index, row] of rest.entries()) {
-    const where = `${path}:${index + 2}`;
+  let number = 1;
+  for await (const row of rows) {
+    number += 1;
+    const where = `${path}:${number}`;
     const parsed = parseJson(where, row, writtenBy);
     const line = checkLine(where, parsed, bodyStamp(parsed, writtenBy));
     if (line.type === "session_meta") {

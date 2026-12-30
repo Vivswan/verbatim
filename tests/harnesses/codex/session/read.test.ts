@@ -138,6 +138,21 @@ test("a failed call's flag is read from a one-text list output as from a string,
   ]);
 });
 
+// JSON leaves U+2028 and U+2029 unescaped inside a string, and node's readline takes both for line endings; the
+// rollout reader splits on the newline alone. The control is the same line with the two characters escaped.
+test("a user text holding a Unicode line separator reads as one step with the character kept, as the escaped spelling does", async () => {
+  const text = "one\u2028two\u2029three";
+  const separated = USER_LINE.replace('"text":"Hi."', `"text":${JSON.stringify(text)}`);
+  const escaped = separated.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+  const textsOf = async (line: string) =>
+    (await readLines([META_LINE, line])).trajectory.trajectories[0]?.steps.map((step) =>
+      step.content?.map((part) => (part.type === "text" ? part.text : part.type)),
+    );
+
+  expect(await textsOf(escaped)).toEqual([[text]]);
+  expect(await textsOf(separated)).toEqual([[text]]);
+});
+
 async function refusalOf(lines: readonly string[]): Promise<string> {
   try {
     await readLines(lines);

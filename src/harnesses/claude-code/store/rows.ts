@@ -3,9 +3,9 @@
 // unknown keys; what the conversion reads is the row shape record.schema.json declares, the same shape the walk
 // holds a retained row to.
 
-import { open } from "node:fs/promises";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { fileLines } from "../../../shared/lines.ts";
 import { verifiedAt } from "../../contract/records.ts";
 import {
   type ChainKind,
@@ -103,10 +103,9 @@ export function lastPerTurnEffort(rows: Iterable<StoreRow>): string | undefined 
  * @throws {StoreError} a line is not JSON, or not a row of a kind the store has in that kind's shape
  */
 export async function readRows(file: string, highWaterMark = CHUNK_BYTES): Promise<Line[]> {
-  await using handle = await open(file);
   const lines: Line[] = [];
   let line = 0;
-  for await (const raw of handle.readLines({ encoding: "utf8", highWaterMark, autoClose: false })) {
+  for await (const raw of fileLines(file, highWaterMark)) {
     line += 1;
     if (raw.trim() === "") continue;
 

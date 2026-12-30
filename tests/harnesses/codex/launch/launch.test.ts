@@ -24,6 +24,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { jsonl } from "js-jsonl";
 import { parse as parseToml } from "smol-toml";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
@@ -46,6 +47,55 @@ const FETCHED = "9.9.9";
 const LATEST_PATH = "/@openai%2Fcodex/latest";
 const TARBALL_PATH = `/@openai/codex/-/codex-${FETCHED}-${PLATFORM}.tgz`;
 
+// The provider fields of a written config.toml: a type literal, which the parser's table converts to; an interface,
+// with no implicit index signature, does not.
+type ProviderConfig = {
+  readonly model_provider: string;
+  readonly openai_base_url?: string;
+  readonly model_providers?: Record<string, { readonly base_url: string; readonly name: string }>;
+};
+
+// A header naming one provider and a settings event naming another: the two fields the launcher's provider read
+// takes, in the lines that carry them, written as the rollout file holds them; `developerInstructions` is the
+// event's free text.
+function settledRollout(developerInstructions: string | null): string {
+  return `${jsonl.stringify([
+    {
+      timestamp: "2026-03-04T16:00:00.000Z",
+      type: "session_meta",
+      payload: { id: SESSION, model_provider: "example-provider" },
+    },
+    {
+      timestamp: "2026-03-04T16:00:01.000Z",
+      type: "event_msg",
+      payload: {
+        type: "thread_settings_applied",
+        thread_id: SESSION,
+        thread_settings: {
+          model: "example-model",
+          model_provider_id: "later-provider",
+          approval_policy: "never",
+          approvals_reviewer: "user",
+          requested_approvals_reviewer: "user",
+          permission_profile: { type: "disabled" },
+          cwd: "/home/example/project",
+          runtime_workspace_roots: ["/home/example/project"],
+          collaboration_mode: {
+            mode: "default",
+            settings: {
+              model: "example-model",
+              reasoning_effort: null,
+              developer_instructions: developerInstructions,
+            },
+          },
+          disabled_plugin_ids: [],
+          guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
+        },
+      },
+    },
+  ])}\n`;
+}
+
 // A stand-in codex: prints a version, records its arguments and environment, exits as told.
 function fakeCodex(dir: string, exit = 0, versionLine = "codex-cli 9.9.9"): string {
   const path = join(dir, "codex");
@@ -56,6 +106,30 @@ function fakeCodex(dir: string, exit = 0, versionLine = "codex-cli 9.9.9"): stri
   chmodSync(path, 0o755);
 
   return path;
+}
+
+/** The config `env` writes under `home` once the thread's rollout there is `rollout`: the provider fields read back. */
+async function configOf(home: string, rollout: string): Promise<ProviderConfig> {
+  const path = locate(home, SESSION);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, rollout);
+  await launch.env({
+    home,
+    osHome: home,
+    workspace: home,
+    recorderUrl: "http://127.0.0.1:4242",
+    model: "example-model",
+    sessionId: SESSION,
+  });
+
+  return parseToml(readFileSync(join(home, "config.toml"), "utf8")) as ProviderConfig;
+}
+
+/** A header line naming `provider`, or naming none. */
+function headerOf(provider: string | undefined): string {
+  const payload = { id: SESSION, ...(provider === undefined ? {} : { model_provider: provider }) };
+
+  return `${jsonl.stringify([{ timestamp: "2026-03-04T16:00:00.000Z", type: "session_meta", payload }])}\n`;
 }
 
 test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, and names both homes", async () => {
@@ -110,40 +184,15 @@ test("env writes a config a TOML parser reads back whole, a model name carrying 
 // foreign id), so the recorder's table is written under the thread's own id.
 test("env names the recorded provider: a foreign id is the table and the key, pointing at the recorder; the launcher's own name stands for none; the built-in openai takes openai_base_url and another built-in is refused", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
-  const configOf = async (name: string, provider: string | undefined) => {
-    const home = join(scratch.path, name);
-    const path = locate(home, SESSION);
-    mkdirSync(dirname(path), { recursive: true });
-    const payload = {
-      id: SESSION,
-      ...(provider === undefined ? {} : { model_provider: provider }),
-    };
-    writeFileSync(
-      path,
-      `${JSON.stringify({ timestamp: "2026-03-04T16:00:00.000Z", type: "session_meta", payload })}\n`,
-    );
-    await launch.env({
-      home,
-      osHome: home,
-      workspace: home,
-      recorderUrl: "http://127.0.0.1:4242",
-      model: "example-model",
-      sessionId: SESSION,
-    });
+  const under = (name: string, provider: string | undefined) =>
+    configOf(join(scratch.path, name), headerOf(provider));
 
-    return parseToml(readFileSync(join(home, "config.toml"), "utf8")) as {
-      model_provider: string;
-      openai_base_url?: string;
-      model_providers?: Record<string, { base_url: string; name: string }>;
-    };
-  };
-
-  const foreign = await configOf("foreign", "example-provider");
-  const own = await configOf("own", "verbatim");
-  const none = await configOf("none", undefined);
+  const foreign = await under("foreign", "example-provider");
+  const own = await under("own", "verbatim");
+  const none = await under("none", undefined);
   // The built-in `openai` takes its endpoint from `openai_base_url`: its `model_providers` table takes a catalog
   // URL alone (`config_toml.rs`); another built-in takes overrides the launcher does not write.
-  const builtIn = await configOf("built-in", "openai");
+  const builtIn = await under("built-in", "openai");
 
   expect(foreign.model_provider).toBe("example-provider");
   expect(Object.keys(foreign.model_providers ?? {})).toEqual(["example-provider"]);
@@ -157,68 +206,31 @@ test("env names the recorded provider: a foreign id is the table and the key, po
   expect(builtIn.model_providers).toBeUndefined();
   // Codex tells its built-in by the display name "OpenAI" (`is_openai`), so a custom table's name is the
   // launcher's own, whatever the id is spelled like.
-  const spelled = await configOf("spelled", "OpenAI");
+  const spelled = await under("spelled", "OpenAI");
   expect(spelled.model_providers?.OpenAI?.name).toBe("verbatim");
   expect(foreign.model_providers?.["example-provider"]?.name).toBe("verbatim");
-  await expect(configOf("bedrock", "amazon-bedrock")).rejects.toThrow(
+  await expect(under("bedrock", "amazon-bedrock")).rejects.toThrow(
     "the thread records the model provider amazon-bedrock",
   );
   // Codex resumes under the last settings event's provider before the header's (`resumed_thread_settings`).
-  const settled = join(scratch.path, "settled");
-  const path = locate(settled, SESSION);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(
-    path,
-    [
-      {
-        timestamp: "2026-03-04T16:00:00.000Z",
-        type: "session_meta",
-        payload: { id: SESSION, model_provider: "example-provider" },
-      },
-      {
-        timestamp: "2026-03-04T16:00:01.000Z",
-        type: "event_msg",
-        payload: {
-          type: "thread_settings_applied",
-          thread_id: SESSION,
-          thread_settings: {
-            model: "example-model",
-            model_provider_id: "later-provider",
-            approval_policy: "never",
-            approvals_reviewer: "user",
-            requested_approvals_reviewer: "user",
-            permission_profile: { type: "disabled" },
-            cwd: "/home/example/project",
-            runtime_workspace_roots: ["/home/example/project"],
-            collaboration_mode: {
-              mode: "default",
-              settings: {
-                model: "example-model",
-                reasoning_effort: null,
-                developer_instructions: null,
-              },
-            },
-            disabled_plugin_ids: [],
-            guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
-          },
-        },
-      },
-    ]
-      .map((line) => `${JSON.stringify(line)}\n`)
-      .join(""),
+  expect((await configOf(join(scratch.path, "settled"), settledRollout(null))).model_provider).toBe(
+    "later-provider",
   );
-  await launch.env({
-    home: settled,
-    osHome: settled,
-    workspace: settled,
-    recorderUrl: "http://127.0.0.1:4242",
-    model: "example-model",
-    sessionId: SESSION,
-  });
-  const config = parseToml(readFileSync(join(settled, "config.toml"), "utf8")) as {
-    model_provider: string;
-  };
-  expect(config.model_provider).toBe("later-provider");
+});
+
+// JSON leaves U+2028 unescaped inside a string, and node's readline takes it for a line ending: a settings event
+// whose developer instructions held one came apart into two lines that were no JSON, and the provider it named was
+// lost to the header's, under which Codex refuses the resume. The control is the same event with the character escaped.
+test("env reads the provider from a settings event whose text holds a Unicode line separator, as from the escaped spelling", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const separated = settledRollout("one\u2028two");
+  const escaped = separated.replace("\u2028", "\\u2028");
+
+  const providerOf = async (name: string, rollout: string) =>
+    (await configOf(join(scratch.path, name), rollout)).model_provider;
+
+  expect(await providerOf("escaped", escaped)).toBe("later-provider");
+  expect(await providerOf("separated", separated)).toBe("later-provider");
 });
 
 test("binary reads the version of the codex on PATH; none when PATH has no codex; a refusal when it prints no version", async () => {

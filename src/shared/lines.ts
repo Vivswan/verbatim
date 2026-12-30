@@ -6,6 +6,7 @@
 //                                   line arrives in 1600 chunks of 64 KiB)
 //   @std/streams DelimiterStream -> its npm distribution names no license, which the notices gate requires, and types
 //                                   its streams as the DOM's, which neither typecheck takes for node's pipeThrough
+import { open } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 
 /**
@@ -28,4 +29,15 @@ export async function* lines(chunks: AsyncIterable<Buffer>): AsyncGenerator<stri
 
   const last = pieces.join("") + decoder.end();
   if (last.length > 0) yield last;
+}
+
+/**
+ * The lines of the file at `path`, as `lines` gives them, read in pieces of `highWaterMark` bytes (the stream's
+ * default when none); the file is closed when the iteration ends, a refusal that ends it early included.
+ */
+export async function* fileLines(path: string, highWaterMark?: number): AsyncGenerator<string> {
+  // autoClose is off: the stream's end leaves the descriptor open and the handle's disposal closes it; an early exit
+  // destroys the stream, which closes it on its own.
+  await using handle = await open(path);
+  yield* lines(handle.createReadStream({ highWaterMark, autoClose: false }));
 }

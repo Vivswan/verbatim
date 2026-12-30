@@ -20,12 +20,13 @@
 // first model call is the compaction.
 
 import { existsSync } from "node:fs";
-import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
+import { fileLines } from "../../../shared/lines.ts";
 import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
 import type { CompactInput, EnvInput, Launch, ResumeInput, Roots } from "../../contract/records.ts";
 import { pastLimit } from "../../contract/records.ts";
@@ -101,9 +102,8 @@ async function providerOf(home: string, sessionId: string): Promise<string> {
   const path = locate(home, sessionId);
   if (!existsSync(path)) return MODEL_PROVIDER;
 
-  await using handle = await open(path);
   let provider: string | undefined;
-  for await (const text of handle.readLines()) {
+  for await (const text of fileLines(path)) {
     const line = parsedObject(text);
     const payload = isJsonObject(line?.payload) ? line.payload : undefined;
     if (line?.type === "session_meta" && typeof payload?.model_provider === "string") {

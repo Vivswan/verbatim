@@ -33,6 +33,11 @@
       "path": "./biome/no_assignment_merge.grit",
       "includes": ["src/**"],
       "resolutionKind": "config"
+    },
+    {
+      "path": "./biome/no_readline.grit",
+      "includes": ["src/**"],
+      "resolutionKind": "config"
     }
   ],
   "overrides": [
@@ -49,6 +54,10 @@
                   {
                     "group": ["bun", "bun:*"],
                     "message": "src/ ships as dist/cli.js and runs under node. A type import counts too: bun-types declares the Bun globals from inside these modules, which would hide them from the node-floor typecheck. noCommonJs stands beside this rule because the installed biome 2.6.11 reads a require() call for its paths option and not for patterns, whatever a later release does."
+                  },
+                  {
+                    "group": ["node:readline", "node:readline/**", "readline", "readline/**"],
+                    "message": "node's readline splits a line at U+2028 and U+2029, which JSON leaves unescaped in a string: read the lines through src/shared/lines.ts. biome/no_readline.grit refuses the readLines member call beside this rule."
                   }
                 ]
               }
@@ -78,8 +87,10 @@
     // other, a new top-level folder, a shallower or deeper CLI module, an api module behind the entry, and a
     // dot-normalized path included.
     //
-    // The bun ban above is folded in, and noCommonJs holds beside it for the reason the src/** message gives.
-    // tests/lint/cli_imports.test.ts plants each form.
+    // The bun ban above is folded in; node's readline is named back out of the builtins for the src/** reason, and
+    // the message sends a command to the library for a file's lines, since src/shared/lines.ts is not on this list;
+    // noCommonJs holds beside it for the reason the src/** message gives. tests/lint/cli_imports.test.ts plants each
+    // form; tests/lint/no_readline.test.ts plants the readline ones.
     {
       "includes": ["src/cli/**"],
       "linter": {
@@ -94,6 +105,8 @@
                       "**",
                       "!node:*",
                       "!node:*/**",
+                      "node:readline",
+                      "node:readline/**",
                       "!commander",
                       "!@commander-js/extra-typings",
                       "!./*",
@@ -105,7 +118,7 @@
                       "!../../shared/json.ts",
                       "!../../shared/version.ts"
                     ],
-                    "message": "A command parses its arguments and calls the library: import node's builtins, commander and its companion typings, a sibling, the other CLI folder, src/api/index.ts, or one of the shared modules this list names (error, fs, json, version), nothing else."
+                    "message": "A command parses its arguments and calls the library: import node's builtins other than node:readline (a file's lines are the library's to read, behind src/api/index.ts), commander and its companion typings, a sibling, the other CLI folder, src/api/index.ts, or one of the shared modules this list names (error, fs, json, version), nothing else."
                   }
                 ]
               }

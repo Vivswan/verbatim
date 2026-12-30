@@ -58,16 +58,17 @@ function row(over: Record<string, unknown>): string {
   });
 }
 
-async function withSession(
+async function withSession<T>(
   lines: readonly string[],
-  body: (path: string) => void | Promise<void>,
-): Promise<void> {
-  await withScratch(async (home) => {
+  body: (path: string) => T | Promise<T>,
+): Promise<T> {
+  return await withScratch(async (home) => {
     const dir = join(home, "projects", projectSlug("/home/example/project"));
     mkdirSync(dir, { recursive: true });
     const path = join(dir, `${OTHER_ID}.jsonl`);
     writeFileSync(path, `${lines.join("\n")}\n`);
-    await body(path);
+
+    return await body(path);
   });
 }
 
@@ -939,6 +940,21 @@ test("the rows read in small pieces are the rows read whole, a line longer than 
     expect(pieces).toEqual(whole);
     expect(pieces.map((line) => line.line)).toEqual([1, 2]);
   });
+});
+
+// JSON leaves U+2028 and U+2029 unescaped inside a string, and node's readline takes both for line endings: the
+// reader through it gave two broken rows for one. The control is the same row with the two characters escaped.
+test("a row whose text holds a Unicode line separator reads as one step with the character kept, as the escaped spelling does", async () => {
+  const text = "one\u2028two\u2029three";
+  const separated = row({ message: { role: "user", content: text } });
+  const escaped = separated.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+  const contentOf = (line: string) =>
+    withSession([line], async (path) =>
+      (await readSession(path)).trajectory.trajectories[0]?.steps.map((step) => step.content),
+    );
+
+  expect(await contentOf(escaped)).toEqual([[{ type: "text", text }]]);
+  expect(await contentOf(separated)).toEqual([[{ type: "text", text }]]);
 });
 
 // A notice the store's next row skipped stays skipped on write, but never as the file's first chain row: a prefix
