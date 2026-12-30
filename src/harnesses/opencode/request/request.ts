@@ -99,7 +99,7 @@ const NOT_RULES =
   "the session row's permission column is no JSON list of rules, each an action, a resource, and an effect of allow, deny, or ask, which is what the harness decodes it as (schema/src/permission.ts)";
 const NO_GUIDANCE =
   "the rules deny every skill, and the prompt lacks the skill guidance's opening line, so what the harness drops of it is unmeasured";
-// The column's JSON text as the harness's own schema reads it (schema/src/permission.ts Ruleset).
+// Ruleset is built on the effect version @opencode/schema pins exactly, so package.json pins effect to the same one.
 const decodeRules = Schema.decodeUnknownOption(Schema.fromJsonString(Permission.Ruleset));
 // The desktop browser's skill and tool namespace (plugin-browser/src/skill.ts, tools.ts): registered by every run of
 // the default plugin set (a config's `-opencode.browser` entry removes it, which no placement here reads), and denied
