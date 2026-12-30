@@ -80,8 +80,8 @@ import { recordFault } from "../store/record-schema.ts";
 import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import { stepsOf } from "./read.ts";
 import { storedStepsOf, wiredSteps } from "./render.ts";
-import { storedRecord, unchangedHeader, unchangedSinceRead } from "./retained.ts";
-import { isoToTimestamp, ran, timestampToIso } from "./util.ts";
+import { storedRecord, unchangedHeader, unchangedSinceRead, writesResultStep } from "./retained.ts";
+import { isoToTimestamp, timestampToIso } from "./util.ts";
 
 /** The enum a stop reason must name. */
 const STOP_REASON_ENUM = "exa.codeium_common_pb.StopReason";
@@ -1019,14 +1019,15 @@ function survivingSteps(
   return steps.map((step, position) => ({ step, index: places[position] as number }));
 }
 
-// The calls a step as written leaves without a result step: kept as read, the calls without a retained record (a
-// record is written back as it was, whatever the call produced); rendered, the calls that left no trace of running.
+// The calls a step as written leaves without a result step: kept as read, the calls the written step holds no
+// record for (a record is written back as it was, whatever the call produced); rendered, the calls that left no
+// trace of running.
 function unansweredIds(step: Step): Set<string> {
-  const kept = unchangedSinceRead(step) !== undefined;
+  const records = unchangedSinceRead(step);
 
   return new Set(
     (step.actions ?? []).flatMap((action) =>
-      (kept ? storedRecord(action) !== undefined : ran(action)) ? [] : [action.action_id],
+      writesResultStep(action, records) ? [] : [action.action_id],
     ),
   );
 }

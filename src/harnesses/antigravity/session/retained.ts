@@ -5,10 +5,18 @@
 
 import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
+import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { FieldKey } from "../../contract/paths.ts";
 import { DERIVED_HEADER, OWN_HEADER } from "../../contract/records.ts";
-import { type ConversationHeader, STEP_TYPE, type StoredStep } from "../harness/records.ts";
+import {
+  type ConversationHeader,
+  type SideTables,
+  STEP_TYPE,
+  type StoredStep,
+  type TrajectoryMetadata,
+  type TrajectoryRow,
+} from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { stepsOf, trajectoryHeader } from "./read.ts";
 import { ran } from "./util.ts";
@@ -84,4 +92,57 @@ export function unchangedHeader(header: Trajectory, record: ConversationHeader):
   const produced = contentOf(trajectoryHeader(record, "trajectory.extensions"));
 
   return firstDifference(contentOf(header), produced, []) === undefined;
+}
+
+/** The header the reader retained on the trajectory record, when it holds all three of its parts. */
+export function trajectoryRecord(header: Trajectory): ConversationHeader | undefined {
+  const record = verbatimExtension("trajectory", header)?.record;
+  if (!isJsonObject(record) || !isJsonObject(record.trajectory)) return undefined;
+  if (!isJsonObject(record.metadata) || !isJsonObject(record.tables)) return undefined;
+
+  return {
+    trajectory: record.trajectory as unknown as TrajectoryRow,
+    metadata: record.metadata as unknown as TrajectoryMetadata,
+    tables: record.tables as unknown as SideTables,
+  };
+}
+
+/** The record the writer keeps for a header: the retained one while the header is unchanged since read, else none. */
+export function retainedConversation(header: Trajectory): ConversationHeader | undefined {
+  const record = trajectoryRecord(header);
+
+  return record !== undefined && unchangedHeader(header, record) ? record : undefined;
+}
+
+/**
+ * The record the written step holds as the action's result: on a step kept as read (`records` its retained ones),
+ * the action's own, or the step's one record where a tool step was read as a step of its own; none on a step
+ * written anew.
+ */
+export function resultRecordOf(
+  action: Action,
+  records: readonly StoredStep[] | undefined,
+): StoredStep | undefined {
+  const own = records?.[0];
+  if (own?.payload.type === STEP_TYPE.generic) return own;
+
+  return own === undefined ? undefined : storedRecord(action);
+}
+
+/**
+ * Whether the writer writes a result step for the action: on a step kept as read, where the written step holds a
+ * record for it; on a step written anew, where the action ran.
+ */
+export function writesResultStep(
+  action: Action,
+  records: readonly StoredStep[] | undefined,
+): boolean {
+  return records === undefined ? ran(action) : resultRecordOf(action, records) !== undefined;
+}
+
+/** The profile's exemplar of a record kind, when the profile holds one in the store's record shape. */
+export function exemplarRecord(profile: Profile, kind: string): StoredStep | undefined {
+  const record = profile.exemplars[kind];
+
+  return isStoredStep(record) ? record : undefined;
 }

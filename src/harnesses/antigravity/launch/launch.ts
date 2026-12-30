@@ -25,7 +25,7 @@ import type {
   ResumeInput,
 } from "../../contract/records.ts";
 import { unlimited } from "../../contract/records.ts";
-import { homeOf } from "../harness/records.ts";
+import { homeOf, PROBE_INPUT_TOKENS } from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 import { startConversation } from "../session/write.ts";
 
@@ -39,7 +39,7 @@ const GATEWAY_WIRE_PROTOCOL = "openai";
 const GATEWAY_API_KEY = "verbatim";
 const PRINT_ARGS = ["--output-format", "json", "--dangerously-skip-permissions"];
 const COMPACT_COMMAND = "/compact";
-const TOKENS_BEFORE_COMPACT = unlimited(95_000);
+const TOKENS_BEFORE_COMPACT = unlimited(PROBE_INPUT_TOKENS);
 
 interface Manifest {
   readonly version: string;

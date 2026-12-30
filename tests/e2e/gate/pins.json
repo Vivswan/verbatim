@@ -1,7 +1,7 @@
 {
   "antigravity": {
     "version": "1.6.5",
-    "models": []
+    "models": ["claude-sonnet-5-5", "gemini-3.1-pro-high"]
   },
   "claude-code": {
     "version": "2.1.353",
@@ -20,6 +20,6 @@
   },
   "opencode": {
     "version": "2.6.7",
-    "models": []
+    "models": ["claude-opus-5"]
   }
 }

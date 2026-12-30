@@ -178,8 +178,8 @@ verbatim request --live        the real binary, exact by construction
 | ------------- | -------------------------- | -------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `claude-code` | [yes](GAPS.md#claude-code) | [yes](GAPS.md#claude-code) | [`--live`; derived served](GAPS.md#claude-code) | `claude-sonnet-4-5`, `claude-opus-5`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1` |
 | `codex`       | [yes](GAPS.md#codex)       | [yes](GAPS.md#codex)       | [`--live`; derived served](GAPS.md#codex)       | probe name only                                                                                                      |
-| `opencode`    | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived served](GAPS.md#opencode)    | probe name only                                                                                                      |
-| `antigravity` | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived served](GAPS.md#antigravity) | probe name only                                                                                                      |
+| `opencode`    | [yes](GAPS.md#opencode)    | [yes](GAPS.md#opencode)    | [`--live`; derived served](GAPS.md#opencode)    | `claude-opus-5`                                                                                                      |
+| `antigravity` | [yes](GAPS.md#antigravity) | [yes](GAPS.md#antigravity) | [`--live`; derived served](GAPS.md#antigravity) | `claude-sonnet-5-5`, `gemini-3.1-pro-high`                                                                           |
 
 The gate is the profile a build writes: derived `request` is served while that profile's `open` list is empty and refuses naming its kinds otherwise.
 

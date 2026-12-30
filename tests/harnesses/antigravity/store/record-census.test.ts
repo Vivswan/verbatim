@@ -7,7 +7,7 @@
 // proto, declares 877 object nodes (agy's whole closure of 819 messages, the two records the schema adds, and
 // the row, table and map objects), copied as read under its shape and never dereferenced; no proto message has a
 // required field, so each is valid empty, while the record, row and table wrappers the schema adds require
-// theirs. The census is of the 34 kinds the reader or writer dereferences (24 under a step record, 10 under the
+// theirs. The census is of the 36 kinds the reader or writer dereferences (26 under a step record, 10 under the
 // header's), all reached.
 // The tally is pinned, so a schema that opens or a rule that moves shows here.
 import { expect, setDefaultTimeout, test } from "bun:test";
@@ -67,6 +67,7 @@ const READER_OBJECTS: Readonly<Record<"step" | "header", readonly string[]>> = {
     "payload.user_input",
     "payload.user_input.items[]",
     "payload.user_input.user_config",
+    "payload.user_input.last_user_config",
     "payload.planner_response",
     "payload.planner_response.tool_calls[]",
     "payload.generic",
@@ -77,6 +78,7 @@ const READER_OBJECTS: Readonly<Record<"step" | "header", readonly string[]>> = {
     "payload.error_message.error",
     "payload.checkpoint",
     "payload.checkpoint.captured_user_requests[]",
+    "payload.task_details",
   ],
   header: [
     "",
@@ -95,7 +97,9 @@ const READER_OBJECTS: Readonly<Record<"step" | "header", readonly string[]>> = {
 /**
  * Hand-authored instances of the kinds no fixture holds, planted on the fixture conversation's records before the
  * census: a workspace entry (its folder URI the placement's, which the writer restamps), the three side tables the
- * fixtures leave empty, and a model_info on the model's first step (ModelInfo's max_tokens, an int32).
+ * fixtures leave empty, a model_info on the model's first step (ModelInfo's max_tokens, an int32), the background
+ * task a command's result step keeps on the first call's result, and the last configuration a user step compares
+ * its own with on the first user step (the same as its own, the pair agy writes a conversation's later steps with).
  */
 const PLANTED_HEADER: JsonObject = {
   metadata: { workspaces: [{ workspace_folder_absolute_uri: "file:///home/user/project" }] },
@@ -106,6 +110,14 @@ const PLANTED_HEADER: JsonObject = {
   },
 };
 const PLANTED_MODEL_INFO: JsonObject = { max_tokens: 4096 };
+const PLANTED_LAST_CONFIG: JsonObject = {
+  planner_config: { plan_model: "MODEL_PLACEHOLDER_M341" },
+};
+const PLANTED_TASK_DETAILS: JsonObject = {
+  id: "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/task-2",
+  log_uri:
+    "file:///home/user/.gemini/antigravity-cli/brain/c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/.system_generated/tasks/task-2.log",
+};
 
 /** A holder of verbatim's namespace: the header, a step, or an action. */
 interface Holder {
@@ -246,12 +258,23 @@ function kindOf(keys: readonly FieldKey[]): string {
   return parts.join(".");
 }
 
-/** The fixture conversation with the hand-authored instances planted on its header record and its first model step. */
+/** The fixture conversation with the hand-authored instances planted on its header record, its first user step, its first model step and that step's first result. */
 function planted(document: AtifTrajectory): AtifTrajectory {
   const root = document.trajectories[0] as TrajectoryWithSteps;
   const header = recordOf(root.trajectory as Holder);
+  const user = recordOf(root.steps[0] as Holder);
   const step = recordOf(root.steps[1] as Holder);
-  if (!isJsonObject(header) || !isJsonObject(step)) throw new Error("the fixture has no records");
+  const result = recordOf(root.steps[1]?.actions?.[0] as Holder);
+  if (
+    !isJsonObject(header) ||
+    !isJsonObject(user) ||
+    !isJsonObject(step) ||
+    !isJsonObject(result)
+  ) {
+    throw new Error("the fixture has no records");
+  }
+  const userPayload = isJsonObject(user.payload) ? user.payload : {};
+  const userInput = isJsonObject(userPayload.user_input) ? userPayload.user_input : {};
   const metadata = isJsonObject(header.metadata) ? header.metadata : {};
   const tables = isJsonObject(header.tables) ? header.tables : {};
   const stepMetadata =
@@ -262,12 +285,24 @@ function planted(document: AtifTrajectory): AtifTrajectory {
     tables: { ...tables, ...(PLANTED_HEADER.tables as JsonObject) },
   });
 
-  return withRecord(withHeader, ["steps", 1], {
+  const withUser = withRecord(withHeader, ["steps", 0], {
+    ...user,
+    payload: {
+      ...userPayload,
+      user_input: { ...userInput, last_user_config: PLANTED_LAST_CONFIG },
+    },
+  });
+  const withStep = withRecord(withUser, ["steps", 1], {
     ...step,
     payload: {
       ...(step.payload as JsonObject),
       metadata: { ...stepMetadata, model_info: PLANTED_MODEL_INFO },
     },
+  });
+
+  return withRecord(withStep, ["steps", 1, "actions", 0], {
+    ...result,
+    payload: { ...(result.payload as JsonObject), task_details: PLANTED_TASK_DETAILS },
   });
 }
 
@@ -322,11 +357,11 @@ test("every object kind the reader's contract declares is censused, each object 
       const missing = READER_OBJECTS[kind].filter((object) => !reached[kind].has(object));
       expect([kind, missing]).toEqual([kind, []]);
     }
-    // 219 objects over both fixtures and the planted instances, three mutations each: the schema, the wire, and
-    // the emptied-message rule name 615 at the record; 42 come back as planted, emptied messages where nothing
+    // 222 objects over both fixtures and the planted instances, three mutations each: the schema, the wire, and
+    // the emptied-message rule name 621 at the record; 45 come back as planted, emptied messages where nothing
     // surfaces in the ATIF on a step or header unchanged since read, the restamped step info and workspace entry
     // among them.
-    expect({ count: plantings.length, ...tally }).toEqual({ count: 657, named: 615, carried: 42 });
+    expect({ count: plantings.length, ...tally }).toEqual({ count: 666, named: 621, carried: 45 });
   });
 });
 

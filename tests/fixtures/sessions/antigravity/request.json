@@ -127,7 +127,7 @@
       "parts": [
         {
           "type": "text",
-          "text": "<USER_REQUEST>\nOne more turn.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>"
+          "text": "<USER_REQUEST>\nOne more turn.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to probe-model. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
         }
       ],
       "origin": {

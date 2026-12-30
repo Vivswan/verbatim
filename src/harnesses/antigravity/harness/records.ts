@@ -7,6 +7,9 @@ import type { JsonObject } from "../../../shared/json.ts";
 import type { Roots } from "../../contract/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
+/** The input tokens the probe's reply reports before a compaction: the count agy's context bound is measured to. */
+export const PROBE_INPUT_TOKENS = 95_000;
+
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "antigravity";
 
@@ -64,10 +67,11 @@ export const CONVERSATION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** A UUID as agy spells its ids, as a pattern source for the writer's whole-string test and the derive's text search. */
 export const UUID_SOURCE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
-/** The step statuses the probe produced. */
+/** The step statuses the probes produced; `canceled` is a background task's, agy stopped by a signal it handles. */
 export const STEP_STATUS = {
   done: "CORTEX_STEP_STATUS_DONE",
   error: "CORTEX_STEP_STATUS_ERROR",
+  canceled: "CORTEX_STEP_STATUS_CANCELED",
 } as const;
 
 /** Who produced a step, by the enum names the `.proto` gives them. */
@@ -169,6 +173,12 @@ export interface PlannerResponse {
   readonly stop_reason?: string;
 }
 
+/** The background task a command still running became: its id, `<conversation>/task-<row>`, and the log it writes. */
+export interface TaskDetails {
+  readonly id?: string;
+  readonly log_uri?: string;
+}
+
 /** A tool's run: its arguments as agy stringified them, and its result text. */
 export interface GenericStep {
   readonly args?: Readonly<Record<string, string>>;
@@ -217,6 +227,7 @@ export interface DecodedStep {
   readonly system_message?: SystemMessage;
   readonly error_message?: ErrorMessage;
   readonly checkpoint?: Checkpoint;
+  readonly task_details?: TaskDetails;
 }
 
 /** A stored step's payload once the store has seen its type and status. */

@@ -5,7 +5,10 @@
 // field within the record.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import type { WorkspaceEntry } from "../../../../src/harnesses/antigravity/harness/records.ts";
+import type {
+  TaskDetails,
+  WorkspaceEntry,
+} from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import {
   recordFault,
@@ -32,7 +35,12 @@ const TYPED_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "system_message",
     "error_message",
     "checkpoint",
+    "task_details",
   ],
+  "gemini_coder.TaskDetails": Object.keys({
+    id: true,
+    log_uri: true,
+  } satisfies Record<keyof TaskDetails, true>),
   "exa.cortex_pb.CortexStepMetadata": [
     "created_at",
     "completed_at",
@@ -116,7 +124,11 @@ test("the fields the plug-in's types name are fields of the proto messages, and 
   expect(zeros).toEqual([]);
   expect(properties("gemini_coder.Step").status).toEqual({
     type: "string",
-    enum: expect.arrayContaining(["CORTEX_STEP_STATUS_DONE", "CORTEX_STEP_STATUS_ERROR"]),
+    enum: expect.arrayContaining([
+      "CORTEX_STEP_STATUS_DONE",
+      "CORTEX_STEP_STATUS_ERROR",
+      "CORTEX_STEP_STATUS_CANCELED",
+    ]),
   });
 });
 

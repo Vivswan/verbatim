@@ -26,13 +26,17 @@ import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/
 import { openaiChat } from "../../../request/openai-chat.ts";
 import {
   callsOrigin,
+  type Extras,
   type Message,
   type Origin,
   originsOf,
   type Request,
   type SystemBlock,
+  type ToolCallPart,
+  withExtras,
   withOrigins,
 } from "../../../request/records.ts";
+import { splitExtras } from "../../../request/util.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import {
@@ -42,9 +46,26 @@ import {
   type SessionDocument,
   type Turn,
 } from "../../contract/records.ts";
-import { HARNESS_NAME, homeOf, INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "../harness/records.ts";
-import { unchangedSinceRead } from "../session/retained.ts";
-import { answered, base64ToBlob, instantOf, ran, textOf, tokensOf } from "../session/util.ts";
+import {
+  EXEMPLAR,
+  type GeneratorMetadata,
+  HARNESS_NAME,
+  homeOf,
+  INJECTED_SYSTEM_MESSAGE,
+  PROBE_INPUT_TOKENS,
+  STEP_STATUS,
+  type StoredStep,
+  UUID_SOURCE,
+} from "../harness/records.ts";
+import {
+  exemplarRecord,
+  resultRecordOf,
+  retainedConversation,
+  storedRecord,
+  unchangedSinceRead,
+  writesResultStep,
+} from "../session/retained.ts";
+import { answered, base64ToBlob, instantOf, textOf, tokensOf } from "../session/util.ts";
 import { conversationIdOf } from "../session/write.ts";
 import { GENERATOR_METADATA } from "../store/schema.ts";
 import {
@@ -86,12 +107,17 @@ const CAPTURED_REQUESTS = 10;
 
 // Once the last reply agy itself recorded reported more input tokens than this, agy drops the first user message
 // from a compaction request and compacts on its own before answering a plain turn (measured on 1.6.5 through its
-// gateway: kept at 27,050, dropped at 27,060); a written step's usage moves nothing.
+// gateway under a name it does not recognize: kept at 27,050, dropped at 27,060); a written step's usage moves
+// nothing. Under a name it recognizes the probe's 95,000-token reply drew no trim (gemini-3.1-pro-high,
+// claude-sonnet-5-5), so there the bound lies above the measured count and is unmeasured past it.
 const CONTEXT_BOUND = 27_050;
 
 // The display of a model that is not the one the gateway serves now: agy prints the name only for the current one.
 const OTHER_MODEL = "";
 const TOOL_ERROR_PREFIX = "Encountered error in tool execution: ";
+
+// What a compaction body opens with once agy trimmed the first user message before a tool-calling assistant message.
+const TRIMMED_OPENING = "Continue";
 
 // The blocks agy puts in that no step holds, by the names GAPS.md gives them.
 const RESUME_NOTICE_KIND = "resume-notice";
@@ -104,6 +130,114 @@ const UUID_IN_TEXT = new RegExp(UUID_SOURCE, "gi");
 interface ConversationName {
   readonly probeIds: readonly string[];
   readonly id: string;
+}
+
+/** What agy puts beside a replayed call, as the profile's own replayed messages show it: on the first call of a message, and on the calls after it. */
+interface CallExtras {
+  readonly first: Extras;
+  readonly rest: Extras;
+}
+
+/** The profile's live bodies, each parsed once: the turn's, and the compaction's where the probe made one. */
+interface LiveBodies {
+  readonly turn: Request;
+  readonly compact: Request | undefined;
+}
+
+/** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder and configured name, its usage. */
+interface Generation {
+  readonly lastRow: number;
+  readonly placeholder: string | undefined;
+  readonly name: string | undefined;
+  readonly inputTokens: number;
+}
+
+/** The task a command moved to the background became, as the result step's record keeps it. */
+interface BackgroundTask {
+  readonly id: string;
+  readonly logUri: string;
+  readonly canceled: boolean;
+}
+
+/** A user step's configuration pair as the writer writes it, as placeholders: kept, its own; rendered, the exemplar's, with no last on the first user step. */
+interface Snapshot {
+  readonly model: string | undefined;
+  readonly last: string | undefined;
+}
+
+/** A step as the writer writes it, from the writer's own retention decision: kept as read, or rendered anew from the ATIF. */
+interface WrittenStep {
+  /** The ATIF step itself. */
+  readonly step: Step;
+
+  /** The rows the step's records were read at, the frame `gen_metadata` names rows in; none on a step from elsewhere. */
+  readonly readRows: ReadonlySet<number>;
+
+  /** The calls agy sends, in order: one per stored id on a kept step (the first under a repeated id), each call that ran on a rendered one. */
+  readonly calls: readonly Action[];
+
+  /** The background task behind a sent call, where its record keeps one. */
+  readonly tasks: ReadonlyMap<Action, BackgroundTask>;
+
+  /** A canceled task among every record the written step keeps, its own and its calls', sent or not. */
+  readonly canceled: BackgroundTask | undefined;
+
+  /** The configuration pair of a user step. */
+  readonly snapshot: Snapshot;
+}
+
+/** What the history walk carries from step to step, and what its first message came from once one is there. */
+interface History {
+  /** The messages built so far, in order. */
+  readonly messages: Message[];
+
+  /** The user requests seen so far, which a checkpoint captures the last ten of. */
+  readonly requests: string[];
+
+  /** The model the request is for, the one the gateway serves now. */
+  readonly model: string;
+
+  /** The configured name the generator rows give each placeholder they name. */
+  readonly names: ReadonlyMap<string, string>;
+
+  /** What the profile's own replayed calls carry beside the call, by position in the message. */
+  readonly callExtras: CallExtras;
+
+  /** The placeholder the writer gives a rendered user step, the profile's user-step exemplar's. */
+  readonly exemplar: string | undefined;
+
+  /** Each step as the writer writes it, in written order. */
+  readonly written: WrittenStep[];
+
+  /** Whether the last user step was taken under the current model, once one is there; `null` before the first. */
+  lastUnderCurrent: boolean | null;
+
+  /** What the first message came from, once one is there. */
+  opening?: "user" | "summary" | "other";
+}
+
+/** The messages a history walk produced, what the first of them came from, whether the last user step was under the current model, and each step as written. */
+interface HistoryWalk {
+  /** The messages of the whole history, in order. */
+  readonly messages: Message[];
+
+  /** What the first message came from, once one is there. */
+  readonly opening: History["opening"];
+
+  /** Whether the last user step was taken under the current model; `null` without a user step. */
+  readonly lastUnderCurrent: History["lastUnderCurrent"];
+
+  /** Each step as the writer writes it, in written order. */
+  readonly written: readonly WrittenStep[];
+}
+
+/** The two parts of a compaction request no trajectory changes: agy's summary instruction at the end, and the `Continue` it opens a trimmed history with, where the profile's body shows one. */
+interface CompactionFrame {
+  /** The `Continue` the body opens a trimmed history with; none where the probe's history was not trimmed. */
+  readonly opening: Message | undefined;
+
+  /** agy's summary instruction, the body's last message. */
+  readonly instruction: Message;
 }
 
 /**
@@ -152,29 +286,36 @@ function settingsChange(from: string, to: string): string {
   );
 }
 
-/** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder and name, its usage. */
-interface Generation {
-  readonly lastRow: number;
-  readonly placeholder: string | undefined;
-  readonly name: string | undefined;
-  readonly inputTokens: number;
+// A retained row the walk copies as read (`side-tables`) refuses here where it is not agy's protobuf, by its index:
+// the derive reads the model names and the context measure from it.
+function decodedGeneration(idx: number, data: string): GeneratorMetadata {
+  try {
+    return GENERATOR_METADATA.decode(base64ToBlob(data));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+
+    throw new Error(
+      `gen_metadata row ${idx} does not decode as agy's CortexStepGeneratorMetadata (${reason}), which the derive reads the model names and the context measure from`,
+    );
+  }
 }
 
-// The model calls agy itself made in the conversation, from the trajectory's retained `gen_metadata` rows; a
-// document from elsewhere has none, and agy treats it as a conversation it never generated in.
+// The model calls agy itself made in the conversation, from the `gen_metadata` rows the writer keeps: the retained
+// ones while the header is unchanged since read, none otherwise, as for a document from elsewhere, which agy treats
+// as a conversation it never generated in. The name is the configured one agy prints (`model_display_name`);
+// `response_model` is the gateway's own answer, which agy rewrites for a name it recognizes (gemini-3.1-pro-high
+// answered as gemini-3.1-pro-preview on 1.6.5).
 function generationsOf(trajectory: TrajectoryWithSteps): Generation[] {
-  const record = verbatimExtension("trajectory", trajectory.trajectory)?.record;
-  const tables = isJsonObject(record) && isJsonObject(record.tables) ? record.tables : undefined;
-  const rows = Array.isArray(tables?.gen_metadata) ? tables.gen_metadata : [];
+  const rows = retainedConversation(trajectory.trajectory)?.tables.gen_metadata ?? [];
   const generations: Generation[] = [];
   for (const row of rows) {
-    if (!isJsonObject(row) || typeof row.data !== "string") continue;
+    if (typeof row.data !== "string") continue;
 
-    const { step_indices, chat_model } = GENERATOR_METADATA.decode(base64ToBlob(row.data));
+    const { step_indices, chat_model } = decodedGeneration(row.idx, row.data);
     generations.push({
       lastRow: Math.max(-1, ...(step_indices ?? [])),
       placeholder: chat_model?.model,
-      name: chat_model?.response_model,
+      name: chat_model?.model_display_name,
       inputTokens: Number(chat_model?.usage?.input_tokens ?? 0),
     });
   }
@@ -193,41 +334,130 @@ function modelNamesOf(generations: readonly Generation[]): Map<string, string> {
   return names;
 }
 
-// The stored row of a step read from the store; none for a step from elsewhere.
-function storedRow(step: Step): number | undefined {
-  const record = verbatimExtension("step", step)?.record;
-  const columns = isJsonObject(record) && isJsonObject(record.columns) ? record.columns : undefined;
-
-  return typeof columns?.idx === "number" ? columns.idx : undefined;
-}
-
 // The input tokens the last call agy made reported, which it measures its context by: the last generator row's,
 // unless a checkpoint came after it, whose summary call leaves no generator row and keeps its usage on the
 // checkpoint step, read back as agy's own count, the cache counts the file's input covers taken off again (measured:
-// the turn after a compaction of a 95,000-token history was not trimmed).
-function lastReportedInput(generations: readonly Generation[], steps: readonly Step[]): number {
+// the turn after a compaction of a 95,000-token history was not trimmed). After is in the written order: the
+// checkpoint's step past the step whose records the generator's last row was read among, kept or rendered anew in
+// their place (the row's count stands while the header keeps the row); a row naming no step's rows counts as last.
+function lastReportedInput(
+  generations: readonly Generation[],
+  written: readonly WrittenStep[],
+): number {
   const generation = generations.at(-1);
-  const checkpoint = steps.findLast(
-    (step) => step.compaction !== undefined && step.metrics?.input_tokens !== undefined,
+  const generationAt =
+    generation === undefined
+      ? -1
+      : written.findIndex((entry) => entry.readRows.has(generation.lastRow));
+  const checkpointAt = written.findLastIndex(
+    (entry) =>
+      entry.step.compaction !== undefined && entry.step.metrics?.input_tokens !== undefined,
   );
-  const checkpointRow = checkpoint === undefined ? undefined : storedRow(checkpoint);
-  if (checkpointRow !== undefined && checkpointRow > (generation?.lastRow ?? -1)) {
-    return tokensOf(checkpoint?.metrics).input_tokens ?? 0;
+  if (checkpointAt !== -1 && (generationAt === -1 || checkpointAt > generationAt)) {
+    return tokensOf(written[checkpointAt]?.step.metrics).input_tokens ?? 0;
   }
 
   return generation?.inputTokens ?? 0;
 }
 
-// The gateway model a stored user step was taken under, from the placeholder its configuration snapshot names;
-// none for a step from elsewhere, whose written snapshot is the exemplar's.
-function stepModelName(step: Step, names: ReadonlyMap<string, string>): string | undefined {
-  const record = verbatimExtension("step", step)?.record;
-  const payload = isJsonObject(record) && isJsonObject(record.payload) ? record.payload : undefined;
-  const input = isJsonObject(payload?.user_input) ? payload.user_input : undefined;
-  const config = isJsonObject(input?.user_config) ? input.user_config : undefined;
+// The placeholder a configuration snapshot names, as agy keeps it under `planner_config.plan_model`.
+function placeholderOf(config: JsonObject | undefined): string | undefined {
   const planner = isJsonObject(config?.planner_config) ? config.planner_config : undefined;
 
-  return typeof planner?.plan_model === "string" ? names.get(planner.plan_model) : undefined;
+  return typeof planner?.plan_model === "string" ? planner.plan_model : undefined;
+}
+
+// The placeholder the profile's user-step exemplar names, which the writer gives every rendered user step.
+function exemplarPlaceholder(profile: Profile): string | undefined {
+  const input = exemplarRecord(profile, EXEMPLAR.userInput)?.payload.user_input;
+
+  return placeholderOf(input?.user_config);
+}
+
+// The pair the writer writes a user step with: a kept step's own, a rendered step the exemplar's, which stands as
+// the last of every user step after the first (render.ts); a step that is no user step has none.
+function snapshotOf(
+  step: Step,
+  records: readonly StoredStep[] | undefined,
+  exemplar: string | undefined,
+  firstUser: boolean,
+): Snapshot {
+  if (step.source !== "user") return { model: undefined, last: undefined };
+  if (records === undefined) return { model: exemplar, last: firstUser ? undefined : exemplar };
+
+  const input = records[0]?.payload.user_input;
+
+  return { model: placeholderOf(input?.user_config), last: placeholderOf(input?.last_user_config) };
+}
+
+// A command still running when its wait ran out, or when agy was stopped, is a background task: the result step
+// keeps `task_details` and, stopped by a signal agy handles, the canceled status (measured on 1.6.5 with a
+// two-minute sleep, agy killed and terminated mid-call). The task is the stored step's: an edited step is rendered
+// anew without it, so only a record the written step keeps has one.
+function taskOf(record: StoredStep | undefined): BackgroundTask | undefined {
+  if (record === undefined) return undefined;
+  const details = record.payload.task_details;
+  if (typeof details?.id !== "string" || typeof details.log_uri !== "string") return undefined;
+
+  return {
+    id: details.id,
+    logUri: details.log_uri,
+    canceled: record.payload.status === STEP_STATUS.canceled,
+  };
+}
+
+// The ids the store holds an unchanged step's calls under, by position, which is the reader's order; a changed step
+// is written with the ids its actions carry, so each of them is its own.
+function storedCallIds(records: readonly StoredStep[] | undefined): string[] {
+  return (records?.[0]?.payload.planner_response?.tool_calls ?? []).map((call) => call.id);
+}
+
+// agy replays the first call stored under an id and its result alone (measured on 1.6.5 with two calls under
+// one id), so an action the reader named by its ordinal is left out of an unchanged step; a changed step is
+// written as its actions name their calls, each id its own.
+function sentActions(step: Step, records: readonly StoredStep[] | undefined): Action[] {
+  const stored = storedCallIds(records);
+  const seen = new Set<string>();
+  const sent: Action[] = [];
+  for (const [index, action] of (step.actions ?? []).entries()) {
+    const id = stored[index] || action.action_id;
+    if (seen.has(id)) continue;
+
+    seen.add(id);
+    sent.push(action);
+  }
+
+  return sent;
+}
+
+// The rows a step's records were read at, which the writer gives a step rendered anew in their place again (a
+// renumbering before it is agy's own unmeasured reading, `compaction-opening`); a step from elsewhere has none.
+function readRowsOf(step: Step): Set<number> {
+  return new Set(
+    [step, ...(step.actions ?? [])].flatMap((owner) => storedRecord(owner)?.columns.idx ?? []),
+  );
+}
+
+// Each step as the writer writes it, from one retention decision per step: what the derive reads of a step comes
+// from here and never from a raw record, so a record the writer discards, rewrites or renumbers is never sent. The
+// steps stand in written order, so which of two records the written conversation holds later is their steps' order.
+function writtenStep(step: Step, exemplar: string | undefined, firstUser: boolean): WrittenStep {
+  const records = unchangedSinceRead(step);
+  const calls = sentActions(step, records).filter((action) => writesResultStep(action, records));
+  const tasks = new Map<Action, BackgroundTask>();
+  for (const action of calls) {
+    const task = taskOf(resultRecordOf(action, records));
+    if (task !== undefined) tasks.set(action, task);
+  }
+
+  return {
+    step,
+    readRows: readRowsOf(step),
+    calls,
+    tasks,
+    canceled: (records ?? []).map((record) => taskOf(record)).find((task) => task?.canceled),
+    snapshot: snapshotOf(step, records, exemplar, firstUser),
+  };
 }
 
 function systemMessage(text: string): string {
@@ -400,12 +630,37 @@ function timeOf(field: string, iso: string): Date {
   return new Date(ms);
 }
 
+// agy replays a background task's call with the notice it gave the model when the task left the foreground, not
+// the result the step stores (measured on 1.6.5: a running task with no result, a canceled one storing its
+// termination text).
+function taskOutput(task: BackgroundTask): string {
+  return `Tool is running as a background task with task id: ${task.id}\nTask logs are available at: ${task.logUri}`;
+}
+
+// A canceled task queues a message agy delivers on the next turn from the brain folder, which the store does not
+// hold, so neither the derive nor a live run of the written conversation sends it; the message comes whether or
+// not the task's call replays, and from a result step standing alone as much as from a call's.
+function refuseCanceled(written: WrittenStep): void {
+  const task = written.canceled;
+  if (task === undefined) return;
+
+  throw new Error(
+    `background task ${task.id} was canceled, and agy delivers its queued cancel message on the next turn from the brain folder's queue, which the store does not carry; neither the derive nor a live run of the written conversation sends it`,
+  );
+}
+
+// What a result's message says: the task notice for a background task, the error line for a failed call, the text.
+function resultBody(action: Action, task: BackgroundTask | undefined): JsonObject {
+  if (task !== undefined) return { output: taskOutput(task) };
+  if (action.errored === true)
+    return { error: `${TOOL_ERROR_PREFIX}${action.error?.message ?? ""}` };
+
+  return { output: textOf(action.output) };
+}
+
 // Each result is a user message of its own, the call's.
-function toolResult(action: Action, stepId: number): Message {
-  const body: JsonObject =
-    action.errored === true
-      ? { error: `${TOOL_ERROR_PREFIX}${action.error?.message ?? ""}` }
-      : { output: textOf(action.output) };
+function toolResult(action: Action, stepId: number, task: BackgroundTask | undefined): Message {
+  const body = resultBody(action, task);
 
   return {
     role: "user",
@@ -426,61 +681,38 @@ function sortedArguments(arguments_: JsonObject): JsonObject {
   return sortKeys(arguments_);
 }
 
-// agy sends a call only where the store holds its result step (measured on 1.6.5: the call whose image result the
-// writer dropped went without its tool call); a kept action with a bare result record has one.
-function resulted(action: Action): boolean {
-  return ran(action) || verbatimExtension("action", action)?.record !== undefined;
-}
-
-// The ids the store holds an unchanged step's calls under, by position, which is the reader's order; a changed step
-// is written with the ids its actions carry, so each of them is its own.
-function storedCallIds(step: Step): string[] {
-  if (unchangedSinceRead(step) === undefined) return [];
-  const record = verbatimExtension("step", step)?.record;
-  const payload = isJsonObject(record) && isJsonObject(record.payload) ? record.payload : undefined;
-  const response = isJsonObject(payload?.planner_response) ? payload.planner_response : undefined;
-  const calls = Array.isArray(response?.tool_calls) ? response.tool_calls : [];
-
-  return calls.map((call) => (isJsonObject(call) && typeof call.id === "string" ? call.id : ""));
-}
-
-// agy replays the first call stored under an id and its result alone (measured on 1.6.5 with two calls under
-// one id), so an action the reader named by its ordinal is left out of an unchanged step; a changed step is
-// written as its actions name their calls, each id its own.
-function sentActions(step: Step): Action[] {
-  const stored = storedCallIds(step);
-  const seen = new Set<string>();
-  const sent: Action[] = [];
-  for (const [index, action] of (step.actions ?? []).entries()) {
-    const id = stored[index] || action.action_id;
-    if (seen.has(id)) continue;
-
-    seen.add(id);
-    sent.push(action);
-  }
-
-  return sent;
-}
-
-function assistantMessages(step: Step, stepId: number): Message[] {
+// agy sends a call only where the written step holds its result step (measured on 1.6.5: the call whose image
+// result the writer dropped went without its tool call), which the writer's own predicate decides per step.
+function assistantMessages(
+  written: WrittenStep,
+  stepId: number,
+  callExtras: CallExtras,
+): Message[] {
+  const { step, calls: actions, tasks } = written;
   const parts: Message["parts"][number][] = [];
   const reply = textOf(step.content);
   if (reply !== "") parts.push({ type: "text", text: reply });
-  const actions = sentActions(step).filter(resulted);
-  for (const action of actions) {
-    parts.push({
+  for (const [index, action] of actions.entries()) {
+    const call: ToolCallPart = {
       type: "tool_call",
       id: action.action_id,
       name: action.name,
       arguments: sortedArguments(action.arguments ?? {}),
-    });
+    };
+    parts.push(withExtras(call, index === 0 ? callExtras.first : callExtras.rest));
   }
 
   const calls = actions.map((action) => action.action_id);
+  // A background task's call has a result message whatever its step stores (a running task stores none).
+  const results: Message[] = [];
+  for (const action of actions) {
+    const task = tasks.get(action);
+    if (task !== undefined || answered(action)) results.push(toolResult(action, stepId, task));
+  }
 
   return [
     { role: "assistant", parts, origin: callsOrigin(stepId, calls, reply === "" ? 0 : 1) },
-    ...actions.filter(answered).map((action) => toolResult(action, stepId)),
+    ...results,
   ];
 }
 
@@ -488,24 +720,6 @@ function isInjectedSystemMessage(step: Step): boolean {
   return (step.content ?? []).some(
     (part) => verbatimExtension("part", part)?.injected.kind === INJECTED_SYSTEM_MESSAGE,
   );
-}
-
-/** What the history walk carries from step to step, and what its first message came from once one is there. */
-interface History {
-  readonly messages: Message[];
-  readonly requests: string[];
-  readonly model: string;
-  readonly names: ReadonlyMap<string, string>;
-  /** The gateway model the last user step was taken under, once one is known; `null` before the first. */
-  modelName: string | undefined | null;
-  opening?: "user" | "summary" | "other";
-}
-
-/** The messages a history walk produced, what the first of them came from, and the last user step's model. */
-interface HistoryWalk {
-  readonly messages: Message[];
-  readonly opening: History["opening"];
-  readonly modelName: History["modelName"];
 }
 
 function stepTime(step: Step, now: Date): Date {
@@ -516,27 +730,32 @@ function ownTime(step: Step): Date | undefined {
   return step.start_time === undefined ? undefined : timeOf("start_time", step.start_time);
 }
 
-// agy prints a model's name only while the gateway serves it: a step taken under another model shows an empty name.
-function displayOf(name: string | undefined, model: string): string {
-  return name === model ? model : OTHER_MODEL;
+// A placeholder is the current model's where a generator row names it by the current name, or, where no row names
+// it (the rows go with a changed header), where it is the one the profile's exemplar carries, the current model's
+// own; so a conversation whose rows are gone renders as one that kept them.
+function underCurrent(history: History, placeholder: string): boolean {
+  const name = history.names.get(placeholder);
+
+  return name === undefined ? placeholder === history.exemplar : name === history.model;
 }
 
-// The settings-change block a user step carries: the first names the model it was taken under, a later one only
-// when its model differs from the step before (measured with two gateway models: `from None to .`, then
-// `from  to model-b` under the second); a step from elsewhere carries the first block alone, naming the current model.
-function settingsChangeOf(history: History, step: Step): string {
-  const name = stepModelName(step, history.names);
-  const previous = history.modelName;
-  history.modelName = name;
-  if (previous === null) {
-    return settingsChange(
-      "None",
-      name === undefined ? history.model : displayOf(name, history.model),
-    );
-  }
-  if (name === undefined || name === previous) return "";
+// agy prints a model's name only while the gateway serves it: a step taken under another model shows an empty name.
+function displayOf(history: History, placeholder: string): string {
+  return underCurrent(history, placeholder) ? history.model : OTHER_MODEL;
+}
 
-  return settingsChange(displayOf(previous, history.model), displayOf(name, history.model));
+// The settings-change block a user step carries, from the pair the writer writes (`messages` under settled): none
+// while the last equals the own config, from None where it has no last, else the change (measured with two gateway
+// models: `from None to .`, then `from  to model-b`); a step without a config (the exemplar names none) renders the
+// block agy renders for one from elsewhere, the current model from None on the first user step and none after.
+function settingsChangeOf(history: History, snapshot: Snapshot): string {
+  const first = history.lastUnderCurrent === null;
+  history.lastUnderCurrent = snapshot.model === undefined || underCurrent(history, snapshot.model);
+  if (snapshot.model === undefined) return first ? settingsChange("None", history.model) : "";
+  if (snapshot.last === snapshot.model) return "";
+  const from = snapshot.last === undefined ? "None" : displayOf(history, snapshot.last);
+
+  return settingsChange(from, displayOf(history, snapshot.model));
 }
 
 // One step's messages, each naming the step: a compaction replaces everything before it with its summary, a user
@@ -544,6 +763,9 @@ function settingsChangeOf(history: History, step: Step): string {
 // and an injected system message is wrapped as one.
 function addStep(history: History, step: Step, stepId: number, now: Date): void {
   const origin: Origin = { from: "step", step: stepId };
+  const written = writtenStep(step, history.exemplar, history.lastUnderCurrent === null);
+  history.written.push(written);
+  refuseCanceled(written);
   if (step.compaction !== undefined) {
     history.messages.length = 0;
     history.messages.push(
@@ -556,11 +778,11 @@ function addStep(history: History, step: Step, stepId: number, now: Date): void 
   const added: Message[] = [];
   if (step.source === "user") {
     const userText = textOf(step.content);
-    const change = settingsChangeOf(history, step);
+    const change = settingsChangeOf(history, written.snapshot);
     added.push(text(`${userRequest(userText, ownTime(step))}${change}`, origin));
     history.requests.push(userText);
   } else if (step.source === "agent") {
-    added.push(...assistantMessages(step, stepId));
+    added.push(...assistantMessages(written, stepId, history.callExtras));
   } else if (isInjectedSystemMessage(step)) {
     added.push(text(systemMessage(textOf(step.content)), origin));
   }
@@ -575,19 +797,29 @@ function historyMessages(
   generations: readonly Generation[],
   model: string,
   now: Date,
+  callExtras: CallExtras,
+  exemplar: string | undefined,
 ): HistoryWalk {
   const history: History = {
     messages: [],
     requests: [],
     model,
     names: modelNamesOf(generations),
-    modelName: null,
+    callExtras,
+    exemplar,
+    written: [],
+    lastUnderCurrent: null,
   };
   for (const [index, step] of trajectory.steps.entries()) {
     addStep(history, step, stepIdAt(trajectory, index), now);
   }
 
-  return { messages: history.messages, opening: history.opening, modelName: history.modelName };
+  return {
+    messages: history.messages,
+    opening: history.opening,
+    lastUnderCurrent: history.lastUnderCurrent,
+    written: history.written,
+  };
 }
 
 // Past the context bound agy drops the first user message, and puts the compaction body's opening (`Continue`)
@@ -622,55 +854,117 @@ function turnTime(date: string): Date {
   return time;
 }
 
-/** The two parts of a compaction request no trajectory changes: what agy opens the history with, and its summary instruction at the end. */
-interface CompactionFrame {
-  readonly opening: Message;
-  readonly instruction: Message;
+// The `Continue` a compaction body opens with where the probe's history was trimmed before a tool-calling assistant
+// message; a body opening with the first user request, or no body, shows no trim.
+function trimmedOpening(compact: Request | undefined): Message | undefined {
+  const first = compact?.messages?.[0];
+  const opening = first?.parts[0];
+
+  return opening?.type === "text" && opening.text === TRIMMED_OPENING ? first : undefined;
 }
 
-// The compaction body's first message is the `Continue` agy puts before a tool-calling assistant message once the
-// first user message is trimmed, and its last is agy's summary instruction; both are blocks agy puts in.
+// The compaction body's last message is agy's summary instruction; its `Continue` opening, where it has one, stands
+// in for the first user message on the trimmed route.
 function compactionFrame(compaction: Request): CompactionFrame {
-  const opening = compaction.messages?.[0];
   const instruction = compaction.messages?.at(-1);
-  if (opening === undefined || instruction === undefined) {
+  if (instruction === undefined)
     throw new Error("the profile's compaction request has no messages");
-  }
+  const opening = trimmedOpening(compaction);
 
   return {
-    opening: { ...opening, origin: { from: "injected", kind: COMPACTION_OPENING } },
+    opening:
+      opening === undefined
+        ? undefined
+        : { ...opening, origin: { from: "injected", kind: COMPACTION_OPENING } },
     instruction: { ...instruction, origin: { from: "injected", kind: COMPACTION_INSTRUCTION } },
   };
 }
 
-// The new turn's settings change: the current model from None when no user step was taken under one yet, an
-// emptied other name to the current one when the last step's model is another (`from  to model-b`, measured),
-// none when it is the current one or unknown.
-function turnSettingsChange(last: History["modelName"], model: string): string {
+// The new turn's settings change: the current model from None when no user step is there yet, an emptied other
+// name to the current one when the last user step was taken under another (`from  to model-b`, measured), none
+// when it was taken under the current one.
+function turnSettingsChange(last: History["lastUnderCurrent"], model: string): string {
   if (last === null) return settingsChange("None", model);
-  if (last === undefined || last === model) return "";
 
-  return settingsChange(OTHER_MODEL, model);
+  return last ? "" : settingsChange(OTHER_MODEL, model);
+}
+
+function liveBodies(profile: Profile): LiveBodies {
+  const { turn, compact } = profile.request;
+
+  return {
+    turn: openaiChat.parse(turn, profile.harness),
+    compact: compact === null ? undefined : openaiChat.parse(compact, profile.harness),
+  };
+}
+
+// What a call carries beside its id and function; the probe's own arguments, kept under `function` as the wire
+// spelled them, are that call's alone.
+function besideFunction(call: ToolCallPart | undefined): Extras {
+  if (call === undefined) return {};
+
+  const [, beside] = splitExtras(call.extras, "function");
+
+  return beside;
+}
+
+// agy puts beside a replayed call what the model's family needs there: under gemini-3.1-pro-high a thought-signature
+// placeholder on the first call of each message and nothing on the calls after it, under the probe model and
+// claude-sonnet-5-5 nothing (measured on 1.6.5, the probe's parallel pair among the calls). The profile's own
+// replayed messages show both positions, so a rendered call carries what the matching position carries there.
+function replayedCallExtras(bodies: LiveBodies): CallExtras {
+  const calls: ToolCallPart[][] = [];
+  for (const body of [bodies.turn, bodies.compact]) {
+    for (const message of body?.messages ?? []) {
+      const own = message.parts.flatMap((part) => (part.type === "tool_call" ? [part] : []));
+      if (own.length > 0) calls.push(own);
+    }
+  }
+
+  return {
+    first: besideFunction(calls[0]?.[0]),
+    rest: besideFunction(calls.find((message) => message.length > 1)?.[1]),
+  };
+}
+
+// The bound the profile's model has: the measured one where the profile's compaction body shows the trim, none
+// where it does not (no trim at the probe's count, the bound above it unmeasured).
+function contextBoundOf(compact: Request | undefined): number | undefined {
+  return trimmedOpening(compact) === undefined ? undefined : CONTEXT_BOUND;
+}
+
+// Whether the last reply agy recorded puts the history past the bound; past the measured count under a model whose
+// bound is unmeasured, nothing is derived.
+function pastBound(bodies: LiveBodies, reported: number, model: string): boolean {
+  const bound = contextBoundOf(bodies.compact);
+  if (bound !== undefined) return reported > bound;
+  if (reported <= PROBE_INPUT_TOKENS) return false;
+
+  throw new Error(
+    `the last reply agy recorded reported ${reported} input tokens, past the ${PROBE_INPUT_TOKENS} the build measured under ${model}, whose context bound is unmeasured; use --live`,
+  );
 }
 
 // The live body the turn clones from: the compaction body for a compaction, else the turn body.
-function baseOf(profile: Profile, turn: Turn): Request {
-  if (turn.type !== "compact") return openaiChat.parse(profile.request.turn, profile.harness);
-  if (profile.request.compact === null) {
+function baseOf(bodies: LiveBodies, turn: Turn): Request {
+  if (turn.type !== "compact") return bodies.turn;
+  if (bodies.compact === undefined) {
     throw new Error(
       "the profile holds no compaction request; the probe build found none for this version",
     );
   }
 
-  return openaiChat.parse(profile.request.compact, profile.harness);
+  return bodies.compact;
 }
 
 /**
  * The request agy would send for `turn` on the document's trajectory, in the neutral shape.
  *
  * @throws {Error} the placement's harness home is not its OS home, the trajectory names no model and the slots give
- *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, or the profile holds
- *   no compaction request for a compaction turn
+ *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, the profile holds no
+ *   compaction request for a compaction turn, the last reply reported more input tokens than the build measured
+ *   under a model whose context bound is unmeasured, or a background task of the conversation was canceled, whose
+ *   queued message the store does not carry
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -703,17 +997,28 @@ export function deriveRequest(
     steps.length === 0
       ? []
       : [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
+  const bodies = liveBodies(profile);
   const generations = generationsOf(trajectory);
-  const history = historyMessages(trajectory, generations, model, now);
-  const change = turnSettingsChange(history.modelName, model);
+  const history = historyMessages(
+    trajectory,
+    generations,
+    model,
+    now,
+    replayedCallExtras(bodies),
+    exemplarPlaceholder(profile),
+  );
+  const change = turnSettingsChange(history.lastUnderCurrent, model);
   // agy compacts only a conversation it generated in: `/compact` on another goes as a plain turn (measured on a
   // written document). A plain turn past the bound is its own compaction first, the turn's text where `/compact`
   // would stand.
-  const over = lastReportedInput(generations, steps) > CONTEXT_BOUND;
+  const over =
+    generations.length > 0 &&
+    pastBound(bodies, lastReportedInput(generations, history.written), model);
   const compacting = generations.length > 0 && (turn.type === "compact" || over);
-  const base = baseOf(profile, compacting ? { type: "compact" } : turn);
+  const base = baseOf(bodies, compacting ? { type: "compact" } : turn);
   const frame = compacting ? compactionFrame(base) : undefined;
-  const kept = frame !== undefined && over ? trimmed(history, frame.opening) : history.messages;
+  const kept =
+    frame?.opening !== undefined && over ? trimmed(history, frame.opening) : history.messages;
   const messages = [
     ...kept,
     text(`${userRequest(turnText, now)}${change}`, { from: "turn" }),

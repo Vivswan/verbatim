@@ -5,10 +5,14 @@ import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
-import type { Action } from "../../../../src/atif/document/records.ts";
+import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
-import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
+import type {
+  Conversation,
+  StepPayload,
+} from "../../../../src/harnesses/antigravity/harness/records.ts";
 import {
   deriveRequest,
   unstableSpan,
@@ -16,13 +20,16 @@ import {
 } from "../../../../src/harnesses/antigravity/request/request.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
+import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { findSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
-import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
@@ -476,28 +483,20 @@ test("a compaction turn under the context bound sends the whole history, the /co
 // metrics: a seeded document with 50,000 written tokens moved nothing live, a live reply reporting 50,000 trimmed.
 function withLastUsage(fixture: Conversation, inputTokens: number): Conversation {
   const rows = fixture.tables.gen_metadata;
-  const last = rows.at(-1);
-  if (last?.data === undefined) throw new Error("the fixture has no generator row");
+  if (rows.at(-1)?.data === undefined) throw new Error("the fixture has no generator row");
 
-  const decoded = GENERATOR_METADATA.decode(Buffer.from(last.data, "base64"));
-  const bytes = GENERATOR_METADATA.encode({
-    ...decoded,
-    chat_model: {
-      ...decoded.chat_model,
-      usage: { ...decoded.chat_model?.usage, input_tokens: String(inputTokens) },
-    },
-  });
+  return updateInUnsafe(
+    fixture,
+    ["tables", "gen_metadata", rows.length - 1],
+    (last: Conversation["tables"]["gen_metadata"][number]) => {
+      const decoded = GENERATOR_METADATA.decode(Buffer.from(last.data as string, "base64"));
+      const bytes = GENERATOR_METADATA.encode(
+        setInUnsafe(decoded, ["chat_model", "usage", "input_tokens"], String(inputTokens)),
+      );
 
-  return {
-    ...fixture,
-    tables: {
-      ...fixture.tables,
-      gen_metadata: [
-        ...rows.slice(0, -1),
-        { ...last, data: blobToBase64(bytes), size: bytes.length },
-      ],
+      return { ...last, data: blobToBase64(bytes), size: bytes.length };
     },
-  };
+  ) as Conversation;
 }
 
 test("past the context bound the first user message goes, Continue stands before a tool-calling assistant message, and a plain turn derives as agy's own compaction", async () => {
@@ -914,14 +913,16 @@ test("a user step with no start time derives without the local time line, one wi
 
 // Measured with two gateway models in one conversation: the settings-change block names a model only while the
 // gateway serves it, so under the second model the first turn reads `from None to .` and the switched turn
-// `from  to model-b`; the names come from gen_metadata, the steps keeping agy's placeholders.
-test("a conversation that switched gateway models renders each user step's settings change from the stored placeholders, named only for the current model", async () => {
+// `from  to model-b`; the names come from gen_metadata, the steps keeping agy's placeholders. The name printed is
+// the configured one (`model_display_name`): the gateway's answer (`response_model`) is another string for a name
+// agy recognizes (gemini-3.1-pro-high answered as gemini-3.1-pro-preview on 1.6.5), so the rows here answer apart.
+test("a conversation that switched gateway models renders each user step's settings change from the stored placeholders, named by the configured name only for the current model", async () => {
   const fixture = readFixture(CONVERSATION);
   const placeholders = { first: "MODEL_PLACEHOLDER_M341", second: "MODEL_PLACEHOLDER_M357" };
   const row = (idx: number, placeholder: string, name: string, step: number) => {
     const bytes = GENERATOR_METADATA.encode({
       step_indices: [step],
-      chat_model: { model: placeholder, response_model: name, model_display_name: name },
+      chat_model: { model: placeholder, response_model: `${name}-api`, model_display_name: name },
     });
 
     return { idx, data: blobToBase64(bytes), size: bytes.length };
@@ -946,6 +947,7 @@ test("a conversation that switched gateway models renders each user step's setti
           user_input: {
             ...input,
             user_config: { planner_config: { plan_model: placeholders.second } },
+            last_user_config: { planner_config: { plan_model: placeholders.first } },
           },
         },
       };
@@ -957,9 +959,9 @@ test("a conversation that switched gateway models renders each user step's setti
     writeConversation(path, switched);
     const document = await readTrajectory(path);
     const fixtureProfile = profileFixture();
-    const changes = (model: string): string[] => {
-      const { profile, values } = filledFor(fixtureProfile, document, placement, { model });
-      const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+    const changes = (model: string, subject: SessionDocument = document): string[] => {
+      const { profile, values } = filledFor(fixtureProfile, subject, placement, { model });
+      const request = deriveRequest(subject, profile, SAY_HELLO, placement, values);
 
       return (request.messages ?? []).flatMap((message) =>
         message.parts.flatMap((part) => {
@@ -977,6 +979,354 @@ test("a conversation that switched gateway models renders each user step's setti
       "probe-model -> ",
       " -> probe-model",
     ]);
+    // An edited user step is written with the exemplar's pair (its config, the same as its last after the first
+    // step), so its stored switch goes and the new turn compares against the exemplar's model.
+    const at = document.trajectory.trajectories[0]?.steps.findIndex(
+      (step, index) => index > 0 && step.source === "user",
+    );
+    if (at === undefined || at < 0) throw new Error("the fixture changed shape");
+    const retyped = setInUnsafe(
+      document,
+      ["trajectory", "trajectories", 0, "steps", at, "content"],
+      [{ type: "text", text: "Retyped." }],
+    ) as SessionDocument;
+    expect(changes("model-b", retyped)).toEqual(["None -> ", " -> model-b"]);
+    expect(changes("probe-model", retyped)).toEqual(["None -> probe-model"]);
+    // The first step edited: written with the exemplar's config and no last, while the second keeps its own pair;
+    // the derive before the write equals the derive after the writer's round trip, step for step.
+    const plain = await readTrajectory(fixtureDb(dir));
+    const retypedFirst = setInUnsafe(
+      plain,
+      ["trajectory", "trajectories", 0, "steps", 0, "content"],
+      [{ type: "text", text: "Retyped first." }],
+    ) as SessionDocument;
+    const home = join(dir, "home");
+    const written = await writeTrajectory(retypedFirst, fixtureProfile, {
+      home,
+      workspace: join(dir, "workspace"),
+    });
+    const reread = await readTrajectory(written.paths[0] as string);
+    expect(changes("probe-model", retypedFirst)).toEqual([
+      "None -> probe-model",
+      "None -> probe-model",
+    ]);
+    expect(changes("probe-model", reread)).toEqual(changes("probe-model", retypedFirst));
+    // A kept first user step whose last equals its own config (a conversation shortened at its head) renders no
+    // block: the pair decides before the first position does, and the switched step after it still does.
+    const equalFirst = setInUnsafe(
+      switched,
+      ["steps", 0, "payload", "user_input", "last_user_config"],
+      { planner_config: { plan_model: placeholders.first } },
+    ) as Conversation;
+    writeConversation(join(dir, "equal-first.db"), equalFirst);
+    const equalFirstDocument = await readTrajectory(join(dir, "equal-first.db"));
+    expect(changes("probe-model", equalFirstDocument)).toEqual([
+      "probe-model -> ",
+      " -> probe-model",
+    ]);
+    // The generator rows gone (as a changed header drops them): the exemplar's placeholder is the current model's
+    // and every other is another's, so the blocks stand as with the rows.
+    writeConversation(join(dir, "nameless.db"), {
+      ...switched,
+      tables: { ...switched.tables, gen_metadata: [] },
+    });
+    const nameless = await readTrajectory(join(dir, "nameless.db"));
+    expect(changes("probe-model", nameless)).toEqual(changes("probe-model"));
+  });
+});
+
+/** The profile with its compaction body's wire messages rewritten; the rest of the fixture stands. */
+function withCompactionMessages(
+  profile: Profile,
+  rewrite: (messages: JsonValue[]) => JsonValue[],
+): Profile {
+  if (profile.request.compact === null)
+    throw new Error("the fixture profile has no compaction body");
+
+  return updateInUnsafe(profile, ["request", "compact", "messages"], (messages: JsonValue[]) =>
+    rewrite(messages),
+  ) as Profile;
+}
+
+// Measured on 1.6.5: under gemini-3.1-pro-high every replayed assistant message carried a thought-signature
+// placeholder on its first tool call and nothing on the second of a parallel pair; under the probe model and
+// claude-sonnet-5-5 nothing. The derive reads both positions off its profile's own replayed messages, and leaves
+// the probe's own arguments spelling, kept under `function`, with the probe's call.
+test("a replayed call carries what the profile's own calls carry at its position: the first call of a message, and the calls after it", async () => {
+  const signature = { google: { thought_signature: "skip_thought_signature_validator" } };
+  const call = (id: string, extra: boolean): JsonObject => {
+    const bare: JsonObject = {
+      id,
+      type: "function",
+      function: { name: "read_file", arguments: "{}" },
+    };
+
+    return extra ? { ...bare, extra_content: signature } : bare;
+  };
+  const replayed: JsonValue[] = [
+    { role: "assistant", content: null, tool_calls: [call("c1", true), call("c2", false)] },
+    { role: "tool", tool_call_id: "c1", content: "{}" },
+    { role: "tool", tool_call_id: "c2", content: "{}" },
+  ];
+  const fixtureProfile = profileFixture();
+  const stamped = withCompactionMessages(fixtureProfile, (messages) => [
+    ...messages.slice(0, 2),
+    ...replayed,
+    ...messages.slice(2),
+  ]);
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const document = await readTrajectory(fixtureDb(dir));
+    const extrasOf = (profileValue: Profile) => {
+      const { profile, values } = filledFor(profileValue, document, placement);
+      const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+
+      return (request.messages ?? [])
+        .filter((message) => message.role === "assistant")
+        .map((message) =>
+          message.parts.flatMap((part) => (part.type === "tool_call" ? [part.extras] : [])),
+        )
+        .filter((calls) => calls.length > 0);
+    };
+
+    // The fixture's model steps make one call, one call, then a parallel pair.
+    const stamp = { extra_content: signature };
+    expect(extrasOf(stamped)).toEqual([[stamp], [stamp], [stamp, undefined]]);
+    expect(extrasOf(fixtureProfile)).toEqual([[undefined], [undefined], [undefined, undefined]]);
+    // An edited step keeps only the calls that ran, as the writer writes it: the pair's first call stripped of its
+    // output and times leaves the second alone, in the first position, with the stamp.
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const pairAt = steps.findIndex((step) => (step.actions ?? []).length === 2);
+    const [firstCall, secondCall] = steps[pairAt]?.actions ?? [];
+    if (firstCall === undefined || secondCall === undefined) {
+      throw new Error("the fixture changed shape");
+    }
+    const { output: _output, start_time: _start, end_time: _end, ...unran } = firstCall;
+    const stripped = setInUnsafe(
+      document,
+      ["trajectory", "trajectories", 0, "steps", pairAt, "actions"],
+      [unran, secondCall],
+    ) as SessionDocument;
+    const { profile: strippedProfile, values: strippedValues } = filledFor(
+      stamped,
+      stripped,
+      placement,
+    );
+    const strippedRequest = deriveRequest(
+      stripped,
+      strippedProfile,
+      SAY_HELLO,
+      placement,
+      strippedValues,
+    );
+    const pairCalls = (strippedRequest.messages ?? [])
+      .filter((message) => message.role === "assistant")
+      .map((message) => message.parts.flatMap((part) => (part.type === "tool_call" ? [part] : [])))
+      .filter((calls) => calls.length > 0)
+      .at(-1);
+    expect(pairCalls?.map((part) => [part.id, part.extras])).toEqual([
+      [secondCall.action_id, stamp],
+    ]);
+    // On the wire the signature sits beside the call's id and function, as agy sends it.
+    const { profile, values } = filledFor(stamped, document, placement);
+    const wire = openaiChat.render(
+      deriveRequest(document, profile, SAY_HELLO, placement, values),
+    ) as { messages: { tool_calls?: { extra_content?: unknown }[] }[] };
+    const first = wire.messages.find((message) => message.tool_calls !== undefined);
+    expect(first?.tool_calls?.[0]).toMatchObject({
+      id: expect.any(String),
+      extra_content: signature,
+    });
+  });
+});
+
+// Measured on 1.6.5: the probe's 95,000-token reply trimmed the first user message under the probe model (its
+// compaction body opens with `Continue`) and did not under gemini-3.1-pro-high or claude-sonnet-5-5 (theirs open
+// with the first user request), where the bound lies above the measured count and is unmeasured past it.
+test("under a profile whose compaction body opens with the first user request nothing trims at the measured count, and a count past it refuses by name", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const untrimmed = withCompactionMessages(profileFixture(), (messages) => [
+    ...messages.slice(0, 1),
+    {
+      role: "user",
+      content: "<USER_REQUEST>\nRead notes.txt, then the missing one.\n</USER_REQUEST>",
+    },
+    ...messages.slice(2),
+  ]);
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const derive = async (
+      inputTokens: number,
+      name: string,
+      turn: Parameters<typeof deriveRequest>[2],
+    ) => {
+      const path = join(dir, `${name}.db`);
+      writeConversation(path, withLastUsage(fixture, inputTokens));
+      const document = await readTrajectory(path);
+      const { profile, values } = filledFor(untrimmed, document, placement, {
+        model: "probe-model",
+      });
+
+      return deriveRequest(document, profile, turn, placement, values);
+    };
+    const texts = (request: Request) => (request.messages ?? []).map((message) => message.parts[0]);
+
+    const compactAt = texts(await derive(95_000, "compact-at", { type: "compact" }));
+    expect(compactAt[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<USER_REQUEST>\nRead notes.txt"),
+    });
+    const turnAt = texts(await derive(95_000, "turn-at", SAY_HELLO));
+    expect(turnAt[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<USER_REQUEST>\nRead notes.txt"),
+    });
+    expect(turnAt.at(-1)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<SYSTEM_MESSAGE>"),
+    });
+    await expect(derive(95_001, "past", SAY_HELLO)).rejects.toThrow(
+      "reported 95001 input tokens, past the 95000 the build measured under probe-model, whose context bound is unmeasured; use --live",
+    );
+    // A header changed since read is written without its generator rows, so the count they report moves nothing.
+    const past = await readTrajectory(join(dir, "past.db"));
+    const restarted = setInUnsafe(
+      past,
+      ["trajectory", "trajectories", 0, "trajectory", "start_time"],
+      "2026-01-01T00:00:01.000000000Z",
+    ) as SessionDocument;
+    const { profile, values } = filledFor(untrimmed, restarted, placement, {
+      model: "probe-model",
+    });
+    const plain = deriveRequest(restarted, profile, SAY_HELLO, placement, values);
+    expect(plain.messages?.[0]?.parts[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<USER_REQUEST>\nRead notes.txt"),
+    });
+    // A checkpoint's own count stands in for the last generator row's only while the writer keeps the rows: with
+    // the header changed since read it keeps none, and the checkpoint's 95,001 moves nothing.
+    const checkpoint: Conversation["steps"][number] = {
+      columns: { idx: 13, step_format: 0, has_subtrajectory: 0 },
+      payload: {
+        type: "CORTEX_STEP_TYPE_CHECKPOINT",
+        status: "CORTEX_STEP_STATUS_DONE",
+        metadata: {
+          created_at: { seconds: "1767225710" },
+          source: "CORTEX_STEP_SOURCE_SYSTEM",
+          model_usage: {
+            model: "MODEL_PLACEHOLDER_M341",
+            input_tokens: "95001",
+            output_tokens: "9",
+          },
+        },
+        checkpoint: {
+          session_summary: "<summary>Read notes.txt; the missing file was missing.</summary>",
+          included_step_index_end: 13,
+          captured_user_requests: [{ text: "Read notes.txt, then the missing one." }],
+        },
+      },
+    };
+    const checkpointed = { ...withLastUsage(fixture, 1200), steps: [...fixture.steps, checkpoint] };
+    writeConversation(join(dir, "checkpointed.db"), checkpointed);
+    const compacted = await readTrajectory(join(dir, "checkpointed.db"));
+    const deriveOf = (document: SessionDocument) => {
+      const filled = filledFor(untrimmed, document, placement, { model: "probe-model" });
+
+      return deriveRequest(document, filled.profile, SAY_HELLO, placement, filled.values);
+    };
+    expect(() => deriveOf(compacted)).toThrow("reported 95001 input tokens");
+    const compactedRestarted = setInUnsafe(
+      compacted,
+      ["trajectory", "trajectories", 0, "trajectory", "start_time"],
+      "2026-01-01T00:00:01.000000000Z",
+    ) as SessionDocument;
+    expect(texts(deriveOf(compactedRestarted)).at(-1)).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<SYSTEM_MESSAGE>"),
+    });
+    // The written order decides which count stands: a checkpoint the document adds after a heavy generation is
+    // written after it, so its 1,200 stands in for the 95,001 reply that alone refused; the same kept checkpoint
+    // moved before the step holding that reply leaves the reply's count standing, and the refusal with it.
+    writeConversation(join(dir, "heavy.db"), withLastUsage(fixture, 95_001));
+    const heavy = await readTrajectory(join(dir, "heavy.db"));
+    const [heavyTrajectory] = heavy.trajectory.trajectories;
+    if (heavyTrajectory === undefined) throw new Error("the fixture changed shape");
+    const lightCheckpoint: Step = {
+      source: "system",
+      start_time: "2026-01-01T00:03:00.000000000Z",
+      metrics: { input_tokens: 1200, output_tokens: 9 },
+      compaction: { summary: "<summary>Read and edited.</summary>" },
+    };
+    const appended = setInUnsafe(
+      heavy,
+      ["trajectory", "trajectories", 0, "steps"],
+      [...heavyTrajectory.steps, lightCheckpoint],
+    ) as SessionDocument;
+    expect(() => deriveOf(heavy)).toThrow("reported 95001 input tokens");
+    expect(texts(deriveOf(appended))[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<CONTEXT_SUMMARY>"),
+    });
+    writeConversation(join(dir, "heavy-checkpointed.db"), {
+      ...withLastUsage(fixture, 95_001),
+      steps: [
+        ...fixture.steps,
+        {
+          ...checkpoint,
+          payload: {
+            ...checkpoint.payload,
+            metadata: {
+              ...checkpoint.payload.metadata,
+              model_usage: {
+                model: "MODEL_PLACEHOLDER_M341",
+                input_tokens: "1200",
+                output_tokens: "9",
+              },
+            },
+          },
+        },
+      ],
+    });
+    const heavyCheckpointed = await readTrajectory(join(dir, "heavy-checkpointed.db"));
+    const [kept] = heavyCheckpointed.trajectory.trajectories;
+    if (kept === undefined) throw new Error("the fixture changed shape");
+    const keptCheckpoint = kept.steps.at(-1);
+    const heavyAt = kept.steps.findIndex((step) => (step.actions ?? []).length === 2);
+    if (keptCheckpoint === undefined || heavyAt < 0) throw new Error("the fixture changed shape");
+    const moved = setInUnsafe(
+      heavyCheckpointed,
+      ["trajectory", "trajectories", 0, "steps"],
+      [...kept.steps.slice(0, heavyAt), keptCheckpoint, ...kept.steps.slice(heavyAt, -1)],
+    ) as SessionDocument;
+    expect(texts(deriveOf(heavyCheckpointed))[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("<CONTEXT_SUMMARY>"),
+    });
+    expect(() => deriveOf(moved)).toThrow("reported 95001 input tokens");
+    // The heavy step retyped is rendered anew in its rows, which the writer gives it again while the header keeps
+    // the generator row naming them, so the row's count stands past the checkpoint before it as it did kept.
+    const retypedHeavy = setInUnsafe(
+      moved,
+      ["trajectory", "trajectories", 0, "steps", heavyAt + 1, "content"],
+      [{ type: "text", text: "Retyped reply." }],
+    ) as SessionDocument;
+    expect(() => deriveOf(retypedHeavy)).toThrow("reported 95001 input tokens");
+  });
+});
+
+// The walk copies a side-table row as read (`side-tables`), so the derive meets a blob that is not agy's protobuf
+// only here; the shapes fixture's own retained row is one.
+test("a retained gen_metadata row that is not agy's protobuf refuses the derive by its index", async () => {
+  const fixture = profileFixture();
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const path = join(dir, "shapes.db");
+    buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
+    const document = await readTrajectory(path);
+    const { profile, values } = filledFor(fixture, document, placement);
+    expect(() => deriveRequest(document, profile, SAY_HELLO, placement, values)).toThrow(
+      /^gen_metadata row 0 does not decode as agy's CortexStepGeneratorMetadata \(.+\), which the derive reads the model names and the context measure from$/,
+    );
   });
 });
 
@@ -1134,4 +1484,113 @@ test.each([
   { first: "at 12026-03-04T09:00:07.000Z the run", second: "at 12026-03-04T09:00:12.000Z the run" },
 ])("$first against $second names no slice, the control for the naming", ({ first, second }) => {
   expect(unstableSpan(vary(first, second))).toBeUndefined();
+});
+
+// Measured on 1.6.5 with a two-minute sleep and agy stopped mid-call: the result step keeps `task_details` and no
+// result text, and the resumed request replays the call's result as the background-task notice built from them; a
+// task canceled by a signal also queues a message agy delivers from outside the store. The task is the stored
+// step's: an edited step is rendered anew without it, and its result is the edit's.
+test("a call whose result step became a background task replays as the task notice from its record, a canceled task refuses by name, and an edited step carries neither", async () => {
+  const fixture = readFixture(CONVERSATION);
+  const cascade = fixture.trajectory.cascade_id;
+  const task = {
+    id: `${cascade}/task-2`,
+    log_uri: `file:///home/user/.gemini/antigravity-cli/brain/${cascade}/.system_generated/tasks/task-2.log`,
+  };
+  const withTask = (status: string): Conversation =>
+    updateInUnsafe(fixture, ["steps", 2, "payload"], (payload: StepPayload) => {
+      const { result: _dropped, ...generic } = payload.generic ?? {};
+
+      return { ...payload, status, generic, task_details: task };
+    }) as Conversation;
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const fixtureProfile = profileFixture();
+    const read = async (conversation: Conversation, name: string) => {
+      const path = join(dir, `${name}.db`);
+      writeConversation(path, conversation);
+
+      return readTrajectory(path);
+    };
+    // The same document with the task's call answered by an edit, which makes its step a changed one.
+    const edited = (document: SessionDocument): SessionDocument =>
+      setInUnsafe(
+        document,
+        ["trajectory", "trajectories", 0, "steps", 1, "actions", 0, "output"],
+        [{ type: "text", text: "Edited" }],
+      ) as SessionDocument;
+    const resultOf = (document: SessionDocument, id = "call_1") => {
+      const { profile, values } = filledFor(fixtureProfile, document, placement);
+      const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+
+      return (request.messages ?? []).flatMap((message) =>
+        message.parts.flatMap((part) =>
+          part.type === "tool_result" && part.call_id === id ? [part.parts?.[0]] : [],
+        ),
+      );
+    };
+    const notice = {
+      type: "text" as const,
+      text: JSON.stringify({
+        output: `Tool is running as a background task with task id: ${task.id}\nTask logs are available at: ${task.log_uri}`,
+      }),
+    };
+    // The result step answering no call of the step before stands alone, its task on its own record.
+    const standing = (conversation: Conversation): Conversation =>
+      setInUnsafe(
+        conversation,
+        ["steps", 2, "payload", "metadata", "tool_call", "id"],
+        "call_orphan",
+      ) as Conversation;
+
+    const running = await read(withTask("CORTEX_STEP_STATUS_RUNNING"), "running");
+    expect(resultOf(running)).toEqual([notice]);
+    const standingRunning = await read(
+      standing(withTask("CORTEX_STEP_STATUS_RUNNING")),
+      "standing",
+    );
+    expect(resultOf(standingRunning, "call_orphan")).toEqual([notice]);
+    const canceled = await read(withTask("CORTEX_STEP_STATUS_CANCELED"), "canceled");
+    expect(() => resultOf(canceled)).toThrow(
+      `background task ${task.id} was canceled, and agy delivers its queued cancel message on the next turn from the brain folder's queue, which the store does not carry; neither the derive nor a live run of the written conversation sends it`,
+    );
+    const answered = [{ type: "text" as const, text: JSON.stringify({ output: "Edited" }) }];
+    expect(resultOf(edited(running))).toEqual(answered);
+    expect(resultOf(edited(canceled))).toEqual(answered);
+    // Two stored calls under one id replay as one, but a canceled task on the second still queues its message.
+    const canceledConversation = withTask("CORTEX_STEP_STATUS_CANCELED");
+    const planner = canceledConversation.steps[1] as Conversation["steps"][number];
+    const result = canceledConversation.steps[2] as Conversation["steps"][number];
+    const call = planner.payload.planner_response?.tool_calls?.[0];
+    if (call === undefined) throw new Error("the fixture's second step has no call");
+    const doubled: Conversation = {
+      ...canceledConversation,
+      steps: [
+        ...canceledConversation.steps.slice(0, 1),
+        {
+          ...planner,
+          payload: {
+            ...planner.payload,
+            planner_response: { ...planner.payload.planner_response, tool_calls: [call, call] },
+          },
+        },
+        {
+          ...fixture.steps[2],
+          columns: { ...result.columns, idx: 2 },
+        } as Conversation["steps"][number],
+        { ...result, columns: { ...result.columns, idx: 3 } },
+        ...canceledConversation.steps.slice(3).map((step) => ({
+          ...step,
+          columns: { ...step.columns, idx: step.columns.idx + 1 },
+        })),
+      ],
+    };
+    const twinned = await read(doubled, "twinned");
+    expect(twinned.trajectory.trajectories[0]?.steps[1]?.actions).toHaveLength(2);
+    expect(() => resultOf(twinned)).toThrow(`background task ${task.id} was canceled`);
+    // A canceled result step standing alone queues its message all the same.
+    const standalone = await read(standing(canceledConversation), "standalone");
+    expect(standalone.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.output).toBeUndefined();
+    expect(() => resultOf(standalone)).toThrow(`background task ${task.id} was canceled`);
+  });
 });

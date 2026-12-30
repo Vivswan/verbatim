@@ -11,9 +11,7 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { Trajectory, TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import { verbatimExtension } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { isJsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import {
   refusalOf,
@@ -23,9 +21,7 @@ import {
 } from "../../contract/records.ts";
 import type {
   Conversation,
-  ConversationHeader,
   SideTables,
-  StoredStep,
   TrajectoryMetadata,
   TrajectoryRow,
 } from "../harness/records.ts";
@@ -41,7 +37,7 @@ import { writeConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
 import { stepsOf, trajectoryHeader } from "./read.ts";
 import { type Identity, storedStepsOf, throughWire } from "./render.ts";
-import { contentOf, isStoredStep, unchangedHeader } from "./retained.ts";
+import { contentOf, exemplarRecord, retainedConversation } from "./retained.ts";
 import { walk } from "./unsupported.ts";
 import { isoToTimestamp } from "./util.ts";
 
@@ -66,12 +62,6 @@ const NO_TABLES: SideTables = {
 // writer uses.
 function refuse(keys: readonly FieldKey[], detail: string): never {
   throw new Error(`${fieldPath(...keys)}: ${detail}`);
-}
-
-function exemplar(profile: Profile, kind: string): StoredStep | undefined {
-  const record = profile.exemplars[kind];
-
-  return isStoredStep(record) ? record : undefined;
 }
 
 // What the reader makes of the whole conversation, back from the wire, is the trajectory as given: the header's
@@ -112,19 +102,6 @@ function identityOf(trajectory: TrajectoryWithSteps): Identity {
     trajectoryId: UUID.test(trajectory.trajectory_id)
       ? trajectory.trajectory_id
       : crypto.randomUUID(),
-  };
-}
-
-// The header the reader retained on the trajectory record, when it holds all three of its parts.
-function trajectoryRecord(header: Trajectory): ConversationHeader | undefined {
-  const record = verbatimExtension("trajectory", header)?.record;
-  if (!isJsonObject(record) || !isJsonObject(record.trajectory)) return undefined;
-  if (!isJsonObject(record.metadata) || !isJsonObject(record.tables)) return undefined;
-
-  return {
-    trajectory: record.trajectory as unknown as TrajectoryRow,
-    metadata: record.metadata as unknown as TrajectoryMetadata,
-    tables: record.tables as unknown as SideTables,
   };
 }
 
@@ -217,8 +194,7 @@ export async function writeTrajectory(
   const trajectory = rootTrajectory(document.trajectory);
   const header = trajectory.trajectory;
   const identity = identityOf(trajectory);
-  const record = trajectoryRecord(header);
-  const retained = record !== undefined && unchangedHeader(header, record) ? record : undefined;
+  const retained = retainedConversation(header);
   const base: TrajectoryMetadata = retained?.metadata ?? {
     project_id: DEFAULT_PROJECT,
     ...(profile.exemplars[EXEMPLAR.trajectoryMetadata] as TrajectoryMetadata | undefined),
@@ -227,7 +203,7 @@ export async function writeTrajectory(
     trajectory: rowOf(retained?.trajectory, identity),
     metadata: metadataOf(header, base, identity, target),
     tables: retained?.tables ?? NO_TABLES,
-    steps: storedStepsOf(trajectory.steps, (kind) => exemplar(profile, kind), identity),
+    steps: storedStepsOf(trajectory.steps, (kind) => exemplarRecord(profile, kind), identity),
   };
   verified(trajectory, conversation);
 
