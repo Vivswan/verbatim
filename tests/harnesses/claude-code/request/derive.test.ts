@@ -577,6 +577,46 @@ test("a real placement: the skills, the memory reminder, and the device id come 
   });
 });
 
+// The binary reads the memory file under the slug of its own cwd (a plain directory here, no repository, whose
+// worktrees share one file), in the sandbox the claim or the sandbox tree, so the entry moves with the placement it
+// is laid for; laid under the caller's slug it would sit where the binary never looks. The other home paths are the
+// same names in both placements.
+test("the live layout lays the memory file under the slug of the sandbox's workspace and the other home paths at their own", async () => {
+  await withScratch(async (dir) => {
+    const source = {
+      home: join(dir, "cfg"),
+      osHome: join(dir, "os"),
+      workspace: join(dir, "work-a"),
+      tree: join(dir, "work-a"),
+    };
+    const sandbox = {
+      home: join(dir, "sandbox", "cfg"),
+      osHome: join(dir, "sandbox", "os"),
+      workspace: join(dir, "sandbox", "work-b"),
+      tree: join(dir, "sandbox", "work-b"),
+    };
+    mkdirSync(source.workspace, { recursive: true });
+    for (const [path, text] of [
+      [join(source.home, memoryPath(source.workspace)), "# Memory\n"],
+      [
+        join(source.home, "skills", "mine", "SKILL.md"),
+        "---\nname: mine\ndescription: Mine\n---\n",
+      ],
+    ] as const) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+
+    const laid = (await placementLayout(harness, source))(sandbox);
+
+    expect(laid.map((entry) => `${entry.root}:${entry.path}`)).toEqual([
+      "home:skills/mine/SKILL.md",
+      `home:${memoryPath(sandbox.workspace)}`,
+    ]);
+    expect(memoryPath(sandbox.workspace)).not.toBe(memoryPath(source.workspace));
+  });
+});
+
 // The binary names its cwd resolved, so a relative or slash-ended workspace has the memory file of its resolved path.
 test("the memory file's path follows the resolved workspace: a trailing slash or a relative spelling names the same file", () => {
   expect(memoryPath("/tmp/example-work/")).toBe(memoryPath("/tmp/example-work"));

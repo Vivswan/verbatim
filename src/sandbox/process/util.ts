@@ -3,7 +3,7 @@
 // published package and src/ on a checkout, and the first line of a stream for a diagnostic.
 
 import { existsSync, lstatSync, readlinkSync, realpathSync, type Stats } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa, execaSync, type Result, type SyncResult } from "execa";
 import { packageDirectorySync } from "package-directory";
@@ -107,17 +107,6 @@ export function shippedScript(name: string): string {
   if (!existsSync(path)) throw new Error(`no shipped copy of ${name} at ${path}`);
 
   return path;
-}
-
-/** `path` resolved against `root` when it stays inside it, else nothing; `root` itself does not count. */
-export function resolveInside(root: string, path: string): string | undefined {
-  const target = resolve(root, path);
-  const inside = relative(root, target);
-  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
-    return undefined;
-  }
-
-  return target;
 }
 
 // What sits at a real directory plus one name: its entry, nothing, or a name the kernel can never open.

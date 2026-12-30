@@ -329,9 +329,14 @@ export function claimedPath(placement: Placement, path: string): string {
 /** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which is laid whole. */
 export type HomeRoot = "home" | "osHome";
 
-/** A path under one of the placement's homes, relative to it: a file, or a directory read whole; what a plug-in lists. */
+/**
+ * A path under one of the placement's homes, relative to it: a file, or a directory read whole; what a plug-in lists.
+ * `at` is where the entry sits under its root in another placement, for the one kind of entry that moves with the
+ * placement (a memory file under the workspace's slug); absent, the same path in every placement.
+ */
 export interface HomePath extends PlacementPath {
   readonly root: HomeRoot;
+  at?(placement: Placement): string;
 }
 
 /**
@@ -510,8 +515,12 @@ export interface Harness {
 
   /**
    * The paths under the placement's two homes this harness reads for a request, each a file or a directory read
-   * whole: what a live run lays into the sandbox from a caller's homes and what `deriveRequest` reads, so nothing
-   * else under a home is ever opened. The workspace is the session's cwd and is laid whole.
+   * whole: the names it knows by rule, and the files the home's own configuration names relative to itself, read
+   * from the placement given. What a live run lays into the sandbox from a caller's homes (each entry at `at` of
+   * the sandbox's placement, else at its own path) and what `deriveRequest` reads, so nothing else under a home is
+   * ever opened. The workspace is the session's cwd and is laid whole.
+   *
+   * @throws {Error} the configuration names a relative path that walks out of its home, which the sandbox lays nothing of
    */
   placementPaths(placement: Placement): readonly HomePath[];
 

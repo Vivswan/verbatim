@@ -9,7 +9,6 @@ import type { Placement } from "../../harnesses/contract/records.ts";
 import { within } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import type { HomeLayout, Laid, SandboxPaths } from "./records.ts";
-import { resolveInside } from "./util.ts";
 
 const ROOT_PREFIX = "verbatim-sandbox-";
 const OS_HOME_DIR = "home";
@@ -56,8 +55,8 @@ function pathsUnder(
 // The workspace's files are laid at the tree, whatever path the run claims for it.
 function targetOf(paths: SandboxPaths, entry: Laid): string {
   const base = entry.root === "workspace" ? paths.tree : paths[entry.root];
-  const target = resolveInside(base, entry.path);
-  if (target === undefined) {
+  const target = resolve(base, entry.path);
+  if (target === base || !within(base, target)) {
     throw new Error(`placement path ${JSON.stringify(entry.path)} escapes its ${entry.root}`);
   }
 

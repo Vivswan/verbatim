@@ -2,16 +2,17 @@
 // decides against the count Codex seeds from the rollout, and the request settings the thread's last owned settings
 // record and the home's config.toml settle, each rendered into the live body as a fenced run measured Codex sends it.
 import { isUtf8 } from "node:buffer";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { Result, Schema, SchemaIssue } from "effect";
-import { isPlainObject, isString, mapValues, pick, sortBy } from "es-toolkit";
+import { isPlainObject, isString, mapValues, pick, sortBy, trimEnd, trimStart } from "es-toolkit";
 import { stringify as losslessStringify } from "lossless-json";
 import { parse as parseToml, TomlError } from "smol-toml";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { isDirectorySync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { valueAt } from "../../contract/paths.ts";
-import type { Turn } from "../../contract/records.ts";
+import type { HomePath, HomeRoot, Roots, Turn } from "../../contract/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,
@@ -75,8 +76,14 @@ export interface SettingsRecord {
 
 /** A home's config.toml as read once per derivation: its path, and its table where the file exists. */
 export interface HomeConfig {
+  /** The config.toml under the harness home, read or not. */
   readonly path: string;
+
+  /** Its table, absent for a home with none. */
   readonly table: Record<string, unknown> | undefined;
+
+  /** The OS home a path's leading `~` expands against (`dirs::home_dir`: HOME, which the fence sets to it). */
+  readonly osHome: string;
 }
 
 /** The compaction thresholds config.toml settles: the automatic limit, and the usable window Codex compacts at regardless. */
@@ -941,11 +948,15 @@ export function parsedConfig(path: string, text: string): Record<string, unknown
 }
 
 // A home with no config.toml has run Codex only under the launcher, whose config every live run writes.
-export function homeConfig(home: string): HomeConfig {
-  const path = join(home, CONFIG_FILE);
+export function homeConfig(roots: Roots): HomeConfig {
+  const path = join(roots.home, CONFIG_FILE);
   const text = fileText(path);
 
-  return { path, table: text === undefined ? undefined : parsedConfig(path, text) };
+  return {
+    path,
+    table: text === undefined ? undefined : parsedConfig(path, text),
+    osHome: roots.osHome,
+  };
 }
 
 // An integer under `key` of config.toml, nothing where the key is absent; a float, a string, or a count outside
@@ -1338,22 +1349,84 @@ function skillsTable(config: HomeConfig): SkillsTable {
   };
 }
 
-// The compaction prompt file's text as Codex reads it (`try_read_non_empty_file`, over the file system's strict
-// UTF-8 read), whatever `compact_prompt` says: a file that cannot be read, one that is not UTF-8, or one empty
-// after a trim stops Codex before any turn, so it refuses by name. Codex resolves a relative path against the
-// config.toml's directory, a file the fence lays no copy of (the placement carries the paths the plug-in names
-// ahead, never one config.toml names), so it refuses by name too.
-function compactPromptFile(config: HomeConfig, file: string | undefined): string | undefined {
-  if (file === undefined) return undefined;
+/** Where the compaction prompt file is read, where the placement lays it, and the opening every refusal about it shares. */
+interface PromptFile {
+  /** The file as the derivation reads it. */
+  readonly path: string;
 
+  /** Its place under a root for the placement to lay; none for an absolute path, read where it stands. */
+  readonly placed: HomePath | undefined;
+
+  /** The refusal's opening, naming the key and its value. */
+  readonly sets: string;
+}
+
+// Where `experimental_compact_prompt_file` points, as Codex resolves it (`resolve_path_against_base`, `utils/absolute-path`).
+// The text's normalized form decides whether it stays under its root: a final-path predicate (is-path-inside, `within`
+// on the resolved path) accepts `../cfg/compact.md` re-entering under the home's own name, which the laid config.toml
+// resolves elsewhere in the sandbox. A directory refuses as Codex stops on one, before the layout would walk it whole.
+//   /abs/compact.md               -> read where it stands, by the derivation and the binary alike; not laid
+//   ~/x                           -> under the OS home (HOME), laid there
+//   compact.md, ./sub/../x        -> under the config.toml's directory (measured: the binary stopped on that name under the sandbox home), laid there
+//   ../x, ., ./sub/.., ~, ~/..    -> refused by name: the root itself, or above it, which the sandbox lays nothing of
+function promptFileOf(config: HomeConfig, file: string): PromptFile {
   const sets = `${config.path} sets ${COMPACT_PROMPT_FILE_KEY} = ${spelled(file)}`;
-  if (!isAbsolute(file)) {
+  const prompt = isAbsolute(file)
+    ? { path: file, placed: undefined, sets }
+    : placedPromptFile(config, sets, file);
+  if (isDirectorySync(prompt.path)) {
     throw new Error(
-      `${sets}, a relative path Codex resolves against ${dirname(config.path)}, which the fence lays no file of, so set an absolute path`,
+      `${sets}, a directory; Codex reads a file there and stops before any turn, so no request is sent`,
     );
   }
 
-  const bytes = fileBytes(file);
+  return prompt;
+}
+
+// A relative prompt file under its root: the OS home for a leading `~` (`maybe_expand_home_directory`: `~` alone or
+// `~/rest` on every platform, `~\rest` on Windows alone, the separators after it stripped), else the config.toml's
+// directory; the text normalized as Codex's `normalize_path` does, trailing separators gone, and refused once a `..`
+// would walk above the root or the text names the root itself. The separator alone is trimmed: a backslash is a
+// name's character on Unix.
+function placedPromptFile(config: HomeConfig, sets: string, file: string): PromptFile {
+  const tilde = file === "~" || file.startsWith("~/") || file.startsWith(`~${sep}`);
+  const root: HomeRoot = tilde ? "osHome" : "home";
+  const base = tilde ? config.osHome : dirname(config.path);
+  const text = tilde ? trimStart(file.slice(1), sep) : file;
+  const inside = trimEnd(normalize(text), sep);
+  if (inside === "." || inside === ".." || inside.startsWith(`..${sep}`)) {
+    throw new Error(
+      `${sets}, a path Codex resolves against ${base} that names it or walks above it; the sandbox lays nothing outside the two homes, so set a path under it or an absolute one`,
+    );
+  }
+
+  return { path: join(base, inside), placed: { root, path: inside }, sets };
+}
+
+/**
+ * The paths under the two homes config.toml names relative to them, which `placementPaths` lists so the sandbox lays
+ * each where the laid config.toml names it: the compaction prompt file under the OS home for a leading `~`, under
+ * the harness home for a relative path; none for an absolute one, read where it stands, or no key.
+ *
+ * @throws {Error} the path names its root or walks above it, or names a directory
+ */
+export function configuredHomePaths(config: HomeConfig): readonly HomePath[] {
+  const file = config.table?.[COMPACT_PROMPT_FILE_KEY];
+  if (typeof file !== "string") return [];
+
+  const { placed } = promptFileOf(config, file);
+
+  return placed === undefined ? [] : [placed];
+}
+
+// The compaction prompt file's text as Codex reads it (`try_read_non_empty_file`, over the file system's strict
+// UTF-8 read), whatever `compact_prompt` says: a file that cannot be read, one that is not UTF-8, or one empty
+// after a trim stops Codex before any turn, so it refuses by name.
+function compactPromptFile(config: HomeConfig, file: string | undefined): string | undefined {
+  if (file === undefined) return undefined;
+
+  const { path, sets } = promptFileOf(config, file);
+  const bytes = fileBytes(path);
   if (bytes === undefined) {
     throw new Error(
       `${sets}, which cannot be read; Codex stops before any turn, so no request is sent`,

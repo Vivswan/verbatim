@@ -180,8 +180,11 @@ test("every root of a placement comes back resolved: a relative caller's root ag
 });
 
 // A path the plug-in derives from the workspace (a memory file under the workspace's slug) is read at the caller's
-// placement and laid at the sandbox's entry, where the binary, run in the sandbox workspace, looks for it.
-test("a placement path derived from the workspace is laid at the sandbox placement's entry, a directory's files under it", async () => {
+// placement and laid where its `at` puts it for the sandbox's, where the binary, run in the sandbox workspace,
+// looks for it. A path the caller's own configuration names is read there and laid at its own path, where the
+// laid configuration names it: Codex stopped on a compaction prompt file its config.toml named beside itself,
+// which no layout had laid, and the sandbox home holds no configuration to list it from when the layout is made.
+test("a placement path moves by its at() for the sandbox placement, a directory's files under it; one the caller's configuration names is laid at its own path", async () => {
   using root = tmpdirScope("verbatim-placement-");
   const source: Placement = {
     home: join(root.path, "home"),
@@ -195,16 +198,24 @@ test("a placement path derived from the workspace is laid at the sandbox placeme
     workspace: join(root.path, "sandbox", "workspace"),
     tree: join(root.path, "sandbox", "workspace"),
   };
+  const slug = (placement: Placement, name: string) =>
+    `projects/${basename(placement.workspace)}/${name}`;
   const slugged = {
     ...example,
     placementPaths: (placement: Placement): HomePath[] => [
-      { root: "home", path: `projects/${basename(placement.workspace)}/MEMORY.md` },
-      { root: "home", path: `projects/${basename(placement.workspace)}/skills` },
+      { root: "home", path: slug(placement, "MEMORY.md"), at: (other) => slug(other, "MEMORY.md") },
+      { root: "home", path: slug(placement, "skills"), at: (other) => slug(other, "skills") },
+      ...readFileSync(join(placement.home, "names.txt"), "utf8")
+        .trim()
+        .split("\n")
+        .map((path) => ({ root: "home", path }) as const),
     ],
   };
   for (const [path, text] of [
     [join(source.home, "projects", "work-a", "MEMORY.md"), "memory"],
     [join(source.home, "projects", "work-a", "skills", "nod", "SKILL.md"), "nod"],
+    [join(source.home, "names.txt"), "prompts/compact.md\n"],
+    [join(source.home, "prompts", "compact.md"), "compact"],
     [join(source.workspace, "notes.txt"), "notes"],
   ] as const) {
     plant(path, text);
@@ -216,6 +227,7 @@ test("a placement path derived from the workspace is laid at the sandbox placeme
     file("workspace", "notes.txt", "notes"),
     file("home", "projects/workspace/MEMORY.md", "memory"),
     file("home", "projects/workspace/skills/nod/SKILL.md", "nod"),
+    file("home", "prompts/compact.md", "compact"),
   ]);
 });
 

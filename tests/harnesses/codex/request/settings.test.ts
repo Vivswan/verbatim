@@ -1323,13 +1323,20 @@ test("developer_instructions opens the developer bundle of a window opened anew 
 // `compact_prompt` as written, and the file's text under `experimental_compact_prompt_file`, each trimmed. From the
 // source (`compact_prompt` in `config/mod.rs`, `try_read_non_empty_file`): the file is read first whatever the key
 // says, an unreadable or empty one stopping Codex before any turn, then the key's text wins where a trim leaves
-// any; a relative path Codex resolves against the config.toml's directory, a file the fence lays no copy of. The
-// trim is Rust's `str::trim`, Unicode's White_Space: U+0085 goes where JavaScript's trim keeps it, and U+FEFF
-// stays where JavaScript's trim takes it.
-test("compact_prompt and its file set the compaction prompt, the key over the file and a blank key yielding to it; the file is read first and a relative path refuses; the trim is Rust's", async () => {
+// any; a relative path Codex resolves against the config.toml's directory (measured: it stopped on that name under
+// the sandbox home) and a leading `~` against the OS home, where the placement lays the file; one that walks above
+// its root by its text refuses by name (`../home/compact.md` re-enters the home's own name on this host and resolves
+// elsewhere in the sandbox), and a directory refuses as Codex stops on one. The trim is Rust's `str::trim`,
+// Unicode's White_Space: U+0085 goes where JavaScript's trim keeps it, and U+FEFF stays where JavaScript's trim
+// takes it.
+test("compact_prompt and its file set the compaction prompt, the key over the file and a blank key yielding to it; the file is read beside config.toml or, after a ~, under the OS home, else refused; the trim is Rust's", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const lastText = (config: (home: string) => string, file: string | undefined) =>
-    withPlacement(file === undefined ? {} : { "home/compact.md": file }, (laid) => {
+  const lastText = (
+    config: (home: string) => string,
+    file: string | undefined,
+    at: string = "home/compact.md",
+  ) =>
+    withPlacement(file === undefined ? {} : { [at]: file }, (laid) => {
       writeFileSync(join(laid.home, "config.toml"), config(laid.home));
 
       return firstText(
@@ -1338,7 +1345,7 @@ test("compact_prompt and its file set the compaction prompt, the key over the fi
             document,
             PROFILE,
             { type: "user", text: "Go on." },
-            { ...PLACEMENT, home: laid.home },
+            { ...PLACEMENT, home: laid.home, osHome: laid.osHome },
             RECORDED,
           ),
         ).at(-1),
@@ -1387,10 +1394,46 @@ test("compact_prompt and its file set the compaction prompt, the key over the fi
   await expect(
     lastText((home) => `${past}compact_prompt = "Mine."\n${file(home)}`, undefined),
   ).rejects.toThrow("which cannot be read; Codex stops before any turn, so no request is sent");
+  expect(
+    await lastText(
+      () => `${past}experimental_compact_prompt_file = "./sub/../compact.md"\n`,
+      "From a file.\n",
+    ),
+  ).toBe("From a file.");
+  expect(
+    await lastText(
+      () => `${past}experimental_compact_prompt_file = "~/prompts/compact.md/"\n`,
+      "From the OS home.\n",
+      "os-home/prompts/compact.md",
+    ),
+  ).toBe("From the OS home.");
+  // A backslash is a name's character on Unix, which Codex keeps: the file named with one is read, not its plain
+  // neighbour.
+  expect(
+    await lastText(
+      () => `${past}experimental_compact_prompt_file = "compact.md\\\\"\n`,
+      "With a backslash.\n",
+      "home/compact.md\\",
+    ),
+  ).toBe("With a backslash.");
+  for (const escaping of ["../home/compact.md", "~/../os-home/compact.md", ".", "~"]) {
+    await expect(
+      lastText(
+        () => `${past}experimental_compact_prompt_file = ${JSON.stringify(escaping)}\n`,
+        "From a file.\n",
+      ),
+    ).rejects.toThrow(
+      `sets experimental_compact_prompt_file = ${JSON.stringify(escaping)}, a path Codex resolves against`,
+    );
+  }
   await expect(
-    lastText(() => `${past}experimental_compact_prompt_file = "compact.md"\n`, "From a file.\n"),
+    lastText(
+      () => `${past}experimental_compact_prompt_file = "prompts"\n`,
+      "x",
+      "home/prompts/inner",
+    ),
   ).rejects.toThrow(
-    'sets experimental_compact_prompt_file = "compact.md", a relative path Codex resolves against',
+    'sets experimental_compact_prompt_file = "prompts", a directory; Codex reads a file there and stops before any turn',
   );
   // A user turn under the limit keeps its own text, the prompt untouched.
   expect(await lastText(() => 'compact_prompt = "Sum it up."\n', undefined)).toBe("Go on.");

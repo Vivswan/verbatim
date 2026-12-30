@@ -1734,13 +1734,21 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   return [own, { before: `${PROJECTS_DIR}/`, text: projectSlug(resolve(value)), form: "slug" }];
 }
 
-/** What the harness reads under the homes for a request: the config directory's skills, agents, rules, memory file for the workspace, user-level CLAUDE.md, and user settings file, and the config file where the layout keeps it. */
+/**
+ * What the harness reads under the homes for a request: the config directory's skills, agents, rules, memory file
+ * for the workspace (laid under the slug of the workspace it is laid for), user-level CLAUDE.md, and user settings
+ * file, and the config file where the layout keeps it.
+ */
 export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
     { root: "home", path: CONFIG_SKILLS_DIR },
     { root: "home", path: CONFIG_AGENTS_DIR },
     { root: "home", path: USER_RULES_DIR },
-    { root: "home", path: memoryPath(placement.workspace) },
+    {
+      root: "home",
+      path: memoryPath(placement.workspace),
+      at: (other) => memoryPath(other.workspace),
+    },
     { root: "home", path: USER_FILE },
     { root: "home", path: SETTINGS_FILE },
     configFileOf(placement),

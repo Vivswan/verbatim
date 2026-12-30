@@ -258,7 +258,7 @@ function configuredString(
 // A thread the home holds none of starts from a seed under the config's provider, so Codex resumes it under the
 // table `env` wrote.
 async function turn(input: ResumeInput): Promise<void> {
-  const laid = homeConfig(input.home).table;
+  const laid = homeConfig(input).table;
   const model = configuredString(laid, "model");
   const provider = configuredString(laid, "model_provider");
   if (!existsSync(locate(input.home, input.sessionId))) {
@@ -308,7 +308,7 @@ export const launch: Launch = {
     const provider = await configuredProvider(input.home, input.sessionId, input.provider);
     await writeFile(
       join(input.home, CONFIG_FILE),
-      configText(input, provider, homeConfig(input.home).table),
+      configText(input, provider, homeConfig(input).table),
     );
 
     return { ...homesOf(input), [API_KEY_VARIABLE]: API_KEY };

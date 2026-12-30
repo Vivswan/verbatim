@@ -7,6 +7,7 @@ import { constants, type Dirent, type Stats } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, posix, relative, resolve, sep } from "node:path";
 import {
+  type HomePath,
   type HomeRoot,
   isDefaultLayout,
   type Placement,
@@ -29,9 +30,9 @@ const UNREACHED = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 /** The roots a caller names for a request; the rest are made. */
 export type GivenPlacement = Partial<Record<PlacementRoot, string>>;
 
-/** One path laid from a plug-in's placement entry: which entry of the list, and the path under it (empty for the entry itself). */
+/** One path laid from a plug-in's placement entry: the entry, and the path under it (empty for the entry itself). */
 interface ReadEntry {
-  readonly index: number;
+  readonly entry: HomePath;
   readonly laid: Laid;
 }
 
@@ -205,13 +206,13 @@ export function layoutOf(plugin: Plugin, placement: Placement): HomeLayout {
 
 /**
  * What a live run lays from a caller's placement, as a function of the sandbox's: the workspace whole, and under
- * the homes only the paths the plug-in reads, each read at the caller's placement and laid at the sandbox's same
- * entry, so a path derived from the workspace (a memory file under its slug) moves with it. A file is its bytes and
- * mode, a link to a path in the same tree the same link, a link out of it what it points at, an empty directory
- * itself; a missing path lays nothing, and nothing else under a home is opened but what such a link points at.
+ * the homes only the paths the plug-in lists for the caller's placement (the names it knows and the files the
+ * caller's own configuration names), each read there and laid at the entry's `at` of the sandbox's placement, else
+ * at its own path, where the laid configuration names it by the same text. A file is its bytes and mode, a link to
+ * a path in the same tree the same link, a link out of it what it points at, an empty directory itself; a missing
+ * path lays nothing, and nothing else under a home is opened but what such a link points at.
  *
- * @throws {Error} an entry read at a plug-in's path has no path at that index for the sandbox's placement, or links
- *   lead a tree back into itself
+ * @throws {Error} the plug-in refuses a path the caller's configuration names, or links lead a tree back into itself
  */
 export async function placementLayout(
   plugin: Plugin,
@@ -219,25 +220,17 @@ export async function placementLayout(
 ): Promise<(destination: Placement) => Laid[]> {
   const workspace = await treeUnder("workspace", source.tree, await realpath(source.tree));
   const read: ReadEntry[] = [];
-  for (const [index, { root, path }] of plugin.placementPaths(source).entries()) {
-    for (const laid of await readEntry(root, source[root], path)) read.push({ index, laid });
+  for (const entry of plugin.placementPaths(source)) {
+    for (const laid of await readEntry(entry.root, source[entry.root], entry.path)) {
+      read.push({ entry, laid });
+    }
   }
 
   return (destination) => {
-    const paths = plugin.placementPaths(destination);
-    const entries = read.map(({ index, laid }): Laid => {
-      const at = paths[index];
-      if (at === undefined) {
-        throw new Error(
-          `${plugin.name} lists ${paths.length} placement paths for one placement and more for another`,
-        );
-      }
+    const entries = read.map(({ entry, laid }): Laid => {
+      const at = entry.at?.(destination) ?? entry.path;
 
-      return {
-        ...laid,
-        root: at.root,
-        path: laid.path === "" ? at.path : `${at.path}/${laid.path}`,
-      };
+      return { ...laid, path: laid.path === "" ? at : `${at}/${laid.path}` };
     });
 
     return [...workspace, ...entries];

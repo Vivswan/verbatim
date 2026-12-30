@@ -144,6 +144,7 @@ import {
   CONFIG_FILE,
   type ConfiguredSettings,
   catalogWindow,
+  configuredHomePaths,
   configuredSettings,
   homeConfig,
   projectTrust,
@@ -1592,7 +1593,7 @@ export function deriveRequest(
   slots: SlotValues,
 ): Request {
   const trajectory = rootTrajectory(document.trajectory);
-  const config = homeConfig(placement.home);
+  const config = homeConfig(placement);
   const configured = configuredSettings(config);
   const threadId = threadIdOf(trajectory.trajectory_id);
   const kept = keptExtension(document, trajectory.trajectory_id);
@@ -1707,15 +1708,19 @@ export function slotSite(name: SlotName, value: string): SlotSites {
 
 /**
  * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, its
- * installation id, and its config.toml under the harness home, and the `.agents/skills` host root under the OS home.
+ * installation id, and its config.toml under the harness home, the `.agents/skills` host root under the OS home,
+ * and the files that config.toml names under either home (`configuredHomePaths`).
+ *
+ * @throws {Error} the home's config.toml is not TOML, or names a relative path that walks out of its home or a directory
  */
-export function placementPaths(): readonly HomePath[] {
+export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
     { root: "home", path: USER_SKILLS },
     ...AGENTS_FILES.map((path) => ({ root: "home", path }) as const),
     { root: "home", path: INSTALLATION_FILE },
     { root: "home", path: CONFIG_FILE },
     { root: "osHome", path: AGENTS_SKILLS },
+    ...configuredHomePaths(homeConfig(placement)),
   ];
 }
 
