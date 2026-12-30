@@ -672,7 +672,12 @@ test("line times are judged after the base-text drops: a harness step whose only
     end_time: later,
     extensions: {
       [VERBATIM_EXTENSION_NAMESPACE]: {
-        items: [{ line: item.line, item: { type: "additional_tools", id: item.item.id } }],
+        items: [
+          {
+            line: item.line,
+            item: { type: "additional_tools", id: item.item.id, role: "developer", tools: [] },
+          },
+        ],
       } as unknown as JsonObject,
     },
   }));
@@ -719,7 +724,7 @@ test("a marked uncounted response goes by the response that would follow it once
           ordinal: 1,
           metadata: { history_sequence: 1, sampled_through_sequence: 0, client_authored: false },
         },
-        item: { type: "additional_tools" },
+        item: { type: "additional_tools", role: "developer", tools: [] },
       },
     ],
   } as unknown as JsonObject;

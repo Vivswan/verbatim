@@ -188,6 +188,7 @@ export const CONTENT_FIELDS: Readonly<
   "response_item.summary.type": "trajectory",
   "response_item.summary.text": "trajectory",
   "response_item.encrypted_content": "trajectory",
+  "response_item.tools": "kept",
   "response_item.metadata.client_authored": "kept",
   "compacted.replacement_history_metadata.client_authored": "kept",
   "compacted.replacement_history_metadata.retained_source": "kept",
@@ -230,6 +231,7 @@ export const CONTENT_FIELDS: Readonly<
   "compacted.replacement_history.type": "trajectory",
   "compacted.replacement_history.role": "trajectory",
   "compacted.replacement_history.status": "kept",
+  "compacted.replacement_history.tools": "kept",
   "compacted.replacement_history.content": "trajectory",
   "compacted.replacement_history.content.type": "trajectory",
   "compacted.replacement_history.content.text": "trajectory",
@@ -1259,18 +1261,37 @@ function admitted(document: SessionDocument): string | undefined {
   return last.model;
 }
 
+/** Where a settings event is moved to: the target workspace, the trajectory's provider, and the model as settled. */
+interface SettledSettings {
+  readonly workspace: string;
+  readonly provider: string | undefined;
+  readonly model: string | undefined;
+  readonly readModel: JsonValue | undefined;
+}
+
 // A settings event's cwd and workspace roots under the target workspace, the roots that named the old cwd moved
-// with it as session_meta's are.
-function movedSettings(settings: JsonObject, from: JsonValue | undefined, to: string): JsonObject {
+// with it as session_meta's are; its provider the trajectory's (Codex resumes under the last settings event's
+// `model_provider_id` before session_meta's `model_provider`), the launcher's own where the trajectory names none,
+// since the snapshot requires one (`ThreadSettingsSnapshot` in `protocol.rs`) and Codex skips a line it cannot
+// read; and its model as the turn contexts' where it carried the model the trajectory was read with.
+function movedSettings(
+  settings: JsonObject,
+  from: JsonValue | undefined,
+  to: SettledSettings,
+): JsonObject {
   const roots = Array.isArray(settings.runtime_workspace_roots)
     ? settings.runtime_workspace_roots
     : [];
+  const model =
+    settings.model === to.readModel && to.model !== undefined ? to.model : settings.model;
 
   return {
     ...settings,
-    cwd: to,
+    model_provider_id: to.provider ?? MODEL_PROVIDER,
+    ...(model === undefined ? {} : { model }),
+    cwd: to.workspace,
     runtime_workspace_roots: roots.map((root) =>
-      root === settings.cwd || root === from ? to : root,
+      root === settings.cwd || root === from ? to.workspace : root,
     ),
   };
 }
@@ -1282,7 +1303,11 @@ function placeHead(
   lines: Lines,
   plan: Plan,
   meta: Record<string, JsonValue>,
-  settled: { readonly model: string | undefined; readonly workspace: string },
+  settled: {
+    readonly model: string | undefined;
+    readonly workspace: string;
+    readonly provider: string | undefined;
+  },
 ): void {
   const turns = plan.lines.flatMap((planned) =>
     planned.kind === "context" && planned.line.type === TURN_CONTEXT ? [planned.line] : [],
@@ -1305,7 +1330,12 @@ function placeHead(
       payload.type === THREAD_SETTINGS_APPLIED &&
       isJsonObject(payload.thread_settings)
     ) {
-      payload.thread_settings = movedSettings(payload.thread_settings, meta.cwd, settled.workspace);
+      payload.thread_settings = movedSettings(payload.thread_settings, meta.cwd, {
+        workspace: settled.workspace,
+        provider: settled.provider,
+        model: settled.model,
+        readModel,
+      });
     }
 
     lines.put({ ...jsonOf(entry), payload }, planned, KEPT);
@@ -1337,7 +1367,11 @@ export async function write(
   const lines = new Lines();
   const meta = sessionMeta(profile, kept, trajectory, id, startTime, target);
   const metaLine = line(SESSION_META, kept?.rollout.meta.timestamp ?? startTime, meta);
-  placeHead(lines, plan, metaLine, { model, workspace: target.workspace });
+  placeHead(lines, plan, metaLine, {
+    model,
+    workspace: target.workspace,
+    provider: trajectory.trajectory.agent.model?.provider,
+  });
   const windowId = isJsonObject(meta.context_window) ? String(meta.context_window.window_id) : "";
   const body = new Body({
     profile,

@@ -10,10 +10,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
-import type { ActionExtension } from "../../../../src/harnesses/codex/harness/records.ts";
+import type {
+  ActionExtension,
+  StepExtension,
+} from "../../../../src/harnesses/codex/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/request.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
@@ -21,6 +25,7 @@ import {
   type SessionDocument,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import {
   expectReadsBackAs,
   FIXTURES,
@@ -189,8 +194,33 @@ test("a rollout written for another workspace changes the cwd of session_meta, t
   });
 });
 
+// Codex reads a kept item's `internal_chat_message_metadata_passthrough` back (its turn id and create time among
+// the fields, measured under the built-in `openai` provider), so the writer carries it whole, as the reader kept it.
+test("a kept item's passthrough metadata goes back as read, its turn id and create time included", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const profile = JSON.parse(readFileSync(join(FIXTURES, "profile-lite.json"), "utf8")) as Profile;
+  const base = extensionOf<StepExtension>(document.trajectory.trajectories[0]?.steps[1] as Step)
+    ?.items[0]?.item as Record<string, unknown> | undefined;
+  if (base === undefined) throw new Error("the fixture keeps no base item");
+  const passthrough = {
+    ...(base.internal_chat_message_metadata_passthrough as object),
+    turn_id: "00000000-0000-7000-8000-0000000000ff",
+    create_time: 1700000000.5,
+  };
+  base.internal_chat_message_metadata_passthrough = passthrough;
+
+  await withHome(async (home) => {
+    const { lines } = await writeInto(home, document, "/home/example/project", profile);
+    const written = lines.find(
+      (line) => line.type === "response_item" && line.payload.id === "msg_base_1",
+    );
+
+    expect(written?.payload.internal_chat_message_metadata_passthrough).toEqual(passthrough);
+  });
+});
+
 // Codex resumes in the cwd of the last settings event before session_meta's, so a kept one moves with the session.
-test("a kept thread_settings_applied event moves its cwd and the root that was it to the other workspace", async () => {
+test("a kept thread_settings_applied event moves its cwd and the root that was it to the other workspace, and names the trajectory's provider", async () => {
   const document = await read(join(FIXTURES, "second-turn.jsonl"));
   const [record] = document.trajectory.extensions;
   if (record === undefined) throw new Error("the fixture keeps no record");
@@ -204,25 +234,81 @@ test("a kept thread_settings_applied event moves its cwd and the root that was i
     type: "event_msg",
     payload: {
       type: "thread_settings_applied",
-      thread_id: "00000000-0000-4000-8000-000000000002",
+      thread_id: "00000000-0000-4000-8000-000000000004",
       thread_settings: {
-        model: "example-model",
+        model: "example-model-2",
+        model_provider_id: "earlier-provider",
+        approval_policy: "never",
+        approvals_reviewer: "user",
+        requested_approvals_reviewer: "user",
+        permission_profile: { type: "disabled" },
         cwd: "/home/example/project",
         runtime_workspace_roots: ["/home/example/project", "/home/example/shared"],
+        collaboration_mode: {
+          mode: "default",
+          settings: {
+            model: "example-model-2",
+            reasoning_effort: null,
+            developer_instructions: null,
+          },
+        },
+        disabled_plugin_ids: [],
+        guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
       },
     },
   } as Line);
+  // The model edited, the provider kept: withModel would drop the provider the kept header then has no match for.
+  const edited = structuredClone(document);
+  const model = edited.trajectory.trajectories[0]?.trajectory.agent.model as
+    | { name: string }
+    | undefined;
+  if (model === undefined) throw new Error("the fixture names no model");
+  model.name = "edited-model";
   await withHome(async (home) => {
-    const { lines } = await writeInto(home, document, "/home/example/elsewhere");
+    const { lines } = await writeInto(home, edited, "/home/example/elsewhere");
     const settings = lines.find(
       (line) => line.type === "event_msg" && line.payload.type === "thread_settings_applied",
     );
 
+    // The snapshot requires a provider (`ThreadSettingsSnapshot`): the trajectory's replaces the one it carried,
+    // and the model, the one the trajectory was read with, follows the edit as the turn contexts do.
     expect(settings?.payload.thread_settings).toEqual({
-      model: "example-model",
+      model: "edited-model",
+      model_provider_id: "verbatim",
+      approval_policy: "never",
+      approvals_reviewer: "user",
+      requested_approvals_reviewer: "user",
+      permission_profile: { type: "disabled" },
       cwd: "/home/example/elsewhere",
       runtime_workspace_roots: ["/home/example/elsewhere", "/home/example/shared"],
+      collaboration_mode: {
+        mode: "default",
+        settings: {
+          model: "example-model-2",
+          reasoning_effort: null,
+          developer_instructions: null,
+        },
+      },
+      disabled_plugin_ids: [],
+      guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
     });
+  });
+  // A trajectory naming no provider leaves the launcher's own, the provider the launcher then configures.
+  await withHome(async (home) => {
+    const named = withoutFields(document.trajectory, ["agent.model.provider"]);
+    const unnamed = {
+      ...document,
+      trajectory: withoutFields(
+        named,
+        unsupportedFields(named, document.blobs).map((field) => field.path),
+      ),
+    };
+    const { lines } = await writeInto(home, unnamed, "/home/example/elsewhere");
+    const settings = lines.find(
+      (line) => line.type === "event_msg" && line.payload.type === "thread_settings_applied",
+    );
+
+    expect(settings?.payload.thread_settings).toMatchObject({ model_provider_id: "verbatim" });
   });
 });
 

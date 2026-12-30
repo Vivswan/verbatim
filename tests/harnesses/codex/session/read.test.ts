@@ -420,6 +420,36 @@ test("a seeded session has no base instructions anywhere: the first developer it
   expect(trajectory.trajectory.agent.system_instructions).toBeUndefined();
 });
 
+// Under a catalog model (the Responses Lite route) Codex persists the window's prefix: the tools declaration as
+// an `additional_tools` line, the model's own base item as a developer message, then the developer blocks with
+// the `<tools>` block third; the header carries the base text with the model's provenance.
+test("a lite rollout: the tools declaration is a bare step of the harness's, the base item a marked base step, and the developer blocks carry the tools block by kind", async () => {
+  const { steps, trajectory } = await readFixture("lite.jsonl");
+
+  expect(steps.map((step) => step.source)).toEqual([
+    "system",
+    "system",
+    "system",
+    "system",
+    "user",
+    "agent",
+  ]);
+  expect(steps[0]?.content).toBeUndefined();
+  expect(ext<StepExtension>(steps[0]).items.map((kept) => kept.item.type)).toEqual([
+    "additional_tools",
+  ]);
+  expect(kinds(steps[1])).toEqual(["base_instructions"]);
+  expect(texts(steps[1])).toEqual(["You are an example lite agent."]);
+  expect(kinds(steps[2])).toEqual(["skills_instructions", "permissions_instructions", "tools"]);
+  expect(kinds(steps[3])).toEqual(["agents_md", "environment_context"]);
+  expect(trajectory.trajectory.agent).toEqual({
+    name: "codex",
+    version: "0.179.0",
+    model: { name: "example-lite-model", provider: "verbatim" },
+    system_instructions: "You are an example lite agent.",
+  });
+});
+
 test("two text responses in a row are two agent steps, each with its own usage record", async () => {
   const { steps } = await readFixture("two-answers.jsonl");
 

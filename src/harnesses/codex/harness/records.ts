@@ -15,6 +15,8 @@ export const CODEX_VERSION = verified.version;
 
 /** The provider name the launcher writes into config.toml and the writer into a fresh session_meta. */
 export const MODEL_PROVIDER = "verbatim";
+/** Codex's built-in provider id, which keeps its own request shape (`is_openai` in `client.rs`). */
+export const OPENAI_PROVIDER = "openai";
 
 /** The text of the resumed turn that stands for a compaction: Codex compacts only at the start of a turn, so `compact` is one more turn under this text. */
 export const COMPACTION_TURN_TEXT = "Continue.";
@@ -211,9 +213,14 @@ export interface ReasoningItem extends ItemBase {
   readonly encrypted_content?: string;
 }
 
-/** Tools added to the thread after it started, as the harness lists them. */
+/**
+ * The tools declared to the model inside the input (the Responses Lite route): the namespaces and their tools as
+ * Codex serializes them, persisted at a window's first turn and sent as history after it.
+ */
 export interface AdditionalToolsItem extends ItemBase {
   readonly type: "additional_tools";
+  readonly role: "developer";
+  readonly tools: readonly JsonObject[];
 }
 
 /** A Responses API item as the rollout stores it. */
@@ -342,11 +349,12 @@ export type RolloutLine =
   | TokenUsageLine
   | CompactedLine;
 
-/** A block the harness wrote into the conversation, named by the text it opens with. */
+/** A block the harness wrote into the conversation, named by the text it opens with; `tools` is the deferred namespaces block of the Responses Lite route. */
 export type InjectedKind =
   | "base_instructions"
   | "skills_instructions"
   | "permissions_instructions"
+  | "tools"
   | "agents_md"
   | "environment_context";
 

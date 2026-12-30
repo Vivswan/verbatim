@@ -118,6 +118,7 @@ async function resumed(
     workspace,
     recorderUrl: "http://127.0.0.1:1",
     model: "probe-model",
+    sessionId: SESSION,
   });
   const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as { model: string };
   plant?.(home, config.model);
@@ -237,6 +238,7 @@ test("env writes the config into the OS home's config directory, points the harn
       workspace: join(root, "ws"),
       recorderUrl: "http://127.0.0.1:4242",
       model: "probe-model",
+      sessionId: SESSION,
     });
     expect(env.XDG_DATA_HOME).toBe(join(home, ".local", "share"));
     for (const key of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG"]) {

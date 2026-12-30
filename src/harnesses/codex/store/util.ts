@@ -3,6 +3,7 @@
 // goes (the block rule is harness/blocks.ts, the base instructions session/assignments.ts).
 
 import { join } from "node:path";
+import { apply as applyMergePatch } from "json-merge-patch";
 import { v5, validate } from "uuid";
 import { sha256Urn } from "../../../atif/document/blobs.ts";
 import { dataUrlOf, isMediaType } from "../../../atif/document/data-url.ts";
@@ -12,8 +13,10 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
 import { parseTimestamp, utcMs } from "../../../atif/document/util.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { encodable, type SessionDocument } from "../../contract/records.ts";
 import {
+  type ContextLine,
   ROLLOUT_FILE_NAME,
   SESSIONS_DIR,
   type TokenUsage,
@@ -242,4 +245,43 @@ export function usageOf(step: Step): TokenUsage {
     reasoning_output_tokens: metrics.reasoning_tokens ?? 0,
     total_tokens: (metrics.input_tokens ?? 0) + (metrics.output_tokens ?? 0),
   };
+}
+
+/**
+ * The world a rollout's `world_state` lines fold to, in their order, as Codex reconstructs it on resume
+ * (`rollout_reconstruction.rs`): a full line replaces what came before, a partial one is a JSON merge patch over
+ * it (RFC 7386, `apply_merge_patch_value`: objects merge key by key, a null removes a key), and a patch before any
+ * full line is dropped; none without a full line among them.
+ */
+export function foldWorld(lines: readonly ContextLine[]): JsonObject | undefined {
+  let world: JsonObject | undefined;
+  for (const line of lines) {
+    if (line.type !== "world_state") continue;
+
+    const state = structuredClone(line.payload.state);
+    if (line.payload.full) world = state;
+    else if (world !== undefined) {
+      refuseUnpatchable(state);
+      world = applyMergePatch(world, state) as JsonObject;
+    }
+  }
+
+  return world;
+}
+
+// json-merge-patch 1.0.2 hands the target back untouched at a member named `constructor`, `prototype` or
+// `__proto__` (its guard against prototype pollution), dropping that member's change and its siblings', where
+// RFC 7386 and Codex apply both; such a patch is refused by the key rather than folded wrong.
+const UNPATCHABLE_KEYS = ["constructor", "prototype", "__proto__"];
+
+function refuseUnpatchable(patch: JsonValue): void {
+  if (!isJsonObject(patch)) return;
+  for (const [key, value] of Object.entries(patch)) {
+    if (UNPATCHABLE_KEYS.includes(key)) {
+      throw new Error(
+        `the stored world's patch names the key ${JSON.stringify(key)}, which the merge-patch library cannot represent; use --live`,
+      );
+    }
+    refuseUnpatchable(value);
+  }
 }

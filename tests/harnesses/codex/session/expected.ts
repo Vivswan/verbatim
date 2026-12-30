@@ -1004,6 +1004,7 @@ const INSTRUCTIONS_TAG = "\n\n<INSTRUCTIONS>\n";
 const OPENING_OF: Readonly<Record<string, string>> = {
   skills_instructions: "<skills_instructions>",
   permissions_instructions: "<permissions instructions>",
+  tools: "<tools>",
   agents_md: AGENTS_HEADING,
   environment_context: "<environment_context>",
 };

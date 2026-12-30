@@ -15,7 +15,7 @@ import { admittedBase } from "../../../../src/harnesses/codex/session/assignment
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import { keptAcrossCompaction } from "../../../../src/harnesses/codex/store/items.ts";
+import { messageKeptAcrossCompaction } from "../../../../src/harnesses/codex/store/items.ts";
 import { injectedKinds } from "../../../../src/harnesses/codex/store/plan.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import {
@@ -574,14 +574,14 @@ test("a kept message whose block texts are output_text elements reads as no bloc
     ["skills_instructions", "permissions_instructions"],
     ["agents_md", "environment_context"],
   ]);
-  expect(blocks.map(keptAcrossCompaction)).toEqual([true, true]);
+  expect(blocks.map(messageKeptAcrossCompaction)).toEqual([true, true]);
 
   const texts = blocks.map((step) => withElementType(step, "output_text"));
   expect(texts.map(injectedKinds)).toEqual([
     [undefined, undefined],
     [undefined, undefined],
   ]);
-  expect(texts.map(keptAcrossCompaction)).toEqual([false, true]);
+  expect(texts.map(messageKeptAcrossCompaction)).toEqual([false, true]);
 });
 
 // The step with each text part marked as the base, its record otherwise as read.
@@ -639,10 +639,10 @@ test("a base mark on a retained user text or on the model's input_text is no bas
     expect(admittedBase(step)).toBeUndefined();
     expect(injectedKinds(step).every((kind) => kind === undefined)).toBe(true);
   }
-  expect(keptAcrossCompaction(refused[0] as Step)).toBe(true);
+  expect(messageKeptAcrossCompaction(refused[0] as Step)).toBe(true);
 
   const admitted = baseStep("Base.");
   expect(admittedBase(admitted)).toBe("Base.");
   expect(injectedKinds(admitted)).toEqual(["base_instructions"]);
-  expect(keptAcrossCompaction(admitted)).toBe(false);
+  expect(messageKeptAcrossCompaction(admitted)).toBe(false);
 });

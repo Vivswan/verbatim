@@ -66,6 +66,7 @@ test("env sets CLAUDE_CONFIG_DIR only off the default layout: a config directory
     osHome: "/tmp/example-os-home",
     workspace: "/tmp/example-work",
     model: "probe-model",
+    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   });
 
   expect(variables.HOME).toBe("/tmp/example-os-home");
@@ -79,6 +80,7 @@ test("env points every model variable at the probe model, the endpoint at the re
     osHome: "/tmp/example-os-home",
     workspace: "/tmp/example-work",
     model: "probe-model",
+    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   });
   expect(variables).toMatchObject({
     ANTHROPIC_BASE_URL: "http://127.0.0.1:4242",

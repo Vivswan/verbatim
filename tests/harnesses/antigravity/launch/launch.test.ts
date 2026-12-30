@@ -105,6 +105,7 @@ test("env names HOME as the one home beside the gateway variables, and refuses a
     workspace: "/tmp/example-work",
     recorderUrl: "http://127.0.0.1:4242",
     model: "probe-model",
+    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   };
 
   expect(await launch.env(input)).toMatchObject({

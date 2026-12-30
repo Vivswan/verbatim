@@ -37,7 +37,8 @@ import { expectedUnsupported } from "./expected.ts";
 // The refusals the derivation documents (request.ts); any other error is a defect and propagates.
 const KNOWN_REFUSALS = [
   /^base instructions differ/,
-  /^the base instructions step carries parts past the base text/,
+  /^the stored world names the model /,
+  /call\(s\) have no recorded output of their kind/,
 ];
 // The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
 // string, and the installation id of a home Codex has not written one into (the fixture placement has none).

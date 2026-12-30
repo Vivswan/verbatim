@@ -1,0 +1,751 @@
+{
+  "harness": {
+    "name": "codex",
+    "version": "0.179.0"
+  },
+  "model": "example-lite-model",
+  "binary": "/home/example/.local/bin/codex",
+  "os": "linux",
+  "built_at": "2026-03-04T08:00:00Z",
+  "probe_digest": "sha256:0",
+  "fence": "unshare",
+  "prompt": {
+    "text": "You are an example lite agent.",
+    "slots": [],
+    "unstable": []
+  },
+  "tools": [],
+  "wrapping": {
+    "first_turn_prefix": [],
+    "first_turn_suffix": [],
+    "tool_result": {
+      "prefix": "",
+      "suffix": ""
+    },
+    "compaction_prompt": "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.\n"
+  },
+  "request": {
+    "turn": {
+      "model": "example-lite-model",
+      "stream": true,
+      "tool_choice": "auto",
+      "parallel_tool_calls": false,
+      "reasoning": {
+        "effort": "low",
+        "context": "all_turns"
+      },
+      "store": false,
+      "include": ["reasoning.encrypted_content"],
+      "prompt_cache_key": "",
+      "text": {
+        "verbosity": "low"
+      },
+      "client_metadata": {
+        "x-codex-installation-id": "",
+        "thread_id": "",
+        "originator": "codex_exec",
+        "session_id": "",
+        "turn_id": "",
+        "root_turn_id": "",
+        "x-codex-window-id": ""
+      },
+      "input": [
+        {
+          "type": "additional_tools",
+          "id": "at_00000000-0000-7000-8000-0000000000f1",
+          "role": "developer",
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "functions",
+              "description": "",
+              "tools": [
+                {
+                  "type": "custom",
+                  "name": "exec",
+                  "description": "Runs JavaScript that calls the nested tools.",
+                  "format": {
+                    "type": "grammar",
+                    "syntax": "lark",
+                    "definition": "start: /.*/s\n"
+                  }
+                },
+                {
+                  "type": "function",
+                  "name": "wait",
+                  "description": "Waits on a yielded exec cell.",
+                  "strict": false,
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "cell_id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["cell_id"]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "namespace",
+              "name": "clock",
+              "description": "Tools for waiting on time.",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "sleep",
+                  "description": "Pauses for a duration.",
+                  "strict": false,
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "duration_ms": {
+                        "type": "number"
+                      }
+                    },
+                    "required": ["duration_ms"]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "msg_00000000-0000-7000-8000-0000000000f2",
+          "role": "developer",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "You are an example lite agent."
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "",
+          "role": "developer",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.\n### Skill roots\n- `r0` = `/home/example/.codex/skills/.system`\n- `r1` = `/home/example/project/.agents/skills`\n### Available skills\n- skill-creator: (file: r0/skill-creator/SKILL.md)\n- greet: (file: r1/greet/SKILL.md)\n</skills_instructions>"
+            },
+            {
+              "type": "input_text",
+              "text": "<permissions instructions>\nFilesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.\nApproval policy is currently never.\n</permissions instructions>"
+            },
+            {
+              "type": "input_text",
+              "text": "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n- message_user: Ask the user questions.\n</tools>"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "# AGENTS.md instructions for /home/example/project\n\n<INSTRUCTIONS>\n# Example project\n\nAnswer in one line.\n\n</INSTRUCTIONS>"
+            },
+            {
+              "type": "input_text",
+              "text": "<environment_context>\n  <cwd>/home/example/project</cwd>\n  <shell>bash</shell>\n  <current_date>2026-03-04</current_date>\n  <timezone>UTC</timezone>\n  <filesystem><workspace_roots><root>/home/example/project</root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></filesystem>\n</environment_context>"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Say hello."
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "status": "completed",
+          "id": "",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Hello from the model.",
+              "annotations": []
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "One more turn."
+            }
+          ]
+        }
+      ]
+    },
+    "compact": {
+      "model": "example-lite-model",
+      "stream": true,
+      "tool_choice": "auto",
+      "parallel_tool_calls": false,
+      "reasoning": {
+        "effort": "low",
+        "context": "all_turns"
+      },
+      "store": false,
+      "include": ["reasoning.encrypted_content"],
+      "prompt_cache_key": "",
+      "text": {
+        "verbosity": "low"
+      },
+      "client_metadata": {
+        "x-codex-installation-id": "",
+        "thread_id": "",
+        "originator": "codex_exec",
+        "session_id": "",
+        "turn_id": "",
+        "root_turn_id": "",
+        "x-codex-window-id": ""
+      },
+      "input": [
+        {
+          "type": "additional_tools",
+          "id": "at_00000000-0000-7000-8000-0000000000f1",
+          "role": "developer",
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "functions",
+              "description": "",
+              "tools": [
+                {
+                  "type": "custom",
+                  "name": "exec",
+                  "description": "Runs JavaScript that calls the nested tools.",
+                  "format": {
+                    "type": "grammar",
+                    "syntax": "lark",
+                    "definition": "start: /.*/s\n"
+                  }
+                },
+                {
+                  "type": "function",
+                  "name": "wait",
+                  "description": "Waits on a yielded exec cell.",
+                  "strict": false,
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "cell_id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["cell_id"]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "namespace",
+              "name": "clock",
+              "description": "Tools for waiting on time.",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "sleep",
+                  "description": "Pauses for a duration.",
+                  "strict": false,
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "duration_ms": {
+                        "type": "number"
+                      }
+                    },
+                    "required": ["duration_ms"]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "msg_00000000-0000-7000-8000-0000000000f2",
+          "role": "developer",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "You are an example lite agent."
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "",
+          "role": "developer",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.\n### Skill roots\n- `r0` = `/home/example/.codex/skills/.system`\n- `r1` = `/home/example/project/.agents/skills`\n### Available skills\n- skill-creator: (file: r0/skill-creator/SKILL.md)\n- greet: (file: r1/greet/SKILL.md)\n</skills_instructions>"
+            },
+            {
+              "type": "input_text",
+              "text": "<permissions instructions>\nFilesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.\nApproval policy is currently never.\n</permissions instructions>"
+            },
+            {
+              "type": "input_text",
+              "text": "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n- message_user: Ask the user questions.\n</tools>"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "# AGENTS.md instructions for /home/example/project\n\n<INSTRUCTIONS>\n# Example project\n\nAnswer in one line.\n\n</INSTRUCTIONS>"
+            },
+            {
+              "type": "input_text",
+              "text": "<environment_context>\n  <cwd>/home/example/project</cwd>\n  <shell>bash</shell>\n  <current_date>2026-03-04</current_date>\n  <timezone>UTC</timezone>\n  <filesystem><workspace_roots><root>/home/example/project</root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></filesystem>\n</environment_context>"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Say hello."
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "status": "completed",
+          "id": "",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Hello from the model.",
+              "annotations": []
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.\n"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "exemplars": {
+    "session_meta": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "session_meta",
+      "payload": {
+        "account_scoped": true,
+        "session_id": "",
+        "id": "",
+        "timestamp": "",
+        "cwd": "",
+        "runtime_workspace_roots": [],
+        "originator": "codex_exec",
+        "cli_version": "0.179.0",
+        "source": "exec",
+        "thread_source": "user",
+        "model_provider": "verbatim",
+        "history_mode": "paginated",
+        "context_window": {
+          "window_id": ""
+        }
+      }
+    },
+    "turn_context": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "turn_context",
+      "payload": {
+        "turn_id": "",
+        "root_turn_id": "",
+        "disabled_plugin_ids": [],
+        "cwd": "",
+        "approval_policy": "never",
+        "approvals_reviewer": "user",
+        "permission_profile": {
+          "type": "disabled"
+        },
+        "model": "example-model",
+        "multi_agent_version": "v1",
+        "realtime_active": false,
+        "summary": "none",
+        "sandbox_policy": {
+          "type": "danger-full-access"
+        }
+      }
+    },
+    "token_usage_record": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "token_usage_record",
+      "payload": {
+        "thread_id": "",
+        "turn_id": "",
+        "session_id": "",
+        "root_turn_id": "",
+        "response_id": "",
+        "model": "example-model",
+        "usage": {},
+        "turn_token_usage": {},
+        "thread_token_usage": {}
+      }
+    },
+    "compacted": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "compacted",
+      "payload": {
+        "message": "",
+        "replacement_history": [],
+        "replacement_history_metadata": [],
+        "retained_context": null,
+        "window_number": 0,
+        "first_window_id": "",
+        "previous_window_id": "",
+        "window_id": "",
+        "compaction_response_id": "",
+        "latest_token_usage_record": null,
+        "resume_metadata": {
+          "dynamic_tools": {
+            "thread_id": "",
+            "tools": []
+          },
+          "multi_agent_version": "v1",
+          "last_started_turn_id": "",
+          "turn_attribution": {
+            "turn_id": "",
+            "turn_trigger": "exec",
+            "parent_turn_id": null,
+            "initiating_agent_path": null,
+            "root_turn_id": ""
+          },
+          "previous_turn_settings": {
+            "model": "example-model",
+            "comp_hash": null,
+            "realtime_active": false
+          }
+        }
+      }
+    },
+    "response_item.message.developer": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "message",
+        "id": "",
+        "role": "developer",
+        "content": []
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    },
+    "response_item.message.user": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "message",
+        "id": "",
+        "role": "user",
+        "content": []
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    },
+    "response_item.message.assistant": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "message",
+        "status": "completed",
+        "id": "",
+        "role": "assistant",
+        "content": []
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    },
+    "response_item.function_call": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "function_call",
+        "status": "completed",
+        "id": "",
+        "name": "",
+        "arguments": "",
+        "call_id": ""
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    },
+    "response_item.function_call_output": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "function_call_output",
+        "id": "",
+        "call_id": "",
+        "output": ""
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    },
+    "response_item.custom_tool_call": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "custom_tool_call",
+        "status": "completed",
+        "id": "",
+        "call_id": "",
+        "name": "",
+        "input": ""
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    },
+    "response_item.custom_tool_call_output": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "custom_tool_call_output",
+        "call_id": "",
+        "output": ""
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    },
+    "response_item.reasoning": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "reasoning",
+        "id": "",
+        "summary": []
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    },
+    "world_state": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "world_state",
+      "payload": {
+        "full": true,
+        "state": {
+          "model": {
+            "model": "example-lite-model",
+            "instructions": "fc99098d3e2b6b8724a8522a7644c50722ecb206"
+          },
+          "permissions": {
+            "instructions": "0000000000000000000000000000000000000000",
+            "approved_command_prefixes": []
+          },
+          "skills": {
+            "includeInstructions": true
+          },
+          "tools": {
+            "goals": "Tools in the goals namespace.",
+            "message_user": "Ask the user questions."
+          },
+          "top_level_tools": {
+            "clock": "cfa2dd2f57fb622d76d16bf87edc4d418d1417f0",
+            "clock.sleep": "42732bedbfd9982a266720ac8a9b7ed971770559",
+            "functions": "1280f4a8681f8bc4035e99ba9c8e3ba2e657c6af",
+            "functions.exec": "6fa27d4a5d4670cadf84cc6d68c0dcd6c89fd4ec",
+            "functions.wait": "2aba7707a1e248ef63b7e8532011f2be5012e777"
+          }
+        }
+      }
+    },
+    "event_msg.token_count": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "event_msg",
+      "payload": {
+        "type": "token_count",
+        "info": {
+          "total_token_usage": {
+            "input_tokens": 120,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 8,
+            "reasoning_output_tokens": 0,
+            "total_tokens": 128
+          },
+          "last_token_usage": {
+            "input_tokens": 120,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 8,
+            "reasoning_output_tokens": 0,
+            "total_tokens": 128
+          },
+          "last_usage_includes_reasoning": false,
+          "model_context_window": 258400
+        },
+        "rate_limits": {
+          "limit_id": "",
+          "limit_name": null,
+          "primary": null,
+          "secondary": null,
+          "credits": null,
+          "individual_limit": null,
+          "spend_control_reached": null,
+          "plan_type": null,
+          "rate_limit_reached_type": null
+        }
+      }
+    },
+    "response_item.additional_tools": {
+      "timestamp": "",
+      "ordinal": 0,
+      "type": "response_item",
+      "payload": {
+        "type": "additional_tools",
+        "id": "",
+        "role": "developer",
+        "tools": [
+          {
+            "type": "namespace",
+            "name": "functions",
+            "description": "",
+            "tools": [
+              {
+                "type": "custom",
+                "name": "exec",
+                "description": "Runs JavaScript that calls the nested tools.",
+                "format": {
+                  "type": "grammar",
+                  "syntax": "lark",
+                  "definition": "start: /.*/s\n"
+                }
+              },
+              {
+                "type": "function",
+                "name": "wait",
+                "description": "Waits on a yielded exec cell.",
+                "strict": false,
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "cell_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["cell_id"]
+                }
+              }
+            ]
+          },
+          {
+            "type": "namespace",
+            "name": "clock",
+            "description": "Tools for waiting on time.",
+            "tools": [
+              {
+                "type": "function",
+                "name": "sleep",
+                "description": "Pauses for a duration.",
+                "strict": false,
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "duration_ms": {
+                      "type": "number"
+                    }
+                  },
+                  "required": ["duration_ms"]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "history_sequence": 0,
+        "sampled_through_sequence": 0,
+        "client_authored": false
+      }
+    }
+  },
+  "side_calls": [],
+  "derived_exact": true,
+  "gaps": {
+    "slots": [],
+    "unstable": [],
+    "open": [],
+    "unverified": [],
+    "settled": []
+  },
+  "unstable_leaves": [],
+  "sessions": {
+    "turn": "session-codex-lite-fixture",
+    "compact": "session-codex-lite-compaction"
+  }
+}

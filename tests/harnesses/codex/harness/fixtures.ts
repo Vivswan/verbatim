@@ -61,6 +61,7 @@ export const ROLLOUTS = [
   "raw-arguments.jsonl",
   "two-answers.jsonl",
   "two-messages.jsonl",
+  "lite.jsonl",
 ];
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const STORE = "(the store's)";

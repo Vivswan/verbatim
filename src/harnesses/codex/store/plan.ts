@@ -727,14 +727,11 @@ class Planner {
 // A turn is its items: a turn context that no item follows before the next turn context, or the end of the file,
 // opened a turn whose steps the trajectory removed, and goes with them.
 function withoutEmptyTurns(sorted: readonly PlannedLine[]): PlannedLine[] {
-  const turn = (line: PlannedLine) =>
-    line.kind === "turn_context" || (line.kind === "context" && line.line.type === "turn_context");
-
   return sorted.filter((line, index) => {
-    if (!turn(line)) return true;
+    if (!isTurnContextLine(line)) return true;
 
     const rest = sorted.slice(index + 1);
-    const next = rest.findIndex(turn);
+    const next = rest.findIndex(isTurnContextLine);
 
     return (next === -1 ? rest : rest.slice(0, next)).some((later) => later.kind === "item");
   });
@@ -856,11 +853,14 @@ export function attachedUsageLines(plan: Plan): number[] {
   return attached;
 }
 
-/** Whether the plan writes a turn context, kept or opened, once the empty turns are gone. */
-export function writesTurnContext(plan: Plan): boolean {
-  return plan.lines.some(
-    (line) =>
-      line.kind === "turn_context" ||
-      (line.kind === "context" && line.line.type === "turn_context"),
+/** Whether a planned line is a turn context, kept or opened. */
+export function isTurnContextLine(line: PlannedLine): boolean {
+  return (
+    line.kind === "turn_context" || (line.kind === "context" && line.line.type === "turn_context")
   );
+}
+
+/** Whether the plan writes a turn context, kept or opened, once the empty turns are gone. */
+export function writesTurnContext(plan: Pick<Plan, "lines">): boolean {
+  return plan.lines.some(isTurnContextLine);
 }

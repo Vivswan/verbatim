@@ -297,7 +297,15 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
         ...step.extensions,
         [VERBATIM_EXTENSION_NAMESPACE]: {
           items: [
-            { line: userItem?.line, item: { type: "additional_tools", id: userItem?.item.id } },
+            {
+              line: userItem?.line,
+              item: {
+                type: "additional_tools",
+                id: userItem?.item.id,
+                role: "developer",
+                tools: [],
+              },
+            },
           ],
         } as unknown as JsonObject,
       },
@@ -388,7 +396,13 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
         (r) =>
           ({
             ...r,
-            items: [...r.items, { line: r.items[0]?.line, item: { type: "additional_tools" } }],
+            items: [
+              ...r.items,
+              {
+                line: r.items[0]?.line,
+                item: { type: "additional_tools", role: "developer", tools: [] },
+              },
+            ],
           }) as unknown as JsonObject,
       ),
       // The record gone, the call's record goes with it (its index names no kept call); the text's index is the

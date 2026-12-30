@@ -32,6 +32,7 @@ import {
   type ResponseItem,
   type StepExtension,
 } from "../harness/records.ts";
+import { keptItemsOf } from "../session/assignments.ts";
 import {
   boundElements,
   type ItemSlot,
@@ -49,6 +50,8 @@ import {
 import { blobDataUrl, extensionOf, imageCarriage } from "./util.ts";
 
 const ITEM_EXEMPLAR = "response_item";
+// The content kind Codex stamps on the base item it persists (`context/base_instructions.rs`).
+const BASE_FRAGMENT_KIND = "model.base_instructions";
 const PARAGRAPH = "\n\n";
 // The reader keeps summary and content inside the kept item (read.ts, reasoningPart) and derives the part's text
 // from them; the builder strips all three from a kept item it re-renders so the part alone supplies them.
@@ -121,12 +124,12 @@ function renderedMessage(
 }
 
 /**
- * Codex keeps the person's messages and its own blocks past the base instructions across a compaction: every
- * item written with the user role (an earlier compaction's summary among them), and a developer item whose every
- * part is such a block, as the file reads it; never the base instructions, whatever role they were given, since
- * Codex sends its own.
+ * The message rule of compaction retention: Codex keeps the person's messages and its own blocks past the base
+ * instructions across a compaction, every item written with the user role (an earlier compaction's summary among
+ * them) and a developer item whose every part is such a block, as the file reads it; never the base instructions
+ * by this rule, whatever role they were given. `retainedAcross` adds what the window's route keeps beside them.
  */
-export function keptAcrossCompaction(step: Step): boolean {
+export function messageKeptAcrossCompaction(step: Step): boolean {
   // An earlier compaction's summary is a user message in the context, and stays like one.
   if (step.compaction !== undefined) return true;
 
@@ -139,13 +142,51 @@ export function keptAcrossCompaction(step: Step): boolean {
   return role === "developer" && kinds.length > 0 && kinds.every((kind) => kind !== undefined);
 }
 
+// Whether a step keeps the window's tools declaration: a kept `additional_tools` item, which the reader gives a bare step of the harness's.
+function declaresTools(step: Step): boolean {
+  return keptItemsOf(step).some((kept) => kept.item.type === "additional_tools");
+}
+
+/** Whether an item is the base fragment a lite window persists, as Codex tells it (`BaseInstructionsFragment::text_from_item`): a developer message of one text part whose passthrough names the one kind. */
+export function isBaseFragmentItem(item: JsonObject): boolean {
+  const passthrough = item[PASSTHROUGH_KEY];
+  const [part, ...rest] = Array.isArray(item.content) ? item.content : [];
+
+  return (
+    item.type === "message" &&
+    item.role === "developer" &&
+    rest.length === 0 &&
+    isJsonObject(part) &&
+    part.type === "input_text" &&
+    isJsonObject(passthrough) &&
+    isDeepStrictEqual(passthrough.content_item_kinds, [BASE_FRAGMENT_KIND])
+  );
+}
+
+// The base item a lite window persists: a kept item Codex tells as the base fragment; a seeded thread's header
+// names no base text, so its fragment carries no mark and is told by the passthrough alone.
+function isBaseFragment(step: Step): boolean {
+  if (injectedKinds(step).includes(BASE_INSTRUCTIONS)) return true;
+
+  return keptItemsOf(step).some((kept) => isBaseFragmentItem(kept.item));
+}
+
 /**
  * The steps a compaction carries forward: of the steps in the context before it (those since the last compaction,
  * and what that one carried forward), the ones Codex keeps; the writer, the derivation, and the placement check
- * take the active context from this one rule.
+ * take the active context from this one rule. A window holding the tools declaration (the Responses Lite route)
+ * opens the next one with the declaration and the base item again, so both are kept there; a window without one
+ * takes its base from the prefix Codex rebuilds, so the base step goes.
  */
 export function retainedAcross(since: readonly Step[]): Step[] {
-  return since.filter(keptAcrossCompaction);
+  const incremental = since.some(declaresTools);
+
+  return since.filter(
+    (step) =>
+      messageKeptAcrossCompaction(step) ||
+      declaresTools(step) ||
+      (incremental && isBaseFragment(step)),
+  );
 }
 
 /**

@@ -128,6 +128,7 @@ test.skipIf(installed() === undefined)(
         workspace,
         recorderUrl: recorder.url,
         model: "example-model",
+        sessionId: first.trajectory_id,
       });
       bootstrap(binaryPath, workspace, env);
       const files = await write(trimmed, PROFILE, { home, workspace });

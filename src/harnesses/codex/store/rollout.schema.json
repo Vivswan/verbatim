@@ -847,9 +847,22 @@
     },
     "additionalToolsItem": {
       "type": "object",
+      "required": ["type", "role", "tools"],
       "properties": {
         "type": {
           "const": "additional_tools"
+        },
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "const": "developer"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       }
     },

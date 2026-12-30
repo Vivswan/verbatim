@@ -321,10 +321,11 @@ export interface HomePath extends PlacementPath {
   readonly root: HomeRoot;
 }
 
-/** What the harness's environment must point at: the recorder's URL and the model id to ask for. */
+/** What the harness's environment must point at: the recorder's URL and the model id to ask for, and the id of the thread the turn resumes, for a launcher whose configuration follows the thread's own record. */
 export interface EnvInput extends Roots {
   readonly recorderUrl: string;
   readonly model: string;
+  readonly sessionId: string;
 }
 
 /** A session to continue with one more user text, through the binary named. */

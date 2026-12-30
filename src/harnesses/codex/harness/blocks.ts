@@ -11,6 +11,7 @@ const AGENTS_HEADING = "# AGENTS.md instructions";
 const INJECTED_PREFIXES: readonly (readonly [string, InjectedKind])[] = [
   ["<skills_instructions>", "skills_instructions"],
   ["<permissions instructions>", "permissions_instructions"],
+  ["<tools>", "tools"],
   [AGENTS_HEADING, "agents_md"],
   ["<environment_context>", "environment_context"],
 ];

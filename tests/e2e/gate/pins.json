@@ -16,7 +16,7 @@
   },
   "codex": {
     "version": "0.179.0",
-    "models": []
+    "models": ["gpt-6.3-astra", "gpt-6.2-sol"]
   },
   "opencode": {
     "version": "2.6.7",

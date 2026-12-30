@@ -147,6 +147,7 @@
                 "base_instructions",
                 "skills_instructions",
                 "permissions_instructions",
+                "tools",
                 "agents_md",
                 "environment_context"
               ]

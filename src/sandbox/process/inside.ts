@@ -73,6 +73,7 @@ async function drive(
       osHome,
       workspace,
       model: input.model,
+      sessionId: input.run.sessionId,
     });
     replaceEnvironment(harnessEnvironment(process.env, input.paths, env));
 

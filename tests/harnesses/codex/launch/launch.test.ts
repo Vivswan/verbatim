@@ -23,7 +23,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
@@ -67,6 +67,7 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
     workspace: join(home, "ws"),
     recorderUrl: "http://127.0.0.1:4242",
     model: "example-model",
+    sessionId: SESSION,
   });
   const config = readFileSync(join(home, "config.toml"), "utf8");
 
@@ -96,11 +97,128 @@ test("env writes a config a TOML parser reads back whole, a model name carrying 
     workspace: home,
     recorderUrl: "http://127.0.0.1:1",
     model,
+    sessionId: SESSION,
   });
 
   const config = parseToml(readFileSync(join(home, "config.toml"), "utf8"));
 
   expect(config.model).toBe(model);
+});
+
+// A thread Codex ran records the provider it ran under, and `exec resume` refuses a thread whose provider the
+// config has no table for (0.179.0: `modelProviderNotConfigured`, measured in the fence with a rollout naming a
+// foreign id), so the recorder's table is written under the thread's own id.
+test("env names the recorded provider: a foreign id is the table and the key, pointing at the recorder; the launcher's own name stands for none; the built-in openai takes openai_base_url and another built-in is refused", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const configOf = async (name: string, provider: string | undefined) => {
+    const home = join(scratch.path, name);
+    const path = locate(home, SESSION);
+    mkdirSync(dirname(path), { recursive: true });
+    const payload = {
+      id: SESSION,
+      ...(provider === undefined ? {} : { model_provider: provider }),
+    };
+    writeFileSync(
+      path,
+      `${JSON.stringify({ timestamp: "2026-03-04T16:00:00.000Z", type: "session_meta", payload })}\n`,
+    );
+    await launch.env({
+      home,
+      osHome: home,
+      workspace: home,
+      recorderUrl: "http://127.0.0.1:4242",
+      model: "example-model",
+      sessionId: SESSION,
+    });
+
+    return parseToml(readFileSync(join(home, "config.toml"), "utf8")) as {
+      model_provider: string;
+      openai_base_url?: string;
+      model_providers?: Record<string, { base_url: string; name: string }>;
+    };
+  };
+
+  const foreign = await configOf("foreign", "example-provider");
+  const own = await configOf("own", "verbatim");
+  const none = await configOf("none", undefined);
+  // The built-in `openai` takes its endpoint from `openai_base_url`: its `model_providers` table takes a catalog
+  // URL alone (`config_toml.rs`); another built-in takes overrides the launcher does not write.
+  const builtIn = await configOf("built-in", "openai");
+
+  expect(foreign.model_provider).toBe("example-provider");
+  expect(Object.keys(foreign.model_providers ?? {})).toEqual(["example-provider"]);
+  expect(foreign.model_providers?.["example-provider"]?.base_url).toBe("http://127.0.0.1:4242/v1");
+  expect(own.model_provider).toBe("verbatim");
+  expect(Object.keys(own.model_providers ?? {})).toEqual(["verbatim"]);
+  expect(none.model_provider).toBe("verbatim");
+  expect(Object.keys(none.model_providers ?? {})).toEqual(["verbatim"]);
+  expect(builtIn.model_provider).toBe("openai");
+  expect(builtIn.openai_base_url).toBe("http://127.0.0.1:4242/v1");
+  expect(builtIn.model_providers).toBeUndefined();
+  // Codex tells its built-in by the display name "OpenAI" (`is_openai`), so a custom table's name is the
+  // launcher's own, whatever the id is spelled like.
+  const spelled = await configOf("spelled", "OpenAI");
+  expect(spelled.model_providers?.OpenAI?.name).toBe("verbatim");
+  expect(foreign.model_providers?.["example-provider"]?.name).toBe("verbatim");
+  await expect(configOf("bedrock", "amazon-bedrock")).rejects.toThrow(
+    "the thread records the model provider amazon-bedrock",
+  );
+  // Codex resumes under the last settings event's provider before the header's (`resumed_thread_settings`).
+  const settled = join(scratch.path, "settled");
+  const path = locate(settled, SESSION);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    [
+      {
+        timestamp: "2026-03-04T16:00:00.000Z",
+        type: "session_meta",
+        payload: { id: SESSION, model_provider: "example-provider" },
+      },
+      {
+        timestamp: "2026-03-04T16:00:01.000Z",
+        type: "event_msg",
+        payload: {
+          type: "thread_settings_applied",
+          thread_id: SESSION,
+          thread_settings: {
+            model: "example-model",
+            model_provider_id: "later-provider",
+            approval_policy: "never",
+            approvals_reviewer: "user",
+            requested_approvals_reviewer: "user",
+            permission_profile: { type: "disabled" },
+            cwd: "/home/example/project",
+            runtime_workspace_roots: ["/home/example/project"],
+            collaboration_mode: {
+              mode: "default",
+              settings: {
+                model: "example-model",
+                reasoning_effort: null,
+                developer_instructions: null,
+              },
+            },
+            disabled_plugin_ids: [],
+            guardian_retention: { assistant_record_bytes: 3600, user_record_bytes: 3600 },
+          },
+        },
+      },
+    ]
+      .map((line) => `${JSON.stringify(line)}\n`)
+      .join(""),
+  );
+  await launch.env({
+    home: settled,
+    osHome: settled,
+    workspace: settled,
+    recorderUrl: "http://127.0.0.1:4242",
+    model: "example-model",
+    sessionId: SESSION,
+  });
+  const config = parseToml(readFileSync(join(settled, "config.toml"), "utf8")) as {
+    model_provider: string;
+  };
+  expect(config.model_provider).toBe("later-provider");
 });
 
 test("binary reads the version of the codex on PATH; none when PATH has no codex; a refusal when it prints no version", async () => {
@@ -159,7 +277,9 @@ test("resume refuses a home whose sessions path cannot be read, rather than seed
   expect(existsSync(join(home, "args.txt"))).toBe(false);
 });
 
-test("resume runs the given binary in the workspace: the headless flags, then resume and the id, the text last", async () => {
+// `exec resume` keeps the thread's recorded model over the config's (`launch_value` in `exec/src/lib.rs`: config.toml
+// is no launch source), so the model goes on the command line, where `--model` is a global flag (`exec/src/cli.rs`).
+test("resume runs the given binary in the workspace: the headless flags, the config's model as --model, then resume and the id, the text last", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
   const dir = scratch.path;
   const home = join(dir, "home");
@@ -171,6 +291,7 @@ test("resume runs the given binary in the workspace: the headless flags, then re
     workspace,
     recorderUrl: "http://127.0.0.1:1",
     model: "m",
+    sessionId: SESSION,
   });
   await launch.seed(home);
   await launch.resume({
@@ -187,6 +308,8 @@ test("resume runs the given binary in the workspace: the headless flags, then re
     "--skip-git-repo-check",
     "--dangerously-bypass-approvals-and-sandbox",
     "--json",
+    "--model",
+    "m",
     "resume",
     SESSION,
     "--",

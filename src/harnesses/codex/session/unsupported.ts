@@ -54,6 +54,7 @@ import { keptSummaryOf } from "../store/items.ts";
 import {
   attachedUsageLines,
   inputTexts,
+  isTurnContextLine,
   type Plan,
   planLines,
   writesTurnContext,
@@ -266,9 +267,7 @@ function checkUsageBeforeTurn(out: Out, rollout: KeptRollout | undefined, body: 
   const named = namedKeys(out);
   let turned = false;
   for (const line of body.plan.lines) {
-    turned ||=
-      line.kind === "turn_context" ||
-      (line.kind === "context" && line.line.type === "turn_context");
+    turned ||= isTurnContextLine(line);
     if (turned || line.kind !== "context" || line.line.type !== "token_usage_record") continue;
 
     const j = body.lines[line.index] ?? line.index;

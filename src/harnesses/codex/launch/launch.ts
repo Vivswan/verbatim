@@ -7,20 +7,25 @@
 // on win32, where the sandbox has no fence.
 //
 // `latest` is the package's `latest` tag, which names the platform build's version. `env` writes the config.toml
-// a private CODEX_HOME reads: the endpoint, the model, analytics and web search off, a low auto-compact limit; it
-// names HOME too, which the binary's host roots come from.
+// a private CODEX_HOME reads: the endpoint under the provider id the thread's rollout records (the launcher's own
+// name for a thread recording none, or not yet written; `openai_base_url` for the built-in `openai`), the model,
+// analytics and web search off, a low auto-compact limit; it names HOME too, which the binary's host roots come
+// from.
 //
-// `resume` runs one more turn headless, seeding a session_meta line first when the home holds no thread under the
-// id, which is how a session starts under an id the caller chose. `compact` is a resume too: at this version
+// `resume` runs one more turn headless under the model the config names, passed as `--model` since `exec resume`
+// keeps the thread's recorded model over a config.toml `model` (`launch_value` in `exec/src/lib.rs` at the tag:
+// only a launch source displaces saved settings), seeding a session_meta line first when the home holds no thread
+// under the id, which is how a session starts under an id the caller chose. `compact` is a resume too: at this version
 // compaction fires at the start of the next turn once the last reported total passed the limit, so that turn's
 // first model call is the compaction.
 
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { stringify as stringifyToml } from "smol-toml";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
+import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
 import type { CompactInput, EnvInput, Launch, ResumeInput, Roots } from "../../contract/records.ts";
 import { pastLimit } from "../../contract/records.ts";
@@ -28,6 +33,7 @@ import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,
   MODEL_PROVIDER,
+  OPENAI_PROVIDER,
 } from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
@@ -50,6 +56,17 @@ const RESUME_FLAGS = [
   "--json",
 ];
 const STDERR_TAIL = 2000;
+// Codex's built-in provider ids (`RESERVED_MODEL_PROVIDER_IDS` in `config_toml.rs`): `openai` takes its endpoint
+// from `openai_base_url`; the others take restricted overrides of their own (a Bedrock or GCP `base_url` among
+// them) that the launcher does not write, so a thread recording one is refused.
+const RESERVED_PROVIDERS = [
+  "amazon-bedrock",
+  "amazon-bedrock-runtime",
+  "gcp",
+  "ollama",
+  "lmstudio",
+];
+const THREAD_SETTINGS_APPLIED = "thread_settings_applied";
 
 /** What codex publishes for a host: the tarball's platform suffix, and the target triple its vendor directory is named by. */
 interface Published {
@@ -75,21 +92,65 @@ function homesOf(placement: Roots): Record<string, string> {
   return { HOME: placement.osHome, [HOME_VARIABLE]: placement.home };
 }
 
-// The TOML writer escapes what a basic string cannot carry raw, a DEL among them, which JSON's escaping leaves as is.
-function configText(input: EnvInput): string {
+// The provider the config names is the thread's own: Codex resumes a rollout under the `model_provider_id` of
+// its last settings event, else the `model_provider` its first line records (`resumed_thread_settings` in the
+// history crate), and refuses one the config has no table for (`modelProviderNotConfigured`), so the recorder goes
+// under that id; a thread recording none, or not yet written (the seed records the launcher's name), takes the
+// launcher's name. A built-in other than `openai` takes overrides the launcher does not write, so it is refused.
+async function providerOf(home: string, sessionId: string): Promise<string> {
+  const path = locate(home, sessionId);
+  if (!existsSync(path)) return MODEL_PROVIDER;
+
+  await using handle = await open(path);
+  let provider: string | undefined;
+  for await (const text of handle.readLines()) {
+    const line = parsedObject(text);
+    const payload = isJsonObject(line?.payload) ? line.payload : undefined;
+    if (line?.type === "session_meta" && typeof payload?.model_provider === "string") {
+      provider = payload.model_provider;
+    }
+    const settings =
+      payload?.type === THREAD_SETTINGS_APPLIED && isJsonObject(payload.thread_settings)
+        ? payload.thread_settings.model_provider_id
+        : undefined;
+    if (typeof settings === "string") provider = settings;
+  }
+  if (provider !== undefined && RESERVED_PROVIDERS.includes(provider)) {
+    throw new Error(
+      `the thread records the model provider ${provider}, a Codex built-in the launcher does not point at the recorder`,
+    );
+  }
+
+  return provider ?? MODEL_PROVIDER;
+}
+
+// The recorder's endpoint under the provider: `openai_base_url` for the built-in `openai`, whose
+// `model_providers` entry takes a catalog URL alone, no endpoint (`merge_configured_model_providers`), a table
+// under the id for any other, its display name the launcher's own since Codex tells its built-in by the display
+// name (`is_openai` compares it with "OpenAI", `client.rs`). The TOML writer escapes what a basic string cannot carry raw, a DEL among them, which
+// JSON's escaping leaves as is.
+function configText(input: EnvInput, provider: string): string {
+  const endpoint = `${input.recorderUrl}/v1`;
+  const recorder =
+    provider === OPENAI_PROVIDER
+      ? { openai_base_url: endpoint }
+      : {
+          model_providers: {
+            [provider]: {
+              name: MODEL_PROVIDER,
+              base_url: endpoint,
+              env_key: API_KEY_VARIABLE,
+              wire_api: "responses",
+            },
+          },
+        };
+
   return stringifyToml({
     model: input.model,
-    model_provider: MODEL_PROVIDER,
+    model_provider: provider,
     model_auto_compact_token_limit: AUTO_COMPACT_TOKEN_LIMIT,
     web_search: "disabled",
-    model_providers: {
-      [MODEL_PROVIDER]: {
-        name: MODEL_PROVIDER,
-        base_url: `${input.recorderUrl}/v1`,
-        env_key: API_KEY_VARIABLE,
-        wire_api: "responses",
-      },
-    },
+    ...recorder,
     analytics: { enabled: false },
   });
 }
@@ -144,12 +205,31 @@ function run(path: string, args: readonly string[], placement: Roots): Promise<C
   });
 }
 
+// The model `env` wrote into the home's config, none when it wrote no config.
+async function configuredModel(home: string): Promise<string | undefined> {
+  const path = join(home, CONFIG_FILE);
+  if (!existsSync(path)) return undefined;
+
+  const model = parseToml(await readFile(path, "utf8")).model;
+
+  return typeof model === "string" ? model : undefined;
+}
+
 async function turn(input: ResumeInput): Promise<void> {
   if (!existsSync(locate(input.home, input.sessionId))) {
     await writeSeed(input.home, input.sessionId, input.workspace, input.binary.version);
   }
 
-  const args = ["exec", ...RESUME_FLAGS, "resume", input.sessionId, "--", input.text];
+  const model = await configuredModel(input.home);
+  const args = [
+    "exec",
+    ...RESUME_FLAGS,
+    ...(model === undefined ? [] : ["--model", model]),
+    "resume",
+    input.sessionId,
+    "--",
+    input.text,
+  ];
   const { code, stderr } = await run(input.binary.path, args, input);
   if (code !== 0) {
     throw new Error(
@@ -179,7 +259,10 @@ export const launch: Launch = {
 
   async env(input: EnvInput): Promise<Record<string, string>> {
     await mkdir(input.home, { recursive: true });
-    await writeFile(join(input.home, CONFIG_FILE), configText(input));
+    await writeFile(
+      join(input.home, CONFIG_FILE),
+      configText(input, await providerOf(input.home, input.sessionId)),
+    );
 
     return { ...homesOf(input), [API_KEY_VARIABLE]: API_KEY };
   },

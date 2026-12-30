@@ -11,22 +11,34 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { setInUnsafe } from "@thi.ng/paths";
+import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import { ATIF_SCHEMA_VERSION, type Step } from "../../../../src/atif/document/records.ts";
+import {
+  ATIF_SCHEMA_VERSION,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../../src/atif/v2/read.ts";
-import { deriveRequest, unstableSpan } from "../../../../src/harnesses/codex/request/request.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
+import {
+  deriveRequest,
+  slotSite,
+  unstableSpan,
+} from "../../../../src/harnesses/codex/request/request.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { alignRequest } from "../../../../src/profile/measure/compare.ts";
+import { fillSlots, findSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
 import { ownedThroughout, variations } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
@@ -37,11 +49,16 @@ import {
   MIRROR_PATH,
   PROFILE,
   replacing,
+  withHome,
   withSteps,
+  writeInto,
 } from "../harness/fixtures.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
+// The profile a build under a catalog model stores: the Responses Lite route, its live body opening on the tools
+// declaration and the model's own base item, the developer blocks item carrying the `<tools>` block.
+const PROFILE_LITE = fixtureProfile(harness, "profile-lite");
 const PLACEMENT = {
   home: "/home/example/.codex",
   osHome: "/home/example",
@@ -49,6 +66,34 @@ const PLACEMENT = {
   tree: "/home/example/project",
 };
 const RECORDED = { date: "2026-03-04" };
+
+/** The kept rollout record of a document: the path to it under the trajectory, and its context lines. */
+function keptRollout(document: SessionDocument): {
+  readonly path: (string | number)[];
+  readonly lines: { type: string; payload: JsonObject }[];
+} {
+  const index = document.trajectory.extensions.findIndex(
+    (record) => record.extension.data.rollout !== undefined,
+  );
+  const rollout = document.trajectory.extensions[index]?.extension.data.rollout as
+    | { lines: { type: string; payload: JsonObject }[] }
+    | undefined;
+  if (rollout === undefined) throw new Error("the document keeps no rollout");
+
+  return { path: ["extensions", index, "extension", "data", "rollout"], lines: rollout.lines };
+}
+
+/** The path to the state of the document's first full world_state line, or of its first partial one. */
+function worldStatePath(document: SessionDocument, full: boolean): (string | number)[] {
+  const { path, lines } = keptRollout(document);
+  const index = lines.findIndex(
+    (line) => line.type === "world_state" && line.payload.full === full,
+  );
+  if (index < 0)
+    throw new Error(`the document keeps no ${full ? "full" : "partial"} world_state line`);
+
+  return [...path, "lines", index, "payload", "state"];
+}
 const FRESH_THREAD = "00000000-0000-4000-8000-00000000aa01";
 const BASE_TEXT = "You are an example coding agent.";
 // Codex derives the base item's id as the v5 UUID of the text under the v5 UUID of the thread id in the OID
@@ -57,6 +102,14 @@ const TEXT_TURN_BASE_ID = "msg_3e29260e-b628-5356-a4ee-973587b44ab1";
 const EDITED_BASE_ID = "msg_7e16a954-667f-5f59-beba-1542e86daee9";
 const STEPPED_BASE_ID = "msg_9eeb2081-3bfd-5b3c-bb11-5e4c97bc9120";
 const LIVE_BASE_ID = "msg_52d62243-51ec-595d-b2f1-85919ae84786";
+const LITE_BASE_TEXT = "You are an example lite agent.";
+// A legacy window's prefix ids under the fresh thread (`id_by_content` in codex-rs/thread-context-ids): the v5
+// UUID of the tools declaration's JSON, and of the base text, each under the v5 UUID of the thread id in the OID
+// namespace.
+const LEGACY_TOOLS_ID = "at_b7fbac3c-5c61-567d-98b0-09549110f684";
+const LEGACY_BASE_ID = "msg_ec00e1ff-5b98-5846-8c25-09ccc0de4bbe";
+const TOOLS_BLOCK =
+  "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n- message_user: Ask the user questions.\n</tools>";
 const SKILLS_INTRO =
   "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";
 
@@ -578,8 +631,10 @@ test("a moved home re-injects the skills block alone, a moved workspace and anot
 });
 
 // Measured on a session moved to another workspace with its AGENTS.md left behind: the removal notice opened the
-// injected items as a user item of its own, and the environment block followed in another.
-test("a stored AGENTS.md text gone from the disk is announced first, in a user item of its own, and a moved environment follows in another", async () => {
+// injected items, the developer item followed, and the environment block came in a user item of its own. Both are
+// mergeable fragments under the user role (`agents_md.rs`, `environment.rs`), so with no developer block between
+// them (the skills roots unchanged) they share one item (`merge_world_state_updates`), which no probe measured.
+test("a stored AGENTS.md text gone from the disk is announced first, and a moved environment follows it in the same user item when no developer block comes between", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const [record] = document.trajectory.extensions;
   if (record === undefined) throw new Error("the fixture keeps no record");
@@ -611,10 +666,7 @@ test("a stored AGENTS.md text gone from the disk is announced first, in a user i
     input
       .slice(5, -1)
       .map((item) => [item.role, ...texts(item).map((text) => text.split("\n")[0])]),
-  ).toEqual([
-    ["user", "# AGENTS.md instructions"],
-    ["user", "<environment_context>"],
-  ]);
+  ).toEqual([["user", "# AGENTS.md instructions", "<environment_context>"]]);
   expect(texts(input[5])[0]).toContain(
     "The previously provided AGENTS.md instructions no longer apply.",
   );
@@ -1021,18 +1073,14 @@ test("after a kept compaction, input is the base item, the kept history, what ca
     { from: "injected", kind: "environment_context" },
   ]);
   expect(request.messages?.[3]?.parts.map((part) => part.origin)).toEqual([undefined]);
-  // The same history with no stored world: Codex, seeing none, injects every block, the developer item first,
-  // the removal notice and the environment in one user item.
-  const kept = document.trajectory.extensions.findIndex(
-    (record) => record.extension.data.rollout !== undefined,
-  );
-  const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as {
-    lines: { type: string }[];
-  };
+  // The same history with no world line at all: no snapshot follows the compaction, but the turn after it restores
+  // the turn reference, so Codex renders the history's difference against no baseline: every block in section
+  // order, the AGENTS.md block in the history saying it saw a text it can no longer compare (the removal notice).
+  const { path, lines } = keptRollout(document);
   const bare = planted(
     document,
-    ["extensions", kept, "extension", "data", "rollout", "lines"],
-    rollout.lines.filter((line) => line.type !== "world_state"),
+    [...path, "lines"],
+    lines.filter((line) => line.type !== "world_state"),
   );
   const unstored = deriveRequest(
     bare,
@@ -1041,14 +1089,20 @@ test("after a kept compaction, input is the base item, the kept history, what ca
     PLACEMENT,
     RECORDED,
   );
-  expect(heads(unstored).slice(-3)).toEqual([
-    "<skills_instructions",
+  expect(heads(unstored).slice(-4)).toEqual([
     "# AGENTS.md instruct",
+    "<skills_instructions",
+    "<environment_context",
     "Third question.",
   ]);
-  expect(texts(inputOf(unstored)[8]).map((text) => text.split("\n")[0])).toEqual([
-    "# AGENTS.md instructions",
-    "<environment_context>",
+  expect(
+    inputOf(unstored)
+      .slice(7, -1)
+      .map((item) => texts(item).map((text) => text.split("\n")[0])),
+  ).toEqual([
+    ["# AGENTS.md instructions"],
+    ["<skills_instructions>", "<permissions instructions>"],
+    ["<environment_context>"],
   ]);
 });
 
@@ -1075,6 +1129,7 @@ test("a compaction step the trajectory added, and an edited summary, are honoure
     "Second answer.",
     "# AGENTS.md instruct",
     "<skills_instructions",
+    "<environment_context",
     "Next.",
   ]);
   expect(derived(edited)[4]).toBe("New summary.");
@@ -1122,13 +1177,63 @@ test("a rollout of tool calls derives its calls and outputs in file order, argum
   });
 });
 
-test("the caller's model slot sets the request's model; without one the trajectory's model stands", async () => {
+// Codex resumes a thread under the model its last turn context names (`previous_turn_settings`, restored from the
+// newest surviving context baseline), the stored world naming it too, and announces another model in a
+// `<model_switch>` developer item the derivation has no copy of (`model.rs`); so a slot naming another model is
+// served only over a thread written with no turn, and refused by name over a kept turn context, whether the stored
+// world names the model, lacks the key, or is gone.
+test("the caller's model slot sets the request's model over a thread with no turn; over a kept turn context naming another model the switch is refused by name, with the stored world naming it, lacking its key, or gone", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const derive = (slots: Parameters<typeof deriveRequest>[4]) =>
-    deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, slots).model;
+  const { path, lines } = keptRollout(document);
+  const unstored = planted(
+    document,
+    [...path, "lines"],
+    lines.filter((line) => line.type !== "world_state"),
+  );
+  const unnamed = without(document, [...worldStatePath(document, true), "model"]);
+  const derive = (turned: SessionDocument, slots: Parameters<typeof deriveRequest>[4]) =>
+    deriveRequest(turned, PROFILE, { type: "user", text: "x" }, PLACEMENT, slots).model;
+  const refusal = "names the model example-model and this turn slot-model";
 
-  expect(derive({ ...RECORDED, model: "slot-model" })).toBe("slot-model");
-  expect(derive(RECORDED)).toBe("example-model");
+  // A response's own model rides on its usage record, never on a turn context, so it moves nothing here.
+  const last = document.trajectory.trajectories[0]?.steps.length ?? 0;
+  const answered = planted(unstored, ["trajectories", 0, "steps", last - 1, "model"], {
+    name: "other-response-model",
+  });
+
+  expect(derive(fresh(), { ...RECORDED, model: "slot-model" })).toBe("slot-model");
+  expect(derive(document, RECORDED)).toBe("example-model");
+  expect(() => derive(document, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
+  expect(() => derive(unnamed, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
+  expect(() => derive(unstored, { ...RECORDED, model: "slot-model" })).toThrow(refusal);
+  expect(() => derive(answered, { ...RECORDED, model: "other-response-model" })).toThrow(
+    "names the model example-model and this turn other-response-model",
+  );
+  // Held on every turn: a compaction request (the limit below the fixture's count, so the request compacts), and
+  // a window Codex opens anew behind a written compaction.
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 128\n" }, (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+    const compacting = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
+    expect(firstText(inputOf(compacting).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(
+      true,
+    );
+    expect(() =>
+      deriveRequest(document, PROFILE, { type: "compact" }, placement, {
+        ...RECORDED,
+        model: "slot-model",
+      }),
+    ).toThrow(refusal);
+  });
+  const opened = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => [
+    ...steps,
+    { source: "system", compaction: { summary: "Summary." } },
+  ]);
+  expect(() =>
+    deriveRequest(opened, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, {
+      ...RECORDED,
+      model: "other-model",
+    }),
+  ).toThrow("names the model example-lite-model and this turn other-model");
 });
 
 test("a call whose arguments the model wrote as something other than an object is sent as Codex sent it: the kept text, byte for byte", async () => {
@@ -1149,16 +1254,23 @@ test("a call whose arguments the model wrote as something other than an object i
   });
 });
 
-test("a base instructions step carrying any other part is refused by name", async () => {
+// Measured on 0.179.0 under the probe name (a `to`-written session carrying a base step, `request --live`): Codex
+// sent the base text twice, the prefix item it rebuilds from the header first and the stored developer item after
+// it as history, so a base step is sent as written, whatever parts it carries, and the prefix carries the text alone.
+test("a base instructions step is sent as history as written, behind the prefix that carries its text alone", async () => {
   const widened = inserting(
     await read(join(FIXTURES, "text-turn.jsonl")),
     0,
     baseStep(BASE_TEXT, [{ type: "text", text: "A note before." }]),
   );
-
-  expect(() =>
+  const input = inputOf(
     deriveRequest(widened, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
-  ).toThrow("the base instructions step carries parts past the base text");
+  );
+
+  expect(input.slice(0, 2).map((item) => [item.id, ...texts(item)])).toEqual([
+    [TEXT_TURN_BASE_ID, BASE_TEXT],
+    [expect.stringMatching(/^msg_/), "A note before.", BASE_TEXT],
+  ]);
 });
 
 test("a trajectory from another harness derives: Codex sends its own base text and injects every block, the trajectory's steps between", () => {
@@ -1175,6 +1287,1114 @@ test("a trajectory from another harness derives: Codex sends its own base text a
     ["user", "<environment_context>"],
     ["user", "x"],
   ]);
+});
+
+// The Responses Lite route, measured on codex-cli 0.179.0 under a catalog model name: the request opens on an
+// `additional_tools` developer item and the model's own base item, both persisted in the rollout at the window's
+// first turn with ids minted there, sent as history ever after; a rollout whose window holds no declaration (one
+// `to` writes from another harness's trajectory) resumes a legacy window, whose prefix Codex rebuilds per request
+// under ids it derives from the thread and the content; the developer blocks item gains the `<tools>` block.
+function liteTools(): JsonObject[] {
+  const [declaration] = PROFILE_LITE.request.turn.input as JsonObject[];
+
+  return declaration?.tools as JsonObject[];
+}
+
+test("under a lite profile a rollout whose window holds the tools declaration sends its kept prefix in place: the declaration and the base item as read, nothing prepended, no block at the recorded world, the turn last", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const request = deriveRequest(
+    document,
+    PROFILE_LITE,
+    { type: "user", text: "Next." },
+    PLACEMENT,
+    RECORDED,
+  );
+  const input = inputOf(request);
+
+  expect(input.map((item) => [item.type, item.id])).toEqual([
+    ["additional_tools", "at_tools_1"],
+    ["message", "msg_base_1"],
+    ["message", "msg_dev_3"],
+    ["message", "msg_ctx_1"],
+    ["message", "msg_user_1"],
+    ["message", "msg_asst_1"],
+    ["message", expect.any(String)],
+  ]);
+  expect(input[0]).toEqual({
+    type: "additional_tools",
+    id: "at_tools_1",
+    role: "developer",
+    tools: liteTools(),
+  });
+  expect(input[1]).toEqual({
+    type: "message",
+    id: "msg_base_1",
+    role: "developer",
+    content: [{ type: "input_text", text: LITE_BASE_TEXT }],
+  });
+  expect(texts(input[2]).map((text) => text.split("\n")[0])).toEqual([
+    "<skills_instructions>",
+    "<permissions instructions>",
+    "<tools>",
+  ]);
+  expect(firstText(input[6])).toBe("Next.");
+  expect(isUuid(input[6]?.id, 7, "msg_")).toBe(true);
+  // No `tools` key: the declaration rides in the input; the lite body's own settings stand.
+  const body = openaiResponses.render(request);
+  expect(body).not.toHaveProperty("tools");
+  expect(body).toMatchObject({
+    parallel_tool_calls: false,
+    text: { verbosity: "low" },
+    reasoning: { effort: "low", context: "all_turns" },
+  });
+  expect(request.messages?.map((message) => message.origin)).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "step", step: 3 },
+    { from: "step", step: 4 },
+    { from: "step", step: 5 },
+    { from: "step", step: 6 },
+    { from: "turn" },
+  ]);
+  expect(
+    request.messages?.slice(1, 3).map((message) => message.parts.map((part) => part.origin)),
+  ).toEqual([
+    [{ from: "injected", kind: "base_instructions" }],
+    [
+      { from: "injected", kind: "skills_instructions" },
+      { from: "injected", kind: "permissions_instructions" },
+      { from: "injected", kind: "tools" },
+    ],
+  ]);
+});
+
+// A first context renders the AGENTS.md text and the environment behind every other section (measured with
+// AGENTS.md on a thread's first turn, and without it on a window a written compaction opened).
+test("under a lite profile a trajectory with no step opens the window: the declaration and the base item under minted v7 ids, the developer item with the skills, permissions and tools blocks, the environment, the turn", () => {
+  const request = deriveRequest(
+    fresh(),
+    PROFILE_LITE,
+    { type: "user", text: "Hi." },
+    PLACEMENT,
+    RECORDED,
+  );
+  const input = inputOf(request);
+
+  expect(input.map((item) => item.type)).toEqual([
+    "additional_tools",
+    "message",
+    "message",
+    "message",
+    "message",
+  ]);
+  expect(isUuid(input[0]?.id, 7, "at_")).toBe(true);
+  expect(input[0]).toMatchObject({ role: "developer", tools: liteTools() });
+  expect(isUuid(input[1]?.id, 7, "msg_")).toBe(true);
+  expect(input[1]).toMatchObject({
+    role: "developer",
+    content: [{ type: "input_text", text: LITE_BASE_TEXT }],
+  });
+  expect(texts(input[2]).map((text) => text.split("\n")[0])).toEqual([
+    "<skills_instructions>",
+    "<permissions instructions>",
+    "<tools>",
+  ]);
+  expect(texts(input[2])[2]).toBe(TOOLS_BLOCK);
+  expect(texts(input[3]).map((text) => text.slice(0, 21))).toEqual(["<environment_context>"]);
+  expect(firstText(input[4])).toBe("Hi.");
+  expect(request.messages?.map((message) => message.origin)).toEqual([
+    { from: "injected", kind: "additional_tools" },
+    { from: "injected", kind: "base_instructions" },
+    { from: "injected", kind: "skills_instructions, permissions_instructions, tools" },
+    { from: "injected", kind: "environment_context" },
+    { from: "turn" },
+  ]);
+});
+
+test("under a lite profile a history holding no declaration resumes a legacy window: the pair under the ids Codex derives from the thread and their content, then the steps, the blocks, the turn; the compaction body the same way", async () => {
+  const exchange: SessionDocument = withSteps(fresh(), () => [
+    { source: "user", content: [{ type: "text", text: "Hi." }] },
+    {
+      source: "agent",
+      content: [{ type: "text", text: "Hello." }],
+      metrics: { input_tokens: 95000, output_tokens: 40 },
+    },
+  ]);
+  const request = deriveRequest(
+    exchange,
+    PROFILE_LITE,
+    { type: "user", text: "Again." },
+    PLACEMENT,
+    RECORDED,
+  );
+  const input = inputOf(request);
+
+  expect(input[0]).toEqual({
+    type: "additional_tools",
+    id: LEGACY_TOOLS_ID,
+    role: "developer",
+    tools: liteTools(),
+  });
+  expect(input[1]).toEqual({
+    type: "message",
+    id: LEGACY_BASE_ID,
+    role: "developer",
+    content: [{ type: "input_text", text: LITE_BASE_TEXT }],
+  });
+  expect(
+    input.slice(2).map((item) => [item.role, ...texts(item).map((text) => text.slice(0, 21))]),
+  ).toEqual([
+    ["user", "Hi."],
+    ["assistant", "Hello."],
+    ["developer", "<skills_instructions>", "<permissions instruct"],
+    ["user", "<environment_context>"],
+    ["developer", "<tools>\nDeferred tool"],
+    ["user", "Again."],
+  ]);
+  expect(request.messages?.slice(0, 2).map((message) => message.origin)).toEqual([
+    { from: "injected", kind: "additional_tools" },
+    { from: "injected", kind: "base_instructions" },
+  ]);
+
+  // The compaction fires before the context updates, and its prompt declares no tools (`compact.rs`): the base
+  // alone, the history, the prompt, no block.
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 20000\n" },
+    (laid) => {
+      const compact = deriveRequest(
+        exchange,
+        PROFILE_LITE,
+        { type: "compact" },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      );
+      const body = inputOf(compact);
+
+      expect(body.map((item) => item.id)).toEqual([
+        LEGACY_BASE_ID,
+        expect.any(String),
+        expect.any(String),
+        undefined,
+      ]);
+      expect(firstText(body.at(-1))).toBe(PROFILE_LITE.wrapping.compaction_prompt);
+      expect(openaiResponses.render(compact)).not.toHaveProperty("tools");
+    },
+  );
+});
+
+test("under a lite profile a base step the trajectory carries gives the legacy prefix its text under the id of that text, and is sent again as history behind it", () => {
+  const stepped = withSteps(fresh(), () => [
+    baseStep("You are a stepped lite agent."),
+    { source: "user", content: [{ type: "text", text: "Hi." }] },
+  ]);
+  const input = inputOf(
+    deriveRequest(stepped, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+
+  expect(input.map((item) => firstText(item)).slice(0, 4)).toEqual([
+    undefined,
+    "You are a stepped lite agent.",
+    "You are a stepped lite agent.",
+    "Hi.",
+  ]);
+  expect(input[0]?.id).toBe(LEGACY_TOOLS_ID);
+  expect(input[1]?.id).not.toBe(LEGACY_BASE_ID);
+  expect(isUuid(input[1]?.id, 5, "msg_")).toBe(true);
+});
+
+// The world state a lite rollout keeps names the declared tools by their hashes (`top_level_tools`), the deferred
+// namespaces (`tools`), and the base text's hash beside the model (`model.instructions`); Codex renders a delta
+// for each that moved (changed declarations, removal notices, replacement instructions), which the derivation has
+// no copy of, so a stored state that disagrees with the profile's is refused by name; one that names no
+// deferred namespaces draws the `<tools>` block, as the first turn did.
+test("under a lite profile a stored tool catalog or base hash that differs from the profile's is refused by name, and a stored world naming no deferred namespaces draws the tools block alone", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const state = worldStatePath(document, true);
+  const derive = (edited: SessionDocument) =>
+    deriveRequest(edited, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+
+  expect(() =>
+    derive(planted(document, [...state, "top_level_tools", "functions.exec"], "f".repeat(40))),
+  ).toThrow("tool catalog");
+  expect(() =>
+    derive(planted(document, [...state, "model", "instructions"], "f".repeat(40))),
+  ).toThrow("base instructions");
+  expect(() => derive(planted(document, [...state, "model", "model"], "another-model"))).toThrow(
+    "names the model another-model",
+  );
+
+  const unlisted = derive(without(document, [...state, "tools"]));
+  const input = inputOf(unlisted);
+  expect(input.slice(-2).map((item) => [item.role, ...texts(item)])).toEqual([
+    ["developer", TOOLS_BLOCK],
+    ["user", "x"],
+  ]);
+  expect(unlisted.messages?.at(-2)?.parts.map((part) => part.origin)).toEqual([
+    { from: "injected", kind: "tools" },
+  ]);
+  // A stored namespace set under a profile naming none: Codex lists the removals and says none remain
+  // (`tools.rs`), an item the derivation has no copy of; a stored empty set is a known state to Codex, whose
+  // block announces the added namespaces under another heading than a first turn's.
+  expect(() =>
+    deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("deferred tool namespaces");
+  expect(() => derive(planted(document, [...state, "tools"], {}))).toThrow(
+    "an empty set of deferred tool namespaces",
+  );
+  // A stored value Codex's section cannot read as a map of strings is unknown to it, and the first turn's block
+  // comes back (`world_state/mod.rs`), as with no stored state at all.
+  for (const unreadable of ["invalid", [], { goals: 1 }, null] as const) {
+    const back = inputOf(derive(planted(document, [...state, "tools"], unreadable as never)));
+    expect(back.at(-2)).toMatchObject({ role: "developer" });
+    expect(firstText(back.at(-2))).toBe(TOOLS_BLOCK);
+  }
+});
+
+// The stored world is the rollout's world_state lines folded as Codex folds them (`apply_merge_patch_value`): a
+// partial line is a JSON merge patch, so a nested key it names changes alone and a null removes one; a shallow
+// overlay would lose the catalog's other hashes and keep a removed section.
+test("under a lite profile the stored world folds its partial lines as merge patches: a restored hash under one key keeps the rest of the catalog, and a null under tools draws the tools block", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const { path, lines } = keptRollout(document);
+  const full = worldStatePath(document, true);
+  const catalog = getInUnsafe(document.trajectory, [...full, "top_level_tools"]) as JsonObject;
+  const derive = (edited: SessionDocument) =>
+    deriveRequest(edited, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+  // A line inserted right after the fixture's own partial line.
+  const inserting = (into: SessionDocument, line: JsonObject): SessionDocument => {
+    const at = Number(worldStatePath(into, false)[worldStatePath(into, false).length - 3]) + 1;
+    const own = keptRollout(into).lines;
+
+    return planted(into, [...path, "lines"], [...own.slice(0, at), line, ...own.slice(at)]);
+  };
+
+  // The full snapshot with one hash wrong, then a partial line restoring that one key alone.
+  const broken = planted(document, [...full, "top_level_tools", "functions.exec"], "f".repeat(40));
+  const patch = {
+    timestamp: "2026-03-04T16:00:00.402Z",
+    ordinal: 8,
+    type: "world_state",
+    payload: {
+      full: false,
+      state: { top_level_tools: { "functions.exec": catalog["functions.exec"] ?? null } },
+    },
+  };
+  const restored = inserting(broken, patch);
+  expect(() => derive(broken)).toThrow("tool catalog");
+  expect(inputOf(derive(restored)).at(-1)?.content).toEqual([{ type: "input_text", text: "x" }]);
+  expect(inputOf(derive(restored))).toHaveLength(7);
+
+  // A partial line removing the namespaces: the block comes back, as at a thread's first turn.
+  const removed = inserting(document, {
+    ...patch,
+    payload: { full: false, state: { tools: null } },
+  });
+  // A partial line before any full one in the file's order (by ordinal, as the writer lays the lines) is dropped,
+  // as Codex drops it (`rollout_reconstruction.rs`), wherever the record lists it: appended last here, its ordinal
+  // puts it first, so the removal changes nothing.
+  const early = planted(
+    document,
+    [...path, "lines"],
+    [...lines, { ...patch, ordinal: 0, payload: { full: false, state: { tools: null } } }],
+  );
+  expect(inputOf(derive(early))).toHaveLength(7);
+  // A member the merge-patch library hands back untouched (`constructor`, `prototype`, `__proto__`) is refused by
+  // its key rather than folded wrong (RFC 7386 and Codex apply it).
+  const guarded = inserting(document, {
+    ...patch,
+    payload: {
+      full: false,
+      state: { tools: { constructor: "Tools for creating projects.", goals: null } },
+    },
+  });
+  expect(() => derive(guarded)).toThrow('names the key "constructor"');
+  expect(inputOf(derive(removed)).at(-2)).toMatchObject({
+    role: "developer",
+    content: [{ type: "input_text", text: TOOLS_BLOCK }],
+  });
+});
+
+// The hash beside the stored model is of the instructions Codex renders for the turn (`world_state.rs`): the
+// current model's own under the model provenance, the thread's text under a custom one; a profile whose live base
+// moved on therefore refuses a model-provenance thread, while a custom thread follows its own text.
+test("under a lite profile the stored base hash is judged against the current model's instructions for a model provenance and against the thread's text for a custom one", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const provenance = [
+    ...keptRollout(document).path,
+    "meta",
+    "payload",
+    "base_instructions",
+    "provenance",
+  ];
+  const moved = setInUnsafe(
+    PROFILE_LITE,
+    ["request", "turn", "input", 1, "content", 0, "text"],
+    "Updated base.",
+  ) as Profile;
+  const derive = (turned: SessionDocument, profile: Profile) =>
+    deriveRequest(turned, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+
+  expect(() => derive(document, moved)).toThrow("base instructions hash");
+  expect(inputOf(derive(document, PROFILE_LITE))).toHaveLength(7);
+  const custom = planted(document, provenance, { type: "custom" });
+  expect(inputOf(derive(custom, moved))).toHaveLength(7);
+  // A header without a provenance: Codex infers the model's only when the text equals the rendered
+  // instructions, else the thread's text stands (`session.rs`), so a moved profile refuses nothing while an
+  // edited thread text no longer matches the stored hash.
+  const unmarked = without(document, provenance);
+  expect(inputOf(derive(unmarked, moved))).toHaveLength(7);
+  const edited = planted(
+    planted(unmarked, ["trajectories", 0, "steps", 1, "content", 0, "text"], "Edited."),
+    ["trajectories", 0, "trajectory", "agent", "system_instructions"],
+    "Edited.",
+  );
+  expect(() => derive(edited, PROFILE_LITE)).toThrow("base instructions hash");
+});
+
+// Codex merges adjacent world-state fragments of one role into one item (`merge_world_state_updates`), so the
+// namespaces block joins a developer run it follows and stands apart only behind a user item.
+test("under a lite profile the namespaces block joins the developer item when no user item comes between, and follows it as its own item when one does", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const state = worldStatePath(document, true);
+  const derive = (edited: SessionDocument, profile = PROFILE_LITE) =>
+    inputOf(deriveRequest(edited, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED));
+  const heads = (items: JsonObject[]) =>
+    items.slice(6, -1).map((item) => [item.role, ...texts(item).map((text) => text.slice(0, 12))]);
+
+  const moved = without(without(document, [...state, "permissions"]), [...state, "tools"]);
+  expect(heads(derive(moved))).toEqual([["developer", "<permissions", "<tools>\nDefe"]]);
+
+  const tomorrow = JSON.parse(
+    JSON.stringify(PROFILE_LITE).replaceAll("<current_date>2026-03-04", "<current_date>2026-03-05"),
+  ) as Profile;
+  expect(heads(derive(moved, tomorrow))).toEqual([
+    ["developer", "<permissions"],
+    ["user", "<environment"],
+    ["developer", "<tools>\nDefe"],
+  ]);
+});
+
+// The block's values are read as written, one parse decoding the five entities and trimming nothing, so a path
+// with spaces at its ends is that path, and one without them another.
+test("a stored cwd with spaces at its ends and XML-special characters matches the block spelling it, and one without the spaces draws the environment block", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const odd = "/home/example/ a&b ";
+  const cwd = [...worldStatePath(document, false), "environments", "environments", "local", "cwd"];
+  const filled = JSON.parse(
+    JSON.stringify(PROFILE_LITE).replaceAll(
+      "<cwd>/home/example/project</cwd>",
+      "<cwd>/home/example/ a&amp;b </cwd>",
+    ),
+  ) as Profile;
+  const derive = (stored: SessionDocument) =>
+    inputOf(
+      deriveRequest(
+        stored,
+        filled,
+        { type: "user", text: "x" },
+        { ...PLACEMENT, workspace: odd },
+        RECORDED,
+      ),
+    );
+
+  expect(firstText(derive(planted(document, cwd, odd)).at(-2))).toBe("Hello from the lite model.");
+  expect(firstText(derive(planted(document, cwd, odd.trim())).at(-2))?.slice(0, 21)).toBe(
+    "<environment_context>",
+  );
+});
+
+test("an empty base text makes no base item on either route, as Codex sends none", () => {
+  const exchange = planted(
+    withSteps(fresh(), () => [{ source: "user", content: [{ type: "text", text: "Hi." }] }]),
+    MIRROR_PATH,
+    "",
+  );
+  const plain = inputOf(
+    deriveRequest(exchange, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+  const lite = inputOf(
+    deriveRequest(exchange, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+
+  expect(plain.map((item) => [item.type, firstText(item)?.slice(0, 8)])).toEqual([
+    ["message", "Hi."],
+    ["message", "<skills_"],
+    ["message", "<environ"],
+    ["message", "x"],
+  ]);
+  expect(lite.map((item) => [item.type, firstText(item)?.slice(0, 8)])).toEqual([
+    ["additional_tools", undefined],
+    ["message", "Hi."],
+    ["message", "<skills_"],
+    ["message", "<environ"],
+    ["message", "<tools>\n"],
+    ["message", "x"],
+  ]);
+});
+
+// Codex's `AdditionalTools` item requires its role and its tools (`protocol/src/models.rs`), so a kept declaration
+// lacking either is no record the reader wrote, and goes whole rather than being written back incomplete.
+test("a kept declaration without its role or its tools is refused whole as a record the reader never wrote", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const record = [
+    "trajectories",
+    0,
+    "steps",
+    0,
+    "extensions",
+    "com.github.vivswan.verbatim",
+    "items",
+    0,
+    "item",
+  ];
+  const paths = (edited: SessionDocument) =>
+    unsupportedFields(edited.trajectory, edited.blobs).map((field) => field.path);
+  const refused = ['steps[0].extensions["com.github.vivswan.verbatim"]'];
+
+  expect(
+    paths(planted(document, record, { type: "additional_tools", id: "at_tools_1", tools: [] })),
+  ).toEqual(refused);
+  expect(
+    paths(
+      planted(document, record, { type: "additional_tools", id: "at_tools_1", role: "developer" }),
+    ),
+  ).toEqual(refused);
+  expect(paths(document)).toEqual([]);
+});
+
+// Behind a written compaction Codex renders the thread's current instructions into the fresh base item under the
+// model provenance (`render_current_instructions`), the history keeping the text it had.
+test("under a lite profile the pair re-sent behind a written compaction carries the profile's current base text under the model provenance, the history its own", async () => {
+  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => [
+    ...steps,
+    { source: "system", compaction: { summary: "Summary." } },
+  ]);
+  const moved = setInUnsafe(
+    PROFILE_LITE,
+    ["request", "turn", "input", 1, "content", 0, "text"],
+    "Updated base.",
+  ) as Profile;
+  const input = inputOf(
+    deriveRequest(document, moved, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+  const bases = input.filter(
+    (item) => firstText(item)?.startsWith("You are") || firstText(item) === "Updated base.",
+  );
+
+  expect(bases.map((item) => firstText(item))).toEqual([LITE_BASE_TEXT, "Updated base."]);
+});
+
+// A thread the header names no instructions for (a seeded one) runs under the text the trajectory gives it: the
+// writer puts that text in the header without a provenance, so it is the thread's own, hashed as such; given none,
+// the writer writes no header and Codex renders the current model's. The request path derives on the document as
+// admission reduces it.
+test("under a lite profile a seeded thread is judged against agent.system_instructions as the thread's own text, and against the profile's base when it names none", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const header = [...keptRollout(document).path, "meta", "payload", "base_instructions"];
+  const mirror = ["trajectories", 0, "trajectory", "agent", "system_instructions"];
+  const unmarked = without(without(document, header), [
+    "trajectories",
+    0,
+    "steps",
+    1,
+    "content",
+    0,
+    "extensions",
+  ]);
+  const admitted = (edited: SessionDocument): SessionDocument => ({
+    ...edited,
+    trajectory: withoutFields(
+      edited.trajectory,
+      unsupportedFields(edited.trajectory, edited.blobs).map((field) => field.path),
+    ),
+  });
+  const moved = setInUnsafe(
+    PROFILE_LITE,
+    ["request", "turn", "input", 1, "content", 0, "text"],
+    "Updated base.",
+  ) as Profile;
+  const derive = (turned: SessionDocument, profile = PROFILE_LITE) =>
+    deriveRequest(admitted(turned), profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+
+  expect(() => derive(planted(unmarked, mirror, LITE_BASE_TEXT))).not.toThrow();
+  expect(() => derive(planted(unmarked, mirror, "New thread instructions."))).toThrow(
+    "base instructions hash",
+  );
+  const unmirrored = without(unmarked, mirror);
+  expect(() => derive(unmirrored)).not.toThrow();
+  expect(() => derive(unmirrored, moved)).toThrow("base instructions hash");
+});
+
+// A turn after the written compaction restores the turn reference while the baseline stays missing: Codex then
+// re-sends the catalog of an incremental window in items no probe measured, so the derivation refuses by name.
+test("under a lite profile a written compaction behind a later turn of a window holding the declaration is refused by name", async () => {
+  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => [
+    ...steps,
+    { source: "system", compaction: { summary: "Summary." } },
+    { source: "user", content: [{ type: "text", text: "Again." }] },
+  ]);
+
+  expect(() =>
+    deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("an incremental window with a turn reference and no world baseline");
+});
+
+// A history without the declaration ending in a written compaction: Codex opens the window anew, incremental on
+// the lite route, and appends the fresh pair behind the surviving history (`new_window`, `session/mod.rs`),
+// where a legacy window would have rebuilt it at the front under content-derived ids.
+test("under a lite profile a history holding no declaration behind a written compaction takes the fresh pair and the first context behind the history, nothing at the front", () => {
+  const document = withSteps(fresh(), () => [
+    { source: "user", content: [{ type: "text", text: "Hi." }] },
+    { source: "agent", content: [{ type: "text", text: "Hello." }] },
+    { source: "system", compaction: { summary: "Greeted." } },
+  ]);
+  const request = deriveRequest(
+    document,
+    PROFILE_LITE,
+    { type: "user", text: "x" },
+    PLACEMENT,
+    RECORDED,
+  );
+  const input = inputOf(request);
+
+  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""])).toEqual([
+    ["message", "Hi."],
+    ["message", "Greeted."],
+    ["additional_tools", ""],
+    ["message", "You are an example l"],
+    ["message", "<skills_instructions"],
+    ["message", "<environment_context"],
+    ["message", "x"],
+  ]);
+  expect(isUuid(input[2]?.id, 7, "at_")).toBe(true);
+  expect(isUuid(input[3]?.id, 7, "msg_")).toBe(true);
+  expect(texts(input[4]).map((text) => text.split("\n")[0])).toEqual([
+    "<skills_instructions>",
+    "<permissions instructions>",
+    "<tools>",
+  ]);
+});
+
+// The built-in provider keeps Codex's own request shape: measured under `openai`, every item carried
+// `internal_chat_message_metadata_passthrough` (content kinds and provenance, a turn id and a create time on the
+// turn's items) and a `configuration_update` item closed the input, none of which the derivation renders.
+test("a thread naming the built-in openai provider is refused by name, the live path serving it", async () => {
+  const document = planted(
+    await read(join(FIXTURES, "lite.jsonl")),
+    ["trajectories", 0, "trajectory", "agent", "model", "provider"],
+    "openai",
+  );
+
+  expect(() =>
+    deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("model provider openai");
+});
+
+// Codex restores the turn reference from a turn context in a segment holding a user turn or a full snapshot
+// (`rollout_reconstruction.rs`, `is_user_turn_boundary`); an assistant message alone restores none, so the window
+// opens anew behind it: the fresh pair and the first context after the history.
+test("under a lite profile a history of one assistant message restores no turn reference: the fresh pair and the first context follow it", () => {
+  const document = withSteps(fresh(), () => [
+    { source: "agent", content: [{ type: "text", text: "Hello." }] },
+  ]);
+  const input = inputOf(
+    deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+
+  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""])).toEqual([
+    ["message", "Hello."],
+    ["additional_tools", ""],
+    ["message", "You are an example l"],
+    ["message", "<skills_instructions"],
+    ["message", "<environment_context"],
+    ["message", "x"],
+  ]);
+  expect(isUuid(input[1]?.id, 7, "at_")).toBe(true);
+});
+
+// The converse: a surviving full snapshot with no turn context behind it restores no reference either, so the
+// kept pair stays as history and a fresh pair and the first context follow, the stored world uncompared.
+test("under a lite profile a surviving snapshot with no turn context behind it still opens the window anew", async () => {
+  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) =>
+    steps.slice(0, 3),
+  );
+  const input = inputOf(
+    deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+
+  expect(input.map((item) => item.type)).toEqual([
+    "additional_tools",
+    "message",
+    "message",
+    "additional_tools",
+    "message",
+    "message",
+    "message",
+    "message",
+  ]);
+  expect(input[0]?.id).toBe("at_tools_1");
+  expect(isUuid(input[3]?.id, 7, "at_")).toBe(true);
+  expect(texts(input[5]).map((text) => text.split("\n")[0])).toEqual([
+    "<skills_instructions>",
+    "<permissions instructions>",
+    "<tools>",
+  ]);
+});
+
+// A compaction request right behind a written compaction keeps the window's own prefix: Codex compacts before it
+// publishes the fresh context (`compact.rs`), and a history holding no base fragment and no declaration takes the
+// base item at the front (`client.rs`).
+test("under a lite profile a compaction request right behind a written compaction on a legacy history carries the base item first, the history, and the prompt", () => {
+  const document = withSteps(fresh(), () => [
+    { source: "user", content: [{ type: "text", text: "Hi." }] },
+    {
+      source: "agent",
+      content: [{ type: "text", text: "Hello." }],
+      metrics: { input_tokens: 95000, output_tokens: 40 },
+    },
+    { source: "system", compaction: { summary: "Greeted." } },
+  ]);
+  const input = inputOf(
+    deriveRequest(document, PROFILE_LITE, { type: "compact" }, PLACEMENT, RECORDED),
+  );
+
+  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 12) ?? ""])).toEqual([
+    ["message", "You are an e"],
+    ["message", "Hi."],
+    ["message", "Greeted."],
+    ["message", "You are perf"],
+  ]);
+  expect(isUuid(input[0]?.id, 5, "msg_")).toBe(true);
+});
+
+// A user message with no part at all is a turn boundary to Codex (`is_user_turn_boundary`), and one carrying an
+// environment fragment beside its text is none (`is_contextual_user_message_content` takes the whole message).
+test("under a lite profile an empty user message restores the turn reference and a user message mixing a block with text does not", () => {
+  const derive = (steps: Step[]) =>
+    inputOf(
+      deriveRequest(
+        withSteps(fresh(), () => steps),
+        PROFILE_LITE,
+        { type: "user", text: "x" },
+        PLACEMENT,
+        RECORDED,
+      ),
+    ).map((item) => item.type);
+
+  // A reference restored: the legacy pair at the front, every block, no fresh pair behind the history (a step
+  // with no content at all; an explicit empty list admission refuses).
+  expect(derive([{ source: "user" }])).toEqual([
+    "additional_tools",
+    "message",
+    "message",
+    "message",
+    "message",
+    "message",
+    "message",
+  ]);
+  // No reference: the message is contextual, so the fresh pair follows the history.
+  expect(
+    derive([
+      {
+        source: "user",
+        content: [
+          {
+            type: "text",
+            text: "<environment_context>\n  <cwd>/home/example/project</cwd>\n</environment_context>",
+            extensions: {
+              "com.github.vivswan.verbatim": { injected: { kind: "environment_context" } },
+            },
+          },
+          { type: "text", text: "and a question" },
+        ],
+      },
+    ]),
+  ).toEqual(["message", "additional_tools", "message", "message", "message", "message"]);
+});
+
+// Codex finalizes each replay segment alone (`rollout_reconstruction.rs`): a snapshot in one turn and a turn
+// context in a later turn holding only an assistant message restore no reference between them.
+test("under a lite profile a snapshot in one turn and a turn context in a later assistant-only turn restore no reference, the window opening anew", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const { path, lines } = keptRollout(document);
+  // The fixture's lines, then a second turn: its start event, its turn context, and nothing a user said.
+  const started = planted(
+    document,
+    [...path, "lines"],
+    [
+      ...lines,
+      {
+        timestamp: "2026-03-04T16:01:00.000Z",
+        ordinal: 20,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: "00000000-0000-4000-8000-0000000000bb" },
+      },
+      {
+        timestamp: "2026-03-04T16:01:00.100Z",
+        ordinal: 21,
+        type: "turn_context",
+        payload: {
+          ...(lines.find((line) => line.type === "turn_context")?.payload ?? {}),
+          turn_id: "00000000-0000-4000-8000-0000000000bb",
+        },
+      },
+    ],
+  );
+  // The first turn keeps its declaration, base and blocks and its snapshot, its user step and turn context gone
+  // (an empty turn); the second holds a kept assistant message at ordinal 22, so its turn context at 21 stays.
+  const later = withSteps(started, (steps) => {
+    const kept = JSON.parse(JSON.stringify(steps[5])) as Step & {
+      extensions: Record<
+        string,
+        {
+          items: { line: { ordinal: number }; item: { id: string; content: { text: string }[] } }[];
+          usage?: unknown;
+        }
+      >;
+    };
+    const own = kept.extensions["com.github.vivswan.verbatim"];
+    const record = own?.items[0];
+    if (own === undefined || record === undefined) {
+      throw new Error("the fixture's assistant step keeps no item");
+    }
+    // The step's place is its kept lines': the item at 22, the usage record gone with its old place.
+    record.line.ordinal = 22;
+    record.item.id = "msg_asst_2";
+    record.item.content = [{ type: "output_text", text: "Still here." } as never];
+    delete own.usage;
+
+    return [...steps.slice(0, 3), { ...kept, content: [{ type: "text", text: "Still here." }] }];
+  });
+  const input = inputOf(
+    deriveRequest(later, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+
+  expect(input.slice(-6).map((item) => [item.type, firstText(item)?.slice(0, 12) ?? ""])).toEqual([
+    ["message", "Still here."],
+    ["additional_tools", ""],
+    ["message", "You are an e"],
+    ["message", "<skills_inst"],
+    ["message", "<environment"],
+    ["message", "x"],
+  ]);
+});
+
+// A compaction request whose history holds the persisted base fragment but no declaration: Codex empties the
+// prompt's base instructions at the fragment (`compact.rs`), so the kept base goes once.
+test("under a lite profile a compaction request over a history keeping the base fragment without the declaration carries the base once", async () => {
+  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => [
+    ...steps.slice(1, 5),
+    {
+      source: "agent",
+      content: [{ type: "text", text: "Hello from the lite model." }],
+      metrics: { input_tokens: 95000, output_tokens: 40 },
+    },
+  ]);
+  const input = inputOf(
+    deriveRequest(document, PROFILE_LITE, { type: "compact" }, PLACEMENT, RECORDED),
+  );
+
+  expect(input.filter((item) => firstText(item) === LITE_BASE_TEXT)).toHaveLength(1);
+  expect(input[0]?.id).toBe("msg_base_1");
+});
+
+// Codex replays the world from the lines after the newest compaction with a replacement history; a patch before
+// it is never read, so a key the merge-patch library cannot represent there refuses nothing.
+test("a patch Codex never replays, before a compaction a snapshot follows, is folded past and refuses nothing", async () => {
+  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const partial = keptRollout(document).lines.find(
+    (line) => line.type === "world_state" && line.payload.full === false,
+  );
+  if (partial === undefined) throw new Error("the fixture keeps no partial world line");
+  Object.assign(partial.payload.state as object, { constructor: "Tools for creating projects." });
+
+  expect(() =>
+    deriveRequest(document, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).not.toThrow();
+});
+
+// Codex reads the message text itself to tell a contextual message (`is_contextual_user_fragment`), whatever the
+// harness marked: an environment block beside a question, or the aborted-turn notice, is no turn boundary.
+test("under a lite profile a user message carrying an unmarked environment block beside its text, or the aborted-turn notice, restores no reference", () => {
+  const derive = (text: string, more: { type: "text"; text: string }[] = []) =>
+    inputOf(
+      deriveRequest(
+        withSteps(fresh(), () => [{ source: "user", content: [{ type: "text", text }, ...more] }]),
+        PROFILE_LITE,
+        { type: "user", text: "x" },
+        PLACEMENT,
+        RECORDED,
+      ),
+    ).map((item) => item.type);
+  const environment =
+    "<environment_context>\n  <cwd>/home/example/project</cwd>\n</environment_context>";
+  const opened = ["message", "additional_tools", "message", "message", "message", "message"];
+
+  expect(derive(environment, [{ type: "text", text: "and a question" }])).toEqual(opened);
+  expect(derive("<turn_aborted>\nInterrupted\n</turn_aborted>")).toEqual(opened);
+  // The opening without its closing marker is a plain text to Codex (`matches_marked_text`): a boundary.
+  expect(derive("<environment_context>\n  <cwd>/home/example/project</cwd>")[0]).toBe(
+    "additional_tools",
+  );
+});
+
+// A newer baseline segment without a turn context leaves Codex's reference unset rather than cleared, so an
+// older segment's may stand (`rollout_reconstruction.rs`); which one Codex takes is unmeasured, so the state is
+// refused by name.
+test("a newer context baseline without a turn context before an older one with it is refused by name", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const { path, lines } = keptRollout(document);
+  const full = lines.find((line) => line.type === "world_state" && line.payload.full === true);
+  if (full === undefined) throw new Error("the fixture keeps no full world line");
+  const later = planted(
+    document,
+    [...path, "lines"],
+    [
+      ...lines,
+      {
+        timestamp: "2026-03-04T16:01:00.000Z",
+        ordinal: 20,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: "00000000-0000-4000-8000-0000000000bb" },
+      },
+      { ...full, timestamp: "2026-03-04T16:01:00.100Z", ordinal: 21 },
+    ],
+  );
+
+  expect(() =>
+    deriveRequest(later, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("a newer context baseline holds no turn context");
+});
+
+// Codex drops rolled-back turns and their context updates on resume (`thread_rolled_back`), which the derivation
+// does not model, so the thread is served live.
+test("a rollout holding a thread_rolled_back event is refused by name", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const { path, lines } = keptRollout(document);
+  const rolled = planted(
+    document,
+    [...path, "lines"],
+    [
+      ...lines,
+      {
+        timestamp: "2026-03-04T16:01:00.000Z",
+        ordinal: 20,
+        type: "event_msg",
+        payload: { type: "thread_rolled_back", num_turns: 1 },
+      },
+    ],
+  );
+
+  expect(() =>
+    deriveRequest(rolled, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("thread_rolled_back");
+  // One before the last compaction is outside the replay Codex bounds at it, so it refuses nothing.
+  const before = withSteps(
+    planted(
+      document,
+      [...path, "lines"],
+      [
+        ...lines,
+        {
+          timestamp: "2026-03-04T16:00:00.350Z",
+          ordinal: 9,
+          type: "event_msg",
+          payload: { type: "thread_rolled_back", num_turns: 1 },
+        },
+      ],
+    ),
+    (steps) => [...steps, { source: "system", compaction: { summary: "Summary." } }],
+  );
+  expect(() =>
+    deriveRequest(before, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).not.toThrow();
+});
+
+// Codex answers a call no output followed with an aborted output of the call's kind (`normalize.rs`), which the
+// derivation does not render.
+test("a call with no recorded output is refused by name", async () => {
+  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const called = steps.findIndex((step) => (step.actions?.length ?? 0) > 0);
+  const dangling = withSteps(document, (all) =>
+    all.map((step, index) =>
+      index === called
+        ? { ...step, actions: (step.actions ?? []).map(({ output: _gone, ...action }) => action) }
+        : step,
+    ),
+  );
+
+  expect(() =>
+    deriveRequest(dangling, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("no recorded output");
+  // Codex pairs a call with an output of its own kind (`normalize.rs`), so a function call answered only by a
+  // custom tool call output is as unanswered as one with no output at all.
+  const crossed = withSteps(document, (all) =>
+    all.map((step, index) =>
+      index === called
+        ? {
+            ...step,
+            actions: (step.actions ?? []).map((action) =>
+              setInUnsafe(
+                action,
+                ["extensions", VERBATIM_EXTENSION_NAMESPACE, "output", "item", "type"],
+                "custom_tool_call_output",
+              ),
+            ),
+          }
+        : step,
+    ),
+  );
+  expect(() =>
+    deriveRequest(crossed, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).toThrow("no recorded output of their kind");
+  // A call a compaction dropped is gone with its turn: Codex normalizes the reconstructed history alone.
+  const compacted = withSteps(dangling, (all) => [
+    ...all,
+    { source: "system", compaction: { summary: "Summary." } },
+    { source: "user", content: [{ type: "text", text: "Again." }] },
+  ]);
+  expect(() =>
+    deriveRequest(compacted, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  ).not.toThrow();
+});
+
+// `compact.rs` empties the compaction prompt's base whenever the raw history holds a tools declaration, whatever
+// route the current profile takes, so a plain profile over a history with one prepends no inherited base either.
+test("under a plain profile a compaction request over a history holding a tools declaration carries no inherited base", async () => {
+  const lite = await read(join(FIXTURES, "lite.jsonl"));
+  const document = withSteps(await read(join(FIXTURES, "text-turn.jsonl")), (steps) => [
+    ...(lite.trajectory.trajectories[0]?.steps.slice(0, 1) ?? []),
+    ...steps,
+    {
+      source: "agent",
+      content: [{ type: "text", text: "Done." }],
+      metrics: { input_tokens: 95040, output_tokens: 40 },
+    },
+  ]);
+
+  await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 128\n" }, (laid) => {
+    const input = inputOf(
+      deriveRequest(
+        document,
+        PROFILE,
+        { type: "compact" },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      ),
+    );
+    expect(input[0]?.type).toBe("additional_tools");
+    expect(
+      input.filter((item) => item.role === "developer" && firstText(item)?.startsWith("You are")),
+    ).toHaveLength(0);
+  });
+});
+
+// Codex tells the persisted base fragment by a message of one `input_text` part under the kind
+// (`BaseInstructionsFragment::text_from_item`); a developer message whose one part is of another type is none,
+// so the inherited base is prepended to the compaction request beside it.
+test("under a lite profile a developer message of one output_text part under the base kind is no base fragment: the compaction request prepends the inherited base", async () => {
+  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => {
+    const base = JSON.parse(JSON.stringify(steps[1])) as Step & {
+      extensions: Record<string, { items: { item: { content: { type: string }[] } }[] }>;
+    };
+    const record = base.extensions["com.github.vivswan.verbatim"]?.items[0];
+    if (record?.item.content[0] === undefined) throw new Error("the fixture keeps no base item");
+    record.item.content[0].type = "output_text";
+    const unmarked = {
+      ...base,
+      content: (base.content ?? []).map(({ extensions: _mark, ...part }) => part),
+    };
+
+    return [
+      unmarked,
+      ...steps.slice(2, 5),
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Hello from the lite model." }],
+        metrics: { input_tokens: 95000, output_tokens: 40 },
+      },
+    ];
+  });
+  const input = inputOf(
+    deriveRequest(document, PROFILE_LITE, { type: "compact" }, PLACEMENT, RECORDED),
+  );
+
+  expect(isUuid(input[0]?.id, 5, "msg_")).toBe(true);
+  expect(input[1]?.id).toBe("msg_base_1");
+});
+
+test("under a lite profile a compaction added to a rollout whose window holds the declaration retains the declaration and the base item in the replacement history, as Codex opens the next window with both", async () => {
+  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const compacted = withSteps(document, (steps) => [
+    ...steps,
+    {
+      source: "system",
+      compaction: { summary: "Summary." },
+      start_time: "2026-03-04T16:05:00.000Z",
+      end_time: "2026-03-04T16:05:00.000Z",
+    },
+  ]);
+  const request = deriveRequest(
+    compacted,
+    PROFILE_LITE,
+    { type: "user", text: "After." },
+    PLACEMENT,
+    RECORDED,
+  );
+
+  // Measured on a written compaction: Codex holds no world baseline behind it and re-sends the declaration and
+  // the base item under fresh ids behind the history, then every block as at a first turn (no removal notice
+  // for the AGENTS.md text the history carries), then the turn.
+  const input = inputOf(request);
+  expect(input.map((item) => [item.type, firstText(item)?.slice(0, 20) ?? ""])).toEqual([
+    ["additional_tools", ""],
+    ["message", "You are an example l"],
+    ["message", "<skills_instructions"],
+    ["message", "# AGENTS.md instruct"],
+    ["message", "Say hello."],
+    ["message", "Summary."],
+    ["additional_tools", ""],
+    ["message", "You are an example l"],
+    ["message", "<skills_instructions"],
+    ["message", "<environment_context"],
+    ["message", "After."],
+  ]);
+  expect(isUuid(input[6]?.id, 7, "at_")).toBe(true);
+  expect(isUuid(input[7]?.id, 7, "msg_")).toBe(true);
+  expect(texts(input[8]).map((text) => text.split("\n")[0])).toEqual([
+    "<skills_instructions>",
+    "<permissions instructions>",
+    "<tools>",
+  ]);
+  expect(request.messages?.map((message) => message.origin)).toEqual([
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "step", step: 3 },
+    { from: "step", step: 4 },
+    { from: "step", step: 5 },
+    { from: "step", step: 7 },
+    { from: "injected", kind: "additional_tools" },
+    { from: "injected", kind: "base_instructions" },
+    { from: "injected", kind: "skills_instructions, permissions_instructions, tools" },
+    { from: "injected", kind: "environment_context" },
+    { from: "turn" },
+  ]);
+  await withHome(async (home) => {
+    const written = await writeInto(home, compacted, PLACEMENT.workspace, PROFILE_LITE);
+    const compactedLine = written.lines.find((line) => line.type === "compacted");
+    if (compactedLine === undefined) throw new Error("no compacted line written");
+    const history = (compactedLine.payload as JsonObject).replacement_history as JsonObject[];
+
+    expect(history.map((item) => [item.type, item.id])).toEqual([
+      ["additional_tools", "at_tools_1"],
+      ["message", "msg_base_1"],
+      ["message", "msg_dev_3"],
+      ["message", "msg_ctx_1"],
+      ["message", "msg_user_1"],
+      ["message", expect.any(String)],
+    ]);
+  });
 });
 
 test("the derived base item carries agent.system_instructions under the id of that text, the live text without one, a base step's text over both; a base step disagreeing with the mirror is refused", async () => {
@@ -1202,10 +2422,11 @@ test("the derived base item carries agent.system_instructions under the id of th
     "You are a stepped agent.",
     STEPPED_BASE_ID,
   ]);
-  // The marked step is the base item and nothing else: it is not sent again as history.
-  expect(
-    steppedInput.filter((item) => firstText(item) === "You are a stepped agent."),
-  ).toHaveLength(1);
+  // The step is sent again as history behind the prefix, as Codex replays a stored base item (measured).
+  expect(steppedInput.map((item) => firstText(item)).slice(0, 2)).toEqual([
+    "You are a stepped agent.",
+    "You are a stepped agent.",
+  ]);
   expect(() => derive(stepped)).toThrow("base instructions differ");
 });
 
@@ -1264,8 +2485,8 @@ test("a second compaction carries forward what the first retained, and the block
     "Another language mod",
     "Second question.",
     "Second summary.",
-    "# AGENTS.md instruct",
     "<skills_instructions",
+    "<environment_context",
     "Third question.",
   ]);
   expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:2");
@@ -1301,6 +2522,31 @@ test.each([
   { first: "at 2026-03-04T09:00:07.000Z the run", second: "at 2026-03-04T09:00:12.000Z the run" },
 ])("$first against $second is nobody's", ({ first, second }) => {
   expect(unstableSpan(vary(first, second))).toBeUndefined();
+});
+
+// Codex XML-escapes the cwd inside `<cwd>` and the workspace roots inside `<root>` (environment.rs,
+// environment_context.rs at the tag) and prints it raw everywhere else, so a path holding one of the five
+// characters reads two ways in one request; the escaped site wins where its tag precedes the value, the raw site
+// elsewhere, and a plain path marks the same way (the escaped spelling is the raw one).
+test("the cwd slot has an XML-escaped form under <cwd> and <root> and the raw form elsewhere, marked and filled both ways", () => {
+  const path = "/home/example/a&b <c> 'd' \"e\"";
+  const escaped = "/home/example/a&amp;b &lt;c&gt; &apos;d&apos; &quot;e&quot;";
+  const render = rendererOf({ slots: ["cwd"], slotSite });
+
+  const live = `<cwd>${escaped}</cwd>\n<filesystem><workspace_roots><root>${escaped}</root></workspace_roots></filesystem>\n# AGENTS.md instructions for ${path}\n{"cmd":"cat ${path}/notes.txt"}`;
+  const marked = findSlots(live, { cwd: path }, render);
+  expect(marked).toEqual({
+    text: `<cwd>{cwd:xml}</cwd>\n<filesystem><workspace_roots><root>{cwd:xml}</root></workspace_roots></filesystem>\n# AGENTS.md instructions for {cwd}\n{"cmd":"cat {cwd}/notes.txt"}`,
+    slots: ["cwd"],
+  });
+  expect(fillSlots(marked, { cwd: path }, render)).toBe(live);
+  expect(fillSlots(marked, { cwd: "/plain/path" }, render)).toBe(
+    live.replaceAll(escaped, "/plain/path").replaceAll(path, "/plain/path"),
+  );
+
+  // A plain path marks the tagged sites by their form too, so a later fill with a path that needs escaping lands.
+  const plain = findSlots("<cwd>/plain/path</cwd> and /plain/path", { cwd: "/plain/path" }, render);
+  expect(plain.text).toBe("<cwd>{cwd:xml}</cwd> and {cwd}");
 });
 
 test("GAPS.md's unstable rows for codex are the kinds the rules name", () => {
