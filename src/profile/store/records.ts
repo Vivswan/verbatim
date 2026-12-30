@@ -12,6 +12,7 @@ import type { JsonObject } from "../../shared/json.ts";
 const CACHE_DIR = "verbatim";
 const PROFILES_DIR = "profiles";
 const KEPT_DIR = "kept";
+const BINARIES_DIR = "binaries";
 // The characters a model string keeps in its file name; every other byte is percent-encoded, so a `/`, a `:`, a
 // `[1m]`, or a capital reaches the disk as its own name, and two spellings never share a file on a case-insensitive disk.
 const PLAIN = /[a-z0-9_-]/;
@@ -354,4 +355,9 @@ export function profilePath(root: CacheRoot, key: ProfileKey): string {
 /** Where `prefetch --keep` leaves the fetched binary and the probe's session files and requests. */
 export function keptDir(root: CacheRoot, key: ProfileKey): string {
   return join(root, KEPT_DIR, printHarnessRef(key.harness), keyFileName(key));
+}
+
+/** Where a version fetched for a build or a live run lives once fetched: the plug-in's folder, with the record that names the binary inside it. */
+export function binaryDir(root: CacheRoot, harness: HarnessId): string {
+  return join(root, BINARIES_DIR, printHarnessRef(harness));
 }

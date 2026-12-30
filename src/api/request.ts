@@ -75,8 +75,8 @@ import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
 import { sessionOf } from "./atif.ts";
 import {
+  binaryFor,
   harnessId,
-  heldBinary,
   type Notice,
   namedProvider,
   pluginOf,
@@ -496,14 +496,14 @@ async function afterDrop<T>(
 
 // The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
 // plug-in reads), the session written into the sandbox's home as `to` writes it, one turn taken, the first scripted
-// call kept. The binary and the sandbox go on the caller's stack, so a comparison that follows reads the placement
-// the turn ran in. A harness home the caller named apart from its default place is laid apart from the OS home, as
+// call kept. The sandbox goes on the caller's stack, so a comparison that follows reads the placement the turn ran
+// in. A harness home the caller named apart from its default place is laid apart from the OS home, as
 // the caller has it, so a file under the OS home's default tree never lands on one of its files. A cwd the
 // trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
   const { resolved, plugin, settings, fence, notice, profile } = run;
   await fetchForFence(fence, notice);
-  const binary = stack.use(await heldBinary(resolved, notice));
+  const binary = await binaryFor(resolved, notice);
   const claim = claimOf(settings);
   const given = stack.use(
     await placementOf(

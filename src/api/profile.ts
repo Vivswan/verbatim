@@ -12,9 +12,9 @@ import { cacheRoot, PROBE_MODEL, type Profile, type ProfileKey } from "../profil
 import { readProfile } from "../profile/store/store.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import {
+  binaryFor,
   declaredProvider,
   harnessId,
-  heldBinary,
   type Notice,
   pluginOf,
   type ResolvedHarness,
@@ -83,10 +83,10 @@ export function modelsOf(models: readonly string[] | undefined): readonly [strin
 
 /**
  * Make the profiles of a reference exist, one per model string, built at once and reported through `each` in the
- * models' order as they settle. With no version, the installed binary's. Another version is fetched at the first
- * profile that is to be built and the fetched binary removed once every profile exists; with every wanted profile
- * stored and current (built under the plug-in's probe digest as it is now), nothing is fetched unless `rebuild` or
- * `keep` asks for a build. `latest` means the newest release, which always asks the registry.
+ * models' order as they settle. With no version, the installed binary's. Another version comes from the cache's
+ * binaries folder, fetched there at the first profile that is to be built unless an earlier run fetched it; with
+ * every wanted profile stored and current (built under the plug-in's probe digest as it is now), nothing is fetched
+ * unless `rebuild` or `keep` asks for a build. `latest` means the newest release, which always asks the registry.
  *
  * @throws {Error} the reference names no plug-in, names no version with no binary installed, or the fetch or a
  * build failed, the latter naming its model string
@@ -123,7 +123,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
     ...keyProvider(plugin, options.provider),
   };
   const stored = await readProfile(cacheRoot(process.env), key);
-  await using binary = await heldBinary(options.harness, notice);
+  const binary = await binaryFor(options.harness, notice);
   const drift = await checkProfile({
     plugin,
     binary,

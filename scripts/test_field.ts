@@ -14,7 +14,7 @@ import { validateHeaderName, validateHeaderValue } from "node:http";
 import { basename, join } from "node:path";
 import { Command, CommanderError, InvalidArgumentError } from "commander";
 import { stringify as stringifyToml } from "smol-toml";
-import { heldBinary, type ResolvedHarness, SILENT } from "../src/api/harnesses.ts";
+import { binaryFor, type ResolvedHarness, SILENT } from "../src/api/harnesses.ts";
 import {
   parseHarnessRef,
   type Request,
@@ -678,7 +678,7 @@ async function realVerdicts(
 
   let resume: Verdict<"resume">;
   try {
-    await using binary = await heldBinary(harness, SILENT);
+    const binary = await binaryFor(harness, SILENT);
     resume = await resumeVerdict(plugin, wiring, {
       binary: binary.path,
       endpoint,

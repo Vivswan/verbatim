@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { profileFor } from "../../src/api/harnesses.ts";
 import {
   harnesses,
@@ -21,9 +21,11 @@ import {
 import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../src/profile/build/build.ts";
-import { cacheRoot, keptDir, PROBE_MODEL } from "../../src/profile/store/records.ts";
+import { cachedBinary } from "../../src/profile/store/binaries.ts";
+import { binaryDir, cacheRoot, keptDir, PROBE_MODEL } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
 import { nonsenseClaude } from "../cli/app/nonsense-claude.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import { onPath } from "../helpers/host/env.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { exampleProfile } from "../helpers/profile/example.ts";
@@ -70,37 +72,48 @@ test("a probe that fails between two that succeed is one row's state, not the li
   });
 });
 
-test("inventory lists the profiles stored and the binaries kept, by plug-in in registry order, each under its version and model string", async () => {
-  const root = cacheRoot(process.env);
-  for (const plugin of HARNESSES) {
-    const harness = { name: plugin.name, version: "9.9.9" };
-    await writeProfile(root, exampleProfile({ harness }));
-    await writeProfile(root, exampleProfile({ harness, model: "a-model[1m]" }));
-    await writeProfile(root, exampleProfile({ harness, provider: "openai" }));
-    await mkdir(
-      keptDir(root, { harness: { name: plugin.name, version: "9.9.8" }, model: "probe-model" }),
-      {
-        recursive: true,
-      },
-    );
-  }
+// Fifteen profiles written and five launchers fetched are store I/O, under the store cap.
+test(
+  "inventory lists the profiles stored, the binaries kept, and the binaries fetched, by plug-in in registry order, each under its version and model string",
+  async () => {
+    const root = cacheRoot(process.env);
+    for (const plugin of HARNESSES) {
+      const harness = { name: plugin.name, version: "9.9.9" };
+      await writeProfile(root, exampleProfile({ harness }));
+      await writeProfile(root, exampleProfile({ harness, model: "a-model[1m]" }));
+      await writeProfile(root, exampleProfile({ harness, provider: "openai" }));
+      await mkdir(
+        keptDir(root, { harness: { name: plugin.name, version: "9.9.8" }, model: "probe-model" }),
+        {
+          recursive: true,
+        },
+      );
+      // A fetched binary under the plug-in's name: the example's launcher stands in for the real one.
+      await cachedBinary({ ...exampleHarness, name: plugin.name }, "9.9.7", root, () => {});
+      // A folder holding no binary, and a staging sibling a killed fetch left, are no fetched versions.
+      await mkdir(binaryDir(root, { name: plugin.name, version: "9.9.5" }), { recursive: true });
+      await mkdir(join(dirname(binaryDir(root, harness)), `.${plugin.name}@9.9.6.abc123`));
+    }
 
-  expect(await inventory()).toEqual({
-    profiles: HARNESSES.flatMap((plugin) => [
-      { harness: { name: plugin.name, version: "9.9.9" }, model: "a-model[1m]" },
-      { harness: { name: plugin.name, version: "9.9.9" }, model: "probe-model" },
-      {
-        harness: { name: plugin.name, version: "9.9.9" },
+    expect(await inventory()).toEqual({
+      profiles: HARNESSES.flatMap((plugin) => [
+        { harness: { name: plugin.name, version: "9.9.9" }, model: "a-model[1m]" },
+        { harness: { name: plugin.name, version: "9.9.9" }, model: "probe-model" },
+        {
+          harness: { name: plugin.name, version: "9.9.9" },
+          model: "probe-model",
+          provider: "openai",
+        },
+      ]),
+      kept: HARNESSES.map((plugin) => ({
+        harness: { name: plugin.name, version: "9.9.8" },
         model: "probe-model",
-        provider: "openai",
-      },
-    ]),
-    kept: HARNESSES.map((plugin) => ({
-      harness: { name: plugin.name, version: "9.9.8" },
-      model: "probe-model",
-    })),
-  });
-});
+      })),
+      binaries: HARNESSES.map((plugin) => ({ name: plugin.name, version: "9.9.7" })),
+    });
+  },
+  STORE_CAP,
+);
 
 test("resolveHarness settles no version to the installed binary, a named one with the binary only when it is that version, and refuses latest and an unknown name", async () => {
   const installed = await resolveHarness({ harness: { name: "example" } });

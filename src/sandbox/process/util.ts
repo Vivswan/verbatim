@@ -69,19 +69,30 @@ export function packageRoot(): string {
   return realpathSync(root);
 }
 
-// The copy in the tree this module runs in: the bundle under dist/ reads dist/, and a checkout reads src/, so a
-// stale build beside the source is never what a run spawns.
-function shippedPath(name: string): string {
-  const root = packageRoot();
+/** The shipped copy of a script: the bundle's, a program of its own, or a checkout's source, which imports the tree around it. */
+export interface ShippedCopy {
+  readonly path: string;
+  readonly bundled: boolean;
+}
 
-  return within(join(root, "dist"), HERE)
-    ? join(root, "dist", `${name}.js`)
-    : join(root, "src", `${name}.ts`);
+/**
+ * The shipped copy of a script named by its path under src/ without the extension, in the tree this module runs
+ * in, one lookup: the bundle under dist/ reads dist/, and a checkout reads src/, so a stale build beside the source
+ * is never what a run spawns.
+ */
+export function shippedCopy(name: string): ShippedCopy {
+  const root = packageRoot();
+  const bundled = within(join(root, "dist"), HERE);
+
+  return {
+    path: bundled ? join(root, "dist", `${name}.js`) : join(root, "src", `${name}.ts`),
+    bundled,
+  };
 }
 
 /** The shipped copy of a script named by its path under src/ without the extension, or none. */
 export function findShippedScript(name: string): string | undefined {
-  const path = shippedPath(name);
+  const { path } = shippedCopy(name);
 
   return existsSync(path) ? path : undefined;
 }
@@ -92,7 +103,7 @@ export function findShippedScript(name: string): string | undefined {
  * @throws {Error} the copy in this module's tree does not exist
  */
 export function shippedScript(name: string): string {
-  const path = shippedPath(name);
+  const { path } = shippedCopy(name);
   if (!existsSync(path)) throw new Error(`no shipped copy of ${name} at ${path}`);
 
   return path;

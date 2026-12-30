@@ -117,7 +117,7 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 
 A real one carries the whole system prompt and every tool as the harness sends them.
 
-`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice). The binary is the installed one, or a named version whose current profile the cache holds, fetched for the run; a stored profile built under other probe suites or slot rules is refused, naming the `prefetch` that rebuilds it.
+`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice). The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites or slot rules is refused, naming the `prefetch` that rebuilds it.
 
 A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then takes the first fence passing that placement control too.
 
@@ -187,6 +187,20 @@ verbatim request               derived from the profile; served only where the b
                                the live one after the slots and the unstable spans, else it refuses and names the open kinds
 verbatim request --live        the real binary, exact by construction
 ```
+
+The cache's tree, under `$XDG_CACHE_HOME/verbatim`, else `~/.cache/verbatim`:
+
+```text
+profiles/<harness>@<version>/
+  <model>.json                   one profile per model string
+  <model>@<provider>.json        the same under a provider the harness declares
+kept/<harness>@<version>/
+  <model>/                       `--keep`: evidence/, binary/ when fetched
+  <model>@<provider>/            the same under a provider
+binaries/<harness>@<version>/    fetched once, reused by later builds and runs
+```
+
+A fetch writes into a sibling of its `binaries/` folder and renames it into place, so a failed fetch leaves nothing there and two runs fetching one version at once keep the folder one of them placed. Nothing under `binaries/` is copied into a profile, an artifact, or the package: a profile names its binary's path, and `prefetch --keep` is the one copy, into `kept/`.
 
 ## Harnesses
 

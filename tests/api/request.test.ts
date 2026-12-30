@@ -12,8 +12,8 @@ import {
   test,
   vi,
 } from "bun:test";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import {
   calendarDay,
@@ -21,6 +21,7 @@ import {
   InexactProfileError,
   MissingModelError,
   NoFenceError,
+  prefetch,
   type ResolvedHarness,
   renderRequest,
   request,
@@ -53,7 +54,7 @@ import {
   underModel,
   userStep,
 } from "../../src/profile/probe/suite/util.ts";
-import type { Profile } from "../../src/profile/store/records.ts";
+import { binaryDir, type Profile } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
 import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
@@ -267,6 +268,46 @@ test("a trajectory naming a declared provider reads the profile built under it; 
   const own = await request({ harness: example, atif: await naming("other-provider"), turn: TURN });
   expect(own.request.model).toBe("probe-model");
 });
+
+// A live run of a version that is not installed once fetched the binary into a temp directory per run; the cache's
+// fetched binary, which prefetch placed, serves every run after, so the plug-in's fetch runs once across the three
+// and the folder is the same inode. The cached launcher is made to name its own model once prefetch has built from
+// it, so the live request shows which executable ran: the installed example would send the trajectory's model.
+test(
+  "a live run of a version that is not installed runs the launcher prefetch fetched into the cache, twice, fetching nothing more",
+  async () => {
+    using cache = cacheScope();
+    using fetches = spyOn(exampleHarness.launch, "fetch");
+    const version = "9.9.2";
+    const folder = binaryDir(cache.root, { name: "example", version });
+    const settled = await resolveHarness({ harness: { name: "example", version } });
+    expect(settled.binary).toBeUndefined();
+
+    const [built] = await prefetch({ harness: { name: "example", version } });
+    const launcher = (await readProfile(cache.root, built.key)).binary;
+    await writeFile(
+      launcher,
+      `process.env.EXAMPLE_MODEL = "cached-launcher";\n${await readFile(launcher, "utf8")}`,
+    );
+    const placed = await stat(folder);
+    const inputs = { harness: settled, atif: fx.atif("fresh"), turn: TURN, live: true } as const;
+    const first = await request(inputs);
+    const second = await request(inputs);
+    const after = await stat(folder);
+
+    expect(built.fetched).toBe(folder);
+    expect(dirname(launcher)).toBe(await realpath(folder));
+    expect([first.request.model, second.request.model]).toEqual([
+      "cached-launcher",
+      "cached-launcher",
+    ]);
+    expect(first.request.harness).toEqual({ name: "example", version });
+    expect(first.harness).toEqual({ name: "example", version });
+    expect([after.ino, after.mtimeMs]).toEqual([placed.ino, placed.mtimeMs]);
+    expect(fetches.mock.calls.map(([asked]) => asked)).toEqual([version]);
+  },
+  BUILD_CAP,
+);
 
 test("a profile whose derivation is inexact rejects a derived request with InexactProfileError", async () => {
   using cache = cacheScope();

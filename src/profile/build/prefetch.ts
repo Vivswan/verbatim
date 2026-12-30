@@ -1,7 +1,8 @@
 // `prefetch`: the profiles of one harness version made to exist, one per model string asked for. The binary is the
-// installed one or fetched once into a directory this module owns, and only when a profile is to be built; the
-// models' profiles are built at once and written, and a fetched binary is removed once the profiles exist, unless
-// `--keep` moves it and the probe's evidence under the cache's kept folder, under each model's key.
+// installed one or the cache's fetched one, fetched on the first build that needs it and only when a profile is to
+// be built; the models' profiles are built at once and written, and the fetched binary stays in the cache for the
+// next build or live run, `--keep` copying it and the probe's evidence under the cache's kept folder, under each
+// model's key.
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { once } from "es-toolkit";
@@ -16,7 +17,9 @@ import { realInside } from "../../sandbox/process/util.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isPresent } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
+import { cachedBinary } from "../store/binaries.ts";
 import {
+  binaryDir,
   type CacheRoot,
   keptDir,
   type ProfileKey,
@@ -48,50 +51,31 @@ export interface PrefetchOptions {
   readonly each?: (outcome: PrefetchOutcome) => void;
 }
 
-/** What one reference came to under one model string. */
+/** What one reference came to under one model string: `fetched` is the cache folder the build's binary was fetched into, absent for the installed one or no build; `kept` the folder `--keep` left. */
 export interface PrefetchOutcome {
   readonly key: ProfileKey;
   readonly path: string;
   readonly built: boolean;
-  readonly fetched: boolean;
+  readonly fetched: string | undefined;
   readonly kept: string | undefined;
 }
 
 /** The outcomes of one reference, one per model string asked for, in that order: at least one, as the models are. */
 export type PrefetchOutcomes = readonly [PrefetchOutcome, ...PrefetchOutcome[]];
 
-/** A binary fetched into a temp directory that goes when the binary is disposed. */
-export interface TemporaryBinary extends Binary, AsyncDisposable {
-  readonly directory: string;
-}
-
-/** Where a build's binary comes from: the installed one, or one fetched for the build. */
+/** Where a build's binary comes from: the installed one, or the cache's fetched one, with the folder it was fetched into. */
 interface Source {
   readonly binary: Binary;
-  readonly fetched: TemporaryBinary | undefined;
+  readonly fetched: string | undefined;
 }
 
-/** Where a build's binary comes from, acquired on the first build that needs it: the installed one, or one fetched for the call. */
+/** Where a build's binary comes from, acquired on the first build that needs it: the installed one, or the cache's fetched one. */
 type SourceOf = () => Promise<Source>;
-
-/**
- * Fetch a version into a temp directory of its own.
- *
- * @throws {Error} the plug-in's fetch failed; the directory is removed first
- */
-export async function temporaryBinary(plugin: Plugin, version: string): Promise<TemporaryBinary> {
-  await using stack = new AsyncDisposableStack();
-  const root = stack.use(tempRoot(`verbatim-${plugin.name}-`));
-  const binary = await plugin.launch.fetch(version, root.path);
-  const kept = stack.move();
-
-  return { ...binary, directory: root.path, [Symbol.asyncDispose]: () => kept.disposeAsync() };
-}
 
 // The kept folder is replaced whole, so nothing of an earlier build stays mixed in, except a binary folder the build
 // ran from (the kept binary on PATH is the installed one, by its own path or through a link to it), which stays as
 // it is. A fetched binary folder is copied as it is, a relative link inside it kept relative (a launcher linked at
-// the folder's top), so the copy still resolves once the fetched directory is gone.
+// the folder's top), so the copy resolves on its own.
 async function keepUnder(kept: string, source: Source, evidence: string): Promise<void> {
   const binaries = join(kept, KEPT_BINARY);
   // The installed path is resolved from the working directory first, as the run resolves it: a relative PATH entry
@@ -103,7 +87,7 @@ async function keepUnder(kept: string, source: Source, evidence: string): Promis
   await rm(ranFromKept ? join(kept, KEPT_EVIDENCE) : kept, { recursive: true, force: true });
   await mkdir(kept, { recursive: true });
   if (source.fetched !== undefined) {
-    await cp(source.fetched.directory, binaries, { recursive: true, verbatimSymlinks: true });
+    await cp(source.fetched, binaries, { recursive: true, verbatimSymlinks: true });
   }
   await cp(evidence, join(kept, KEPT_EVIDENCE), { recursive: true });
 }
@@ -182,7 +166,7 @@ async function outcomeOf(
 ): Promise<PrefetchOutcome> {
   const path = profilePath(options.root, key);
   if (!(await mustBuild(plugin, key, options))) {
-    return { key, path, built: false, fetched: false, kept: undefined };
+    return { key, path, built: false, fetched: undefined, kept: undefined };
   }
 
   const source = await sourceOf();
@@ -193,7 +177,7 @@ async function outcomeOf(
     throw new Error(`${printProfileKey(key)}: ${messageOf(error)}`, { cause: error });
   }
 
-  return { key, path, built: true, fetched: source.fetched !== undefined, kept };
+  return { key, path, built: true, fetched: source.fetched, kept };
 }
 
 // Reported once it and the model before it have settled, whichever ended first, so the report reads in the models'
@@ -214,8 +198,8 @@ async function reportedAfter(
  * Make the profiles of a reference exist, one per model string. `--keep` means keep: every build runs even when
  * the profile is present, so there is evidence to keep, and the installed binary is left where it is while a fetched
  * one is copied. The models build at once, their sandboxes under the build's own cap, and are reported and handed
- * back in order; a version that is not installed is fetched once, at the first build that needs it, and not at all
- * when every wanted profile is already stored and current and no build is asked for.
+ * back in order; a version that is not installed comes from the cache's binaries folder, fetched there at the first
+ * build that needs it unless an earlier run did, and not at all when no wanted profile is to be built.
  *
  * @throws {Error} the reference names no version and no binary is installed, `latest` could not be settled, the
  *   fetch failed, or a build failed, which names its model string with the failure as its cause
@@ -229,14 +213,12 @@ export async function prefetch(
   const wanted = await wantedVersion(plugin, ref, installed);
   const own = installed !== undefined && installed.version === wanted ? installed : undefined;
   const harness = { name: plugin.name, version: wanted };
-  // The fetched binary, when one is needed, lives until every model is settled; `once` has the first build that
-  // needs it start the fetch, and every build asking after share that one promise, its rejection included.
-  await using stack = new AsyncDisposableStack();
-  const fetchedSource = async (): Promise<Source> => {
-    const fetched = stack.use(await temporaryBinary(plugin, wanted));
-
-    return { binary: fetched, fetched };
-  };
+  // `once` has the first build that needs the fetched binary ask the cache for it, and every build asking after
+  // share that one promise, its rejection included.
+  const fetchedSource = async (): Promise<Source> => ({
+    binary: await cachedBinary(plugin, wanted, options.root, options.notice),
+    fetched: binaryDir(options.root, harness),
+  });
   const sourceOf: SourceOf =
     own === undefined ? once(fetchedSource) : async () => ({ binary: own, fetched: undefined });
 
@@ -251,6 +233,5 @@ export async function prefetch(
   };
   const [first, ...rest] = options.models;
 
-  // Awaited here, not handed back: the stack holding the fetched binary goes when this body ends.
-  return await settledInOrder([build(first), ...rest.map(build)]);
+  return settledInOrder([build(first), ...rest.map(build)]);
 }

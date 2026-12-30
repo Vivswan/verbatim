@@ -1,11 +1,19 @@
-// prefetch writes a profile ahead of its first use and owns the only path that fetches a binary: a profile not written,
-// a fetched binary left on disk, a kept binary or kept evidence missing, or a rebuild that reused the old profile
-// would each go unseen by the commands that read the cache.
+// prefetch writes a profile ahead of its first use and builds from the cache's fetched binary when the version is
+// not installed: a profile not written, a binary fetched outside the cache's binaries folder or fetched twice, a kept
+// binary or kept evidence missing, or a rebuild that reused the old profile would each go unseen by the commands
+// that read the cache.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempDisposableSync, readlinkSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  readlinkSync,
+  realpathSync,
+  symlinkSync,
+} from "node:fs";
 import { readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { modelOf } from "../../../src/atif/document/model.ts";
 import type { Harness } from "../../../src/harnesses/contract/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
@@ -18,6 +26,7 @@ import {
   prefetch,
 } from "../../../src/profile/build/prefetch.ts";
 import {
+  binaryDir,
   type CacheRoot,
   cacheRoot,
   keptDir,
@@ -71,7 +80,7 @@ test.concurrent(
     );
     const fresh = await readProfile(root, key);
 
-    expect(kept).toMatchObject({ key, built: false, fetched: false, kept: undefined });
+    expect(kept).toMatchObject({ key, built: false, fetched: undefined, kept: undefined });
     expect(kept.path).toBe(profilePath(root, key));
     expect(stillSeeded.prompt.text).toBe(seeded.prompt.text);
     expect(rebuilt.built).toBe(true);
@@ -97,9 +106,9 @@ test.concurrent(
     const fresh = await readProfile(root, key);
     const [kept] = await prefetch(example, { name: "example" }, options(root));
 
-    expect(replaced).toMatchObject({ key, built: true, fetched: false });
+    expect(replaced).toMatchObject({ key, built: true, fetched: undefined });
     expect(fresh.probe_digest).toBe(probeDigest(example));
-    expect(kept).toMatchObject({ key, built: false, fetched: false });
+    expect(kept).toMatchObject({ key, built: false, fetched: undefined });
   },
   BUILD_CAP,
 );
@@ -128,7 +137,7 @@ test.concurrent("latest is settled through the plug-in into a version before the
   expect(outcome).toMatchObject({
     key: { harness, model: PROBE_MODEL },
     built: false,
-    fetched: false,
+    fetched: undefined,
     kept: undefined,
   });
   expect(outcome.path).toBe(profilePath(root, { harness, model: PROBE_MODEL }));
@@ -136,16 +145,18 @@ test.concurrent("latest is settled through the plug-in into a version before the
 });
 
 test.concurrent(
-  "a version that is not installed is fetched for the build and removed once the profile exists",
+  "a version that is not installed is fetched for the build into the cache's binaries folder, named in the outcome, where the binary stays once the profile exists",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    const folder = binaryDir(root, { name: "example", version: "9.9.9" });
 
     const [outcome] = await prefetch(example, { name: "example", version: "9.9.9" }, options(root));
     const profile = await readProfile(root, outcome.key);
 
-    expect(outcome).toMatchObject({ built: true, fetched: true, kept: undefined });
-    expect(existsSync(profile.binary)).toBe(false);
+    expect(outcome).toMatchObject({ built: true, fetched: folder, kept: undefined });
+    expect(dirname(profile.binary)).toBe(realpathSync(folder));
+    expect(existsSync(profile.binary)).toBe(true);
     expect(existsSync(keptDir(root, outcome.key))).toBe(false);
   },
   BUILD_CAP,
@@ -179,7 +190,8 @@ test.concurrent(
       options(root, { keep: true }),
     );
     const kept = keptDir(root, outcome.key);
-    expect(outcome).toMatchObject({ built: true, fetched: true, kept });
+    const folder = binaryDir(root, outcome.key.harness);
+    expect(outcome).toMatchObject({ built: true, fetched: folder, kept });
     expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["run-1", "run-2"]);
     expect(
       existsSync(
@@ -197,7 +209,7 @@ test.concurrent(
       { name: "example", version: "9.9.8" },
       options(root, { keep: true }),
     );
-    expect(again).toMatchObject({ built: true, fetched: true, kept });
+    expect(again).toMatchObject({ built: true, fetched: folder, kept });
     expect(existsSync(join(kept, "evidence", "stale"))).toBe(false);
 
     // The kept binary on PATH is the installed one, found by its own path, through a link outside the kept folder,
@@ -216,7 +228,7 @@ test.concurrent(
         { name: "example", version: "9.9.8" },
         options(root, { keep: true }),
       );
-      expect(fromKept).toMatchObject({ built: true, fetched: false, kept });
+      expect(fromKept).toMatchObject({ built: true, fetched: undefined, kept });
       expect(existsSync(join(kept, "binary", launcher))).toBe(true);
       expect(readlinkSync(join(kept, "binary", LINK))).toBe(launcher);
       expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["run-1", "run-2"]);
@@ -232,7 +244,7 @@ test.concurrent(
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
 
     const [first] = await prefetch(example, { name: "example" }, options(root, { keep: true }));
-    expect(first).toMatchObject({ built: true, fetched: false });
+    expect(first).toMatchObject({ built: true, fetched: undefined });
     expect(existsSync(join(keptDir(root, first.key), "binary"))).toBe(false);
 
     // An earlier build's kept binary folder, which the installed binary is not under: it goes with the rest.
@@ -243,7 +255,7 @@ test.concurrent(
     const [outcome] = await prefetch(example, { name: "example" }, options(root, { keep: true }));
     const kept = keptDir(root, outcome.key);
 
-    expect(outcome).toMatchObject({ built: true, fetched: false, kept });
+    expect(outcome).toMatchObject({ built: true, fetched: undefined, kept });
     expect(existsSync(join(kept, "binary"))).toBe(false);
     expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["run-1", "run-2"]);
   },
@@ -261,7 +273,7 @@ test("a reference with no version and no installed binary is refused naming the 
 });
 
 test.concurrent(
-  "several model strings build one profile each from one fetch of the binary, present ones standing, and --keep keeps each build's evidence under its own key",
+  "several model strings build one profile each from one fetch of the binary, present ones standing, --keep keeps each build's evidence under its own key, and a later prefetch of the version builds from the cached binary without a fetch",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-prefetch-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
@@ -294,8 +306,8 @@ test.concurrent(
     ]);
     for (const outcome of outcomes) {
       expect(outcome.key.harness).toEqual(harness);
-      // Fetched for a build; a stored profile needed no binary.
-      expect(outcome.fetched).toBe(outcome.built);
+      // Built from the fetched binary; a stored profile needed no binary.
+      expect(outcome.fetched).toBe(outcome.built ? binaryDir(root, harness) : undefined);
       expect((await readProfile(root, outcome.key)).model).toBe(outcome.key.model);
     }
     expect((await readProfile(root, { harness, model: "a-model" })).request.turn).toMatchObject({
@@ -307,6 +319,7 @@ test.concurrent(
       { name: "example", version: "9.9.6" },
       options(root, { keep: true, models: ["a-model", "b/model:1[1m]"] }),
     );
+    expect(fetched).toEqual(["9.9.6"]);
     expect(kept.map((outcome) => outcome.kept)).toEqual([
       keptDir(root, { harness, model: "a-model" }),
       keptDir(root, { harness, model: "b/model:1[1m]" }),
@@ -411,7 +424,7 @@ test.concurrent("the stored profile is reported before prefetch rejects with the
   ).rejects.toThrow("the registry is unreachable");
 
   expect(seen.map((outcome) => [outcome.key.model, outcome.built, outcome.fetched])).toEqual([
-    ["a-model", false, false],
+    ["a-model", false, undefined],
   ]);
 });
 
@@ -437,7 +450,7 @@ test.concurrent("a named version with its profile stored is reported without a f
   expect(outcome).toMatchObject({
     key: { harness, model: PROBE_MODEL },
     built: false,
-    fetched: false,
+    fetched: undefined,
   });
   await expect(prefetch(broken, { name: "example" }, options(root))).rejects.toThrow(
     "example --version printed no version",

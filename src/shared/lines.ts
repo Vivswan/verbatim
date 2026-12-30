@@ -11,7 +11,7 @@ import { constants, type Stats } from "node:fs";
 import { access, chmod, lstat, open, rename, writeFile } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { beside, hasLastComponent, isMissing } from "./fs.ts";
-import { stagedFile } from "./temp.ts";
+import { stagedPath } from "./temp.ts";
 
 /**
  * The JSON Lines frame of `values`: each spelled by `spell` with its newline, one chunk per value. No JSON Lines
@@ -106,7 +106,7 @@ export async function stageWrite(
   }
 
   const staged = beside(destination.path, `.${randomBytes(6).toString("hex")}.part`);
-  const sibling = stagedFile(staged);
+  const sibling = stagedPath(staged);
   try {
     // Not write-file-atomic: it takes the whole data in memory, the limit the stream removes.
     await writeFile(staged, chunks, { mode: destination.mode });

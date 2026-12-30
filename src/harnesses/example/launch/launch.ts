@@ -1,11 +1,11 @@
 // How the example harness is launched. A fetched launcher runs the same script under the version it was fetched
-// as, since every version of the example behaves the same, and the newest release is the shipped script's version.
-// The flags go to the script in their `--flag=value` form, so a turn that starts with a dash stays a value.
+// as, since every version of the example behaves the same, and the newest release is the shipped script's version;
+// the script sits beside the launcher as a program of its own, so the folder runs wherever it is mounted. The flags
+// go to the script in their `--flag=value` form, so a turn that starts with a dash stays a value.
 
-import { mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { findShippedScript, runCollected, shippedScript } from "../../../sandbox/process/util.ts";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { findShippedScript, runCollected, shippedCopy } from "../../../sandbox/process/util.ts";
 import type {
   Binary,
   CompactInput,
@@ -24,23 +24,37 @@ import {
 import { locate } from "../session/locate.ts";
 
 const VERSION_FLAG = "--version";
+// The script's program beside a launcher, named .mjs so a package.json above the cache cannot read it as CommonJS.
+const PROGRAM_COPY = "program.mjs";
+// How a checkout's script becomes a program of its own: bun's bundler, node's target, every import inlined, as the
+// package's own build runs it (scripts/bundle_entries.ts); a checkout is developed with bun, so bun is on its PATH.
+const BUNDLE_FLAGS = ["build", "--target=node", "--format=esm"];
 const TOKENS_BEFORE_COMPACT = unlimited(1200);
-const MODULE_EXTENSIONS: ReadonlyMap<string, string> = new Map([
-  [".ts", ".mts"],
-  [".js", ".mjs"],
-]);
+// The launcher, named after the script, .mjs for the same reason as the program beside it.
+const LAUNCHER = `${basename(EXAMPLE_SCRIPT)}.mjs`;
 
-function launcherFor(script: string, version: string): string {
-  const url = JSON.stringify(pathToFileURL(script).href);
+function launcherFor(version: string): string {
   const call = `main(process.argv.slice(2), process.env, process.cwd(), ${JSON.stringify(version)})`;
 
-  return `import { main } from ${url};\n\nawait ${call};\n`;
+  return `import { main } from "./${PROGRAM_COPY}";\n\nawait ${call};\n`;
 }
 
-function launcherName(script: string): string {
-  const extension = extname(script);
+// The script as a program of its own at `copy`: the package's bundle copied, a checkout's source bundled by bun,
+// since script.ts imports the tree around it and a container mounts the folder alone.
+async function programAt(copy: string): Promise<void> {
+  const shipped = shippedCopy(EXAMPLE_SCRIPT);
+  if (shipped.bundled) {
+    await copyFile(shipped.path, copy);
+    return;
+  }
 
-  return `${basename(script, extension)}${MODULE_EXTENSIONS.get(extension) ?? ".mjs"}`;
+  const built = await runCollected(["bun", ...BUNDLE_FLAGS, shipped.path, `--outfile=${copy}`], {
+    cwd: dirname(shipped.path),
+    env: process.env,
+  });
+  if (built.code !== 0) {
+    throw new Error(`bun build of ${shipped.path} exited ${built.code}: ${built.stderr.trim()}`);
+  }
 }
 
 async function reportedVersion(path: string): Promise<string> {
@@ -67,10 +81,10 @@ async function latest(): Promise<string> {
 // The version is held to the reference grammar, since the launcher repeats it and the profile is named by it.
 async function fetch(version: string, into: string): Promise<Binary> {
   parseHarnessRef(`${EXAMPLE_NAME}@${version}`);
-  const source = shippedScript(EXAMPLE_SCRIPT);
-  const path = join(into, launcherName(source));
   await mkdir(into, { recursive: true });
-  await writeFile(path, launcherFor(source, version));
+  await programAt(join(into, PROGRAM_COPY));
+  const path = join(into, LAUNCHER);
+  await writeFile(path, launcherFor(version));
 
   return { path, version };
 }

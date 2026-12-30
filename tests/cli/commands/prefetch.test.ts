@@ -2,7 +2,7 @@
 // binary not reported, or a reference that fetches when the version is installed would each mislead the next step.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import which from "which";
@@ -137,19 +137,26 @@ test(
 );
 
 test(
-  "an uninstalled version reports the removed binary by default and the kept folder with --keep",
+  "an uninstalled version reports the cache folder its binary was fetched into, which holds the binary after, and the kept folder with --keep",
   async () => {
     const env = { XDG_CACHE_HOME: cache };
+    const binaries = join(cache, "verbatim", "binaries");
+    const profile = join(cache, "verbatim", "profiles", "example@2.0.0", "probe-model.json");
+    const note = "; serves that model string alone (name another with --model)";
 
-    const removed = await verbatimWith(env, "prefetch", "example@2.0.0");
+    const fetched = await verbatimWith(env, "prefetch", "example@2.0.0");
     const kept = await verbatimWith(env, "prefetch", "example@3.0.0", "--keep");
 
-    expect(removed.stdout).toMatch(
-      /^example@2\.0\.0 --model probe-model: profile built at .*; the binary was fetched for the build; serves /,
+    expect(fetched.stdout).toBe(
+      `example@2.0.0 --model probe-model: profile built at ${profile}; from the fetched binary under ${join(binaries, "example@2.0.0")}${note}\n`,
+    );
+    expect(fetched.stderr.split("\n")[0]).toBe(
+      `verbatim: fetching example@2.0.0 into ${join(binaries, "example@2.0.0")}`,
     );
     expect(kept.stdout).toMatch(
-      /^example@3\.0\.0 --model probe-model: profile built at .*; kept under .*kept\/example@3\.0\.0\/probe-model; serves /,
+      /^example@3\.0\.0 --model probe-model: profile built at .*; from the fetched binary under .*binaries\/example@3\.0\.0; kept under .*kept\/example@3\.0\.0\/probe-model; serves /,
     );
+    expect((await readdir(binaries)).sort()).toEqual(["example@2.0.0", "example@3.0.0"]);
     expect(
       existsSync(join(cache, "verbatim", "kept", "example@3.0.0", "probe-model", "binary")),
     ).toBe(true);

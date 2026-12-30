@@ -58,7 +58,7 @@ test(
         key: { harness: { name: "example", version: "1.0.0" }, model: "probe-model" },
         path: join(cache, "verbatim", "profiles", "example@1.0.0", "probe-model.json"),
         built: true,
-        fetched: false,
+        fetched: undefined,
         kept: undefined,
       },
     ]);
@@ -68,7 +68,7 @@ test(
         key: { harness: { name: "example", version: "1.0.0" }, model: "a-model" },
         path: join(cache, "verbatim", "profiles", "example@1.0.0", "a-model.json"),
         built: true,
-        fetched: false,
+        fetched: undefined,
         kept: undefined,
       },
     ]);

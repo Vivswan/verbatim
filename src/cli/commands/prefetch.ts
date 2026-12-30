@@ -16,8 +16,8 @@ function line() {
   return new Command("prefetch")
     .summary("build the profiles of a harness version ahead of their first use")
     .description(
-      "Make the profiles of a harness version exist ahead of their first `to` or `request`: the binary is the installed one or is fetched, one profile is built from two runs in the fence per model string named, " +
-        "and a fetched binary is removed once the profiles exist. With no reference, every installed harness; with no --model, the probe name alone, which serves a request for that name and no other.",
+      "Make the profiles of a harness version exist ahead of their first `to` or `request`: the binary is the installed one or is fetched once into the cache's binaries folder, where every later build and live run finds it, " +
+        "and one profile is built from two runs in the fence per model string named. With no reference, every installed harness; with no --model, the probe name alone, which serves a request for that name and no other.",
     )
     .argument(
       "[harness...]",
@@ -35,7 +35,7 @@ function line() {
     )
     .option(
       "--keep",
-      "build even when a profile is present, and keep the probe's evidence under the cache, a fetched binary beside it",
+      "build even when a profile is present, and keep the probe's evidence under the cache's kept folder, a copy of a fetched binary beside it",
     )
     .option("--rebuild", "build a profile again when one is stored")
     .addOption(isolateOption("the profile build"));
@@ -59,14 +59,14 @@ function describe(outcome: PrefetchOutcome, named: boolean): string {
     ? `profile built at ${outcome.path}`
     : `profile present at ${outcome.path}`;
   const serves = named ? "" : "; serves that model string alone (name another with --model)";
+  const fetched =
+    outcome.fetched === undefined ? "" : `; from the fetched binary under ${outcome.fetched}`;
   const kept =
     outcome.kept === undefined
       ? ""
-      : `; kept under ${outcome.kept}${outcome.fetched ? "" : " (the installed binary stays where it is)"}`;
-  const fetched =
-    outcome.fetched && outcome.kept === undefined ? "; the binary was fetched for the build" : "";
+      : `; kept under ${outcome.kept}${outcome.fetched === undefined ? " (the installed binary stays where it is)" : ""}`;
 
-  return `${ref}: ${what}${kept}${fetched}${serves}\n`;
+  return `${ref}: ${what}${fetched}${kept}${serves}\n`;
 }
 
 // Every reference's grammar is checked before the probe a plain prefetch runs.
@@ -95,7 +95,7 @@ async function runPrefetch(texts: string[], flags: FlagsOf<typeof line>): Promis
   return EXIT_OK;
 }
 
-/** The `prefetch` command: build the profiles of each reference under each model string, fetching the binary when it is not installed. */
+/** The `prefetch` command: build the profiles of each reference under each model string, the binary fetched into the cache when it is not installed. */
 export function prefetchCommand(): CommandUnknownOpts {
   const command = line();
 

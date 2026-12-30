@@ -3,7 +3,8 @@
 // schema beside this module and to the rules a schema cannot say (the harness and model the file is read for,
 // derived_exact against the open gaps, the unstable spans inside the prompt in order), refusing with the command
 // that rebuilds it; a missing file names the command that creates it. A read is served from memory while the file's
-// mtime and size are those it was parsed under, and the profile it returns is frozen through.
+// mtime and size are those it was parsed under, and the profile it returns is frozen through. The listings read the
+// cache's folders by the names the contracts' paths write.
 import type { Dirent } from "node:fs";
 import { type FileHandle, mkdir, open, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -282,7 +283,22 @@ async function keysIn(
   return keys;
 }
 
-// A version is a directory named by a reference of the harness. Sorted by version, then by model.
+/**
+ * The versions of one harness under a folder of version directories, each a directory named by a reference of the
+ * harness, sorted by version; a stray entry beside them is not one.
+ */
+export async function versionsUnder(folder: string, name: string): Promise<HarnessId[]> {
+  const versions: HarnessId[] = [];
+  for (const entry of await entriesUnder(folder)) {
+    const ref = entry.isDirectory() ? refOf(entry.name) : undefined;
+    if (ref?.name !== name || ref.version === undefined) continue;
+    versions.push({ name, version: ref.version });
+  }
+
+  return versions.sort((a, b) => a.version.localeCompare(b.version));
+}
+
+// The keys under each version directory of the harness. Sorted by version, then by model.
 async function keysUnder(
   versions: string,
   name: string,
@@ -290,12 +306,8 @@ async function keysUnder(
   isKind: (entry: Dirent) => boolean,
 ): Promise<ProfileKey[]> {
   const keys: ProfileKey[] = [];
-  for (const entry of await entriesUnder(versions)) {
-    const ref = entry.isDirectory() ? refOf(entry.name) : undefined;
-    if (ref?.name !== name || ref.version === undefined) continue;
-
-    const harness = { name, version: ref.version };
-    keys.push(...(await keysIn(join(versions, entry.name), harness, suffix, isKind)));
+  for (const harness of await versionsUnder(versions, name)) {
+    keys.push(...(await keysIn(join(versions, printHarnessRef(harness)), harness, suffix, isKind)));
   }
 
   return keys.sort(
