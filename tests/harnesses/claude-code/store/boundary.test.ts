@@ -987,7 +987,7 @@ test("a skipped notice left first by a prefix cut, or opening the file before a 
 // with whitespace outside their strings (which the parse drops) grows a fresh process by less than the file, where
 // the whole-file read (the control) grows it by the file at least. Each read runs in its own process, so the
 // measure is the read's and not this suite's heap. The shipped runtime on a file past its string limit is
-// tests/scripts/read-large-session.test.ts.
+// tests/scripts/large-session.test.ts.
 const PADDED_LINES = 500;
 const PADDED_LINE_BYTES = 100 * 1024;
 const RSS_PROBE = `
