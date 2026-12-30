@@ -97,13 +97,12 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
       "trajectories[1].steps[0].end_time",
     ],
   },
-  // The agent's model has no home; `completed` and `tool_use` are outside agy's stop reasons, and without the last
-  // one the file derives another status; an error code must be a decimal; a checkpoint holds the summary alone; a
-  // tool output holds text alone, so one of an image alone goes whole; one conversation.
+  // `completed` and `tool_use` are outside agy's stop reasons, and without the last one the file derives another
+  // status; an error code must be a decimal; a checkpoint holds the summary alone; a tool output holds text alone,
+  // so one of an image alone goes whole; one conversation. The agent's model goes on the model steps.
   antigravity: {
-    fresh: ["agent.model", "steps[1].stop_reason", "status"],
+    fresh: ["steps[1].stop_reason", "status"],
     long: [
-      "agent.model",
       "steps[1].stop_reason",
       "steps[2].stop_reason",
       "steps[3].stop_reason",
@@ -114,7 +113,6 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
       "status",
     ],
     "after-compaction": [
-      "agent.model",
       "steps[1].stop_reason",
       "steps[2].stop_reason",
       "steps[3].stop_reason",
@@ -130,14 +128,12 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
       "status",
     ],
     "with-image": [
-      "agent.model",
       "steps[1].actions[0].output",
       "steps[1].stop_reason",
       "steps[2].stop_reason",
       "status",
     ],
     "with-subagent": [
-      "agent.model",
       "steps[1].actions[0].canonical",
       "steps[1].stop_reason",
       "steps[2].stop_reason",

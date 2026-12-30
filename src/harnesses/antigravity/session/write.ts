@@ -20,7 +20,12 @@ import {
   type SessionFiles,
   type SessionTarget,
 } from "../../contract/records.ts";
-import type { Conversation, TrajectoryMetadata, TrajectoryRow } from "../harness/records.ts";
+import type {
+  Conversation,
+  KeptHeader,
+  TrajectoryMetadata,
+  TrajectoryRow,
+} from "../harness/records.ts";
 import {
   CONVERSATION_ID_GRAMMAR,
   EXEMPLAR,
@@ -32,8 +37,8 @@ import {
 import { firstDifference } from "../store/difference.ts";
 import { writeConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
-import { generationsOf, stepNamesOf, stepsOf, trajectoryHeader } from "./read.ts";
-import { type Identity, storedStepsOf, throughWire } from "./render.ts";
+import { agentModelOf, generationsOf, stepNamesOf, stepsOf, trajectoryHeader } from "./read.ts";
+import { type Identity, storedStepsOf, throughWire, withAgentModel } from "./render.ts";
 import { contentOf, exemplarRecord, keptHeaderOf } from "./retained.ts";
 import { walk } from "./unsupported.ts";
 import { isoToTimestamp } from "./util.ts";
@@ -54,17 +59,28 @@ function refuse(keys: readonly FieldKey[], detail: string): never {
 }
 
 // What the reader makes of the whole conversation, back from the wire, is the trajectory as given: the header's
-// content and every step, under the names the written generator rows give the written rows, extensions aside and
-// times by instant, each under the grammar's root so a tool's JSON is known by its position. The first field that
-// is not is refused by its path, so a loss shows whichever conversion makes it and whichever step boundary it
-// crosses.
-function verified(trajectory: TrajectoryWithSteps, conversation: Conversation): void {
+// content, the agent's model where the document names one (the last model step's), and every step (the agent's
+// model on each model step naming none), under the names the written generator rows give the written rows,
+// extensions aside and times by instant, each under the grammar's root so a tool's JSON is known by its position.
+// The first field that is not is refused by its path, so a loss shows whichever conversion makes it and whichever
+// step boundary it crosses.
+function verified(
+  trajectory: TrajectoryWithSteps,
+  conversation: Conversation,
+  kept: KeptHeader,
+): void {
   const wired = throughWire(conversation);
   const header = contentOf(trajectoryHeader(wired, "trajectory"));
   const names = stepNamesOf(generationsOf(wired.tables.gen_metadata));
+  const model = trajectory.trajectory.agent.model;
+  const produced = stepsOf(wired.steps, names);
+  const given = withAgentModel(trajectory.steps, model?.name, kept.names);
   const difference =
     firstDifference(contentOf(trajectory.trajectory), header, []) ??
-    firstDifference(trajectory.steps, stepsOf(wired.steps, names), ["steps"]);
+    (model === undefined
+      ? undefined
+      : firstDifference(model, agentModelOf(produced), ["agent", "model"])) ??
+    firstDifference(given, produced, ["steps"]);
   if (difference !== undefined) {
     refuse(
       difference,
@@ -195,6 +211,7 @@ export async function writeTrajectory(
     (kind) => exemplarRecord(profile, kind),
     identity,
     kept,
+    header.agent.model?.name,
   );
   const conversation: Conversation = {
     trajectory: rowOf(kept.retained?.trajectory, identity),
@@ -202,7 +219,7 @@ export async function writeTrajectory(
     tables: stored.tables,
     steps: stored.steps,
   };
-  verified(trajectory, conversation);
+  verified(trajectory, conversation, kept);
 
   const path = locate(target.home, identity.conversationId);
   mkdirSync(dirname(path), { recursive: true });

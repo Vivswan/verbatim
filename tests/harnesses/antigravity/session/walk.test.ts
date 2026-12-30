@@ -808,6 +808,19 @@ const CASES: readonly Case[] = [
   },
 ];
 
+// The steps as the store gives them back: a model step naming no model carries the agent's, the store's own where
+// the document names none (GAPS `atif-fields`). Every model step of the conversation fixture is a planner response,
+// so each one takes it.
+function withAgentModel(entry: TrajectoryWithSteps | undefined): Step[] {
+  const model = entry?.trajectory.agent.model?.name;
+
+  return (entry?.steps ?? []).map((step) =>
+    model !== undefined && step.source === "agent" && step.model === undefined
+      ? { ...step, model: { name: model } }
+      : step,
+  );
+}
+
 function withStep(
   document: SessionDocument,
   index: number,
@@ -837,7 +850,7 @@ test.each(CASES.map((item) => [item.name, item] as const))(
       });
       const back = await readTrajectory(written.paths[0] as string);
       expect(withoutNamespace(back.trajectory.trajectories[0]?.steps, ["steps"])).toEqual(
-        withoutNamespace(reduced.trajectories[0]?.steps, ["steps"]),
+        withoutNamespace(withAgentModel(reduced.trajectories[0]), ["steps"]),
       );
     });
   },
@@ -1545,7 +1558,8 @@ test("an empty extensions map under a modified_fields entry named arguments is c
 
 // A name agy does not recognize takes a placeholder two names may share, so a conversation's rows may give it two
 // names; a step added with that placeholder as its name has no row, and the reader would refuse it unnamed. The
-// writer puts the name in the record's model info, so the walk names nothing and the step reads back as given.
+// writer puts the name in the record's model info, so the walk names nothing and the step reads back as given. The
+// agent's model is the last model step's, so the step appended last carries it along.
 test("a fresh model step named by a placeholder the rows name twice passes the walk and reads back under that name", async () => {
   const profile = profileFixture();
   await withScratch(async (dir) => {
@@ -1560,11 +1574,18 @@ test("a fresh model step named by a placeholder the rows name twice passes the w
       model: { name: "MODEL_PLACEHOLDER_M341" },
       content: [{ type: "text", text: "A fresh reply." }],
     };
+    const header = trajectory.trajectory;
     const appended: SessionDocument = {
       ...document,
       trajectory: {
         ...document.trajectory,
-        trajectories: [{ ...trajectory, steps: [...trajectory.steps, fresh] }],
+        trajectories: [
+          {
+            ...trajectory,
+            trajectory: { ...header, agent: { ...header.agent, model: fresh.model } },
+            steps: [...trajectory.steps, fresh],
+          },
+        ],
       },
     };
     expect(unsupportedFields(appended.trajectory)).toEqual([]);

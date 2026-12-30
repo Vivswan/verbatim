@@ -2,7 +2,7 @@
 // record said: a writer that kept a removed action, dropped a usage, or invented a result for an unanswered call
 // would still produce a database that opens.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   type Action,
@@ -10,7 +10,6 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
@@ -36,6 +35,7 @@ import {
   CONVERSATION,
   FIXTURES,
   fixtureDb,
+  fromAtifFixture,
   generatorRow,
   profileFixture,
   respellings,
@@ -47,25 +47,18 @@ import {
 // Nearly every test builds the conversation database and writes it, so the file runs under the store cap.
 setDefaultTimeout(STORE_CAP);
 
-const ATIF_FIXTURES = join(import.meta.dir, "../../../fixtures/atif");
-
 /** A text the wire has no bytes for: a lone surrogate. */
 const LONE = "a\ud800";
 const WORKSPACE = "/home/user/project";
 const SHAPES = join(FIXTURES, "conversation-shapes.json");
 
-function fromAtifFixture(name: string): SessionDocument {
+// A trajectory from elsewhere less what the walk names, as the CLI's --drop-unsupported leaves it, through the
+// one-pass contract, whose fold empties a container the drops empty as the writer's refusal does.
+function lessRefused(document: SessionDocument, label: string): SessionDocument {
   return {
-    trajectory: parseAtifV2(readFileSync(join(ATIF_FIXTURES, name), "utf8")).document,
-    blobs: new Map(),
+    ...document,
+    trajectory: expectOnePass(unsupportedFields, document.trajectory, label).reduced,
   };
-}
-
-/** A trajectory from elsewhere, less what the store has no home for: what the CLI's --drop-unsupported leaves. */
-function reduced(document: SessionDocument): SessionDocument {
-  const paths = unsupportedFields(document.trajectory).map((field) => field.path);
-
-  return { ...document, trajectory: withoutFields(document.trajectory, paths) };
 }
 
 /** Each generator row's blob size and the step indices it names, in row order. */
@@ -298,7 +291,7 @@ test("a trajectory from another harness is written from the exemplars and keeps 
   // agy's store has no home for a trajectory's status or counts, a step's cost, or another namespace's
   // extensions, so the writer refuses them by path; the foreign document is reduced to what agy keeps, as the
   // CLI's --drop-unsupported reduces it, before the write.
-  const document = reduced(fromAtifFixture("tool-action.atif.jsonl"));
+  const document = lessRefused(fromAtifFixture("tool-action.atif.jsonl"), "tool-action.atif.jsonl");
   await withScratch(async (dir) => {
     const written = await writeTrajectory(document, profile, { home: dir, workspace: WORKSPACE });
     const conversation = readConversation(written.paths[0] as string);
@@ -371,6 +364,161 @@ test("a trajectory from another harness is written from the exemplars and keeps 
   });
 });
 
+// The document with its root's agent naming `model`, and each step in `own` naming its own.
+function withModels(
+  document: SessionDocument,
+  model: string,
+  own: Readonly<Record<number, string>> = {},
+): SessionDocument {
+  const [root] = document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+
+  const steps = root.steps.map((step, index) => {
+    const name = own[index];
+
+    return name === undefined ? step : { ...step, model: { name } };
+  });
+  const agent = { ...root.trajectory.agent, model: { name: model } };
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent }, steps }],
+    },
+  };
+}
+
+// One trajectory file goes to every harness unchanged: `agent.model` is ATIF's home for the recorded model. agy's
+// store has no field for a conversation's own model, so the writer puts the agent's name on every model step naming
+// none and the reader lifts the last model step's name back (GAPS `atif-fields`, the store's own where the document
+// names none).
+test("a trajectory naming its model on agent.model alone writes it on every model step naming none, and reads back with agent.model lifted from the last of them", async () => {
+  const profile = profileFixture();
+  const document = lessRefused(fromAtifFixture("text-turn.atif.jsonl"), "text-turn.atif.jsonl");
+  expect(document.trajectory.trajectories[0]?.trajectory.agent.model).toEqual({
+    name: "example-model",
+  });
+  await withScratch(async (dir) => {
+    const written = await writeTrajectory(document, profile, { home: dir, workspace: WORKSPACE });
+    const conversation = readConversation(written.paths[0] as string);
+    const [user, reply] = conversation.steps;
+
+    // `example-model` is outside agy's enum, so it goes where the writer puts a name agy does not know; the
+    // person's step names none.
+    expect(user?.payload.metadata?.model_info).toBeUndefined();
+    expect(user?.payload.metadata?.model_usage).toBeUndefined();
+    expect(reply?.payload.metadata?.model_info).toEqual({ model_name: "example-model" });
+    const back = await readTrajectory(written.paths[0] as string);
+    const [root] = back.trajectory.trajectories;
+    expect(root?.trajectory.agent.model).toEqual({ name: "example-model" });
+    expect(root?.steps.map((step) => step.model)).toEqual([undefined, { name: "example-model" }]);
+  });
+});
+
+// A child trajectory listed before the root goes whole, which shifts the root on the reduced array: the agent's
+// model is judged on the root found there, so the root's valid agent.model stands and the write lifts it back.
+test("a child trajectory listed before the root is refused whole alone, and the root's agent.model stands and reads back", async () => {
+  const profile = profileFixture();
+  const base = lessRefused(fromAtifFixture("text-turn.atif.jsonl"), "text-turn.atif.jsonl");
+  const [root] = base.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+  const child = {
+    ...root,
+    trajectory_id: "child",
+    trajectory: { ...root.trajectory, parent_trajectory_id: root.trajectory_id },
+  };
+  // The session record's end and totals were derived from the root's steps alone.
+  const trajectory = withoutFields({ ...base.trajectory, trajectories: [child, root] }, [
+    "sessions[0].session.end_time",
+    "sessions[0].session.final_metrics",
+  ]);
+  const document: SessionDocument = { ...base, trajectory };
+
+  expect(unsupportedFields(trajectory).map((field) => field.path)).toEqual(["trajectories[0]"]);
+  const { reduced: lessChild } = expectOnePass(unsupportedFields, trajectory, "child before root");
+  await withScratch(async (dir) => {
+    const written = await writeTrajectory({ ...document, trajectory: lessChild }, profile, {
+      home: dir,
+      workspace: WORKSPACE,
+    });
+    const back = await readTrajectory(written.paths[0] as string);
+    expect(back.trajectory.trajectories[0]?.trajectory.agent.model).toEqual({
+      name: "example-model",
+    });
+  });
+});
+
+// The reader gives the agent the last model step's name, so a header naming another, or one with no model step to
+// carry it, would not come back: refused whole at agent.model in one pass. A model step's own name stands under the
+// agent's, and the agent's fills the model steps naming none.
+test("agent.model is refused whole where the last model step names another model or no model step stands, and an earlier step's own name stands under it", async () => {
+  const profile = profileFixture();
+  const base = lessRefused(fromAtifFixture("tool-action.atif.jsonl"), "tool-action.atif.jsonl");
+  const [root] = base.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+  expect(root.steps.map((step) => [step.source, step.model])).toEqual([
+    ["user", undefined],
+    ["agent", undefined],
+    ["agent", undefined],
+  ]);
+  const lastNamesAnother = withModels(base, "recorded-model", { 2: "other-model" });
+  const earlierNamesItsOwn = withModels(base, "recorded-model", { 1: "other-model" });
+  // The session record's end and totals were derived from the steps cut away.
+  const cut = withoutFields(
+    { ...base.trajectory, trajectories: [{ ...root, steps: root.steps.slice(0, 1) }] },
+    ["final_metrics", "sessions[0].session.end_time", "sessions[0].session.final_metrics"],
+  );
+  const noModelStep = withModels({ ...base, trajectory: cut }, "recorded-model");
+
+  expect(unsupportedFields(lastNamesAnother.trajectory)).toEqual([
+    {
+      path: "agent.model",
+      why: "agy's reader gives the agent the last model step's name, and that step names another",
+    },
+  ]);
+  expect(unsupportedFields(noModelStep.trajectory)).toEqual([
+    {
+      path: "agent.model",
+      why: "agy's reader gives the agent the last model step's name, and no model step stands",
+    },
+  ]);
+  expect(unsupportedFields(earlierNamesItsOwn.trajectory)).toEqual([]);
+  const { reduced: lessModel } = expectOnePass(
+    unsupportedFields,
+    lastNamesAnother.trajectory,
+    "the last model step names another",
+  );
+  await withScratch(async (dir) => {
+    const models = async (written: { readonly paths: readonly string[] }) => {
+      const back = await readTrajectory(written.paths[0] as string);
+      const [entry] = back.trajectory.trajectories;
+
+      return {
+        agent: entry?.trajectory.agent.model,
+        steps: entry?.steps.map((step) => step.model),
+      };
+    };
+
+    const lifted = await writeTrajectory({ ...lastNamesAnother, trajectory: lessModel }, profile, {
+      home: join(dir, "lifted"),
+      workspace: WORKSPACE,
+    });
+    expect(await models(lifted)).toEqual({
+      agent: { name: "other-model" },
+      steps: [undefined, undefined, { name: "other-model" }],
+    });
+    const kept = await writeTrajectory(earlierNamesItsOwn, profile, {
+      home: join(dir, "kept"),
+      workspace: WORKSPACE,
+    });
+    expect(await models(kept)).toEqual({
+      agent: { name: "recorded-model" },
+      steps: [undefined, { name: "other-model" }, { name: "recorded-model" }],
+    });
+  });
+});
+
 test("a step whose input the cache covers whole writes no input count, which agy's wire drops, and reads back as the cache sum", async () => {
   const profile = profileFixture();
   const metrics = {
@@ -429,7 +577,7 @@ test("a document with more than one trajectory refuses every record past the roo
 
 test("an extension on the document header and an extension record are refused by their own roots, nothing is written, and dropped, the conversation is", async () => {
   const profile = profileFixture();
-  const base = reduced(fromAtifFixture("tool-action.atif.jsonl"));
+  const base = lessRefused(fromAtifFixture("tool-action.atif.jsonl"), "tool-action.atif.jsonl");
   const document: SessionDocument = {
     ...base,
     trajectory: {
@@ -455,7 +603,7 @@ test("an extension on the document header and an extension record are refused by
     ]);
     expect(existsSync(home)).toBe(false);
 
-    const written = await writeTrajectory(reduced(document), profile, {
+    const written = await writeTrajectory(lessRefused(document, "the extension records"), profile, {
       home,
       workspace: WORKSPACE,
     });
@@ -567,14 +715,19 @@ test("rendered checkpoints carry their place by position: the row they end at, t
     },
   ];
   const compaction = (summary: string): Step => ({ source: "system", compaction: { summary } });
-  const replaced = withSteps(reduced(fromAtifFixture("text-turn.atif.jsonl")), () => [
-    ...exchange("One."),
-    compaction("<summary>one</summary>"),
-    ...exchange("Two."),
-    compaction("<summary>two</summary>"),
-  ]);
-  // The fixture's totals, and the session record's end and totals, were derived from its own steps, which are gone.
+  const replaced = withSteps(
+    lessRefused(fromAtifFixture("text-turn.atif.jsonl"), "text-turn.atif.jsonl"),
+    () => [
+      ...exchange("One."),
+      compaction("<summary>one</summary>"),
+      ...exchange("Two."),
+      compaction("<summary>two</summary>"),
+    ],
+  );
+  // The fixture's totals, and the session record's end and totals, were derived from its own steps, which are gone,
+  // and the agent's model is the replaced steps' own.
   const document = withoutFields(replaced.trajectory, [
+    "agent.model",
     "final_metrics",
     "sessions[0].session.end_time",
     "sessions[0].session.final_metrics",

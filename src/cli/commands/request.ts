@@ -73,7 +73,9 @@ function line() {
     .optionsGroup("Slots:")
     .option(
       "--model <id>",
-      "the model string the request is for: its profile (built on first use and rebuilt when the probe suites or slot rules changed since, with the binary installed; refused without it) and the model slot (default: the trajectory's)",
+      "the model under test: its profile (built on first use and rebuilt when the probe suites or slot rules changed since, with the binary installed; refused without it) and the model slot; " +
+        "default: the trajectory's agent.model, else the model of its last step that names one. The recorded model stays the session's history; " +
+        "what the harness does with the switch (announce it, refuse it by name, derive under the new string) is its own, as GAPS.md's model-switch rows say",
     )
     .addOption(
       new Option(

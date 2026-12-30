@@ -3,7 +3,8 @@
 // model step of its own holding that one action, and a checkpoint becomes a compaction step. Nothing is dropped:
 // each step's decoded payload and row columns ride under verbatim's namespace on the ATIF step or action it
 // became, the text agy injected on its own behalf is marked `injected`, and the trajectory keeps the store's own
-// identity rows and side tables. A step's model name comes from the generator rows, decoded once per read.
+// identity rows and side tables. A step's model name comes from the generator rows, decoded once per read, and the
+// agent's model is the last model step's, since the store has no field for a conversation's own.
 
 import { fileURLToPath } from "node:url";
 import type {
@@ -12,6 +13,7 @@ import type {
   ContentPart,
   ErrorInfo,
   Extensions,
+  ModelMetadata,
   ReasoningContent,
   Step,
   StepMetrics,
@@ -501,16 +503,33 @@ export function trajectoryHeader(conversation: ConversationHeader, path: string)
   };
 }
 
+/**
+ * The agent's model as the store gives it: the name of the last model step naming one, where one stands (a tool
+ * step read as a step of its own names none). agy's store has no field for a conversation's own model, so the
+ * writer puts the agent's name on every model step naming none, and a document naming it on the agent alone reads
+ * back the same (GAPS `atif-fields`).
+ */
+export function agentModelOf(steps: readonly Step[]): ModelMetadata | undefined {
+  const last = steps.findLast((step) => step.source === "agent" && step.model !== undefined);
+  const name = last?.model?.name;
+
+  return name === undefined ? undefined : { name };
+}
+
 function trajectoryOf(conversation: Conversation, path: string): TrajectoryWithSteps {
+  const header = trajectoryHeader(conversation, path);
+  const steps = stepsOf(
+    conversation.steps,
+    stepNamesOf(generationsOf(conversation.tables.gen_metadata)),
+  );
+  const model = agentModelOf(steps);
+
   return {
     type: "trajectory",
     session_id: conversation.trajectory.cascade_id,
     trajectory_id: conversation.trajectory.trajectory_id,
-    trajectory: trajectoryHeader(conversation, path),
-    steps: stepsOf(
-      conversation.steps,
-      stepNamesOf(generationsOf(conversation.tables.gen_metadata)),
-    ),
+    trajectory: model === undefined ? header : { ...header, agent: { ...header.agent, model } },
+    steps,
   };
 }
 

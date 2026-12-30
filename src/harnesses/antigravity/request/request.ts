@@ -378,6 +378,7 @@ function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profile): Gen
     (kind) => exemplarRecord(profile, kind),
     RENDERING_IDENTITY,
     keptHeaderOf(trajectory.trajectory),
+    trajectory.trajectory.agent.model?.name,
   );
   const calls = stored.generations.flatMap((generation) => {
     if (generation === undefined) return [];

@@ -36,20 +36,26 @@ import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
 import type { AtifTrajectory, ContentPart } from "../../src/atif/document/records.ts";
 import { readAtifFile } from "../../src/atif/v2/read.ts";
 import { harness as claudeCodeHarness } from "../../src/harnesses/claude-code/harness/harness.ts";
-import { stripFields, withoutFields } from "../../src/harnesses/contract/paths.ts";
+
+import { harness as codexHarness } from "../../src/harnesses/codex/harness/harness.ts";
+import { pathUnder, stripFields, withoutFields } from "../../src/harnesses/contract/paths.ts";
 import { droppedBefore } from "../../src/harnesses/contract/records.ts";
+import { HARNESSES } from "../../src/harnesses/contract/registry.ts";
+
 import { harness as exampleHarness } from "../../src/harnesses/example/harness/harness.ts";
 import {
   agentStep,
   childTrajectory,
   document,
   toolAction,
+  underModel,
   userStep,
 } from "../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
 import type { Origin, Request } from "../../src/request/records.ts";
 import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
+import { messageOf } from "../../src/shared/error.ts";
 import { FOREIGN_ATIF } from "../harnesses/claude-code/harness/fixtures.ts";
 import { reasonedDocument } from "../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../harnesses/opencode/harness/store.ts";
@@ -236,6 +242,63 @@ test("a profile whose derivation is inexact rejects a derived request with Inexa
   await expect(
     request({ harness: example, atif: fx.atif("fresh"), turn: TURN }),
   ).rejects.toBeInstanceOf(InexactProfileError);
+});
+
+// The benchmark's bar in miniature: one trajectory file, its model on `agent.model` alone, goes to every shipped
+// harness unchanged (the registry's list less the example, so a new harness joins by itself), and `--model` names
+// the model under test. Every writer keeps the recorded model as its session's history (no `agent.model` path
+// among the dropped), and the derive renders the switch as its harness does; codex refuses the switch by name
+// until its developer item is derived (GAPS codex `model-switch`).
+test("one trajectory naming its model on agent.model alone serves every planted harness profile under --model, the recorded model kept by every writer (the benchmark's bar in miniature)", async () => {
+  using cache = cacheScope();
+  const recorded = underModel(
+    document("one-model", [userStep("Say hello."), agentStep("Hello.")]),
+    "recorded-model",
+  );
+  const path = join(fx.work, "one-model.atif.jsonl");
+  await writeFile(path, atifText(recorded));
+  // The claude-code fixture profile fills a shell slot from SHELL, as the test above names one for its span.
+  vi.stubEnv("SHELL", "/bin/bash");
+  onTestFinished(() => vi.unstubAllEnvs());
+
+  const shipped = HARNESSES.filter((plugin) => plugin !== exampleHarness);
+  const served: Record<string, unknown> = {};
+  for (const plugin of shipped) {
+    const profile = fixtureProfile(plugin);
+    await writeProfile(cache.root, profile);
+    const harness: ResolvedHarness = { ...profile.harness, binary: undefined };
+    try {
+      const derived = await request({
+        harness,
+        atif: path,
+        turn: TURN,
+        model: "probe-model",
+        dropUnsupported: true,
+      });
+      served[plugin.name] = {
+        model: derived.request.model,
+        dropped: derived.dropped
+          .map((field) => field.path)
+          .filter((dropped) => pathUnder(dropped, "agent.model")),
+      };
+    } catch (error) {
+      served[plugin.name] = messageOf(error);
+    }
+  }
+
+  expect(shipped.length).toBeGreaterThanOrEqual(4);
+  expect(served).toEqual(
+    Object.fromEntries(
+      shipped.map((plugin) => [
+        plugin.name,
+        plugin === codexHarness
+          ? expect.stringContaining(
+              "Codex announces the switch in a developer item the derivation has no copy of",
+            )
+          : { model: "probe-model", dropped: [] },
+      ]),
+    ),
+  );
 });
 
 // The example store carries no compaction token count, so the after-compaction member is the planted refusal. Every

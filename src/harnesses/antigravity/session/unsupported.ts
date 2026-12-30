@@ -23,6 +23,7 @@ import type {
   ContentPart,
   ErrorInfo,
   Extensible,
+  ModelMetadata,
   Step,
   StepMetrics,
   Trajectory,
@@ -86,8 +87,15 @@ import {
 import { differences } from "../store/difference.ts";
 import { recordFault } from "../store/record-schema.ts";
 import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
-import { generationsOf, modelNameOf, stepNamesOf, stepsOf, unresolvedWords } from "./read.ts";
-import { RENDERING_IDENTITY, storedStepsOf, wiredSteps } from "./render.ts";
+import {
+  agentModelOf,
+  generationsOf,
+  modelNameOf,
+  stepNamesOf,
+  stepsOf,
+  unresolvedWords,
+} from "./read.ts";
+import { RENDERING_IDENTITY, storedStepsOf, wiredSteps, withAgentModel } from "./render.ts";
 import {
   keptHeaderOf,
   storedRecord,
@@ -141,6 +149,10 @@ const PERSON_PART = "a person's step holds text alone; agy renders nothing else 
 const FALSE_FLAG = "agy's wire drops a false errored flag, so it does not come back";
 const NO_MODEL_NAME =
   "agy names a model by its name alone, and this one would have none the wire keeps";
+const OTHER_MODEL_STEP =
+  "agy's reader gives the agent the last model step's name, and that step names another";
+const NO_MODEL_STEP =
+  "agy's reader gives the agent the last model step's name, and no model step stands";
 const EMPTY_TEXT = "agy drops an empty reasoning text on the wire";
 const EMPTY_STRING = "agy's wire drops an empty string, so it would not come back";
 const PAST_MARKS = "agy's reader writes only its own keys here, so this one would not come back";
@@ -196,11 +208,11 @@ const COUNTS = ["input_tokens", "output_tokens", ...CACHE_COUNTS, "reasoning_tok
 
 /**
  * The fields the writer takes from the document, per record kind: each has a home in agy's tables, and comes back
- * as given.
+ * as given; the agent's model on every model step naming none, the last of which the reader lifts back.
  */
 export const CARRIED = {
   trajectory: ["start_time"],
-  agent: [],
+  agent: ["model"],
   environment: [],
   step: [
     "source",
@@ -704,10 +716,9 @@ function knownKind(out: Out, step: Step, at: readonly FieldKey[], checkpoint: bo
   return contentGoes;
 }
 
-// A model is named by its name alone: one with no name, an empty one, or the enum's zero, or a record with
-// nothing else carried, goes whole.
-function knownModel(out: Out, step: Step, at: readonly FieldKey[]): void {
-  const { model } = step;
+// A model, a step's or the agent's, is named by its name alone: one with no name, an empty one, or the enum's
+// zero, or a record with nothing else carried, goes whole.
+function knownModel(out: Out, model: ModelMetadata | undefined, at: readonly FieldKey[]): void {
   if (model === undefined) return;
 
   const { name } = model;
@@ -980,7 +991,7 @@ function stepRules(out: Out, step: Step, at: readonly FieldKey[], document: Atif
   const callsGo = step.source !== "agent" && step.actions !== undefined;
   const gone = contentGoes ? new Map<number, string>() : knownContent(out, step, at);
   if (!callsGo && step.actions !== undefined) knownActions(out, step.actions, gone, at);
-  knownModel(out, step, [...at, "model"]);
+  knownModel(out, step.model, [...at, "model"]);
   knownMetrics(out, step, [...at, "metrics"]);
   if (step.error !== undefined) knownError(out, step.error, [...at, "error"]);
   knownStopReason(out, step, at);
@@ -1020,6 +1031,15 @@ function keptOf(
   const left = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
 
   return keptHeaderOf(left ?? root.trajectory);
+}
+
+// The agent's model name as the drops `out` names leave it: what the writer puts on the model steps naming none.
+// The root is found on the reduced document, since a child listed before it goes whole and shifts the array.
+function agentModelLeft(
+  document: AtifTrajectory,
+  out: readonly UnsupportedField[],
+): string | undefined {
+  return rootTrajectory(droppedFrom(document, out)).trajectory.agent.model?.name;
 }
 
 // The root's steps as the drops `own` names leave them, each at its place on the document given: the fields named
@@ -1150,7 +1170,8 @@ function emptiedRecords(
 // names the written generator rows give: a field the reader would not give back is refused by its path, spelled in
 // the step's own keys (keysBefore); nothing is named under a drop of the step's own, and a container that would
 // not come back subsumes whatever is named beneath it. A whole step the reader folds away, or a field it adds, is
-// the step whole. No edit that passes the rules reaches here today.
+// the step whole, the agent's model on a model step naming none aside, which the writer puts there. No edit that
+// passes the rules reaches here today.
 function readBackRefusals(
   out: Out,
   document: AtifTrajectory,
@@ -1159,13 +1180,15 @@ function readBackRefusals(
   own: readonly Out[],
   kept: KeptHeader,
 ): void {
+  const agentModel = agentModelLeft(document, out);
   const folded = foldEmptied(document, own.flat());
   const surviving = survivingSteps(document, root, at, own);
   const steps = surviving.map((entry) => entry.step);
-  const stored = storedStepsOf(steps, () => undefined, RENDERING_IDENTITY, kept);
+  const stored = storedStepsOf(steps, () => undefined, RENDERING_IDENTITY, kept, agentModel);
   const produced = stepsOf(wiredSteps(stored.steps), stepNamesOf(stored.generations));
   const extra: Out = [];
-  for (const difference of differences(steps, produced, ["steps"])) {
+  const given = withAgentModel(steps, agentModel, kept.names);
+  for (const difference of differences(given, produced, ["steps"])) {
     const index = difference[1];
     const entry = typeof index === "number" ? surviving[index] : undefined;
     if (entry === undefined) continue;
@@ -1189,6 +1212,33 @@ function readBackRefusals(
   );
 }
 
+// The reader gives the agent the name of the last model step naming one (read.ts `agentModelOf`), and the writer
+// puts the agent's name on every model step naming none, so the agent's model comes back as given unless the last
+// model step the drops leave names another model of its own, or no model step stands: whole then, since no field
+// of agy's holds a conversation's own model. Judged last, on the steps every other drop leaves.
+function agentModelRefusal(
+  out: Out,
+  document: AtifTrajectory,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  names: StepNames,
+): void {
+  const model = root.trajectory.agent.model?.name;
+  const path = fieldPath(...at, "agent", "model");
+  if (model === undefined) return;
+  if (out.some((field) => pathUnder(path, field.path))) return;
+
+  const left = rootTrajectory(droppedFrom(document, out));
+  const back = agentModelOf(withAgentModel(left.steps, model, names))?.name;
+  if (back === model) return;
+
+  refuseWhole(
+    out,
+    [...at, "agent", "model"],
+    back === undefined ? NO_MODEL_STEP : OTHER_MODEL_STEP,
+  );
+}
+
 function knownHeader(out: Out, header: Trajectory, at: readonly FieldKey[]): void {
   refuseKeys(out, header, KNOWN.trajectory, at, NO_HOME);
   refuseNamespaces(out, header, at);
@@ -1196,6 +1246,7 @@ function knownHeader(out: Out, header: Trajectory, at: readonly FieldKey[]): voi
   refuseKeys(out, header.agent, KNOWN.agent, [...at, "agent"], NO_HOME);
   refuseNamespaces(out, header.agent, [...at, "agent"]);
   refuseVerbatim(out, header.agent, [...at, "agent"], READER_MARKS.none);
+  knownModel(out, header.agent.model, [...at, "agent", "model"]);
   for (const [index, environment] of (header.environments ?? []).entries()) {
     if (index > 0) {
       refuseField(out, [...at, "environments", index], ONE_ENVIRONMENT);
@@ -1337,6 +1388,7 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
   const { own, leaves } = stepRefusals(out, others, document, root, at, kept.names);
   out.push(...own.flat(), ...others, ...leaves);
   readBackRefusals(out, document, root, at, own, kept);
+  agentModelRefusal(out, document, root, at, kept.names);
   refuseDerived(out, document);
 
   return out;

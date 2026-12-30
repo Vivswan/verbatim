@@ -37,6 +37,7 @@ const SHAPES: readonly (readonly [prefix: string, kind: Kind, opening: string])[
   ["trajectory", "trajectory", "on a trajectory:"],
   ["agent", "agent", "on the agent:"],
   ["step.model", "model", "on a step's model:"],
+  ["agent.model", "model", "on the agent's model:"],
 ];
 
 /**
@@ -99,8 +100,9 @@ function refusedUnder(holder: string, carried: readonly string[]): string[] {
     .filter((leaf) => !carried.includes(leaf) && !OWN.includes(`${holder}.${leaf}`));
 }
 
-// A field under an object no table keeps a part of (the agent's model) is refused whole at the object, which the
-// page says in words under the object's shape, since no leaf of the object is a path the schema offers that shape.
+// A field under an object no table keeps a part of is refused whole at the object, which the page says in words
+// under the object's shape, since no leaf of the object is a path the schema offers that shape; none today, and an
+// object a table takes in part without a shape of its own fails here.
 function wholeObjects(): string[] {
   return atifPaths().flatMap(({ path }) => {
     if (shapeOf(path) !== undefined) return [];
@@ -176,6 +178,7 @@ function presentPaths(document: AtifTrajectory): Set<string> {
     document.trajectories.flatMap((entry) => [
       ...keysUnder("trajectory", entry.trajectory),
       ...keysUnder("agent", entry.trajectory.agent),
+      ...keysUnder("agent.model", entry.trajectory.agent.model),
       ...entry.steps.flatMap(stepPaths),
     ]),
   );

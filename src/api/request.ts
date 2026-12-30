@@ -308,7 +308,7 @@ function claimOf(settings: Settings): string | undefined {
 
 // The provider the written session names, which the live run resumes under: the trajectory's own where the plug-in
 // declares it, read on the document less what the writer's refusal names where a drop removes it (a store with no
-// place for the model's record loses `agent.model` whole), so the derive and the live turn read one profile.
+// place for a provider loses `agent.model.provider`), so the derive and the live turn read one profile.
 function writtenProvider(plugin: Plugin, settings: Settings): string | undefined {
   const trajectory = settings.session.trajectory;
   const target = { home: settings.home ?? "", workspace: settings.workspace ?? "" };

@@ -24,6 +24,7 @@ import {
   readTrajectory,
 } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { storedRecord } from "../../../../src/harnesses/antigravity/session/retained.ts";
+import { unsupportedFields } from "../../../../src/harnesses/antigravity/session/unsupported.ts";
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
@@ -40,11 +41,13 @@ import { STORE_CAP } from "../../../helpers/host/constants.ts";
 
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   CONVERSATION,
   FIXTURES,
   filledFor,
   fixtureDb,
+  fromAtifFixture,
   generatorRow,
   profileFixture,
   type RowModel,
@@ -274,9 +277,11 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
       ...document,
       trajectory: { ...document.trajectory, trajectories: [...list] },
     });
+    const { model: _lifted, ...agent } = trajectory.trajectory.agent;
     const nameless = withTrajectories([
       {
         ...trajectory,
+        trajectory: { ...trajectory.trajectory, agent },
         steps: trajectory.steps.map(({ model: _model, ...step }) => step),
       },
     ]);
@@ -307,6 +312,63 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
     expect(() =>
       deriveRequest(document, uncompacted, { type: "compact" }, placement, values),
     ).toThrow("no compaction request");
+  });
+});
+
+// The index of each message whose text carries a settings change block, and of the message carrying `text`.
+function placesOf(request: Request, text: string): { blocks: number[]; turn: number } {
+  const texts = (request.messages ?? []).map((message) =>
+    message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
+  );
+
+  return {
+    blocks: texts.flatMap((body, index) =>
+      body.includes("<USER_SETTINGS_CHANGE>") ? [index] : [],
+    ),
+    turn: texts.findIndex((body) => body.includes(text)),
+  };
+}
+
+// One trajectory file goes to every harness: a document naming its model on `agent.model` alone, as the other
+// harnesses' readers write it, derives under that name's profile, and under `--model` another. agy 1.6.5 announces
+// the model on the historical first user message alone for a conversation written from elsewhere, nothing on the
+// new turn (GAPS `model-switch`, the fenced measurement at that version); the recorded name stays on the written
+// model steps as history (write.test.ts).
+test("a document naming its model on agent.model alone derives under that name, and under --model another, announced on the historical first user message and not on the new turn", async () => {
+  const fixture = profileFixture();
+  const given = fromAtifFixture("text-turn.atif.jsonl");
+  const document = {
+    ...given,
+    trajectory: expectOnePass(unsupportedFields, given.trajectory, "text-turn").reduced,
+  };
+  const turn = { type: "user", text: "Say the word ready." } as const;
+  expect(modelOf(document.trajectory)).toBe("example-model");
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const recorded = filledFor(fixture, document, placement);
+    const other = filledFor(fixture, document, placement, { model: "other-model" });
+
+    const underRecorded = deriveRequest(
+      document,
+      recorded.profile,
+      turn,
+      placement,
+      recorded.values,
+    );
+    const underOther = deriveRequest(document, other.profile, turn, placement, other.values);
+
+    expect([recorded.values.model, underRecorded.model]).toEqual([
+      "example-model",
+      "example-model",
+    ]);
+    expect(settingsChanges(underRecorded)).toEqual(["None -> example-model"]);
+    expect([other.values.model, underOther.model]).toEqual(["other-model", "other-model"]);
+    expect(settingsChanges(underOther)).toEqual(["None -> other-model"]);
+    const historical = placesOf(underOther, "Say hello.");
+    const places = placesOf(underOther, turn.text);
+    expect(historical.turn).toBeGreaterThanOrEqual(0);
+    expect(places.turn).toBeGreaterThan(historical.turn);
+    expect(places.blocks).toEqual([historical.turn]);
   });
 });
 

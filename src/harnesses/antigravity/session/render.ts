@@ -32,7 +32,7 @@ import {
 } from "../harness/records.ts";
 import { GENERATOR_METADATA, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import { modelNameOf, stepNamesOf } from "./read.ts";
-import { readRowsOf, unchangedSinceRead } from "./retained.ts";
+import { readRowsOf, storedRecord, unchangedSinceRead } from "./retained.ts";
 import { blobToBase64, isoToTimestamp, ran, reasoningOf, tokensOf } from "./util.ts";
 
 // agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
@@ -436,6 +436,37 @@ function withModelName(record: StoredStep, name: string | undefined, names: Step
   return { ...record, payload: payload as unknown as StepPayload };
 }
 
+// A step a model call stands behind: one the writer renders anew (every rendered model step is a planner
+// response), or a planner response kept as read. A tool step read as a step of its own, or a step of a kind the
+// reader never renders, kept as read, is written back as agy's own record.
+function behindModelCall(step: Step, names: StepNames): boolean {
+  const record = storedRecord(step);
+  if (record === undefined || unchangedSinceRead(step, names) === undefined) return true;
+
+  return record.payload.type === STEP_TYPE.plannerResponse;
+}
+
+/**
+ * The model steps as the writer names them: each of the model's steps naming no model given the agent's name, the
+ * one a document from elsewhere carries on the agent alone; a step naming its own keeps it, and a kept step no
+ * model call stands behind stays agy's own. The reader lifts the last named back to the agent (read.ts
+ * `agentModelOf`).
+ */
+export function withAgentModel(
+  steps: readonly Step[],
+  model: string | undefined,
+  names: StepNames,
+): Step[] {
+  return steps.map((step) =>
+    model !== undefined &&
+    step.source === "agent" &&
+    step.model === undefined &&
+    behindModelCall(step, names)
+      ? { ...step, model: { name: model } }
+      : step,
+  );
+}
+
 // A step's records on their way to the store, from `row`: its read rows move to its written rows position for
 // position, into `rows`; the step's name is its own record's, and the records after it are its results, which
 // carry none.
@@ -459,14 +490,15 @@ function placed(
  * The stored steps a trajectory's steps become, the one placement the writer and the derive share: a step
  * unchanged since read (under the names the generator rows gave at read, `kept.names`) as its retained records,
  * any other rendered from the ATIF with the exemplar of its kind, each stamped with its place and the identity;
- * `kept.tables` with the generator rows renumbered to the written rows; and each step's own name stamped into its
- * record where those rows would not give it.
+ * `kept.tables` with the generator rows renumbered to the written rows; and each step's own name, or the agent's
+ * (`agentModel`) on a model step naming none, stamped into its record where those rows would not give it.
  */
 export function storedStepsOf(
   steps: readonly Step[],
   exemplarOf: ExemplarOf,
   identity: Identity,
   kept: KeptHeader,
+  agentModel: string | undefined,
 ): StoredSteps {
   const outgoing: Outgoing[] = [];
   const placed_: {
@@ -479,14 +511,17 @@ export function storedStepsOf(
   const userConfig = exemplarOf(KIND_OF_TYPE[STEP_TYPE.userInput])?.payload.user_input?.user_config;
   let checkpoints = 0;
   let lastCheckpointRow = 0;
-  for (const step of steps) {
+  const named = withAgentModel(steps, agentModel, kept.names);
+  for (const [index, step] of steps.entries()) {
     const place = { row: outgoing.length, ordinal: checkpoints, previousRow: lastCheckpointRow };
     const lastConfig = step.source === "user" && requests.length > 0 ? userConfig : undefined;
+    // Unchanged since read is judged on the step as given; its records then take the agent's name by the stamp.
     const retained = unchangedSinceRead(step, kept.names);
+    const own = named[index] as Step;
     const records =
       retained ??
-      renderedBuilt(step, requests, place, lastConfig).map((built) => rendered(built, exemplarOf));
-    outgoing.push(...placed(step, records, place.row, rows));
+      renderedBuilt(own, requests, place, lastConfig).map((built) => rendered(built, exemplarOf));
+    outgoing.push(...placed(own, records, place.row, rows));
     placed_.push({ first: place.row, count: records.length, retained });
     if (step.source === "user") requests.push(textOf(step.content));
     if (step.compaction !== undefined) {

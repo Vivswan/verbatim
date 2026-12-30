@@ -534,7 +534,7 @@ test.each([
 });
 
 // Two gateway configurations agy does not recognize may share one stored enum; the rows tell their steps apart, so
-// each keeps its own name and the trajectory's model (`modelOf`, the last named step) is the one switched to.
+// each keeps its own name, and the agent's model, lifted from the last model step, is the one switched to.
 test("two gateway names under one placeholder keep distinct names by row, the last the trajectory's model", async () => {
   const { trajectory } = await withScratch(async (dir) => {
     const path = join(dir, "two-names.db");
@@ -547,6 +547,7 @@ test("two gateway names under one placeholder keep distinct names by row, the la
     steps.find((step) => storedRecord(step)?.columns.idx === idx)?.model?.name;
 
   expect([nameAt(1), nameAt(9), nameAt(10)]).toEqual(["probe-model", "probe-model", "other-model"]);
+  expect(trajectory.trajectories[0]?.trajectory.agent.model).toEqual({ name: "other-model" });
   expect(modelOf(trajectory)).toBe("other-model");
 });
 

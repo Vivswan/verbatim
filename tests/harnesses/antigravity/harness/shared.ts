@@ -1,12 +1,13 @@
 // Shared by the antigravity tests: the fixture paths, a scratch directory removed on every path, the fixture
-// database built into it, the profile filled as the derive is handed it, and the record extensions stripped from a
-// document so the ATIF fields can be compared on their own.
-import { mkdtempDisposableSync } from "node:fs";
+// database built into it, a hand-authored ATIF fixture parsed, the profile filled as the derive is handed it, and
+// the record extensions stripped from a document so the ATIF fields can be compared on their own.
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modelOf } from "../../../../src/atif/document/model.ts";
 import type { AtifTrajectory, Extensible } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type {
   Conversation,
@@ -44,6 +45,13 @@ export function fixtureDb(dir: string): string {
   buildFixture(CONVERSATION, path);
 
   return path;
+}
+
+/** A hand-authored ATIF fixture under tests/fixtures/atif, parsed, with no blobs. */
+export function fromAtifFixture(name: string): SessionDocument {
+  const text = readFileSync(join(import.meta.dir, "../../../fixtures/atif", name), "utf8");
+
+  return { trajectory: parseAtifV2(text).document, blobs: new Map() };
 }
 
 /** The hand-authored profile fixture, its prompt, tools, and compaction instruction text written by hand, under the current probe digest so it reads as current. */
