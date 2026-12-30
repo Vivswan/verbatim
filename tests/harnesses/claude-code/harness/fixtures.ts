@@ -70,6 +70,11 @@ export const LISTING_ATTACHMENTS: readonly JsonObject[] = [
   { type: "remote_session_change", url: null, ...PROFILE_ATTRIBUTION_LINES },
 ];
 
+/** The row the harness keeps of the attribution it sent, the last of `LISTING_ATTACHMENTS`, so a resume under the fixture profile announces no attribution. */
+export const ATTRIBUTION_ATTACHMENT = LISTING_ATTACHMENTS[
+  LISTING_ATTACHMENTS.length - 1
+] as JsonObject;
+
 /** The example subagent id the full fixture uses. */
 export const AGENT_ID = "aaaa000000000001";
 

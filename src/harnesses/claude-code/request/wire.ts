@@ -7,8 +7,10 @@
 // pieces bare or each in a reminder; under the reminders layout a turn's reminders of both sides form one list of
 // wrapped blocks before the row's text, with no newline among them, and one after a tool result rides inside that
 // result's content. A tool result holding tool references goes with the references the run has and the harness's
-// loaded text after the message's results, a reminder after it then a block of its own after the text. Each message
-// names the step it renders, and a block another step or the derive holds names that step and part.
+// loaded text after the message's results, a reminder after it then a block of its own after the text. A tool result
+// the harness's own run left pending under an uncommitted max-turns stop takes the next turn into its message, the
+// turn's reminder rows inside the result's content. Each message names the step it renders, and a block another
+// step or the derive holds names that step and part.
 
 import { constants } from "node:buffer";
 import { partition } from "es-toolkit";
@@ -82,6 +84,11 @@ const TOOL_REFERENCE = "tool_reference";
 const TOOL_LOADED = "Tool loaded.";
 const REFERENCES_REMOVED = "[Tool references removed - tools no longer available]";
 const TOOL_LOADED_ORIGIN: Origin = { from: "injected", kind: "tool-loaded" };
+// The row the harness writes when its `-p` run hits its turn limit, and the flag that tells an exit it committed
+// from one it did not: under the latter the results before the row never went out, so the resume joins the next
+// turn to their message with no response of its own between (GAPS `max-turns-stop`).
+const MAX_TURNS_KIND = "max_turns_reached";
+const EXIT_COMMITTED = "exitCommitted";
 
 /**
  * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it bare in a
@@ -127,9 +134,13 @@ export interface ComposedMessage extends WireMessage {
   readonly blockOrigins: readonly (Origin | undefined)[];
 }
 
-/** One reminder row the harness attaches to a turn: the fragments it renders, on the side the row would name, each naming the kind the derive put in. */
+/**
+ * One reminder the harness attaches to a turn: the fragments it renders, each naming the kind the derive put in,
+ * and where the harness puts them: a row of its own on the user or the system side, or `prompt`, a block of the
+ * turn's own message (the attribution, the probe's other reminders), which never folds into a pending result.
+ */
 export interface TurnAttachment {
-  readonly side: "user" | "system";
+  readonly side: Exclude<PieceSide, null>;
   readonly blocks: readonly Block[];
   readonly origins: readonly Origin[];
 }
@@ -141,12 +152,15 @@ export interface TurnItems {
   readonly attachments: readonly TurnAttachment[];
 }
 
+/** Where a piece goes: the user or the system side, `prompt` for a block of the turn's own message, `null` for one the harness does not send. */
+type PieceSide = RenderedRole | "prompt";
+
 /** One piece of the conversation in chain order: a row's message, an attachment, or a response. */
 interface Item {
   readonly kind: "user" | "results" | "assistant" | "attachment";
 
-  /** An attachment's side; `null` for one the harness did not send. */
-  readonly side: RenderedRole;
+  /** An attachment's side, `prompt` for a block of the turn's own message, `null` for one the harness did not send. */
+  readonly side: PieceSide;
   readonly blocks: readonly Block[];
 
   /** What the piece renders, the message's origin where the piece owns the message it ends up in. */
@@ -173,6 +187,9 @@ interface Item {
 
   /** A turn read from the blocks after a result row's results, which a boundary keeps or leaves behind with the result. */
   readonly tail: boolean;
+
+  /** An uncommitted max-turns stop row, under which the results before it never went out. */
+  readonly stop: boolean;
 }
 
 /** One message as the harness normalized it, with the rows behind it. */
@@ -180,6 +197,12 @@ interface Composed {
   readonly message: ComposedMessage;
   readonly rows: ReadonlySet<string>;
   readonly owner: boolean;
+
+  /** How many of the message's leading blocks are reminder rows' texts, which the harness folds into a tool result they join; a row's message, the turn's, a block of the turn's own, and a reminder carrying more than text never fold. */
+  readonly folds: number;
+
+  /** Whether the seam newline a text put on the last of those blocks is there, which a fold takes back with them. */
+  readonly seamedPrefix: boolean;
 
   /** Whether the message opens with a piece that takes the seam newline from a text before it: a row's text or the turn's, never a reminder. */
   readonly seamed: boolean;
@@ -246,23 +269,25 @@ function mergedOrigin(origin: Origin, blocks: readonly Block[]): Origin {
   return origin.from === "action" ? responseOrigin(origin.step, blocks) : origin;
 }
 
-// Two user contents meet with a newline on the earlier side where text touches text, so neither's opening changes.
+// Whether two user contents meet text to text, where the seam newline goes on the earlier side.
+function meetAsText(a: readonly Originated[], b: readonly Originated[]): boolean {
+  const last = a.at(-1);
+
+  return (
+    last?.block.type === TEXT && b[0]?.block.type === TEXT && typeof last.block.text === "string"
+  );
+}
+
+// Two user contents joined with the seam newline on the earlier side, so neither's opening changes.
 function joinedAtSeam(a: readonly Originated[], b: readonly Originated[]): Originated[] {
   const last = a.at(-1);
-  const first = b[0];
-  if (
-    last?.block.type === TEXT &&
-    first?.block.type === TEXT &&
-    typeof last.block.text === "string"
-  ) {
-    return [
-      ...a.slice(0, -1),
-      { ...last, block: { ...last.block, text: `${last.block.text}\n` } },
-      ...b,
-    ];
-  }
+  if (last === undefined) return [...b];
 
-  return [...a, ...b];
+  return [
+    ...a.slice(0, -1),
+    { ...last, block: { ...last.block, text: `${last.block.text}\n` } },
+    ...b,
+  ];
 }
 
 // Tool results go first in a user message, as the API wants them right after their calls.
@@ -276,6 +301,16 @@ function callsLast(blocks: readonly Block[]): Block[] {
   return partition(blocks, (block) => block.type !== TOOL_USE).flat();
 }
 
+// A reminder row's piece of texts alone, which the harness folds into a tool result it joins; a block of the turn's
+// own message, and a reminder carrying an image, merge as blocks (the latter unmeasured, kept as before).
+function isFoldable(item: Item): boolean {
+  return (
+    item.kind === "attachment" &&
+    item.side !== "prompt" &&
+    item.blocks.every((block) => block.type === TEXT && typeof block.text === "string")
+  );
+}
+
 // The message `b` merged onto `a`, as the harness merges two adjacent user messages: the first row of the two
 // names the message, the other's blocks name their own origin, the tool results go first, and with `seam` a
 // newline joins two texts where they touch. The harness adds that newline only where a row's text, or the turn's,
@@ -287,9 +322,15 @@ function mergedUser(a: Composed, b: Composed, seam: boolean): Composed {
     originated(item.message).map((entry) =>
       item === named ? entry : { ...entry, origin: entry.origin ?? item.message.origin },
     );
-  const met = seam ? joinedAtSeam(blocksOf(a), blocksOf(b)) : [...blocksOf(a), ...blocksOf(b)];
+  const seamed = seam && meetAsText(blocksOf(a), blocksOf(b));
+  const met = seamed ? joinedAtSeam(blocksOf(a), blocksOf(b)) : [...blocksOf(a), ...blocksOf(b)];
   const blocks = hoisted(met);
   const content = blocks.map((entry) => entry.block);
+  // The foldable prefix grows while `a` is reminder rows alone; a seam put on its last block then is the fold's to
+  // take back, one `b` carries stays `b`'s.
+  const whole = a.folds === a.message.content.length;
+  let seamedPrefix = a.seamedPrefix;
+  if (whole) seamedPrefix = b.folds === 0 ? seamed : b.seamedPrefix;
 
   return {
     message: {
@@ -300,6 +341,8 @@ function mergedUser(a: Composed, b: Composed, seam: boolean): Composed {
     },
     rows: new Set([...a.rows, ...b.rows]),
     owner: a.owner || b.owner,
+    folds: whole ? a.folds + b.folds : a.folds,
+    seamedPrefix,
     seamed: a.seamed,
     tailReference: b.tailReference,
   };
@@ -310,6 +353,8 @@ function composedOf(item: Item, role: WireMessage["role"]): Composed {
     message: { role, content: item.blocks, origin: item.origin, blockOrigins: item.blockOrigins },
     rows: new Set(item.rows),
     owner: item.owner,
+    folds: isFoldable(item) ? item.blocks.length : 0,
+    seamedPrefix: false,
     seamed: item.kind !== "attachment",
     tailReference: item.reference,
   };
@@ -342,16 +387,23 @@ function wrappedBlock(block: Block): Block {
     : block;
 }
 
-// A system-side piece, its blocks already wrapped, folded into the tool result it follows, as the reminders layout
-// sends a budget reminder: its text after a blank line at the end of the last result's content, the content's
-// trailing whitespace gone; a result with block content takes a text block.
-function foldedIntoResult(last: Composed, item: Item): Composed {
+// The piece's leading reminder texts, already wrapped, folded into the tool result it joins, as the harness sends a
+// budget reminder under the reminders layout and a turn's rows joining a pending result under either (GAPS
+// `max-turns-stop`): each after a blank line at the end of the last result's content, the content's trailing
+// whitespace gone; a result with block content takes a text block. What follows them (the turn's own blocks) merges
+// after the result as blocks, where no text precedes it to take a seam newline.
+function foldedIntoResult(last: Composed, piece: Composed): Composed {
   const blocks = originated(last.message);
   const result = blocks.at(-1);
   if (result === undefined) return last;
-  const text = joined(
-    item.blocks.flatMap((block) => (typeof block.text === "string" ? [block.text] : [])),
-  );
+  const texts = piece.message.content
+    .slice(0, piece.folds)
+    .flatMap((block) => (typeof block.text === "string" ? [block.text] : []));
+  // The seam newline the turn's text put on the last reminder before it goes with the fold: the text then follows
+  // the result, which takes none (measured under fable with the notice alone before the text).
+  const seam = texts.at(-1);
+  if (piece.seamedPrefix && seam !== undefined) texts[texts.length - 1] = seam.slice(0, -1);
+  const text = joined(texts);
   const content = result.block.content;
   const folded: Block =
     typeof content === "string"
@@ -361,16 +413,40 @@ function foldedIntoResult(last: Composed, item: Item): Composed {
           content: [...((content ?? []) as Block[]), { type: TEXT, text }] as unknown as JsonValue,
         };
   const kept = [...blocks.slice(0, -1), { ...result, block: folded }];
-
-  return {
+  const whole: Composed = {
     ...last,
     message: {
       ...last.message,
       content: kept.map((entry) => entry.block),
       blockOrigins: kept.map((entry) => entry.origin),
     },
-    rows: new Set([...last.rows, ...item.rows]),
+    rows: new Set([...last.rows, ...piece.rows]),
   };
+  if (piece.folds === piece.message.content.length) return whole;
+
+  const rest: Composed = {
+    ...piece,
+    message: {
+      ...piece.message,
+      content: piece.message.content.slice(piece.folds),
+      blockOrigins: piece.message.blockOrigins.slice(piece.folds),
+    },
+    folds: 0,
+    seamedPrefix: false,
+  };
+
+  return mergedUser(whole, rest, false);
+}
+
+// A user piece joined to the user message before it: one opening with reminder rows onto a message ending in a
+// tool result puts them inside that result's content; anything else merges as blocks, with the seam newline where
+// `seam`.
+function joinedUser(last: Composed, piece: Composed, seam: boolean): Composed {
+  if (piece.folds > 0 && last.message.content.at(-1)?.type === TOOL_RESULT) {
+    return foldedIntoResult(last, piece);
+  }
+
+  return mergedUser(last, piece, seam);
 }
 
 // A piece as the reminders layout sends it: a system-side reminder's blocks wrapped, anything else as it is.
@@ -380,20 +456,10 @@ function asReminderPiece(item: Item): Item {
     : item;
 }
 
-// How a piece joins the user message before it under the reminders layout: a reminder of either side as blocks
-// with no newline, a system-side one after a tool result inside that result, after a result's loaded text a block of
-// its own (the budget under sonnet-4-5), a row's text with the newline at the seam.
-function joinedAsReminder(last: Composed, piece: Item): Composed {
-  if (piece.kind !== "attachment") return mergedUser(last, composedOf(piece, "user"), true);
-  if (piece.side === "system" && last.message.content.at(-1)?.type === TOOL_RESULT) {
-    return foldedIntoResult(last, piece);
-  }
-
-  return mergedUser(last, composedOf(piece, "user"), false);
-}
-
-// The walk under the reminders layout: every piece but a response joins the user message before it, and a
-// response stands on its own.
+// The walk under the reminders layout: every piece but a response joins the user message before it (a reminder of
+// either side as blocks with no newline, after a tool result inside that result, after a result's loaded text a
+// block of its own, the budget under sonnet-4-5; a row's text with the newline at the seam), and a response stands
+// on its own.
 function walkedAsReminders(items: readonly Item[]): Composed[] {
   const out: Composed[] = [];
   for (const item of items) {
@@ -406,7 +472,7 @@ function walkedAsReminders(items: readonly Item[]): Composed[] {
       continue;
     }
 
-    out[out.length - 1] = joinedAsReminder(last, piece);
+    out[out.length - 1] = joinedUser(last, composedOf(piece, "user"), piece.kind !== "attachment");
   }
 
   return out;
@@ -433,7 +499,7 @@ function walked(items: readonly Item[]): Composed[] {
     const last = out.at(-1);
     if (role === "user" && last?.message.role === "user") {
       const seam = item.kind !== "attachment" || (item.reference && last.tailReference);
-      out[out.length - 1] = mergedUser(last, composedOf(item, role), seam);
+      out[out.length - 1] = joinedUser(last, composedOf(item, role), seam);
       continue;
     }
 
@@ -454,7 +520,7 @@ function collapsed(walk: readonly Composed[], wrapped: boolean): Composed[] {
   const close = (): void => {
     const [firstUser, ...otherUsers] = users;
     if (firstUser !== undefined) {
-      out.push(otherUsers.reduce((whole, item) => mergedUser(whole, item, item.seamed), firstUser));
+      out.push(otherUsers.reduce((whole, item) => joinedUser(whole, item, item.seamed), firstUser));
     }
     const [firstSystem] = systems;
     if (firstSystem !== undefined) {
@@ -473,6 +539,8 @@ function collapsed(walk: readonly Composed[], wrapped: boolean): Composed[] {
         },
         rows: new Set(systems.flatMap((item) => [...item.rows])),
         owner: true,
+        folds: 0,
+        seamedPrefix: false,
         seamed: false,
         tailReference: false,
       });
@@ -638,6 +706,15 @@ function attachmentKindOf(step: Step): unknown {
   return attachmentOf(step)?.type;
 }
 
+// The harness's stop row with its exit not committed, measured in the fence at 2.1.353 under fable, sonnet-5-5,
+// and sonnet-4-5: the results before it never went out, and the resume joins the next turn to their message; with
+// the exit committed the row changes nothing, and the results draw the harness's own response.
+function isUncommittedStop(step: Step): boolean {
+  const attachment = attachmentOf(step);
+
+  return attachment?.type === MAX_TURNS_KIND && attachment[EXIT_COMMITTED] === false;
+}
+
 /** What a row the harness renders at request time sends: its blocks, on the side they go. */
 interface RenderedAtRequest {
   readonly side: Exclude<RenderedRole, null>;
@@ -709,13 +786,24 @@ class Composer {
   // Whether the history's tail awaits a response: the last row that sends as a user message after the last
   // response row decides, as the merged message's last row does (mergedUser): a person's prompt or a tool result
   // awaits one, the harness's own text does not. The harness's own response row counts as a response though an
-  // API error's sends nothing.
+  // API error's sends nothing. A tool result under an uncommitted stop row awaits none: the harness never sent it,
+  // so the turn joins its message.
   get #awaited(): boolean {
     const items = paired(this.#items);
     const response = items.findLastIndex((item) => item.kind === "assistant");
     const last = items.slice(response + 1).findLast((item) => item.owner && !sendsNothing(item));
 
-    return last?.awaited ?? false;
+    return (last?.awaited ?? false) && !this.#stopped();
+  }
+
+  // Whether the conversation's pieces end in a results piece and then an uncommitted stop row, the rows the harness
+  // keeps unrendered between them aside (the budget it persisted after the result); a stop after a response, or
+  // one a row of the conversation follows, is not that shape (GAPS `max-turns-stop`).
+  #stopped(): boolean {
+    const pieces = this.#items.filter((item) => item.kind !== "attachment" || item.stop);
+    const [previous, last] = pieces.slice(-2);
+
+    return last?.stop === true && previous?.kind === "results";
   }
 
   /** What the steps compose, with `turn` added as the harness adds it: the messages, every message seen on the way, whether the history's tail awaited a response, and the first message's text. */
@@ -750,6 +838,7 @@ class Composer {
         called: false,
         reference: false,
         tail: false,
+        stop: false,
       }),
     );
     const text: Item = {
@@ -765,6 +854,7 @@ class Composer {
       called: false,
       reference: false,
       tail: false,
+      stop: false,
     };
     const response: Item[] =
       awaited && turn.kind === "user"
@@ -782,6 +872,7 @@ class Composer {
               called: false,
               reference: false,
               tail: false,
+              stop: false,
             },
           ]
         : [];
@@ -830,6 +921,7 @@ class Composer {
       called: false,
       reference: kind === "attachment" && attachmentKindOf(step) === FILE_REFERENCE_KIND,
       tail: kind === "user" && tailOf(step) !== undefined,
+      stop: false,
     };
   }
 
@@ -861,13 +953,15 @@ class Composer {
       called: false,
       reference: false,
       tail: false,
+      stop: false,
     });
   }
 
   // A system step sent as a user message is a meta row (what a step from elsewhere becomes) or a compaction
   // summary, neither of which the harness's resume answers, and a meta row is never the conversation's first
   // message; a reminder is an attachment on its row's side, a row the harness renders at request time on the
-  // side it renders them with the blocks it renders; the harness's own response row goes as a response of its own.
+  // side it renders them with the blocks it renders, and an uncommitted stop row a piece that sends nothing and
+  // marks the results before it pending; the harness's own response row goes as a response of its own.
   #addSystem(step: Step, stepId: number): void {
     if (turnKindOf(step) === SYNTHETIC_KIND) {
       this.#addSynthetic(step, stepId);
@@ -879,6 +973,13 @@ class Composer {
     const content = step.content ?? [];
     const placement = placementOf(step);
     if (content.length === 0 && notice === undefined) {
+      if (isUncommittedStop(step)) {
+        this.#items.push({
+          ...this.#item("attachment", null, step, stepId, false, []),
+          stop: true,
+        });
+        return;
+      }
       const rendered = renderedAtRequest(step);
       if (rendered !== undefined) {
         this.#items.push({

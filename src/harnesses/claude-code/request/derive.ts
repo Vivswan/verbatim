@@ -717,7 +717,8 @@ function injected(kind: string): Injected {
   return { from: "injected", kind };
 }
 
-// One attachment row per block, as the harness writes each piece and each probe reminder as a row of its own.
+// One attachment per block, as the harness writes each piece and each probe reminder as a row of its own; the
+// probe's reminders before its text are blocks of the turn's own message (`prompt`), which never fold into a result.
 function rowsOn(
   side: TurnAttachment["side"],
   blocks: readonly Block[],
@@ -1037,7 +1038,7 @@ function openingAttachments(
       ...changed.files,
       ...changed.date,
       ...(announced?.attribution === true && attribution !== undefined
-        ? rowsOn("user", [attribution], REMINDER_KIND)
+        ? rowsOn("prompt", [attribution], REMINDER_KIND)
         : []),
     ];
   }
@@ -1050,7 +1051,7 @@ function openingAttachments(
       [memoryText(placement), MEMORY_KIND],
     ]),
     ...rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND),
-    ...rowsOn("user", otherReminders(opening), REMINDER_KIND),
+    ...rowsOn("prompt", otherReminders(opening), REMINDER_KIND),
   ];
 }
 

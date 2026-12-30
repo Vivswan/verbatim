@@ -52,11 +52,15 @@ import {
 import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-import type { Request } from "../../../../src/request/records.ts";
+
+import type { Message, Request } from "../../../../src/request/records.ts";
+import { bareText } from "../../../../src/request/util.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
+
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
+  ATTRIBUTION_ATTACHMENT,
   attachmentStep,
   beforeCompaction,
   CARRIED_ROWS,
@@ -1651,7 +1655,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
     attachments: [
       attachment("system", PIECES.budget),
       attachment("system", PIECES.date),
-      attachment("user", wrapped(PIECES.attribution)),
+      attachment("prompt", wrapped(PIECES.attribution)),
     ],
   });
 
@@ -2903,4 +2907,264 @@ test("the session's effort follows the written file's last perTurnEffort, a row 
     expect(bodyEffortOf(derived)).toBe("high");
     expect(await writtenEffort(document, atMedium, join(scratch, "written"))).toBe("high");
   });
+});
+
+// The turn after a max-turns stop (GAPS `max-turns-stop`), measured in the fence at 2.1.353 on hand-authored
+// sessions: the harness's own `-p` run that hit its limit leaves the last tool result pending under a
+// `max_turns_reached` row, and the resume joins the new turn to that result's message instead of answering it.
+const AFTER_STOP_TURN = { type: "user", text: "And now?" } as const;
+const NO_RESPONSE = "No response requested.";
+const REREAD_OPENING =
+  /^<system-reminder>\nInstruction files were re-read when this session started\./;
+const ATTRIBUTION_OPENING = /^<system-reminder>\nAttribution for git commits/;
+
+// The budget the harness persisted after the result, told from the profile's full one by its count.
+const STORED_BUDGET = "<total_tokens>14990000 tokens left</total_tokens>";
+
+// The stop row as the harness writes it when its `-p` run hits the limit with a tool result pending: the exit not
+// committed, the count past the limit.
+const UNCOMMITTED_STOP = {
+  type: "max_turns_reached",
+  maxTurns: 4,
+  turnCount: 5,
+  exitCommitted: false,
+} as const;
+
+// The two days a resume may fall on: the one the session's date row records (no date line), and a later one.
+const RESUME_DAYS: readonly SlotValues[] = [{ date: FULL_SLOTS.date }, {}];
+
+// A reminder row the harness rendered on the user's side with a picture beside its text.
+const MIXED_NOTE = wrapped("A note with a picture.");
+const MIXED_ROW: Step = {
+  source: "system",
+  content: [{ type: "text", text: MIXED_NOTE }, PNG_PART],
+  extensions: kept({
+    type: "attachment",
+    uuid: "mixed-row",
+    attachment: { type: "example_note" },
+    renderedRole: "user",
+    rendered: [
+      {
+        content: [
+          { type: "text", text: MIXED_NOTE },
+          {
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: PNG.toString("base64") },
+          },
+        ],
+      },
+    ],
+  } as unknown as StoreRow),
+};
+
+const ATTRIBUTION_ROW = attachmentStep("attribution-row", ATTRIBUTION_ATTACHMENT);
+
+/** Where the authored rows go: `opening` after the session's date row, `between` after the pending result. */
+interface PendingRows {
+  readonly opening?: readonly Step[];
+  readonly between?: readonly Step[];
+}
+
+// The full fixture cut after the step whose call and result end the first turn, the authored rows at their places,
+// then the harness's rows after a result at a stop: the persisted budget, and the stop row.
+async function pendingDocument(
+  stop: JsonObject | undefined,
+  through = 7,
+  { opening = [], between = [] }: PendingRows = {},
+): Promise<SessionDocument> {
+  const document = await readSession(FULL_SESSION);
+  const steps = document.trajectory.trajectories[0]?.steps.slice(0, through) ?? [];
+  const budget = attachmentStep(
+    "budget-row",
+    { type: "total_tokens_reminder", text: STORED_BUDGET },
+    STORED_BUDGET,
+    "system",
+  );
+
+  return withSteps(document, [
+    ...steps.slice(0, 5),
+    ...opening,
+    ...steps.slice(5),
+    ...between,
+    budget,
+    ...(stop === undefined ? [] : [attachmentStep("stop-row", stop)]),
+  ]);
+}
+
+function afterStop(
+  document: SessionDocument,
+  profile: Profile,
+  scratch: string,
+  fixed: SlotValues = {},
+): Request {
+  const { placement } = placementsUnder(scratch);
+
+  return deriveRequest(
+    document,
+    profile,
+    AFTER_STOP_TURN,
+    placement,
+    fixtureValues(placement, fixed),
+  );
+}
+
+// The content of the tool result a message opens with, where it is one bare text: the form the harness sends a
+// string result in, folded or not.
+function resultContent(message: Message | undefined): string | undefined {
+  const [first] = message?.parts ?? [];
+
+  return first?.type === "tool_result" ? bareText(first.parts ?? []) : undefined;
+}
+
+// The re-read notice stands because the scratch placement lacks the session's CLAUDE.md. On the recorded day no date
+// line parts the notice from the attribution and the text, so the three reach the result as one message.
+test("a pending tool result under an uncommitted max-turns stop takes the new turn into its message: no synthetic response, the reminder rows folded into the result, the attribution and the text as blocks, on the recorded day and a later one", async () => {
+  const document = await pendingDocument(UNCOMMITTED_STOP);
+  const withAttribution = await pendingDocument(UNCOMMITTED_STOP, 7, {
+    opening: [ATTRIBUTION_ROW],
+  });
+  await withScratch((scratch) => {
+    for (const day of RESUME_DAYS) {
+      const later = day.date === undefined;
+      const systemTurns = afterStop(
+        document,
+        systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]),
+        scratch,
+        day,
+      );
+      expect(JSON.stringify(systemTurns.messages)).not.toContain(NO_RESPONSE);
+      expect(wireRoles(systemTurns).slice(-3)).toEqual(["assistant", "user", "system"]);
+      const joined = systemTurns.messages?.at(-2);
+      expect(joined?.parts.map((part) => part.type)).toEqual(["tool_result", "text", "text"]);
+      const content = resultContent(joined) ?? "";
+      expect(content).toStartWith(
+        "1\tprobe notes\n2\n\n<system-reminder>\nInstruction files were re-read",
+      );
+      expect(content).toEndWith("</system-reminder>");
+      expect(content.split("<system-reminder>")).toHaveLength(2);
+      expect(texts(joined)).toEqual([expect.stringMatching(ATTRIBUTION_OPENING), "And now?"]);
+      expect(texts(joined)[0]).toEndWith("</system-reminder>\n");
+      const systemTurn = texts(systemTurns.messages?.at(-1))[0] ?? "";
+      expect(systemTurn).toStartWith(`${STORED_BUDGET}\n\n`);
+      expect(systemTurn).toContain(PIECES.budget);
+      expect(systemTurn.includes("The date has changed")).toBe(later);
+
+      const reminders = afterStop(document, remindersProfile("claude-sonnet-4-5"), scratch, day);
+      expect(JSON.stringify(reminders.messages)).not.toContain(NO_RESPONSE);
+      expect(wireRoles(reminders).slice(-2)).toEqual(["assistant", "user"]);
+      const folded = reminders.messages?.at(-1);
+      const pieces = resultContent(folded)?.split("\n\n<system-reminder>\n") ?? [];
+      expect(pieces[0]).toBe("1\tprobe notes\n2");
+      expect(pieces.slice(1).map((piece) => piece.split("\n")[0])).toEqual([
+        STORED_BUDGET,
+        ...[...CONTEXT_PIECES, PIECES.budget].map((piece) => piece.split("\n")[0]),
+        "Instruction files were re-read when this session started.",
+        ...(later ? [expect.stringMatching(/^The date has changed\. Today's date is now /)] : []),
+      ]);
+      expect(texts(folded)).toEqual([expect.stringMatching(ATTRIBUTION_OPENING), "And now?"]);
+
+      // With the attribution on file nothing but the notice stands between the result and the text: the notice
+      // folds without the seam newline the text would have put on it, and the text follows the result (measured
+      // under fable on the recorded day).
+      const quiet = afterStop(
+        withAttribution,
+        systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]),
+        scratch,
+        day,
+      );
+      const plain = quiet.messages?.at(-2);
+      expect(plain?.parts.map((part) => part.type)).toEqual(["tool_result", "text"]);
+      expect(resultContent(plain)).toBe(content);
+      expect(texts(plain)).toEqual(["And now?"]);
+    }
+  });
+});
+
+// The controls: a committed stop, or none, draws the harness's own response before the turn (GAPS
+// `dangling-user-turn`), the notice then a block of the turn's message; a stop after a response changes nothing;
+// a reminder row with a picture after the result merges as blocks (unmeasured, kept as before) and nothing folds
+// past it.
+test("a committed stop, no stop, or a stop after a response: the pending result is answered as before, and a response's turn is unchanged; a reminder with a picture after the result keeps its blocks", async () => {
+  const committed = await pendingDocument({ ...UNCOMMITTED_STOP, exitCommitted: true });
+  const bare = await pendingDocument(undefined);
+  const afterResponse = await pendingDocument(UNCOMMITTED_STOP, 8);
+  const mixed = {
+    ...(await pendingDocument(UNCOMMITTED_STOP, 7, { between: [MIXED_ROW] })),
+    blobs: PNG_BLOBS,
+  };
+  const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
+  const turnBlocks = [
+    expect.stringMatching(REREAD_OPENING),
+    expect.stringMatching(ATTRIBUTION_OPENING),
+    "And now?",
+  ];
+  await withScratch((scratch) => {
+    for (const document of [committed, bare]) {
+      const request = afterStop(document, profile, scratch);
+      expect(wireRoles(request).slice(-5)).toEqual([
+        "user",
+        "system",
+        "assistant",
+        "user",
+        "system",
+      ]);
+      expect(texts(request.messages?.at(-3))).toEqual([NO_RESPONSE]);
+      expect(resultContent(request.messages?.at(-5))).toBe("1\tprobe notes\n2\t");
+      expect(texts(request.messages?.at(-4))).toEqual([STORED_BUDGET]);
+      expect(texts(request.messages?.at(-2))).toEqual(turnBlocks);
+    }
+
+    const answered = afterStop(afterResponse, profile, scratch);
+    expect(JSON.stringify(answered.messages)).not.toContain(NO_RESPONSE);
+    expect(wireRoles(answered).slice(-3)).toEqual(["assistant", "user", "system"]);
+    expect(texts(answered.messages?.at(-2))).toEqual(turnBlocks);
+    expect(texts(answered.messages?.at(-1))[0]).toStartWith(`${STORED_BUDGET}\n\n`);
+
+    const pictured = afterStop(mixed, profile, scratch);
+    expect(JSON.stringify(pictured.messages)).not.toContain(NO_RESPONSE);
+    const joined = pictured.messages?.at(-2);
+    expect(joined?.parts.map((part) => part.type)).toEqual([
+      "tool_result",
+      "text",
+      "image",
+      "text",
+      "text",
+      "text",
+    ]);
+    expect(resultContent(joined)).toBe("1\tprobe notes\n2\t");
+    expect(texts(joined)).toEqual([MIXED_NOTE, ...turnBlocks]);
+  });
+});
+
+// The seam newline is the one the merge put on the reminder before the text, and only that one goes with the fold:
+// a reminder whose own text ends in a newline keeps it when the block after it is the turn's own (no seam between
+// them) and the fold takes the reminder into the result.
+test("a reminder ending in its own newline folds whole beside a prompt block: the fold takes back the seam the merge added, never the reminder's own newline", async () => {
+  const document = await pendingDocument(UNCOMMITTED_STOP);
+  const note = "<system-reminder>\nA note.\n</system-reminder>\n";
+  const attachment = (side: TurnAttachment["side"], text: string): TurnAttachment => ({
+    side,
+    blocks: [textBlock(text) as Block],
+    origins: [{ from: "injected", kind: "reminder" }],
+  });
+  const turnOf = () => ({
+    kind: "user" as const,
+    text: "And now?",
+    attachments: [attachment("user", note), attachment("prompt", wrapped(PIECES.attribution))],
+  });
+
+  const { messages } = composeMessages(
+    rootTrajectory(document.trajectory),
+    document.blobs,
+    "system-turns",
+    "all",
+    turnOf,
+  );
+  const joined = messages.at(-2);
+  expect(joined?.content.map((block) => block.type)).toEqual(["tool_result", "text", "text"]);
+  expect(joined?.content[0]?.content).toBe(`1\tprobe notes\n2\n\n${note}`);
+  expect(joined?.content.slice(1).map((block) => block.text)).toEqual([
+    `${wrapped(PIECES.attribution)}\n`,
+    "And now?",
+  ]);
 });

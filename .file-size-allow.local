@@ -1,0 +1,2 @@
+# Files over a cap, each with the reason a reader accepts; an entry whose file is under every cap is stale.
+tests/harnesses/claude-code/request/derive.test.ts # holds every claude-code derive case while the request folder sits at the layout's eight-name cap; the tools cases move to request/tools.test.ts in #180, which removes this entry
