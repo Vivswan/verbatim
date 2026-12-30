@@ -58,7 +58,7 @@ import {
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
-import { mainFileRows } from "../session/write.ts";
+import { type FileRows, mainFileRows } from "../session/write.ts";
 import { responseBlocks } from "../store/parts.ts";
 import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/retained.ts";
 import { lastRowEffort } from "../store/rows.ts";
@@ -103,9 +103,12 @@ import {
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
   type DeferredListing,
+  type InlineResume,
   inlineResumeOf,
   loadedToolsOf,
   mcpRuleRefusal,
+  type ResumeTools,
+  refuseAdditionUnmeasured,
   refuseDenyUnmeasured,
   refuseDroppedLoaded,
   resolvedServer,
@@ -128,6 +131,8 @@ import {
   layoutOf,
   SYSTEM_ROLE,
   sinceCompaction,
+  TOOL_ADDITION,
+  TOOL_REFERENCE,
   type TurnAttachment,
   type TurnControls,
   type TurnItems,
@@ -179,6 +184,9 @@ const INSTRUCTIONS_ROW_KIND = "instructions";
 // The header the harness names the session in on every call (measured on 2.1.353 under every string built): the
 // derive puts the session's own id there, as it does in the billing metadata, where the probe's head carries it.
 const SESSION_HEADER = "x-claude-code-session-id";
+
+// The system turn's line before the names of the tools a resume adds, one per line in the string's order (Edit then Write under fable).
+const TOOL_ADDITION_OPENING = "The following tools just became available and are ready to use:";
 
 // The system-side pieces the harness opens a session with, by their openings: the context pieces, which it writes
 // at a session's first turn and again after a compaction of its own; the token budget, which some models draw with
@@ -304,7 +312,11 @@ interface SystemPiece {
   readonly text: string;
 }
 
-/** What a turn's items are composed from: the turn, how the harness meets it, the document and its main trajectory, the profile's bodies, the opening's pieces with the deferred listing the settings leave, the placement, and the settings read from it. */
+/**
+ * What a turn's items are composed from: the turn, how the harness meets it, the document and its main trajectory,
+ * the profile's bodies, the opening's pieces with the deferred listing the settings leave, the added own tools, the
+ * placement, and the settings read from it.
+ */
 interface TurnInputs {
   readonly turn: Turn;
   readonly situation: Situation;
@@ -314,6 +326,7 @@ interface TurnInputs {
   readonly exemplars: LiveRequests;
   readonly placement: Placement;
   readonly slots: SlotValues;
+  readonly added: readonly string[];
   readonly settings: RequestSettings;
 
   /** The probe's turn body as wire messages, read once for every reader, and the layout they show. */
@@ -351,7 +364,7 @@ interface Resumed {
 
 /**
  * The turn's own pieces beyond the body's: the task reminder's text where it is due, the deferred listing as the
- * settings leave it, the agents listing recomputed for the placement (read once after a compaction turn returns:
+ * settings leave it, the own tools the resume adds, the agents listing recomputed for the placement (read once after a compaction turn returns:
  * the withdrawal takes its types, an opening or an announcement its text), what the rows have not announced
  * (none at an opening, which sends everything), and what the changed placement does.
  */
@@ -359,6 +372,7 @@ interface TurnPieces {
   readonly task: string | undefined;
   readonly listing: readonly string[];
   readonly agents: AgentListing;
+  readonly added: readonly string[];
   readonly announced: Announced | undefined;
   readonly resumed: Resumed;
 
@@ -794,6 +808,17 @@ function asBlocks(pieces: readonly SystemPiece[]): Block[] {
   return pieces.map((piece) => ({ type: TEXT, text: piece.text }));
 }
 
+// The blocks announcing the own tools the resume adds (GAPS `tool-order`): the opening line with the names one per
+// line, then one `tool_addition` block per name, in the string's order (Edit before Write under fable).
+function additionBlocks(added: readonly string[]): Block[] {
+  if (added.length === 0) return [];
+
+  return [
+    { type: TEXT, text: [TOOL_ADDITION_OPENING, ...added].join("\n") },
+    ...added.map((name) => ({ type: TOOL_ADDITION, tool: { type: TOOL_REFERENCE, name } })),
+  ];
+}
+
 // The deferred-tools piece with the listing the settings leave (its heading line, then the names); any other piece
 // as it is.
 function withListedTools(piece: SystemPiece, listing: readonly string[]): SystemPiece {
@@ -986,13 +1011,15 @@ function contextPieces(
 // `resumed` adds the changed placement's pieces (GAPS `resume-announcements`): the environment update, or the
 // environment piece again with the worktree lines and the launch's directories, first of all; the re-read notice and the memory reminder
 // sent again where the files would go; the date line where the date goes.
+// `added` names the own tools the snapshot row lacks, announced after the context pieces and before the task
+// reminder (after the model piece under sonnet-5-5, before the budget under fable; `additionBlocks`).
 function openingAttachments(
   situation: Situation,
   pieces: readonly SystemPiece[],
   placement: Placement,
   turnPieces: TurnPieces,
 ): TurnAttachment[] {
-  const { task, announced, resumed, launch, reminders, gitStatus } = turnPieces;
+  const { task, added, announced, resumed, launch, reminders, gitStatus } = turnPieces;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
   const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
@@ -1011,11 +1038,12 @@ function openingAttachments(
       text: withLaunchLines(piece.text, launch),
     })),
   );
-  // The environment change, the context pieces, the task reminder, and the per-turn rows lead every turn's rows in
-  // that order.
+  // The environment change, the context pieces, the tool additions, the task reminder, and the per-turn rows lead
+  // every turn's rows in that order.
   const lead = [
     ...changed.environment,
     ...rowsOn("system", asBlocks(context), SYSTEM_TURN_KIND),
+    ...rowsOn("system", additionBlocks(added), SYSTEM_TURN_KIND),
     ...taskRows,
     ...perTurnRows,
   ];
@@ -1256,6 +1284,7 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
       task,
       listing: deferred.listing,
       agents,
+      added: inputs.added,
       announced,
       resumed: resumedOf(trajectory, situation, placement, inputs.slots, settings.directories),
       launch,
@@ -1514,6 +1543,56 @@ function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
   );
 }
 
+/** The resume's tools: the inline resume where the row turned tool search off, and the list with the own tools it adds. */
+interface ResumeInputs {
+  readonly inline: InlineResume | undefined;
+  readonly resume: ResumeTools;
+}
+
+// The tools the resume sends under the row, the tools the session loaded through ToolSearch, and the listing: a
+// dropped MCP tool the session loaded refuses (`refuseDroppedLoaded`), as does an own tool the row lacks on a
+// compaction turn or under another layout than the system turns (`refuseAdditionUnmeasured`).
+function resumeOf(
+  main: TrajectoryWithSteps,
+  tools: JsonValue | undefined,
+  snapshot: Snapshot | undefined,
+  deferred: DeferredListing,
+  turn: Turn,
+  layout: Layout,
+): ResumeInputs {
+  const loaded = loadedToolsOf(main);
+  refuseDroppedLoaded(snapshot, loaded);
+  const inline = inlineResumeOf(tools, snapshot);
+  const resume = toolListOf(tools, snapshot, inline, loaded, deferred);
+  refuseAdditionUnmeasured(resume.added, turn, layout);
+
+  return { inline, resume };
+}
+
+/** The body under the turn's effort, and the per-turn control the composer replays where the body carries one. */
+interface ShapedBody {
+  readonly shaped: JsonObject;
+  readonly controls: TurnControls | undefined;
+}
+
+// The body's own per-turn control follows the new turn's effort (a session at xhigh under the fence's high drew
+// xhigh there); the clone's stands where neither the session nor a settings file names one.
+function withOwnControl(
+  body: JsonObject,
+  written: FileRows,
+  settings: RequestSettings,
+): ShapedBody {
+  const control = turnControlOf(body);
+  const { efforts } = written;
+  const effort = effectiveEffort(settings, efforts, lastRowEffort(written.rows), body, control);
+  const controls =
+    control === undefined ? undefined : { control, efforts, fallback: effort.fallback };
+  const own = body[CONTROL_KEY];
+  if (!isJsonObject(own) || effort.body === undefined) return { shaped: body, controls };
+
+  return { shaped: { ...body, [CONTROL_KEY]: { ...own, effort: effort.body } }, controls };
+}
+
 /**
  * The request the harness would send next for `document`, at `turn`, placed in `placement`. `profile` arrives with
  * its slots filled by the profile module and was built under the model string the request names, so its turn body
@@ -1522,10 +1601,12 @@ function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
  * come from the document's blobs.
  *
  * @throws {Error} no main trajectory, a compaction request with no prompt, an image naming a blob the document lacks,
- *   rows recording auto mode, a snapshot row refused by name (a tool it lacks among them), an MCP tool of a plugin's server or beside a loaded
- *   tool the listing lacks, a configured MCP server with no tool in the latest snapshot row or the deferred
- *   listing, a withdrawal with no listing to place it in or on the turn after the harness's own compaction, or a
- *   settings file out of shape or unmeasured
+ *   rows recording auto mode, a snapshot or deferred-tool row refused by name (a tool it lacks with tool search
+ *   off, on a compaction turn, or under the reminders or wrapped-system-turns layout, and one the session also
+ *   loaded through ToolSearch, among them), an MCP tool of a plugin's server or beside a loaded tool the listing
+ *   lacks, a configured MCP server with no tool in the latest snapshot row or the deferred listing, a withdrawal
+ *   with no listing to place it in or on the turn after the harness's own compaction, or a settings file out of
+ *   shape or unmeasured
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -1544,8 +1625,6 @@ export function deriveRequest(
 
   const snapshot = snapshotOf(main, settings.mcpServers);
   refuseUnseenServers(settings.mcpServers, snapshot, main);
-  const loaded = loadedToolsOf(main);
-  refuseDroppedLoaded(snapshot, loaded);
   const exemplars = profile.request;
   // The live request of the turn's kind: its body is cloned below, and its head goes out as measured, less the
   // advanced-tool-use beta under a resume with tool search off (`headOf`).
@@ -1563,6 +1642,7 @@ export function deriveRequest(
   // deferred listing as the settings leave it.
   const pieces = openingPieces(turnMessages, layout);
   const deferred = deferredListingOf(pieces, settings);
+  const { inline, resume } = resumeOf(main, body.tools, snapshot, deferred, turn, layout);
   const inputs: TurnInputs = {
     turn,
     situation: situationOf(main),
@@ -1576,22 +1656,11 @@ export function deriveRequest(
     deferred,
     placement,
     slots,
+    added: resume.added,
     settings,
   };
-  const control = turnControlOf(body);
-  const { efforts } = written;
-  const effort = effectiveEffort(settings, efforts, lastRowEffort(written.rows), body, control);
-  const controls: TurnControls | undefined =
-    control === undefined ? undefined : { control, efforts, fallback: effort.fallback };
-  // The body's own control follows the new turn's effort (a session at xhigh under the fence's high drew xhigh
-  // there); the clone's stands where neither the session nor a settings file names one.
-  const own: JsonObject =
-    isJsonObject(body[CONTROL_KEY]) && effort.body !== undefined
-      ? { [CONTROL_KEY]: { ...body[CONTROL_KEY], effort: effort.body } }
-      : {};
-  const shaped: JsonObject = { ...body, ...own };
-  const inline = inlineResumeOf(shaped.tools, snapshot);
-  const tools = toolsOf(toolListOf(shaped.tools, snapshot, inline, loaded, deferred), inputs);
+  const { shaped, controls } = withOwnControl(body, written, settings);
+  const tools = toolsOf(resume.tools, inputs);
   const available = toolSetOf(tools, deferred);
   const composition = composeMessages(
     withOwnThinking(main, model),

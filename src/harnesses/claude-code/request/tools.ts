@@ -1,17 +1,19 @@
 // The tools the next-turn request sends and lists, as the harness builds them on resume: the latest prompt_snapshot
 // row's definitions where the row had them, its MCP tools where the config file names their server, the ToolSearch-loaded
-// tools the row lacks at their name's place among the own or before the placeholder (GAPS `prompt-snapshot`,
+// tools the row lacks at their name's place among the own or before the placeholder, an own tool the row lacks at
+// its place deferred and named for the derive's announcement (GAPS `prompt-snapshot`,
 // `tool-order`, `tool-reference-result`), and the set a stored tool reference is held to. The deny rules whose effect no
 // capture measured refuse here by file. A row without ToolSearch turns tool search off, and the list goes inline
 // (`inlineTools`).
 
-import { difference, sortBy, union, uniq } from "es-toolkit";
+import { difference, intersection, sortBy, union, uniq } from "es-toolkit";
 import type {
   OutputContentPart,
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import type { Turn } from "../../contract/records.ts";
 import { resultPlanOf } from "../store/retained.ts";
 import {
   isMcpName,
@@ -22,7 +24,7 @@ import {
   refusedBy,
   type Setting,
 } from "./settings.ts";
-import { attachmentsOf, inRowOrder, sinceCompaction } from "./wire.ts";
+import { attachmentsOf, inRowOrder, type Layout, sinceCompaction, TOOL_REFERENCE } from "./wire.ts";
 
 /** The attachment kind of the row a prompt writes with the system prompt's sections and the tool definitions it sent. */
 export const SNAPSHOT_KIND = "prompt_snapshot";
@@ -33,7 +35,8 @@ const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
 // The tool whose presence in a snapshot row keeps tool search on at the resume; without it every tool goes inline, no `caller` and one beta fewer (GAPS `tool-order`).
 const TOOL_SEARCH = "ToolSearch";
 const RECORD_KIND = "deferred_tools_record";
-const TOOL_REFERENCE = "tool_reference";
+// The flag on a tool the resume sends deferred: a loaded tool's record entry carries it, an own tool the row lacks gets it (GAPS `tool-order`).
+const DEFER_LOADING = "defer_loading";
 
 // The snapshot row's `systemPrompt` sections join as the prompt block's blank lines (measured on fifteen sections).
 const SECTION_SEPARATOR = "\n\n";
@@ -71,6 +74,12 @@ export interface Snapshot {
 
   /** The names of the row's MCP tools whose server the file does not name, which the resume drops. */
   readonly dropped: ReadonlySet<string>;
+}
+
+/** The resume's tool list, and the own tools the row lacked, which the list carries deferred and the derive's system turn announces. */
+export interface ResumeTools {
+  readonly tools: JsonValue | undefined;
+  readonly added: readonly string[];
 }
 
 /** A tool definition the derive can place: an object with a name. */
@@ -362,18 +371,20 @@ function ownToolsOf(tools: readonly JsonValue[]): readonly NamedTool[] {
  * row's MCP tools the resume keeps after those (GAPS `mcp-row-tool`), a tool loaded through ToolSearch at its
  * name's place among the own where the string's deferred listing holds it and before the placeholder otherwise,
  * the deferred-tool placeholder before the last, every definition the row's or the record's but the placeholder's.
- * A row lacking an own tool draws that tool deferred and an announcement of it, which the derive does not compose,
- * so it refuses; so does an own tool without a name, which the list cannot place, and a kept MCP tool beside a
- * loaded tool the listing lacks, whose order no capture shows.
- * goes as the row has it, a kept MCP tool included (`refuseDroppedLoaded` judged a dropped one).
+ * An own tool the row lacks stands at its place as the string's own definition under `defer_loading`, named in
+ * `added` (Write under fable and sonnet-5-5); one the session also loaded through ToolSearch has two declarations
+ * to choose from, which no capture ranks, so it refuses, as does an own tool without a name, which the list cannot
+ * place, and a kept MCP tool beside a loaded tool the listing lacks, whose order no capture shows. A row's tool the
+ * session also loaded through ToolSearch goes as the row has it, a kept MCP tool included (`refuseDroppedLoaded`
+ * judged a dropped one).
  */
 export function resumeTools(
   tools: JsonValue | undefined,
   snapshot: Snapshot | undefined,
   loaded: readonly NamedTool[],
   listed: ReadonlySet<string>,
-): JsonValue | undefined {
-  if (!Array.isArray(tools)) return tools;
+): ResumeTools {
+  if (!Array.isArray(tools)) return { tools, added: [] };
   const ownDefinitions = new Map(
     tools.flatMap((tool) =>
       isNamedTool(tool) && tool.name !== DEFERRED_TOOL_PLACEHOLDER
@@ -385,7 +396,7 @@ export function resumeTools(
   const mcp = snapshot?.mcp ?? [];
   const kept = new Set(mcp.map((tool) => tool.name));
   const extra = loaded.filter((tool) => !named.has(tool.name) && !kept.has(tool.name));
-  if (snapshot?.tools === undefined && extra.length === 0) return tools;
+  if (snapshot?.tools === undefined && extra.length === 0) return { tools, added: [] };
 
   const own = ownToolsOf(tools);
   const placeholder = own.find((tool) => tool.name === DEFERRED_TOOL_PLACEHOLDER);
@@ -393,15 +404,19 @@ export function resumeTools(
     tool.name === DEFERRED_TOOL_PLACEHOLDER ? [] : [tool.name],
   );
   const ownSet = new Set(ownNames);
-  const missing = difference(ownNames, [...named.keys()]);
-  if (missing.length > 0) {
+  const added = difference(ownNames, [...named.keys()]);
+  const twice = intersection(
+    added,
+    extra.map((tool) => tool.name),
+  );
+  if (twice.length > 0) {
     throw new Error(
-      `the session's latest ${SNAPSHOT_KIND} row lacks ${missing.join(", ")} of the model string's own tools; the harness sends such a tool deferred and announces it, a shape the derive does not compose (GAPS tool-order); run with --live`,
+      `the session's latest ${SNAPSHOT_KIND} row lacks ${twice.join(", ")} of the model string's own tools, which the session also loaded through ${TOOL_SEARCH}; which declaration the harness sends is unmeasured (GAPS tool-order); run with --live`,
     );
   }
 
   // The row's tools grouped under the own tool each follows in the row, that own tool leading its group; those
-  // before any own tool under none.
+  // before any own tool under none; an own tool the row lacks leads a group of its deferred self.
   let preceding: string | undefined;
   const groups = Map.groupBy(named, ([name]) => {
     if (ownSet.has(name)) preceding = name;
@@ -410,7 +425,9 @@ export function resumeTools(
   });
   const definitions = (key: string | undefined): JsonObject[] =>
     (groups.get(key) ?? []).map(([, definition]) => definition);
-  const ownGroups = ownNames.map(definitions);
+  const ownGroups = ownNames.map((name) =>
+    named.has(name) ? definitions(name) : [{ [DEFER_LOADING]: true, ...ownDefinitions.get(name) }],
+  );
   const after: JsonObject[] = [];
   for (const tool of extra) {
     if (listed.has(tool.name)) {
@@ -435,9 +452,9 @@ export function resumeTools(
     );
   }
   const ordered = [...definitions(undefined), ...ownGroups.flat(), ...mcp];
-  if (placeholder === undefined) return [...ordered, ...after];
+  if (placeholder === undefined) return { tools: [...ordered, ...after], added };
 
-  return ordered.toSpliced(-1, 0, ...after, placeholder);
+  return { tools: ordered.toSpliced(-1, 0, ...after, placeholder), added };
 }
 
 /** A resume with tool search off: the string's own tools, each named, the snapshot row's definitions every sent tool takes, and the row's MCP tools the config file keeps. */
@@ -498,17 +515,41 @@ function inlineTools({ own, named, mcp }: InlineResume, listing: readonly string
   return [...definitions, ...mcp];
 }
 
-/** The resume's tool list: `inlineTools` where the row turned tool search off, else `resumeTools`. */
+/** The resume's tool list: `inlineTools` where the row turned tool search off, which adds no tool, else `resumeTools`. */
 export function toolListOf(
   tools: JsonValue | undefined,
   snapshot: Snapshot | undefined,
   inline: InlineResume | undefined,
   loaded: readonly NamedTool[],
   deferred: DeferredListing,
-): JsonValue | undefined {
-  if (inline !== undefined) return inlineTools(inline, deferred.listing);
+): ResumeTools {
+  if (inline !== undefined) return { tools: inlineTools(inline, deferred.listing), added: [] };
 
   return resumeTools(tools, snapshot, loaded, new Set(deferred.names));
+}
+
+/**
+ * The tools a resume adds are announced on a user turn under the bare system-turns layout (Write under fable and
+ * sonnet-5-5, Edit and Write under fable); a compaction turn or another layout refuses by name, unmeasured.
+ */
+export function refuseAdditionUnmeasured(
+  added: readonly string[],
+  turn: Turn,
+  layout: Layout,
+): void {
+  if (added.length === 0) return;
+
+  if (turn.type === "compact") {
+    throw new Error(
+      `the session's latest ${SNAPSHOT_KIND} row lacks ${added.join(", ")} of the model string's own tools, which the harness announces on a user turn; what the compaction request carries is unmeasured (GAPS tool-order); run with --live`,
+    );
+  }
+  if (layout !== "system-turns") {
+    const place = `the announcement's place under the ${layout} layout is unmeasured`;
+    throw new Error(
+      `the session's latest ${SNAPSHOT_KIND} row lacks ${added.join(", ")} of the model string's own tools, which the harness announces in a bare system turn; ${place} (GAPS tool-order); run with --live`,
+    );
+  }
 }
 
 /**

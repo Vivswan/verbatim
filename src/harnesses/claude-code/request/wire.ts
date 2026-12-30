@@ -77,6 +77,9 @@ export const SYSTEM_ROLE = "system";
 export const CONTROL_KEY = "output_config";
 
 const CONTROL_ORIGIN: Origin = { from: "injected", kind: "output-config" };
+
+/** The block the system turn names a tool the resume adds with, after its text (GAPS `tool-order`). */
+export const TOOL_ADDITION = "tool_addition";
 const NO_RESPONSE = "No response requested.";
 // An attachment row the harness keeps unrendered in the file and renders when it sends the row's message
 // (renderedAtRequest); the queued command below is the other.
@@ -107,7 +110,7 @@ const COMMAND_ROWS = [
 // A tool result holding tool references (ToolSearch's), as the harness sends it (GAPS `tool-reference-result`): a
 // reference naming a tool the run lacks goes, a result emptied that way says so in one text, and the loaded text
 // follows the message's results, one per result still referencing a tool.
-const TOOL_REFERENCE = "tool_reference";
+export const TOOL_REFERENCE = "tool_reference";
 const TOOL_LOADED = "Tool loaded.";
 const REFERENCES_REMOVED = "[Tool references removed - tools no longer available]";
 const TOOL_LOADED_ORIGIN: Origin = { from: "injected", kind: "tool-loaded" };
@@ -584,13 +587,19 @@ function walkedAsReminders(items: readonly Item[]): Composed[] {
   return out;
 }
 
-// A system-side piece reaches the model as text alone, so one with none (an image) claims nothing of the turn.
+// A block the system turn carries: a text, or a tool addition (measured with the texts before it).
+function systemTurnCarries(block: Block): boolean {
+  return typeof block.text === "string" || block.type === TOOL_ADDITION;
+}
+
+// A system-side piece reaches the model as text or as a tool addition, so one with neither (an image) claims
+// nothing of the turn.
 function sendsNothing(item: Item): boolean {
   if (item.kind === "assistant" || item.kind === "results") return item.blocks.length === 0;
   if (item.kind !== "attachment") return false;
   if (item.side === null) return true;
 
-  return item.side === "system" && !item.blocks.some((block) => typeof block.text === "string");
+  return item.side === "system" && !item.blocks.some(systemTurnCarries);
 }
 
 // The walk the harness makes over the reordered pieces: a user piece joins the user message right before it, with
@@ -618,9 +627,10 @@ function walked(items: readonly Item[]): Composed[] {
 // What the walk leaves as a run of user and system messages goes to the model as one user message, the pieces
 // concatenated with the seam newline where a message opening with a row's or the turn's text joins, and one system
 // turn after it, its pieces bare or each in a reminder as the layout says, which names the first piece that gave it
-// a text. The turn's sent-once blocks ride beside its content, as the request right after their rows appended them
-// to the joined text; sent-once pieces with no text beside them compose nothing, a system turn of theirs alone
-// being unmeasured.
+// a text: the texts joined as one block, the tool additions after it with their own origins, as the harness sends
+// them (`systemTurnCarries`). The turn's sent-once blocks ride beside its content, as the request right after their
+// rows appended them to the joined text; sent-once pieces with no text beside them compose nothing, a system turn
+// of theirs alone being unmeasured.
 function collapsed(walk: readonly Composed[], wrapped: boolean): Composed[] {
   const out: Composed[] = [];
   let users: Composed[] = [];
@@ -633,19 +643,21 @@ function collapsed(walk: readonly Composed[], wrapped: boolean): Composed[] {
     const replayed = systems.filter((item) => item.message.content.length > 0);
     const [firstSystem] = replayed;
     if (firstSystem !== undefined) {
-      const text = joined(
-        replayed
-          .flatMap((item) => item.message.content)
-          .flatMap((block) => (typeof block.text === "string" ? [unwrapped(block.text)] : []))
-          .map((piece) => (wrapped ? reminder(piece) : piece)),
-      );
+      const carried = replayed
+        .flatMap((item) => originated(item.message))
+        .filter(({ block }) => systemTurnCarries(block));
+      const texts = carried
+        .flatMap(({ block }) => (typeof block.text === "string" ? [unwrapped(block.text)] : []))
+        .map((piece) => (wrapped ? reminder(piece) : piece));
+      const additions = carried.filter(({ block }) => block.type === TOOL_ADDITION);
+      const texted = texts.length === 0 ? [] : [{ type: TEXT, text: joined(texts) }];
       const [firstOnce, ...restOnce] = systems.flatMap((item) => item.message.sentOnce ?? []);
       out.push({
         message: {
           role: "system",
-          content: [{ type: TEXT, text }],
+          content: [...texted, ...additions.map(({ block }) => block)],
           origin: firstSystem.message.origin,
-          blockOrigins: [undefined],
+          blockOrigins: [...texted.map(() => undefined), ...additions.map(({ origin }) => origin)],
           ...(firstOnce === undefined ? {} : { sentOnce: [firstOnce, ...restOnce] as const }),
         },
         rows: new Set(systems.flatMap((item) => [...item.rows])),

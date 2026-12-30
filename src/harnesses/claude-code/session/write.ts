@@ -1283,7 +1283,7 @@ function tailsOf(steps: readonly Step[]): Map<string, Step> {
 }
 
 /** A trajectory's file as the writer lays it out, its request index whole: its rows, settled, and each step's stored effort as its own written rows carry it (one entry per step, none for a step writing no response row). */
-interface FileRows {
+export interface FileRows {
   readonly rows: readonly StoreRow[];
   readonly efforts: StepEfforts;
 }

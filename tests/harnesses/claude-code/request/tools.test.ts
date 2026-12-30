@@ -26,7 +26,7 @@ import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-import type { Message, Request } from "../../../../src/request/records.ts";
+import type { Message, Part, Request } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
@@ -46,6 +46,7 @@ import {
   placementsUnder,
   reference,
   referenceBlock,
+  remindersProfile,
   SESSION_MODEL,
   search,
   settingsLab,
@@ -56,6 +57,7 @@ import {
   WORKSPACE,
   withScratch,
   withSteps,
+  wrapped,
 } from "../harness/fixtures.ts";
 
 const RECORD_PATHS = keysTo(RECORD_KEYS);
@@ -188,7 +190,7 @@ test("the prompt block and the named tools come from the latest prompt_snapshot 
     }
 
     // The row's tools replace the string's own definitions by name, the inner definition and not the outer text,
-    // in the string's own order (a reversed row drew the string's order); an own tool the row lacks refuses.
+    // in the string's own order (a reversed row drew the string's order); an own tool the row lacks rides deferred.
     const descriptions = (request: Request): (string | undefined)[] =>
       (request.tools ?? []).map((tool) =>
         tool.type === "function" ? tool.description : undefined,
@@ -213,15 +215,23 @@ test("the prompt block and the named tools come from the latest prompt_snapshot 
       "Reads, as the snapshot says.",
       "Runs, as the snapshot says.",
     ]);
-    expect(() =>
-      deriveRequest(
-        toolRow([snapshotTool("Grep", "Searches.")]),
-        otherModelProfile(placement),
-        turn,
-        placement,
-        {},
+    // A row lacking both own tools draws each deferred at its place after the row's leading extra.
+    const lackingBoth = deriveRequest(
+      toolRow([snapshotTool("Grep", "Searches.")]),
+      otherModelProfile(placement),
+      turn,
+      placement,
+      {},
+    );
+    expect(
+      (lackingBoth.tools ?? []).map((tool) =>
+        tool.type === "function" ? [tool.name, tool.extras?.defer_loading === true] : [tool.type],
       ),
-    ).toThrow("lacks Read, Bash");
+    ).toEqual([
+      ["Grep", false],
+      ["Read", true],
+      ["Bash", true],
+    ]);
     const partials: JsonObject[] = [{ name: "Read" }, { name: "Read", schema: { name: "Read" } }];
     for (const partial of partials) {
       expect(() =>
@@ -305,72 +315,203 @@ function ownProfileOf(placement: Placement, tools: readonly JsonObject[]): Profi
 
 // The harness's tool list on resume from a row naming tools beside the string's own (measured on 2.1.353 by fenced
 // resumes with a planted row, GAPS `tool-order`), which nothing but this test holds the derive to: the own tools in
-// the string's order, an extra right after the own tool it followed in the row, the placeholder before the last.
-test("a snapshot row's extra tools follow the own tool each followed in the row, the own in the string's order, the placeholder before the last; a row lacking an own tool, a row naming the placeholder, and an own tool without a name refuse", async () => {
-  await withScratch(async (home) => {
-    const { placement, rowOf } = await snapshotRowFixture(home);
-    const turn = { type: "user", text: "And now?" } as const;
-    const ownTools = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool);
-    const own = ownProfileOf(placement, ownTools);
-    const sent = (names: readonly string[]): string[] =>
-      (deriveRequest(rowOf(names), own, turn, placement, {}).tools ?? []).map((tool) =>
-        tool.type === "function" ? `${tool.name}: ${tool.description}` : tool.type,
-      );
+// the string's order, an extra right after the own tool it followed in the row, the placeholder before the last; an
+// own tool the row lacks at its place, deferred, with the system turn announcing it (a row without Write under fable
+// and sonnet-5-5).
+test(
+  "a snapshot row's extra tools follow the own tool each followed in the row, the own in the string's order, the placeholder before the last; " +
+    "an own tool the row lacks rides deferred at its place with the announcement and its block; a compaction turn under such a row, a row naming the placeholder, and an own tool without a name refuse",
+  async () => {
+    await withScratch(async (home) => {
+      const { placement, rowOf } = await snapshotRowFixture(home);
+      const turn = { type: "user", text: "And now?" } as const;
+      const ownTools = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool);
+      const own = ownProfileOf(placement, ownTools);
+      const sent = (names: readonly string[]): string[] =>
+        toolLines(deriveRequest(rowOf(names), own, turn, placement, {}));
 
-    // Each case: the row's order, then the list the harness sends for it.
-    const cases: [string, readonly string[], readonly string[]][] = [
-      [
-        "extras after Write and after Agent, the own reversed",
-        ["Write", "AskUserQuestion", "Bash", "Agent", "EnterPlanMode"],
-        ["Agent", "EnterPlanMode", "Bash", "Write", "DeferredToolPlaceholder", "AskUserQuestion"],
-      ],
-      [
-        "an extra leading",
-        ["EnterPlanMode", "Agent", "Bash", "Write"],
-        ["EnterPlanMode", "Agent", "Bash", "DeferredToolPlaceholder", "Write"],
-      ],
-      [
-        "two extras after the last own tool keep their relative order, the run split by the placeholder before the last",
-        ["Agent", "Bash", "Write", "AskUserQuestion", "EnterPlanMode"],
-        ["Agent", "Bash", "Write", "AskUserQuestion", "DeferredToolPlaceholder", "EnterPlanMode"],
-      ],
-      [
-        "the control: no extra, the own reversed",
-        ["Write", "Bash", "Agent"],
-        ["Agent", "Bash", "DeferredToolPlaceholder", "Write"],
-      ],
-    ];
-    for (const [label, row, expected] of cases) {
-      expect(sent(row), label).toEqual(
-        expected.map((name) =>
-          name === "DeferredToolPlaceholder"
-            ? `${name}: ${name} (own)`
-            : `${name}: ${name}, as the row says.`,
-        ),
-      );
-    }
+      // Each case: the row's order, then the list the harness sends for it.
+      const cases: [string, readonly string[], readonly string[]][] = [
+        [
+          "extras after Write and after Agent, the own reversed",
+          ["Write", "AskUserQuestion", "Bash", "Agent", "EnterPlanMode"],
+          ["Agent", "EnterPlanMode", "Bash", "Write", "DeferredToolPlaceholder", "AskUserQuestion"],
+        ],
+        [
+          "an extra leading",
+          ["EnterPlanMode", "Agent", "Bash", "Write"],
+          ["EnterPlanMode", "Agent", "Bash", "DeferredToolPlaceholder", "Write"],
+        ],
+        [
+          "two extras after the last own tool keep their relative order, the run split by the placeholder before the last",
+          ["Agent", "Bash", "Write", "AskUserQuestion", "EnterPlanMode"],
+          ["Agent", "Bash", "Write", "AskUserQuestion", "DeferredToolPlaceholder", "EnterPlanMode"],
+        ],
+        [
+          "the control: no extra, the own reversed",
+          ["Write", "Bash", "Agent"],
+          ["Agent", "Bash", "DeferredToolPlaceholder", "Write"],
+        ],
+      ];
+      for (const [label, row, expected] of cases) {
+        expect(sent(row), label).toEqual(
+          expected.map((name) =>
+            name === "DeferredToolPlaceholder"
+              ? `${name}: ${name} (own)`
+              : `${name}: ${name}, as the row says.`,
+          ),
+        );
+      }
 
-    expect(() => sent(["Write", "Agent", "AskUserQuestion"])).toThrow("lacks Bash");
-    expect(() => sent(["Agent", "Bash", "DeferredToolPlaceholder", "Write"])).toThrow(
-      "names DeferredToolPlaceholder",
-    );
+      // A row lacking own tools (Bash here; Write, then Edit and Write, in the fenced resumes) draws each at its place
+      // from the string's own definition with `defer_loading`, the system turn's text naming them one per line in the
+      // string's order and one `tool_addition` block per name after the text, the turn's cache mark on the last.
+      // The system turn's text ends in the announcement (the listings the session's rows never announced lead it),
+      // and the blocks after the text are the additions; each with the tool lines.
+      const announced = (lacking: Request): [string | undefined, readonly Part[], string[]] => {
+        const [text, ...blocks] = (lacking.messages ?? []).at(-1)?.parts ?? [];
+        const tail = text?.type === "text" ? text.text.split("\n\n").at(-1) : undefined;
 
-    // An own tool without a name (a server tool the string carries opaque) has no place the row can give it.
-    const opaque = {
-      ...own,
-      request: {
-        ...own.request,
-        turn: {
-          ...own.request.turn,
-          body: { ...own.request.turn.body, tools: [...ownTools, { type: "web_search_20250305" }] },
+        return [tail, blocks, toolLines(lacking)];
+      };
+      const block = (name: string, last: boolean): Part => ({
+        type: "opaque",
+        body: {
+          type: "tool_addition",
+          tool: { type: "tool_reference", name },
+          ...(last ? { cache_control: { type: "ephemeral" } } : {}),
         },
-      },
-    };
-    expect(() =>
-      deriveRequest(rowOf(["Agent", "Bash", "Write"]), opaque, turn, placement, {}),
-    ).toThrow("without a name");
-  });
-});
+        origin: { from: "injected", kind: "system-turn" },
+      });
+      const lackingBash = deriveRequest(
+        rowOf(["Write", "Agent", "AskUserQuestion"]),
+        own,
+        turn,
+        placement,
+        {},
+      );
+      expect(announced(lackingBash)).toEqual([
+        "The following tools just became available and are ready to use:\nBash",
+        [block("Bash", true)],
+        [
+          "Agent: Agent, as the row says.",
+          "AskUserQuestion: AskUserQuestion, as the row says.",
+          "Bash: Bash (own) (deferred)",
+          "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+          "Write: Write, as the row says.",
+        ],
+      ]);
+      expect((lackingBash.messages ?? []).at(-1)).toMatchObject({
+        extras: { role: "system" },
+        origin: { from: "injected", kind: "system-turn" },
+      });
+      expect(announced(deriveRequest(rowOf(["Agent"]), own, turn, placement, {}))).toEqual([
+        "The following tools just became available and are ready to use:\nBash\nWrite",
+        [block("Bash", false), block("Write", true)],
+        [
+          "Agent: Agent, as the row says.",
+          "Bash: Bash (own) (deferred)",
+          "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+          "Write: Write (own) (deferred)",
+        ],
+      ]);
+      // Under a model switch with a budget, the announcement stands after the model piece and the deferred listing
+      // and before the budget, as the fenced resumes placed it (after the model piece under sonnet-5-5, before the
+      // budget under fable).
+      const switched = systemTurnsProfile([
+        PIECES.environment,
+        PIECES.model,
+        PIECES.deferred,
+        PIECES.budget,
+        PIECES.date,
+      ]);
+      const switchedOwn = {
+        ...switched,
+        request: {
+          ...switched.request,
+          turn: {
+            ...switched.request.turn,
+            body: { ...switched.request.turn.body, tools: ownTools },
+          },
+        },
+      };
+      const combined = deriveRequest(rowOf(["Write", "Agent"]), switchedOwn, turn, placement, {});
+      const [text, ...blocks] = (combined.messages ?? []).at(-1)?.parts ?? [];
+      const pieces = text?.type === "text" ? text.text.split("\n\n") : [];
+      expect(pieces).toHaveLength(4);
+      expect(pieces[0]).toBe(PIECES.model);
+      expect(pieces[1]).toStartWith(
+        "The following deferred tools are now available via ToolSearch.\n",
+      );
+      expect(pieces[2]).toBe(
+        "The following tools just became available and are ready to use:\nBash",
+      );
+      expect(pieces[3]).toBe(PIECES.budget);
+      expect(blocks).toEqual([block("Bash", true)]);
+      // The compaction request's announcement is unmeasured, as is the reminders layout's, so both refuse by name
+      // (the compaction body's own tools are the fixture's two).
+      expect(() =>
+        deriveRequest(rowOf(["Write", "Agent"]), own, { type: "compact" }, placement, {}),
+      ).toThrow(
+        "lacks Read, Bash of the model string's own tools, which the harness announces on a user turn; what the compaction request carries is unmeasured",
+      );
+      const remindersOwn = {
+        ...own,
+        request: {
+          ...own.request,
+          turn: {
+            ...own.request.turn,
+            body: {
+              ...own.request.turn.body,
+              messages: remindersProfile(SESSION_MODEL).request.turn.body.messages ?? [],
+            },
+          },
+        },
+      };
+      expect(() =>
+        deriveRequest(rowOf(["Write", "Agent"]), remindersOwn, turn, placement, {}),
+      ).toThrow("the announcement's place under the reminders layout is unmeasured");
+      const wrappedTurns = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date].map(wrapped));
+      const wrappedOwn = {
+        ...own,
+        request: {
+          ...own.request,
+          turn: {
+            ...own.request.turn,
+            body: {
+              ...own.request.turn.body,
+              messages: wrappedTurns.request.turn.body.messages ?? [],
+            },
+          },
+        },
+      };
+      expect(() =>
+        deriveRequest(rowOf(["Write", "Agent"]), wrappedOwn, turn, placement, {}),
+      ).toThrow("the announcement's place under the wrapped-system-turns layout is unmeasured");
+      expect(() => sent(["Agent", "Bash", "DeferredToolPlaceholder", "Write"])).toThrow(
+        "names DeferredToolPlaceholder",
+      );
+
+      // An own tool without a name (a server tool the string carries opaque) has no place the row can give it.
+      const opaque = {
+        ...own,
+        request: {
+          ...own.request,
+          turn: {
+            ...own.request.turn,
+            body: {
+              ...own.request.turn.body,
+              tools: [...ownTools, { type: "web_search_20250305" }],
+            },
+          },
+        },
+      };
+      expect(() =>
+        deriveRequest(rowOf(["Agent", "Bash", "Write"]), opaque, turn, placement, {}),
+      ).toThrow("without a name");
+    });
+  },
+);
 
 // The store writes `caller: {type: "direct"}` on every tool_use block of a response; the fixture's rows carry none,
 // so a test of what the resume does with it adds it to each.
@@ -391,7 +532,7 @@ function withCallers(row: StoreRow): StoreRow {
 // on any tool_use block, where the control row keeps the string's list and the callers the store wrote.
 test(
   "a snapshot row without ToolSearch sends the own tools and the deferred listing inline in name order with the row's definitions and no caller on a tool_use block; " +
-    "a name the row lacks, or the placeholder named, refuses; a row lacking another own tool refuses by the deferral it draws",
+    "a name the row lacks, or the placeholder named, refuses; with ToolSearch kept an own tool the row lacks rides deferred at its place",
   async () => {
     await withScratch(async (home) => {
       const { placement, rowOf } = await snapshotRowFixture(home, withCallers);
@@ -456,9 +597,30 @@ test(
         requestOf(["Agent", "Bash", "DeferredToolPlaceholder", "WebFetch", "Write"]),
       ).toThrow("names DeferredToolPlaceholder");
       expect(() => requestOf(["WebFetch", "Bash", "Agent"])).toThrow("lacks ToolSearch and Write");
-      expect(() => requestOf(["ToolSearch", "Bash", "Agent"])).toThrow(
-        "lacks Write of the model string's own tools; the harness sends such a tool deferred",
+      // With ToolSearch kept in the row and the string alike, a row lacking an own tool draws it deferred at its place
+      // and the system turn announces it with its block (GAPS tool-order), so a suppression keyed on ToolSearch fails here.
+      const kept = requestOf(["ToolSearch", "Bash", "Agent"]);
+      expect(toolLines(kept)).toEqual([
+        rowLine("Agent"),
+        rowLine("Bash"),
+        rowLine("ToolSearch"),
+        "DeferredToolPlaceholder: DeferredToolPlaceholder (own) (deferred)",
+        "Write: Write (own) (deferred)",
+      ]);
+      const announcement = (kept.messages ?? []).at(-1);
+      expect(announcement).toMatchObject({ extras: { role: "system" } });
+      expect(texts(announcement).at(-1)).toEndWith(
+        "The following tools just became available and are ready to use:\nWrite",
       );
+      expect(announcement?.parts.at(-1)).toEqual({
+        type: "opaque",
+        body: {
+          type: "tool_addition",
+          tool: { type: "tool_reference", name: "Write" },
+          cache_control: { type: "ephemeral" },
+        },
+        origin: { from: "injected", kind: "system-turn" },
+      });
     });
   },
 );
@@ -816,11 +978,7 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
         agentStep("Loaded."),
       ]);
     const sent = (document: SessionDocument, where = placement, profile = own): string[] =>
-      (deriveRequest(document, profile, turn, where, {}).tools ?? []).map((tool) =>
-        tool.type === "function"
-          ? `${tool.name}: ${tool.description}${tool.extras?.defer_loading === true ? " (deferred)" : ""}`
-          : tool.type,
-      );
+      toolLines(deriveRequest(document, profile, turn, where, {}));
     const ownLine = (name: string): string => `${name}: ${name} (own)`;
     const recordLine = (name: string): string => `${name}: ${name}, as the record says. (deferred)`;
     const lines = (names: readonly string[]): string[] =>
@@ -871,6 +1029,35 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
     expect(() => sent(loaded([search("s1", [alpha], 1)], [alpha]), placement, opaque)).toThrow(
       "the resume's tool list cannot place",
     );
+
+    // An own tool the snapshot row lacks that the session also loaded through ToolSearch has two declarations, the
+    // record's and the string's own, which no capture ranks: refused by name. The same row with another name loaded
+    // composes.
+    const lackingRead = (
+      searches: readonly Action[],
+      recorded: readonly string[],
+    ): SessionDocument =>
+      withStepBeforeLast(
+        loaded(searches, recorded),
+        attachmentStep("00000000-0000-4000-8000-0000000000a2", {
+          type: "prompt_snapshot",
+          systemPrompt: ["Prompt."],
+          tools: ["Agent", "Bash", "Write"].map((name) =>
+            snapshotTool(name, `${name}, as the row says.`),
+          ),
+        }),
+      );
+    expect(() => sent(lackingRead([search("s1", ["Read"], 1)], ["Read"]))).toThrow(
+      "lacks Read of the model string's own tools, which the session also loaded through ToolSearch",
+    );
+    expect(sent(lackingRead([search("s1", [alpha], 1)], [alpha]))).toEqual([
+      "Agent: Agent, as the row says.",
+      "Bash: Bash, as the row says.",
+      "Read: Read (own) (deferred)",
+      recordLine(alpha),
+      ownLine("DeferredToolPlaceholder"),
+      "Write: Write, as the row says.",
+    ]);
 
     // A workspace path carrying the listing's heading: the pieces are cut from the probe's body, so the listing stays whole.
     const heading = join(scratch, "The following deferred tools are now available via ToolSearch");
