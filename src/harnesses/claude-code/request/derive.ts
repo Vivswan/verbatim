@@ -24,7 +24,7 @@
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, union, xor } from "es-toolkit";
+import { difference, union } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
@@ -1273,10 +1273,16 @@ function withPrompt(
   return [...system.slice(0, -1), { ...last, text: snapshot.prompt }];
 }
 
-// The definitions a snapshot row names replace the string's own of the same names, in the own list's order (a row
-// with its eleven reversed drew the string's order), the deferred-tool placeholder the harness adds beside them
-// kept. A row naming three of its eleven drew every tool inline with no placeholder (21 for the string's twelve),
-// a list no profile holds; a name the list lacks is unmeasured; both refuse.
+// A tool definition the derive can place: an object with a name.
+function isNamedTool(tool: JsonValue): tool is JsonObject & { readonly name: string } {
+  return isJsonObject(tool) && typeof tool.name === "string";
+}
+
+// The tool list as the harness sends it on resume from a row naming tools (measured in GAPS `tool-order`): the
+// string's own tools in the string's order, a tool the row names beside them right after the own tool it followed
+// in the row, the deferred-tool placeholder before the last, every definition the row's but the placeholder's. A
+// row lacking an own tool or naming the placeholder refuses, as does an own tool without a name, which the row
+// cannot place: each a shape the derive cannot compose.
 function withSnapshotTools(
   tools: JsonValue | undefined,
   snapshot: Snapshot | undefined,
@@ -1284,18 +1290,43 @@ function withSnapshotTools(
   const named = snapshot?.tools;
   if (named === undefined || !Array.isArray(tools)) return tools;
 
-  const own = tools.filter(isJsonObject);
-  const names = own.flatMap((tool) =>
-    typeof tool.name === "string" && tool.name !== DEFERRED_TOOL_PLACEHOLDER ? [tool.name] : [],
-  );
-  const unmatched = xor(names, [...named.keys()]);
-  if (unmatched.length > 0) {
+  if (!tools.every(isNamedTool)) {
     throw new Error(
-      `the session's latest ${SNAPSHOT_KIND} row names tools other than the model string's own (${unmatched.join(", ")}); a subset drew every tool inline, a list no profile holds, and an extra name is unmeasured (GAPS prompt-snapshot); run with --live`,
+      `the model string's own tools hold one without a name, which no ${SNAPSHOT_KIND} row places; what the harness sends then is unmeasured (GAPS tool-order); run with --live`,
     );
   }
 
-  return own.map((tool) => (typeof tool.name === "string" && named.get(tool.name)) || tool);
+  const placeholder = tools.find((tool) => tool.name === DEFERRED_TOOL_PLACEHOLDER);
+  const ownNames = tools.flatMap((tool) =>
+    tool.name === DEFERRED_TOOL_PLACEHOLDER ? [] : [tool.name],
+  );
+  const ownSet = new Set(ownNames);
+  const missing = difference(ownNames, [...named.keys()]);
+  if (missing.length > 0) {
+    throw new Error(
+      `the session's latest ${SNAPSHOT_KIND} row lacks ${missing.join(", ")} of the model string's own tools; such a row drew every tool inline, a list no profile holds (GAPS tool-order); run with --live`,
+    );
+  }
+  if (named.has(DEFERRED_TOOL_PLACEHOLDER)) {
+    throw new Error(
+      `the session's latest ${SNAPSHOT_KIND} row names ${DEFERRED_TOOL_PLACEHOLDER}, which the harness adds itself; what it sends for such a row is unmeasured (GAPS tool-order); run with --live`,
+    );
+  }
+
+  // The row's tools grouped under the own tool each follows in the row, that own tool leading its group; those
+  // before any own tool under none.
+  let preceding: string | undefined;
+  const groups = Map.groupBy(named, ([name]) => {
+    if (ownSet.has(name)) preceding = name;
+
+    return preceding;
+  });
+  const definitions = (key: string | undefined): JsonObject[] =>
+    (groups.get(key) ?? []).map(([, definition]) => definition);
+  const ordered = [...definitions(undefined), ...ownNames.flatMap(definitions)];
+  if (placeholder === undefined) return ordered;
+
+  return ordered.toSpliced(-1, 0, placeholder);
 }
 
 function withoutCache(block: Block): Block {
