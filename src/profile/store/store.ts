@@ -2,11 +2,13 @@
 // write is staged and renamed into place, so a failed build leaves nothing; a read holds the file to the profile
 // schema beside this module and to the rules a schema cannot say (the harness and model the file is read for,
 // derived_exact against the open gaps, the unstable spans inside the prompt in order), refusing with the command
-// that rebuilds it; a missing file names the command that creates it.
+// that rebuilds it; a missing file names the command that creates it. A read is served from memory while the file's
+// mtime and size are those it was parsed under, and the profile it returns is frozen through.
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { type FileHandle, mkdir, open, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
+import { deepFreeze } from "es-toolkit";
 import writeFileAtomic from "write-file-atomic";
 import {
   type HarnessRef,
@@ -30,9 +32,22 @@ import {
 
 // The cache directories come from the contracts' path functions, asked for a key that names no file.
 const ANY_KEY: ProfileKey = { harness: { name: "any", version: "0" }, model: "any" };
+
+// What a profile file's name ends in under its version directory; a kept build's directory carries no suffix.
 const PROFILE_SUFFIX = ".json";
+
 // The tool union is told apart by its tag, so a refusal names the fault inside the branch the value meant.
 const validateShape = new Ajv2020({ allErrors: false, discriminator: true }).compile(profileSchema);
+
+// The parsed profiles by path with the stat each was read under; es-toolkit's memoize has no validity hook for one.
+const PARSED = new Map<string, ParsedProfile>();
+
+/** A parsed, frozen profile with the mtime and size of the file it was parsed from. */
+interface ParsedProfile {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly profile: Profile;
+}
 
 /** The command that creates or rebuilds the profile of a harness version under a model string and a provider. */
 export function prefetchCommand(key: ProfileKey, rebuild = false): string {
@@ -90,8 +105,8 @@ function spansInOrder(profile: Profile): boolean {
   return true;
 }
 
-// A profile is this tool's own output: the schema holds its shape, and the rules below reach across fields.
-function invalidity(value: unknown, key: ProfileKey): string | undefined {
+// A profile is this tool's own output: the schema holds its shape, and the rules below reach across its fields.
+function malformation(value: unknown): string | undefined {
   if (!validateShape(value)) {
     const error = deepestError(validateShape.errors);
     const where = error?.instancePath === "" ? "" : ` at ${error?.instancePath}`;
@@ -99,6 +114,18 @@ function invalidity(value: unknown, key: ProfileKey): string | undefined {
   }
 
   const profile = value as unknown as Profile;
+  if (profile.derived_exact !== (profile.gaps.open.length === 0)) {
+    return "disagrees with itself on derived_exact";
+  }
+
+  return spansInOrder(profile)
+    ? undefined
+    : "has unstable spans outside the prompt or out of order";
+}
+
+// Two keys can name one path (a version spelled with a trailing slash), so the file's own fields decide which key
+// it is read under, on a read from memory as on one from the file.
+function mismatch(profile: Profile, key: ProfileKey): string | undefined {
   if (
     profile.harness.name !== key.harness.name ||
     profile.harness.version !== key.harness.version
@@ -110,32 +137,22 @@ function invalidity(value: unknown, key: ProfileKey): string | undefined {
 
   if (profile.provider !== key.provider) return "holds a profile built under another provider";
 
-  if (profile.derived_exact !== (profile.gaps.open.length === 0)) {
-    return "disagrees with itself on derived_exact";
-  }
-
-  return spansInOrder(profile)
-    ? undefined
-    : "has unstable spans outside the prompt or out of order";
+  return undefined;
 }
 
-/**
- * Read the stored profile of a harness version under a model string.
- *
- * @throws {MissingProfileError} the cache holds no profile for it
- * @throws {Error} the file is not a profile of that harness version and model
- */
-export async function readProfile(root: CacheRoot, key: ProfileKey): Promise<Profile> {
-  const path = profilePath(root, key);
-  let text: string;
-
+// The file held open, so its stat and its text describe one open file, never the old file's stat beside the text of
+// a write renamed into place between the two.
+async function openProfile(path: string, key: ProfileKey): Promise<FileHandle> {
   try {
-    text = await readFile(path, "utf8");
+    return await open(path);
   } catch (error) {
     if (isMissing(error)) throw new MissingProfileError(key, path);
     throw error;
   }
+}
 
+// The text as a profile under the rules a read applies to the file alone, refusing with the command that rebuilds it.
+function parsedProfile(text: string, path: string, key: ProfileKey): Profile {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -143,10 +160,43 @@ export async function readProfile(root: CacheRoot, key: ProfileKey): Promise<Pro
     throw refusal(path, key, "is not JSON");
   }
 
-  const why = invalidity(parsed, key);
+  const why = malformation(parsed);
   if (why !== undefined) throw refusal(path, key, why);
 
   return parsed as Profile;
+}
+
+// The file's profile: from memory while the file's mtime and size are those it was parsed under, else parsed afresh
+// and frozen through, so no caller can change what the next read is served. Another process's write is seen once
+// either moves; changed bytes under an unchanged mtime and size stay unseen, and a write here drops the path's entry.
+async function heldProfile(path: string, handle: FileHandle, key: ProfileKey): Promise<Profile> {
+  const { mtimeMs, size } = await handle.stat();
+  const held = PARSED.get(path);
+  if (held !== undefined && held.mtimeMs === mtimeMs && held.size === size) return held.profile;
+
+  const profile = deepFreeze(parsedProfile(await handle.readFile("utf8"), path, key));
+  PARSED.set(path, { mtimeMs, size, profile });
+
+  return profile;
+}
+
+/**
+ * Read the stored profile of a harness version under a model string: from memory while the file's mtime and size
+ * are those it was parsed under, else from the file.
+ *
+ * @returns the profile, frozen through, so a caller cannot change what the next read is served
+ * @throws {MissingProfileError} the cache holds no profile for it
+ * @throws {Error} the file is not a profile of that harness version and model
+ */
+export async function readProfile(root: CacheRoot, key: ProfileKey): Promise<Profile> {
+  const path = profilePath(root, key);
+  await using handle = await openProfile(path, key);
+  const profile = await heldProfile(path, handle, key);
+
+  const why = mismatch(profile, key);
+  if (why !== undefined) throw refusal(path, key, why);
+
+  return profile;
 }
 
 /**
@@ -177,11 +227,12 @@ export async function writeProfile(root: CacheRoot, profile: Profile): Promise<s
   const key = profileKeyOf(profile);
   const path = profilePath(root, key);
   const text = `${JSON.stringify(profile, null, 2)}\n`;
-  const why = invalidity(JSON.parse(text), key);
+  const why = malformation(JSON.parse(text));
   if (why !== undefined) throw new Error(`refusing to write ${path}: it ${why}`);
 
   await mkdir(dirname(path), { recursive: true });
   await writeFileAtomic(path, text);
+  PARSED.delete(path);
 
   return path;
 }
