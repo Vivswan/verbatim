@@ -13,7 +13,7 @@
 // too and must pass, read back as the layer or the store has it. Not covered here: the recorded project columns
 // and rawFinish (under the namespace this comparison strips; round-trip.test.ts asserts them on the rows) and structural
 // edits on system steps.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,11 +50,15 @@ import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";
 import { derivedOf } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
 import { fixtureDocument, PROFILE } from "../harness/store.ts";
+
+// Each case writes through the production writer, durable fsyncs included, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const STORE_OWNED = new Set(["type", "action_id", "source", "extensions", "digest", "size_bytes"]);
 // The session columns the store binds to nothing, named here apart from the writer's own list so a column
@@ -1828,10 +1832,8 @@ test("the fixtures still yield the source-dependent classes", () => {
   expect(names.some((name) => name.endsWith("moved earlier"))).toBe(true);
 });
 
-// Each case writes through the production writer, durable fsyncs included, so a loaded machine gets a wider
-// allowance than bun's default before a case counts as hung. A refused case is the one-pass contract: the typed
-// refusal names the stated paths, the walk names them in one pass with none under another, and the document less
-// them writes and reads back as given, the store's own fills aside.
+// A refused case is the one-pass contract: the typed refusal names the stated paths, the walk names them in one pass
+// with none under another, and the document less them writes and reads back as given, the store's own fills aside.
 for (const entry of CASES) {
   test(`edit survives the store: ${entry.name}`, async () => {
     if (entry.refused !== undefined) {
@@ -1862,7 +1864,7 @@ for (const entry of CASES) {
     expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(expected));
     expect([...back.blobs.keys()].sort()).toEqual(referencedBlobs(entry.document));
     expectUnboundColumns(entry.document.trajectory, back.trajectory, entry.name);
-  }, 30_000);
+  });
 }
 
 test("a foreign document with every optional field present reads back as itself plus the namespace, the session record's derived fields left to the file", async () => {
