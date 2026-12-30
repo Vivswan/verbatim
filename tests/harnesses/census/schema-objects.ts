@@ -4,9 +4,8 @@
 // planted for each node named uncovered here. Written against the constructs these schemas use (properties,
 // additionalProperties, items, prefixItems, allOf, oneOf, anyOf, if/then/else, $ref by JSON pointer into a
 // document); a construct past them throws with its pointer named.
-import { getInUnsafe } from "@thi.ng/paths";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
-import { pointerSegments } from "../../../src/atif/schema/validate.ts";
+import pointer from "json-pointer";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../src/shared/json.ts";
 
 // The constructs that could hide an object node, which no retained-record schema uses; each is refused by name.
@@ -61,17 +60,15 @@ interface Loaded {
   readonly ajv: Ajv2020;
 }
 
-function escaped(key: string): string {
-  return key.replaceAll("~", "~0").replaceAll("/", "~1");
-}
-
 // The schema a `key#/pointer` reference names: an object node, or a boolean schema.
 function nodeAt(documents: Documents, ref: string): JsonObject | boolean {
   const hash = ref.indexOf("#");
-  const node: unknown = getInUnsafe(
-    documents[ref.slice(0, hash)],
-    pointerSegments(ref.slice(hash + 1)),
-  );
+  const document = documents[ref.slice(0, hash)];
+  const segments = pointer.parse(ref.slice(hash + 1));
+  const node: unknown =
+    document !== undefined && pointer.has(document, segments)
+      ? pointer.get(document, segments)
+      : undefined;
 
   if (!isJsonObject(node) && typeof node !== "boolean") {
     throw new Error(`${ref} names no schema node`);
@@ -102,7 +99,7 @@ function edgesOf(ref: string, node: JsonObject): string[] {
     if (isJsonObject(node[keyword])) edges.push(`${ref}/${keyword}`);
   }
   const properties = isJsonObject(node.properties) ? node.properties : {};
-  edges.push(...Object.keys(properties).map((key) => `${ref}/properties/${escaped(key)}`));
+  edges.push(...Object.keys(properties).map((key) => `${ref}/properties/${pointer.escape(key)}`));
 
   return edges;
 }
@@ -191,7 +188,7 @@ function propertyEdges(nodes: ReadonlyMap<string, JsonObject>, key: string): str
   const edges: string[] = [];
   for (const [at, node] of nodes) {
     if (isJsonObject(node.properties) && Object.hasOwn(node.properties, key)) {
-      edges.push(`${at}/properties/${escaped(key)}`);
+      edges.push(`${at}/properties/${pointer.escape(key)}`);
     } else if (isJsonObject(node.additionalProperties)) {
       edges.push(`${at}/additionalProperties`);
     }

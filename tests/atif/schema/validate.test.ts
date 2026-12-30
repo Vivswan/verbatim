@@ -1,8 +1,9 @@
-// RFC 6901 is an external contract the pointer reader answers for: a pointer is split on "/", each token's "~1"
-// then "~0" escapes undone in that order, nothing percent-decoded (the fragment form decodes once before it is
-// handed here), the empty pointer the whole document and "/" the empty key.
+// RFC 6901 is an external contract json-pointer's parse answers for on the schema resolver's and the refusals'
+// behalf: a pointer is split on "/", each token's "~1" then "~0" escapes undone in that order, nothing
+// percent-decoded (the fragment form decodes once before it is handed over), the empty pointer the whole document
+// and "/" the empty key.
 import { expect, test } from "bun:test";
-import { pointerSegments } from "../../../src/atif/schema/validate.ts";
+import pointer from "json-pointer";
 
 const CASES: readonly [pointer: string, segments: string[]][] = [
   ["", []],
@@ -14,6 +15,6 @@ const CASES: readonly [pointer: string, segments: string[]][] = [
   ["/0/1", ["0", "1"]],
 ];
 
-test.each(CASES)("%j splits per RFC 6901", (pointer, segments) => {
-  expect(pointerSegments(pointer)).toEqual(segments);
+test.each(CASES)("%j splits per RFC 6901", (text, segments) => {
+  expect(pointer.parse(text)).toEqual(segments);
 });

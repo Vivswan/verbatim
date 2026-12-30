@@ -5,7 +5,7 @@
 
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
-import { pointerSegments } from "../../../atif/schema/validate.ts";
+import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
 import { fieldPath } from "../../contract/paths.ts";
 import schema from "./record.schema.json" with { type: "json" };
@@ -33,9 +33,9 @@ function validatorOf(definition: string): ValidateFunction {
 
 // The instance path as a field path reads: `entries[0].row.uuid`, with a missing property appended.
 function spelled(error: ErrorObject): string {
-  const keys = pointerSegments(error.instancePath).map((key) =>
-    INDEX.test(key) ? Number(key) : key,
-  );
+  const keys = pointer
+    .parse(error.instancePath)
+    .map((key) => (INDEX.test(key) ? Number(key) : key));
   const named = NAMED_KEYWORDS[error.keyword];
   const missing = named === undefined ? [] : [String(error.params[named])];
 

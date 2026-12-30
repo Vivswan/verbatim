@@ -3,6 +3,7 @@
 // picker: on {item: {type: "a", left: 3}} against item: anyOf [{type: "a", left: string}, {type: "b", right: string}]
 // it returns the other branch's missing key alone, and formats lines where each store spells the error itself.
 import type { ErrorObject } from "ajv";
+import pointer from "json-pointer";
 
 // How telling a fault is, most first: a missing or extra key (0), a type, enum, or const (1), a union or not (2).
 const DISTANCE: ReadonlyMap<string, number> = new Map([
@@ -14,9 +15,8 @@ const DISTANCE: ReadonlyMap<string, number> = new Map([
   ["not", 2],
 ]);
 
-// The segments of the error's pointer: the root is none, `/a/b` two.
 function depthOf(error: ErrorObject): number {
-  return error.instancePath.split("/").length - 1;
+  return pointer.parse(error.instancePath).length;
 }
 
 function distanceOf(error: ErrorObject): number {

@@ -4,7 +4,7 @@
 
 import { readFile } from "node:fs/promises";
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
-import { pointerSegments } from "../../../atif/schema/validate.ts";
+import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
@@ -39,7 +39,7 @@ export interface FaultWords {
 
 /** ajv's error, said the way the refusals are: the place (dotted, the root where it is the whole), then what is wrong there. */
 export function describeFault(error: ErrorObject, words: FaultWords): string {
-  const at = error.instancePath === "" ? words.root : pointerSegments(error.instancePath).join(".");
+  const at = error.instancePath === "" ? words.root : pointer.parse(error.instancePath).join(".");
   if (error.keyword === "discriminator") {
     const tag = error.params as { readonly tagValue?: unknown };
 
