@@ -587,30 +587,108 @@ function responseTemplate(row: StoreRow): StoreRow {
   ) as StoreRow;
 }
 
-// A response whose blocks changed in number or order is rendered from its blocks, one row per block. A block a
-// recorded row stood for keeps that row's fields. Any other block takes the first recorded row's response fields,
-// which keep the response's id. A reference to a recorded row follows the block it was about.
+/** One row a response is written as: the block it holds, the row its fields come from, and, where a retained row stood for the block, that row's entry. */
+interface PlannedRow {
+  readonly block: Block;
+
+  /** The block's own retained row, the first retained row's response fields, or the assistant exemplar. */
+  readonly template: StoreRow;
+
+  /** The retained row of the block's identity, where one stood for it. */
+  readonly kept?: RowEntry;
+}
+
+/** A row restored as it was retained: its entry always present. */
+interface RestoredRow extends PlannedRow {
+  readonly kept: RowEntry;
+}
+
+/** The rows a response is written as, in writing order: restored as retained, or rendered one per block; with the retained blocks and the block identities they were planned from. */
+type ResponsePlan =
+  | {
+      readonly restored: true;
+      readonly rows: readonly RestoredRow[];
+      readonly recorded: readonly RecordedBlock[];
+      readonly identities: readonly (string | undefined)[];
+    }
+  | {
+      readonly restored: false;
+      readonly rows: readonly PlannedRow[];
+      readonly recorded: readonly RecordedBlock[];
+      readonly identities: readonly (string | undefined)[];
+    };
+
+// The one plan every writer of a response's rows follows, and the derive reads a turn's effort from (GAPS
+// `per-turn-control`): the retained rows restored as they stand (in file order, as `recordOf` lists them) where they
+// stand for the blocks (as many, the same identities in order); else one row per block, a block a retained row stood
+// for keeping that row, any other taking the first retained row's response fields, the assistant exemplar's where
+// none was retained. The exemplar is asked for only on that last path, so a profile without one still restores a
+// response whose every block has its row.
+function plannedRows(
+  step: Step,
+  record: RowRecord | undefined,
+  exemplar: () => StoreRow,
+  blobs: Blobs,
+): ResponsePlan {
+  const blocks = responseBlocks(step, blobs);
+  const recorded = record === undefined ? [] : recordedBlocks(record);
+  const identities = blockIdentities(blocks);
+  const restored =
+    recorded.length > 0 &&
+    blocks.length === recorded.length &&
+    recorded.every(({ position, identity }) => identities[position] === identity);
+  if (restored) {
+    const rows = recorded.map(
+      (kept): RestoredRow => ({
+        block: blocks[kept.position] as Block,
+        template: kept.entry.row,
+        kept: kept.entry,
+      }),
+    );
+
+    return { restored, rows, recorded, identities };
+  }
+
+  const first = recorded[0]?.entry.row;
+  const fallback = first === undefined ? exemplar() : responseTemplate(first);
+  const own = new Map(recorded.map(({ entry, identity }) => [identity, entry]));
+  const rows = blocks.map((block, index): PlannedRow => {
+    const kept = own.get(identities[index] ?? "");
+
+    return { block, template: kept?.row ?? fallback, ...(kept === undefined ? {} : { kept }) };
+  });
+
+  return { restored, rows, recorded, identities };
+}
+
+/** The rows the writer plans for a response, as `write` gives them: each row's template, in writing order; none for a step that is no response. */
+export function responseRowTemplates(step: Step, profile: Profile, blobs: Blobs): StoreRow[] {
+  if (step.source !== "agent") return [];
+
+  const exemplar = (): StoreRow =>
+    (profile.exemplars.assistant as StoreRow | undefined) ?? { type: "assistant" };
+
+  return plannedRows(step, recordOf(step), exemplar, blobs).rows.map((row) => row.template);
+}
+
+// A response whose blocks changed in number or order is rendered from its blocks, one row per block, by the plan: a
+// block a recorded row stood for keeps that row's fields and its own time, any other takes the first recorded row's
+// response fields, which keep the response's id. A reference to a recorded row follows the block it was about.
 function renderedAgentRows(
   step: Step,
-  recorded: readonly RecordedBlock[],
-  blocks: readonly Block[],
-  identities: readonly string[],
+  plan: ResponsePlan,
   context: Context,
   chain: Chain,
 ): Emitted {
-  const first = recorded[0]?.entry;
-  const fallback =
-    first === undefined ? exemplarOf(context, "assistant") : responseTemplate(first.row);
-  const templates = new Map(recorded.map(({ entry, identity }) => [identity, entry.row]));
+  const { recorded, identities } = plan;
   const { start } = stepTimes(step, chain);
   const id = responseIdOf(step);
-  const rows: StoreRow[] = blocks.map((block, index) => {
-    const recordedRow = templates.get(identities[index] ?? "");
-    const own = typeof recordedRow?.timestamp === "string" ? recordedRow.timestamp : undefined;
+  const rows: StoreRow[] = plan.rows.map(({ block, template, kept }, index) => {
+    const own = typeof kept?.row.timestamp === "string" ? kept.row.timestamp : undefined;
 
     return {
       ...identified(
-        restoredResponseRow(step, recordedRow ?? fallback, block, id, context),
+        restoredResponseRow(step, template, block, id, context),
         context,
         chain,
         index === 0 ? start : own,
@@ -628,45 +706,38 @@ function renderedAgentRows(
   });
 
   return {
-    line: first?.line,
+    line: recorded[0]?.entry.line,
     rows: [...recorded.flatMap(({ entry }) => entry.before), ...rows],
     renamed,
   };
 }
 
 // The recorded rows stand for byte identity while the step has as many blocks as rows, with the same identities in
-// the same order. Otherwise per-row fields would land on the wrong rows, so the response is rendered. The rows are
-// restored in file order, each with the block at its position. The step's start goes to the first row of the file,
-// where the reader took it from; a later row keeps its own.
+// the same order (the plan's restored case). Otherwise per-row fields would land on the wrong rows, so the response
+// is rendered. The rows are restored in file order, each with the block at its position. The step's start goes to
+// the first row of the file, where the reader took it from; a later row keeps its own.
 function restoredAgentRows(
   step: Step,
   record: RowRecord,
   context: Context,
   chain: Chain,
 ): Emitted[] {
-  const blocks = responseBlocks(step, context.blobs);
-  const recorded = recordedBlocks(record);
-  const identities = blockIdentities(blocks);
-  const same =
-    blocks.length === recorded.length &&
-    recorded.every(({ position, identity }) => identities[position] === identity);
-  if (recorded.length === 0 || !same) {
-    return [renderedAgentRows(step, recorded, blocks, identities, context, chain)];
-  }
+  const plan = plannedRows(step, record, () => exemplarOf(context, "assistant"), context.blobs);
+  if (!plan.restored) return [renderedAgentRows(step, plan, context, chain)];
 
   const { start } = stepTimes(step, chain);
   const id = responseIdOf(step);
 
-  return recorded.map(({ entry, position }, index) => {
+  return plan.rows.map(({ block, kept }, index) => {
     const row = restoredResponseRow(
       step,
-      timed(restored(entry, context), index === 0 ? start : undefined, chain),
-      blocks[position] as Block,
+      timed(restored(kept, context), index === 0 ? start : undefined, chain),
+      block,
       id,
       context,
     );
 
-    return { line: entry.line, rows: [...entry.before, row] };
+    return { line: kept.line, rows: [...kept.before, row] };
   });
 }
 

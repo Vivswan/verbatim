@@ -7,6 +7,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   binary,
   binaryEnvironment,
@@ -16,10 +17,11 @@ import {
   turnArgs,
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
-import { WORKSPACE, withScratch } from "../harness/fixtures.ts";
+import { FULL_SESSION, rowsOf, WORKSPACE, withScratch } from "../harness/fixtures.ts";
 
 const PLATFORM = hostPlatform();
 const FETCHED = "9.9.9";
@@ -86,6 +88,7 @@ test("env points every model variable at the probe model, the endpoint at the re
     ANTHROPIC_DEFAULT_OPUS_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_SONNET_MODEL: "probe-model",
     ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-model",
+    ANTHROPIC_DEFAULT_FABLE_MODEL: "probe-model",
     ANTHROPIC_SMALL_FAST_MODEL: "probe-model",
     CLAUDE_CODE_SUBAGENT_MODEL: "probe-model",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -170,5 +173,33 @@ test("latest is npm's tag for this platform's package, whose tarball at that ver
       },
       join(dir, "into"),
     );
+  });
+});
+
+// The harness reads a turn's effort back from the session's rows (GAPS `per-turn-control`), so a resume carries the
+// session's own setting forward: the last response row's `perTurnEffort` goes to the binary as `--effort`, and the
+// new turn's control in the fence is the one the session's own harness would send.
+test("a resume passes the session's last stored perTurnEffort as --effort; a session whose rows lack the field, or none, passes no effort", async () => {
+  await withScratch(async (home) => {
+    const id = "55555555-5555-4555-8555-555555555555";
+    const path = sessionPath(home, WORKSPACE, id);
+    const rows = rowsOf<StoreRow & { perTurnEffort?: string }>(FULL_SESSION);
+    const responses = rows.filter((row) => row.type === "assistant");
+    const atEfforts = (efforts: readonly (string | undefined)[]): StoreRow[] => {
+      responses.forEach((row, at) => {
+        const effort = efforts[at];
+        if (effort === undefined) delete row.perTurnEffort;
+        else row.perTurnEffort = effort;
+      });
+
+      return rows;
+    };
+
+    writeRows(path, atEfforts(["high", "high", "xhigh"]));
+    const resumed = await turnArgs(home, WORKSPACE, id, "hello");
+    expect(resumed.slice(-6)).toEqual(["--effort", "xhigh", "--resume", id, "--", "hello"]);
+
+    writeRows(path, atEfforts([]));
+    expect(await turnArgs(home, WORKSPACE, id, "hello")).not.toContain("--effort");
   });
 });

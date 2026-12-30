@@ -83,12 +83,21 @@ export type Fault = string | undefined;
 
 /** The rows a step was read from, as its extension record holds them. */
 export function recordOf(step: Step): RowRecord | undefined {
-  return verbatimExtension("step", step)?.record as RowRecord | undefined;
+  return inLineOrder(verbatimExtension("step", step)?.record as RowRecord | undefined);
 }
 
 /** The result row a call's answer was read from, as its extension record holds it. */
 export function recordOfAction(action: Action): RowRecord | undefined {
-  return verbatimExtension("action", action)?.record as RowRecord | undefined;
+  return inLineOrder(verbatimExtension("action", action)?.record as RowRecord | undefined);
+}
+
+// A record's entries in the order their rows stand in the file, whatever order the document lists them in: every
+// reader of a record sees file order here, so none orders a record's entries itself (a writer of another make
+// listed a response's rows last first, and the rows rendered from them changed places with the call's result).
+function inLineOrder(record: RowRecord | undefined): RowRecord | undefined {
+  if (record === undefined) return undefined;
+
+  return { ...record, entries: record.entries.toSorted((a, b) => a.line - b.line) };
 }
 
 /** The file a trajectory was read from, with the rows that trailed it, as its extension record holds them. */

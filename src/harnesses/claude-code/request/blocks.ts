@@ -15,6 +15,7 @@ const PROJECT_FILE = "CLAUDE.md";
 const MEMORY_FILE = join("memory", "MEMORY.md");
 const QUOTE = "> ";
 const QUOTE_NOTE = `Each line's leading "${QUOTE.trim()} " was added here: leave it out of edits to the file.`;
+const AUTO_MODE_RULES_HEADING = "## Auto mode rules";
 
 // The harness loads the memory file's first 200 lines, then at most 25,000 characters of them, cut at a line end;
 // what it dropped it says in a warning after the loaded part, the first dropped line previewed to 80 characters.
@@ -42,6 +43,11 @@ export interface Values {
 /** A block as the harness wraps it when it rides in the user's message. */
 export function reminder(text: string): string {
   return `${REMINDER_OPEN}${text}${REMINDER_CLOSE}`;
+}
+
+/** The auto-mode rules reminder the harness renders from its `auto_mode_rules` row's text when it sends that row's message: the heading, then the text (measured on 2.1.353 by a fenced check of a session carrying one). */
+export function autoModeRulesText(rules: string): string {
+  return reminder(`${AUTO_MODE_RULES_HEADING}\n${rules}`);
 }
 
 /** The text inside a reminder wrapper, or the text itself when it has none; the system turn carries it bare. */

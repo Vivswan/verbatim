@@ -10,10 +10,15 @@ import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
+  type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import type { Block, StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import {
+  type Block,
+  COMPACT_BOUNDARY,
+  type StoreRow,
+} from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
   instructionsText,
   memoryPath,
@@ -24,10 +29,12 @@ import {
   composeMessages,
   type TurnAttachment,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
-import { projectSlug } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { projectSlug, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type {
   Placement,
   SessionDocument,
@@ -46,12 +53,13 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
-import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import {
   FULL_SESSION,
   filledProfile,
   foreignDocument,
   profile,
+  rowsOf,
   SESSION_ID,
   WORKSPACE,
   withScratch,
@@ -83,14 +91,27 @@ function texts(message: Message | undefined): string[] {
     .map((part) => part.text);
 }
 
-// The full fixture up to its last response, before the compaction that follows it.
-function beforeCompaction(home: string): string {
-  const lines = readFileSync(FULL_SESSION, "utf8").split("\n");
-  const boundary = lines.findIndex((line) => line.includes('"subtype":"compact_boundary"'));
-  const dir = join(home, "projects", projectSlug(WORKSPACE));
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
-  writeFileSync(path, `${lines.slice(0, boundary).join("\n")}\n`);
+// The full fixture up to its last response, before the compaction that follows it; `efforts` sets `perTurnEffort`
+// on each response's rows in order of first appearance, a response past the list keeping its rows as they are.
+function beforeCompaction(home: string, efforts: readonly string[] = []): string {
+  const all = rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
+  const boundary = all.findIndex(
+    (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
+  );
+  const rows = all.slice(0, boundary);
+  const responses = [
+    ...new Set(rows.flatMap((row) => (row.type === "assistant" ? [row.message?.id] : []))),
+  ];
+  const path = sessionPath(home, WORKSPACE, SESSION_ID);
+  writeRows(
+    path,
+    rows.map((row) => {
+      const effort =
+        row.type === "assistant" ? efforts[responses.indexOf(row.message?.id)] : undefined;
+
+      return effort === undefined ? row : { ...row, perTurnEffort: effort };
+    }),
+  );
 
   return path;
 }
@@ -1848,41 +1869,348 @@ test("the per-turn control a profile's system message carries goes on the system
   });
 });
 
-// The auto-mode note (the harness's `auto_mode` row), measured on 2.1.353 under claude-opus-5-5 alone: a
-// system-side piece between the skills listing and the date, sent as the date is.
-test("the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, with a compaction prompt on a session the harness never opened, and never on one more turn", async () => {
+// The auto-mode note (the harness's `auto_mode` row), measured on 2.1.353 under claude-opus-5-5 and
+// claude-fable-5-1: a system-side piece between the skills listing and the date, sent as the date is, in the
+// wording the session's permission mode gives it (bypass in the fence; auto on a session the harness wrote in it).
+const AUTO_MODE_NOTE =
+  "While auto mode is active:\n\nStop and ask the user when a rule blocks the work.";
+
+test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
+  "the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, with a compaction prompt on a session the harness never opened, and never on one more turn: %s",
+  async (note) => {
+    await withScratch((scratch) => {
+      const { placement, fixturePlacement } = placementsUnder(scratch);
+      const noted = systemTurnsProfile([...CONTEXT_PIECES, note, PIECES.date]);
+      const turn = { type: "user", text: "Next." } as const;
+      const tail = `${note}\n\n${PIECES.date}`;
+
+      const opening = texts(
+        deriveRequest(conversation(1), noted, turn, placement, {}).messages?.at(-1),
+      );
+      expect(opening).toHaveLength(1);
+      expect(opening[0]).toStartWith(PIECES.environment);
+      expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
+
+      const reopened = deriveRequest(
+        readSession(FULL_SESSION),
+        noted,
+        { type: "user", text: "And now?" },
+        fixturePlacement,
+        {},
+      );
+      expect(texts(reopened.messages?.at(-1))).toEqual([tail]);
+
+      const compact = deriveRequest(conversation(1), noted, { type: "compact" }, placement, {});
+      expect(texts(compact.messages?.at(-1))).toEqual([tail]);
+
+      const continuing = deriveRequest(
+        readSession(beforeCompaction(scratch)),
+        noted,
+        turn,
+        fixturePlacement,
+        {},
+      );
+      expect((continuing.messages ?? []).flatMap(texts).join("\n")).not.toContain(note);
+    });
+  },
+);
+
+// Under claude-fable-5-1 the harness's system turn carries the auto-mode note before the budget (a build at 2.1.353),
+// under no measured string the reverse: the derive emits the two in the order its profile's system turn shows them.
+test("the budget and the auto-mode note go out in the profile's order, the note first where the profile shows it first, at the opening and after the harness's compaction; one more turn carries the budget alone", async () => {
   await withScratch((scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
-    const noted = systemTurnsProfile([...CONTEXT_PIECES, PIECES.autoMode, PIECES.date]);
+    const noteFirst = systemTurnsProfile([
+      ...CONTEXT_PIECES,
+      PIECES.autoMode,
+      PIECES.budget,
+      PIECES.date,
+    ]);
     const turn = { type: "user", text: "Next." } as const;
-    const tail = `${PIECES.autoMode}\n\n${PIECES.date}`;
+    const tail = `${PIECES.autoMode}\n\n${PIECES.budget}\n\n${PIECES.date}`;
 
     const opening = texts(
-      deriveRequest(conversation(1), noted, turn, placement, {}).messages?.at(-1),
+      deriveRequest(conversation(1), noteFirst, turn, placement, {}).messages?.at(-1),
     );
-    expect(opening).toHaveLength(1);
-    expect(opening[0]).toStartWith(PIECES.environment);
     expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
     const reopened = deriveRequest(
       readSession(FULL_SESSION),
-      noted,
+      noteFirst,
       { type: "user", text: "And now?" },
       fixturePlacement,
       {},
     );
     expect(texts(reopened.messages?.at(-1))).toEqual([tail]);
 
-    const compact = deriveRequest(conversation(1), noted, { type: "compact" }, placement, {});
-    expect(texts(compact.messages?.at(-1))).toEqual([tail]);
-
     const continuing = deriveRequest(
       readSession(beforeCompaction(scratch)),
-      noted,
+      noteFirst,
       turn,
       fixturePlacement,
       {},
     );
-    expect((continuing.messages ?? []).flatMap(texts).join("\n")).not.toContain(PIECES.autoMode);
+    expect(texts(continuing.messages?.at(-1))).toEqual([PIECES.budget]);
+  });
+});
+
+// A session the harness wrote in auto mode under settings with deny rules carries an `auto_mode_rules` row holding
+// the rules' text and nothing rendered; when it sends that row's message the harness renders the row under its
+// heading as the message's first block, and the turn's user-side reminders form one list whose last block takes the
+// seam newline where the list meets the row's text (measured on 2.1.353 by `request --check` on such a session).
+const RULES_TEXT =
+  "In auto mode an automated check reviews tool calls.\n\nDenied tool calls, as tool or tool(pattern):\n- WebFetch";
+const INSTRUCTIONS_TEXT =
+  "Codebase and user instructions are shown below.\n\nContents of /w/CLAUDE.md (project instructions, checked into the codebase):\n\nAnswer tersely.";
+const GIT_CONTEXT =
+  "As you answer the user's questions, you can use the following context:\n# gitStatus\nCurrent branch: main";
+
+// A system step over the attachment row the harness wrote: rendered on `role`'s side with the wrapped text as its
+// one part, or, with no role, a row the harness kept unrendered.
+function attachmentStep(uuid: string, attachment: JsonObject, text?: string, role?: string): Step {
+  const row = {
+    type: "attachment",
+    uuid,
+    attachment,
+    ...(role === undefined
+      ? {}
+      : { renderedRole: role, rendered: [{ content: wrapped(text ?? "") }] }),
+  } as unknown as StoreRow;
+
+  return {
+    source: "system",
+    ...(text === undefined ? {} : { content: [{ type: "text", text: wrapped(text) }] }),
+    extensions: kept(row),
+  };
+}
+
+// The first turn of a session the harness opened: the rules row right after the prompt where the harness writes it,
+// the context pieces, two user-side reminders, the date, then the response.
+function openedByHarness(withRules: boolean): SessionDocument {
+  const rules = withRules
+    ? [attachmentStep("r1", { type: "auto_mode_rules", text: RULES_TEXT })]
+    : [];
+
+  return suiteDocument(withRules ? "rules-doc" : "no-rules-doc", [
+    userStep("Read it."),
+    ...rules,
+    attachmentStep("e1", { type: "environment" }, PIECES.environment, "system"),
+    attachmentStep("i1", { type: "instructions" }, INSTRUCTIONS_TEXT, "user"),
+    attachmentStep("c1", { type: "session_context" }, GIT_CONTEXT, "user"),
+    attachmentStep("d1", { type: "date" }, PIECES.date, "system"),
+    agentStep("Done."),
+  ]);
+}
+
+// The file-reference notes a compaction leaves are the one pair of reminders the harness joins with the seam
+// newline: the after-compaction suite's fourth turn and a hand-authored session with two such rows before a
+// session_context row both put it on the first note and none on the second.
+const NOTE_A =
+  'Note: the file "/w/hello.sh" was read or changed before this conversation was summarized.';
+const NOTE_B =
+  'Note: the file "/w/notes.txt" was read or changed before this conversation was summarized.';
+
+function fileNotes(): SessionDocument {
+  return suiteDocument("notes-doc", [
+    userStep("Read it."),
+    attachmentStep(
+      "n1",
+      { type: "compact_file_reference", filename: "/w/hello.sh" },
+      NOTE_A,
+      "user",
+    ),
+    attachmentStep(
+      "n2",
+      { type: "compact_file_reference", filename: "/w/notes.txt" },
+      NOTE_B,
+      "user",
+    ),
+    attachmentStep("c1", { type: "session_context" }, GIT_CONTEXT, "user"),
+    attachmentStep("d1", { type: "date" }, PIECES.date, "system"),
+    agentStep("Done."),
+  ]);
+}
+
+test("an unrendered auto_mode_rules row goes out first in its message under the heading, naming its step; the seam newline sits on the last reminder before the row's text, and between two file-reference notes alone", async () => {
+  await withScratch((scratch) => {
+    const { placement } = placementsUnder(scratch);
+    const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]);
+    const turn = { type: "user", text: "Next." } as const;
+
+    const withRules = deriveRequest(openedByHarness(true), profile, turn, placement, {});
+    expect(texts(withRules.messages?.[0])).toEqual([
+      wrapped(`## Auto mode rules\n${RULES_TEXT}`),
+      wrapped(INSTRUCTIONS_TEXT),
+      `${wrapped(GIT_CONTEXT)}\n`,
+      "Read it.",
+    ]);
+    expect(withRules.messages?.[0]?.parts[0]?.origin).toEqual({ from: "step", step: 2 });
+    expect(texts(withRules.messages?.[1])).toEqual([`${PIECES.environment}\n\n${PIECES.date}`]);
+
+    // The control: without the row, the list is the two reminders, the seam still on the second.
+    const without = deriveRequest(openedByHarness(false), profile, turn, placement, {});
+    expect(texts(without.messages?.[0])).toEqual([
+      wrapped(INSTRUCTIONS_TEXT),
+      `${wrapped(GIT_CONTEXT)}\n`,
+      "Read it.",
+    ]);
+
+    // Two file-reference notes take the seam between them, the second none before the next reminder.
+    const noted = deriveRequest(fileNotes(), profile, turn, placement, {});
+    expect(texts(noted.messages?.[0])).toEqual([
+      `${wrapped(NOTE_A)}\n`,
+      wrapped(NOTE_B),
+      `${wrapped(GIT_CONTEXT)}\n`,
+      "Read it.",
+    ]);
+  });
+});
+
+// The per-turn control's value follows the session's own rows (hand-authored sessions at xhigh checked under the
+// fence's high on 2.1.353): a turn's effort is the `perTurnEffort` of the rows the writer gives the response that
+// answered it, the new turn's the session's last, which the launcher passes as `--effort` off the written file (the
+// profile's where the session has none); the control goes on the system message after a user message whose effort
+// differs from the one before, a system message with no content inserted where none follows, the first message's
+// always; the body's own control follows the session's effort too. The written file is the control: the launcher
+// reads it, so the derive's effort and the file's last must agree, a fresh response (the exemplar's rows) and an
+// unanswered prompt (no response row) included.
+function bodyControlOf(request: Request): JsonValue | undefined {
+  return (anthropic.render(request) as JsonObject).output_config;
+}
+
+function bodyEffortOf(request: Request): JsonValue | undefined {
+  const control = bodyControlOf(request);
+
+  return isJsonObject(control) ? control.effort : undefined;
+}
+
+// The `perTurnEffort` the launcher reads off the session as `profile` writes `document` under `home`.
+function writtenEffort(
+  document: SessionDocument,
+  profile: Profile,
+  home: string,
+): string | undefined {
+  const written = writeChecked(document, profile, { home, workspace: WORKSPACE });
+
+  return lastPerTurnEffort(rowsOf<StoreRow>(written.paths[0] ?? ""));
+}
+
+// `document` with every retained record's entries reversed, so a record's array order no longer agrees with its
+// rows' file order: what a reader of another make could hand the derive.
+function withReversedEntries(document: SessionDocument): SessionDocument {
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+
+  return withSteps(
+    document,
+    steps.map((step) =>
+      isJsonObject(step.extensions?.[VERBATIM_EXTENSION_NAMESPACE])
+        ? updateInUnsafe(
+            step,
+            ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "entries"],
+            (entries: readonly unknown[]) => [...entries].reverse(),
+          )
+        : step,
+    ),
+  );
+}
+
+// `document` with `steps` appended to its first trajectory.
+function appended(document: SessionDocument, steps: readonly Step[]): SessionDocument {
+  return withSteps(document, [...(document.trajectory.trajectories[0]?.steps ?? []), ...steps]);
+}
+
+test("the per-turn control takes each turn's perTurnEffort as the writer's rows carry it: a control where a turn's differs, inserted empty where none follows, the written file's last on the new turn and the body", async () => {
+  await withScratch(async (scratch) => {
+    const { placement, fixturePlacement } = placementsUnder(scratch);
+    const fixture = profile();
+    const atMedium: Profile = {
+      ...systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date], CONTROL),
+      exemplars: {
+        ...fixture.exemplars,
+        assistant: { ...fixture.exemplars.assistant, perTurnEffort: "medium" },
+      },
+    };
+    const turn = { type: "user", text: "Next." } as const;
+    const controlsSet = (request: Request): (JsonValue | undefined)[] =>
+      controlsOf(request).filter((control) => control !== undefined);
+
+    // The first turn's responses at medium, the second's at xhigh: medium at the first system message, a
+    // content-less system message after the second prompt with xhigh, nothing on the new turn at xhigh.
+    const efforts = ["medium", "medium", "xhigh", "xhigh", "xhigh", "xhigh"];
+    const twoTurns = readSession(beforeCompaction(join(scratch, "a"), efforts));
+    const two = deriveRequest(twoTurns, atMedium, turn, fixturePlacement, {});
+    expect(controlsOf(two)[1]).toEqual(CONTROL);
+    expect(controlsSet(two)).toEqual([CONTROL, { effort: "xhigh" }]);
+    const messages = wireMessagesOf(two);
+    const inserted = messages.findIndex(
+      (message) => Array.isArray(message.content) && message.content.length === 0,
+    );
+    expect(messages[inserted]?.output_config).toEqual({ effort: "xhigh" });
+    expect(messages[inserted - 1]?.role).toBe("user");
+    expect(bodyEffortOf(two)).toBe("xhigh");
+    expect(writtenEffort(twoTurns, atMedium, join(scratch, "written-a"))).toBe("xhigh");
+
+    // A fresh answered exchange after rows at xhigh: its rows are the exemplar's, so a control at medium after its
+    // prompt, the new turn and the body at medium, as the written file's last row says.
+    const atXhigh = readSession(beforeCompaction(join(scratch, "b"), Array(6).fill("xhigh")));
+    const fresh = appended(atXhigh, [userStep("Thanks."), agentStep("Welcome.")]);
+    const answered = deriveRequest(fresh, atMedium, turn, fixturePlacement, {});
+    expect(controlsSet(answered)).toEqual([{ effort: "xhigh" }, CONTROL]);
+    expect(bodyEffortOf(answered)).toBe("medium");
+    expect(writtenEffort(fresh, atMedium, join(scratch, "written-b"))).toBe("medium");
+
+    // A response whose two rows carry high (the first in the file) then xhigh, read by a reader that lists its
+    // record's entries last row first, with no later response carrying the field: the writer restores the rows
+    // in file order, so the session's effort is xhigh, the derive's and the file's alike.
+    const perRow = rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
+    const twoRows = perRow.filter((row) => row.type === "assistant").map((row) => row.message?.id);
+    const second = [...new Set(twoRows)][1];
+    const reversedHome = join(scratch, "d");
+    const reversedPath = beforeCompaction(reversedHome);
+    writeRows(
+      reversedPath,
+      rowsOf<StoreRow & { message?: { id?: string }; apiBlockIndex?: number }>(reversedPath).map(
+        (row) =>
+          row.type === "assistant" && row.message?.id === second
+            ? { ...row, perTurnEffort: row.apiBlockIndex === 0 ? "high" : "xhigh" }
+            : row,
+      ),
+    );
+    const reversedDocument = withReversedEntries(readSession(reversedPath));
+    const reversedRequest = deriveRequest(reversedDocument, atMedium, turn, fixturePlacement, {});
+    expect(bodyEffortOf(reversedRequest)).toBe("xhigh");
+    expect(controlsSet(reversedRequest)).toEqual([{ effort: "xhigh" }]);
+    expect(writtenEffort(reversedDocument, atMedium, join(scratch, "written-d"))).toBe("xhigh");
+
+    // The same reversed record with a text block appended to the response whose call a result answers: the rows
+    // are rendered anew from the first file row, so they keep their place before the result and the written
+    // session reads back, its effort the derive's.
+    const firstResponse = reversedDocument.trajectory.trajectories[0]?.steps.findIndex(
+      (step) => step.source === "agent",
+    );
+    const also: ContentPart = { type: "text", text: "Also." };
+    const grown = updateInUnsafe(
+      reversedDocument,
+      ["trajectory", "trajectories", 0, "steps", firstResponse ?? -1, "content"],
+      (content: readonly ContentPart[] = []) => [...content, also],
+    );
+    const grownRequest = deriveRequest(grown, atMedium, turn, fixturePlacement, {});
+    expect(bodyEffortOf(grownRequest)).toBe(
+      writtenEffort(grown, atMedium, join(scratch, "written-e")) ?? "",
+    );
+
+    // An unanswered prompt after rows at xhigh writes no response row: the session stays at xhigh, the harness's
+    // own answer carries no effort of its own, and the body says xhigh, as the file does.
+    const pending = appended(atXhigh, [userStep("Thanks.")]);
+    const unanswered = deriveRequest(pending, atMedium, turn, fixturePlacement, {});
+    expect(controlsSet(unanswered)).toEqual([{ effort: "xhigh" }]);
+    expect(bodyEffortOf(unanswered)).toBe("xhigh");
+    expect(writtenEffort(pending, atMedium, join(scratch, "written-c"))).toBe("xhigh");
+
+    // A document with no rows of its own: every response is written from the exemplar, so the first message's
+    // control alone goes out (as the 5-5 builds measured) and the body is at the exemplar's effort.
+    const bare = deriveRequest(conversation(1), atMedium, turn, placement, {});
+    expect(controlsSet(bare)).toEqual([CONTROL]);
+    expect(bodyEffortOf(bare)).toBe("medium");
   });
 });

@@ -79,6 +79,21 @@ export function rowOf(value: unknown, where: Where): Row {
 }
 
 /**
+ * The effort the last response row among `rows` carries as `perTurnEffort`, the field the harness reads a turn's
+ * effort back from (GAPS `per-turn-control`); none where no row carries it. The launcher and the derive read it
+ * through this one function, so a response whose rows disagree reads the same on both sides.
+ */
+export function lastPerTurnEffort(rows: Iterable<StoreRow>): string | undefined {
+  let effort: string | undefined;
+  for (const row of rows) {
+    if (row.type === "assistant" && typeof row.perTurnEffort === "string")
+      effort = row.perTurnEffort;
+  }
+
+  return effort;
+}
+
+/**
  * Every row of a session file, in file order; blank lines are skipped.
  *
  * @throws {StoreError} a line is not JSON, or not a row of a kind the store has in that kind's shape

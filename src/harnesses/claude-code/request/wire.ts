@@ -36,7 +36,7 @@ import {
   type TurnRowKind,
   turnRowOf,
 } from "../store/retained.ts";
-import { reminder, unwrapped } from "./blocks.ts";
+import { autoModeRulesText, reminder, unwrapped } from "./blocks.ts";
 
 const TEXT = "text";
 const TOOL_RESULT = "tool_result";
@@ -46,6 +46,11 @@ const SYSTEM_TURN_JOINER = "\n\n";
 /** The role of the system turn the harness sends under the system-turns layout. */
 export const SYSTEM_ROLE = "system";
 const NO_RESPONSE = "No response requested.";
+// The one attachment row the harness keeps unrendered in the file and renders when it sends the row's message.
+const AUTO_MODE_RULES_KIND = "auto_mode_rules";
+// The note a compaction leaves per file read before it: the one reminder the harness joins to a note before it with
+// the seam newline (the after-compaction suite; a session with two such rows before a session_context row).
+const FILE_REFERENCE_KIND = "compact_file_reference";
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
 // The rows the harness writes around a slash command in the user's voice, each a sequence of wrapped elements and
 // nothing else (measured on /compact: the caveat, the command with its message and args, the output); its resume
@@ -136,6 +141,9 @@ interface Item {
 
   /** A response that made a call, answered or not, which a compaction's request counts its rounds by. */
   readonly called: boolean;
+
+  /** A compaction's file-reference note, which takes the seam newline from a note before it. */
+  readonly reference: boolean;
 }
 
 /** One message as the harness normalized it, with the rows behind it. */
@@ -144,6 +152,12 @@ interface Composed {
   readonly rows: ReadonlySet<string>;
   readonly owner: boolean;
   readonly awaited: boolean;
+
+  /** Whether the message opens with a piece that takes the seam newline from a text before it: a row's text or the turn's, never a reminder. */
+  readonly seamed: boolean;
+
+  /** Whether the message ends in a file-reference note, which the next note takes the seam newline from. */
+  readonly tailReference: boolean;
 }
 
 // Attachments bubble up to just after the previous response or tool-result message, in their own order; the ones
@@ -232,8 +246,10 @@ function hoisted(blocks: readonly Originated[]): Originated[] {
 }
 
 // The message `b` merged onto `a`, as the harness merges two adjacent user messages: the first row of the two
-// names the message, the other's blocks name their own origin, the tool results go first, and a newline joins two
-// texts at the seam where the pieces touched in the walk.
+// names the message, the other's blocks name their own origin, the tool results go first, and with `seam` a
+// newline joins two texts where they touch. The harness adds that newline only where a row's text, or the turn's,
+// meets what stands before it (a turn's reminders form one list with none among them), so the caller says whether
+// `b` opens with such a piece (measured on a session carrying two user-side reminders before its prompt).
 function mergedUser(a: Composed, b: Composed, seam: boolean): Composed {
   const named = a.owner ? a : b;
   const blocksOf = (item: Composed): Originated[] =>
@@ -254,6 +270,8 @@ function mergedUser(a: Composed, b: Composed, seam: boolean): Composed {
     rows: new Set([...a.rows, ...b.rows]),
     owner: a.owner || b.owner,
     awaited: b.owner ? b.awaited : a.awaited,
+    seamed: a.seamed,
+    tailReference: b.tailReference,
   };
 }
 
@@ -263,6 +281,8 @@ function composedOf(item: Item, role: WireMessage["role"]): Composed {
     rows: new Set(item.rows),
     owner: item.owner,
     awaited: item.awaited,
+    seamed: item.kind !== "attachment",
+    tailReference: item.reference,
   };
 }
 
@@ -357,8 +377,9 @@ function sendsNothing(item: Item): boolean {
   return item.side === "system" && !item.blocks.some((block) => typeof block.text === "string");
 }
 
-// The walk the harness makes over the reordered pieces: a user piece joins the user message right before it, an
-// attachment the harness sends system-side stands between two user pieces, a response stands on its own.
+// The walk the harness makes over the reordered pieces: a user piece joins the user message right before it, with
+// the seam newline unless the piece is a reminder (a file-reference note after another takes it), an attachment the
+// harness sends system-side stands between two user pieces, a response stands on its own.
 function walked(items: readonly Item[]): Composed[] {
   const out: Composed[] = [];
   for (const item of items) {
@@ -367,7 +388,8 @@ function walked(items: readonly Item[]): Composed[] {
     const role = roleOf(item);
     const last = out.at(-1);
     if (role === "user" && last?.message.role === "user") {
-      out[out.length - 1] = mergedUser(last, composedOf(item, role), true);
+      const seam = item.kind !== "attachment" || (item.reference && last.tailReference);
+      out[out.length - 1] = mergedUser(last, composedOf(item, role), seam);
       continue;
     }
 
@@ -378,7 +400,8 @@ function walked(items: readonly Item[]): Composed[] {
 }
 
 // What the walk leaves as a run of user and system messages goes to the model as one user message, the pieces
-// concatenated, and one system turn after it, which names the first piece that gave it a text.
+// concatenated with the seam newline where a message opening with a row's or the turn's text joins, and one system
+// turn after it, which names the first piece that gave it a text.
 function collapsed(walk: readonly Composed[]): Composed[] {
   const out: Composed[] = [];
   let users: Composed[] = [];
@@ -386,7 +409,7 @@ function collapsed(walk: readonly Composed[]): Composed[] {
   const close = (): void => {
     const [firstUser, ...otherUsers] = users;
     if (firstUser !== undefined) {
-      out.push(otherUsers.reduce((whole, item) => mergedUser(whole, item, false), firstUser));
+      out.push(otherUsers.reduce((whole, item) => mergedUser(whole, item, item.seamed), firstUser));
     }
     const [firstSystem] = systems;
     if (firstSystem !== undefined) {
@@ -404,6 +427,8 @@ function collapsed(walk: readonly Composed[]): Composed[] {
         rows: new Set(systems.flatMap((item) => [...item.rows])),
         owner: true,
         awaited: false,
+        seamed: false,
+        tailReference: false,
       });
     }
     users = [];
@@ -497,6 +522,28 @@ function syntheticResponse(): WireMessage {
   return { role: "assistant", content: [{ type: TEXT, text: NO_RESPONSE }] };
 }
 
+// The attachment the step's retained row carries, where it is one.
+function attachmentOf(step: Step): JsonObject | undefined {
+  const row = recordOf(step)?.entries[0]?.row;
+
+  return isJsonObject(row?.attachment) ? row.attachment : undefined;
+}
+
+function attachmentKindOf(step: Step): unknown {
+  return attachmentOf(step)?.type;
+}
+
+// The blocks of a row the harness keeps unrendered in the file and renders when it sends the row's message: the
+// auto-mode rules, from the row's own text, under their heading; none for any other row.
+function renderedAtRequest(step: Step): Block[] | undefined {
+  const attachment = attachmentOf(step);
+  if (attachment?.type !== AUTO_MODE_RULES_KIND || typeof attachment.text !== "string") {
+    return undefined;
+  }
+
+  return [{ type: TEXT, text: autoModeRulesText(attachment.text) }];
+}
+
 /**
  * The composition in progress: the pieces of the conversation in the chain order the harness reads them, a
  * compaction restarting the list with the summary and what the boundary preserved spliced at its anchor, then
@@ -571,6 +618,7 @@ class Composer {
         awaited: false,
         meta: false,
         called: false,
+        reference: false,
       }),
     );
     const text: Item = {
@@ -584,6 +632,7 @@ class Composer {
       awaited: turn.kind === "user",
       meta: false,
       called: false,
+      reference: false,
     };
     const response: Item[] =
       awaited && turn.kind === "user"
@@ -599,6 +648,7 @@ class Composer {
               awaited: false,
               meta: false,
               called: false,
+              reference: false,
             },
           ]
         : [];
@@ -645,6 +695,7 @@ class Composer {
       awaited,
       meta: false,
       called: false,
+      reference: kind === "attachment" && attachmentKindOf(step) === FILE_REFERENCE_KIND,
     };
   }
 
@@ -673,16 +724,28 @@ class Composer {
       awaited: true,
       meta: false,
       called: false,
+      reference: false,
     });
   }
 
   // A system step sent as a user message is a meta row (what a step from elsewhere becomes) or a compaction
   // summary, neither of which the harness's resume answers, and a meta row is never the conversation's first
-  // message; a reminder is an attachment on its row's side.
+  // message; a reminder is an attachment on its row's side, a row the harness renders at request time on the
+  // user's side with the blocks it renders.
   #addSystem(step: Step, stepId: number): void {
     const content = step.content ?? [];
     const placement = placementOf(step);
-    if (content.length === 0 || placement === null) return;
+    if (content.length === 0) {
+      const rendered = renderedAtRequest(step);
+      if (rendered !== undefined) {
+        this.#items.push({
+          ...this.#item("attachment", "user", step, stepId, false, rendered),
+          blockOrigins: rendered.map(() => undefined),
+        });
+      }
+      return;
+    }
+    if (placement === null) return;
 
     if (placement === "message") {
       this.#items.push({

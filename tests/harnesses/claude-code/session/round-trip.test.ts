@@ -108,6 +108,23 @@ test("to(from(s)) writes the session, its sidechain, and the sidechain's meta by
   });
 });
 
+// A session whose every response has its rows asks the writer for no exemplar, so a profile without an assistant
+// exemplar restores it as any profile does; the exemplar is read only where a response has no row of its own.
+test("to(from(s)) under a profile without an assistant exemplar still writes a session whose responses all keep their rows byte for byte", async () => {
+  await withScratch((home) => {
+    const { assistant: _assistant, ...exemplars } = profile().exemplars;
+    const written = writeChecked(
+      readSession(FULL_SESSION),
+      { ...profile(), exemplars },
+      {
+        home,
+        workspace: WORKSPACE,
+      },
+    );
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(FULL_SESSION, "utf8"));
+  });
+});
+
 test("from(to(x)) for a document from another harness refuses a session title planted on it by its path, no row holding one, and as given comes back whole under this harness's identity, plus the namespace", async () => {
   const foreign = foreignDocument();
   // A session record's title has no row of this plug-in's: refused by its path, never dropped in silence.

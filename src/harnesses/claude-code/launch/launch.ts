@@ -12,6 +12,7 @@ import type { CompactInput, EnvInput, ResumeInput, Roots } from "../../contract/
 import { isDefaultLayout, unlimited } from "../../contract/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
 import { sessionPath } from "../session/locate.ts";
+import { lastPerTurnEffort, readRows } from "../store/rows.ts";
 
 const BINARY_NAME = "claude";
 const PLATFORM_PACKAGE_PREFIX = "@anthropic-ai/claude-code-";
@@ -21,6 +22,7 @@ const PROBE_MODEL_VARIABLES = [
   "ANTHROPIC_DEFAULT_OPUS_MODEL",
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL",
   "ANTHROPIC_SMALL_FAST_MODEL",
   "CLAUDE_CODE_SUBAGENT_MODEL",
 ];
@@ -44,6 +46,7 @@ const HEADLESS_ARGS = [
   "--output-format",
   "json",
 ];
+const EFFORT_FLAG = "--effort";
 const COMPACT_COMMAND = "/compact";
 const TOKENS_BEFORE_COMPACT = unlimited(95_000);
 const SESSION_ID_FLAG = "--session-id";
@@ -122,17 +125,26 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
   };
 }
 
-/** The arguments of one headless turn: a resume when the session exists, a start under the id when it does not. */
+// The effort the session's last response row carries: a resume carries it forward as the binary's own setting, so
+// the new turn's control is the session's, not the fence's default (GAPS `per-turn-control`).
+function storedEffort(path: string): string | undefined {
+  return lastPerTurnEffort(readRows(path).map(({ row }) => row));
+}
+
+/** The arguments of one headless turn: a resume at the session's own effort when the session exists, a start under the id when it does not. */
 export async function turnArgs(
   home: string,
   workspace: string,
   sessionId: string,
   text: string,
 ): Promise<string[]> {
-  const exists = await isFile(sessionPath(home, workspace, sessionId));
+  const path = sessionPath(home, workspace, sessionId);
+  const exists = await isFile(path);
+  const effort = exists ? storedEffort(path) : undefined;
 
   return [
     ...HEADLESS_ARGS,
+    ...(effort === undefined ? [] : [EFFORT_FLAG, effort]),
     exists ? RESUME_FLAG : SESSION_ID_FLAG,
     sessionId,
     PROMPT_SEPARATOR,

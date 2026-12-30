@@ -1,5 +1,8 @@
 {
-  "antigravity": { "version": "1.6.5", "models": [] },
+  "antigravity": {
+    "version": "1.6.5",
+    "models": []
+  },
   "claude-code": {
     "version": "2.1.353",
     "models": [
@@ -7,9 +10,16 @@
       "claude-opus-5",
       "claude-opus-5-5",
       "claude-sonnet-5-5",
-      "claude-haiku-5-5"
+      "claude-haiku-5-5",
+      "claude-fable-5-1"
     ]
   },
-  "codex": { "version": "0.179.0", "models": [] },
-  "opencode": { "version": "2.6.7", "models": [] }
+  "codex": {
+    "version": "0.179.0",
+    "models": []
+  },
+  "opencode": {
+    "version": "2.6.7",
+    "models": []
+  }
 }
