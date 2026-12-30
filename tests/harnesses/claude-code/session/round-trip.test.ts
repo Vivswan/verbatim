@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { deleteIn, setIn, updateIn } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import permutations from "just-permutations";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type {
@@ -34,9 +35,13 @@ import {
   FULL_SESSION,
   FULL_SIDECHAIN,
   foreignDocument,
+  oneBlockSession,
   profile,
   rowsOf,
   SESSION_ID,
+  SEVERAL_BLOCK_HOME,
+  SEVERAL_BLOCK_SESSION,
+  SEVERAL_BLOCK_SIDECHAIN,
   sidechainPathOf,
   WORKSPACE,
   withoutNamespace,
@@ -47,6 +52,15 @@ import { refusedFields } from "../harness/refusal-cases.ts";
 
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])]);
+}
+
+// A file's rows less the identities the writer mints: a chain row's uuid, its link, and a result's source.
+function unidentified(rows: readonly Row[]): Record<string, unknown>[] {
+  return rows.map((row) =>
+    isChainRow(row)
+      ? omit(row as StoreRow, ["uuid", "parentUuid", "sourceToolAssistantUUID"])
+      : row,
+  );
 }
 
 const LAYOUT =
@@ -122,6 +136,33 @@ test("to(from(s)) under a profile without an assistant exemplar still writes a s
       },
     );
     expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(FULL_SESSION, "utf8"));
+  });
+});
+
+// A several-block response row is the harness's own write under a path no probe drives; the writer keeps the
+// measured form, one row per block, as it writes any response whose blocks changed (GAPS several-block-row,
+// lost-block-rows), so the written rows are the one-block control's but for the identities the writer mints.
+test("to(from(s)) of a session holding several-block response rows writes one row per block, the one-block control's rows but for their identities, and reads back as read", async () => {
+  const read = await readSession(SEVERAL_BLOCK_SESSION);
+  await withScratch(async (home) => {
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    const control = await oneBlockSession(join(home, "control"));
+    const controlSidechain = join(
+      home,
+      "control",
+      relative(SEVERAL_BLOCK_HOME, SEVERAL_BLOCK_SIDECHAIN),
+    );
+    expect(unidentified(await rowsOf<Row>(written.paths[0] ?? ""))).toEqual(
+      unidentified(await rowsOf<Row>(control)),
+    );
+    expect(unidentified(await rowsOf<Row>(sidechainPathOf(written.paths)))).toEqual(
+      unidentified(await rowsOf<Row>(controlSidechain)),
+    );
+    const back = await readSession(written.paths[0] ?? "");
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
   });
 });
 

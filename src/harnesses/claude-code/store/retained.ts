@@ -139,7 +139,9 @@ function blockOf(row: StoreRow): Block {
 
 /**
  * The reader keeps blocks in `apiBlockIndex` order as a dense list, so a recorded row's position is its rank by
- * that index; each row carries the kind and, for a call, the id of the block it held. The list keeps the file's
+ * that index. A row's record carries the identity of every block it held (one in the measured store); the match
+ * goes by the first block's kind and, for a call, its id, so a row of several blocks (GAPS `several-block-row`)
+ * stands for its first alone and its unchanged response is rendered one row per block. The list keeps the file's
  * order. The one ranking the restoration decision (restoredInPlace) and the writer's rows go by.
  */
 export function recordedBlocks(record: RowRecord): RecordedBlock[] {

@@ -8,9 +8,19 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { blockOfPart, partsOfContent } from "../../../../src/harnesses/claude-code/store/parts.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
-import { AGENT_ID, FULL_SESSION, SESSION_ID, WORKSPACE } from "../harness/fixtures.ts";
+import {
+  AGENT_ID,
+  FULL_SESSION,
+  oneBlockSession,
+  SESSION_ID,
+  SEVERAL_BLOCK_SESSION,
+  WORKSPACE,
+  withoutNamespace,
+  withScratch,
+} from "../harness/fixtures.ts";
 
 const HELLO_DIGEST = "urn:sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
@@ -257,6 +267,52 @@ test("a document block reads as a document part by digest and writes back with i
       new Map(),
     ),
   ).toThrow(/a audio part was refused by the walk/);
+});
+
+// A real store holds assistant rows of several blocks, by a write path no probe drives, where the measured path
+// writes one block per row (GAPS several-block-row); the hand-authored home gives a four-block row (two thinkings,
+// two calls), a two-block row (a thinking, a text), and a five-block row on its sidechain. The control is the same
+// session in the one-block form.
+test("an assistant row of several blocks reads as the one-block rows read: one agent step with its parts in the row's order, the row retained once with its blocks' identities", async () => {
+  await withScratch(async (home) => {
+    const control = await readSession(await oneBlockSession(home));
+    const several = await readSession(SEVERAL_BLOCK_SESSION);
+    expect(withoutNamespace(several.trajectory)).toEqual(withoutNamespace(control.trajectory));
+
+    const [main, sidechain] = several.trajectory.trajectories;
+    const kinds = (trajectory: typeof main) =>
+      trajectory?.steps.map((step) => step.content?.map((part) => part.type));
+    expect(kinds(main)).toEqual([
+      ["text"],
+      ["reasoning", "reasoning", "action", "action"],
+      ["action"],
+      ["reasoning", "text"],
+    ]);
+    expect(kinds(sidechain)?.[1]).toEqual(["reasoning", "reasoning", "action", "action", "action"]);
+    expect(main?.steps[1]?.actions?.map((action) => [action.action_id, action.output])).toEqual([
+      ["toolu_401", [{ type: "text", text: "1 notes.txt" }]],
+      ["toolu_402", [{ type: "text", text: "12 notes.txt" }]],
+    ]);
+
+    const retained = (step: Step | undefined) => {
+      const record = verbatimExtension("step", step ?? {})?.record as
+        | { entries: { row: { message: { content: unknown } } }[] }
+        | undefined;
+
+      return record?.entries.map((entry) => entry.row.message.content);
+    };
+    const identities = [
+      { type: "thinking" },
+      { type: "thinking" },
+      { type: "tool_use", id: "toolu_401" },
+      { type: "tool_use", id: "toolu_402" },
+    ];
+    expect(retained(main?.steps[1])).toEqual([identities]);
+    expect(retained(control.trajectory.trajectories[0]?.steps[1])).toEqual(
+      identities.map((identity) => [identity]),
+    );
+    expect(unsupportedFields(several.trajectory, WORKSPACE, several.blobs)).toEqual([]);
+  });
 });
 
 test("a text part's own text and kind win over the keys its block carried", () => {

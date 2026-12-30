@@ -298,21 +298,6 @@ const RECORD_CASES: RecordCase[] = [
     fault: "entries[0].row.message.usage: must be object",
   },
   {
-    name: "a response row holding two blocks",
-    owner: RESPONSE,
-    change: (record) =>
-      withRow(record, (row) =>
-        withMessage(row, (message) => ({
-          ...message,
-          content: [
-            { type: "text", text: "a" },
-            { type: "text", text: "b" },
-          ],
-        })),
-      ),
-    fault: "entries[0].row.message.content: must NOT have more than 1 items",
-  },
-  {
     name: "a response row whose block is no block",
     owner: RESPONSE,
     change: (record) =>

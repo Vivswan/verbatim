@@ -565,7 +565,7 @@ function resultLineFault(
 ): string | undefined {
   if (response === undefined) return undefined;
 
-  const call = response.entries.find((entry) => callIdOf(entry.row) === action.action_id);
+  const call = response.entries.find((entry) => callIdsOf(entry.row).includes(action.action_id));
   if (call === undefined) return RESULT_UNHELD;
 
   const line = result.entries[0]?.line;
@@ -638,14 +638,17 @@ function checkAction(
   return { action, entries: record?.entries ?? [] };
 }
 
-// The call a recorded response row holds, by the id of its one tool_use block.
-function callIdOf(row: StoreRow): string | undefined {
+// The calls a recorded response row holds, by the ids of its tool_use blocks: one in the measured store, any of
+// several under GAPS several-block-row.
+function callIdsOf(row: StoreRow): string[] {
   const message = isJsonObject(row.message) ? row.message : {};
-  const [block] = Array.isArray(message.content) ? message.content : [];
+  const blocks = Array.isArray(message.content) ? message.content : [];
 
-  return isJsonObject(block) && block.type === "tool_use" && typeof block.id === "string"
-    ? block.id
-    : undefined;
+  return blocks.flatMap((block) =>
+    isJsonObject(block) && block.type === "tool_use" && typeof block.id === "string"
+      ? [block.id]
+      : [],
+  );
 }
 
 // A model is written by its name: a record with nothing carried, or with no name (verbatim's namespace alone

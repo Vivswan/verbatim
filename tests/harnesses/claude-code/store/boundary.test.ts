@@ -314,6 +314,19 @@ test("a response the harness made up, which carries no apiBlockIndex, reads as o
   });
 });
 
+// The writer refuses a response left with no block (a response row holds at least one), so a reader that took
+// such a row would give an agent step the store cannot hold; the schema holds the floor where the row is read.
+test("an assistant row with no block is refused at its row", async () => {
+  const empty = response({
+    message: { ...responseMessage({ type: "text", text: "none" }), content: [] },
+  });
+  await withSession([row({}), empty], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
+      /:2: row type assistant lacks a valid message\.content: must NOT have fewer than 1 items/,
+    );
+  });
+});
+
 test("two rows of one response for the same block are refused with the response named", async () => {
   const second = response({
     uuid: "00000000-0000-4000-8000-000000000003",

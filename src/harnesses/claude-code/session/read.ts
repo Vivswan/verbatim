@@ -88,12 +88,12 @@ interface ResultDraft {
   readonly time: string;
 }
 
-/** One model response as its rows arrive: blocks by index, results by call id. */
+/** One model response as its rows arrive: each row's parts by its block index, results by call id. */
 interface AgentDraft {
   readonly kind: "agent";
   readonly first: AssistantRow;
   readonly entries: RowEntry[];
-  readonly blocks: Map<number, ReadPart>;
+  readonly runs: Map<number, readonly ReadPart[]>;
   readonly results: Map<string, ResultDraft>;
   /** The row with the highest block index so far: the one that saw the response end. */
   last: AssistantRow;
@@ -119,8 +119,9 @@ interface Built {
   readonly cwd: string | undefined;
 }
 
-// A user row's content is the step's; a response row keeps the kind of its one block, and a call's id, so the
-// writer can tell which recorded row stood for which block when the blocks change.
+// A user row's content is the step's; a response row keeps the identity of each block it held (one in the measured
+// store), a call's id among them, so the writer can tell which recorded row stood for which block when the blocks
+// change: it matches a row by its first block's identity (store/retained.ts recordedBlocks).
 function withoutContent(row: UserRow | AssistantRow): StoreRow {
   if (row.type === "user") return { ...row, message: omit(row.message, ["content"]) };
 
@@ -179,11 +180,10 @@ function actionOf(read: ReadPart, result: ResultDraft | undefined): Action | und
 }
 
 function stepOfAgent(draft: AgentDraft): Step {
-  const indices = [...draft.blocks.keys()].sort((a, b) => a - b);
+  const indices = [...draft.runs.keys()].sort((a, b) => a - b);
   const content: ContentPart[] = [];
   const actions: Action[] = [];
-  for (const index of indices) {
-    const read = draft.blocks.get(index) as ReadPart;
+  for (const read of indices.flatMap((index) => draft.runs.get(index) ?? [])) {
     content.push(read.part);
     const action = actionOf(read, draft.results.get(read.action?.action_id ?? ""));
     if (action !== undefined) actions.push(action);
@@ -379,33 +379,30 @@ class Builder {
   #agentDraftWithAction(id: string): AgentDraft | undefined {
     return this.#drafts.findLast(
       (draft): draft is AgentDraft =>
-        draft.kind === "agent" && some(draft.blocks, ({ action }) => action?.action_id === id),
+        draft.kind === "agent" &&
+        some(draft.runs, (run) => run.some(({ action }) => action?.action_id === id)),
     );
   }
 
+  // A row holds one block in the measured store and several under a write path no probe drives (GAPS
+  // several-block-row); either way its blocks are one run at its index, in the row's order.
   #addAssistant(row: AssistantRow, line: number): void {
     this.#model = row.message.model;
-    const where = whereOf(this.#file, line, row);
-    const [block] = row.message.content;
-    if (row.message.content.length !== 1 || block === undefined) {
-      throw new StoreError(
-        where,
-        `an assistant row with ${row.message.content.length} blocks, not one`,
-      );
-    }
-
-    const read = partsOfContent([block])[0] as ReadPart;
-    this.#take([read]);
+    const reads = partsOfContent(row.message.content);
+    this.#take(reads);
     const entry = this.#entry(withoutContent(row), line);
     const draft = this.#agentDraftOf(row.message.id);
     const index = row.apiBlockIndex ?? 0;
-    if (draft?.blocks.has(index)) {
-      throw new StoreError(where, `response ${row.message.id} has two rows for block ${index}`);
+    if (draft?.runs.has(index)) {
+      throw new StoreError(
+        whereOf(this.#file, line, row),
+        `response ${row.message.id} has two rows for block ${index}`,
+      );
     }
 
     if (draft !== undefined) {
       draft.entries.push(entry);
-      draft.blocks.set(index, read);
+      draft.runs.set(index, reads);
       if (index >= (draft.last.apiBlockIndex ?? 0)) draft.last = row;
       draft.end = row.timestamp;
       return;
@@ -415,7 +412,7 @@ class Builder {
       kind: "agent",
       first: row,
       entries: [entry],
-      blocks: new Map([[index, read]]),
+      runs: new Map([[index, reads]]),
       results: new Map(),
       last: row,
       end: row.timestamp,

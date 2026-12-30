@@ -1,0 +1,9 @@
+{
+  "agentType": "general-purpose",
+  "isBuiltIn": true,
+  "description": "Check the folder",
+  "toolUseId": "toolu_403",
+  "spawnDepth": 1,
+  "model": "example-model",
+  "finished": true
+}

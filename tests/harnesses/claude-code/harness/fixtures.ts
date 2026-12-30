@@ -12,6 +12,7 @@ import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   isChainKind,
+  type Row,
   SESSION_FILE_SUFFIX,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
@@ -67,6 +68,34 @@ export const FULL_SIDECHAIN = join(
   SESSION_ID,
   "subagents",
   `agent-${AGENT_ID}.jsonl`,
+);
+
+/** The example session id the several-block home uses. */
+export const SEVERAL_BLOCK_SESSION_ID = "44444444-4444-4444-8444-444444444444";
+
+/**
+ * The hand-authored home whose responses are rows of several blocks, each its response's only row: a four-block
+ * row (two thinkings, two calls), a two-block row (a thinking, a text), and a five-block row on the sidechain; a
+ * real store holds such rows under a write path no probe drives (GAPS `several-block-row`).
+ */
+export const SEVERAL_BLOCK_HOME = join(ROOT, "several-block-rows", "home");
+
+/** The session file inside the several-block home. */
+export const SEVERAL_BLOCK_SESSION = join(
+  SEVERAL_BLOCK_HOME,
+  "projects",
+  "-home-example-project",
+  `${SEVERAL_BLOCK_SESSION_ID}.jsonl`,
+);
+
+/** The sidechain transcript inside the several-block home; its meta file sits beside it. */
+export const SEVERAL_BLOCK_SIDECHAIN = join(
+  SEVERAL_BLOCK_HOME,
+  "projects",
+  "-home-example-project",
+  SEVERAL_BLOCK_SESSION_ID,
+  "subagents",
+  "agent-bbbb000000000001.jsonl",
 );
 
 /** A hand-authored ATIF document from another harness. */
@@ -181,6 +210,10 @@ export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
   });
 }
 
+function metaPathOf(transcript: string): string {
+  return transcript.replace(SESSION_FILE_SUFFIX, ".meta.json");
+}
+
 /**
  * A home derived from the fixture under `home`: the main transcript and the sidechain's meta copied byte for byte,
  * the sidechain's rows as given; the main file's path comes back for the reader.
@@ -188,10 +221,61 @@ export function chained<T extends LinkedRow>(rows: readonly T[]): T[] {
 export function derivedSession(home: string, rows: readonly StoreRow[]): string {
   const main = join(home, relative(FULL_HOME, FULL_SESSION));
   const sidechain = join(home, relative(FULL_HOME, FULL_SIDECHAIN));
-  const meta = (path: string) => path.replace(SESSION_FILE_SUFFIX, ".meta.json");
   writeRows(sidechain, rows);
   copyFileSync(FULL_SESSION, main);
-  copyFileSync(meta(FULL_SIDECHAIN), meta(sidechain));
+  copyFileSync(metaPathOf(FULL_SIDECHAIN), metaPathOf(sidechain));
+
+  return main;
+}
+
+// The row among `rows` holding the call a result answers, which the result's source field names.
+function callRowOf(rows: readonly Row[], callId: unknown): Row | undefined {
+  return rows.find(
+    (row) =>
+      row.type === "assistant" &&
+      row.message.content.some((block) => block.type === "tool_use" && block.id === callId),
+  );
+}
+
+/**
+ * `rows` in the measured one-block form, the control for a session of several-block response rows: each
+ * assistant row's blocks one row apiece at their index, the uuid suffixed past the first, the chain relinked, and
+ * every result's source the row that now holds its call.
+ */
+export function oneBlockRows(rows: readonly Row[]): Row[] {
+  const split = chained(
+    rows.flatMap((row): Row[] => {
+      if (row.type !== "assistant") return [row];
+
+      return row.message.content.map((block, index) => ({
+        ...row,
+        message: { ...row.message, content: [block] },
+        apiBlockIndex: index,
+        uuid: index === 0 ? row.uuid : `${row.uuid}-${index}`,
+      }));
+    }),
+  );
+
+  return split.map((row) => {
+    if (row.type !== "user" || typeof row.message.content === "string") return row;
+
+    const [block] = row.message.content;
+    if (block?.type !== "tool_result") return row;
+
+    return { ...row, sourceToolAssistantUUID: callRowOf(split, block.tool_use_id)?.uuid };
+  });
+}
+
+/**
+ * The several-block home's session in the one-block form (oneBlockRows), written under `home` with its sidechain
+ * and the sidechain's meta file; the main file's path comes back for the reader.
+ */
+export async function oneBlockSession(home: string): Promise<string> {
+  const main = join(home, relative(SEVERAL_BLOCK_HOME, SEVERAL_BLOCK_SESSION));
+  const sidechain = join(home, relative(SEVERAL_BLOCK_HOME, SEVERAL_BLOCK_SIDECHAIN));
+  writeRows(main, oneBlockRows(await rowsOf<Row>(SEVERAL_BLOCK_SESSION)));
+  writeRows(sidechain, oneBlockRows(await rowsOf<Row>(SEVERAL_BLOCK_SIDECHAIN)));
+  copyFileSync(metaPathOf(SEVERAL_BLOCK_SIDECHAIN), metaPathOf(sidechain));
 
   return main;
 }

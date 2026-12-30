@@ -237,7 +237,7 @@ export interface UserRow extends ChainFields {
   readonly toolUseResult?: JsonValue;
 }
 
-/** The Messages API response object, as the harness stores it with one block of its content per row. */
+/** The Messages API response object, as the harness stores it: one block of its content per row in the measured store, several under a write path no probe drives (GAPS `several-block-row`). */
 export interface AssistantMessage {
   readonly [key: string]: unknown;
   readonly id: string;
@@ -250,9 +250,9 @@ export interface AssistantMessage {
 }
 
 /**
- * One block of one model response; rows sharing `message.id` are one response, ordered by `apiBlockIndex`. A
- * response the harness made up itself (model `<synthetic>`, closing a turn it could not answer) has one block and
- * no index.
+ * The blocks of one model response a row holds, one in the measured store; rows sharing `message.id` are one
+ * response, ordered by `apiBlockIndex`. A response the harness made up itself (model `<synthetic>`, closing a
+ * turn it could not answer) has one block and no index.
  */
 export interface AssistantRow extends ChainFields {
   readonly type: "assistant";
