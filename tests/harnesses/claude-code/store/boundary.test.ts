@@ -41,6 +41,14 @@ import { withStep, withTrajectory } from "../harness/refusal-cases.ts";
 
 const OTHER_ID = "33333333-3333-4333-8333-333333333333";
 
+// The uuid of a hand-built session's chain row `n`, counted from one.
+function uuid(n: number): string {
+  return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+}
+
+// The chain rows of a hand-built session, by position; built after its helper, so it sits below it.
+const UUIDS = [uuid(1), uuid(2), uuid(3), uuid(4), uuid(5), uuid(6), uuid(7), uuid(8)] as const;
+
 function row(over: Record<string, unknown>): string {
   return JSON.stringify({
     parentUuid: null,
@@ -340,46 +348,162 @@ test("two rows of one response for the same block are refused with the response 
   });
 });
 
-test("a second result row for one call is refused at that row", async () => {
-  const call = response({
-    message: {
-      id: "msg_c1",
-      type: "message",
-      role: "assistant",
-      model: "example-model",
-      content: [
-        {
-          type: "tool_use",
-          id: "toolu_dup",
-          name: "Read",
-          input: { file_path: "/home/example/project/notes.txt" },
-        },
-      ],
-      stop_reason: "tool_use",
-      stop_sequence: null,
-      usage: { input_tokens: 1, output_tokens: 1 },
-    },
-    apiBlockIndex: 0,
-  });
-  const result = (uuid: string, parentUuid: string) =>
-    row({
-      uuid,
-      parentUuid,
+// A real store written by 2.1.299 held two result rows answering one call under the call's row (GAPS
+// second-result-row); the rows here are synthetic, in that shape. The control is the call answered by the second
+// row alone.
+test("two result rows answering one call under one row refuse at the second as a fork, two results in one row as a second result in that row; the one-row control reads on", async () => {
+  const [prompt, call, denied, reply, asked, notice, rerun, after] = UUIDS;
+  const written = { version: "2.1.299" };
+  const rows = {
+    prompt: row({
+      uuid: prompt,
+      message: { role: "user", content: "Remove the build folder." },
+      ...written,
+    }),
+    call: response({
+      uuid: call,
+      parentUuid: prompt,
+      message: responseMessage({
+        type: "tool_use",
+        id: "toolu_dup",
+        name: "Bash",
+        input: { command: "rm -r build" },
+      }),
+      apiBlockIndex: 0,
+      ...written,
+    }),
+    denied: row({
+      uuid: denied,
+      parentUuid: call,
+      timestamp: "2026-03-04T09:00:01.000Z",
       message: {
         role: "user",
-        content: [{ tool_use_id: "toolu_dup", type: "tool_result", content: "x" }],
+        content: [
+          {
+            type: "tool_result",
+            content: "The user doesn't want to proceed with this tool use.",
+            is_error: true,
+            tool_use_id: "toolu_dup",
+          },
+        ],
       },
-    });
-  const first = result(
-    "00000000-0000-4000-8000-000000000003",
-    "00000000-0000-4000-8000-000000000002",
+      toolUseResult: "The user doesn't want to proceed with this tool use.",
+      toolDenialKind: "user",
+      sourceToolAssistantUUID: call,
+      ...written,
+    }),
+    reply: response({
+      uuid: reply,
+      parentUuid: denied,
+      timestamp: "2026-03-04T09:00:02.000Z",
+      message: {
+        ...responseMessage({ type: "text", text: "Understood, the build folder stays." }),
+        id: "msg_e2",
+        stop_reason: "end_turn",
+      },
+      apiBlockIndex: 0,
+      ...written,
+    }),
+    asked: row({
+      uuid: asked,
+      parentUuid: reply,
+      timestamp: "2026-03-04T09:00:30.000Z",
+      message: { role: "user", content: "Go ahead and remove it." },
+      ...written,
+    }),
+    title: JSON.stringify({
+      type: "custom-title",
+      customTitle: "Build cleanup",
+      sessionId: OTHER_ID,
+    }),
+    name: JSON.stringify({ type: "agent-name", agentName: "cleanup", sessionId: OTHER_ID }),
+    notice: row({
+      uuid: notice,
+      parentUuid: asked,
+      type: "system",
+      subtype: "informational",
+      level: "notice",
+      content: "The tool will run with permission this time.",
+      message: undefined,
+      timestamp: "2026-03-04T09:00:31.000Z",
+      ...written,
+    }),
+    rerun: row({
+      uuid: rerun,
+      parentUuid: call,
+      timestamp: "2026-03-04T09:01:14.000Z",
+      message: {
+        role: "user",
+        content: [{ tool_use_id: "toolu_dup", type: "tool_result", content: "removed build" }],
+      },
+      toolUseResult: { stdout: "removed build", stderr: "", interrupted: false },
+      permissionDecision: { decision: "allow", source: "user", reasonType: "prompt" },
+      sourceToolAssistantUUID: call,
+      ...written,
+    }),
+    after: row({
+      uuid: after,
+      parentUuid: rerun,
+      type: "attachment",
+      attachment: { type: "date", date: "2026-03-04" },
+      rendered: [{ content: "<system-reminder>\nToday's date is 2026-03-04.\n</system-reminder>" }],
+      renderedRole: "system",
+      message: undefined,
+      timestamp: "2026-03-04T09:01:14.000Z",
+      ...written,
+    }),
+  };
+  const { title, name, ...chain } = rows;
+  await withSession(
+    [
+      chain.prompt,
+      chain.call,
+      chain.denied,
+      chain.reply,
+      chain.asked,
+      title,
+      name,
+      chain.notice,
+      chain.rerun,
+      chain.after,
+    ],
+    async (path) => {
+      await expect(readSession(path)).rejects.toThrow(
+        new RegExp(
+          `:9: ${RegExp.escape(`the chain forks at row ${call}: two result rows answer call toolu_dup; verbatim reads one chain; written by 2.1.299; this plug-in is verified at ${STORE_VERSION}`)}$`,
+        ),
+      );
+    },
   );
-  const second = result(
-    "00000000-0000-4000-8000-000000000004",
-    "00000000-0000-4000-8000-000000000003",
-  );
-  await withSession([row({}), call, first, second], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(/:4: a second result for call toolu_dup/);
+
+  const twice = row({
+    uuid: rerun,
+    parentUuid: call,
+    message: {
+      role: "user",
+      content: [
+        { tool_use_id: "toolu_dup", type: "tool_result", content: "removed build" },
+        { tool_use_id: "toolu_dup", type: "tool_result", content: "removed build" },
+      ],
+    },
+    sourceToolAssistantUUID: call,
+    ...written,
+  });
+  await withSession([chain.prompt, chain.call, twice], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
+      /:3: a second result for call toolu_dup in one row; written by 2\.1\.299;/,
+    );
+  });
+
+  await withSession([chain.prompt, chain.call, chain.rerun, chain.after], async (path) => {
+    const document = await readSession(path);
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    expect(steps.map((step) => step.source)).toEqual(["user", "agent", "system"]);
+    expect(
+      steps[1]?.actions?.map((action) => [action.action_id, action.errored, action.output]),
+    ).toEqual([["toolu_dup", undefined, [{ type: "text", text: "removed build" }]]]);
+    expect(steps[1]?.end_time).toBe("2026-03-04T09:01:14.000Z");
+    expect(document.writtenBy).toEqual(["2.1.299"]);
   });
 });
 
@@ -485,7 +609,9 @@ test("a tool result row answering two responses is refused at that row; the same
     ["toolu_b", "toolu_a"],
   );
   await withSession([row({}), first, firstResult, second, spanning], async (path) => {
-    await expect(readSession(path)).rejects.toThrow(/:5: a second result for call toolu_a/);
+    await expect(readSession(path)).rejects.toThrow(
+      /:5: two result rows answer call toolu_a; verbatim reads one chain;/,
+    );
   });
 
   const both = responseRow(
@@ -606,14 +732,6 @@ const LOCAL_COMMAND = {
   content: "<local-command-stdout>Session renamed to: example</local-command-stdout>",
   level: "info",
 };
-const UUIDS = [1, 2, 3, 4, 5].map((n) => `00000000-0000-4000-8000-00000000000${n}`) as [
-  string,
-  string,
-  string,
-  string,
-  string,
-];
-
 // The reader of a real store meets these rows between the turns; a reader that stopped at them, or sent their
 // text, would lose the session or change its request.
 test("a notice row reads as a system step with its whole row retained, a text only where its subtype carries one, the next row linked through it, and writes back byte for byte", async () => {

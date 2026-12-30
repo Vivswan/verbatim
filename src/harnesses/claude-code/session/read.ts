@@ -83,9 +83,14 @@ interface Source {
   };
 }
 
-/** A tool result waiting to join its action; `entry` is its row, kept on the row's first result alone. */
+/**
+ * A tool result waiting to join its action; `entry` is its row, kept on the row's first result alone; `line` and
+ * `parent` are the row's, by which a second result for the call shows as the same row's, a fork, or a later row's.
+ */
 interface ResultDraft {
   readonly entry?: RowEntry;
+  readonly line: number;
+  readonly parent: string | null;
   readonly output: readonly OutputContentPart[];
   readonly errored: boolean;
   readonly time: string;
@@ -400,7 +405,7 @@ class Builder {
     };
     let response: AgentDraft | undefined;
     for (const [index, block] of results.entries()) {
-      const { draft, id } = this.#answered(where, block);
+      const { draft, id } = this.#answered(where, block, row.parentUuid);
       // One row is one record on one call of one response, so its results answer one response.
       if (response !== undefined && draft !== response) {
         throw new StoreError(where, "a tool result row answering two responses");
@@ -412,6 +417,8 @@ class Builder {
         content === undefined ? [] : (this.#take(partsOfContent(content)) as OutputContentPart[]);
       draft.results.set(id, {
         ...(index === 0 ? { entry } : {}),
+        line,
+        parent: row.parentUuid,
         output,
         errored: block.is_error === true,
         time: row.timestamp,
@@ -422,16 +429,33 @@ class Builder {
     if (rest.length > 0) this.#addTurn(row, rest, tailExtension(row));
   }
 
-  // The response a result answers, with the call it names: the one that made the call, not yet answered.
-  #answered(where: Where, block: Block): { readonly draft: AgentDraft; readonly id: string } {
+  // The response a result answers, with the call it names: the one that made the call, not yet answered. A second
+  // result for the call is refused at its row by where it sits: a block of the same row, a row sharing the first's
+  // parent (the chain forking there, a denied call run again, GAPS second-result-row), or a later row of the chain.
+  #answered(
+    where: Where,
+    block: Block,
+    parent: string | null,
+  ): { readonly draft: AgentDraft; readonly id: string } {
     const id = block.tool_use_id;
     if (typeof id !== "string") throw new StoreError(where, "tool result names no tool_use_id");
 
     const draft = this.#agentDraftWithAction(id);
     if (draft === undefined) throw new StoreError(where, `tool result for unknown call ${id}`);
-    if (draft.results.has(id)) throw new StoreError(where, `a second result for call ${id}`);
 
-    return { draft, id };
+    const earlier = draft.results.get(id);
+    if (earlier === undefined) return { draft, id };
+
+    if (earlier.line === where.line) {
+      throw new StoreError(where, `a second result for call ${id} in one row`);
+    }
+
+    const rule = `two result rows answer call ${id}; verbatim reads one chain`;
+    if (parent !== null && earlier.parent === parent) {
+      throw new StoreError(where, `the chain forks at row ${parent}: ${rule}`);
+    }
+
+    throw new StoreError(where, rule);
   }
 
   #agentDraftWithAction(id: string): AgentDraft | undefined {
