@@ -3,7 +3,7 @@
 // none either; `inventory` lists what the cache holds by version; `resolveHarness` settles a reference against this
 // machine, carrying the installed binary when it is of that version, and refuses what only `prefetch` settles; a
 // settled record edited to name another version beside its binary is refused by type before anything runs.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,6 +30,9 @@ import { onPath } from "../helpers/host/env.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { exampleProfile } from "../helpers/profile/example.ts";
 
+// Most cases write a store of profiles or probe every harness, so the file runs under the store cap; a build keeps its own.
+setDefaultTimeout(STORE_CAP);
+
 let cache: string;
 let previousCache: string | undefined;
 
@@ -45,13 +48,27 @@ afterEach(async () => {
   await rm(cache, { recursive: true, force: true });
 });
 
-test("harnesses lists the registry in order with each binary's state: the example installed, the rest absent in the unit tier", async () => {
+test("harnesses lists the registry in order with each plug-in's verified version and its binary's state: the example installed, the rest absent in the unit tier", async () => {
   expect(await harnesses()).toEqual(
     HARNESSES.map((plugin) => ({
       name: plugin.name,
+      verified: plugin.verifiedVersion,
       binary:
         plugin.name === "example" ? { state: "installed", version: "1.0.0" } : { state: "absent" },
     })),
+  );
+});
+
+// With no binary and no version, the settle is where a caller learns the reference form; the same line names the
+// verified version, so the next command needs no page. An empty PATH finds no binary of a shipped harness.
+test("resolveHarness with no version and no binary refuses naming the reference form and the verified version", async () => {
+  const plugin = HARNESSES.find((candidate) => candidate !== exampleHarness);
+  if (plugin === undefined) throw new Error("no shipped plug-in beside the example");
+
+  await expect(
+    onPath("", () => resolveHarness({ harness: { name: plugin.name } })),
+  ).rejects.toThrow(
+    `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.verifiedVersion}`,
   );
 });
 
@@ -126,7 +143,7 @@ test("resolveHarness settles no version to the installed binary, a named one wit
     binary: undefined,
   });
   await expect(resolveHarness({ harness: { name: "example", version: "latest" } })).rejects.toThrow(
-    "settled by prefetch",
+    "@latest is settled by prefetch; run `verbatim prefetch example@latest`, then name the version it prints; the verified version is example@1.0.0",
   );
   await expect(resolveHarness({ harness: { name: "nope" } })).rejects.toThrow(
     'unknown harness "nope"',

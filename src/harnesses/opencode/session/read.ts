@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { uniq } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import type {
   Action,
@@ -532,7 +533,7 @@ function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
   const blobs = new Map<Sha256Urn, Uint8Array>();
   const sessions = descendants(rows, root);
   const trajectories = sessions.map((row) => convertedTrajectory(rows, row, root.id, blobs));
-  const writtenBy = [...new Set(sessions.map((row) => row.version))];
+  const writtenBy = uniq(sessions.map((row) => row.version));
   const trajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
     // The row's title is the session's as it is the root trajectory's; the times and the rollup are the file's

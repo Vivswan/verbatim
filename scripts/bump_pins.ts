@@ -1,27 +1,33 @@
 // The nightly's pin bump. The artifacts under the first argument are one file per harness green at its newest
 // release, named for the harness and holding the version; under the repository root, the second argument, each
-// resolved version moves the harness's pin, its plug-in's verified-version.json, and its GAPS.md verified-version
-// row together. Every edit is computed before one file is written, so a place without its line fails the bump
-// whole, and each file is written as biome's formatter has it, since `biome ci` judges the bump's pull request.
-// The moved pins go to stdout as `name@version`, comma separated, for the step's output.
+// resolved version moves the harness's pin, its plug-in's verified-version.json, its README.md version cell, its
+// GAPS.md verified-version row, and its authored fixture profiles together. Every edit is computed before one file
+// is written, so a place without its line fails the bump whole, and each file is written as biome's formatter has
+// it, since `biome ci` judges the bump's pull request. The moved pins go to stdout as `name@version`, comma
+// separated, for the step's output.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
+import { applyEdits, modify } from "jsonc-parser";
 import type { InlineCode, List, ListItem } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toString as textOf } from "mdast-util-to-string";
 import { printHarnessRef } from "../src/harnesses/contract/records.ts";
+import type { Span } from "../src/profile/store/records.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { isPresent } from "../src/shared/fs.ts";
+import { authoredProfilePaths } from "../tests/helpers/profile/fixtures.ts";
 import { verifiedVersion } from "../tests/helpers/repo/gaps_rows.ts";
 import { type Pin, pinOf, pinsOf, printPins } from "../tests/helpers/repo/pins.ts";
+import { listedVersion } from "../tests/helpers/repo/readme.ts";
 import { biomeFormatted } from "./biome.ts";
 
 const USAGE = "usage: bun run pins:bump <artifact directory> <repository root>";
 // The places under the root that name a harness's version, by their paths from it, which also pick the formatter's
-// rules for each; a plug-in's data file sits in its harness folder.
+// rules for each; a plug-in's data file sits in its harness folder, its fixture profiles in its fixture folder.
 const PINS_PATH = "tests/e2e/gate/pins.json";
 const GAPS_PATH = "GAPS.md";
+const README_PATH = "README.md";
 const HARNESSES_PATH = "src/harnesses";
 const VERIFIED_FILE = "verified-version.json";
 // The GAPS.md row the census reads the version from (tests/helpers/repo/gaps_rows.ts): under the harness's `##`
@@ -30,6 +36,11 @@ const VERIFIED_KIND = "verified-version";
 const SETTLED_LIST = "settled";
 const HARNESS_LEVEL = 2;
 const LIST_LEVEL = 3;
+// The README.md cell the census reads the version from, and the span it reads it at, both through the census's
+// own reader (tests/helpers/repo/readme.ts listedVersion).
+const VERSION_COLUMN = "version";
+// Where an authored fixture profile names its version.
+const PROFILE_VERSION_PATH = ["harness", "version"];
 
 /** A plug-in's data file: the one version its shapes were measured at. */
 interface VerifiedFile {
@@ -180,7 +191,7 @@ function settledLists(page: string, name: string): List[] {
 
 // The span of the version in a verified-version row, backticks included: the first code span after the opening
 // one, which names the kind as the census reads a row; an item opening otherwise is no row and has none.
-function rowSpan(item: ListItem): [start: number, end: number] | undefined {
+function rowSpan(item: ListItem): Span | undefined {
   const [paragraph] = item.children;
   if (paragraph?.type !== "paragraph") return undefined;
 
@@ -192,11 +203,11 @@ function rowSpan(item: ListItem): [start: number, end: number] | undefined {
   const end = version?.position?.end.offset;
   if (start === undefined || end === undefined) return undefined;
 
-  return [start, end];
+  return { start, end };
 }
 
 // The spans of the version in each verified-version row under the harness's settled list.
-function versionSpans(page: string, name: string): [start: number, end: number][] {
+function versionSpans(page: string, name: string): Span[] {
   return settledLists(page, name).flatMap((list) =>
     list.children.flatMap((item) => {
       const span = rowSpan(item);
@@ -206,46 +217,105 @@ function versionSpans(page: string, name: string): [start: number, end: number][
   );
 }
 
-// The page with the harness's row moved, held to the census's reading on both sides: the census reads one row with
-// one version, the registry's, the tree places one span spelling that version, and the census reads the moved
-// version back. A disagreement anywhere fails by name, so the row moves exactly where the census reads it, or not
-// at all.
-function rowMoved(page: string, pin: Pin): string {
+/** What a page names as a plug-in's version, read the census's way: the version and the spans the page places it at; or why none could be read. */
+type PlaceReading =
+  | {
+      readonly version: string;
+      readonly spans: readonly Span[];
+      readonly failure?: never;
+    }
+  | { readonly version?: never; readonly spans?: never; readonly failure: string };
+
+/** Where a page names a plug-in's version: the page's path, what the census calls the row or cell, and one reading of both the version and its spans. */
+interface VersionPlace {
+  readonly path: string;
+  readonly what: string;
+  readonly read: (page: string, name: string) => PlaceReading;
+}
+
+// The GAPS.md row: the census reads the version from the row's spans, the tree places them.
+const GAPS_ROW: VersionPlace = {
+  path: GAPS_PATH,
+  what: `\`${VERIFIED_KIND}\` row`,
+  read: (page, name) => {
+    const read = verifiedVersion(page, name);
+
+    return read.failure === undefined
+      ? { version: read.version, spans: versionSpans(page, name) }
+      : { failure: read.failure };
+  },
+};
+
+// The README.md cell: the census's reader gives the version with its one span in the same parse.
+const README_CELL: VersionPlace = {
+  path: README_PATH,
+  what: `\`${VERSION_COLUMN}\` cell`,
+  read: (page, name) => {
+    const read = listedVersion(page, name);
+
+    return read.failure === undefined
+      ? { version: read.version, spans: [read.span] }
+      : { failure: read.failure };
+  },
+};
+
+// The page with the harness's row or cell moved, held to the census's reading on both sides: the census reads one
+// version, the registry's, the tree places one span spelling that version, and the census reads the moved version
+// back. A disagreement anywhere fails by name, so the version moves exactly where the census reads it, or not at all.
+function pageMoved(page: string, pin: Pin, place: VersionPlace): string {
   const name = pin.plugin.name;
   const verified = pin.plugin.verifiedVersion;
-  const before = verifiedVersion(page, name);
+  const before = place.read(page, name);
   if (before.failure !== undefined) fail(before.failure);
   if (before.version !== verified) {
     fail(
-      `${GAPS_PATH}: ## ${name}'s \`${VERIFIED_KIND}\` row names ${before.version}, not the ${verified} the registry has`,
+      `${place.path}: ${name}'s ${place.what} names ${before.version}, not the ${verified} the registry has`,
     );
   }
 
-  const spans = versionSpans(page, name);
-  const [span, ...more] = spans;
+  const [span, ...more] = before.spans;
   if (span === undefined || more.length > 0) {
     fail(
-      `${GAPS_PATH}: ## ${name} places ${spans.length} \`${VERIFIED_KIND}\` spans, not the one the census reads`,
+      `${place.path}: ${name} places ${before.spans.length} ${place.what} spans, not the one the census reads`,
     );
   }
 
-  const [start, end] = span;
+  const { start, end } = span;
   const spelled = page.slice(start, end);
   if (spelled !== `\`${before.version}\``) {
     fail(
-      `${GAPS_PATH}: ## ${name}'s \`${VERIFIED_KIND}\` span reads ${spelled}, not the ${before.version} the census reads`,
+      `${place.path}: ${name}'s ${place.what} span reads ${spelled}, not the ${before.version} the census reads`,
     );
   }
 
   const moved = `${page.slice(0, start)}\`${pin.version}\`${page.slice(end)}`;
-  const after = verifiedVersion(moved, name);
+  const after = place.read(moved, name);
   if (after.version !== pin.version) {
     fail(
-      `${GAPS_PATH}: ## ${name}'s \`${VERIFIED_KIND}\` row reads ${after.version ?? after.failure} after the move, not ${pin.version}`,
+      `${place.path}: ${name}'s ${place.what} reads ${after.version ?? after.failure} after the move, not ${pin.version}`,
     );
   }
 
   return moved;
+}
+
+// An authored fixture profile with its version moved, the one value edited in place and every other byte kept;
+// one naming another version than the registry imported is not this checkout's, and fails by name.
+function profileMoved(text: string, path: string, pin: Pin): string {
+  const verified = pin.plugin.verifiedVersion;
+  let named: unknown;
+  try {
+    named = (JSON.parse(text) as { harness?: { version?: unknown } }).harness?.version;
+  } catch (error) {
+    fail(`${path}: ${messageOf(error)}`);
+  }
+  if (named !== verified) {
+    fail(
+      `${path} names ${JSON.stringify(named)}, not the ${JSON.stringify(verified)} the registry has`,
+    );
+  }
+
+  return applyEdits(text, modify(text, PROFILE_VERSION_PATH, pin.version, {}));
 }
 
 // The text as biome's formatter has it for the file at `path` under the root.
@@ -257,8 +327,8 @@ function formatted(path: string, text: string): string {
   }
 }
 
-// Every file the moved pins change, computed whole before one is written: each moved plug-in's data file, the page
-// with every row moved, and the pins file.
+// Every file the moved pins change, computed whole before one is written: each moved plug-in's data file and
+// authored fixture profiles, the two pages with every row and cell moved, and the pins file.
 function writes(root: string, pins: readonly Pin[], moved: readonly Pin[]): Write[] {
   const files = moved.map((pin) => {
     const path = `${HARNESSES_PATH}/${pin.plugin.name}/harness/${VERIFIED_FILE}`;
@@ -266,11 +336,27 @@ function writes(root: string, pins: readonly Pin[], moved: readonly Pin[]): Writ
 
     return { file, text: formatted(path, fileMoved(read(file), path, pin)) };
   });
-  const page = moved.reduce((text, pin) => rowMoved(text, pin), read(join(root, GAPS_PATH)));
+  const profiles = moved.flatMap((pin) =>
+    authoredProfilePaths(root, pin.plugin.name).map((file) => {
+      const path = relative(root, file);
+
+      return { file, text: formatted(path, profileMoved(read(file), path, pin)) };
+    }),
+  );
+  const page = moved.reduce(
+    (text, pin) => pageMoved(text, pin, GAPS_ROW),
+    read(join(root, GAPS_PATH)),
+  );
+  const readme = moved.reduce(
+    (text, pin) => pageMoved(text, pin, README_CELL),
+    read(join(root, README_PATH)),
+  );
 
   return [
     ...files,
+    ...profiles,
     { file: join(root, GAPS_PATH), text: formatted(GAPS_PATH, page) },
+    { file: join(root, README_PATH), text: formatted(README_PATH, readme) },
     { file: join(root, PINS_PATH), text: formatted(PINS_PATH, printPins(pins)) },
   ];
 }

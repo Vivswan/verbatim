@@ -13,6 +13,8 @@ import {
   type ResolvedHarness,
   resolveHarness,
 } from "../../src/api/index.ts";
+import { cacheRoot } from "../../src/profile/store/records.ts";
+import { readProfile } from "../../src/profile/store/store.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 
@@ -53,23 +55,40 @@ test(
     const present = await prefetch({ harness: EXAMPLE });
     const named = await prefetch({ harness: EXAMPLE, models: ["a-model"] });
 
+    const root = cacheRoot(process.env);
+    const harness = { name: "example", version: "1.0.0" };
+    const probeProfile = await readProfile(root, { harness, model: "probe-model" });
+    const namedProfile = await readProfile(root, { harness, model: "a-model" });
     expect(built).toEqual([
       {
-        key: { harness: { name: "example", version: "1.0.0" }, model: "probe-model" },
+        key: { harness, model: "probe-model" },
         path: join(cache, "verbatim", "profiles", "example@1.0.0", "probe-model.json"),
         built: true,
         fetched: undefined,
         kept: undefined,
+        profile: probeProfile,
+        verified: "1.0.0",
       },
     ]);
-    expect(present).toEqual([{ ...built[0], built: false }]);
+    expect(probeProfile.derived_exact).toBe(true);
+    expect(present).toEqual([
+      {
+        key: { harness, model: "probe-model" },
+        path: join(cache, "verbatim", "profiles", "example@1.0.0", "probe-model.json"),
+        built: false,
+        profile: probeProfile,
+        verified: "1.0.0",
+      },
+    ]);
     expect(named).toEqual([
       {
-        key: { harness: { name: "example", version: "1.0.0" }, model: "a-model" },
+        key: { harness, model: "a-model" },
         path: join(cache, "verbatim", "profiles", "example@1.0.0", "a-model.json"),
         built: true,
         fetched: undefined,
         kept: undefined,
+        profile: namedProfile,
+        verified: "1.0.0",
       },
     ]);
     expect((await profileShow({ harness: example, model: "a-model" })).model).toBe("a-model");

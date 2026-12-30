@@ -601,13 +601,34 @@ export function printHarnessRef(ref: HarnessRef): string {
 }
 
 /**
+ * The verified version as every refusal and notice names it, a reference the caller can name next: `the verified
+ * version is <name>@<version>`. A caller who read it never opens GAPS.md for the version.
+ */
+export function verifiedClause(plugin: Pick<Harness, "name" | "verifiedVersion">): string {
+  return `the verified version is ${printHarnessRef({ name: plugin.name, version: plugin.verifiedVersion })}`;
+}
+
+/** `verifiedClause` for a line about `version` when it is another than the verified one; nothing at the verified version, which the line names already. */
+export function verifiedClauseFor(
+  plugin: Pick<Harness, "name" | "verifiedVersion">,
+  version: string,
+): string | undefined {
+  return version === plugin.verifiedVersion ? undefined : verifiedClause(plugin);
+}
+
+/**
  * The version a reference naming none means: the installed binary's.
  *
- * @throws {Error} no binary is installed, naming the `<name>@<version>` form to use instead
+ * @throws {Error} no binary is installed, naming the `<name>@<version>` form to use instead and the verified version
  */
-export function installedVersion(ref: HarnessRef, installed: Binary | undefined): string {
+export function installedVersion(
+  plugin: Pick<Harness, "name" | "verifiedVersion">,
+  installed: Binary | undefined,
+): string {
   if (installed === undefined) {
-    throw new Error(`no installed ${ref.name} binary; name a version as ${ref.name}@<version>`);
+    throw new Error(
+      `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; ${verifiedClause(plugin)}`,
+    );
   }
 
   return installed.version;

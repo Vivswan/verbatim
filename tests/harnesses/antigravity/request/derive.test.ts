@@ -116,7 +116,9 @@ function normalized(request: Request, placement: Placement): Request {
 // as the derive under --model does (the control): a placeholder asked for is refused by the provider.
 test("the fixture conversation plus one user turn derives the expected request, under the configured name with or without --model", async () => {
   const fixture = profileFixture();
-  const expected = (await Bun.file(join(FIXTURES, "request.json")).json()) as Request;
+  // The authored request names the harness as the fixture profile does: the plug-in's verified version.
+  const authored = (await Bun.file(join(FIXTURES, "request.json")).json()) as Request;
+  const expected = { ...authored, harness: fixture.harness };
   const gateway = { model: "probe-model" };
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);

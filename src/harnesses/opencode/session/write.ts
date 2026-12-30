@@ -1013,7 +1013,14 @@ function sessionRow(
   base: readonly FieldKey[],
 ): SessionRow {
   const exemplar = exemplarOf(profile, "session");
-  const record = (verbatimExtension("trajectory", entry.trajectory)?.record ?? {}) as JsonObject;
+  const retained = verbatimExtension("trajectory", entry.trajectory);
+  const record = (retained?.record ?? {}) as JsonObject;
+  // The row's own version rides on the trajectory's mark, so a round trip writes it back; a fresh write stamps the
+  // profile's.
+  const version =
+    typeof retained?.harness?.version === "string"
+      ? retained.harness.version
+      : profile.harness.version;
   const trajectory = entry.trajectory;
   const firstStep = entry.steps[0];
   const lastStep = entry.steps[entry.steps.length - 1];
@@ -1038,7 +1045,7 @@ function sessionRow(
     parent_id: parent === undefined ? null : (ids.get(parent) ?? parent),
     directory: target.workspace,
     title: trajectory.title ?? SESSION_TITLE,
-    version: profile.harness.version,
+    version,
     model: model === undefined ? null : JSON.stringify(sessionModel(model, record, base)),
     time_created: created,
     time_updated: Math.max(updated, created),

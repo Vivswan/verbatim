@@ -11,6 +11,8 @@ import {
   type HarnessRef,
   installedVersion,
   type Harness as Plugin,
+  printHarnessRef,
+  verifiedClauseFor,
 } from "../../harnesses/contract/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { realInside } from "../../sandbox/process/util.ts";
@@ -22,6 +24,7 @@ import {
   binaryDir,
   type CacheRoot,
   keptDir,
+  type Profile,
   type ProfileKey,
   printProfileKey,
   profilePath,
@@ -51,14 +54,28 @@ export interface PrefetchOptions {
   readonly each?: (outcome: PrefetchOutcome) => void;
 }
 
-/** What one reference came to under one model string: `fetched` is the cache folder the build's binary was fetched into, absent for the installed one or no build; `kept` the folder `--keep` left. */
-export interface PrefetchOutcome {
+/** What every outcome carries: the key, the profile's path, the profile reported, and the version the plug-in is verified at, which a line on a profile of another version names. */
+interface OutcomeFields {
   readonly key: ProfileKey;
   readonly path: string;
-  readonly built: boolean;
+  readonly profile: Profile;
+  readonly verified: string;
+}
+
+/** A stored profile that stood: nothing was built, so nothing was fetched or kept. */
+export interface StandingOutcome extends OutcomeFields {
+  readonly built: false;
+}
+
+/** A profile built for the call: the cache folder its binary was fetched into, absent for the installed one, and the kept folder where `--keep` asked for one. */
+export interface BuiltOutcome extends OutcomeFields {
+  readonly built: true;
   readonly fetched: string | undefined;
   readonly kept: string | undefined;
 }
+
+/** What one reference came to under one model string: the stored profile that stood, or the one built. */
+export type PrefetchOutcome = StandingOutcome | BuiltOutcome;
 
 /** The outcomes of one reference, one per model string asked for, in that order: at least one, as the models are. */
 export type PrefetchOutcomes = readonly [PrefetchOutcome, ...PrefetchOutcome[]];
@@ -71,6 +88,12 @@ interface Source {
 
 /** Where a build's binary comes from, acquired on the first build that needs it: the installed one, or the cache's fetched one. */
 type SourceOf = () => Promise<Source>;
+
+/** What a build left: the profile written, and the kept folder where `--keep` asked for one. */
+interface Built {
+  readonly profile: Profile;
+  readonly kept: string | undefined;
+}
 
 // The kept folder is replaced whole, so nothing of an earlier build stays mixed in, except a binary folder the build
 // ran from (the kept binary on PATH is the installed one, by its own path or through a link to it), which stays as
@@ -105,16 +128,25 @@ async function installedBinary(plugin: Plugin, ref: HarnessRef): Promise<Binary 
 }
 
 // The version a reference means: `latest` settled through the plug-in, so the profile is named by a version and
-// `fetch` is asked for one; a named one as given; none, the installed binary's.
+// `fetch` is asked for one; a named one as given; none, the installed binary's. The settle of `latest` happens out
+// of the caller's sight, so it is one notice line naming the version, the verified one beside it when it is another.
 async function wantedVersion(
   plugin: Plugin,
   ref: HarnessRef,
   installed: Binary | undefined,
+  notice: PrefetchOptions["notice"],
 ): Promise<string> {
-  if (ref.version === LATEST) return plugin.launch.latest();
+  if (ref.version === LATEST) {
+    const latest = await plugin.launch.latest();
+    const verified = verifiedClauseFor(plugin, latest);
+    const against = verified === undefined ? ", the verified version" : `; ${verified}`;
+    notice(`${printHarnessRef(ref)} is ${latest}${against}`);
+
+    return latest;
+  }
   if (ref.version !== undefined) return ref.version;
 
-  return installedVersion(ref, installed);
+  return installedVersion(plugin, installed);
 }
 
 // The build under one model, written to the cache, with the evidence kept beside the binary when asked.
@@ -123,7 +155,7 @@ async function buildAndKeep(
   source: Source,
   key: ProfileKey,
   options: PrefetchOptions,
-): Promise<string | undefined> {
+): Promise<Built> {
   await using evidence = options.keep ? tempRoot("verbatim-evidence-") : undefined;
   const profile = await buildProfile({
     plugin,
@@ -136,28 +168,29 @@ async function buildAndKeep(
     ...(evidence === undefined ? {} : { evidence: evidence.path }),
   });
   await writeProfile(options.root, profile);
-  if (evidence === undefined) return undefined;
+  if (evidence === undefined) return { profile, kept: undefined };
 
   const kept = keptDir(options.root, key);
   await keepUnder(kept, source, evidence.path);
 
-  return kept;
+  return { profile, kept };
 }
 
-// Whether a model's profile is to be built: asked for, not stored, or stored under other probe suites or slot rules.
-async function mustBuild(
+// The stored profile of a model when it stands: no build asked for, and built under the plug-in's probe suites and
+// slot rules as they are now; nothing when a build is due.
+async function standingProfile(
   plugin: Plugin,
   key: ProfileKey,
   options: PrefetchOptions,
-): Promise<boolean> {
-  if (options.rebuild || options.keep) return true;
+): Promise<Profile | undefined> {
+  if (options.rebuild || options.keep) return undefined;
 
   const stored = await storedProfile(options.root, key);
-  return stored === undefined || !builtUnder(stored, plugin);
+  return stored !== undefined && builtUnder(stored, plugin) ? stored : undefined;
 }
 
-// One model's profile: the stored one when current and no build is asked for, else built from the source; a build that fails
-// names the model it was for, the failure itself its cause.
+// One model's profile: the stored one when it stands, else built from the source; a build that fails names the
+// model it was for, the failure itself its cause.
 async function outcomeOf(
   plugin: Plugin,
   key: ProfileKey,
@@ -165,19 +198,27 @@ async function outcomeOf(
   sourceOf: SourceOf,
 ): Promise<PrefetchOutcome> {
   const path = profilePath(options.root, key);
-  if (!(await mustBuild(plugin, key, options))) {
-    return { key, path, built: false, fetched: undefined, kept: undefined };
-  }
+  const verified = plugin.verifiedVersion;
+  const standing = await standingProfile(plugin, key, options);
+  if (standing !== undefined) return { key, path, built: false, profile: standing, verified };
 
   const source = await sourceOf();
-  let kept: string | undefined;
+  let built: Built;
   try {
-    kept = await buildAndKeep(plugin, source, key, options);
+    built = await buildAndKeep(plugin, source, key, options);
   } catch (error) {
     throw new Error(`${printProfileKey(key)}: ${messageOf(error)}`, { cause: error });
   }
 
-  return { key, path, built: true, fetched: source.fetched, kept };
+  return {
+    key,
+    path,
+    built: true,
+    fetched: source.fetched,
+    kept: built.kept,
+    profile: built.profile,
+    verified,
+  };
 }
 
 // Reported once it and the model before it have settled, whichever ended first, so the report reads in the models'
@@ -201,8 +242,8 @@ async function reportedAfter(
  * back in order; a version that is not installed comes from the cache's binaries folder, fetched there at the first
  * build that needs it unless an earlier run did, and not at all when no wanted profile is to be built.
  *
- * @throws {Error} the reference names no version and no binary is installed, `latest` could not be settled, the
- *   fetch failed, or a build failed, which names its model string with the failure as its cause
+ * @throws {Error} the reference names no version and no binary is installed (the refusal names the verified version),
+ *   `latest` could not be settled, the fetch failed, or a build failed, which names its model string with its cause
  */
 export async function prefetch(
   plugin: Plugin,
@@ -210,7 +251,7 @@ export async function prefetch(
   options: PrefetchOptions,
 ): Promise<PrefetchOutcomes> {
   const installed = await installedBinary(plugin, ref);
-  const wanted = await wantedVersion(plugin, ref, installed);
+  const wanted = await wantedVersion(plugin, ref, installed, options.notice);
   const own = installed !== undefined && installed.version === wanted ? installed : undefined;
   const harness = { name: plugin.name, version: wanted };
   // `once` has the first build that needs the fetched binary ask the cache for it, and every build asking after

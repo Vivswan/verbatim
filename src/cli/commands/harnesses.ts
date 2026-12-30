@@ -1,7 +1,7 @@
-// `harnesses`: one line per plug-in with the version installed, the versions a profile exists for with the model
-// strings it is stored under, the same for the builds `prefetch --keep` left, and the versions a fetched binary is
-// cached for. A binary that fails its probe is that line's state, every line still prints, and the command then
-// refuses naming the failure.
+// `harnesses`: one line per plug-in with the version it is verified at, the version installed, the versions a
+// profile exists for with the model strings it is stored under, the same for the builds `prefetch --keep` left, and
+// the versions a fetched binary is cached for. A binary that fails its probe is that line's state, every line still
+// prints, and the command then refuses naming the failure.
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   type BinaryState,
@@ -46,6 +46,7 @@ function installed(binary: BinaryState): string {
 function describe(status: HarnessStatus, cache: Inventory, width: number): string {
   const columns = [
     status.name.padEnd(width),
+    `verified ${status.verified}`,
     installed(status.binary),
     listed("profile", versionsOf(cache.profiles, status.name), "no profile"),
     listed("kept", versionsOf(cache.kept, status.name), ""),
@@ -72,10 +73,10 @@ async function runHarnesses(): Promise<number> {
 export function harnessesCommand(): CommandUnknownOpts {
   const command = new Command("harnesses")
     .summary(
-      "every plug-in: the version installed, the profiles stored, the builds kept, the binaries fetched",
+      "every plug-in: the verified version, the version installed, the profiles stored, the builds kept, the binaries fetched",
     )
     .description(
-      "One line per plug-in: the version installed on this machine, the versions a profile is stored for with the model strings, and the providers, it is stored under, " +
+      "One line per plug-in: the version its record is verified at, the version installed on this machine, the versions a profile is stored for with the model strings, and the providers, it is stored under, " +
         "the same for the builds `prefetch --keep` kept, and the versions a fetched binary is cached for. " +
         "A binary whose probe fails is that line's state, and the command exits 2 after the table naming it.",
     );

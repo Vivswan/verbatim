@@ -121,7 +121,8 @@ const USER_ROW = {
   entrypoint: "cli",
   cwd: WORKSPACE,
   sessionId: READ_SESSION_ID,
-  version: "2.1.353",
+  // The verified version: a row of another would draw the version notice the empty-stderr assertions refuse.
+  version: harnessNamed("claude-code").verifiedVersion,
   gitBranch: "main",
 };
 

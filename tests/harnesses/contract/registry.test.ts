@@ -13,9 +13,12 @@
 // takes the three texts, so the control plants each omission beside a mention that must not count.
 // The fourth is the model strings the same three places name per pinned harness: README's models cell and
 // GAPS.md's gated-models row must list exactly the pins', else a page claims a string no run proves or hides one.
-// The fifth is the version: a pin's version and GAPS.md's verified-version row must name the version the plug-in's
-// record is verified at, the one home, which the nightly's bump moves with the pin; a pin behind it would run the
-// release tier at a version the plug-in no longer claims, and a row behind it would state one it no longer holds.
+// The fifth is the version: a pin's version, README's version cell, GAPS.md's verified-version row, and the
+// authored fixture profiles must name the version the plug-in's record is verified at, the one home, which the
+// nightly's bump moves with the pin; a pin behind it would run the release tier at a version the plug-in no longer
+// claims, a cell or a row behind it would state one it no longer holds, and a fixture profile behind it plants a
+// cache that `to <name>@<verified>` finds empty (the nightly's bump of two pins reddened the large-session test
+// that way).
 import { expect, test } from "bun:test";
 import {
   mkdirSync,
@@ -26,14 +29,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { pathsUnder } from "../../helpers/host/fs.ts";
-import { gatedModels, rowKindsUnder, verifiedVersion } from "../../helpers/repo/gaps_rows.ts";
+import { authoredProfilePaths } from "../../helpers/profile/fixtures.ts";
+import {
+  gatedModels,
+  rowKindsUnder,
+  type VersionReading,
+  verifiedVersion,
+} from "../../helpers/repo/gaps_rows.ts";
 import { type ModelsReading, type Pin, pinsOf } from "../../helpers/repo/pins.ts";
-import { harnessTable, listedModels } from "../../helpers/repo/readme.ts";
+import { harnessTable, listedModels, listedVersion } from "../../helpers/repo/readme.ts";
 import { exampleProfile, sessionWith } from "../example/harness/fixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -143,26 +152,60 @@ function modelsDisagreements(documents: Documents): string[] {
   });
 }
 
-// What the pins file and GAPS.md say of one plug-in's version against the version its record is verified at: the
-// row's own failure, or each copy that differs with both values; nothing where the three agree.
-function versionDisagreement(pin: Pin, gaps: string): string[] {
-  const { name, verifiedVersion: verified } = pin.plugin;
-  const claim = `the plug-in is verified at ${verified}`;
-  const read = verifiedVersion(gaps, name);
-  const lines: string[] = [];
-  if (pin.version !== verified) lines.push(`${name}: ${PINS_FILE} pins ${pin.version}; ${claim}`);
-  if (read.failure !== undefined) {
-    lines.push(`${name}: ${read.failure}`);
-  } else if (read.version !== verified) {
-    lines.push(`${name}: GAPS.md's verified-version row names ${read.version}; ${claim}`);
-  }
+// What a page's reading of one harness's version holds against the plug-in's: the reading's own failure, or the
+// version where it differs; nothing where they agree.
+function versionLine(
+  name: string,
+  place: string,
+  read: VersionReading,
+  verified: string,
+): string | undefined {
+  if (read.failure !== undefined) return `${name}: ${read.failure}`;
+  if (read.version === verified) return undefined;
 
-  return lines;
+  return `${name}: ${place} names ${read.version}; the plug-in is verified at ${verified}`;
 }
 
-/** Where a pin's version or GAPS.md's verified-version row differs from the version the plug-in is verified at, one line each, in the pins' order. */
+// What the pins file, README.md, and GAPS.md say of one plug-in's version against the version its record is
+// verified at: each reading's own failure, or each copy that differs with both values; nothing where the four agree.
+function versionDisagreement(pin: Pin, documents: Documents): string[] {
+  const { name, verifiedVersion: verified } = pin.plugin;
+  const lines: string[] = [];
+  if (pin.version !== verified) {
+    lines.push(`${name}: ${PINS_FILE} pins ${pin.version}; the plug-in is verified at ${verified}`);
+  }
+
+  return [
+    ...lines,
+    versionLine(name, "README.md's version cell", listedVersion(documents.readme, name), verified),
+    versionLine(
+      name,
+      "GAPS.md's verified-version row",
+      verifiedVersion(documents.gaps, name),
+      verified,
+    ),
+  ].filter((line) => line !== undefined);
+}
+
+/** Where a pin's version, README's version cell, or GAPS.md's verified-version row differs from the version the plug-in is verified at, one line each, in the pins' order. */
 function versionDisagreements(documents: Documents): string[] {
-  return pinsOf(documents.pins).flatMap((pin) => versionDisagreement(pin, documents.gaps));
+  return pinsOf(documents.pins).flatMap((pin) => versionDisagreement(pin, documents));
+}
+
+// What a pinned harness's authored fixture profiles under `root` name against the plug-in's version: each file that
+// differs with both values, by its path from the root, in name order; nothing where every one agrees.
+function fixtureDisagreements(root: string, pins: readonly Pin[]): string[] {
+  return pins.flatMap(({ plugin }) =>
+    authoredProfilePaths(root, plugin.name).flatMap((file) => {
+      const profile = JSON.parse(readFileSync(file, "utf8")) as { harness: { version: string } };
+      const named = profile.harness.version;
+      if (named === plugin.verifiedVersion) return [];
+
+      return [
+        `${plugin.name}: ${relative(root, file)} names ${named}; the plug-in is verified at ${plugin.verifiedVersion}`,
+      ];
+    }),
+  );
 }
 
 function documentsUnder(root: string): Documents {
@@ -380,18 +423,28 @@ test("the controls: a missing, an extra, a misspelled, and an absent list are ea
   ]);
 });
 
-test("every pin's version and GAPS.md's verified-version row name the version the plug-in's record is verified at, which the nightly's bump moves together", () => {
+test("every pin's version, README's version cell, and GAPS.md's verified-version row name the version the plug-in's record is verified at, which the nightly's bump moves together", () => {
   expect(versionDisagreements(documentsUnder(REPO_ROOT))).toEqual([]);
 });
 
-// Hand-written pages over registered names, each pin or row off the plug-in's version its own way: a pin behind
-// the plug-in beside a row that agrees (a bullet's span under it counting for nothing), a row naming another
-// version, a row of two spans, and a section without the row.
-test("the controls: a pin at another version, a row at another version, a row of two spans, and an absent row are each named against the plug-in", () => {
+// Hand-written pages over registered names, each pin, cell, or row off the plug-in's version its own way: a pin
+// behind the plug-in beside a cell and a row that agree (a bullet's span under the row counting for nothing), a
+// cell and a row naming another version, a cell of two spans beside a row of two, and a table and a section without
+// the row.
+test("the controls: a pin, a cell, or a row at another version, a cell or a row of two spans, and an absent cell or row are each named against the plug-in", () => {
   const verified = (name: string): string => harnessNamed(name).verifiedVersion;
   const other = (name: string): string => `${verified(name)}-other`;
   const documents: Documents = {
-    readme: "",
+    readme: [
+      "## Harnesses",
+      "",
+      "| Harness       | `version` (verified)                               |",
+      "| ------------- | -------------------------------------------------- |",
+      `| \`claude-code\` | \`${verified("claude-code")}\`                      |`,
+      `| \`codex\`       | \`${other("codex")}\`                               |`,
+      `| \`opencode\`    | \`${verified("opencode")}\`, \`${other("opencode")}\` |`,
+      "",
+    ].join("\n"),
     gaps: [
       "## claude-code",
       "",
@@ -429,8 +482,48 @@ test("the controls: a pin at another version, a row at another version, a row of
 
   expect(versionDisagreements(documents)).toEqual([
     `claude-code: ${PINS_FILE} pins ${other("claude-code")}; the plug-in is verified at ${verified("claude-code")}`,
+    `codex: README.md's version cell names ${other("codex")}; the plug-in is verified at ${verified("codex")}`,
     `codex: GAPS.md's verified-version row names ${other("codex")}; the plug-in is verified at ${verified("codex")}`,
+    `opencode: the version cell for opencode reads "\`${verified("opencode")}\`, \`${other("opencode")}\`"; the grammar is \`<version>\``,
     "opencode: GAPS.md opencode's `verified-version` row has 2 code spans past its kind, not one",
+    "antigravity: README.md's harness table has no row for antigravity",
     "antigravity: GAPS.md antigravity has 0 - `verified-version` rows under ### settled, not one",
+  ]);
+});
+
+test("every authored fixture profile of a pinned harness names the version the plug-in's record is verified at, so a cache planted from it serves the verified reference", () => {
+  const pins = pinsOf(readFileSync(join(REPO_ROOT, PINS_FILE), "utf8"));
+
+  expect(fixtureDisagreements(REPO_ROOT, pins)).toEqual([]);
+});
+
+// A scratch fixture tree over registered names: a profile at the plug-in's version, a stem at another, a file that
+// is no authored profile at another (counting for nothing), and a plug-in with no folder (nothing to name).
+test("the controls: a stem at another version is named by its path, a file that is no profile and a plug-in without a folder count for nothing", () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-fixtures-"));
+  const pins = pinsOf(
+    JSON.stringify({
+      codex: { version: "1.0.0", models: [] },
+      opencode: { version: "1.0.0", models: [] },
+    }),
+  );
+  const verified = harnessNamed("codex").verifiedVersion;
+  const folder = join(root.path, "tests", "fixtures", "sessions", "codex");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, "profile.json"),
+    JSON.stringify({ harness: { name: "codex", version: verified } }),
+  );
+  writeFileSync(
+    join(folder, "profile-lite.json"),
+    JSON.stringify({ harness: { name: "codex", version: "0.0.1" } }),
+  );
+  writeFileSync(
+    join(folder, "request.json"),
+    JSON.stringify({ harness: { name: "codex", version: "0.0.2" } }),
+  );
+
+  expect(fixtureDisagreements(root.path, pins)).toEqual([
+    `codex: tests/fixtures/sessions/codex/profile-lite.json names 0.0.1; the plug-in is verified at ${verified}`,
   ]);
 });

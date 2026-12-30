@@ -514,7 +514,7 @@ test("a fresh file has the lines resume reads, in the order the harness writes t
       id: sessionId,
       session_id: sessionId,
       cwd: WORKSPACE,
-      cli_version: "0.179.0",
+      cli_version: PROFILE.harness.version,
       timestamp: "2026-01-02T11:00:00Z",
     });
     expect(lines[0]?.payload.base_instructions).toBeUndefined();

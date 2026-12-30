@@ -35,8 +35,15 @@ test("one line per plug-in, each starting with its name, and nothing on stderr",
   expect(outcome.code).toBe(0);
   expect(outcome.stderr).toBe("");
   expect(lines.map((line) => line.split(/\s+/)[0])).toEqual(HARNESSES.map((plugin) => plugin.name));
-  for (const line of lines)
-    expect(line).toMatch(/ {2}(installed \S+|not installed) {2}(profile \S+|no profile)/);
+  for (const [index, line] of lines.entries()) {
+    const verified = HARNESSES[index]?.verifiedVersion;
+
+    expect(line).toMatch(
+      new RegExp(
+        ` {2}verified ${RegExp.escape(verified ?? "")} {2}(installed \\S+|not installed) {2}(profile \\S+|no profile)`,
+      ),
+    );
+  }
 });
 
 test.each(HARNESSES.map((plugin) => plugin.name))(
@@ -77,9 +84,9 @@ test("a probe that fails between two that succeed still prints every row, then r
 
   expect(outcome.code).toBe(2);
   expect(lines.map((line) => line.split(/\s+/)[0])).toEqual(HARNESSES.map((plugin) => plugin.name));
-  expect(lines[0]).toMatch(/^example\s+installed 1\.0\.0 /);
-  expect(lines[1]).toMatch(/^claude-code\s+probe failed /);
-  expect(lines[2]).toMatch(/^codex\s+not installed /);
+  expect(lines[0]).toMatch(/^example\s+verified 1\.0\.0\s+installed 1\.0\.0 /);
+  expect(lines[1]).toMatch(/^claude-code\s+verified \S+\s+probe failed /);
+  expect(lines[2]).toMatch(/^codex\s+verified \S+\s+not installed /);
   expect(outcome.stderr).toMatch(/^verbatim harnesses: claude-code: .*not a version/);
 });
 

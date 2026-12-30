@@ -82,11 +82,18 @@ export {
   type UnsupportedField,
   UnsupportedFieldsError,
   type UserTurn,
+  verifiedClause,
+  verifiedClauseFor,
   WriteAfterDropError,
   withDropped,
 } from "../harnesses/contract/records.ts";
 export type { Drift } from "../profile/build/check.ts";
-export type { PrefetchOutcome, PrefetchOutcomes } from "../profile/build/prefetch.ts";
+export type {
+  BuiltOutcome,
+  PrefetchOutcome,
+  PrefetchOutcomes,
+  StandingOutcome,
+} from "../profile/build/prefetch.ts";
 export type { Alignment, Remainder } from "../profile/measure/compare.ts";
 export type { DiffEntry } from "../profile/measure/diff.ts";
 export { TurnExitError } from "../profile/probe/runner/run.ts";
@@ -111,6 +118,7 @@ export type {
   Wrapping,
 } from "../profile/store/records.ts";
 export {
+  gapKinds,
   PROBE_MODEL,
   printKeyModel,
   printModel,

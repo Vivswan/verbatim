@@ -294,7 +294,7 @@ test(
     const second = await request(inputs);
     const after = await stat(folder);
 
-    expect(built.fetched).toBe(folder);
+    expect(built.built ? built.fetched : undefined).toBe(folder);
     expect(dirname(launcher)).toBe(await realpath(folder));
     expect([first.request.model, second.request.model]).toEqual([
       "cached-launcher",

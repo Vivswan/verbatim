@@ -6,8 +6,9 @@
 // from in silence would hand a caller a request built from more than the harness ever sees, so every mode refuses
 // as `to` does and the one flag drops and lists.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { existsSync, mkdtempDisposableSync } from "node:fs";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { printHarnessRef } from "../../../src/api/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
@@ -617,6 +618,57 @@ test("an inexact profile refuses the derived request, names the open gap kinds, 
   expect(dated.code).toBe(2);
   expect(dated.stderr).toEndWith(
     "open gaps system, tools (system: system differs; tools: tools differs); run with --live, without --date\n",
+  );
+});
+
+// The refusal at a version other than the verified one is where a caller went to GAPS.md for the version that
+// serves: it names the verified version after the open kinds, before the way out; the case above, at the verified
+// version itself, is the control that names none.
+test("an inexact profile of another version than the verified one refuses naming the verified version", async () => {
+  using cache = cacheScope();
+  await writeProfile(
+    cache.root,
+    exampleProfile({ ...exact, harness: { name: "example", version: "2.0.0" } }, ["system"]),
+  );
+
+  const derived = await verbatim(
+    "request",
+    "example@2.0.0",
+    "--atif",
+    fx.atif("fresh"),
+    "--turn",
+    "Next.",
+  );
+
+  expect(derived.code).toBe(2);
+  expect(derived.stderr).toBe(
+    "verbatim request: the derived request is off for example@2.0.0: open gaps system (system: system differs); the verified version is example@1.0.0; run with --live\n",
+  );
+});
+
+// With no binary and no version named, the settle refuses before anything is read: the line names the reference
+// form and the verified version, so the next command needs no page. The PATH holds the launcher alone, so no
+// shipped harness's binary is found, and the trajectory path is never opened.
+test("request with no version and no binary refuses naming the reference form and the verified version, before reading anything", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-request-no-binary-"));
+  const bin = join(scratch.path, "bin");
+  await mkdir(bin);
+  await symlink(process.execPath, join(bin, "bun"));
+  const plugin = claudeCodeHarness;
+
+  const outcome = await verbatimWith(
+    { PATH: bin },
+    "request",
+    plugin.name,
+    "--atif",
+    join(scratch.path, "absent.atif.jsonl"),
+    "--turn",
+    "Next.",
+  );
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toBe(
+    `verbatim request: no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.verifiedVersion}\n`,
   );
 });
 

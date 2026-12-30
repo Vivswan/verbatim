@@ -1,5 +1,6 @@
 // The profiles of one harness version, one per model string, the only thing the conversions read: made to exist by
 // `prefetch`, read by `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
+import { uniq } from "es-toolkit";
 import type { Harness, HarnessRef } from "../harnesses/contract/records.ts";
 import { harnessNamed } from "../harnesses/contract/registry.ts";
 import { checkProfile, type Drift } from "../profile/build/check.ts";
@@ -76,7 +77,7 @@ function keyModel(model: string | undefined): string {
 
 /** The model strings a command builds under, each settled by the same rule (an empty string is the probe name), once each, in the order given; the probe name alone when none is given. */
 export function modelsOf(models: readonly string[] | undefined): readonly [string, ...string[]] {
-  const [first, ...rest] = [...new Set((models ?? []).map(keyModel))];
+  const [first, ...rest] = uniq((models ?? []).map(keyModel));
 
   return first === undefined ? [PROBE_MODEL] : [first, ...rest];
 }

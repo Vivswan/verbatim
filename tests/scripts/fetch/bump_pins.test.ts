@@ -1,11 +1,13 @@
 // The nightly's pin bump joins the artifacts the release gate uploads at latest (one file per green harness, named
-// for it, holding the version) with the three places under the repository root that name a harness's version: the
-// pins file, the plug-in's verified-version.json, and its GAPS.md verified-version row. Every edit is computed
-// before one is written, so a place without its line leaves every file as laid, byte for byte. Each page laid here
-// carries the row's spans in a prose item and inside a fence, neither a row to the census, and both must move
-// nothing. The last test runs the bump over a scratch copy of the repository's own three places, each pin moved to a
-// version derived from its own, so the shapes it moves are the ones the tree has and no real bump collides with it.
-import { expect, test } from "bun:test";
+// for it, holding the version) with the five places under the repository root that name a harness's version: the
+// pins file, the plug-in's verified-version.json, its README.md version cell, its GAPS.md verified-version row, and
+// its authored fixture profiles. Every edit is computed before one is written, so a place without its line leaves
+// every file as laid, byte for byte. Each GAPS page laid here carries the row's spans in a prose item and inside a
+// fence, neither a row to the census, each README a second table and a cell spelling the version in prose, neither
+// the cell, and each fixture folder a file that is no authored profile; all must move nothing. The last test runs
+// the bump over a scratch copy of the repository's own five places, each pin moved to a version derived from its
+// own, so the shapes it moves are the ones the tree has and no real bump collides with it.
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
   mkdirSync,
@@ -14,16 +16,24 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { identity } from "es-toolkit";
 import type { Harness } from "../../../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
+import { authoredProfilePaths, FIXTURES_PATH } from "../../helpers/profile/fixtures.ts";
 import { verifiedVersion } from "../../helpers/repo/gaps_rows.ts";
 import { pinsOf } from "../../helpers/repo/pins.ts";
+import { listedVersion } from "../../helpers/repo/readme.ts";
+
+// Every case runs the bump as a child, which formats each written file through biome, one process per file.
+setDefaultTimeout(CLI_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "bump_pins.ts");
 const PINS_PATH = "tests/e2e/gate/pins.json";
 const GAPS_PATH = "GAPS.md";
+const README_PATH = "README.md";
 // The plug-ins the cases pin or append, each laid into the scratch root with its data file and its section.
 const LAID = ["opencode", "example", "codex"].map(harnessNamed);
 const OPENCODE = harnessNamed("opencode");
@@ -48,7 +58,7 @@ const CASES: readonly [
   versions: Readonly<Record<string, string>>,
 ][] = [
   [
-    "a pin that moved is written to the three places with its models kept and reported, and one that did not is neither",
+    "a pin that moved is written to the five places with its models kept and reported, and one that did not is neither",
     PINNED,
     { opencode: "2.6.8\n", example: "1.0.0\n" },
     "opencode@2.6.8",
@@ -64,7 +74,7 @@ const CASES: readonly [
   ["an empty artifact directory moves nothing", PINNED, {}, "", PINNED, {}],
   ["an empty version file moves nothing", PINNED, { opencode: "\n" }, "", PINNED, {}],
   [
-    "a harness not yet pinned is appended after the pinned ones, with no models, its two other places moved too",
+    "a harness not yet pinned is appended after the pinned ones, with no models, its four other places moved too",
     PINNED,
     { codex: "0.180.0" },
     "codex@0.180.0",
@@ -104,17 +114,21 @@ const CASES: readonly [
   ],
 ];
 
-/** What a plug-in's two other places name under a root: its data file parsed whole, and its GAPS.md row's version as the registry census reads it. */
+/** What a plug-in's four other places name under a root: its data file parsed whole, its README.md cell's and its GAPS.md row's version as the registry census reads them, and each authored fixture profile's version by its file name. */
 interface Named {
   readonly data: unknown;
+  readonly readme: string | undefined;
   readonly gaps: string | undefined;
+  readonly profiles: Readonly<Record<string, unknown>>;
 }
 
-/** The three files of one plug-in's scratch tree as text, for the byte-identical controls. */
+/** The files of one plug-in's scratch tree as text, for the byte-identical controls. */
 interface Laid {
   readonly pins: string;
+  readonly readme: string;
   readonly page: string;
   readonly data: string;
+  readonly profiles: Readonly<Record<string, string>>;
 }
 
 // The row of a plug-in's page, at the version the registry has, so the scratch page says what the imported plug-in does.
@@ -125,6 +139,34 @@ function rowOf(plugin: Harness): string {
 // The data file as the template has it, at the version the registry has.
 function dataOf(plugin: Harness): string {
   return `{ "version": "${plugin.verifiedVersion}" }\n`;
+}
+
+// The README row of a plug-in, its version cell at the version the registry has, beside a cell that spells the
+// version in prose and is no version cell; the example's name is spelled bare, which names its row all the same,
+// to the census and the bump alike.
+function readmeRowOf(plugin: Harness): string {
+  const name = plugin.name === "example" ? plugin.name : `\`${plugin.name}\``;
+
+  return `| ${name} | \`${plugin.verifiedVersion}\` | at ${plugin.verifiedVersion} |`;
+}
+
+// A README of one harness table under its heading: a row per plug-in, then a second table naming the versions
+// again, which is no harness table to the census and must move nothing.
+function readmeOf(plugins: readonly Harness[]): string {
+  return [
+    "# A tool",
+    "",
+    "## Harnesses",
+    "",
+    "| Harness | `version` (verified) | `request` (next turn) |",
+    "| ------- | -------------------- | --------------------- |",
+    ...plugins.map(readmeRowOf),
+    "",
+    "| Binary | Version |",
+    "| ------ | ------- |",
+    ...plugins.map((plugin) => `| \`${plugin.name}\` | \`${plugin.verifiedVersion}\` |`),
+    "",
+  ].join("\n");
 }
 
 // A page of one settled list per plug-in: the row the bump moves beside one it must leave, a prose item mentioning
@@ -154,12 +196,31 @@ function dataPath(root: string, plugin: Harness): string {
   return join(root, "src", "harnesses", plugin.name, "harness", "verified-version.json");
 }
 
+// An authored fixture profile at the version the registry has, formatted as the fixtures are, with a field after
+// the version that the move must keep byte for byte.
+function profileOf(plugin: Harness): string {
+  return `{\n  "harness": {\n    "name": "${plugin.name}",\n    "version": "${plugin.verifiedVersion}"\n  },\n  "model": "probe-model"\n}\n`;
+}
+
+// A plug-in's fixture folder: two authored profiles, and a request file naming a version that is no profile's.
+function fixtureFiles(plugin: Harness): Readonly<Record<string, string>> {
+  return {
+    "profile.json": profileOf(plugin),
+    "profile-lite.json": profileOf(plugin),
+    "request.json": `{ "harness": { "name": "${plugin.name}", "version": "${plugin.verifiedVersion}" } }\n`,
+  };
+}
+
+function fixtureFolder(root: string, plugin: Harness): string {
+  return join(root, FIXTURES_PATH, plugin.name);
+}
+
 function writeUnder(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, text);
 }
 
-// The scratch tree: the artifacts, one file per harness, and a repository root holding the three places for every
+// The scratch tree: the artifacts, one file per harness, and a repository root holding the five places for every
 // laid plug-in. Returns the two paths the bump takes.
 function laid(
   scratch: string,
@@ -173,8 +234,14 @@ function laid(
     writeFileSync(join(directory, name), version);
   }
   writeUnder(join(root, PINS_PATH), pinned);
+  writeUnder(join(root, README_PATH), readmeOf(LAID));
   writeUnder(join(root, GAPS_PATH), gapsOf(LAID));
-  for (const plugin of LAID) writeUnder(dataPath(root, plugin), dataOf(plugin));
+  for (const plugin of LAID) {
+    writeUnder(dataPath(root, plugin), dataOf(plugin));
+    for (const [name, text] of Object.entries(fixtureFiles(plugin))) {
+      writeUnder(join(fixtureFolder(root, plugin), name), text);
+    }
+  }
 
   return [directory, root];
 }
@@ -195,27 +262,68 @@ function bump(
   };
 }
 
+// Each file of a plug-in's fixture folder as text, by name.
+function fixtureTexts(root: string, plugin: Harness): Record<string, string> {
+  return Object.fromEntries(
+    Object.keys(fixtureFiles(plugin)).map((name) => [
+      name,
+      readFileSync(join(fixtureFolder(root, plugin), name), "utf8"),
+    ]),
+  );
+}
+
 function named(root: string, plugin: Harness): Named {
   return {
     data: JSON.parse(readFileSync(dataPath(root, plugin), "utf8")),
+    readme: listedVersion(readFileSync(join(root, README_PATH), "utf8"), plugin.name).version,
     gaps: verifiedVersion(readFileSync(join(root, GAPS_PATH), "utf8"), plugin.name).version,
+    profiles: Object.fromEntries(
+      authoredProfilePaths(root, plugin.name).map((file) => [
+        basename(file),
+        (JSON.parse(readFileSync(file, "utf8")) as { harness: { version: unknown } }).harness
+          .version,
+      ]),
+    ),
   };
 }
 
 function laidTexts(root: string, plugin: Harness): Laid {
   return {
     pins: readFileSync(join(root, PINS_PATH), "utf8"),
+    readme: readFileSync(join(root, README_PATH), "utf8"),
     page: readFileSync(join(root, GAPS_PATH), "utf8"),
     data: readFileSync(dataPath(root, plugin), "utf8"),
+    profiles: fixtureTexts(root, plugin),
   };
 }
 
-// What every laid plug-in's two places name: the versions given, else the plug-in's own, as laid.
+// A table row's cells as the formatter pads them: each cell's text, then spaces to its column's width.
+function cells(...texts: string[]): RegExp {
+  return new RegExp(`\\| ${texts.map((text) => RegExp.escape(text)).join(" +\\| ")} +\\|`);
+}
+
+// What every laid plug-in's four other places name: the versions given, else the plug-in's own, as laid; the second
+// table's cells and the request file, which are no version cell and no profile, as laid (the formatter pads the
+// tables' columns); and a moved profile's other bytes as laid.
 function expectNamed(root: string, versions: Readonly<Record<string, string>>): void {
+  const readme = readFileSync(join(root, README_PATH), "utf8");
   for (const plugin of LAID) {
     const version = versions[plugin.name] ?? plugin.verifiedVersion;
 
-    expect(named(root, plugin), plugin.name).toEqual({ data: { version }, gaps: version });
+    expect(named(root, plugin), plugin.name).toEqual({
+      data: { version },
+      readme: version,
+      gaps: version,
+      profiles: { "profile.json": version, "profile-lite.json": version },
+    });
+    expect(readme).toMatch(cells(`at ${plugin.verifiedVersion}`));
+    expect(readme).toMatch(cells(`\`${plugin.name}\``, `\`${plugin.verifiedVersion}\``));
+    expect(readme).toMatch(
+      cells(readmeRowOf(plugin).split(" | ")[0]?.slice(2) ?? "", `\`${version}\``),
+    );
+    const texts = fixtureTexts(root, plugin);
+    expect(texts["request.json"]).toBe(fixtureFiles(plugin)["request.json"]);
+    expect(texts["profile.json"]).toBe(profileOf(plugin).replace(plugin.verifiedVersion, version));
   }
 }
 
@@ -285,56 +393,129 @@ test.each(REFUSED)(
 );
 
 // The controls for the whole-or-nothing write, each failing by name with every file as laid, the pins file and the
-// page included, whose edits the bump could compute: a data file naming another version than the registry has or
-// off its shape; a page whose row names another version, or whose section lacks the row, holds it twice, holds it
-// under another list, or is missing.
+// pages included, whose edits the bump could compute: a data file naming another version than the registry has or
+// off its shape; a README whose cell names another version, or whose table lacks the row, the column, or is missing;
+// a page whose row names another version, or whose section lacks the row, holds it twice, holds it under another
+// list, or is missing.
 const BROKEN: readonly [
   name: string,
   data: (text: string) => string,
+  profile: (text: string) => string,
+  readme: (text: string) => string,
   gaps: (text: string) => string,
-  message: string,
+  message: string | RegExp,
 ][] = [
   [
     "a data file naming another version than the registry has",
     () => '{ "version": "0.0.1" }\n',
-    (text) => text,
+    identity,
+    identity,
+    identity,
     `src/harnesses/opencode/harness/verified-version.json names "0.0.1", not the "${OPENCODE.verifiedVersion}" the registry has`,
   ],
   [
     "a data file off its shape",
     () => '{ "version": 1 }\n',
-    (text) => text,
+    identity,
+    identity,
+    identity,
     "src/harnesses/opencode/harness/verified-version.json: not an object of one string version at /version: must be string",
   ],
   [
+    "a fixture profile naming another version than the registry has",
+    identity,
+    (text) => text.replace(`"version": "${OPENCODE.verifiedVersion}"`, '"version": "0.0.1"'),
+    identity,
+    identity,
+    `tests/fixtures/sessions/opencode/profile-lite.json names "0.0.1", not the "${OPENCODE.verifiedVersion}" the registry has`,
+  ],
+  [
+    "a fixture profile that is no JSON",
+    identity,
+    () => "{\n",
+    identity,
+    identity,
+    /tests\/fixtures\/sessions\/opencode\/profile-lite\.json: .*(JSON|parse|Expected)/i,
+  ],
+  [
+    "a table whose cell names another version than the registry has",
+    identity,
+    identity,
+    (text) =>
+      text.replace(
+        readmeRowOf(OPENCODE),
+        readmeRowOf(OPENCODE).replace(`\`${OPENCODE.verifiedVersion}\``, "`0.0.1`"),
+      ),
+    identity,
+    `README.md: opencode's \`version\` cell names 0.0.1, not the ${OPENCODE.verifiedVersion} the registry has`,
+  ],
+  [
+    "a table without the row",
+    identity,
+    identity,
+    (text) =>
+      text.replace(
+        readmeRowOf(OPENCODE),
+        readmeRowOf(OPENCODE).replace("`opencode`", "`open-code`"),
+      ),
+    identity,
+    "README.md's harness table has no row for opencode",
+  ],
+  [
+    "a table without the column",
+    identity,
+    identity,
+    (text) => text.replace("`version` (verified)", "version (verified)"),
+    identity,
+    "README.md's harness table has no `version` column",
+  ],
+  [
+    "a README without the table",
+    identity,
+    identity,
+    (text) => text.replace("## Harnesses", "## Harness"),
+    identity,
+    "README.md has no table under ## Harnesses",
+  ],
+  [
     "a section whose row names another version than the registry has",
-    (text) => text,
+    identity,
+    identity,
+    identity,
     (text) =>
       text.replace(rowOf(OPENCODE), rowOf(OPENCODE).replace(OPENCODE.verifiedVersion, "0.0.1")),
-    `GAPS.md: ## opencode's \`verified-version\` row names 0.0.1, not the ${OPENCODE.verifiedVersion} the registry has`,
+    `GAPS.md: opencode's \`verified-version\` row names 0.0.1, not the ${OPENCODE.verifiedVersion} the registry has`,
   ],
   [
     "a section without the row",
-    (text) => text,
+    identity,
+    identity,
+    identity,
     (text) =>
       text.replace(rowOf(OPENCODE), rowOf(OPENCODE).replace("verified-version", "verified")),
     "GAPS.md opencode has 0 - `verified-version` rows under ### settled, not one",
   ],
   [
     "a section with the row twice",
-    (text) => text,
+    identity,
+    identity,
+    identity,
     (text) => text.replace("- `store-version` a row naming no version", rowOf(OPENCODE)),
     "GAPS.md opencode has 2 - `verified-version` rows under ### settled, not one",
   ],
   [
     "a section holding the row under another list",
-    (text) => text,
+    identity,
+    identity,
+    identity,
     (text) => text.replace("## opencode\n\n### settled", "## opencode\n\n### open"),
     "GAPS.md opencode has 0 - `verified-version` rows under ### settled, not one",
   ],
   [
     "a page without the section",
-    (text) => text,
+    identity,
+    identity,
+    identity,
     (text) => text.replace("## opencode", "## open-code"),
     "GAPS.md has no ## opencode section",
   ],
@@ -342,22 +523,29 @@ const BROKEN: readonly [
 
 test.each(BROKEN)(
   "%s fails by name, and every file is left as laid",
-  (_name, data, gaps, message) => {
+  (_name, data, profile, readme, gaps, message) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-bump-pins-"));
     const [directory, root] = laid(scratch.path, { opencode: movedFrom(OPENCODE.verifiedVersion) });
     const page = join(root, GAPS_PATH);
+    const table = join(root, README_PATH);
+    const stem = join(fixtureFolder(root, OPENCODE), "profile-lite.json");
     writeFileSync(dataPath(root, OPENCODE), data(dataOf(OPENCODE)));
+    writeFileSync(stem, profile(readFileSync(stem, "utf8")));
+    writeFileSync(table, readme(readFileSync(table, "utf8")));
     writeFileSync(page, gaps(readFileSync(page, "utf8")));
     const before = laidTexts(root, OPENCODE);
 
     const outcome = bump(directory, root);
 
-    expect(outcome).toEqual({ code: 1, stdout: "", stderr: `bump_pins: ${message}\n` });
+    // A parse failure's text is the runtime's; the refusal names the file and the failure, not its wording.
+    expect([outcome.code, outcome.stdout]).toEqual([1, ""]);
+    if (typeof message === "string") expect(outcome.stderr).toBe(`bump_pins: ${message}\n`);
+    else expect(outcome.stderr).toMatch(new RegExp(`^bump_pins: ${message.source}`, message.flags));
     expect(laidTexts(root, OPENCODE)).toEqual(before);
   },
 );
 
-test("the bump reaches the repository's own three places: a scratch copy of them, with every shipped pin moved to a version of its own, names it in each", () => {
+test("the bump reaches the repository's own five places: a scratch copy of them, with every shipped pin moved to a version of its own, names it in each", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-bump-pins-"));
   const directory = join(scratch.path, "artifacts");
   const root = join(scratch.path, "repo");
@@ -367,9 +555,14 @@ test("the bump reaches the repository's own three places: a scratch copy of them
     writeFileSync(join(directory, plugin.name), `${movedFrom(version)}\n`);
     mkdirSync(dirname(dataPath(root, plugin)), { recursive: true });
     copyFileSync(dataPath(REPO_ROOT, plugin), dataPath(root, plugin));
+    mkdirSync(fixtureFolder(root, plugin), { recursive: true });
+    for (const file of authoredProfilePaths(REPO_ROOT, plugin.name)) {
+      copyFileSync(file, join(fixtureFolder(root, plugin), basename(file)));
+    }
   }
   mkdirSync(dirname(join(root, PINS_PATH)), { recursive: true });
   copyFileSync(join(REPO_ROOT, PINS_PATH), join(root, PINS_PATH));
+  copyFileSync(join(REPO_ROOT, README_PATH), join(root, README_PATH));
   copyFileSync(join(REPO_ROOT, GAPS_PATH), join(root, GAPS_PATH));
 
   const outcome = bump(directory, root);
@@ -383,9 +576,14 @@ test("the bump reaches the repository's own three places: a scratch copy of them
     pins.map(({ version }) => movedFrom(version)),
   );
   for (const { plugin, version } of pins) {
-    expect(named(root, plugin), plugin.name).toEqual({
+    const { profiles, ...places } = named(root, plugin);
+
+    expect(places, plugin.name).toEqual({
       data: { version: movedFrom(version) },
+      readme: movedFrom(version),
       gaps: movedFrom(version),
     });
+    expect(Object.keys(profiles).length, plugin.name).toBeGreaterThan(0);
+    expect(new Set(Object.values(profiles)), plugin.name).toEqual(new Set([movedFrom(version)]));
   }
 });

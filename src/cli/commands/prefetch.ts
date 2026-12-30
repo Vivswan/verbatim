@@ -2,12 +2,14 @@
 // model string given, or the probe name alone.
 import { Command, type CommandUnknownOpts } from "commander";
 import {
+  gapKinds,
   type HarnessRef,
   harnesses,
   type PrefetchOutcome,
   parseHarnessRef,
   prefetch,
   printProfileKey,
+  verifiedClauseFor,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
 import { action, type FlagsOf, isolateOption, notice, probeFailures } from "../app/util.ts";
@@ -52,21 +54,41 @@ async function installedRefs(): Promise<HarnessRef[]> {
   );
 }
 
-// One line per model; a line for the probe name says what that profile serves, since nothing named the model.
+// Whether the profile serves the derived request, as README's harness table says it: served, or off with the open
+// kinds; then, where the profile's version is not the verified one, the verified version, so the caller learns the
+// version the derive is measured at from this line and no page.
+function derivedWords(outcome: PrefetchOutcome): string {
+  const { name, version } = outcome.key.harness;
+  const derived = outcome.profile.derived_exact
+    ? "derived served"
+    : `derived off: open gaps ${gapKinds(outcome.profile.gaps.open).join(", ")}`;
+  const verified = verifiedClauseFor({ name, verifiedVersion: outcome.verified }, version);
+
+  return verified === undefined ? derived : `${derived}; ${verified}`;
+}
+
+// What a build ran from and left behind: the cache folder a fetched binary went into, and the kept folder.
+function builtWords(outcome: PrefetchOutcome): string {
+  if (!outcome.built) return "";
+
+  const fetched =
+    outcome.fetched === undefined ? "" : `; from the fetched binary under ${outcome.fetched}`;
+  const installed =
+    outcome.fetched === undefined ? " (the installed binary stays where it is)" : "";
+  const kept = outcome.kept === undefined ? "" : `; kept under ${outcome.kept}${installed}`;
+
+  return `${fetched}${kept}`;
+}
+
+// One line per model; a line for the probe name says whose profile it is, since nothing named the model.
 function describe(outcome: PrefetchOutcome, named: boolean): string {
   const ref = printProfileKey(outcome.key);
   const what = outcome.built
     ? `profile built at ${outcome.path}`
     : `profile present at ${outcome.path}`;
-  const serves = named ? "" : "; serves that model string alone (name another with --model)";
-  const fetched =
-    outcome.fetched === undefined ? "" : `; from the fetched binary under ${outcome.fetched}`;
-  const kept =
-    outcome.kept === undefined
-      ? ""
-      : `; kept under ${outcome.kept}${outcome.fetched === undefined ? " (the installed binary stays where it is)" : ""}`;
+  const scope = named ? "" : "; for the probe name alone (name a model string with --model)";
 
-  return `${ref}: ${what}${fetched}${kept}${serves}\n`;
+  return `${ref}: ${what}; ${derivedWords(outcome)}${builtWords(outcome)}${scope}\n`;
 }
 
 // Every reference's grammar is checked before the probe a plain prefetch runs.

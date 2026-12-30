@@ -36,6 +36,7 @@ import {
   reduceSession,
   refusalOf,
   UnsupportedFieldsError,
+  verifiedClauseFor,
   withDropped,
   writeSession,
 } from "../harnesses/contract/records.ts";
@@ -56,7 +57,7 @@ import {
   slotValues,
 } from "../profile/measure/slots.ts";
 import { runTurn, SUMMARY_TURN } from "../profile/probe/runner/run.ts";
-import type { Gap, Profile } from "../profile/store/records.ts";
+import { type Gap, gapKinds, type Profile } from "../profile/store/records.ts";
 import { DIALECTS, reparsed } from "../request/dialects.ts";
 import {
   type DialectName,
@@ -251,16 +252,18 @@ export class MissingModelError extends Error {
 /**
  * The profile's derivation is inexact, so the derived request would be off; no request is built. `live` or
  * `requestCheck` reads the real binary instead. The message names each open kind with the note of the first gap that
- * opened it, the cause a reader acts on (a derive's refusal says why it refused).
+ * opened it, the cause a reader acts on (a derive's refusal says why it refused), and, at a version other than the
+ * one the plug-in is verified at, the verified version, where the derive is measured.
  */
 export class InexactProfileError extends Error {
-  constructor(harness: string, open: readonly Gap[]) {
-    const kinds = [...new Set(open.map((gap) => gap.kind))];
+  constructor(harness: HarnessId, verifiedVersion: string, open: readonly Gap[]) {
+    const kinds = gapKinds(open);
     const causes = kinds.map(
       (kind) => `${kind}: ${open.find((gap) => gap.kind === kind)?.note ?? ""}`,
     );
+    const verified = verifiedClauseFor({ name: harness.name, verifiedVersion }, harness.version);
     super(
-      `the derived request is off for ${harness}: open gaps ${kinds.join(", ")} (${causes.join("; ")})`,
+      `the derived request is off for ${printHarnessRef(harness)}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${verified === undefined ? "" : `; ${verified}`}`,
     );
     this.name = "InexactProfileError";
   }
@@ -478,7 +481,11 @@ function derive(run: Prepared, reduced: Reduced, placement: Placement): Request 
 function refuseInexact(run: Prepared): void {
   if (run.profile.derived_exact) return;
 
-  throw new InexactProfileError(printHarnessRef(run.resolved), run.profile.gaps.open);
+  throw new InexactProfileError(
+    harnessId(run.resolved),
+    run.plugin.verifiedVersion,
+    run.profile.gaps.open,
+  );
 }
 
 // Work after a write that dropped fields: a failure in it carries the drop, as the write's own failure would, so a

@@ -28,6 +28,7 @@ import {
   type MediaPart,
   type Sha256Urn,
   type Step,
+  type Trajectory,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -217,6 +218,17 @@ interface Owned {
   readonly back?: unknown;
 }
 
+// The version a round trip gives back as the agent's: the trajectory mark's, which the fixture's rows carry and a
+// store write of the foreign document stamped, else the profile's, for a trajectory an edit left without the mark.
+function writtenVersion(trajectory: Trajectory | undefined): string {
+  const marked =
+    trajectory === undefined
+      ? undefined
+      : verbatimExtension("trajectory", trajectory)?.harness?.version;
+
+  return typeof marked === "string" ? marked : PROFILE.harness.version;
+}
+
 const OWNED: readonly Owned[] = [
   { path: "meta.create_time", value: "2026-02-01T08:00:00.000Z" },
   { path: "trajectories[0].trajectory.end_time", value: "2026-02-01T09:00:00.000Z" },
@@ -224,11 +236,6 @@ const OWNED: readonly Owned[] = [
   { path: "trajectories[0].trajectory.trajectory_depth", value: 7 },
   { path: "trajectories[0].trajectory.first_step_id", value: 2 },
   { path: "trajectories[0].trajectory.agent.name", value: "verbatim-probe", back: HARNESS_NAME },
-  {
-    path: "trajectories[0].trajectory.agent.version",
-    value: "9.9.9",
-    back: PROFILE.harness.version,
-  },
 ];
 
 type Path = readonly (string | number)[];
@@ -334,6 +341,11 @@ function ownedCases(document: SessionDocument): Case[] {
   const derived = derivedOf(document.trajectory, root?.trajectory_id ?? "");
   const entries: Owned[] = [
     ...OWNED,
+    {
+      path: "trajectories[0].trajectory.agent.version",
+      value: "9.9.9",
+      back: writtenVersion(root?.trajectory),
+    },
     { path: "trajectories[0].trajectory.status", value: derived.status },
     { path: "trajectories[0].trajectory.final_metrics", value: derived.final_metrics },
   ];
@@ -823,13 +835,16 @@ function trajectoryDeleted(
   }
 }
 
-/** An agent field deleted alone: the model column is left empty, the version is the profile's whatever the document says. */
+/** An agent field deleted alone: the model column is left empty, the version is the retained mark's, else the profile's, whatever the agent says. */
 function agentDeleted(entry: TrajectoryWithSteps, key: (typeof AGENT_OPTIONAL)[number]): Deleted {
   const agent = omit(entry.trajectory.agent, [key]);
   const edited = { ...entry.trajectory, agent };
   switch (key) {
     case "version":
-      return { edited, back: { ...edited, agent: { ...agent, version: PROFILE.harness.version } } };
+      return {
+        edited,
+        back: { ...edited, agent: { ...agent, version: writtenVersion(entry.trajectory) } },
+      };
     case "model":
       return { edited, back: edited };
   }
@@ -1632,7 +1647,8 @@ function storeFilledStep(
 
 /**
  * The document less what a refusal named, as the store gives it back: where a drop left a field the store
- * answers for, the store's own stands (GAPS `atif-fields`, the store's own on read back).
+ * answers for, the store's own stands (GAPS `atif-fields`, the store's own on read back), and the agent's version
+ * is the one the row took (`writtenVersion`).
  */
 function storeFilled(document: SessionDocument): AtifTrajectory {
   return {
@@ -1650,6 +1666,7 @@ function storeFilled(document: SessionDocument): AtifTrajectory {
           ...entry.trajectory,
           agent: {
             ...entry.trajectory.agent,
+            version: writtenVersion(entry.trajectory),
             ...(filledAgent === undefined ? {} : { model: filledAgent }),
           },
         },

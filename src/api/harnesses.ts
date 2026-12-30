@@ -12,6 +12,7 @@ import {
   installedVersion,
   type Harness as Plugin,
   printHarnessRef,
+  verifiedClause,
 } from "../harnesses/contract/records.ts";
 import { HARNESSES, harnessNamed } from "../harnesses/contract/registry.ts";
 import { buildProfile, builtUnder } from "../profile/build/build.ts";
@@ -42,9 +43,10 @@ export type BinaryState =
   | { readonly state: "absent" }
   | { readonly state: "failed"; readonly message: string };
 
-/** One plug-in and the state of its binary here. */
+/** One plug-in, the version it is verified at, and the state of its binary here. */
 export interface HarnessStatus {
   readonly name: string;
+  readonly verified: string;
   readonly binary: BinaryState;
 }
 
@@ -107,19 +109,20 @@ export function pluginOf(resolved: ResolvedHarness): Plugin {
  * Settle a reference against this machine: no version means the installed binary's.
  *
  * @throws {Error} the reference names no plug-in, names no version with no binary installed, or names `latest`,
- * which only `prefetch` settles
+ * which only `prefetch` settles; either refusal names the verified version
  */
 export async function resolveHarness(options: ResolveHarnessOptions): Promise<ResolvedHarness> {
   const ref = options.harness;
-  const installed = await harnessNamed(ref.name).launch.binary();
+  const plugin = harnessNamed(ref.name);
+  const installed = await plugin.launch.binary();
 
   if (ref.version === undefined) {
-    return { name: ref.name, version: installedVersion(ref, installed), binary: installed };
+    return { name: ref.name, version: installedVersion(plugin, installed), binary: installed };
   }
 
   if (ref.version === "latest") {
     throw new Error(
-      `@latest is settled by prefetch; run \`verbatim prefetch ${ref.name}@latest\`, then name the version it prints`,
+      `@latest is settled by prefetch; run \`verbatim prefetch ${ref.name}@latest\`, then name the version it prints; ${verifiedClause(plugin)}`,
     );
   }
 
@@ -241,11 +244,16 @@ async function probed(plugin: Plugin): Promise<BinaryState> {
   }
 }
 
-/** Every plug-in in registry order with the state of its binary here; the cache is not read. */
+/** Every plug-in in registry order with its verified version and the state of its binary here; the cache is not read. */
 export async function harnesses(): Promise<readonly HarnessStatus[]> {
   const statuses: HarnessStatus[] = [];
-  for (const plugin of HARNESSES)
-    statuses.push({ name: plugin.name, binary: await probed(plugin) });
+  for (const plugin of HARNESSES) {
+    statuses.push({
+      name: plugin.name,
+      verified: plugin.verifiedVersion,
+      binary: await probed(plugin),
+    });
+  }
 
   return statuses;
 }

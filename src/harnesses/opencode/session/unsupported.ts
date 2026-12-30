@@ -235,10 +235,10 @@ const NATIVE_OBJECT = "a reasoning row's native replay data is an object (2.6.7)
 const RECORD_ONLY = ["record"] as const;
 const HEADER_PAYLOAD = ["harness", "record"] as const;
 // The header payload's harness is the reader's record of the store that wrote the row, its name and the version
-// the session row says, which the writer sets again from the profile: a key past the two would vanish, and a
-// record that is not the reader's (a key missing, another name, a version that is no string) has nothing to stand in.
+// the session row says, which the writer writes back to the row: a key past the two would vanish, and a record
+// that is not the reader's (a key missing, another name, a version that is no string) has nothing to stand in.
 const HARNESS_KEY_GOES =
-  "the reader writes the harness as its name and version, which the writer sets from the profile; a key past them would vanish";
+  "the reader writes the harness as its name and the row's version, which the writer writes back; a key past them would vanish";
 const HARNESS_SHAPE =
   "the reader writes the harness as a record of its name and version; this value is no such record";
 const HARNESS_RECORD = `the reader writes the harness as {name: ${JSON.stringify(HARNESS_NAME)}, version: <the session row's>}; another name, or a version that is no string, is no such record, and the reader gives the row's own back`;

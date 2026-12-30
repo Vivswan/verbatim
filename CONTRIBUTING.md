@@ -41,7 +41,9 @@ A pin in `tests/e2e/gate/pins.json` is the harness's version and its `models`, t
 
 A string enters a list when it shows a request shape no listed string covers, or users name it; past about eight, the list is reviewed.
 
-The version a pin names is the one the plug-in's record is verified at (`verifiedVersion`, read from `verified-version.json` in its `harness/` folder) and its `verified-version` row in GAPS.md names, held equal by the registry census; `bun run pins:bump <artifact directory> <repository root>`, the nightly's step after a green run at the newest release, moves the three together.
+The version a pin names is the one the plug-in's record is verified at (`verifiedVersion`, read from `verified-version.json` in its `harness/` folder), which its `version` cell in the README's harness table, its `verified-version` row in GAPS.md, and its authored fixture profiles (`tests/fixtures/sessions/<name>/profile*.json`, which tests plant in a cache under that version) name too. The registry census holds the five places equal.
+
+`bun run pins:bump <artifact directory> <repository root>`, the nightly's step after a green run at the newest release, moves the five places together.
 
 The field tier runs session files a harness itself wrote, on a real account when an endpoint is given:
 
@@ -87,7 +89,7 @@ A harness is one folder under `src/harnesses/`, its mirror under `tests/harnesse
 
 1. Copy `src/harnesses/example/` to `src/harnesses/<name>/`, and `tests/harnesses/example/` to `tests/harnesses/<name>/`, leaving the four README.md files behind: they describe the template. Fill the four folders and their tests; a store with files of its own gets a fifth folder, `store/`.
 2. Add one import and one entry to `src/harnesses/contract/registry.ts`: `import { harness as <name> } from "../<name>/harness/harness.ts"`. A guard test fails on the harness's name in any `.ts` file under `src/` outside its own folder and the registry, comments included.
-3. Add its section to [GAPS.md](GAPS.md) in the introduction's row grammar, with only the lists it has rows for, settled `gated-models` ("none beyond the probe name") and `verified-version` (the version its record is verified at) rows among them; the end-to-end tier holds every kind the built profile reports to a row in the matching list. Add its row to the README's harness table, its `models` cell "probe name only".
+3. Add its section to [GAPS.md](GAPS.md) in the introduction's row grammar, with only the lists it has rows for, settled `gated-models` ("none beyond the probe name") and `verified-version` rows among them; the end-to-end tier holds every kind the built profile reports to a row in the matching list. Add its row to the README's harness table, its `version` cell the verified version and its `models` cell "probe name only".
 4. Add its store to `tests/harnesses/contract/cross-harness.test.ts`, which then holds its `cross-harness` row and a `from <name>` bullet in each other harness's to the measurement, the failure showing the measured bullets with their code spans marked.
 5. Add the harness's name to the unit matrix in `.github/workflows/checks.yml`, so its tests run as their own job (`tests/scripts/tiers/run_tests.test.ts` fails until the matrix and the launcher's groups agree), and pin its version in `tests/e2e/gate/pins.json` with an empty `models` list, so the end-to-end tier in the checks table above runs it there, as its own job. Then `bun run check`.
 

@@ -4,6 +4,7 @@
 // named by the printed reference and the model string.
 
 import { isAbsolute, join } from "node:path";
+import { uniq } from "es-toolkit";
 import { quote } from "shlex";
 import { printHarnessRef } from "../../harnesses/contract/records.ts";
 import type { HarnessId, TextPart, Tool } from "../../request/records.ts";
@@ -227,6 +228,11 @@ export function profileOf(fields: ProfileFields, gaps: Gaps): Profile {
   }
 
   return { ...fields, derived_exact: false, gaps: { ...gaps, open: [first, ...rest] } };
+}
+
+/** The kinds of a gap list, each once, in the list's order: what a line on a profile's open or settled gaps names. */
+export function gapKinds(gaps: readonly Gap[]): readonly string[] {
+  return uniq(gaps.map((gap) => gap.kind));
 }
 
 /** An unstable row as a person reads it: its place, then the excerpt quoted; a span with no width is a place the other run put text, named alone. */

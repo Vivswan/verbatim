@@ -2,12 +2,13 @@
 // every built profile's derived_exact both ways (one inexact profile among exact ones turns the slot off), planted
 // wrong cells the controls, and a cell off the grammar, one linking another section, or a missing row, column, or
 // table fails by name; the models cell reads as the strings it lists, none for the probe name alone, and a cell off
-// its grammar fails by name. The table is the first under `## Harnesses` alone; a name with no code span still
-// names its row.
+// its grammar fails by name; the version cell reads as its one code span, with the span's offsets. The table is the
+// first under `## Harnesses` alone; a name with no code span still names its row.
 import { expect, test } from "bun:test";
+import { toString as textOf } from "mdast-util-to-string";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { exampleProfile } from "../profile/example.ts";
-import { harnessTable, listedModels, requestCellVerdict } from "./readme.ts";
+import { harnessTable, listedModels, listedVersion, requestCellVerdict } from "./readme.ts";
 import type { Verdict } from "./verdict.ts";
 
 const PAGE = [
@@ -33,6 +34,7 @@ const PAGE = [
   "| `omicron` | [yes](GAPS.md#omicron) | [`--live`; derived off](GAPS.md#omicron)    | ``o-1`, `o-2``      |",
   "| `rho`     | [yes](GAPS.md#rho)     | [`--live`; derived off](GAPS.md#rho)        | `r-1[1m]`, `r/2`    |",
   '| `xi`      | [yes](GAPS.md#xi)      | [`--live`; derived off](GAPS.md#xi "derived served") | probe name only |',
+  "| `short`   | [yes](GAPS.md#short)   |",
   "",
   "| Binary | `request` |",
   "| ------ | --------- |",
@@ -46,6 +48,19 @@ const PAGE = [
   "",
 ].join("\n");
 const GRAMMAR = "the grammar is [`--live`; derived served|off](GAPS.md#<name>)";
+// A page whose table carries the version column, each row's cell one way: in the grammar, bare, two spans, empty.
+const VERSION_PAGE = [
+  "## Harnesses",
+  "",
+  "| Harness | `version` (verified) | `models` (gated) |",
+  "| ------- | -------------------- | ---------------- |",
+  "| `alpha` | `1.2.3`              | probe name only  |",
+  "| `beta`  | 1.2.3                | probe name only  |",
+  "| `gamma` | `1`, `2`             | probe name only  |",
+  "| `delta` |                      | probe name only  |",
+  "",
+].join("\n");
+const VERSION_GRAMMAR = "the grammar is `<version>`";
 
 function profileNamed(name: string, open: string[] = [], model = "probe-model"): Profile {
   return exampleProfile({ harness: { name, version: "1" }, model }, open);
@@ -59,112 +74,38 @@ function failing(name: string, detail: string): Verdict {
   return { label: labelOf(name), ok: false, detail };
 }
 
-test("the first table under ## Harnesses is read whole, each row by its name and each cell as inline markdown with literal text escaped; a later table and another section's count for nothing", () => {
+test("the first table under ## Harnesses is read whole, each row by the name its first cell carries, a bare name included; a later table and another section's count for nothing", () => {
   const table = harnessTable(PAGE);
 
-  expect(table?.header).toEqual([
+  expect(table?.header.map((cell) => textOf(cell))).toEqual([
     "Harness",
-    "`to` (ATIF to session)",
-    "`request` (next turn)",
-    "`models` (gated)",
+    "to (ATIF to session)",
+    "request (next turn)",
+    "models (gated)",
   ]);
-  expect(table?.rows).toEqual(
-    new Map([
-      [
-        "alpha",
-        [
-          "`alpha`",
-          "[yes](GAPS.md#alpha)",
-          "[`--live`; derived served](GAPS.md#alpha)",
-          "`a-1`, `a-2`",
-        ],
-      ],
-      [
-        "beta",
-        [
-          "`beta`",
-          "[yes](GAPS.md#beta)",
-          "[`--live`; derived off](GAPS.md#beta)",
-          "probe name only",
-        ],
-      ],
-      [
-        "gamma",
-        ["`gamma`", "[yes](GAPS.md#gamma)", "derived served; [`--live`](GAPS.md#gamma)", "a-1"],
-      ],
-      [
-        "delta",
-        [
-          "`delta`",
-          "[yes](GAPS.md#delta)",
-          "[`--live`; derived off](GAPS.md#beta)",
-          "`d-1`; `d-2`",
-        ],
-      ],
-      ["epsilon", ["`epsilon`", "[yes](GAPS.md#epsilon)", "`--live`; derived off", ""]],
-      [
-        "theta",
-        ["`theta`", "[yes](GAPS.md#theta)", "[`--live`](GAPS.md#theta); derived off", "`t-1`,"],
-      ],
-      [
-        "iota",
-        [
-          "`iota`",
-          "[yes](GAPS.md#iota)",
-          "[`--live`; derived ~~off~~](GAPS.md#iota)",
-          "probe name only, `i-1`",
-        ],
-      ],
-      [
-        "kappa",
-        ["`kappa`", "[yes](GAPS.md#kappa)", "\\[`--live`; derived off](GAPS.md#kappa)", "`k-1`"],
-      ],
-      [
-        "lambda",
-        [
-          "`lambda`",
-          "[yes](GAPS.md#lambda)",
-          "[`--live`; derived ![off](off.svg)](GAPS.md#lambda)",
-          "probe name only",
-        ],
-      ],
-      [
-        "\\`mu\\`",
-        ["\\`mu\\`", "[yes](GAPS.md#mu)", "[`--live`; derived off](GAPS.md#mu)", "probe name only"],
-      ],
-      [
-        "nu",
-        ["nu", "[yes](GAPS.md#nu)", "[`--live`; derived served](GAPS.md#nu)", "probe name only"],
-      ],
-      [
-        "omicron",
-        [
-          "`omicron`",
-          "[yes](GAPS.md#omicron)",
-          "[`--live`; derived off](GAPS.md#omicron)",
-          "`o-1\\`, \\`o-2`",
-        ],
-      ],
-      [
-        "rho",
-        [
-          "`rho`",
-          "[yes](GAPS.md#rho)",
-          "[`--live`; derived off](GAPS.md#rho)",
-          "`r-1\\[1m]`, `r/2`",
-        ],
-      ],
-      [
-        "xi",
-        [
-          "`xi`",
-          "[yes](GAPS.md#xi)",
-          '[`--live`; derived off](GAPS.md#xi "derived served")',
-          "probe name only",
-        ],
-      ],
-    ]),
-  );
+  expect([...(table?.rows.keys() ?? [])]).toEqual([
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "theta",
+    "iota",
+    "kappa",
+    "lambda",
+    "\\`mu\\`",
+    "nu",
+    "omicron",
+    "rho",
+    "xi",
+    "short",
+  ]);
+  expect(table?.rows.get("alpha")?.map((cell) => textOf(cell))).toEqual([
+    "alpha",
+    "yes",
+    "--live; derived served",
+    "a-1, a-2",
+  ]);
   expect(
     harnessTable(
       "## Harnesses\n\nNo table here.\n\n## Other notes\n\n| Harness |\n| --- |\n| `eta` |\n",
@@ -226,6 +167,7 @@ test("a cell passes when its slot agrees with every profile's derived_exact, an 
 
 test.each([
   ["gamma", 'reads "derived served; [`--live`](GAPS.md#gamma)"', "the slot first"],
+  ["short", 'reads ""', "a row that stops before the column, its cell empty as GFM reads it"],
   ["epsilon", 'reads "`--live`; derived off"', "no link"],
   ["theta", 'reads "[`--live`](GAPS.md#theta); derived off"', "the link on the flag alone"],
   ["iota", 'reads "[`--live`; derived ~~off~~](GAPS.md#iota)"', "the slot struck through"],
@@ -272,9 +214,10 @@ test("a table without the request column, and a page without the table, fail by 
 
 const MODELS_GRAMMAR = "the grammar is probe name only, or `<model>`, `<model>`, ...";
 
-test("the models cell reads as the strings it lists, a `[1m]` suffix as the page spells it, none for the probe name alone, whatever the row's other cells", () => {
+test("the models cell reads as the strings it lists, a `[1m]` suffix as the page spells it, one span's text whole whatever it holds, none for the probe name alone, whatever the row's other cells", () => {
   expect(listedModels(PAGE, "alpha")).toEqual({ models: ["a-1", "a-2"] });
   expect(listedModels(PAGE, "rho")).toEqual({ models: ["r-1[1m]", "r/2"] });
+  expect(listedModels(PAGE, "omicron")).toEqual({ models: ["o-1`, `o-2"] });
   expect(listedModels(PAGE, "beta")).toEqual({ models: [] });
   expect(listedModels(PAGE, "kappa")).toEqual({ models: ["k-1"] });
   expect(listedModels(PAGE, "nu")).toEqual({ models: [] });
@@ -284,13 +227,9 @@ test.each([
   ["gamma", 'reads "a-1"', "a string with no code span"],
   ["delta", 'reads "`d-1`; `d-2`"', "a semicolon between spans"],
   ["epsilon", 'reads ""', "an empty cell"],
+  ["short", 'reads ""', "a row that stops before the column"],
   ["theta", 'reads "`t-1`,"', "a trailing comma"],
   ["iota", 'reads "probe name only, `i-1`"', "the probe name's words beside a span"],
-  [
-    "omicron",
-    `reads ${JSON.stringify("`o-1\\`, \\`o-2`")}`,
-    "one span spelling two with backticks inside it",
-  ],
 ])("%s's models cell is off the grammar: %s (%s)", (name, reads) => {
   expect(listedModels(PAGE, name)).toEqual({
     failure: `the models cell for ${name} ${reads}; ${MODELS_GRAMMAR}`,
@@ -306,5 +245,23 @@ test("a models cell of a row the table lacks, a table without the models column,
   });
   expect(listedModels("# A tool\n\nNo harnesses.\n", "alpha")).toEqual({
     failure: "README.md has no table under ## Harnesses",
+  });
+});
+
+// The version cell is the fourth place that names a plug-in's verified version (the pins, its data file, and its
+// GAPS.md row the others), read by the registry census and moved by the pins bump, so its reading has one grammar:
+// one code span, the version as the reference spells it.
+test("the version cell reads as the one code span it holds, at the span's offsets in the page, and a bare, a double, or an empty cell is off the grammar by name", () => {
+  const read = listedVersion(VERSION_PAGE, "alpha");
+  expect(read.version).toBe("1.2.3");
+  expect(VERSION_PAGE.slice(read.span?.start, read.span?.end)).toBe("`1.2.3`");
+  expect(listedVersion(VERSION_PAGE, "beta")).toEqual({
+    failure: `the version cell for beta reads "1.2.3"; ${VERSION_GRAMMAR}`,
+  });
+  expect(listedVersion(VERSION_PAGE, "gamma")).toEqual({
+    failure: `the version cell for gamma reads "\`1\`, \`2\`"; ${VERSION_GRAMMAR}`,
+  });
+  expect(listedVersion(VERSION_PAGE, "delta")).toEqual({
+    failure: `the version cell for delta reads ""; ${VERSION_GRAMMAR}`,
   });
 });

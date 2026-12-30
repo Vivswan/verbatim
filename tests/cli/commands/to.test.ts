@@ -11,7 +11,7 @@ import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
-import { parseHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import { parseHarnessRef, printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
@@ -28,10 +28,14 @@ import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { fixture, nestedRootFile } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 
-// Fixture profiles are planted in the launcher's cache so `to codex@0.179.0` and `to opencode@2.6.7` need no binary:
-// codex's store cannot carry what the suite's trajectories say, and opencode's keys a session by an id it must spell.
-const OPENCODE = "opencode@2.6.7";
-const CODEX = "codex@0.179.0";
+// Fixture profiles are planted in the launcher's cache so `to codex@<verified>` and `to opencode@<verified>` need no
+// binary: codex's store cannot carry what the suite's trajectories say, and opencode's keys a session by an id it
+// must spell. Each reference is the planted profile's, so a pin bump moves them with the fixtures.
+const refOf = (name: string): string => printHarnessRef(fixtureProfile(harnessNamed(name)).harness);
+const OPENCODE = refOf("opencode");
+const CODEX = refOf("codex");
+const CLAUDE_CODE = refOf("claude-code");
+const ANTIGRAVITY = refOf("antigravity");
 
 let fx: SuiteFixture;
 
@@ -211,7 +215,9 @@ test(
       "--drop-unsupported",
     );
     expect(dropped.code).toBe(0);
-    expect(dropped.stdout).toMatch(/^codex@0\.179\.0 session [0-9a-f-]{36} under /);
+    expect(dropped.stdout).toMatch(
+      new RegExp(`^${RegExp.escape(CODEX)} session [0-9a-f-]{36} under `),
+    );
     expect(droppedPaths(dropped.stderr).toSorted()).toEqual(unsupported.toSorted());
     expect(dropped.stderr.split("\n").filter((line) => line !== "")).toHaveLength(
       unsupported.length,
@@ -414,7 +420,7 @@ test("a document with no trajectory exits 1 before a missing profile is reported
   const outcome = await verbatimWith(
     { XDG_CACHE_HOME: cache },
     "to",
-    "antigravity@1.6.6",
+    ANTIGRAVITY,
     "--atif",
     path,
     "--home",
@@ -434,7 +440,7 @@ const SESSION_ONLY = [{ type: "session", session_id: "sess-only", session: {} }]
 const UNWRITABLE =
   "verbatim to: verbatim cannot write the document: the document holds no trajectory\n";
 
-test.each(["example", CODEX, OPENCODE, "claude-code@2.1.353", "antigravity@1.6.6"])(
+test.each(["example", CODEX, OPENCODE, CLAUDE_CODE, ANTIGRAVITY])(
   "a document with no trajectory, with or without a session record, exits 1 with the same message with and without --workspace: %s",
   async (harness) => {
     // The example's profile is the one the fixture built; each other plug-in's is planted from its fixture.

@@ -46,6 +46,7 @@ const SURFACE = [
   "calendarDay",
   "droppedBefore",
   "from",
+  "gapKinds",
   "harnesses",
   "inventory",
   "parseHarnessRef",
@@ -64,6 +65,8 @@ const SURFACE = [
   "resolveHarness",
   "serializeAtif",
   "to",
+  "verifiedClause",
+  "verifiedClauseFor",
   "verify",
   "withDropped",
   "writeAtif",
@@ -76,8 +79,8 @@ const TURN = { type: "user", text: "continue" } as const;
 // its options type, helpers returning nested fields (the profile's prompt, tool-result framing, and live requests;
 // a request's reasoning params and a message's role; a document's meta and a step; a field of each error type).
 //
-// Typed too: helpers naming every exported result record directly, and the four operations that take a document in
-// memory as `atif` given one.
+// Typed too: helpers naming every exported result record directly, each arm of a union a consumer narrows (a
+// prefetch outcome on `built`), and the four operations that take a document in memory as `atif` given one.
 //
 // Run: one request on the fixture and placement named on its command line, the result printed for the comparison.
 // The run is node's, the one a consumer has, which the unit job installs at the engines floor.
@@ -99,8 +102,11 @@ import {
   inventory,
   type MissingModelError,
   prefetch,
+  type BuiltOutcome,
   type PrefetchOptions,
+  type PrefetchOutcome,
   type PrefetchOutcomes,
+  type StandingOutcome,
   profileCheck,
   type ProfileCheckOptions,
   profileShow,
@@ -184,6 +190,10 @@ export const records = {
   alignment: async (options: RequestMapOptions): Promise<Alignment> =>
     (await requestMap(options)).alignment,
   outcome: (options: PrefetchOptions): Promise<PrefetchOutcomes> => prefetch(options),
+  built: (outcome: PrefetchOutcome): BuiltOutcome | undefined => (outcome.built ? outcome : undefined),
+  standing: (outcome: PrefetchOutcome): StandingOutcome | undefined =>
+    outcome.built ? undefined : outcome,
+  kept: (outcome: PrefetchOutcome): string | undefined => (outcome.built ? outcome.kept : undefined),
   statuses: (): Promise<readonly HarnessStatus[]> => harnesses(),
   state: async (): Promise<BinaryState | undefined> => (await harnesses())[0]?.binary,
   cache: (): Promise<Inventory> => inventory(),

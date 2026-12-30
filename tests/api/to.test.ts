@@ -37,9 +37,9 @@ import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 import { fixtureProfile } from "../helpers/profile/fixtures.ts";
 
-// The codex fixture profile, planted in the launcher's cache so codex@0.179.0 needs no binary: the one plug-in among
+// The codex fixture profile, planted in the launcher's cache so its version needs no binary: the one plug-in among
 // the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for FRESH.
-const CODEX_ID = { name: "codex", version: "0.179.0" };
+const CODEX_ID = fixtureProfile(codex).harness;
 const CODEX: ResolvedHarness = { ...CODEX_ID, binary: undefined };
 const CODEX_REFUSES = ["status", "steps[1].stop_reason"];
 // The suite's fresh trajectory as `from` hands a document over: in memory, with no blobs.
