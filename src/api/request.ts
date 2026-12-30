@@ -56,7 +56,7 @@ import {
   slotValues,
 } from "../profile/measure/slots.ts";
 import { runTurn, SUMMARY_TURN } from "../profile/probe/runner/run.ts";
-import type { Profile } from "../profile/store/records.ts";
+import type { Gap, Profile } from "../profile/store/records.ts";
 import { DIALECTS, reparsed } from "../request/dialects.ts";
 import {
   type DialectName,
@@ -249,11 +249,18 @@ export class MissingModelError extends Error {
 
 /**
  * The profile's derivation is inexact, so the derived request would be off; no request is built. `live` or
- * `requestCheck` reads the real binary instead.
+ * `requestCheck` reads the real binary instead. The message names each open kind with the note of the first gap that
+ * opened it, the cause a reader acts on (a derive's refusal says why it refused).
  */
 export class InexactProfileError extends Error {
-  constructor(harness: string, kinds: readonly string[]) {
-    super(`the derived request is off for ${harness}: open gaps ${kinds.join(", ")}`);
+  constructor(harness: string, open: readonly Gap[]) {
+    const kinds = [...new Set(open.map((gap) => gap.kind))];
+    const causes = kinds.map(
+      (kind) => `${kind}: ${open.find((gap) => gap.kind === kind)?.note ?? ""}`,
+    );
+    super(
+      `the derived request is off for ${harness}: open gaps ${kinds.join(", ")} (${causes.join("; ")})`,
+    );
     this.name = "InexactProfileError";
   }
 }
@@ -469,9 +476,8 @@ function derive(run: Prepared, reduced: Reduced, placement: Placement): Request 
 
 function refuseInexact(run: Prepared): void {
   if (run.profile.derived_exact) return;
-  const kinds = [...new Set(run.profile.gaps.open.map((gap) => gap.kind))];
 
-  throw new InexactProfileError(printHarnessRef(run.resolved), kinds);
+  throw new InexactProfileError(printHarnessRef(run.resolved), run.profile.gaps.open);
 }
 
 // Work after a write that dropped fields: a failure in it carries the drop, as the write's own failure would, so a

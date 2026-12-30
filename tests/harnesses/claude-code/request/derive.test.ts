@@ -1706,7 +1706,7 @@ function blockTexts(message: { content: readonly Block[] }): string[] {
 // no newline among them, the block before the text takes the seam newline, a system-side row after a tool result
 // rides inside that result's trimmed content, and no system message is sent; under system turns the same pieces
 // split as before.
-test("the reminders layout: one wrapped list before the text, the seam newline on its last block, a budget row folded into the result it follows, no system message; system turns split the same pieces", () => {
+test("the reminders layout: one wrapped list before the text, the seam newline on its last block, a budget row folded into the result it follows, no system message; system turns split the same pieces, bare or each in a reminder", () => {
   const main = rootTrajectory(withBudgetRow().trajectory);
   const attachment = (side: TurnAttachment["side"], text: string): TurnAttachment => ({
     side,
@@ -1759,6 +1759,21 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
   ]);
   expect(blockTexts(systemTurns[6] as ComposedMessage)).toEqual([
     `${PIECES.budget}\n\n${PIECES.date}`,
+  ]);
+
+  // The wrapped system turns (measured under claude-sonnet-5) carry the same pieces, each in a reminder.
+  const wrappedTurns = composeMessages(main, new Map(), "wrapped-system-turns", turnOf).messages;
+  expect(wrappedTurns.map((message) => message.role)).toEqual(
+    systemTurns.map((message) => message.role),
+  );
+  expect(blockTexts(wrappedTurns[2] as ComposedMessage)).toEqual([JSON.stringify("line\t")]);
+  expect(blockTexts(wrappedTurns[3] as ComposedMessage)).toEqual([wrapped(PIECES.budget)]);
+  expect(blockTexts(wrappedTurns[5] as ComposedMessage)).toEqual([
+    `${wrapped(PIECES.attribution)}\n`,
+    "Next.",
+  ]);
+  expect(blockTexts(wrappedTurns[6] as ComposedMessage)).toEqual([
+    `${wrapped(PIECES.budget)}\n\n${wrapped(PIECES.date)}`,
   ]);
 });
 
@@ -2193,6 +2208,33 @@ test("under another model string than the session's model row names, a turn anno
       }),
     );
     expect(() => deriveRequest(dropped, switched, turn, fixturePlacement, {})).toThrow("list Grep");
+  });
+});
+
+// Under claude-sonnet-5 the harness sends the system turn's pieces each inside a reminder, where every other
+// system-turn string sends them bare (measured on 2.1.353 by the fenced build of each). The profile's turn body shows
+// which, so the derive reads the pieces out of their wrappers and sends them back in; the test pins the two blank
+// lines a cut at the bare openings left after each opening tag, which the fenced build under claude-sonnet-5 found.
+// A first piece no opening names (synthetic: no string drew one) is the head under both, as the bare turn's text
+// before its first opening.
+test("a profile whose system turn wraps each piece in a reminder sends the system turn that way, a first piece no opening names kept as the head; the bare profile sends the same pieces bare", async () => {
+  await withScratch((scratch) => {
+    const { placement } = placementsUnder(scratch);
+    const pieces = [
+      "A note no opening names.",
+      PIECES.environment,
+      PIECES.model,
+      PIECES.budget,
+      PIECES.date,
+    ];
+    const turn = { type: "user", text: "Next." } as const;
+    const lastTexts = (profile: Profile): string[] =>
+      texts(deriveRequest(conversation(1), profile, turn, placement, {}).messages?.at(-1));
+
+    expect(lastTexts(systemTurnsProfile(pieces.map(wrapped)))).toEqual([
+      pieces.map(wrapped).join("\n\n"),
+    ]);
+    expect(lastTexts(systemTurnsProfile(pieces))).toEqual([pieces.join("\n\n")]);
   });
 });
 

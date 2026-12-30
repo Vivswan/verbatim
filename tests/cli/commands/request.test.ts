@@ -610,12 +610,14 @@ test("an inexact profile refuses the derived request, names the open gap kinds, 
 
   expect(derived.code).toBe(2);
   expect(derived.stderr).toBe(
-    "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools; run with --live\n",
+    "verbatim request: the derived request is off for example@1.0.0: open gaps system, tools (system: system differs; tools: tools differs); run with --live\n",
   );
   expect(live.code).toBe(0);
   // A dated line cannot take --live as it stands, so the way out names the flag to leave behind.
   expect(dated.code).toBe(2);
-  expect(dated.stderr).toEndWith("open gaps system, tools; run with --live, without --date\n");
+  expect(dated.stderr).toEndWith(
+    "open gaps system, tools (system: system differs; tools: tools differs); run with --live, without --date\n",
+  );
 });
 
 test("--check on a profile forced inexact still runs both paths and prints the remainder, exit 1, where plain request refuses", async () => {
@@ -652,7 +654,7 @@ test("--check on a profile forced inexact still runs both paths and prints the r
   );
   expect(check.stdout).toContain("Be brief.");
   expect(derived.code).toBe(2);
-  expect(derived.stderr).toContain("open gaps system; run with --live");
+  expect(derived.stderr).toContain("open gaps system (system: ");
 });
 
 test("a turn the harness answers with no model call: --live and --check refuse by name, and the derive refuses by name too, so the two agree", async () => {

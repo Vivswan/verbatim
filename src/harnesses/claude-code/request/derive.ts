@@ -3,7 +3,7 @@
 // steps compose with the turn, the file-quoting reminders regenerated from the placement, the billing header's
 // suffix recomputed for the conversation's first message, and the messages sent in the forms the harness gives
 // them. The profile was built under the model string the request names, so what it shows is what that model
-// draws: where the context pieces go (a system turn or wrapped blocks of the user message), whether a token
+// draws: where the context pieces go (a system turn, bare or each piece in a reminder, or wrapped blocks of the user message), whether a token
 // budget reminder rides with every turn, whether the task reminder fires, whether an auto-mode note goes out with
 // the date and in which wording, and whether a per-turn control rides on a system message, its value the session's
 // own where its rows carry one; the derive reads each off the profile's own body and copies no table of models. A
@@ -72,6 +72,7 @@ import {
   USER_FILE,
   USER_RULES_DIR,
   unwrapped,
+  unwrappedRun,
   type Values,
 } from "./blocks.ts";
 import {
@@ -135,8 +136,8 @@ const CONTROL_KEY = "output_config";
 // at a session's first turn and again after a compaction of its own; the token budget, which some models draw with
 // every turn of the person's; and the auto-mode note (its `auto_mode` row, drawn under claude-opus-5-5 and
 // claude-fable-5-1, worded by the permission mode the session runs in) and the date, which it writes among every
-// opening turn's own reminders. Under one layout they are the system turn's pieces, under the other wrapped blocks
-// of the user message.
+// opening turn's own reminders. Under the system turns they are the system turn's pieces, bare or each in a
+// reminder; under the reminders layout wrapped blocks of the user message.
 const PIECE_OPENINGS = {
   environment: ["# Environment"],
   model: ["You are powered by the model"],
@@ -226,6 +227,10 @@ interface TurnInputs {
   readonly placement: Placement;
   readonly slots: SlotValues;
   readonly settings: RequestSettings;
+
+  /** The probe's turn body as wire messages, read once for every reader, and the layout they show. */
+  readonly messages: readonly WireMessage[];
+  readonly layout: Layout;
 }
 
 /** The profile's deferred-tools listing and what the settings make of it: the names the profile lists, the task tools a switch adds, and the listing as it goes out (the added joined in name order, a bare deny rule's tool gone). */
@@ -589,27 +594,40 @@ function rowsOn(
   return blocks.map((block) => ({ side, blocks: [block], origins: [injected(kind)] }));
 }
 
-// The system-side pieces the probe's opening carried, as captured: under the system-turns layout the system turn's
-// text cut at the openings, under the reminders layout the wrapped blocks of the first user message that open with
-// one, each unwrapped. The listings are recomputed where a piece is emitted, not here.
-function openingPieces(messages: readonly WireMessage[]): SystemPiece[] {
-  const [opening, systemTurn] = messages;
-  if (systemTurn?.role === SYSTEM_ROLE) {
-    const text = systemTurn.content
-      .flatMap((block) => (typeof block.text === "string" ? [block.text] : []))
-      .join(PIECE_SEPARATOR);
+// A piece by its opening; a text no opening names is the fallback kind, or none without one.
+function pieceOf(text: string, fallback?: PieceKind): SystemPiece[] {
+  const kind = pieceKindOf(text) ?? fallback;
 
-    return systemPieces(text);
+  return kind === undefined ? [] : [{ kind, text }];
+}
+
+// The wrapped system turn's reminders, one piece each: the first no opening names is the head, as the bare turn's
+// text before its first opening; a later one no opening names is none, and a turn with no text is none.
+function wrappedPieces(text: string): SystemPiece[] {
+  if (text === "") return [];
+  const [first = "", ...rest] = unwrappedRun(text);
+
+  return [...pieceOf(first, "head"), ...rest.flatMap((piece) => pieceOf(piece))];
+}
+
+// The system-side pieces the probe's opening carried, as captured, under the layout its messages show: the first
+// system turn's text cut at the openings, or its reminders parted and each unwrapped under the wrapped system
+// turns, or the wrapped blocks of the first user message that open with one, each unwrapped, under the reminders
+// layout. The listings are recomputed where a piece is emitted, not here.
+function openingPieces(messages: readonly WireMessage[], layout: Layout): SystemPiece[] {
+  if (layout === "reminders") {
+    return (messages[0]?.content ?? []).flatMap((block): SystemPiece[] => {
+      const captured = capturedText(block);
+
+      return captured === undefined ? [] : pieceOf(unwrapped(captured));
+    });
   }
 
-  return (opening?.content ?? []).flatMap((block): SystemPiece[] => {
-    const captured = capturedText(block);
-    if (captured === undefined) return [];
-    const text = unwrapped(captured);
-    const kind = pieceKindOf(text);
+  const text = (messages.find((message) => message.role === SYSTEM_ROLE)?.content ?? [])
+    .flatMap((block) => (typeof block.text === "string" ? [block.text] : []))
+    .join(PIECE_SEPARATOR);
 
-    return kind === undefined ? [] : [{ kind, text }];
-  });
+  return layout === "wrapped-system-turns" ? wrappedPieces(text) : systemPieces(text);
 }
 
 // The task reminder's text, from the probe's last user turn, which drew it under a model whose task tools are on;
@@ -938,12 +956,11 @@ function refuseUnmeasured(
 // The turn as the harness adds it: a user turn's text, and with it the reminders the situation calls for, the
 // listings recomputed for the placement; a compaction on a session the harness opens attaches the turn's own pieces
 // alone, the date and the auto-mode note where the model draws one (the e2e's written members), nothing on one it
-// wrote. The probe's turn body is read once here for every reader.
+// wrote.
 function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
-  const { turn, document, trajectory, exemplars, placement, settings } = inputs;
+  const { turn, document, trajectory, exemplars, messages, layout, placement, settings } = inputs;
   const situation = situationOf(trajectory);
-  const messages = messagesOf(exemplars.turn);
-  const pieces = openingPieces(messages);
+  const pieces = openingPieces(messages, layout);
   const deferred = deferredListingOf(pieces, settings);
 
   refuseUnmeasured(settings, situation, turn, deferred);
@@ -1390,13 +1407,16 @@ export function deriveRequest(
     placement,
     entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
   };
-  const layout: Layout = layoutOf(exemplars.turn);
+  const turnMessages = messagesOf(exemplars.turn);
+  const layout: Layout = layoutOf(turnMessages);
   const inputs: TurnInputs = {
     turn,
     model,
     document,
     trajectory: main,
     exemplars,
+    messages: turnMessages,
+    layout,
     placement,
     slots,
     settings,

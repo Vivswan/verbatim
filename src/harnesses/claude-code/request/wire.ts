@@ -3,10 +3,11 @@
 // adjacent user pieces merge into one message with a newline between touching texts and the tool results first,
 // one assistant message per response, and after a compaction the summary with what the boundary preserved spliced
 // at its anchor. Where a system-side reminder goes depends on the model the harness runs under (the profile's turn
-// body shows which): under one layout it stands apart and the system turn goes after the user message; under the
-// other a turn's reminders of both sides form one list of wrapped blocks before the row's text, with no newline
-// among them, and one after a tool result rides inside that result's content. Each message names the step it
-// renders, and a block another step or the derive holds names that step and part.
+// body shows which): under the system turns it stands apart and the system turn goes after the user message, its
+// pieces bare or each in a reminder; under the reminders layout a turn's reminders of both sides form one list of
+// wrapped blocks before the row's text, with no newline among them, and one after a tool result rides inside that
+// result's content. Each message names the step it renders, and a block another step or the derive holds names
+// that step and part.
 
 import { constants } from "node:buffer";
 import { partition } from "es-toolkit";
@@ -41,7 +42,7 @@ import {
   tailOf,
   turnRowOf,
 } from "../store/retained.ts";
-import { autoModeRulesText, reminder, unwrapped } from "./blocks.ts";
+import { autoModeRulesText, opensReminder, reminder, unwrapped } from "./blocks.ts";
 
 const TEXT = "text";
 const TOOL_RESULT = "tool_result";
@@ -75,22 +76,25 @@ const COMMAND_ROWS = [
 ];
 
 /**
- * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it as a
- * `system` message after the user message; `reminders` sends it as a wrapped block of the user message, the way
- * the harness announces context to a model it sends no system turns to.
+ * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it bare in a
+ * `system` message after the user message; `wrapped-system-turns` sends it there inside a reminder wrapper, as
+ * claude-sonnet-5 draws it; `reminders` sends it as a wrapped block of the user message, the way the harness
+ * announces context to a model it sends no system turns to.
  */
-export const LAYOUTS = ["system-turns", "reminders"] as const;
+export const LAYOUTS = ["system-turns", "wrapped-system-turns", "reminders"] as const;
 
-/** One of the two layouts, the roster above being the one list a reader covering both walks. */
+/** One of the three layouts, the roster above being the one list a reader covering them all walks. */
 export type Layout = (typeof LAYOUTS)[number];
 
-/** The layout a captured turn body shows: a `system` message among its messages means the harness sends system turns under that model. */
-export function layoutOf(body: JsonObject): Layout {
-  const messages = Array.isArray(body.messages) ? body.messages : [];
+/** The layout a captured turn body's messages show: a `system` message among them means the harness sends system turns under that model, and the first one's first text opening as a reminder means it wraps each piece there. */
+export function layoutOf(messages: readonly WireMessage[]): Layout {
+  const systemTurn = messages.find((message) => message.role === SYSTEM_ROLE);
+  if (systemTurn === undefined) return "reminders";
+  const first = systemTurn.content[0]?.text;
 
-  return messages.some((message) => isJsonObject(message) && message.role === SYSTEM_ROLE)
-    ? "system-turns"
-    : "reminders";
+  return typeof first === "string" && opensReminder(first)
+    ? "wrapped-system-turns"
+    : "system-turns";
 }
 
 /** One message as the Messages API takes it; `role` may be `system` under the beta the harness sends with. */
@@ -419,8 +423,9 @@ function walked(items: readonly Item[]): Composed[] {
 
 // What the walk leaves as a run of user and system messages goes to the model as one user message, the pieces
 // concatenated with the seam newline where a message opening with a row's or the turn's text joins, and one system
-// turn after it, which names the first piece that gave it a text.
-function collapsed(walk: readonly Composed[]): Composed[] {
+// turn after it, its pieces bare or each in a reminder as the layout says, which names the first piece that gave it
+// a text.
+function collapsed(walk: readonly Composed[], wrapped: boolean): Composed[] {
   const out: Composed[] = [];
   let users: Composed[] = [];
   let systems: Composed[] = [];
@@ -434,7 +439,8 @@ function collapsed(walk: readonly Composed[]): Composed[] {
       const text = joined(
         systems
           .flatMap((item) => item.message.content)
-          .flatMap((block) => (typeof block.text === "string" ? [unwrapped(block.text)] : [])),
+          .flatMap((block) => (typeof block.text === "string" ? [unwrapped(block.text)] : []))
+          .map((piece) => (wrapped ? reminder(piece) : piece)),
       );
       out.push({
         message: {
@@ -502,8 +508,9 @@ function paired(items: readonly Item[]): Item[] {
 
 function compose(items: readonly Item[], layout: Layout): Composed[] {
   const ordered = reordered(paired(items));
+  if (layout === "reminders") return walkedAsReminders(ordered);
 
-  return layout === "reminders" ? walkedAsReminders(ordered) : collapsed(walked(ordered));
+  return collapsed(walked(ordered), layout === "wrapped-system-turns");
 }
 
 // The conversation's first message as the harness reads it for the billing header: the first user row it did not

@@ -21,6 +21,10 @@ import { FRONTMATTER } from "./frontmatter.ts";
 
 const REMINDER_OPEN = "<system-reminder>\n";
 const REMINDER_CLOSE = "\n</system-reminder>";
+
+// The blank line between two wrapped pieces of one system turn, the joiner the turn puts between its pieces.
+const RUN_SEAM = `${REMINDER_CLOSE}\n\n${REMINDER_OPEN}`;
+
 const PROJECT_FILE = "CLAUDE.md";
 const MEMORY_FILE = join("memory", "MEMORY.md");
 // The project instruction files under the workspace, in the order the harness quotes them (both quoted where
@@ -113,11 +117,21 @@ export function autoModeRulesText(rules: string): string {
   return reminder(`${AUTO_MODE_RULES_HEADING}\n${rules}`);
 }
 
-/** The text inside a reminder wrapper, or the text itself when it has none; the system turn carries it bare. */
+/** Whether a text opens as a reminder wrapper does. */
+export function opensReminder(text: string): boolean {
+  return text.startsWith(REMINDER_OPEN);
+}
+
+/** The text inside a reminder wrapper, or the text itself when it has none; the bare system turn carries it so. */
 export function unwrapped(text: string): string {
-  if (!text.startsWith(REMINDER_OPEN) || !text.endsWith(REMINDER_CLOSE)) return text;
+  if (!opensReminder(text) || !text.endsWith(REMINDER_CLOSE)) return text;
 
   return text.slice(REMINDER_OPEN.length, text.length - REMINDER_CLOSE.length);
+}
+
+/** The pieces of a run of reminders parted by blank lines, each unwrapped: how the wrapped system turn carries its pieces. */
+export function unwrappedRun(text: string): string[] {
+  return unwrapped(text).split(RUN_SEAM);
 }
 
 /** Where Markdown's code sits in a text: the lines fenced code covers, and the offsets of every code span and fenced block. */
