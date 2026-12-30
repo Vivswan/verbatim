@@ -8,6 +8,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { identity, pick } from "es-toolkit";
+import type { KeyHeader } from "../../../request/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
 import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
@@ -54,10 +55,21 @@ const QUIET_VARIABLES: Readonly<Record<string, string>> = {
 const SANDBOX_MARKER: Readonly<Record<string, string>> = { IS_SANDBOX: "1" };
 
 const BASE_URL_VARIABLE = "ANTHROPIC_BASE_URL";
+const API_KEY_VARIABLE = "ANTHROPIC_API_KEY";
 const AUTH_TOKEN_VARIABLE = "ANTHROPIC_AUTH_TOKEN";
 const TEMP_VARIABLE = "CLAUDE_CODE_TMPDIR";
 const CUSTOM_HEADERS_VARIABLE = "ANTHROPIC_CUSTOM_HEADERS";
-const CONNECTION_VARIABLES = [BASE_URL_VARIABLE, AUTH_TOKEN_VARIABLE, CUSTOM_HEADERS_VARIABLE];
+// The binary sends ANTHROPIC_API_KEY as x-api-key and ANTHROPIC_AUTH_TOKEN as a bearer token, so one is set by the
+// endpoint's form and the other never, or the request would carry both.
+const KEY_VARIABLES: Readonly<Record<KeyHeader, string>> = {
+  "x-api-key": API_KEY_VARIABLE,
+  authorization: AUTH_TOKEN_VARIABLE,
+};
+const CONNECTION_VARIABLES = [
+  BASE_URL_VARIABLE,
+  ...Object.values(KEY_VARIABLES),
+  CUSTOM_HEADERS_VARIABLE,
+];
 const SETTINGS_FLAG = "--settings";
 
 /** The pinned variables whose values are the run's own, not fixed words: what the derive's reader accepts at any string, since the pin keeps a settings file's value from the run. */
@@ -244,8 +256,9 @@ export function refuseManagedTemp(root: string | undefined): void {
 
 /**
  * The environment that points the binary at the endpoint and the placement's homes, asks for the model, carries the
- * endpoint's headers, keeps it quiet, and puts its temp directory under the sandbox's. The plug-in sets no compaction
- * window (CLAUDE_CODE_AUTO_COMPACT_WINDOW stays unset), so the probe's window is not read.
+ * key in the variable its header form names and the endpoint's headers, keeps it quiet, and puts its temp directory
+ * under the sandbox's. The plug-in sets no compaction window (CLAUDE_CODE_AUTO_COMPACT_WINDOW stays unset), so the
+ * probe's window is not read.
  *
  * @throws {Error} a managed settings file on this machine sets a connection variable or the temp directory
  */
@@ -262,7 +275,7 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
     ...models,
     ...homeVariables(input),
     [BASE_URL_VARIABLE]: providerBase(endpoint.url, input.model),
-    [AUTH_TOKEN_VARIABLE]: endpoint.key,
+    [KEY_VARIABLES[endpoint.keyHeader]]: endpoint.key,
     ...headerVariable(endpoint, CUSTOM_HEADERS_VARIABLE, customHeaderLines),
     // The binary's own temp directory (`claude-<uid>` under it on Unix, `claude` on Windows) follows this variable on
     // every platform; its macOS default is /tmp whatever TMPDIR says (https://code.claude.com/docs/en/env-vars,

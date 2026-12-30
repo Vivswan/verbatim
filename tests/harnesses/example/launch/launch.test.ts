@@ -64,6 +64,7 @@ describe("the fetched launcher", () => {
             PATH: process.env.PATH,
             EXAMPLE_ENDPOINT: recorder.url,
             EXAMPLE_KEY: "example",
+            EXAMPLE_KEY_HEADER: "authorization",
             EXAMPLE_MODEL: "env-model",
           },
         },

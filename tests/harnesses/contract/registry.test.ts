@@ -23,6 +23,9 @@
 // The sixth is each plug-in's declaration of the wire paths its home owns: a path outside the pattern grammar or
 // outside the live request's roots, or a kind declared twice, would misclass a check's differences, and the page's
 // home-owned row must name the declared classes, else the page claims a class verify never counts or hides one it does.
+// The seventh is the key's header form: a plug-in's env() takes each form its `keyHeaders` declares and refuses the
+// rest by name, so a field run never has the harness send one form while the post sends another; and each
+// harness's gaps page key-header row names every variable env() fills with the key, so the page says where it goes.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,15 +36,19 @@ import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registr
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { leafCoverage } from "../../../src/profile/measure/unstable.ts";
 import type { LiveRequest } from "../../../src/profile/store/records.ts";
+import { KEY_HEADERS, type KeyHeader } from "../../../src/request/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
+import { REAL_ENDPOINT } from "../../helpers/launch/endpoints.ts";
 import { authoredProfilePaths } from "../../helpers/profile/fixtures.ts";
 import {
   gapRows,
+  gapsPage,
   gapsPagePath,
   gapsPagesUnder,
   gatedModels,
   rowKindsUnder,
+  settledRowOf,
   settledSpans,
   type VersionReading,
   verifiedVersion,
@@ -638,4 +645,106 @@ test("every plug-in's GAPS.md section carries one continuous-history row, under 
         `${plugin.name}: under ${plugin.continuousHistory.derived ? "settled" : "unverified"}`,
     ),
   );
+});
+
+const KEY_HEADER_KIND = "key-header";
+// A page whose one harness's row names the x-api-key variable and not the bearer one.
+const PLANTED_GAPS = [
+  "## alpha",
+  "",
+  "### settled",
+  "",
+  "- `key-header` the key goes as `x-api-key` under `ALPHA_API_KEY`, and as a bearer token under a variable the row forgets",
+  "",
+].join("\n");
+
+/** The variables env() fills with the key, under each form the plug-in declares. */
+type KeyVariables = ReadonlyMap<KeyHeader, readonly string[]>;
+
+// The variables env() fills with the key under `keyHeader`, for a plug-in that declares that form.
+async function keyVariables(
+  plugin: Harness,
+  userHome: string,
+  keyHeader: KeyHeader,
+): Promise<string[]> {
+  const env = await plugin.launch.env({
+    home: plugin.launch.homeUnder(userHome),
+    userHome,
+    workspace: join(userHome, "ws"),
+    tempDir: join(userHome, "tmp"),
+    runtimeDir: "/tmp/example-runtime",
+    endpoint: { ...REAL_ENDPOINT, keyHeader },
+    window: undefined,
+    model: "probe-model",
+    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+  });
+
+  return Object.entries(env)
+    .filter(([, value]) => value === REAL_ENDPOINT.key)
+    .map(([name]) => name);
+}
+
+// The variables env() fills with the key under each form the plug-in declares.
+async function declaredKeyVariables(plugin: Harness, userHome: string): Promise<KeyVariables> {
+  const entries: [KeyHeader, string[]][] = [];
+  for (const keyHeader of plugin.launch.keyHeaders) {
+    entries.push([keyHeader, await keyVariables(plugin, userHome, keyHeader)]);
+  }
+
+  return new Map(entries);
+}
+
+// Where the harness's key-header row in `gaps` names no variable env() fills with the key, one line each.
+function keyHeaderRowGaps(gaps: string, harness: string, variables: KeyVariables): string[] {
+  const row = settledRowOf(gaps, harness, KEY_HEADER_KIND);
+
+  return [...variables].flatMap(([keyHeader, names]) =>
+    names
+      .filter((name) => !row.spans.includes(name))
+      .map(
+        (name) =>
+          `${harness}: the key-header row names no ${name}, which env() fills with the key under ${keyHeader}`,
+      ),
+  );
+}
+
+test.each(HARNESSES.map((plugin) => [plugin.name, plugin] as const))(
+  "%s's env() fills a variable with the key under each header form it declares, and refuses each it does not by name",
+  async (_name, plugin) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-env-"));
+    const declared = plugin.launch.keyHeaders;
+
+    for (const keyHeader of KEY_HEADERS) {
+      if (declared.includes(keyHeader)) {
+        expect(await keyVariables(plugin, scratch.path, keyHeader), keyHeader).not.toEqual([]);
+      } else {
+        await expect(keyVariables(plugin, scratch.path, keyHeader), keyHeader).rejects.toThrow(
+          keyHeader,
+        );
+      }
+    }
+  },
+);
+
+test.each(HARNESSES.map((plugin) => [plugin.name, plugin] as const))(
+  "%s's gaps page key-header row names every variable its env() fills with the key, under each form it declares",
+  async (_name, plugin) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-env-"));
+    const page = gapsPage(plugin.name);
+
+    expect(
+      keyHeaderRowGaps(page, plugin.name, await declaredKeyVariables(plugin, scratch.path)),
+    ).toEqual([]);
+  },
+);
+
+test("the control: a key-header row that forgets the bearer variable while naming the x-api-key one is named for the one it forgets", () => {
+  const variables: KeyVariables = new Map([
+    ["x-api-key", ["ALPHA_API_KEY"]],
+    ["authorization", ["ALPHA_AUTH_TOKEN"]],
+  ]);
+
+  expect(keyHeaderRowGaps(PLANTED_GAPS, "alpha", variables)).toEqual([
+    "alpha: the key-header row names no ALPHA_AUTH_TOKEN, which env() fills with the key under authorization",
+  ]);
 });

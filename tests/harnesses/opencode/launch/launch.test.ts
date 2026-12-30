@@ -38,7 +38,11 @@ import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
-import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
+import {
+  REAL_ENDPOINT,
+  recorderEndpointOf,
+  X_API_KEY_ENDPOINT,
+} from "../../../helpers/launch/endpoints.ts";
 import {
   buildStore,
   fixture,
@@ -482,3 +486,53 @@ test("env refuses a model string the endpoint serves as an embedding, image, or 
     ).rejects.toThrow(`${JSON.stringify(model)} names no chat model`);
   }
 });
+// A real provider's endpoint under each key form: the SDK appends /messages alone to baseURL, so the Anthropic base
+// takes /v1; the key stays out of the file behind the variable the one credential line names, authorization as
+// Bearer or x-api-key bare by the form, which follows the given headers (a repeated name's values joined); and the
+// model carries no limit, so the harness keeps its own window.
+test.each([
+  ["authorization", REAL_ENDPOINT, { authorization: "Bearer {env:VERBATIM_API_KEY}" }],
+  ["x-api-key", X_API_KEY_ENDPOINT, { "x-api-key": "{env:VERBATIM_API_KEY}" }],
+] as const)(
+  "env spells a real endpoint under the %s form: baseURL is the URL with /v1 appended, the one credential line names the key's variable after the given headers, and the model carries no limit",
+  async (_form, endpoint, credential) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+    const root = scratch.path;
+    const home = join(root, "home");
+    const userHome = join(root, "user-home");
+
+    const env = await launch.env({
+      home,
+      userHome,
+      workspace: join(root, "ws"),
+      endpoint,
+      window: undefined,
+      tempDir: join(root, "tmp"),
+      runtimeDir: "/tmp/example-runtime",
+      model: "claude-opus-5",
+      sessionId: SESSION,
+    });
+    const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
+      providers: Record<
+        string,
+        {
+          settings: Record<string, unknown>;
+          headers: Record<string, string>;
+          models: Record<string, Record<string, unknown>>;
+        }
+      >;
+    };
+
+    const [entry] = Object.values(config.providers);
+
+    expect(env.VERBATIM_API_KEY).toBe(endpoint.key);
+    expect(Object.keys(config.providers)).toEqual(["anthropic"]);
+    expect(entry?.settings).toEqual({ baseURL: "https://gateway.example.com/llm/v1" });
+    expect(entry?.headers).toEqual({
+      "anthropic-beta": "feature-one, feature-two",
+      "x-test": "1",
+      ...credential,
+    });
+    expect(entry?.models["claude-opus-5"]).not.toHaveProperty("limit");
+  },
+);

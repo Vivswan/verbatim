@@ -10,7 +10,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseCount } from "../request/anthropic.ts";
-import type { DialectName, HarnessId, Head, Request } from "../request/records.ts";
+import {
+  type DialectName,
+  type HarnessId,
+  type Head,
+  isKeyHeader,
+  KEY_HEADERS,
+  type Request,
+} from "../request/records.ts";
 import { messageOf } from "../shared/error.ts";
 import { type JsonObject, losslessJson } from "../shared/json.ts";
 import { anthropicVoice, countTokens } from "./anthropic.ts";
@@ -21,11 +28,10 @@ import type { Recorded, RecorderOptions, ScriptedTurn, SseEvent, Stamp, Voice } 
 import { Script } from "./script.ts";
 
 const HOST = "127.0.0.1";
-// The log keeps every header but two kinds, neither the harness's own to send again: the credential, kept as a
-// presence flag so its value reaches no line, and what the sender's connection frames each message with: RFC 9110
+// The log keeps every header but two kinds, neither the harness's own to send again: the credential, kept by its
+// header's name alone so its value reaches no line, and what the sender's connection frames each message with: RFC 9110
 // section 7.6.1's fields (Connection, the options it names, and the fields intermediaries remove before
 // forwarding), the host, and the body's length.
-const CREDENTIAL_HEADERS = ["authorization", "x-api-key"];
 const CONNECTION_HEADER = "connection";
 const CONNECTION_HEADERS = [
   CONNECTION_HEADER,
@@ -155,7 +161,7 @@ function connectionOptions(headers: DistinctHeaders): string[] {
 function keptHeaders(headers: DistinctHeaders): Record<string, string> {
   const connection = connectionOptions(headers);
   const kept = Object.entries(headers).flatMap(([name, values]) => {
-    if (values === undefined || CREDENTIAL_HEADERS.includes(name)) return [];
+    if (values === undefined || isKeyHeader(name)) return [];
     if (CONNECTION_HEADERS.includes(name) || connection.includes(name)) return [];
 
     return [[name, values.join(JOINED)] as const];
@@ -203,7 +209,7 @@ function recordedBase(call: Call): Omit<Recorded, "dialect" | "request" | "answe
     method: call.method,
     path: call.path,
     headers: call.head.headers,
-    authorization: CREDENTIAL_HEADERS.some((name) => call.headers[name] !== undefined),
+    credentials: KEY_HEADERS.filter((name) => call.headers[name] !== undefined),
     body: call.body ?? "",
   };
 }

@@ -4,7 +4,7 @@
 // over its own HTTP API for a compaction.
 //
 // The config's provider entry carries the endpoint's URL and headers, and names the key through a variable in its
-// Authorization header, so the key is in no file; a field run against a real provider measured that form.
+// credential header, x-api-key or Authorization by the endpoint's form, so the key is in no file (GAPS `key-header`).
 //
 // Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced request
 // equalled the unfenced one byte for byte. The probe's context limit sits above the input tokens the plug-in has
@@ -29,6 +29,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { execa, type Result } from "execa";
+import { credentialHeader, KEY_HEADERS } from "../../../request/records.ts";
 import { type Collected, neverRan, runCollected } from "../../../sandbox/process/util.ts";
 import { rootWriter } from "../../../shared/temp.ts";
 import {
@@ -118,7 +119,8 @@ function providerBase(base: string, model: string): string {
 // The model is pinned under its family's provider entry, which names the entrypoint speaking the family's dialect,
 // so no built-in provider plug-in of the harness runs; the entry's base follows the endpoint in the family's
 // dialect's convention (`providerBase`). The harness reads `{env:NAME}` in a config value from its environment at
-// load, so the authorization header names the variable `env` sets and the key is in no file; it follows the
+// load, so the credential header, x-api-key or authorization by the endpoint's form, names the variable `env` sets
+// and the key is in no file; it follows the
 // endpoint's lines, as `requestHeaders` orders them. The model's limits are the probe's window alone.
 function config(input: EnvInput): Record<string, unknown> {
   const { endpoint, model, window } = input;
@@ -143,7 +145,10 @@ function config(input: EnvInput): Record<string, unknown> {
       [wire.provider]: {
         ...(wire.entrypoint === undefined ? {} : { package: wire.entrypoint }),
         settings: { baseURL: providerBase(endpoint.url, model) },
-        headers: { ...headerLines(endpoint), authorization: `Bearer {env:${KEY_VARIABLE}}` },
+        headers: {
+          ...headerLines(endpoint),
+          ...credentialHeader({ key: `{env:${KEY_VARIABLE}}`, keyHeader: endpoint.keyHeader }),
+        },
         models: { [model]: entry },
       },
     },
@@ -347,4 +352,5 @@ export const launch: Launch = {
 
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
   probeWindow: { kind: "capacity", context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
+  keyHeaders: KEY_HEADERS,
 };

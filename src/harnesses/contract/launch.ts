@@ -2,7 +2,8 @@
 // the version it prints, `latest` is the version npm's tag names for the package, and `fetch` unpacks the package
 // the registry serves, puts the binary at the folder's top, and holds it to the version fetched. The plug-in says
 // only what differs between harnesses, in `NpmLaunchSpec`. Beside it, what every plug-in's env shares: the
-// endpoint's extra headers in the one-line-per-name form each harness's header knob takes.
+// endpoint's extra headers in the one-line-per-name form each harness's header knob takes, and the key of an
+// endpoint for a plug-in that spells the bearer token form alone.
 
 import { realpathSync } from "node:fs";
 import { chmod, glob, rename, rm, symlink } from "node:fs/promises";
@@ -72,6 +73,21 @@ export function headerLines(endpoint: Endpoint): Record<string, string> {
 /** The endpoint's header lines as one JSON object, the form a harness's JSON header knob takes. */
 export function headerJson(endpoint: Endpoint): string {
   return JSON.stringify(headerLines(endpoint));
+}
+
+/**
+ * The key of `endpoint` for the plug-in of `name`, which spells the bearer token form alone.
+ *
+ * @throws {Error} the endpoint asks for another header, named
+ */
+export function bearerKey(name: string, endpoint: Endpoint): string {
+  if (endpoint.keyHeader !== "authorization") {
+    throw new Error(
+      `the ${name} plug-in sends its key as authorization alone; it spells no ${endpoint.keyHeader} form`,
+    );
+  }
+
+  return endpoint.key;
 }
 
 /** One environment variable, `name`, carrying the endpoint's extra headers as `spell` writes them; no variable at all when the endpoint has none. */

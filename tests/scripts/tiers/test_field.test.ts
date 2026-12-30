@@ -1,14 +1,16 @@
 // The field script is what the owner points at a session file with an account's key: a half-given endpoint running
 // as if none were given, a key echoed in a row, an error line, or bun's own echo of the command, a base URL that
-// already ends in a provider route posted to twice over, or a resume whose turn never reached the session would each
-// misreport a run on a real account. The example harness stands for the real ones against a local provider stub
-// behind a path prefix, the one endpoint a unit test may post to.
+// already ends in a provider route posted to twice over, a resume whose turn never reached the session, or a post
+// sending the key under one header while the harness sends it under another would each misreport a run on a real
+// account. The example harness stands for the real ones against a local provider stub behind a path prefix, the one
+// endpoint a unit test may post to; the stub takes the key under one header alone, as a gateway may require.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import type { VerifyResult } from "../../../src/api/entry/index.ts";
+import type { KeyHeader } from "../../../src/request/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
@@ -51,6 +53,16 @@ const STAND_INS = new Map<string, () => string>([
 const seen: Seen[] = [];
 // Whether the stub refuses the shape post with an error of its own.
 let refusesShape = false;
+// The one header the stub takes the key under; a call carrying the other form at all is refused, as a provider
+// taking one form is.
+let takes: KeyHeader = "authorization";
+
+function credentialRefused(headers: IncomingMessage["headers"]): boolean {
+  const expected = takes === "authorization" ? `Bearer ${KEY}` : KEY;
+  const other: KeyHeader = takes === "authorization" ? "x-api-key" : "authorization";
+
+  return headers[takes] !== expected || headers[other] !== undefined;
+}
 
 // A Messages API reply the example accepts; the shape post, the one with the one-reply budget, is refused on demand
 // with an error whose message must never reach a line the script prints.
@@ -60,6 +72,16 @@ function answer(request: IncomingMessage, response: ServerResponse): void {
   request.on("end", () => {
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
     seen.push({ path: request.url ?? "", headers: request.headers, body });
+    if (credentialRefused(request.headers)) {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "authentication_error", message: "invalid x-api-key" },
+        }),
+      );
+      return;
+    }
     if (refusesShape && body.max_tokens === SHAPE_BUDGET) {
       response.writeHead(400, { "content-type": "application/json" });
       response.end(
@@ -128,6 +150,12 @@ test.each([
   ["--base-url alone", ["--base-url", "http://127.0.0.1:1"], /go together/],
   ["--api-key alone", ["--api-key", KEY], /go together/],
   ["--header alone", ["--header", "X-Test: 1"], /--header goes with/],
+  ["--key-header alone", ["--key-header", "x-api-key"], /--key-header goes with/],
+  [
+    "a --key-header off the two forms",
+    ["--base-url", "BASE", "--api-key", KEY, "--key-header", "bearer"],
+    /Allowed choices are x-api-key, authorization/,
+  ],
   [
     "a base URL ending in a provider route",
     ["--base-url", "http://127.0.0.1:1/v1/chat/completions", "--api-key", KEY],
@@ -174,7 +202,7 @@ test.each([
   [
     "a header whose name HTTP refuses",
     ["--base-url", "http://127.0.0.1:1", "--api-key", KEY, "--header", "bad name: 1"],
-    /Header name must be a valid HTTP token/,
+    /--header line 1: a header is 'Name: value', the name an HTTP token/,
   ],
   ["--id with two files", ["--id", "probe-fresh", "RAW"], /--id names one session/],
   [
@@ -191,6 +219,11 @@ test.each([
     "a --header naming anthropic-version",
     ["--base-url", "BASE", "--api-key", KEY, "--header", "ANTHROPIC-VERSION: 2023-01-01"],
     /ANTHROPIC-VERSION is the request's/,
+  ],
+  [
+    "a --header naming x-api-key",
+    ["--base-url", "BASE", "--api-key", KEY, "--header", "X-Api-Key: x"],
+    /X-Api-Key is --api-key's/,
   ],
 ])(
   "%s is a usage refusal with exit 2 before anything runs, the key in no line",
@@ -232,6 +265,12 @@ function plantedKeys(): string[] {
 test.each([
   [
     "a commander diagnostic",
+    (keyFile: string): string[] => ["example", keyFile, "--key-header", PLANTED[0]],
+    2,
+    /^test_field: error: option '--key-header <name>' argument '[^\n]*' is invalid\. [^\n]*\n$/,
+  ],
+  [
+    "a malformed header whose first colon follows the key",
     (keyFile: string): string[] => [
       "example",
       keyFile,
@@ -239,7 +278,7 @@ test.each([
       `Authorization Bearer ${PLANTED[0]}\nX: ${PLANTED[1]}`,
     ],
     2,
-    /^test_field: error: option '--header <line>' argument '[^\n]*' is invalid\. [^\n]*\n$/,
+    /^test_field: --header line 1: a header is 'Name: value', the name an HTTP token\n$/,
   ],
   [
     "the outer catch",
@@ -275,6 +314,119 @@ test.each([
       expect(outcome.stderr).not.toContain(key);
     }
     expect(seen.length).toBe(before);
+  },
+  BUILD_CAP,
+);
+
+// The codex plug-in spells the bearer token form alone; the refusal comes off the registry's declaration, before
+// the binary is looked for or anything is laid.
+test(
+  "a key header form the plug-in does not spell is one refusal line and exit 2 before any binary is looked for",
+  async () => {
+    const before = seen.length;
+
+    const outcome = await run(["codex", raw, ...endpointFlags(), "--key-header", "x-api-key"]);
+
+    expect(outcome.code).toBe(2);
+    expect(outcome.stdout).toBe("");
+    expect(outcome.stderr).toBe(
+      "test_field: the codex plug-in sends the key as authorization alone; --key-header x-api-key cannot be sent\n",
+    );
+    expect(seen.length).toBe(before);
+  },
+  BUILD_CAP,
+);
+
+// A key a --header line carries reaches no line: commander's own diagnostic would echo the rejected argument whole,
+// so the lines are judged by the script and a refusal names the header at most.
+test(
+  "a key given through --header alone is echoed nowhere: an owned credential header, a line without a colon, a line whose first colon follows the key, and a value HTTP refuses are each refused by the header's name at most",
+  async () => {
+    const planted = ["sk-plant-delta-0004", "sk-plant-epsilon-0005", "sk-plant-zeta-0006"] as const;
+    const lines = [
+      `X-Api-Key: ${planted[0]}`,
+      `Authorization: Bearer ${planted[0]}`,
+      planted[1],
+      `Authorization Bearer ${planted[1]}\nX: ${planted[2]}`,
+      `X-Plant: ${planted[2]}\u0001`,
+    ];
+    const before = seen.length;
+
+    for (const line of lines) {
+      const outcome = await run([
+        "example",
+        raw,
+        "--base-url",
+        base,
+        "--api-key",
+        KEY,
+        "--header",
+        line,
+      ]);
+
+      expect(outcome.code, line).toBe(2);
+      expect(outcome.stdout, line).toBe("");
+      expect(outcome.stderr, line).toMatch(/^test_field: [^\n]*\n$/);
+      for (const key of [...planted, KEY]) expect(outcome.stderr, line).not.toContain(key);
+    }
+    expect(seen.length).toBe(before);
+  },
+  BUILD_CAP,
+);
+
+// A gateway may take the key as x-api-key alone and refuse the bearer form. Against a stub doing the same, the
+// harness's own turn and the post agree under each form: both refused under the default, both accepted under
+// --key-header x-api-key with the key in x-api-key and no authorization line; the bearer stub above is the control.
+test(
+  "against a provider taking x-api-key alone, the default form fails the resume and the shape alike, and --key-header x-api-key passes both with the key under x-api-key and no authorization line",
+  async () => {
+    seen.length = 0;
+    takes = "x-api-key";
+    let refused: Awaited<ReturnType<typeof run>>;
+    let refusedRequests: Seen[];
+    let accepted: Awaited<ReturnType<typeof run>>;
+    let acceptedRequests: Seen[];
+    try {
+      refused = await run(["example", raw, ...endpointFlags(), "--json"]);
+      refusedRequests = seen.splice(0);
+      accepted = await run([
+        "example",
+        raw,
+        ...endpointFlags(),
+        "--key-header",
+        "x-api-key",
+        "--json",
+      ]);
+      acceptedRequests = seen.splice(0);
+    } finally {
+      takes = "authorization";
+    }
+
+    expect(refused.code).toBe(1);
+    const [refusedRecord] = JSON.parse(refused.stdout) as FieldRecord[];
+    expect(refusedRecord?.real?.resume).toMatchObject({ outcome: "failed", class: "exit 1" });
+    expect(refusedRecord?.real?.shape).toMatchObject({
+      outcome: "failed",
+      class: "HTTP 401",
+      detail: "authentication_error",
+    });
+    expect(refusedRequests.map((request) => request.headers.authorization)).toEqual([
+      `Bearer ${KEY}`,
+      `Bearer ${KEY}`,
+    ]);
+    expect(accepted.stderr).toBe("");
+    expect(accepted.code).toBe(0);
+    const [record] = JSON.parse(accepted.stdout) as FieldRecord[];
+    expect(record?.real?.resume).toMatchObject({ outcome: "ok" });
+    expect(record?.real?.shape).toMatchObject({ outcome: "ok" });
+    expect(acceptedRequests).toHaveLength(2);
+    for (const request of acceptedRequests) {
+      expect(request.headers["x-api-key"]).toBe(KEY);
+      expect(request.headers).not.toHaveProperty("authorization");
+    }
+    for (const text of [refused.stdout, refused.stderr, accepted.stdout]) {
+      expect(text).not.toContain(KEY);
+    }
   },
   BUILD_CAP,
 );
@@ -315,6 +467,8 @@ test.each([
   BUILD_CAP,
 );
 
+// A --header line is never echoed, so the one diagnostic that echoes an argument as given is commander's own for an
+// option off its choices; the base URL planted there shows as the mask.
 test(
   "a base URL with no host echoed in a diagnostic shows as a mask, not as nothing",
   async () => {
@@ -325,12 +479,12 @@ test(
       "file:///tmp/secret-path",
       "--api-key",
       KEY,
-      "--header",
-      ": file:///tmp/secret-path",
+      "--key-header",
+      "file:///tmp/secret-path",
     ]);
 
     expect(outcome.code).toBe(2);
-    expect(outcome.stderr).toContain("argument ': <base-url>' is invalid");
+    expect(outcome.stderr).toContain("argument '<base-url>' is invalid");
     expect(outcome.stderr).not.toContain("secret-path");
   },
   BUILD_CAP,

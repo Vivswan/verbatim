@@ -10,6 +10,18 @@ import type { JsonObject } from "../shared/json.ts";
 /** What joins the system blocks into the prompt's one text, and bounds a block inside it. */
 export const BLOCK_SEPARATOR = "\n\n";
 
+/** Every header a key goes under, in the order the recorder lists the ones a call carried. */
+export const KEY_HEADERS = ["x-api-key", "authorization"] as const;
+
+/** The header a request's key goes under: `x-api-key: <key>`, or `authorization: Bearer <key>`. */
+export type KeyHeader = (typeof KEY_HEADERS)[number];
+
+/** A key and the header it goes under. */
+export interface Credential {
+  readonly key: string;
+  readonly keyHeader: KeyHeader;
+}
+
 /** Provider keys the neutral fields did not consume, written back under the rendered fields. */
 export type Extras = JsonObject;
 
@@ -432,15 +444,25 @@ export function originsOf(request: Request): Origins {
   return { system, messages, parts };
 }
 
+/** Whether `value` names a header a key goes under. */
+export function isKeyHeader(value: string): value is KeyHeader {
+  return KEY_HEADERS.some((name) => name === value);
+}
+
+/** The one header line a credential goes as: `x-api-key: <key>`, or `authorization: Bearer <key>`. */
+export function credentialHeader({ key, keyHeader }: Credential): Record<string, string> {
+  return keyHeader === "authorization" ? { authorization: `Bearer ${key}` } : { [keyHeader]: key };
+}
+
 /**
  * The headers a request goes out with: the head's own as measured or declared (the content type and the dialect's
- * version and beta headers), a caller's extra line over one of the same name, and the key as a bearer token last,
- * as the harnesses send theirs; a caller's line naming the key or the content type is refused where it enters.
+ * version and beta headers), a caller's extra line over one of the same name, and the key last under its header,
+ * as the harness sends it; a caller's line naming the key or the content type is refused where it enters.
  */
 export function requestHeaders(
   head: Head,
-  key: string,
+  credential: Credential,
   extra: Readonly<Record<string, string>>,
 ): Record<string, string> {
-  return { ...head.headers, ...extra, authorization: `Bearer ${key}` };
+  return { ...head.headers, ...extra, ...credentialHeader(credential) };
 }

@@ -13,6 +13,8 @@
 // `openai`), the model, analytics and web search off, and the probe's auto-compact limit for a home with no
 // config.toml, which has run Codex under the launcher's alone; it names HOME too, which the binary's host roots
 // come from.
+// The key rides in the variable the provider's `env_key` names, which the binary sends as a bearer token, its one
+// form.
 //
 // `resume` runs one more turn headless under the model the config names, passed as `--model` since `exec resume`
 // keeps the thread's recorded model over a config.toml `model` (`launch_value` in `exec/src/lib.rs` at the tag:
@@ -29,6 +31,7 @@ import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
 import {
+  bearerKey,
   headerLines,
   hostPlatform,
   npmLaunch,
@@ -46,6 +49,7 @@ import { pastLimit } from "../../contract/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,
+  HARNESS_NAME,
   MODEL_PROVIDER,
   OPENAI_PROVIDER,
 } from "../harness/records.ts";
@@ -344,6 +348,7 @@ export const launch: Launch = {
   providerBase,
 
   async env(input: EnvInput): Promise<Record<string, string>> {
+    const key = bearerKey(HARNESS_NAME, input.endpoint);
     await mkdir(input.home, { recursive: true });
     // The home's config.toml as the placement laid it, read as the derivation reads it (`homeConfig`), so a file
     // Codex could not load is refused by its path and position alone, no line of it quoted.
@@ -353,7 +358,7 @@ export const launch: Launch = {
       configText(input, provider, homeConfig(input).table),
     );
 
-    return { ...homesOf(input), [API_KEY_VARIABLE]: input.endpoint.key };
+    return { ...homesOf(input), [API_KEY_VARIABLE]: key };
   },
 
   resume: turn,
@@ -364,4 +369,5 @@ export const launch: Launch = {
 
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
   probeWindow: PROBE_WINDOW,
+  keyHeaders: ["authorization"],
 };

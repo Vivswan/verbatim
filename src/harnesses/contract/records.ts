@@ -17,7 +17,13 @@ import type {
   SlotValues,
   UnstableNamer,
 } from "../../profile/store/records.ts";
-import type { DialectName, History, Request } from "../../request/records.ts";
+import type {
+  Credential,
+  DialectName,
+  History,
+  KeyHeader,
+  Request,
+} from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { within } from "../../shared/fs.ts";
 import { documentKeys, holds, type Removed, stripFields } from "./paths.ts";
@@ -186,13 +192,12 @@ export type Header = readonly [name: string, value: string];
 /**
  * The provider the harness is pointed at: its base URL in the harness dialect's own convention (where `/v1/messages`
  * hangs for the Anthropic dialect, where `/responses` and `/chat/completions` hang for the OpenAI ones; the
- * recorder's origin with the dialect's `base`, or a real provider's as given, path included), the key, and the
- * extra headers in the list form `Headers` takes. The key reaches the harness through its own knob and is printed
- * by no line.
+ * recorder's origin with the dialect's `base`, or a real provider's as given, path included), the key with the
+ * header it goes under, and the extra headers in the list form `Headers` takes. The key reaches the harness through
+ * its own knob for that header and is printed by no line.
  */
-export interface Endpoint {
+export interface Endpoint extends Credential {
   readonly url: string;
-  readonly key: string;
   readonly headers: readonly Header[];
 }
 
@@ -345,6 +350,9 @@ export interface Launch {
 
   /** The window `env` configures for a probe so `compact` draws exactly one compaction; `undefined` for a plug-in that configures no window and compacts through the harness's own command. */
   readonly probeWindow: ProbeWindow | undefined;
+
+  /** The headers `env` can have the harness send its key under, at least one: both where it spells a knob for each, the bearer token alone where it spells one. */
+  readonly keyHeaders: readonly [KeyHeader, ...KeyHeader[]];
 }
 
 /** A session as ATIF: the document, and the bytes its media parts name by digest. */

@@ -25,6 +25,7 @@ import { main, runScript } from "../../../../src/harnesses/example/launch/script
 import { lay, locate } from "../../../../src/harnesses/example/session/locate.ts";
 import { read } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
+import { readLog } from "../../../../src/recorder/log.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
 import type { FunctionTool } from "../../../../src/request/records.ts";
@@ -43,7 +44,11 @@ const ASK: { readonly type: "user"; readonly text: string } = {
   type: "user",
   text: "What is in notes.txt?",
 };
-const ENV = { EXAMPLE_ENDPOINT: "http://127.0.0.1:1", EXAMPLE_KEY: "example" };
+const ENV = {
+  EXAMPLE_ENDPOINT: "http://127.0.0.1:1",
+  EXAMPLE_KEY: "example",
+  EXAMPLE_KEY_HEADER: "authorization",
+};
 // A tool whose schema reaches a definition through an encoded pointer: a valid URI reference, which the draft passes.
 const REF_TOOL: FunctionTool = {
   type: "function",
@@ -104,6 +109,7 @@ async function resumed(
     turn: ASK,
     endpoint: recorder.url,
     key: ENV.EXAMPLE_KEY,
+    keyHeader: "authorization",
     headers: {},
     model: "env-model",
     workspace,
@@ -310,6 +316,7 @@ test.each(REFUSED_TOOLS_FILES)(
         turn: ASK,
         endpoint: ENV.EXAMPLE_ENDPOINT,
         key: ENV.EXAMPLE_KEY,
+        keyHeader: "authorization",
         headers: {},
         model: "env-model",
         workspace,
@@ -506,6 +513,7 @@ test("a refused post leaves the session file as it was", async () => {
       turn: ASK,
       endpoint: ENV.EXAMPLE_ENDPOINT,
       key: ENV.EXAMPLE_KEY,
+      keyHeader: "authorization",
       headers: {},
       model: undefined,
       workspace,
@@ -536,6 +544,18 @@ const EMPTY_VALUES: readonly [
     ["--session=/none.json", "--text=hi"],
     { EXAMPLE_ENDPOINT: ENV.EXAMPLE_ENDPOINT },
     "EXAMPLE_KEY is unset",
+  ],
+  [
+    "an unset EXAMPLE_KEY_HEADER",
+    ["--session=/none.json", "--text=hi"],
+    { EXAMPLE_ENDPOINT: ENV.EXAMPLE_ENDPOINT, EXAMPLE_KEY: ENV.EXAMPLE_KEY },
+    "EXAMPLE_KEY_HEADER is unset",
+  ],
+  [
+    "an EXAMPLE_KEY_HEADER naming another header",
+    ["--session=/none.json", "--text=hi"],
+    { ...ENV, EXAMPLE_KEY_HEADER: "x-goog-api-key" },
+    "EXAMPLE_KEY_HEADER is x-goog-api-key, neither x-api-key nor authorization",
   ],
   [
     "EXAMPLE_HEADERS that is not an object of lines",
@@ -585,6 +605,7 @@ test("a user text opening with a slash is answered by the script itself: no call
     turn: { type: "user", text: "/help" },
     endpoint: "http://127.0.0.1:1",
     key: ENV.EXAMPLE_KEY,
+    keyHeader: "authorization",
     headers: {},
     model: "env-model",
     workspace,
@@ -593,3 +614,39 @@ test("a user text opening with a slash is answered by the script itself: no call
 
   expect(readFileSync(session, "utf8")).toBe(before);
 });
+
+// The two forms Anthropic's API takes, each sent as the one credential header the environment names: the recorder
+// keeps the header's name, so the wire form is read off the log and never off the script's own environment.
+test.each([
+  ["x-api-key", ["x-api-key"]],
+  ["authorization", ["authorization"]],
+] as const)(
+  "under EXAMPLE_KEY_HEADER=%s the one request carries that credential header alone",
+  async (keyHeader, credentials) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+    const { home, workspace, log } = layout(scratch.path, {});
+    const written = await write(sessionWith([], MODEL), exampleProfile(), {
+      home,
+      userHome: home,
+      workspace,
+      tree: workspace,
+    });
+    {
+      await using recorder = await startRecorder({
+        directory: log,
+        harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
+        turns: [textTurn("Hello.")],
+        callsBefore: 0,
+      });
+      await main(
+        [`--session=${written.paths[0]}`, "--text=hi"],
+        { ...ENV, EXAMPLE_ENDPOINT: recorder.url, EXAMPLE_KEY_HEADER: keyHeader },
+        workspace,
+      );
+    }
+
+    expect((await readLog(join(log, "requests.jsonl"))).map((call) => call.credentials)).toEqual([
+      credentials,
+    ]);
+  },
+);

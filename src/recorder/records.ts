@@ -2,7 +2,14 @@
 // server starts with. A turn's usage rides in the neutral Metrics so each dialect's own renderUsage writes it in
 // that provider's wire names, and the probe prescribes one set of numbers for every dialect.
 
-import type { Dialect, DialectName, HarnessId, Metrics, Request } from "../request/records.ts";
+import type {
+  Dialect,
+  DialectName,
+  HarnessId,
+  KeyHeader,
+  Metrics,
+  Request,
+} from "../request/records.ts";
 import type { JsonObject } from "../shared/json.ts";
 
 /** Why the model stopped, in neutral words; each voice spells them in its provider's own. */
@@ -40,8 +47,8 @@ interface CallRecord {
   /** The headers that matter, lowercase names, values as sent. */
   readonly headers: Readonly<Record<string, string>>;
 
-  /** Whether a credential header came with the call; its value is never kept. */
-  readonly authorization: boolean;
+  /** The credential headers that came with the call, by name alone in `KEY_HEADERS` order; a value is never kept. */
+  readonly credentials: readonly KeyHeader[];
 
   /** The raw body, byte for byte as text. */
   readonly body: string;

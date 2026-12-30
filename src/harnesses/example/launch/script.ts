@@ -1,9 +1,10 @@
 // The example harness's binary: a script that reads a session file, posts one Anthropic-dialect request per model
-// call to the endpoint its environment names, with the key and the extra headers it names, offering its own tool and
-// the home's tools file's and running the one it can (read_file; any other call comes back as an errored result),
-// appends what happened to the session, and exits. It renders the same assembly the derivation uses, so the two
-// agree by construction, but for the tools file under its home, which the script offers as a harness's plugins add
-// tools and the derivation leaves to the live side (the harness record's `homeOwned`).
+// The example harness's binary: a script that reads a session file, posts one Anthropic-dialect request per model
+// call to the endpoint its environment names, with the key under the header it names and the extra headers it
+// names, offering its own tool and the home's tools file's and running the one it can (read_file; any other call
+// comes back as an errored result), appends what happened to the session, and exits. It renders the same assembly
+// the derivation uses, so the two agree by construction, but for the tools file under its home, which the script
+// offers as a harness's plugins add tools and the derivation leaves to the live side (the harness record's `homeOwned`).
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
@@ -24,7 +25,13 @@ import {
 } from "../../../atif/document/records.ts";
 import profileSchema from "../../../profile/store/profile.schema.json" with { type: "json" };
 import { anthropic } from "../../../request/anthropic.ts";
-import { type FunctionTool, requestHeaders } from "../../../request/records.ts";
+import {
+  type Credential,
+  type FunctionTool,
+  isKeyHeader,
+  KEY_HEADERS,
+  requestHeaders,
+} from "../../../request/records.ts";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent, realInside } from "../../../shared/fs.ts";
@@ -43,6 +50,7 @@ import {
   EXAMPLE_VERSION,
   type Framing,
   HEADERS_VAR,
+  KEY_HEADER_VAR,
   KEY_VAR,
   LOCAL_COMMAND_PREFIX,
   MODEL_VAR,
@@ -139,15 +147,14 @@ const parseHeaderLines = new Ajv().compileParser<Record<string, string>>({
 type Flags = ReturnType<typeof parseArgs<{ options: typeof FLAGS }>>["values"];
 
 /**
- * What one invocation does: which session, which turn, against which endpoint with which key and extra headers,
- * as which version, and the model its environment names, which every request asks for over the session's own;
- * none means the session's.
+ * What one invocation does: which session, which turn, against which endpoint with which credential and which
+ * extra headers, as which version, and the model its environment names, which every request asks for over the
+ * session's own; none means the session's.
  */
-export interface ScriptRun {
+export interface ScriptRun extends Credential {
   readonly session: string;
   readonly turn: Turn;
   readonly endpoint: string;
-  readonly key: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly model: string | undefined;
   readonly workspace: string;
@@ -297,7 +304,7 @@ export const sendOverHttp: Send = async (url, headers, body) => {
 async function post(run: ScriptRun, body: JsonObject, send: Send): Promise<Reply> {
   // The route goes after the endpoint as given, path and all, as a harness appends its own.
   const url = new URL(`${run.endpoint.replace(/\/+$/, "")}${anthropic.path}`);
-  const headers = requestHeaders(EXAMPLE_HEAD, run.key, run.headers);
+  const headers = requestHeaders(EXAMPLE_HEAD, run, run.headers);
   const answer = await send(url, headers, JSON.stringify(body));
   if (answer.status < 200 || answer.status >= 300) {
     throw new Error(`${answer.status} from ${url}: ${answer.text}`);
@@ -484,6 +491,12 @@ function parseRun(
   const key = env[KEY_VAR];
   if (key === undefined || key === "") throw new Error(`${KEY_VAR} is unset`);
 
+  const keyHeader = env[KEY_HEADER_VAR];
+  if (keyHeader === undefined || keyHeader === "") throw new Error(`${KEY_HEADER_VAR} is unset`);
+  if (!isKeyHeader(keyHeader)) {
+    throw new Error(`${KEY_HEADER_VAR} is ${keyHeader}, neither ${KEY_HEADERS.join(" nor ")}`);
+  }
+
   const model = env[MODEL_VAR];
   let turn: Invocation["turns"] = "stdin";
   if (text !== undefined) turn = { type: "user", text };
@@ -494,6 +507,7 @@ function parseRun(
       session,
       endpoint,
       key,
+      keyHeader,
       headers: headersOf(env[HEADERS_VAR]),
       model: model === "" ? undefined : model,
       workspace,
@@ -552,7 +566,7 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
  * the transport, the script's own unless a test double passes another; `--turns` takes one user text per line of
  * stdin in one process, JSON-encoded, printing `done` after each, until the input ends.
  *
- * @throws {Error} the flags are not one session with one of a text, a compaction, or the turns, or `--version` beside them, or the endpoint or the key is unset, or the headers are not a JSON object of lines
+ * @throws {Error} the flags are not one session with one of a text, a compaction, or the turns, or `--version` beside them, or the endpoint, the key, or its header is unset, or the headers are not a JSON object of lines
  */
 export async function main(
   argv: readonly string[],

@@ -43,7 +43,7 @@ const CALL: Answered = {
   method: "POST",
   path: "/v1/messages",
   headers: {},
-  authorization: false,
+  credentials: [],
   body: "{}",
   answer: "scripted",
   dialect: "anthropic",

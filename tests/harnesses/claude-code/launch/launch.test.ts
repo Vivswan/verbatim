@@ -26,7 +26,11 @@ import { writeRows } from "../../../../src/harnesses/claude-code/session/write.t
 import { hostPlatform } from "../../../../src/harnesses/contract/launch.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
-import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
+import {
+  REAL_ENDPOINT,
+  recorderEndpointOf,
+  X_API_KEY_ENDPOINT,
+} from "../../../helpers/launch/endpoints.ts";
 import {
   FULL_SESSION,
   rowsOf,
@@ -185,6 +189,30 @@ test("env spells a real endpoint as given: the URL with its path, the key as the
     ANTHROPIC_AUTH_TOKEN: REAL_ENDPOINT.key,
     ANTHROPIC_CUSTOM_HEADERS: "anthropic-beta: feature-one, feature-two\nx-test: 1",
   });
+});
+
+// Anthropic's own API takes the key as x-api-key, which the binary sends under ANTHROPIC_API_KEY; the bearer form
+// rides in ANTHROPIC_AUTH_TOKEN. One variable per form, never both, so the endpoint sees one credential header.
+test("env sets ANTHROPIC_API_KEY under the x-api-key form and ANTHROPIC_AUTH_TOKEN under the bearer form, never the other", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-code-launch-"));
+  const placement = {
+    home: "/tmp/example-home",
+    userHome: "/tmp/example-user-home",
+    workspace: "/tmp/example-work",
+    tempDir: join(scratch.path, "tmp"),
+    runtimeDir: "/tmp/example-runtime",
+    model: "probe-model",
+    window: undefined,
+    sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+  };
+
+  const apiKey = await env({ ...placement, endpoint: X_API_KEY_ENDPOINT });
+  const bearer = await env({ ...placement, endpoint: REAL_ENDPOINT });
+
+  expect(apiKey.ANTHROPIC_API_KEY).toBe(X_API_KEY_ENDPOINT.key);
+  expect(apiKey).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+  expect(bearer.ANTHROPIC_AUTH_TOKEN).toBe(REAL_ENDPOINT.key);
+  expect(bearer).not.toHaveProperty("ANTHROPIC_API_KEY");
 });
 
 test("a turn resumes a session the home holds and starts one under the id when it does not", async () => {

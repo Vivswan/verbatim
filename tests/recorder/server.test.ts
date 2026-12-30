@@ -18,6 +18,7 @@ import type { Recorded, ScriptedTurn, SseEvent, Stamp } from "../../src/recorder
 import { DONE_TURN } from "../../src/recorder/script.ts";
 import type { Recorder } from "../../src/recorder/server.ts";
 import { anthropic } from "../../src/request/anthropic.ts";
+import type { KeyHeader } from "../../src/request/records.ts";
 import { isJsonObject, type JsonObject, losslessJson } from "../../src/shared/json.ts";
 import { fixtures, fixtureText, HARNESS, HEAD } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
@@ -129,7 +130,7 @@ const COUNT_BODY: JsonObject = {
   model: "example-model",
   messages: [{ role: "user", content: "Hello" }],
 };
-const CREDENTIALS: readonly [header: string, value: string][] = [
+const CREDENTIALS: readonly [header: KeyHeader, value: string][] = [
   ["x-api-key", "example-key"],
   ["authorization", "Bearer example-token"],
 ];
@@ -362,7 +363,7 @@ test("count_tokens records the count body parsed as sent, with no budget the wir
 });
 
 test.each(CREDENTIALS)(
-  "a %s credential is recorded as presence alone, and its value never reaches the log",
+  "a %s credential is recorded by its name alone, and its value never reaches the log",
   async (header, value) => {
     await withRecorder([FIRST], async (recorder) => {
       const headers = { "content-type": "application/json", [header]: value };
@@ -370,12 +371,25 @@ test.each(CREDENTIALS)(
       const [line] = await readLog(recorder.log);
       const log = await fs.readFile(recorder.log, "utf8");
 
-      expect(line?.authorization).toBe(true);
+      expect(line?.credentials).toEqual([header]);
       expect(line?.headers).not.toHaveProperty(header);
       expect(log).not.toContain(value);
     });
   },
 );
+
+// A harness sending both forms at once would be a finding in the fence, so both names are kept, in one order.
+test("a call carrying both credential headers records both names, neither value", async () => {
+  await withRecorder([FIRST], async (recorder) => {
+    const headers = { "content-type": "application/json", ...Object.fromEntries(CREDENTIALS) };
+    await post(recorder, "/v1/messages", BUFFERED, headers);
+    const [line] = await readLog(recorder.log);
+    const log = await fs.readFile(recorder.log, "utf8");
+
+    expect(line?.credentials).toEqual(["x-api-key", "authorization"]);
+    for (const [, value] of CREDENTIALS) expect(log).not.toContain(value);
+  });
+});
 
 // The client promises a hundred body bytes, sends nine, and drops the socket; the next call is posted once the
 // unreadable call's line has reached the log, so the two never race.
@@ -473,7 +487,7 @@ test("a header sent twice keeps both values joined, a field the Connection heade
   });
 });
 
-test("requests.jsonl keeps every call: raw body, every header but the credential and the connection's own, credential presence, the parsed Request under its head, and how it was answered", async () => {
+test("requests.jsonl keeps every call: raw body, every header but the credential and the connection's own, the credential header's name, the parsed Request under its head, and how it was answered", async () => {
   await withRecorder([FIRST, SECOND], async (recorder) => {
     await post(recorder, "/v1/messages?beta=true", STREAMING);
     await post(recorder, "/v1/messages", BUFFERED, KEPT_HEADERS);
@@ -489,7 +503,7 @@ test("requests.jsonl keeps every call: raw body, every header but the credential
         path: "/v1/messages?beta=true",
         dialect: "anthropic",
         headers: KEPT_HEADERS,
-        authorization: true,
+        credentials: ["x-api-key"],
         body: JSON.stringify(STREAMING),
         request: anthropic.parse(STREAMING, HARNESS, { query: "beta=true", headers: KEPT_HEADERS }),
         answer: "scripted",
@@ -501,7 +515,7 @@ test("requests.jsonl keeps every call: raw body, every header but the credential
         path: "/v1/messages",
         dialect: "anthropic",
         headers: KEPT_HEADERS,
-        authorization: false,
+        credentials: [],
         body: JSON.stringify(BUFFERED),
         request: anthropic.parse(BUFFERED, HARNESS, KEPT_HEAD),
         answer: "scripted",

@@ -21,8 +21,11 @@ export const EXAMPLE_SCRIPT = "harnesses/example/launch/script";
 /** The environment variable naming the endpoint's base URL, which the script appends `/v1/messages` to. */
 export const ENDPOINT_VAR = "EXAMPLE_ENDPOINT";
 
-/** The environment variable carrying the endpoint's key, which every request sends as its bearer token. */
+/** The environment variable carrying the endpoint's key, which every request sends under the header `KEY_HEADER_VAR` names. */
 export const KEY_VAR = "EXAMPLE_KEY";
+
+/** The environment variable naming the header the key goes under: `x-api-key`, or `authorization` as `Bearer <key>`. */
+export const KEY_HEADER_VAR = "EXAMPLE_KEY_HEADER";
 
 /** The environment variable carrying the endpoint's extra headers as one JSON object of lines; absent is none. */
 export const HEADERS_VAR = "EXAMPLE_HEADERS";

@@ -2,9 +2,10 @@
 // an endpoint is given, through the real harness against a real provider: the written session resumed by the
 // harness's own command with its permissions narrowed (plan mode where the harness has one, a read-only sandbox
 // for codex), then the derived request posted to the provider's route with a one-reply budget. One table per file,
-// counts and classes only; `--json` carries each failure's reason. The endpoint is a base URL, a key, and extra
-// headers on the command line, nothing read from the environment or a file; the key reaches the harness through
-// its own knob and never a line this script prints, and a line names the endpoint by its host at most.
+// counts and classes only; `--json` carries each failure's reason. The endpoint is a base URL, a key with the
+// header it goes under, and extra headers on the command line, nothing read from the environment or a file; the
+// key reaches the harness through its own knob for that header and never a line this script prints, and a line
+// names the endpoint by its host at most.
 //
 // The wiring per harness is its own command for the turn with its permissions narrowed. The endpoint reaches the
 // harness through the plug-in's launch env(), the one spelling of each harness's provider knobs, which the sandbox
@@ -15,7 +16,7 @@
 // compaction limits.
 import { validateHeaderName, validateHeaderValue } from "node:http";
 import { basename, join } from "node:path";
-import { Command, CommanderError, InvalidArgumentError } from "commander";
+import { Command, CommanderError, Option } from "commander";
 import {
   parseHarnessRef,
   type Request,
@@ -41,9 +42,10 @@ import {
 } from "../src/cli/session/verify.ts";
 import { headerLines } from "../src/harnesses/contract/launch.ts";
 import type { Endpoint, Harness, Header, Roots } from "../src/harnesses/contract/records.ts";
+import { harnessNamed } from "../src/harnesses/contract/registry.ts";
 import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
 import { DIALECTS } from "../src/request/dialects.ts";
-import { requestHeaders } from "../src/request/records.ts";
+import { KEY_HEADERS, type KeyHeader, requestHeaders } from "../src/request/records.ts";
 import { runtimeRoot } from "../src/sandbox/process/home.ts";
 import { firstLine, runCollected } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
@@ -63,11 +65,15 @@ const POST_MS = 60_000;
 const FIELD_TEMP_PREFIX = "verbatim-field-";
 const KEY_MASK = "<api-key>";
 const URL_MASK = "<base-url>";
+// The form the key goes in when --key-header says nothing: the bearer token, which every harness has a knob for.
+const DEFAULT_KEY_HEADER: KeyHeader = "authorization";
 
 // The headers the script sends by their owner, so a --header naming one is refused rather than folded in: the key's,
 // and the two every derived request carries as the harness measured them.
 const OWNED_HEADERS: Readonly<Record<string, string>> = {
-  authorization: "--api-key's (sent as Bearer)",
+  ...Object.fromEntries(
+    KEY_HEADERS.map((name) => [name, "--api-key's (--key-header picks the header)"]),
+  ),
   "content-type": "the request's",
   "anthropic-version": "the request's",
 };
@@ -252,50 +258,50 @@ function write(stream: "stdout" | "stderr", text: string): void {
   );
 }
 
-// One line per diagnostic whatever it quotes: commander echoes a malformed header as given, line breaks included,
-// and a harness's stderr passes whole.
+// One line per diagnostic whatever it quotes: commander echoes a rejected option argument as given, line breaks
+// included, and a harness's stderr passes whole.
 function oneLine(text: string): string {
   return `${text.trimEnd().replaceAll(/\s*(?:\r\n|\r|\n)\s*/g, " ")}\n`;
 }
 
-// A header as `Name: value`, held to what HTTP admits by node's own validators and off the script's own names,
-// collected in order.
-function headerOf(text: string, previous: readonly Header[]): Header[] {
-  const at = text.indexOf(":");
-  if (at <= 0) throw new InvalidArgumentError("a header is 'Name: value'");
-
-  const name = text.slice(0, at).trim();
-  const value = text.slice(at + 1).trim();
-  try {
-    validateHeaderName(name);
-    validateHeaderValue(name, value);
-  } catch (error) {
-    throw new InvalidArgumentError(messageOf(error));
-  }
-  const owner = ownValue(OWNED_HEADERS, name.toLowerCase());
-  if (typeof owner === "string") {
-    throw new InvalidArgumentError(`${name} is ${owner}, not a --header`);
-  }
-
-  return [...previous, [name, value]];
+// The --header lines as given, in order; a line is judged by headersOf and never refused through commander, whose
+// diagnostic would echo the whole argument, a key the line carried included.
+function collectHeader(text: string, previous: readonly string[]): string[] {
+  return [...previous, text];
 }
 
-// The pair rule and the URL's shape, settled before anything runs: both flags or neither; an absolute http or
-// https URL carrying no credentials, no query, and no fragment, its path short of the route the harness appends.
-function endpointOf(flags: Flags): Endpoint | undefined {
-  const { baseUrl, apiKey } = flags;
-  if (baseUrl === undefined && apiKey === undefined) {
-    if (flags.header.length > 0) usage("--header goes with --base-url and --api-key");
+// Each line as `Name: value`, held to what HTTP admits by node's own validators and off the script's own names. A
+// refusal quotes nothing of a line until its name is an HTTP token, since a malformed line may carry a key
+// anywhere ("Authorization Bearer <key>\nX: 1" makes the whole first line the name); after that it names the
+// header at most, as node's value message does.
+function headersOf(lines: readonly string[]): Header[] {
+  return lines.map((text, index): Header => {
+    const position = `--header line ${index + 1}`;
+    const at = text.indexOf(":");
+    if (at <= 0) usage(`${position}: a header is 'Name: value'`);
 
-    return undefined;
-  }
-  if (baseUrl === undefined || apiKey === undefined) {
-    usage(
-      "--base-url and --api-key go together: both for the real-provider step, neither without it",
-    );
-  }
+    const name = text.slice(0, at).trim();
+    const value = text.slice(at + 1).trim();
+    try {
+      validateHeaderName(name);
+    } catch {
+      usage(`${position}: a header is 'Name: value', the name an HTTP token`);
+    }
+    try {
+      validateHeaderValue(name, value);
+    } catch (error) {
+      usage(`${position} (${name}): ${messageOf(error)}`);
+    }
+    const owner = ownValue(OWNED_HEADERS, name.toLowerCase());
+    if (typeof owner === "string") usage(`${name} is ${owner}, not a --header`);
 
-  if (apiKey === "") usage("--api-key is empty");
+    return [name, value];
+  });
+}
+
+// The URL's shape, settled before anything runs: an absolute http or https URL carrying no credentials, no query,
+// and no fragment, its path short of the route the harness appends; given back without its trailing slashes.
+function baseUrlOf(baseUrl: string): string {
   if (baseUrl.includes("?") || baseUrl.includes("#")) {
     usage("--base-url takes no query or fragment; the harness appends its route to the path");
   }
@@ -319,7 +325,40 @@ function endpointOf(flags: Flags): Endpoint | undefined {
     );
   }
 
-  return { url: baseUrl.replace(/\/+$/, ""), key: apiKey, headers: flags.header };
+  return baseUrl.replace(/\/+$/, "");
+}
+
+// The pair rule, settled before anything runs: both flags or neither, and the flags that ride with them only with them.
+function endpointOf(flags: Flags): Endpoint | undefined {
+  const { baseUrl, apiKey } = flags;
+  if (baseUrl === undefined && apiKey === undefined) {
+    if (flags.header.length > 0) usage("--header goes with --base-url and --api-key");
+    if (flags.keyHeader !== undefined) usage("--key-header goes with --base-url and --api-key");
+
+    return undefined;
+  }
+  if (baseUrl === undefined || apiKey === undefined) {
+    usage(
+      "--base-url and --api-key go together: both for the real-provider step, neither without it",
+    );
+  }
+  if (apiKey === "") usage("--api-key is empty");
+
+  return {
+    url: baseUrlOf(baseUrl),
+    key: apiKey,
+    keyHeader: flags.keyHeader ?? DEFAULT_KEY_HEADER,
+    headers: headersOf(flags.header),
+  };
+}
+
+// A form the plug-in spells no knob for is refused before anything is laid or a binary looked for, so the harness
+// never sends one form while the post sends another.
+function keyHeaderRefusal(plugin: Harness, endpoint: Endpoint): string | undefined {
+  const spelled = plugin.launch.keyHeaders;
+  if (spelled.includes(endpoint.keyHeader)) return undefined;
+
+  return `the ${plugin.name} plug-in sends the key as ${spelled.join(" or ")} alone; --key-header ${endpoint.keyHeader} cannot be sent`;
 }
 
 // Where a harness puts its reason: the last line it printed, after any frame or trace above it.
@@ -431,8 +470,8 @@ function budgetOf(made: Request): number {
 }
 
 // The derived request, its output budget cut to one reply, rendered through the plug-in's dialect and posted where
-// the harness would post it, under its own path, query, and headers, with the key as the harness sends it; the
-// verdict is the status and, failed, the provider's error class.
+// the harness would post it, under its own path, query, and headers, with the key under the header the harness
+// sends it under; the verdict is the status and, failed, the provider's error class.
 async function shapeVerdict(
   endpoint: Endpoint,
   plugin: Harness,
@@ -446,7 +485,7 @@ async function shapeVerdict(
   });
   // The request's own headers as the derive filled them, a user's line over one of the same name, the key last
   // (`requestHeaders`); the route is the rendered path less the part the dialect's base already carries.
-  const headers = requestHeaders(rendered, endpoint.key, headerLines(endpoint));
+  const headers = requestHeaders(rendered, endpoint, headerLines(endpoint));
   const query = rendered.query === "" ? "" : `?${rendered.query}`;
   const route = rendered.path.slice(DIALECTS[dialect].base.length);
 
@@ -560,7 +599,13 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
   const broken = fileRuleBroken(files, flags);
   if (broken !== undefined) usage(broken);
 
-  const harness = await resolveHarness({ harness: parseHarnessRef(text) });
+  const ref = parseHarnessRef(text);
+  if (endpoint !== undefined) {
+    const refusal = keyHeaderRefusal(harnessNamed(ref.name), endpoint);
+    if (refusal !== undefined) usage(refusal);
+  }
+
+  const harness = await resolveHarness({ harness: ref });
   const bound = bindHarness(harness);
   const refused =
     endpoint === undefined ? undefined : WIRINGS[bound.plugin.name]?.turnRule?.(flags.turn);
@@ -614,11 +659,17 @@ function program() {
       "the provider's base URL as the harness's dialect takes it, as given: where /v1/messages hangs (Anthropic), where /responses and /chat/completions hang (OpenAI); each harness appends its route",
     )
     .option("--api-key <key>", "the provider's key, a value; it appears in no line printed")
+    .addOption(
+      new Option(
+        "--key-header <name>",
+        "the header the key goes under, as the harness sends it: x-api-key, or authorization as 'Bearer <key>' (the default)",
+      ).choices(KEY_HEADERS),
+    )
     .option(
       "--header <line>",
       "an extra request header as 'Name: value'; repeatable",
-      headerOf,
-      [] as Header[],
+      collectHeader,
+      [] as string[],
     )
     .exitOverride()
     .configureOutput({

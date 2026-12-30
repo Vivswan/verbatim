@@ -1,6 +1,7 @@
 // The endpoints every plug-in's env() test spells: the recorder's, as the sandbox passes it to a harness of each
 // dialect, and a real provider's, hand-written behind a gateway path with a key and three headers, one name twice,
-// so a knob that drops the path, the key, or a repeated name's second value shows in one assertion.
+// so a knob that drops the path, the key, or a repeated name's second value shows in one assertion; the same
+// provider taking the key as x-api-key, so a knob that sends one form under the other shows too.
 import type { Endpoint, Harness } from "../../../src/harnesses/contract/records.ts";
 import { recorderEndpoint } from "../../../src/sandbox/process/inside.ts";
 
@@ -15,9 +16,13 @@ export function recorderEndpointOf(plugin: Pick<Harness, "dialect">, model: stri
 export const REAL_ENDPOINT: Endpoint = {
   url: "https://gateway.example.com/llm",
   key: "sk-example-field-key",
+  keyHeader: "authorization",
   headers: [
     ["X-Test", "1"],
     ["anthropic-beta", "feature-one"],
     ["anthropic-beta", "feature-two"],
   ],
 };
+
+/** The same provider taking the key as `x-api-key`, Anthropic's own header; every value is an example. */
+export const X_API_KEY_ENDPOINT: Endpoint = { ...REAL_ENDPOINT, keyHeader: "x-api-key" };

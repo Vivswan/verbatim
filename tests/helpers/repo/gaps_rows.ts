@@ -356,7 +356,7 @@ function settledRowIn(markdown: string, harness: string, kind: string): SettledR
  *
  * @throws {Error} the page has no section for the harness, or its settled list has no such row, or two
  */
-function settledRowOf(markdown: string, harness: string, kind: string): Row {
+export function settledRowOf(markdown: string, harness: string, kind: string): Row {
   const found = settledRowIn(markdown, harness, kind);
   if (found.failure !== undefined) throw new Error(found.failure);
 

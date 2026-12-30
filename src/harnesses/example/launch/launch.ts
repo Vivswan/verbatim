@@ -6,6 +6,7 @@
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { identity } from "es-toolkit";
+import { KEY_HEADERS } from "../../../request/records.ts";
 import {
   driveLines,
   findShippedScript,
@@ -29,6 +30,7 @@ import {
   EXAMPLE_SCRIPT,
   EXAMPLE_VERSION,
   HEADERS_VAR,
+  KEY_HEADER_VAR,
   KEY_VAR,
   MODEL_VAR,
 } from "../harness/records.ts";
@@ -114,6 +116,7 @@ async function env(input: EnvInput): Promise<Record<string, string>> {
     [ENDPOINT_VAR]: providerBase(endpoint.url, input.model),
     [MODEL_VAR]: input.model,
     [KEY_VAR]: endpoint.key,
+    [KEY_HEADER_VAR]: endpoint.keyHeader,
     ...headerVariable(endpoint, HEADERS_VAR, headerJson),
   };
 }
@@ -173,4 +176,5 @@ export const launch: Launch = {
   compact,
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
   probeWindow: undefined,
+  keyHeaders: KEY_HEADERS,
 };

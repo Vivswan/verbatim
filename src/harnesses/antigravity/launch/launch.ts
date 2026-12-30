@@ -1,7 +1,8 @@
 // How agy is started: found on PATH or fetched from the vendor's release manifest into the directory given (the
 // download's digest checked, then its archive unpacked from memory), its home left empty, pointed at its endpoint
-// through its gateway variables (the URL, the key, and the headers as one JSON object) with its updater off and
-// HOME at its one home, resumed headless, and compacted by the `/compact` turn.
+// through its gateway variables (the URL, the key, which the gateway sends as a bearer token alone, and the headers
+// as one JSON object) with its updater off and HOME at its one home, resumed headless, and compacted by the
+// `/compact` turn.
 //
 // agy refuses to resume an id it never saw, so a session the home lacks is first written empty under that id. The
 // installer takes no version pin, so `latest` is the version the manifest names and `fetch` serves only that one,
@@ -17,7 +18,7 @@ import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
 import { UnservedVersionError } from "../../../shared/error.ts";
 import { EXECUTABLE_MODE } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { headerJson, headerVariable, versionRun } from "../../contract/launch.ts";
+import { bearerKey, headerJson, headerVariable, versionRun } from "../../contract/launch.ts";
 import type {
   Binary,
   CompactInput,
@@ -26,7 +27,13 @@ import type {
   ResumeInput,
 } from "../../contract/records.ts";
 import { unlimited } from "../../contract/records.ts";
-import { COMPACT_TURN, homeOf, modelIdOf, PROBE_INPUT_TOKENS } from "../harness/records.ts";
+import {
+  COMPACT_TURN,
+  HARNESS_NAME,
+  homeOf,
+  modelIdOf,
+  PROBE_INPUT_TOKENS,
+} from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 import { startConversation } from "../session/write.ts";
 
@@ -214,7 +221,7 @@ async function env(input: EnvInput): Promise<Record<string, string>> {
   return {
     HOME: homeOf(input),
     AGY_LLM_GATEWAY_URL: providerBase(endpoint.url),
-    AGY_LLM_GATEWAY_API_KEY: endpoint.key,
+    AGY_LLM_GATEWAY_API_KEY: bearerKey(HARNESS_NAME, endpoint),
     AGY_LLM_GATEWAY_WIRE_PROTOCOL: GATEWAY_WIRE_PROTOCOL,
     AGY_LLM_GATEWAY_MODELS: modelIdOf(input.model),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
@@ -280,4 +287,5 @@ export const launch: Launch = {
   compact,
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
   probeWindow: undefined,
+  keyHeaders: ["authorization"],
 };
