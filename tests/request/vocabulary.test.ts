@@ -5,11 +5,12 @@
 // body's keys against the dialect's own table, same-dialect over its fixtures and across every pair, the target's
 // parse taking the body back; and an invented key at every site kept same-dialect and listed once across.
 import { describe, expect, test } from "bun:test";
+import { deepStrictEqual } from "node:assert/strict";
 import { fieldPath } from "../../src/harnesses/contract/paths.ts";
 import { DIALECTS } from "../../src/request/dialects.ts";
 import type { DialectName } from "../../src/request/records.ts";
 import { translate } from "../../src/request/translate.ts";
-import type { JsonObject } from "../../src/shared/json.ts";
+import { type JsonObject, losslessJson } from "../../src/shared/json.ts";
 import { covered } from "../harnesses/census/record-census.ts";
 import { fixtures, HARNESS, invented, NAMES, PAIRS, pairFixture, REFUSED } from "./fixtures.ts";
 import { extraKeysOf, outside, SAME_DIALECT_ONLY } from "./vocabulary.ts";
@@ -56,7 +57,9 @@ describe.each(PAIRS)("%s to %s", (from, to) => {
     const body = DIALECTS[to].render(translated.request);
 
     expect(translated.request.dialect).toBe(to);
-    expect(body).toEqual(target);
+    // The body as the live boundary reads its bytes, so a number render spells in digits meets the target's literal;
+    // node's deepStrictEqual tells a literal from a plain object spelled like one, which bun's toEqual does not.
+    deepStrictEqual(losslessJson(JSON.stringify(body)), target);
     expect(translated.dropped).toEqual(dropped);
     expect(() => DIALECTS[to].parse(body, HARNESS)).not.toThrow();
     expect(outside(body, to)).toEqual([]);

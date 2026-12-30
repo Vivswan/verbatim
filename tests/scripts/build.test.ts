@@ -24,6 +24,7 @@ import { pathsUnder } from "../helpers/host/fs.ts";
 import { BUILD, buildPackage, PACKAGE_BUILD_CAP } from "./fixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const TSC = join(REPO_ROOT, "node_modules", ".bin", "tsc");
 const SHEBANG = "#!/usr/bin/env node\n";
 const VERSION = "0.0.0-built";
 const EXECUTABLE = 0o111;
@@ -32,6 +33,28 @@ const ANSWERS = [
   [`${EXAMPLE_SCRIPT}.js`, ["--version"], 0, `${EXAMPLE_VERSION}\n`],
   [`${SANDBOX_SCRIPTS.inside}.js`, [], 1, ""],
 ] as const;
+// A consumer of the published declarations through the exports map's types path, on the ES2025 lib with Node's
+// types alone and every declaration checked.
+const CONSUMER = [
+  'import type { JsonValue, NumberLiteral } from "../dist/types/api/index.js";',
+  "",
+  'export const literal: NumberLiteral["rawJSON"] | undefined = undefined;',
+  "export const value: JsonValue = 1;",
+  "",
+].join("\n");
+const CONSUMER_TSCONFIG = {
+  compilerOptions: {
+    strict: true,
+    noEmit: true,
+    target: "es2025",
+    lib: ["ES2025"],
+    module: "esnext",
+    moduleResolution: "bundler",
+    types: ["node"],
+    skipLibCheck: false,
+  },
+  files: ["consumer.ts"],
+};
 
 function run(
   dist: string,
@@ -73,6 +96,21 @@ test(
     for (const path of [exported.types, exported.default]) {
       expect(existsSync(join(scratch.path, path))).toBe(true);
     }
+
+    // The repository compiles against the esnext lib, so a declaration naming a type an older lib lacks (RawJSON,
+    // es2026.json's) passes here and fails every consumer on ES2025; one such consumer compiles the declarations.
+    const consumer = join(scratch.path, "consumer");
+    mkdirSync(consumer);
+    symlinkSync(join(REPO_ROOT, "node_modules"), join(scratch.path, "node_modules"));
+    writeFileSync(join(consumer, "consumer.ts"), CONSUMER);
+    writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify(CONSUMER_TSCONFIG));
+    const tsc = Bun.spawnSync([TSC, "-p", join(consumer, "tsconfig.json")], {
+      cwd: consumer,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(`${tsc.stdout}${tsc.stderr}`).toBe("");
+    expect(tsc.exitCode).toBe(0);
 
     // An entry guard inlined into another program fires at that program's import, as the driver's once did.
     for (const [script, args, code, stdout] of ANSWERS) {

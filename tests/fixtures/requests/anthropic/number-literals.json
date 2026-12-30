@@ -1,0 +1,58 @@
+{
+  "model": "example-model",
+  "max_tokens": 256,
+  "tools": [
+    {
+      "name": "read_rows",
+      "description": "Read rows of a table",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 42,
+            "maximum": 9223372036854775807
+          },
+          "ratio": {
+            "type": "number",
+            "default": 0.1234567890123456789,
+            "maximum": 0.5
+          }
+        },
+        "required": ["offset"]
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": "Read the last rows."
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_1",
+          "name": "read_rows",
+          "input": {
+            "offset": 9007199254740993,
+            "ratio": 0.1234567890123456789,
+            "count": 42,
+            "half": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_1",
+          "content": "2 rows"
+        }
+      ]
+    }
+  ]
+}

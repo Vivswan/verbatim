@@ -147,7 +147,7 @@ export type {
   ToolResultPart,
 } from "../request/records.ts";
 export type { FenceChoice } from "../sandbox/fence/select/records.ts";
-export type { JsonObject, JsonValue } from "../shared/json.ts";
+export type { JsonNumberText, JsonObject, JsonValue, NumberLiteral } from "../shared/json.ts";
 export {
   type SerializeAtifOptions,
   serializeAtif,

@@ -2,8 +2,15 @@
 // not take (the extras), a writer that puts the neutral fields over the extras, the rule for a provider spelling
 // kept for fidelity, the content and arguments spellings every provider shares, and the data URL form two
 // providers use for an inline image.
+import { isDeepStrictEqual } from "node:util";
 import { find } from "tree-visit";
-import { isJsonObject, type JsonObject, type JsonValue, parsedObject } from "../shared/json.ts";
+import {
+  isJsonObject,
+  isNumberLiteral,
+  type JsonObject,
+  type JsonValue,
+  parsedObject,
+} from "../shared/json.ts";
 import type {
   DialectName,
   Extras,
@@ -102,9 +109,15 @@ export class WireReader {
     return value;
   }
 
-  /** The number under a required key. */
+  /** The number under a required key; a literal outside the safe range is refused by its text, the field keeping no spelling. */
   number(key: string): number {
     const value = this.value(key);
+    if (isNumberLiteral(value)) {
+      throw new Error(
+        `${this.#context}: ${key} is ${value.rawJSON}, a number literal outside the safe range`,
+      );
+    }
+
     if (typeof value !== "number") throw new Error(`${this.#context}: ${key} must be a number`);
 
     return value;
@@ -343,8 +356,9 @@ export function encodes(text: string, arguments_: JsonObject): boolean {
 }
 
 /**
- * Whether two JSON values are the same, a negative zero apart from a zero; tree-visit walks the pairs from its own
- * stack, since an arguments object may nest past the engine's, and stops at the first pair of different shapes.
+ * Whether two JSON values are the same, a negative zero apart from a zero and a kept literal read by its text;
+ * tree-visit walks the pairs from its own stack, since an arguments object may nest past the engine's, and stops at
+ * the first pair of different shapes.
  */
 export function sameJson(a: JsonValue, b: JsonValue): boolean {
   const different = find<Compared>([a, b], {
@@ -365,7 +379,8 @@ function pairsOf(compared: Compared): Compared[] {
 }
 
 // The pairs of children two JSON values of one shape hold, or none where the shapes differ: lists by index, objects
-// by key, scalars by identity (so a negative zero is no zero) with no children.
+// by key, and the leaves (a scalar, a kept literal) with no children where node's deep-strict equality holds (a
+// scalar by Object.is, so a negative zero is no zero; a literal by its text, two readings being distinct objects).
 function sameShape(left: JsonValue, right: JsonValue): [JsonValue, JsonValue][] | undefined {
   if (Array.isArray(left) && Array.isArray(right)) {
     return left.length === right.length
@@ -387,7 +402,7 @@ function sameShape(left: JsonValue, right: JsonValue): [JsonValue, JsonValue][] 
     return undefined;
   }
 
-  return Object.is(left, right) ? [] : undefined;
+  return isDeepStrictEqual(left, right) ? [] : undefined;
 }
 
 /**

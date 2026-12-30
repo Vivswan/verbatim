@@ -23,8 +23,8 @@ import type {
 import { DONE_TURN } from "../../src/recorder/script.ts";
 import type { Recorder } from "../../src/recorder/server.ts";
 import { anthropic } from "../../src/request/anthropic.ts";
-import type { JsonObject } from "../../src/shared/json.ts";
-import { fixtures, HARNESS } from "../request/fixtures.ts";
+import { isJsonObject, type JsonObject, losslessJson } from "../../src/shared/json.ts";
+import { fixtures, fixtureText, HARNESS } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
 
 // The overlap test watches bodies arrive and holds the recorder's first append back, so the two module mocks
@@ -461,6 +461,27 @@ test("requests.jsonl keeps every call: raw body, kept headers, credential presen
         streamed: false,
       },
     ]);
+  });
+});
+
+// The log line is read back with the lossless reader, since JSON.parse would round the very literal it checks.
+test("a body's number literal the double would round is parsed as sent, so the logged request spells it as the body does", async () => {
+  await withRecorder([FIRST], async (recorder) => {
+    const text = fixtureText("anthropic", "number-literals");
+    const response = await fetch(`${recorder.url}/v1/messages`, {
+      method: "POST",
+      headers: HEADERS,
+      body: text,
+    });
+    const [line = ""] = (await fs.readFile(recorder.log, "utf8")).trimEnd().split("\n");
+    const recorded = losslessJson(line);
+    if (!isJsonObject(recorded)) throw new Error("the log line is an object");
+
+    expect(response.status).toBe(200);
+    expect(recorded.body).toBe(text);
+    expect(JSON.stringify(recorded.request)).toContain(
+      '"offset":9007199254740993,"ratio":0.1234567890123456789',
+    );
   });
 });
 

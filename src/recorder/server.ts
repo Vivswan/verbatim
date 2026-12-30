@@ -18,7 +18,7 @@ import { text } from "node:stream/consumers";
 import { parseCount } from "../request/anthropic.ts";
 import type { DialectName, HarnessId, Request } from "../request/records.ts";
 import { messageOf } from "../shared/error.ts";
-import type { JsonObject } from "../shared/json.ts";
+import { type JsonObject, losslessJson } from "../shared/json.ts";
 import { anthropicVoice, countTokens } from "./anthropic.ts";
 import { appendRecord, LOG_FILE } from "./log.ts";
 import { openaiChatVoice } from "./openai-chat.ts";
@@ -146,7 +146,7 @@ function sse(events: readonly SseEvent[]): Reply {
 
 function parse(body: string, route: Route, harness: HarnessId): Request | Error {
   try {
-    return route.parse(JSON.parse(body), harness);
+    return route.parse(losslessJson(body), harness);
   } catch (error) {
     return asError(error);
   }

@@ -3,8 +3,10 @@
 // through instead of refused shows here before the recorder's live-vs-derived diff does.
 import { describe, expect, test } from "bun:test";
 import { getInUnsafe } from "@thi.ng/paths";
+import { parse as losslessParse, stringify as losslessStringify } from "lossless-json";
+import { findAll } from "tree-visit";
 import { anthropic, parseCount } from "../../src/request/anthropic.ts";
-import { DIALECTS } from "../../src/request/dialects.ts";
+import { DIALECTS, reparsed } from "../../src/request/dialects.ts";
 import { openaiChat } from "../../src/request/openai-chat.ts";
 import { openaiResponses } from "../../src/request/openai-responses.ts";
 import type {
@@ -16,8 +18,21 @@ import type {
   Role,
   WireSite,
 } from "../../src/request/records.ts";
-import { isJsonObject, type JsonObject } from "../../src/shared/json.ts";
-import { fixtures, HARNESS, neutralFixture, neutralForm, withoutOrigins } from "./fixtures.ts";
+import {
+  childrenOf,
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+  losslessJson,
+} from "../../src/shared/json.ts";
+import {
+  fixtures,
+  fixtureText,
+  HARNESS,
+  neutralFixture,
+  neutralForm,
+  withoutOrigins,
+} from "./fixtures.ts";
 
 const READ_FILE_SCHEMA = { type: "object" };
 const COUNT_BODY: JsonObject = {
@@ -279,6 +294,20 @@ function singleMessage(dialect: DialectName, role: Role, parts: readonly Part[])
   return { harness: HARNESS, dialect, model: "m", messages: [{ role, parts }], params: {} };
 }
 
+// The text with its whitespace out and every number as written: lossless-json reads and writes the digits
+// themselves, so it is the control the platform's reader is held to.
+function minified(text: string): string {
+  return losslessStringify(losslessParse(text)) ?? "";
+}
+
+// Every leaf a body holds as a plain number; a literal kept as its text is no number and is not among them.
+function plainNumbers(body: JsonObject): JsonValue[] {
+  return findAll<JsonValue>(body, {
+    getChildren: childrenOf,
+    predicate: (node) => typeof node === "number",
+  });
+}
+
 describe.each(SUITES)("%s", (name, suite) => {
   const { dialect } = suite;
   const wires = fixtures(name);
@@ -346,7 +375,35 @@ describe.each(SUITES)("%s", (name, suite) => {
       expect(() => dialect.parse(body, HARNESS)).toThrow();
     },
   );
+
+  // JSON.parse alone rounds 9223372036854775807 to 9223372036854776000 and 0.1234567890123456789 to
+  // 0.12345678901234568 before a parser sees them, so a body carrying either rendered changed. The body is read
+  // through reparsed, the boundary a logged body crosses, so a plain parse there shows here.
+  test("a body's numbers spelled outside the safe range come back byte for byte, while 42 and 0.5 stay plain numbers", () => {
+    const text = fixtureText(name, "number-literals");
+    const logged: Request = { harness: HARNESS, dialect: name, model: "m", params: {} };
+    const body = dialect.render(reparsed(logged, text));
+    const numbers = plainNumbers(body);
+
+    expect(JSON.stringify(body)).toBe(minified(text));
+    expect(numbers).toEqual(expect.arrayContaining([42, 0.5]));
+    expect(numbers).not.toContain(9223372036854776000);
+    expect(numbers).not.toContain(0.12345678901234568);
+  });
 });
+
+test.each([
+  ["anthropic", "max_tokens"],
+  ["openai-responses", "max_output_tokens"],
+  ["openai-chat", "temperature"],
+] as const)(
+  "%s: a %s spelled as a literal the double would round is refused by its text, the field keeping no spelling",
+  (name, key) => {
+    const body = { ...SUITE_BODIES[name].empty, [key]: losslessJson("0.1234567890123456789") };
+
+    expect(() => DIALECTS[name].parse(body, HARNESS)).toThrow(`${key} is 0.1234567890123456789`);
+  },
+);
 
 test("chat: a reasoning part has no spelling and is left out of the assistant message, nothing else moves", () => {
   const request: Request = {

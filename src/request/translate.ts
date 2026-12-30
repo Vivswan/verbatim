@@ -11,7 +11,7 @@ import { visit } from "tree-visit";
 import type { Mutable } from "../atif/document/util.ts";
 import { fieldPath } from "../harnesses/contract/paths.ts";
 import { refuseField, refuseKeys, type UnsupportedField } from "../harnesses/contract/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts";
+import { childrenOf, isJsonObject, type JsonObject, type JsonValue } from "../shared/json.ts";
 import { spellsBlockText } from "./openai-chat.ts";
 import type {
   DialectName,
@@ -559,12 +559,6 @@ function lossyNumbers(value: JsonValue): string[] {
   });
 
   return found;
-}
-
-function childrenOf(value: JsonValue): JsonValue[] {
-  if (Array.isArray(value)) return [...value];
-
-  return isJsonObject(value) ? Object.values(value) : [];
 }
 
 /**

@@ -1,0 +1,44 @@
+{
+  "model": "example-model",
+  "max_output_tokens": 256,
+  "tools": [
+    {
+      "type": "function",
+      "name": "read_rows",
+      "description": "Read rows of a table",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 42,
+            "maximum": 9223372036854775807
+          },
+          "ratio": {
+            "type": "number",
+            "default": 0.1234567890123456789,
+            "maximum": 0.5
+          }
+        },
+        "required": ["offset"]
+      }
+    }
+  ],
+  "input": [
+    {
+      "role": "user",
+      "content": "Read the last rows."
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_1",
+      "name": "read_rows",
+      "arguments": "{\"offset\": 42, \"ratio\": 0.5}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_1",
+      "output": "2 rows"
+    }
+  ]
+}

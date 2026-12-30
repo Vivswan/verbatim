@@ -1,9 +1,21 @@
-// The probe's placement substitution, the slot marker, and the slot filler each walked a wire body's string leaves
-// their own way, and the marker's refusal printed the leaf's path its own way. One walk hands every string leaf with
+// The shared JSON module against what the platform and its libraries fix from outside. The one walk over a value's
+// string leaves: the probe's placement substitution, the slot marker, and the slot filler each walked a wire body
+// their own way, and the marker's refusal printed the leaf's path its own way; one walk hands every string leaf with
 // its keys from the root, keeps a list, an object, its key order, and an own key named __proto__ (a provider body
-// may carry one), and leaves every other leaf as it is.
+// may carry one), and leaves every other leaf as it is. The lossless reader: JSON.parse rounds 9007199254740993 to
+// 9007199254740992 and 0.1234567890123456789 to 0.12345678901234568 before any reader sees them, so a wire body
+// carrying either rendered changed; which spellings the double holds is lossless-json's judgement, pinned per
+// spelling so a change in its reading, or in the platform's source text and raw JSON, shows here.
 import { expect, test } from "bun:test";
-import { type JsonKeys, type JsonValue, mapStrings, stringLeaves } from "../../src/shared/json.ts";
+import {
+  isJsonObject,
+  isNumberLiteral,
+  type JsonKeys,
+  type JsonValue,
+  losslessJson,
+  mapStrings,
+  stringLeaves,
+} from "../../src/shared/json.ts";
 
 const VALUE = JSON.parse(
   '{"a":["x",{"b":"y","n":1,"z":null,"__proto__":"p"}],"c":"","d":{},"e":[]}',
@@ -31,4 +43,72 @@ test("mapStrings hands each string leaf with its keys in walk order, keeps the s
   expect(stringLeaves(VALUE)).toEqual(["x", "y", "p", ""]);
   expect(mapStrings("bare", (text) => `${text}!`)).toBe("bare!");
   expect(stringLeaves(7)).toEqual([]);
+});
+
+// Each spelling with what the reader makes of it: kept as written, or the plain number as JSON.stringify spells it.
+const SPELLINGS: readonly [spelling: string, read: "kept" | string][] = [
+  ["42", "42"],
+  ["0.5", "0.5"],
+  ["-1.5", "-1.5"],
+  ["1.0", "1"],
+  ["1.50", "1.5"],
+  ["1e2", "100"],
+  ["0.30000000000000004", "0.30000000000000004"],
+  ["9007199254740993", "kept"],
+  ["9223372036854775807", "kept"],
+  ["100000000000000000000", "kept"],
+  ["0.1234567890123456789", "kept"],
+  ["1.000000000000000000001", "kept"],
+  ["-0", "kept"],
+  ["-0.0", "kept"],
+  ["1e400", "kept"],
+  ["1e-400", "kept"],
+];
+
+test.each(SPELLINGS)("%s reads as %s", (spelling, read) => {
+  const value = losslessJson(`{"n": ${spelling}}`);
+  if (!isJsonObject(value)) throw new Error("the text is an object");
+
+  expect(isNumberLiteral(value.n)).toBe(read === "kept");
+  expect(JSON.stringify(value)).toBe(`{"n":${read === "kept" ? spelling : read}}`);
+});
+
+test("a kept literal is a leaf to the one object check, an object whose key is named rawJSON stays an object, and raw JSON that is no number is no literal", () => {
+  const value = losslessJson('{"n": 9007199254740993, "o": {"rawJSON": "9007199254740993"}}');
+  if (!isJsonObject(value)) throw new Error("the text is an object");
+
+  expect([isJsonObject(value.n), isNumberLiteral(value.n)]).toEqual([false, true]);
+  expect([isJsonObject(value.o), isNumberLiteral(value.o)]).toEqual([true, false]);
+  expect(isNumberLiteral(JSON.rawJSON("true"))).toBe(false);
+});
+
+function nested(depth: number): string {
+  return `${"[".repeat(depth)}9007199254740993${"]".repeat(depth)}`;
+}
+
+// The limit sits under the engines' reviver limits (node about two thousand levels, bun 4500), so the same bodies
+// are refused on each; 100000 levels pass both limits, and the refusal still names the depth and the limit. An
+// empty innermost container counts as a level like a filled one.
+test("a body nested past 1000 levels is refused by its depth and the limit, one at the limit parses, and one past the engine's own limit is refused the same way", () => {
+  expect(() => losslessJson(nested(1001))).toThrow(
+    "the body nests 1001 levels deep, past the 1000 levels the reader follows",
+  );
+  expect(() => losslessJson(`${"[".repeat(1001)}${"]".repeat(1001)}`)).toThrow(
+    "the body nests 1001 levels deep",
+  );
+  expect(JSON.stringify(losslessJson(nested(1000)))).toBe(nested(1000));
+  expect(() => losslessJson(nested(100_000))).toThrow(
+    "the body nests 100000 levels deep, past the 1000 levels the reader follows",
+  );
+  // bun's engine refuses the deep subtree while parsing, and the plain parse then keeps the shadowing key alone.
+  expect(() => losslessJson(`{"a": ${nested(100_000)}, "a": 1}`)).toThrow(
+    "the body nests deeper than the engine reads, past the 1000 levels the reader follows",
+  );
+});
+
+test("an own __proto__ key survives the reader as an own key, the prototype untouched", () => {
+  const value = losslessJson('{"__proto__": {"polluted": true}, "n": 1e400}');
+
+  expect(Object.hasOwn(value as object, "__proto__")).toBe(true);
+  expect(Object.getPrototypeOf(value)).toBe(Object.prototype);
 });

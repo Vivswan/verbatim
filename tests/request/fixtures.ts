@@ -14,7 +14,7 @@ import type {
   Tool,
 } from "../../src/request/records.ts";
 import { compact } from "../../src/request/util.ts";
-import type { JsonObject } from "../../src/shared/json.ts";
+import { isJsonObject, type JsonObject, losslessJson } from "../../src/shared/json.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "fixtures", "requests");
 const TRANSLATE_ROOT = join(ROOT, "translate");
@@ -25,8 +25,18 @@ export const HARNESS: HarnessId = { name: "example-harness", version: "1.0.0" };
 /** One hand-authored wire body, named by its file. */
 export type Fixture = readonly [name: string, wire: JsonObject];
 
+// A fixture is a wire body, so it is read as the live boundary reads one: a number the double would round stays
+// its literal.
 function readJson(file: string): JsonObject {
-  return JSON.parse(readFileSync(file, "utf8"));
+  const value = losslessJson(readFileSync(file, "utf8"));
+  if (!isJsonObject(value)) throw new Error(`${file}: a fixture is a JSON object`);
+
+  return value;
+}
+
+/** One hand-authored wire body as its text, byte for byte. */
+export function fixtureText(dialect: string, scenario: string): string {
+  return readFileSync(join(ROOT, dialect, `${scenario}.json`), "utf8");
 }
 
 /** Every wire body under the dialect's fixture folder, by file name. */
