@@ -33,6 +33,7 @@ import {
   type EventSequenceRow,
   HARNESS_NAME,
   INLINE_PART,
+  MEDIA_PREFIX,
   MEDIA_REF,
   MESSAGES_USAGE,
   type MessageRow,
@@ -41,7 +42,6 @@ import {
   OPENCODE_VERSION,
   type PartRow,
   type ProjectRow,
-  RESOLVED_DIGEST,
   type SessionRow,
   switchesWithinModel,
   type TextPartData,
@@ -124,15 +124,14 @@ interface Attachment {
 function fileBytes(file: UserFile, store: StoreReader): Uint8Array {
   if ("data" in file) return new Uint8Array(Buffer.from(file.data, "base64"));
 
-  const hash = MEDIA_REF.exec(file.uri)?.groups?.hash;
   const label = file.name ?? file.mime;
-  if (hash === undefined) {
+  if (!MEDIA_REF.test(file.uri)) {
     throw new Error(
       `attachment ${label} carries neither inline bytes nor a media reference; this plug-in has no shape for it`,
     );
   }
 
-  const path = store.blobFile(hash);
+  const path = store.blobFile(file.uri.slice(MEDIA_PREFIX.length));
   if (!isPresent(path)) {
     throw new Error(
       `attachment ${label} is the media reference ${file.uri}, and the store holds no blob file at ${path} for it; this plug-in reads a reference only beside its blob`,
@@ -143,9 +142,8 @@ function fileBytes(file: UserFile, store: StoreReader): Uint8Array {
 }
 
 // An attachment as the media part its mime makes it, and the record the reader keeps for it: the row's entry in
-// its key order with the bytes' digest in the bytes' place (the blob holds them), or beside a media reference the
-// digest of the bytes it resolved, so the writer puts the entry back as it was and tells this attachment from
-// another by its bytes, mime, and name, the reference dropped or not.
+// its key order with the bytes' digest under `data` (the blob holds the bytes), so the writer puts the entry back
+// as it was and tells this attachment from another by its bytes, mime, and name, the reference dropped or not.
 function attachmentOf(
   file: UserFile,
   blobs: Map<Sha256Urn, Uint8Array>,
@@ -154,10 +152,7 @@ function attachmentOf(
   const bytes = fileBytes(file, store);
   const digest = sha256Urn(bytes);
   blobs.set(digest, bytes);
-  const record = Object.fromEntries(
-    Object.entries(file).map(([key, value]) => (key === "data" ? [key, digest] : [key, value])),
-  );
-  if ("uri" in file) record[RESOLVED_DIGEST] = digest;
+  const record: JsonObject = { ...file, data: digest };
 
   return {
     part: {

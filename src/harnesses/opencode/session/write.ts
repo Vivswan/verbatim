@@ -13,7 +13,7 @@
 // every depth and only what changed is rendered anew. A message is unchanged only when its parts are the ones its
 // rows had, in their order. Each own key rides only while the value it is bound to is the one the record read: an
 // attachment's description, mention, and source with its bytes, mime, and name; a text part's native data with
-// its text; a call's native data, executed flag, and state metadata with the call (its id, tool, status, input,
+// its text (the walk names it beside an edited text); a call's native data, executed flag, and state metadata with the call (its id, tool, status, input,
 // result, error, and times as read; an input that differs is a changed call); an assistant row's credential,
 // native data, snapshot, and retry with the response as read (its model, finish, error, usage, and parts), its
 // stream marks with its start, and the model's variant with the model; a compaction's credential and native data
@@ -41,7 +41,7 @@ import type {
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject, withoutKeys } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
   refusalOf,
@@ -52,12 +52,11 @@ import {
 } from "../../contract/records.ts";
 import {
   attachmentBytes,
-  attachmentIdentity,
+  attachmentPlacements,
   compactionOutcome,
   DATABASE_SIDECARS,
   HARNESS_NAME,
   INLINE_PART,
-  isAttachment,
   MESSAGE_ID_PREFIX,
   MESSAGES_USAGE,
   type MessageRow,
@@ -70,8 +69,6 @@ import {
   type ProjectRow,
   partIdentityOf,
   partPlacements,
-  RESOLVED_DIGEST,
-  recordedFileDigest,
   recordedIdOf,
   recordedUsageOf,
   refusal,
@@ -104,13 +101,13 @@ const RAW_FINISH: ReadonlyMap<string, string> = new Map([
 ]);
 // The keys a record carries beside a row's data: a message row's identity, its part count, and its trailing idle
 // rows; a part row's identity, or the index of an item the message row held inline.
-const MESSAGE_KEYS = new Set(["id", "seq", "time_created", "time_updated", "parts", "idle"]);
-const PART_KEYS = new Set(["ordinal", "time_created", "time_updated", INLINE_PART]);
+const MESSAGE_KEYS = ["id", "seq", "time_created", "time_updated", "parts", "idle"] as const;
+const PART_KEYS = ["ordinal", "time_created", "time_updated", INLINE_PART] as const;
 // The keys the writer owns on each row kind, the rest being the row's own that ride along as read.
 const TOOL_KEYS = ["type", "id", "name", "executed", "state", "time"];
 const TEXT_KEYS = ["type", "text"];
 const USER_KEYS = ["time", "text", "files"];
-const FILE_KEYS = ["data", "uri", RESOLVED_DIGEST, "mime", "name"];
+const FILE_KEYS = ["data", "uri", "mime", "name"];
 const ASSISTANT_KEYS = [
   "time",
   "agent",
@@ -136,9 +133,10 @@ const COMPACTION_KEYS = [
   "tokens",
 ];
 // The own keys bound to the response as read on an assistant row, and to the summary on a completed compaction.
-const ASSISTANT_BOUND = new Set(["credentialID", "native", "snapshot", "retry"]);
-const COMPACTION_BOUND = new Set(["credentialID", "native"]);
-// The session columns the store binds to nothing, which ride on any edit as the record read them.
+const ASSISTANT_BOUND = ["credentialID", "native", "snapshot", "retry"] as const;
+const COMPACTION_BOUND = ["credentialID", "native"] as const;
+// The session columns the store binds to nothing, which ride on any edit as the record read them
+// (recordedColumn); the exemplar's values fill a document from elsewhere.
 const SESSION_PASSTHROUGH = [
   "workspace_id",
   "fork_session_id",
@@ -175,6 +173,12 @@ export type ExemplarKind =
   | "message.idle"
   | "part.text"
   | "part.tool";
+
+/** A message row's two time columns. */
+interface RowTimes {
+  readonly created: number;
+  readonly updated: number;
+}
 
 // The rows one step adds to its session: its message row, the idle rows after it, and its part rows.
 interface Rows {
@@ -234,16 +238,12 @@ function rawFinishOf(finish: string | undefined): string | undefined {
   return finish === undefined ? undefined : (RAW_FINISH.get(finish) ?? finish);
 }
 
-function without(record: JsonObject, keys: ReadonlySet<string>): JsonObject {
-  return Object.fromEntries(Object.entries(record).filter(([key]) => !keys.has(key)));
-}
-
 function rowFields(record: JsonObject): JsonObject {
-  return without(record, MESSAGE_KEYS);
+  return withoutKeys(record, MESSAGE_KEYS);
 }
 
 function partFields(record: JsonObject): JsonObject {
-  return without(record, PART_KEYS);
+  return withoutKeys(record, PART_KEYS);
 }
 
 // An object the store held, written over as read: the writer's value takes each stored key's place, and one equal
@@ -288,6 +288,18 @@ function rowData(
   return Object.fromEntries([...rendered, ...own]);
 }
 
+// A column the store binds to nothing, as the record read it, a null included where 2.6.7 declares the column
+// nullable; the exemplar's value where the record has no such key, and null where neither has one.
+function recordedColumn<T extends string | number | null>(
+  kept: JsonObject,
+  exemplar: JsonObject,
+  column: string,
+): T | null {
+  if (Object.hasOwn(kept, column)) return kept[column] as T | null;
+
+  return (exemplar[column] ?? null) as T | null;
+}
+
 function exemplarOf(profile: Profile, kind: ExemplarKind): JsonObject {
   const found = profile.exemplars[kind];
   if (found === undefined) {
@@ -325,11 +337,6 @@ function attachment(
   };
 
   return overStored(kept ?? {}, fresh, FILE_KEYS);
-}
-
-// The identity of an attachment as the reader recorded it, by the digest its record names.
-function recordedAttachmentIdentity(kept: JsonObject): string {
-  return attachmentIdentity(recordedFileDigest(kept), kept.mime, kept.name);
 }
 
 // The call's status from its outcome; an unanswered call keeps the unfinished state it was read in, the one the
@@ -535,11 +542,9 @@ function partData(
   where: string,
 ): Record<string, unknown> {
   if (part.type === "text") {
-    // The record's own keys (its native replay data) describe the text it read, so they ride on that text alone.
-    const stored = partFields(partIdentityOf(part));
-
+    // The walk named the record's native data beside an edited text, so the record is written over as read.
     return overStored(
-      stored.text === part.text ? stored : {},
+      partFields(partIdentityOf(part)),
       { type: "text", text: part.text },
       TEXT_KEYS,
     );
@@ -613,32 +618,48 @@ function partRows(
   return rows;
 }
 
-// A message row: the id and sequence from the record when it has them, the times from the step's own.
+// A step's row's time columns as read while the step names a start that is the instant its data read (2.6.7
+// writes the creation column as the data's instant on insert and on both creation rewrites, and a fork copies
+// it; projector.ts); an edited or absent start moves the creation and floors the update at it, as a part row's does.
+function stepTimes(record: JsonObject, start: Timestamp | undefined, created: number): RowTimes {
+  const marks = isJsonObject(record.time) ? record.time : {};
+  const column = record.time_created;
+  const updated = typeof record.time_updated === "number" ? record.time_updated : undefined;
+  if (typeof column === "number" && start !== undefined && marks.created === created) {
+    return { created: column, updated: updated ?? column };
+  }
+
+  return { created, updated: Math.max(updated ?? created, created) };
+}
+
+// An idle row's time columns as read; the record schema requires both of an idle entry.
+function idleTimes(record: JsonObject): RowTimes {
+  return { created: record.time_created as number, updated: record.time_updated as number };
+}
+
+// A message row: the id and the sequence from the record where it has them, the times as the caller settled them.
 function messageRow(
   record: JsonObject,
   sessionId: string,
   type: MessageType,
   data: Record<string, unknown>,
-  created: number,
+  times: RowTimes,
   sequence: Sequence,
 ): MessageRow {
-  const id = recordedIdOf(record) ?? mintId(MESSAGE_ID_PREFIX, created);
-  const updated = typeof record.time_updated === "number" ? record.time_updated : created;
-
   return {
-    id,
+    id: recordedIdOf(record) ?? mintId(MESSAGE_ID_PREFIX, times.created),
     session_id: sessionId,
     type,
     seq: sequence.next(record.seq),
-    time_created: created,
-    time_updated: Math.max(updated, created),
+    time_created: times.created,
+    time_updated: times.updated,
     data: JSON.stringify(data),
   };
 }
 
-// A user row's data over the row's: the attachments in the step's order, each over the record the reader kept
-// for the same bytes, mime, and name (a deleted neighbour's never stands in), and the `files` list only where the
-// step has some or the row had one (2.6.7 has it optional).
+// A user row's data over the row's: the attachments in the step's order, each over the record it takes
+// (attachmentPlacements), and the `files` list only where the step has some or the row had one (2.6.7 has it
+// optional).
 function userData(
   step: Step,
   record: JsonObject,
@@ -647,23 +668,10 @@ function userData(
   where: string,
 ): Record<string, unknown> {
   const keptFiles = Array.isArray(record.files) ? record.files : undefined;
-  // Each record by the identity it names (its bytes' digest, which the reader keeps beside a media reference too,
-  // its mime, and its name); a record naming no bytes describes no attachment the step carries.
-  const byIdentity = new Map<string, JsonObject[]>();
-  for (const kept of keptFiles ?? []) {
-    if (!isJsonObject(kept) || recordedFileDigest(kept) === undefined) continue;
-
-    const identity = recordedAttachmentIdentity(kept);
-    byIdentity.set(identity, [...(byIdentity.get(identity) ?? []), kept]);
-  }
-  const made = (step.content ?? []).flatMap((part, index) => {
-    if (!isAttachment(part)) return [];
-
-    const { digest, media_type: mime, filename } = part.source;
-    const kept = byIdentity.get(attachmentIdentity(digest, mime, filename))?.shift();
-
-    return [{ file: attachment(part, blobs, kept, `${where}.content[${index}]`), kept }];
-  });
+  const made = attachmentPlacements(step).map(({ part, slot, kept }) => ({
+    file: attachment(part, blobs, kept?.record, `${where}.content[${slot}]`),
+    kept: kept?.record,
+  }));
   const read = rowFields(record);
   const fresh = {
     time: { created },
@@ -806,7 +814,12 @@ function assistantData(
   };
 
   return {
-    data: rowData(asRead ? read : without(read, ASSISTANT_BOUND), fresh, ASSISTANT_KEYS, asRead),
+    data: rowData(
+      asRead ? read : withoutKeys(read, ASSISTANT_BOUND),
+      fresh,
+      ASSISTANT_KEYS,
+      asRead,
+    ),
     asRead,
   };
 }
@@ -828,7 +841,7 @@ function compactionData(
   const summary = step.compaction?.summary;
   const reason = step.compaction?.trigger ?? "auto";
   // The credential and native data belong to the summary the row recorded; an edited summary takes neither.
-  const stored = summary === read.summary ? read : without(read, COMPACTION_BOUND);
+  const stored = summary === read.summary ? read : withoutKeys(read, COMPACTION_BOUND);
   const completedOnly = Object.fromEntries(
     Object.entries({ model, credentialID: stored.credentialID, native: stored.native }).filter(
       ([, value]) => value !== undefined,
@@ -859,8 +872,7 @@ function idleRows(
     // A model-switched row names its kind on the record; an idle row is the list's own kind.
     const { type, ...record } = (entry ?? {}) as JsonObject;
     const kind = type === "model-switched" ? type : "idle";
-    const created = typeof record.time_created === "number" ? record.time_created : 0;
-    rows.push(messageRow(record, sessionId, kind, rowFields(record), created, sequence));
+    rows.push(messageRow(record, sessionId, kind, rowFields(record), idleTimes(record), sequence));
   }
 
   return rows;
@@ -879,6 +891,7 @@ function stepRows(
   const messages: MessageRow[] = [];
   const parts: PartRow[] = [];
   const kind = stepKind(step, where);
+  const times = stepTimes(record, step.start_time, created);
   if (kind === "user") {
     messages.push(
       messageRow(
@@ -886,14 +899,14 @@ function stepRows(
         session.id,
         "user",
         userData(step, record, blobs, created, where),
-        created,
+        times,
         sequence,
       ),
     );
   } else if (kind === "agent") {
     const exemplar = exemplarOf(profile, "message.assistant");
     const built = assistantData(step, record, exemplar, session, created, where);
-    const message = messageRow(record, session.id, "assistant", built.data, created, sequence);
+    const message = messageRow(record, session.id, "assistant", built.data, times, sequence);
     messages.push(message);
     parts.push(...partRows(step, message, profile, where, built.asRead));
   } else {
@@ -903,7 +916,7 @@ function stepRows(
         session.id,
         "compaction",
         compactionData(step, record, created, where),
-        created,
+        times,
         sequence,
       ),
     );
@@ -1012,7 +1025,7 @@ function sessionRow(
       : ms(lastStep?.end_time ?? lastStep?.start_time, created);
   const model = trajectory.agent.model;
   const passthrough = Object.fromEntries(
-    SESSION_PASSTHROUGH.map((key) => [key, record[key] ?? exemplar[key] ?? null]),
+    SESSION_PASSTHROUGH.map((key) => [key, recordedColumn(record, exemplar, key)]),
   );
   const parent = trajectory.parent_trajectory_id;
 
@@ -1065,17 +1078,6 @@ function bootstrap(db: DatabaseSync, schema: JsonObject): void {
   }
 }
 
-// A project column from the trajectory's record, else the exemplar, else null.
-function projectField<T extends string | number | null>(
-  kept: JsonObject,
-  exemplar: JsonObject,
-  column: string,
-): T | null {
-  const value = kept[column] ?? exemplar[column];
-
-  return value === undefined ? null : (value as T);
-}
-
 // The project row for the workspace: the one already there, else the root's recorded project over the exemplar,
 // under the id it was read with where the workspace is the directory it recorded (the row as read, byte for
 // byte), and under a digest of the workspace where the placement names another directory.
@@ -1115,18 +1117,18 @@ function projectRow(
   const row: ProjectRow = {
     id,
     worktree: workspace,
-    vcs: projectField(kept, exemplar, "vcs"),
-    name: projectField(kept, exemplar, "name"),
-    icon_url: projectField(kept, exemplar, "icon_url"),
-    icon_url_override: projectField(kept, exemplar, "icon_url_override"),
-    icon_color: projectField(kept, exemplar, "icon_color"),
-    time_created: projectField<number>(kept, exemplar, "time_created") ?? now,
-    time_updated: projectField<number>(kept, exemplar, "time_updated") ?? now,
-    time_initialized: projectField(kept, exemplar, "time_initialized"),
-    time_active: projectField<number>(kept, exemplar, "time_active") ?? now,
-    time_archived: projectField(kept, exemplar, "time_archived"),
+    vcs: recordedColumn(kept, exemplar, "vcs"),
+    name: recordedColumn(kept, exemplar, "name"),
+    icon_url: recordedColumn(kept, exemplar, "icon_url"),
+    icon_url_override: recordedColumn(kept, exemplar, "icon_url_override"),
+    icon_color: recordedColumn(kept, exemplar, "icon_color"),
+    time_created: recordedColumn<number>(kept, exemplar, "time_created") ?? now,
+    time_updated: recordedColumn<number>(kept, exemplar, "time_updated") ?? now,
+    time_initialized: recordedColumn(kept, exemplar, "time_initialized"),
+    time_active: recordedColumn<number>(kept, exemplar, "time_active") ?? now,
+    time_archived: recordedColumn(kept, exemplar, "time_archived"),
     sandboxes: String(kept.sandboxes ?? exemplar.sandboxes ?? "[]"),
-    commands: projectField(kept, exemplar, "commands"),
+    commands: recordedColumn(kept, exemplar, "commands"),
   };
   insert(db, "project", row as unknown as Record<string, unknown>);
 

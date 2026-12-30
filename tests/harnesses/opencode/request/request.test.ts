@@ -8,10 +8,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Blobs } from "../../../../src/atif/document/blobs.ts";
+import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type ContentPart,
+  type Sha256Urn,
   type Step,
   type StepMetrics,
   VERBATIM_EXTENSION_NAMESPACE,
@@ -42,6 +43,7 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
+import { PIXEL } from "../harness/foreign.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT } from "../harness/refusals.ts";
 import {
   buildStore,
@@ -49,6 +51,7 @@ import {
   PROFILE,
   type RowsFixture,
   type SchemaFixture,
+  SECOND_PIXEL,
 } from "../harness/store.ts";
 
 const MEMORY = "# Example memory\n\nKeep answers short.\n";
@@ -483,6 +486,32 @@ test("past the fit, one exchange after a checkpoint that kept text keeps everyth
   );
 });
 
+// 2.6.7 replays a reasoning row by rules of its own (as its thinking block with its signature on the same model,
+// measured by a fenced resume; after a switch, or cut, by the model's rule), which the derivation does not render:
+// a step holding one is refused by the part's path, so a session with one is served live, never a request short of it.
+test("a response holding a reasoning row is refused by the part's path, since 2.6.7 replays it by rules the derivation does not render", async () => {
+  using place = await scratch();
+  const [root] = place.document.trajectory.trajectories;
+  const [first, agent] = root?.steps ?? [];
+  if (first === undefined || agent === undefined) throw new Error("the fixture is short");
+
+  const reasoned: Step = {
+    ...agent,
+    content: [
+      {
+        type: "data",
+        data: { type: "reasoning", text: "Weighing it.", native: { signature: "sig" } },
+      },
+      ...(agent.content ?? []),
+    ],
+  };
+  expect(() =>
+    wire(withSteps(place.document, [first, reasoned]), { type: "user", text: "x" }, place),
+  ).toThrow(
+    `${HARNESS_NAME} cannot write steps[1].content[0]: 2.6.7 replays a reasoning row by its own rules, which this derivation does not render; run with --live`,
+  );
+});
+
 test("the checkpoint's recent context shows each kept step as the harness serializes it: a person's text with its attachment, a response's text, its calls with their results or errors, a result cut at 1250 code points", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
@@ -539,6 +568,54 @@ test("the checkpoint's recent context shows each kept step as the harness serial
 
   expect(recent([picture, pixel, keeping(picture)])).toContain(
     "<recent-context>\n[User]: What is in this picture?\n[Attached image/png: dot.png]\n\n[Assistant]: A single dark pixel.\n</recent-context>",
+  );
+
+  // An attachment is named by the record it takes (attachmentPlacements, the writer's resolution), never by its
+  // position: a nameless twin deleted between two survivors leaves the third its own uri, not the twin's source.
+  const twinBytes = new Uint8Array(Buffer.from(PIXEL, "base64"));
+  const thirdBytes = new Uint8Array(Buffer.from(SECOND_PIXEL, "base64"));
+  const twin = sha256Urn(twinBytes);
+  const third = sha256Urn(thirdBytes);
+  const image = (digest: Sha256Urn, size: number): ContentPart => ({
+    type: "image",
+    source: { digest, media_type: "image/png", size_bytes: size },
+  });
+  const file = (data: Sha256Urn, source: JsonObject, uri?: string): JsonObject => ({
+    mime: "image/png",
+    source,
+    ...(uri === undefined ? {} : { uri }),
+    data,
+  });
+  const pictureRecord = verbatimExtension("step", picture)?.record ?? {};
+  const twinned: Step = {
+    ...picture,
+    content: [
+      { type: "text", text: "Which two?" },
+      image(twin, twinBytes.byteLength),
+      image(third, thirdBytes.byteLength),
+    ],
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: {
+        record: {
+          ...pictureRecord,
+          text: "Which two?",
+          files: [
+            file(twin, { type: "inline" }),
+            file(twin, { type: "inline" }, `media:${twin.slice("urn:sha256:".length)}`),
+            file(third, { type: "uri", uri: "file:///third.png" }),
+          ],
+        },
+      },
+    },
+  };
+  const twinBlobs = new Map([...place.document.blobs, [twin, twinBytes], [third, thirdBytes]]);
+  const twinMessages = wire(
+    withSteps(place.document, [twinned, pixel, keeping(twinned)], twinBlobs),
+    { type: "user", text: "x" },
+    place,
+  ).messages as JsonObject[];
+  expect(String(blocks(twinMessages, 0)[0]?.text)).toContain(
+    "[User]: Which two?\n[Attached image/png: inline attachment]\n[Attached image/png: file:///third.png]\n",
   );
 
   const long: Step = {

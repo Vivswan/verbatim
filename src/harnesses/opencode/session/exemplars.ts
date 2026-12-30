@@ -1,6 +1,7 @@
 // The records the writer clones, read from this harness's own probe session: the store's schema and migration
 // ids, and one row or row `data` of each kind with its identity fields blanked, so a written session carries the
-// harness's own column values wherever the trajectory says nothing.
+// harness's own column values wherever the trajectory says nothing. A call's id, tool, and state are blanked
+// with them: the probe's workspace path sits in its input and result, and the writer reads the executed flag alone.
 
 import type { DatabaseSync } from "node:sqlite";
 import type { Exemplars } from "../../../profile/store/records.ts";
@@ -41,6 +42,9 @@ const BLANK_DATA_KEYS = [
   "model",
   "error",
   "content",
+  "id",
+  "name",
+  "state",
 ] as const;
 
 function blanked(row: JsonObject, keys: readonly string[]): JsonObject {

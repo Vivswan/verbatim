@@ -40,6 +40,7 @@ import {
 } from "../../contract/records.ts";
 import {
   attachmentBytes,
+  attachmentPlacements,
   CONTEXT_LIMIT,
   compactionOutcome,
   HARNESS_NAME,
@@ -61,6 +62,10 @@ const UNSTABLE_RULES: readonly UnstableRule[] = [
   { pattern: /(?<![0-9A-Za-z_])(?:msg|prt)_[0-9A-Za-z]+/g, kind: "message-id" },
   { pattern: /(?<!\d)\d{13}(?!\d)/g, kind: "timestamp" },
 ];
+// 2.6.7 replays a reasoning row by rules of its own (as its thinking block with its signature on the same model and
+// credential, measured; after a switch, or cut, by the model's rule), none of which this derivation renders.
+const REASONING_UNDERIVED =
+  "2.6.7 replays a reasoning row by its own rules, which this derivation does not render; run with --live";
 const SKILLS_OPEN = "<available_skills>";
 const SKILLS_CLOSE = "</available_skills>";
 // A listed name or description is interpolated raw (skill/instructions.ts), so an entry's fields run to their closing tag.
@@ -685,6 +690,9 @@ function replayedParts(step: Step, actions: ReadonlyMap<string, Action>): readon
 }
 
 function agentMessages(step: Step, stepId: number, where: string): AgentMessages {
+  const reasoning = (step.content ?? []).findIndex((part) => part.type === "data");
+  if (reasoning !== -1) throw refusal(`${where}.content[${reasoning}]`, REASONING_UNDERIVED);
+
   const actions = new Map(namedActions(step, where).map((action) => [action.action_id, action]));
   const positions = new Map((step.actions ?? []).map((action, index) => [action.action_id, index]));
   const content: JsonObject[] = [];
@@ -846,10 +854,9 @@ function userText(step: Step): string {
       ? [`[Skill activated: ${skill.name}]\n${skill.text}`]
       : [],
   );
-  const files = Array.isArray(record.files) ? record.files : [];
-  const attachments = (step.content ?? [])
-    .filter(isAttachment)
-    .map((part, index) => attachmentLine(part, files[index]));
+  const attachments = attachmentPlacements(step).map(({ part, kept }) =>
+    attachmentLine(part, kept?.record),
+  );
 
   return [...skills, `[User]: ${textOf(step)}`, ...attachments].join("\n");
 }

@@ -11,7 +11,6 @@ import {
   type ContentPart,
   type ErrorInfo,
   type MediaPart,
-  type Sha256Urn,
   type Step,
   type StepMetrics,
   type TextPart,
@@ -137,12 +136,11 @@ export const ENCODING: EncodingLimits = { strings: "wellFormed" };
  */
 export const INLINE_PART = "inline";
 
-/** The key the reader puts the resolved bytes' digest under beside a media reference, so the attachment keeps its identity once the reference is dropped. */
-export const RESOLVED_DIGEST = "digest";
+/** What a stored file's reference to the store's blob directory opens with; the lowercase hex SHA-256 follows (2.6.7). */
+export const MEDIA_PREFIX = "media:";
 
-/** A stored file's reference to the bytes in the store's blob directory: `media:` and the lowercase hex SHA-256 (2.6.7). */
-export const MEDIA_REF = /^media:(?<hash>[0-9a-f]{64})$/;
-const SHA256_PREFIX = "urn:sha256:";
+/** A stored file's reference to the bytes in the store's blob directory, whole: the prefix and the hex hash. */
+export const MEDIA_REF = new RegExp(`^${MEDIA_PREFIX}[0-9a-f]{64}$`);
 
 /** The part kinds a user message's attachments become, by the mime's type; the store holds any mime. */
 export const ATTACHMENT_TYPES = ["image", "audio", "video", "document"] as const;
@@ -634,20 +632,42 @@ export function attachmentIdentity(digest: unknown, mime: unknown, name: unknown
   return JSON.stringify([digest ?? null, mime ?? null, typeof name === "string" ? name : null]);
 }
 
+/** A record the reader kept for an attachment, with its index in the row's list. */
+export interface KeptFile {
+  readonly record: JsonObject;
+  readonly index: number;
+}
+
+/** A user step's attachment and the record it takes; none for one from elsewhere. */
+export interface AttachmentPlacement {
+  readonly part: MediaPart;
+  readonly slot: number;
+  readonly kept: KeptFile | undefined;
+}
+
 /**
- * The digest of the bytes an attachment's record names: the one the reader put in the bytes' place (`data`), the
- * one it resolved beside a media reference, or the one the reference's hash spells; nothing for a record naming
- * none.
+ * Each attachment of a user step with the record it takes, the one resolution the walk, the writer, and the
+ * derivation share: the attachments in content order, each given the first unused record of its identity (its
+ * bytes' digest, which the reader keeps under `data`, its mime, and its name) in record order, so a deleted
+ * neighbour's record stands in for none and an attachment from elsewhere takes none.
  */
-export function recordedFileDigest(record: JsonObject): Sha256Urn | undefined {
-  for (const value of [record.data, record[RESOLVED_DIGEST]]) {
-    if (typeof value === "string" && value.startsWith(SHA256_PREFIX)) return value as Sha256Urn;
-  }
+export function attachmentPlacements(step: Step): AttachmentPlacement[] {
+  const record = verbatimExtension("step", step)?.record;
+  const files = Array.isArray(record?.files) ? record.files : [];
+  const entries = files.flatMap((record, index): KeptFile[] =>
+    isJsonObject(record) ? [{ record, index }] : [],
+  );
+  const queues = Map.groupBy(entries, ({ record: file }) =>
+    attachmentIdentity(file.data, file.mime, file.name),
+  );
 
-  const hash =
-    typeof record.uri === "string" ? MEDIA_REF.exec(record.uri)?.groups?.hash : undefined;
+  return (step.content ?? []).flatMap((part, slot): AttachmentPlacement[] => {
+    if (!isAttachment(part)) return [];
 
-  return hash === undefined ? undefined : `${SHA256_PREFIX}${hash}`;
+    const { digest, media_type: mime, filename } = part.source;
+
+    return [{ part, slot, kept: queues.get(attachmentIdentity(digest, mime, filename))?.shift() }];
+  });
 }
 
 /** One content part of a step and what holds its record: a marker's action with its index, or the part itself. */

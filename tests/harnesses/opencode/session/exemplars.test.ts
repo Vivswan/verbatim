@@ -64,7 +64,16 @@ test("every row kind of the probe session comes back blanked, with the schema be
       reason: "auto",
       error: null,
     });
-    expect(found["part.tool"]).toMatchObject({ type: "tool", executed: false });
+    // The probe's workspace path sits in a call's input and result, so a part exemplar keeps nothing of the call
+    // but the executed flag the writer reads; a profile built twice would otherwise differ in those fields.
+    expect(found["part.tool"]).toEqual({
+      type: "tool",
+      id: null,
+      name: null,
+      executed: false,
+      state: null,
+      time: null,
+    });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

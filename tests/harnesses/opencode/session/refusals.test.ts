@@ -5,7 +5,7 @@
 // the refused paths writes. What writes is round-trip.test.ts and edited-rows.test.ts.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
@@ -15,19 +15,24 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type {
-  SessionDocument,
-  UnsupportedFieldsError,
+import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/paths.ts";
+import {
+  RECORD_KEYS,
+  type SessionDocument,
+  type UnsupportedFieldsError,
+  writeLessRefused,
 } from "../../../../src/harnesses/contract/records.ts";
+import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { HARNESS_NAME } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { expectOnePass } from "../../contract/one-pass.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT, refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
@@ -580,7 +585,7 @@ test(
 // store behavior in a default run is unmeasured), and a reference without its blob file is refused by name.
 // Builds or writes the fixture store.
 test(
-  "a media reference reads its bytes from the store's blob file, is refused under the record by its path, and names its missing blob",
+  "a media reference reads its bytes from the store's blob file, is refused under the record by its path, writes back as the document less it, and names its missing blob",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-media-ref-"));
     try {
@@ -596,13 +601,17 @@ test(
       expect(image?.type === "image" ? image.source.digest : undefined).toBe(
         `urn:sha256:${MEDIA_HASH}`,
       );
-      const named = refusedPaths(await refusalOf(document, join(root, "refused")));
-      expect(named).toEqual([`steps[4].extensions[${NAMESPACE}].record.files[0].uri`]);
-      const less = { ...document, trajectory: withoutFields(document.trajectory, named) };
-      const files = await write(less, PROFILE, {
+      const {
+        written: files,
+        document: less,
+        dropped: refused,
+      } = await writeLessRefused(harness, document, PROFILE, {
         home: join(root, "inline"),
         workspace: WORKSPACE,
       });
+      expect(refused.map((field) => field.path)).toEqual([
+        fieldPath("steps", 4, ...RECORD_KEYS, "files", 0, "uri"),
+      ]);
       const written = writtenData(files.paths[0] ?? "", "session_message", messageRow(U2))
         .files as Record<string, unknown>[];
       // The attachment the dropped reference described is the one written: its bytes inline, its own keys as read.
@@ -614,6 +623,13 @@ test(
         mention: MENTION,
         data: SECOND_PIXEL,
       });
+      // The record kept the bytes' digest under `data`, as it does for inline bytes, so the written store reads
+      // back as the document less the reference: nothing of the entry went beside the path named.
+      const back = await read(locate(join(root, "inline"), files.sessionId));
+      const recordOf = (made: SessionDocument): unknown =>
+        verbatimExtension("step", made.trajectory.trajectories[0]?.steps.find(stepWithId(U2)) ?? {})
+          ?.record.files;
+      expect(recordOf(back)).toEqual(recordOf(less));
       // The reference of an attachment the step dropped is never written, so it is nothing to refuse.
       const dropped = editStep(document, stepWithId(U2), (step) => ({
         ...step,
@@ -689,6 +705,83 @@ test.each([
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+// The writer gives each surviving attachment the first unused record of its identity in record order, and the walk
+// consumes the records the same way: of two attachments with one identity (the same bytes, mime, and name), the
+// first inline and the second a media reference, deleting the second leaves the reference to a record nothing is
+// written from, so nothing is named, while keeping both names the reference alone. A name the encoding pass drops
+// counts as absent on the one pass, so a twin that becomes one by that drop is told on the same pass.
+test(
+  "a media reference behind a deleted twin of an inline attachment is unnamed, behind a kept twin named alone, and a twin by an uncarried name told on one pass",
+  async () => {
+    using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-media-twin-"));
+    const twins = (name: string | undefined): RowsFixture =>
+      withRows((row) => {
+        if (row.id !== U2) return row;
+
+        const data = dataOf(row);
+        const [first] = data.files as Record<string, unknown>[];
+        const { data: _bytes, name: _name, ...rest } = first ?? {};
+        const named = name === undefined ? {} : { name };
+
+        return {
+          ...row,
+          data: {
+            ...data,
+            files: [
+              { ...rest, ...named, description: "first", data: SECOND_PIXEL },
+              { ...rest, ...named, description: "second", uri: `media:${MEDIA_HASH}` },
+            ],
+          },
+        };
+      });
+    const home = join(root.path, "source");
+    withBlob(buildStore(home, fixture<SchemaFixture>("schema.json"), twins("dot.png")));
+    const document = await read(locate(home));
+    const twinGone = editStep(document, stepWithId(U2), (step) => ({
+      ...step,
+      content: (step.content ?? []).slice(0, 2),
+    }));
+    expect(await refusalOf(twinGone, join(root.path, "twin-gone"))).toBeUndefined();
+    const written = writtenData(
+      databasePath(join(root.path, "twin-gone")),
+      "session_message",
+      messageRow(U2),
+    );
+    expect(written.files).toEqual([
+      {
+        mime: "image/png",
+        source: { type: "inline" },
+        name: "dot.png",
+        description: "first",
+        data: SECOND_PIXEL,
+      },
+    ]);
+    const reference = fieldPath("steps", 4, ...RECORD_KEYS, "files", 1, "uri");
+    expect(refusedPaths(await refusalOf(document, join(root.path, "both")))).toEqual([reference]);
+
+    const nameless = join(root.path, "nameless");
+    withBlob(buildStore(nameless, fixture<SchemaFixture>("schema.json"), twins(undefined)));
+    const unnamed = await read(locate(nameless));
+    const misnamed = editStep(unnamed, stepWithId(U2), (step) => ({
+      ...step,
+      content: (step.content ?? []).map((part, index) =>
+        index === 2 && part.type === "image"
+          ? { ...part, source: { ...part.source, filename: "dot\uD800.png" } }
+          : part,
+      ),
+    }));
+    const { paths } = expectOnePass(
+      (trajectory) => unsupportedFields(trajectory, misnamed.blobs),
+      misnamed.trajectory,
+      "a twin by an uncarried name",
+    );
+    expect(paths.toSorted()).toEqual(
+      [fieldPath("steps", 4, "content", 2, "source", "filename"), reference].toSorted(),
+    );
+  },
+  STORE_CAP,
+);
 
 // A media reference is refused only for an attachment the step still carries once its own drops are made: a part
 // the walk refuses whole takes its reference with it, unnamed, and the reduced step writes without the file.

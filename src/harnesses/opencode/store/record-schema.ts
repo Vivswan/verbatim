@@ -8,10 +8,11 @@
 // which carry the row's columns (seq, time_created) and the reader's own keys; UserFile names the input it refuses.
 
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
+import commonDefs from "../../../atif/schema/common-defs.schema.json" with { type: "json" };
 import { deepestError } from "../../../shared/ajv.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { refuseLeaves, type UnsupportedField } from "../../contract/records.ts";
-import { ENCODING, type MessageModel } from "../harness/records.ts";
+import { ENCODING, MEDIA_REF, type MessageModel } from "../harness/records.ts";
 
 /** The kinds of retained record, by the owner the reader hung it on. */
 export type RecordKind =
@@ -38,6 +39,10 @@ const STRING = { type: "string" } as const;
 const OBJECT = { type: "object" } as const;
 const NULLABLE_STRING = { type: ["string", "null"] } as const;
 const NULLABLE_NUMBER = { type: ["number", "null"] } as const;
+// The bytes' digest the reader keeps under an attachment's `data`, the ATIF schema's own definition, and the media
+// reference 2.6.7 may store beside it (`media:` and the lowercase hex SHA-256, MEDIA_REF).
+const SHA256_URN = commonDefs.$defs.Sha256Urn;
+const MEDIA_REFERENCE = { type: "string", pattern: MEDIA_REF.source } as const;
 
 // A row's identity as the reader keeps it beside the data: a message row's id, sequence, and times; a part row's
 // ordinal and times, or the index of an item the message row held inline (INLINE_PART), one or the other. A
@@ -175,9 +180,9 @@ export const RECORD_SCHEMA = {
       required: ["start", "end", "text"],
       additionalProperties: false,
     },
-    // An attachment as the reader keeps it: the row's entry with the bytes' digest in the bytes' place, or the
-    // media reference with the digest of the bytes it resolved beside it. @opencode/schema's SessionMessage.User
-    // requires a file's data, so a record whose file is {mime, source, digest} fails it.
+    // An attachment as the reader keeps it: the row's entry with the bytes' digest under `data`, for inline bytes
+    // and for a resolved media reference alike, the reference beside it until the walk names it and it goes.
+    // @opencode/schema's SessionMessage.User types `data` as the bytes, where this record holds their digest.
     UserFile: {
       type: "object",
       properties: {
@@ -186,17 +191,10 @@ export const RECORD_SCHEMA = {
         name: STRING,
         description: STRING,
         mention: { $ref: "#/$defs/Mention" },
-        data: STRING,
-        uri: STRING,
-        digest: STRING,
+        data: SHA256_URN,
+        uri: MEDIA_REFERENCE,
       },
-      required: ["mime", "source"],
-      // The bytes inline (the reader puts their digest in their place), or the digest it resolved a media reference
-      // to, the reference beside it until the walk names it and it goes: one or the other, never both.
-      oneOf: [
-        { required: ["data"], not: { anyOf: [{ required: ["uri"] }, { required: ["digest"] }] } },
-        { required: ["digest"], not: { required: ["data"] } },
-      ],
+      required: ["mime", "source", "data"],
       additionalProperties: false,
     },
     // A turn row the reader hangs on the step before it: an idle row (how the turn ended), or the model-switched

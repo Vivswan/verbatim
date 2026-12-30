@@ -6,7 +6,7 @@
 // edited-rows.test.ts; what the writer refuses, refusals.test.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempDisposableSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +20,7 @@ import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/record
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
@@ -38,6 +39,7 @@ import {
   rewritten,
   type SchemaFixture,
   seedMessage,
+  stepWithId,
   stripNamespace,
   TABLES,
   tableRows,
@@ -51,6 +53,8 @@ import {
 setDefaultTimeout(STORE_CAP);
 
 const A2 = "msg_example0000000000000000a2";
+const U1 = "msg_example0000000000000000u1";
+const U3 = "msg_example0000000000000000u3";
 
 test("to(from(s)) writes the fixture rows back byte for byte", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-"));
@@ -750,6 +754,101 @@ test("an attachment's uri source comes back as read beside its inline bytes", as
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// 2.6.7 declares the session row's path and idle_outcome and the project row's name, icon_color, and commands
+// nullable (session/sql.ts, project/sql.ts), so a null there is a value the row comes back with; the exemplar's
+// values fill a document from elsewhere alone.
+test("a session row's and its project row's null columns come back null, and a document from elsewhere takes the exemplar's", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-session-nulls-"));
+  const profile: Profile = {
+    ...PROFILE,
+    exemplars: {
+      ...PROFILE.exemplars,
+      project: {
+        ...PROFILE.exemplars.project,
+        name: "Exemplar project",
+        icon_color: "#000000",
+        commands: '["bun run check"]',
+      },
+    },
+  };
+  const rows = fixture<RowsFixture>("session.json");
+  const nulled = {
+    ...rows,
+    project: (rows.project ?? []).map((row) => ({
+      ...row,
+      name: null,
+      icon_color: null,
+      commands: null,
+    })),
+    session_v2: (rows.session_v2 ?? []).map((row) => ({
+      ...row,
+      path: null,
+      idle_outcome: null,
+    })),
+  };
+  const source = buildStore(
+    join(root.path, "source"),
+    fixture<SchemaFixture>("schema.json"),
+    nulled,
+  );
+  const document = await read(locate(join(root.path, "source")));
+  const written = await write(document, profile, {
+    home: join(root.path, "target"),
+    workspace: WORKSPACE,
+  });
+  expectSameRows(source, written.paths[0] ?? "");
+  const files = await write(FRESH, profile, {
+    home: join(root.path, "fresh"),
+    workspace: WORKSPACE,
+  });
+  const [session] = tableRows(files.paths[0] ?? "", "session_v2", "id");
+  const [project] = tableRows(files.paths[0] ?? "", "project", "worktree");
+  expect([session?.path, session?.idle_outcome]).toEqual(["", "succeeded"]);
+  expect([project?.name, project?.icon_color, project?.commands]).toEqual([
+    "Exemplar project",
+    "#000000",
+    '["bun run check"]',
+  ]);
+});
+
+// 2.6.7 writes a message row's time_created column as its data's instant on insert and on both creation rewrites
+// (projector.ts), and the writer keeps both time columns as read while the step names a start that is the instant
+// its data read, so a store whose creation column differs, even past its update column, comes back as it was; an
+// edited start moves the creation and floors the update at it, a start edited onto the creation column included,
+// and a start removed takes the session's creation even where that is the instant the data read.
+test("a message row's time columns come back as read while the step's start is the data's instant, and an edited or absent start moves the creation", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-row-times-"));
+  const shifted = withRows((row) => ({ ...row, time_created: Number(row.time_created) + 7 }));
+  const unchanged = await rewritten(shifted, join(root.path, "unchanged"));
+  expectSameRows(unchanged.source, unchanged.target);
+  const starts: Readonly<Record<string, string | undefined>> = {
+    [A1]: "2025-01-15T10:00:02.250Z",
+    [U2]: "2025-01-15T10:00:20.007Z",
+    [U1]: undefined,
+  };
+  const moved = await rewritten(shifted, join(root.path, "moved"), (document) =>
+    [A1, U2, U1].reduce(
+      (edited, id) =>
+        editStep(edited, stepWithId(id), ({ start_time: _start, ...step }) =>
+          starts[id] === undefined ? step : { ...step, start_time: starts[id] },
+        ),
+      document,
+    ),
+  );
+  const rows = tableRows(moved.target, "session_message", "seq");
+  const timesOf = (id: string): unknown[] => {
+    const row = rows.find((candidate) => candidate.id === id);
+
+    return [row?.time_created, row?.time_updated];
+  };
+  expect([timesOf(U1), timesOf(A1), timesOf(U2), timesOf(U3)]).toEqual([
+    [1736935201000, 1736935201000],
+    [1736935202250, 1736935203000],
+    [1736935220007, 1736935220007],
+    [1736935228007, 1736935228000],
+  ]);
 });
 
 // A row whose usage reads as no metrics (a cost of zero alone, or zeros throughout) comes back as read while the

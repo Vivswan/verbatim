@@ -23,7 +23,6 @@ import {
   type Trajectory,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
-  verbatimExtension,
 } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
@@ -57,8 +56,8 @@ import {
 } from "../../contract/records.ts";
 import {
   absentAction,
-  attachmentIdentity,
   attachmentKindOf,
+  attachmentPlacements,
   COMPACTION_REASONS,
   compactionOutcomeOf,
   ENCODING,
@@ -77,7 +76,6 @@ import {
   partIdentityOf,
   partPlacements,
   ROOT_WITH_PARENT,
-  recordedFileDigest,
   recordedMessageIds,
   refusal,
   stepKindOf,
@@ -351,12 +349,12 @@ function knownData(out: Out, part: ContentPart & { type: "data" }, at: FieldKey[
   if (data.native !== undefined && !isJsonObject(data.native)) {
     refuseField(out, [...at, "data", "native"], NATIVE_OBJECT);
   }
-  refuseStaleNative(out, part, at);
+  refuseStaleReasoningNative(out, part, at);
 }
 
 // The row's native replay data describes the text the row had, as the record keeps it: beside another text with
 // the data unchanged it would stand in for that text's, so it goes by its path.
-function refuseStaleNative(
+function refuseStaleReasoningNative(
   out: Out,
   part: ContentPart & { type: "data" },
   at: readonly FieldKey[],
@@ -366,6 +364,20 @@ function refuseStaleNative(
   const textChanged = typeof read.text === "string" && read.text !== data.text;
   if (textChanged && data.native !== undefined && isDeepStrictEqual(data.native, read.native)) {
     refuseField(out, [...at, "data", "native"], NATIVE_BOUND);
+  }
+}
+
+// A text row's native replay data lives under the record alone and describes the text the row had (2.6.7 replays
+// it beside the text on the same model and credential): beside an edited text it goes by its path, as a reasoning
+// row's does.
+function refuseStaleTextNative(
+  out: Out,
+  part: ContentPart & { type: "text" },
+  at: readonly FieldKey[],
+): void {
+  const read = partIdentityOf(part);
+  if (typeof read.text === "string" && read.text !== part.text && read.native !== undefined) {
+    refuseField(out, [...at, ...RECORD_KEYS, "native"], NATIVE_BOUND);
   }
 }
 
@@ -390,6 +402,7 @@ function knownPart(
     }
 
     knownRecord(out, part, KNOWN.text, at, kind === "agent" ? RECORD_ONLY : NO_KEYS);
+    if (kind === "agent") refuseStaleTextNative(out, part, at);
     return true;
   }
   if (isAttachment(part) && kind === "user") return knownAttachment(out, part, at, blobs);
@@ -517,30 +530,31 @@ function knownAction(out: Out, action: Action, at: FieldKey[]): void {
   knownOutput(out, action, at, action.error !== undefined && !errorGoes);
 }
 
-// An attachment's record (one object per attachment the row had, by the record schema) may hold the store's
-// media reference the reader read its bytes through, which a default run's handling of is unmeasured: it is
-// refused by its path while the step still carries the attachment it names once the step's own drops are made
-// (`carried`, the surviving attachments' identities), and the bytes go inline without it; the entry of an
-// attachment that goes is never written.
+// An attachment's record may hold the store's media reference the reader read its bytes through, which a default
+// run's handling of is unmeasured: it is refused by its path while an attachment the step still carries once its
+// own drops are made takes that record (attachmentPlacements, the writer's resolution), and the bytes go inline
+// without it; the record of an attachment that goes is never written nor named.
 function knownFileRecords(
   out: Out,
   step: Step,
   at: FieldKey[],
-  carried: ReadonlySet<string>,
+  survivors: readonly MediaPart[],
 ): void {
-  const record = verbatimExtension("step", step)?.record;
-  const files = isJsonObject(record) ? record.files : undefined;
-  if (!Array.isArray(files)) return;
-
-  for (const [index, file] of files.entries()) {
-    if (
-      isJsonObject(file) &&
-      file.uri !== undefined &&
-      carried.has(attachmentIdentity(recordedFileDigest(file), file.mime, file.name))
-    ) {
-      refuseField(out, [...at, ...RECORD_KEYS, "files", index, "uri"], MEDIA_REF_UNMEASURED);
+  for (const { kept } of attachmentPlacements({ ...step, content: survivors })) {
+    if (kept?.record.uri !== undefined) {
+      refuseField(out, [...at, ...RECORD_KEYS, "files", kept.index, "uri"], MEDIA_REF_UNMEASURED);
     }
   }
+}
+
+// An attachment as the step's own drops leave it: a name the store's encoding would not give back goes by its
+// path (refuseEncoding), so it is absent here.
+function settledAttachment(part: MediaPart): MediaPart {
+  if (uncarriedValue(part.source.filename) === undefined) return part;
+
+  const { filename: _gone, ...source } = part.source;
+
+  return { ...part, source };
 }
 
 // A user message is one text with its attachments after it: an attachment before the first text, and every text
@@ -561,7 +575,7 @@ function knownUserStep(out: Out, step: Step, at: FieldKey[], blobs: Blobs): void
   }
 
   knownRecord(out, step, KNOWN.userStep, at, RECORD_ONLY);
-  const carried = new Set<string>();
+  const survivors: MediaPart[] = [];
   for (const [index, part] of content.entries()) {
     if (index < first || (index > first && part.type === "text")) {
       refuseField(out, [...at, "content", index], ONE_TEXT);
@@ -569,11 +583,10 @@ function knownUserStep(out: Out, step: Step, at: FieldKey[], blobs: Blobs): void
       knownPart(out, part, [...at, "content", index], "user", blobs) &&
       isAttachment(part)
     ) {
-      const { digest, media_type: mime, filename } = part.source;
-      carried.add(attachmentIdentity(digest, mime, filename));
+      survivors.push(settledAttachment(part));
     }
   }
-  knownFileRecords(out, step, at, carried);
+  knownFileRecords(out, step, at, survivors);
 }
 
 // Why a call goes whole with its marker, or nothing, judged on what the drops leave: an error the store can hold

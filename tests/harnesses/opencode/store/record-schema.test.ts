@@ -14,6 +14,7 @@ import {
   recordFault,
 } from "../../../../src/harnesses/opencode/store/record-schema.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { PIXEL } from "../harness/foreign.ts";
 import { fixtureDocument, withReasoningRow } from "../harness/store.ts";
 
 const DIGEST = `urn:sha256:${"0".repeat(64)}`;
@@ -93,7 +94,8 @@ test("every record the reader emits for the fixture passes its kind's schema, a 
 });
 
 // Shapes 2.6.7 writes that the fixture's rows do not show: a call's error with what the provider gave, an
-// attachment by its resolved digest alone (the walk drops the media reference), and a row's parts held inline.
+// attachment read through a media reference (its bytes' digest under `data` as for inline bytes, the reference
+// beside it until the walk names it), and a row's parts held inline.
 test("the shapes 2.6.7 writes past the fixture's pass their kind's schema", async () => {
   const document = await fixtureDocument();
   const [entry] = document.trajectory.trajectories;
@@ -121,8 +123,8 @@ test("the shapes 2.6.7 writes past the fixture's pass their kind's schema", asyn
         },
       },
     ],
-    ["user", { ...user, files: [{ ...file, digest: DIGEST }] }],
-    ["user", { ...user, files: [{ ...file, uri: MEDIA, digest: DIGEST }] }],
+    ["user", { ...user, files: [{ ...file, data: DIGEST }] }],
+    ["user", { ...user, files: [{ ...file, uri: MEDIA, data: DIGEST }] }],
     [
       "assistant",
       {
@@ -250,13 +252,20 @@ test("a record off the reader's shape fails with the schema's first error as the
         { ...assistant, parts: 1, content: [{ type: "step-start" }] },
         '/content/0 value of tag "type" must be in oneOf',
       ],
-      // An attachment holds its bytes inline or a resolved digest, never both, and a reference only with one.
+      // An attachment's `data` is its bytes' digest, the reader's spelling for inline bytes and for a resolved
+      // media reference alike: the bytes themselves, a reference with no digest, or a reference off 2.6.7's
+      // grammar is no record the reader wrote.
+      ["user", { ...user, files: [{ ...file, data: PIXEL }] }, "/files/0/data must match pattern"],
       [
         "user",
-        { ...user, files: [{ ...file, data: DIGEST, uri: MEDIA, digest: DIGEST }] },
-        "/files/0",
+        { ...user, files: [{ ...file, uri: MEDIA }] },
+        "/files/0 must have required property 'data'",
       ],
-      ["user", { ...user, files: [{ ...file, uri: MEDIA }] }, "/files/0"],
+      [
+        "user",
+        { ...user, files: [{ ...file, data: DIGEST, uri: "file:///dot.png" }] },
+        "/files/0/uri must match pattern",
+      ],
       // A call's error is the session error 2.6.7 records: its status an HTTP one, its keys those alone.
       [
         "tool",

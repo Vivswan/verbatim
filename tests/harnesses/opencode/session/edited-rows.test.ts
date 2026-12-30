@@ -15,10 +15,13 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/paths.ts";
-import type {
-  SessionDocument,
-  UnsupportedFieldsError,
+import {
+  RECORD_KEYS,
+  type SessionDocument,
+  type UnsupportedFieldsError,
+  writeLessRefused,
 } from "../../../../src/harnesses/contract/records.ts";
+import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { WITHIN_MODEL_SWITCH } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
@@ -35,6 +38,7 @@ import {
   editStep,
   expectSameRows,
   fixture,
+  fixtureDocument,
   MENTION,
   mediaRows,
   messageRow,
@@ -60,6 +64,7 @@ setDefaultTimeout(STORE_CAP);
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 
 const C1 = "msg_example0000000000000000c1";
+const A3 = "msg_example0000000000000000a3";
 
 test("an edited step wins over the identity record it still carries: its times, its stop reason, and a cleared tool error follow the ATIF fields", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-edit-"));
@@ -676,15 +681,6 @@ const OWN_KEYS: readonly OwnKey[] = [
     bound: false,
   },
   {
-    name: "a text part's native data goes with an edited text",
-    seed: seedPart(partRow(A1, 0), (data) => ({ ...data, native: { signature: "abc" } })),
-    change: (document) => editStep(document, stepWithId(A1), editText),
-    table: "session_part",
-    pick: partRow(A1, 0),
-    keys: [["native"]],
-    bound: true,
-  },
-  {
     name: "a tool part's native data goes with a renamed call",
     seed: seedPart(callRow("call_read_1"), (data) => ({ ...data, native: { id: "toolu_1" } })),
     change: (document) => editStep(document, stepWithId(A1), renameCall("call_read_1")),
@@ -749,9 +745,47 @@ test.each(OWN_KEYS.map((own) => [own.name, own] as const))("%s", async (_name, o
   }
 });
 
+// The paths the writer refused on a document, and the store the shared drop wrote without them.
+async function writtenLessNamed(
+  document: SessionDocument,
+  root: string,
+): Promise<{ readonly named: string[]; readonly target: string }> {
+  const { written, dropped } = await writeLessRefused(harness, document, PROFILE, {
+    home: join(root, "target"),
+    workspace: WORKSPACE,
+  });
+
+  return { named: dropped.map((field) => field.path), target: written.paths[0] ?? "" };
+}
+
+const A1_TEXT_NATIVE = fieldPath("steps", 1, "content", 0, ...RECORD_KEYS, "native");
+
+// A text row's native replay data describes the text the row had (2.6.7 replays it beside the text on the same
+// model and credential), so beside an edited text it would stand in for that text's: the walk names it by its path,
+// as it names a reasoning part's, and the row less it writes the text alone while an unchanged text keeps its own.
+test("an edited text part's native data is refused by its path, and the row less it writes while an unchanged text keeps its own", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-text-native-"));
+  const seeded = seedPart(
+    (row) => row.type === "text",
+    (data) => ({ ...data, native: { signature: `sig-${String(data.text).length}` } }),
+  )(fixture<RowsFixture>("session.json"));
+  const edited = editStep(await fixtureDocument(seeded), stepWithId(A1), editText);
+  const { named, target } = await writtenLessNamed(edited, root.path);
+  expect(named).toEqual([A1_TEXT_NATIVE]);
+  expect(writtenData(target, "session_part", partRow(A1, 0))).toEqual({
+    type: "text",
+    text: "Reading it. (edited)",
+  });
+  expect(writtenData(target, "session_part", partRow(A3, 0))).toEqual({
+    type: "text",
+    text: "The typo is fixed.",
+    native: { signature: "sig-18" },
+  });
+});
+
 // The writer joins a retained record to its part by identity, never by position: the surviving attachment keeps its
-// own description after its neighbour is deleted, an edited text drops the native data of the text it replaced, and
-// a renamed call drops its native data while the call left alone keeps its own.
+// own description after its neighbour is deleted, an edited text writes without the native data the walk named,
+// and a renamed call drops its native data while the call left alone keeps its own.
 test("a deleted neighbour's record never stands in: the surviving attachment, an edited text, and a renamed call each carry their own keys alone", async () => {
   const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-identity-"));
   try {
@@ -808,7 +842,10 @@ test("a deleted neighbour's record never stands in: the surviving attachment, an
         renameCall("call_edit_1"),
       );
     };
-    const { target } = await rewritten(rows, root, edited);
+    // The edited text's native is the one key named: the deleted attachment's record and the renamed call's go
+    // by identity, nothing standing in for them.
+    const { named, target } = await writtenLessNamed(edited(await fixtureDocument(rows)), root);
+    expect(named).toEqual([A1_TEXT_NATIVE]);
     const files = writtenData(target, "session_message", messageRow(U2)).files as Record<
       string,
       unknown

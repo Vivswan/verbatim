@@ -337,15 +337,10 @@
     },
     "part.tool": {
       "type": "tool",
-      "id": "",
-      "name": "",
+      "id": null,
+      "name": null,
       "executed": false,
-      "state": {
-        "status": "completed",
-        "input": {},
-        "content": null,
-        "metadata": {}
-      },
+      "state": null,
       "time": null
     }
   },
