@@ -1,6 +1,6 @@
 # harness/
 
-The plug-in as the registry imports it: one `Harness` assembled from `launch/`, `request/`, and `session/`, beside the constants and record shapes those three share.
+The plug-in as the registry imports it: one `Harness` assembled from `launch/`, `request/`, `session/`, and `walk/`, beside the constants and record shapes `launch/`, `request/` and `session/` share.
 
 ```text
 harness.ts             the plug-in assembled from the other folders, `export const harness: Harness`

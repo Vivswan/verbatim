@@ -7,7 +7,8 @@ import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../reques
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
-import { admit, walk, write } from "../session/write.ts";
+import { admit, write } from "../session/write.ts";
+import { walk } from "../walk/walk.ts";
 import { EXAMPLE_NAME, EXAMPLE_VERSION } from "./records.ts";
 
 /** The example harness. */

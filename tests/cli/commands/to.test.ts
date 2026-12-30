@@ -14,7 +14,7 @@ import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
 import { parseHarnessRef, printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { UNSPELLED_ID } from "../../../src/harnesses/contract/walk.ts";
-import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
+import { unsupportedFields } from "../../../src/harnesses/example/walk/walk.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";

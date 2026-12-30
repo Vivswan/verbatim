@@ -13,44 +13,22 @@ import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
 import { writeAtifV2 } from "../../../atif/v2/write.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { fieldPath, trajectoryKeys } from "../../contract/paths.ts";
+import { fieldPath } from "../../contract/paths.ts";
 import {
   admitByWalk,
   type Placement,
   type SessionDocument,
   type SessionFiles,
   type SessionTarget,
-  type SessionWalk,
 } from "../../contract/records.ts";
-import { refuseField, type UnsupportedField } from "../../contract/walk.ts";
-
 import {
   EXAMPLE_NAME,
   SESSION_ID_GRAMMAR,
   type SessionFile,
   storedTrajectory,
 } from "../harness/records.ts";
+import { walk } from "../walk/walk.ts";
 import { locate } from "./locate.ts";
-
-const NO_COUNT = "the example's compaction holds what replaced the history, never a count";
-
-/** Every field of the document the example's file has no place for: a compaction's `tokens_before`, by its path. */
-export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] {
-  const out: UnsupportedField[] = [];
-  for (const [index, record] of document.trajectories.entries()) {
-    const at = trajectoryKeys(document, index);
-    for (const [position, step] of record.steps.entries()) {
-      if (step.compaction?.tokens_before === undefined) continue;
-
-      refuseField(out, [...at, "steps", position, "compaction", "tokens_before"], NO_COUNT);
-    }
-  }
-
-  return out;
-}
-
-/** The store's walk: this plug-in's rules over the document alone. */
-export const walk: SessionWalk = (document) => unsupportedFields(document.trajectory);
 
 /** An id a document spells for its session, and the path of the field that spelled it. */
 interface SpelledId {

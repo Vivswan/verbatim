@@ -4,15 +4,15 @@
 // less them must write. The table is a snapshot against the writers' tables: a change to either moves it.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { difference } from "es-toolkit";
 import { type AtifTrajectory, V1_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
-import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { profileSlots, rendererOf } from "../../../src/profile/measure/slots.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
+import { fixtureDocument } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { asWritten } from "./derived.ts";
@@ -123,15 +123,6 @@ const DROPPED: Readonly<Record<string, Record<string, string[]>>> = {
   },
 };
 
-// The nightly provider step feeds say-hello to `request --live` and posts what the harness sends, on the premise that
-// every store writes it as it is, so the request is made from the document whole. text-turn, the fixture it
-// replaced, is the control: its v1 migration namespace is foreign to every walk.
-const FIXTURES = join(import.meta.dir, "../../fixtures/atif");
-
-function fixtureDocument(name: string): AtifTrajectory {
-  return parseAtifV2(readFileSync(join(FIXTURES, `${name}.atif.jsonl`), "utf8")).document;
-}
-
 test.each(SHIPPED)(
   "%s: each suite member refuses exactly the pinned paths and writes once they are dropped",
   async (name, harness) => {
@@ -175,10 +166,13 @@ test.each(SHIPPED)(
   },
 );
 
-// The example's file keeps every namespace, the v1 one included, so it alone takes the control whole too.
-test.each(SHIPPED)(
-  "%s takes the provider step's fixture whole; the one it replaced loses its v1 namespace, or nothing in the example's file",
-  (name, harness) => {
+// The nightly provider step feeds say-hello to `request --live` and posts what the harness sends, on the premise that
+// every store writes it as it is, so the request is made from the document whole. text-turn, the fixture it
+// replaced, is the control: its v1 migration namespace is foreign to the four stores' walks. The example's file keeps
+// every namespace, the v1 one included, so its own walk suite holds both fixtures.
+test.each(SHIPPED.filter(([name]) => name !== "example"))(
+  "%s takes the provider step's fixture whole; the one it replaced loses its v1 namespace",
+  (_name, harness) => {
     const paths = (document: AtifTrajectory) =>
       harness.session
         .walk({ trajectory: document, blobs: new Map() }, PLACEMENT)
@@ -186,8 +180,7 @@ test.each(SHIPPED)(
     const refused = paths(fixtureDocument("text-turn"));
 
     expect(paths(fixtureDocument("say-hello"))).toEqual([]);
-    if (name === "example") expect(refused).toEqual([]);
-    else expect(refused.some((path) => path.includes(V1_EXTENSION_NAMESPACE))).toBe(true);
+    expect(refused.some((path) => path.includes(V1_EXTENSION_NAMESPACE))).toBe(true);
   },
 );
 

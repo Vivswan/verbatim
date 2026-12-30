@@ -78,6 +78,15 @@
         }
       }
     },
+    // The contract's walk.ts imports records.ts nowhere and records.ts imports walk.ts: a runtime cycle between them
+    // would load, so the rule holds the direction, scoped to the contract since biome calls it computationally
+    // expensive. Type-only edges stay out (the rule's default): records.ts's type imports from the profile's store
+    // records (which import printHarnessRef back) and probe runner records (which import types back) close two
+    // cycles older than the rule.
+    {
+      "includes": ["src/harnesses/contract/**"],
+      "linter": { "rules": { "suspicious": { "noImportCycles": "error" } } }
+    },
     // The library entry is the one file package.json's exports map names, so an importer outside the repository
     // cannot name the defining modules; it re-exports them by name, and nothing else is reached from it.
     {

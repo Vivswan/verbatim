@@ -36,6 +36,14 @@ export const MODEL = "example-model";
 /** The session id every test's document carries. */
 export const SESSION_ID = "sess-example";
 
+/** The one-turn steps the example's tests write. */
+export const HELLO_STEPS = [
+  { source: "user", content: [{ type: "text", text: "Hello." }] },
+] as const;
+
+/** The path of the one field the example's file has no place for in the after-compaction member. */
+export const COUNT_PATH = "steps[7].compaction.tokens_before";
+
 /** The usage every scripted turn reports; the example's tests do not look at it. */
 export const USAGE: Metrics = {
   input_tokens: 10,
@@ -182,5 +190,31 @@ export function withRecordedCwd(document: AtifTrajectory, cwd: string): AtifTraj
         ? { ...record, trajectory: { ...record.trajectory, environments: [{ cwd }] } }
         : record,
     ),
+  };
+}
+
+/**
+ * A document with two session records: the first carrying every field the schema offers, the times and the rollup
+ * as declared and a foreign namespace, the second a bare title.
+ */
+export function withSessionRecords(steps: readonly Step[]): AtifTrajectory {
+  return {
+    ...documentWith(steps),
+    sessions: [
+      {
+        type: "session",
+        session_id: SESSION_ID,
+        session: {
+          title: "A title",
+          principal: { identifier: "example-user" },
+          tags: ["example"],
+          extensions: { "com.example.vendor": { example: true } },
+          start_time: "2026-03-05T01:00:00.000Z",
+          end_time: "2026-03-05T03:00:00.000Z",
+          final_metrics: { total_steps: 99 },
+        },
+      },
+      { type: "session", session_id: "a-second-session", session: { title: "A second record" } },
+    ],
   };
 }

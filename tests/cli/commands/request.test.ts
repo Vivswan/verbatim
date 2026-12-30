@@ -19,7 +19,7 @@ import {
   EXAMPLE_MAX_TOKENS,
   READ_FILE_TOOL,
 } from "../../../src/harnesses/example/harness/records.ts";
-import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
+import { unsupportedFields } from "../../../src/harnesses/example/walk/walk.ts";
 import { LONG_STEPS } from "../../../src/profile/probe/suite/long.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import {

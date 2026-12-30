@@ -9,4 +9,4 @@ write.ts        an ATIF document into a session the harness resumes
 exemplars.ts    the records a probe session yields, identity blanked, that the writer clones
 ```
 
-A real harness adds `unsupported.ts`, the fields its store has no home for, and, when the two directions share helpers, `util.ts`. A store with files of its own (a schema, a descriptor, a row codec) keeps them in a fifth folder beside this one, `store/`.
+The fields the store has no home for are the walk's, in `walk/` beside this folder; a real harness adds `util.ts` here when the two directions share helpers. A store with files of its own (a schema, a descriptor, a row codec) keeps them in a sixth folder, `store/`.

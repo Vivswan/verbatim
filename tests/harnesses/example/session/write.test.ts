@@ -21,17 +21,20 @@ import { parseSessionFile, read } from "../../../../src/harnesses/example/sessio
 import {
   admit,
   renderSessionFile,
-  unsupportedFields,
   write,
 } from "../../../../src/harnesses/example/session/write.ts";
 import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { asWritten } from "../../contract/derived.ts";
-import { expectOnePass } from "../../contract/one-pass.ts";
-import { documentWith, exampleProfile, SESSION_ID, sessionWith } from "../harness/fixtures.ts";
-
-const STEPS = [{ source: "user", content: [{ type: "text", text: "Hello." }] }] as const;
-const COUNT_PATH = "steps[7].compaction.tokens_before";
+import {
+  COUNT_PATH,
+  documentWith,
+  exampleProfile,
+  HELLO_STEPS,
+  SESSION_ID,
+  sessionWith,
+  withSessionRecords,
+} from "../harness/fixtures.ts";
 
 test("write then read gives the document back as the ATIF pair normalizes it, from the path locate names, with the home noted", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
@@ -43,7 +46,7 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
   };
   const bytes = new Uint8Array([1, 2, 3, 255]);
   const blobs = new Map([[sha256Urn(bytes), bytes]]);
-  const document = { trajectory: documentWith(STEPS), blobs };
+  const document = { trajectory: documentWith(HELLO_STEPS), blobs };
 
   const written = await write(document, exampleProfile(), target);
 
@@ -60,7 +63,7 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
 
 // The file holds the document as the ATIF writer spells it, so the session record goes whole: every field the
 // schema offers, with the times and the rollup as declared (the file fills only what a record leaves out), and a
-// second record, written and read back as given; the walk names none of them.
+// second record, written and read back as given.
 test("a session record carrying every field, and a second record, are written whole and read back as given", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = {
@@ -69,27 +72,8 @@ test("a session record carrying every field, and a second record, are written wh
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
-  const trajectory: AtifTrajectory = {
-    ...documentWith(STEPS),
-    sessions: [
-      {
-        type: "session",
-        session_id: SESSION_ID,
-        session: {
-          title: "A title",
-          principal: { identifier: "example-user" },
-          tags: ["example"],
-          extensions: { "com.example.vendor": { example: true } },
-          start_time: "2026-03-05T01:00:00.000Z",
-          end_time: "2026-03-05T03:00:00.000Z",
-          final_metrics: { total_steps: 99 },
-        },
-      },
-      { type: "session", session_id: "a-second-session", session: { title: "A second record" } },
-    ],
-  };
+  const trajectory = withSessionRecords(HELLO_STEPS);
 
-  expect(unsupportedFields(trajectory)).toEqual([]);
   const written = await write({ trajectory, blobs: new Map() }, exampleProfile(), target);
   const back = (await read(written.paths[0] ?? "")).trajectory;
 
@@ -105,7 +89,10 @@ test("a document with no session record is stored under its trajectory id, where
     workspace: join(scratch.path, "workspace"),
     tree: join(scratch.path, "workspace"),
   };
-  const document = { ...sessionWith(STEPS), trajectory: { ...documentWith(STEPS), sessions: [] } };
+  const document = {
+    ...sessionWith(HELLO_STEPS),
+    trajectory: { ...documentWith(HELLO_STEPS), sessions: [] },
+  };
 
   const written = await write(document, exampleProfile(), target);
 
@@ -125,9 +112,9 @@ test("a session-only document is unwritable on every path, nothing created", asy
     tree: join(scratch.path, "workspace"),
   };
   const document = {
-    ...sessionWith(STEPS),
+    ...sessionWith(HELLO_STEPS),
     trajectory: {
-      ...documentWith(STEPS),
+      ...documentWith(HELLO_STEPS),
       sessions: [{ type: "session", session_id: "sess-only", session: {} }],
       trajectories: [],
     } as AtifTrajectory,
@@ -151,7 +138,7 @@ test("a session-only document is unwritable on every path, nothing created", asy
 // CLI as a usage refusal, as if the invocation and not the input were at fault.
 const NESTED_ID = "team/run";
 const NESTED_WHY = `the session id ${JSON.stringify(NESTED_ID)} is not one path segment of plain characters; the store names the session's file by it`;
-const BASE = documentWith(STEPS);
+const BASE = documentWith(HELLO_STEPS);
 const NESTED: readonly { spelledBy: string; trajectory: AtifTrajectory; path: string }[] = [
   {
     spelledBy: "the root trajectory's id, with no session record",
@@ -255,7 +242,7 @@ test("a blob whose key is not the digest of its bytes is refused by name on writ
   };
   const wrongKey = sha256Urn(new Uint8Array([1]));
   const document = {
-    trajectory: documentWith(STEPS),
+    trajectory: documentWith(HELLO_STEPS),
     blobs: new Map([[wrongKey, new Uint8Array([0])]]),
   };
 
@@ -279,7 +266,6 @@ test("the file has no place for a compaction's count: a member carrying one is r
     `example has no place for one field of the trajectory:\n  ${COUNT_PATH}: the example's compaction holds what replaced the history, never a count`,
   );
   expect(existsSync(target.home)).toBe(false);
-  expect(expectOnePass(unsupportedFields, whole.trajectory, "example").paths).toEqual([COUNT_PATH]);
   expect(renderSessionFile({ home: target.home, document: whole })).not.toContain("tokens_before");
 
   const { written, dropped } = await writeLessRefused(
