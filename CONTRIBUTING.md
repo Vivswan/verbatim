@@ -73,7 +73,7 @@ Everything after the reserved argument goes to `bun test` unchanged: one file is
 
 On a loaded machine, `VERBATIM_TEST_CAP_SCALE=<n>` multiplies by `<n>`, for that run alone, every per-test cap that goes through `scaled` in `tests/helpers/host/constants.ts`, and bun's 5 s default for the tests that set none, each a whole number of milliseconds never under 1. CI never sets it.
 
-The caps that go through it: the host module's own, `tests/helpers/profile/constants.ts`, the package build and large-session caps under `tests/scripts/`, and the harness and build timeouts under `tests/e2e/gate/`.
+Every cap a test sets goes through it: a constant of `tests/helpers/host/constants.ts` or `tests/helpers/profile/constants.ts`, or `scaled` around a file's own figure. A bare number as a test's timeout is the defect, since the scale cannot reach it.
 
 Unset or empty reads as 1, and any other value must decode to a positive finite number or the run is refused before a test runs. The launcher reads the variable once and hands the resolved scale to every test, so it belongs in the launcher's own environment, never only in an env file forwarded to bun.
 

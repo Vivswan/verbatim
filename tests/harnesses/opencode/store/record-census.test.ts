@@ -8,7 +8,7 @@
 // the baseline its arguments are judged by; a data part's record, a copy of its data; an assistant row's inline
 // list, replay data the parts' own records outrank), a planted value is named or comes back as the store's own.
 // The three documents together reach every object the schema declares, so no declared object goes unmutated.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +35,7 @@ import {
   type RecordKind,
 } from "../../../../src/harnesses/opencode/store/record-schema.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
@@ -50,6 +51,10 @@ import {
   U2,
   withReasoningRow,
 } from "../harness/store.ts";
+
+// Every case builds or writes a store, so the file runs under the store cap; a census writes one per mutation that is
+// a value, three times the cap.
+setDefaultTimeout(STORE_CAP);
 
 const EXTRA = "an extra key";
 const EMPTY = "an empty map in place of the object";
@@ -551,7 +556,7 @@ test.each(SOURCES)(
     expect(objects).toBeGreaterThanOrEqual(measured);
     expect(cases).toBe(objects * RECORD_MUTATIONS.length);
   },
-  180_000,
+  scaled(180_000),
 );
 
 // The three documents reach every object node the schema declares under its roots (tests/harnesses/schema-objects.ts):
@@ -566,4 +571,4 @@ test("the census documents reach every object the record schema declares", async
   }
   expect(OBJECTS.declared.size).toBeGreaterThan(30);
   expect(uncoveredObjects(OBJECTS, records)).toEqual([]);
-}, 60_000);
+});
