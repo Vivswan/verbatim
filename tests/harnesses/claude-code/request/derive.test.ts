@@ -106,7 +106,7 @@ async function beforeCompaction(home: string, efforts: readonly string[] = []): 
     ...new Set(rows.flatMap((row) => (row.type === "assistant" ? [row.message?.id] : []))),
   ];
   const path = sessionPath(home, WORKSPACE, SESSION_ID);
-  writeRows(
+  await writeRows(
     path,
     rows.map((row) => {
       const effort =
@@ -2177,7 +2177,7 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
     const second = [...new Set(twoRows)][1];
     const reversedPath = await beforeCompaction(join(scratch, "d"));
     const reversedRows = await rowsOf<Indexed>(reversedPath);
-    writeRows(
+    await writeRows(
       reversedPath,
       reversedRows.map((row) =>
         row.type === "assistant" && row.message?.id === second
@@ -2240,9 +2240,9 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
         row.permissionMode === undefined ? row : { ...row, permissionMode: mode },
       );
 
-    writeRows(path, withMode("auto"));
+    await writeRows(path, withMode("auto"));
     await expect(derived()).rejects.toThrow(/safeguards/);
-    writeRows(path, withMode("bypassPermissions"));
+    await writeRows(path, withMode("bypassPermissions"));
     await expect(derived()).resolves.toBeDefined();
 
     // The mode on a tool result's user row alone, which the reader retains on the result's action, refuses too.
@@ -2255,7 +2255,7 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
       (row) => row.type === "user" && isResult(row),
     );
     expect(result).toBeGreaterThan(-1);
-    writeRows(
+    await writeRows(
       path,
       withMode("bypassPermissions").map((row, at) =>
         at === result ? { ...row, permissionMode: "auto" } : row,
@@ -2325,7 +2325,7 @@ async function settingsLab(scratch: string): Promise<SettingsLab> {
   const dir = join(scratch, "projects", projectSlug(WORKSPACE));
   cpSync(dirname(FULL_SESSION), dir, { recursive: true });
   const path = join(dir, `${SESSION_ID}.jsonl`);
-  writeRows(
+  await writeRows(
     path,
     (await rowsOf<StoreRow>(FULL_SESSION)).map((row) =>
       row.type === "assistant" ? { ...row, perTurnEffort: "xhigh" } : row,

@@ -16,6 +16,12 @@ Across harnesses, a typed field (`max_tokens`, `temperature`, a thinking budget)
 
 Across harnesses, the profile measurement (src/profile/measure/compare.ts) is unverified against such a literal: in a probe, a live schema maximum of 9007199254740993 beside a derived 9007199254740992 compared equal, where 9007199254740994 differed; no build has measured a live body carrying one.
 
+Across the shipped harnesses, `to` writes a session row by row, so a document whose rows sum past the runtime's string limit (node builds no string past 0x1fffffe8 characters) writes, and `from` reads it back from every store; tests/scripts/large-session.test.ts measures each under the built CLI.
+
+A single row or field a store spells as one string (a JSON Lines row, a JSON column) past that limit fails at its spelling, unnamed: no real store has produced one, so no rule refuses it by path; antigravity binds a step as protobuf bytes, so no row is bound there.
+
+A claude-code message is bounded by the canonical JSON of one block and by the one text its system pieces join into, each refused by name with the limit where it is spelled, since no probe has drawn one.
+
 | List       | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | slots      | values the harness's prompt carries that verbatim fills by a declared rule; a slot the prompt and the other measured fields do not carry is marked nowhere and left out of the profile's list                                                                                                                                                                                                                                                                                              |
@@ -877,3 +883,4 @@ The template plug-in, a script in the package that the unit tier builds in place
 
 - `atif-fields` the file holds the document as the ATIF writer spells it, less the one field its compaction record has no place for; `to` refuses it by its path before anything is written, and `--drop-unsupported` drops it (write.test.ts holds the read-back to the member less that path):
   - on a compaction: `tokens_before`, the count the script never measures
+- `string-limit` the file holds the session as one JSON string, the one store that does, so a document the runtime cannot spell as one string (node builds none past 0x1fffffe8 characters) is refused by name with that limit, and a blob whose base64 alone passes it by its digest, nothing created; tests/scripts/large-session.test.ts measures both under the built CLI, where the shipped stores take the same user text row by row

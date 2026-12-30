@@ -9,6 +9,7 @@
 // renders, and a block another step or the derive holds names that step and part. A trajectory that came from this
 // store also carries the harness's own request index, read here for the system blocks and tools its last request named.
 
+import { constants } from "node:buffer";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { stepIdAt } from "../../../atif/document/model.ts";
 import type {
@@ -23,6 +24,7 @@ import {
   type ApiRequestRow,
   type ApiRequestShapeRow,
   type Block,
+  HARNESS_NAME,
   NOTICE_KIND,
   type RenderedRole,
   type StoreRow,
@@ -297,6 +299,20 @@ function roleOf(item: Item): WireMessage["role"] {
   return item.side === "system" ? "system" : "user";
 }
 
+// The pieces the harness sends as one text, joined: pieces that sum past the runtime's string limit are refused by
+// name, since no one string can carry what the harness, on another engine, sends as one.
+function joined(pieces: readonly string[]): string {
+  try {
+    return pieces.join(SYSTEM_TURN_JOINER);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+
+    throw new Error(
+      `${HARNESS_NAME} cannot compose a message: the ${pieces.length} pieces of one text sum past the 0x${constants.MAX_STRING_LENGTH.toString(16)} characters the runtime holds in one string (${error.message})`,
+    );
+  }
+}
+
 // A system-side block as the reminders layout sends it: wrapped, whether its row kept it wrapped or the derive put it in bare.
 function wrappedBlock(block: Block): Block {
   return typeof block.text === "string"
@@ -311,13 +327,13 @@ function foldedIntoResult(last: Composed, item: Item): Composed {
   const blocks = originated(last.message);
   const result = blocks.at(-1);
   if (result === undefined) return last;
-  const text = item.blocks
-    .flatMap((block) => (typeof block.text === "string" ? [block.text] : []))
-    .join(SYSTEM_TURN_JOINER);
+  const text = joined(
+    item.blocks.flatMap((block) => (typeof block.text === "string" ? [block.text] : [])),
+  );
   const content = result.block.content;
   const folded: Block =
     typeof content === "string"
-      ? { ...result.block, content: `${content.trimEnd()}${SYSTEM_TURN_JOINER}${text}` }
+      ? { ...result.block, content: joined([content.trimEnd(), text]) }
       : {
           ...result.block,
           content: [...((content ?? []) as Block[]), { type: TEXT, text }] as unknown as JsonValue,
@@ -418,10 +434,11 @@ function collapsed(walk: readonly Composed[]): Composed[] {
     }
     const [firstSystem] = systems;
     if (firstSystem !== undefined) {
-      const text = systems
-        .flatMap((item) => item.message.content)
-        .flatMap((block) => (typeof block.text === "string" ? [unwrapped(block.text)] : []))
-        .join(SYSTEM_TURN_JOINER);
+      const text = joined(
+        systems
+          .flatMap((item) => item.message.content)
+          .flatMap((block) => (typeof block.text === "string" ? [unwrapped(block.text)] : [])),
+      );
       out.push({
         message: {
           role: "system",

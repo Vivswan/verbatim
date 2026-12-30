@@ -197,11 +197,11 @@ test("a resume passes the session's last stored perTurnEffort as --effort; a ses
       return rows;
     };
 
-    writeRows(path, atEfforts(["high", "high", "xhigh"]));
+    await writeRows(path, atEfforts(["high", "high", "xhigh"]));
     const resumed = await turnArgs(home, WORKSPACE, id, "hello");
     expect(resumed.slice(-6)).toEqual(["--effort", "xhigh", "--resume", id, "--", "hello"]);
 
-    writeRows(path, atEfforts([]));
+    await writeRows(path, atEfforts([]));
     expect(await turnArgs(home, WORKSPACE, id, "hello")).not.toContain("--effort");
   });
 });

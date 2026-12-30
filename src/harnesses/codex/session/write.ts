@@ -17,6 +17,7 @@ import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.t
 import type { Profile } from "../../../profile/store/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import { framed, writeLines } from "../../../shared/lines.ts";
 import {
   refusalOf,
   type SessionDocument,
@@ -892,7 +893,7 @@ export interface FinalPass {
   readonly model: string | undefined;
 }
 
-/** The final pass, in order; Lines.text runs exactly this list. */
+/** The final pass, in order; Lines.file runs exactly this list. */
 export const FINAL_PASS: readonly FinalSettler[] = [
   numberOrdinals,
   numberHistory,
@@ -975,7 +976,7 @@ export const DERIVED_FIELDS: Readonly<Record<string, Deriver>> = {
 
 /**
  * The lines of the file as the plan places them (plan.ts): each at its planned key and rank, so that the file's
- * order is the plan's. `text` settles what depends on the final order.
+ * order is the plan's. `file` settles what depends on the final order.
  */
 class Lines {
   readonly #placed: Placed[] = [];
@@ -995,11 +996,12 @@ class Lines {
     return placed;
   }
 
-  text(pass: FinalPass): string {
+  /** The file's lines in their final order, each with its newline, the derived fields settled first. */
+  file(pass: FinalPass): Generator<string> {
     const sorted = this.#placed.toSorted((a, b) => compareKeys(a.key, b.key) || a.order - b.order);
     for (const settle of FINAL_PASS) settle(sorted, pass);
 
-    return `${sorted.map(({ line }) => JSON.stringify(line)).join("\n")}\n`;
+    return framed(sorted.map(({ line }) => line));
   }
 }
 
@@ -1414,9 +1416,9 @@ export async function write(
 
   const path = rolloutPath(target.home, id, startTime, keptNameOf(kept, id));
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(
+  await writeLines(
     path,
-    lines.text({
+    lines.file({
       firstWindowId: windowId,
       identity: {
         from: kept === undefined ? undefined : uuidSpelled(kept.rollout.meta.payload.id),

@@ -169,7 +169,7 @@ export async function writeChecked(
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const written = writeSession(document, profile, target);
+  const written = await writeSession(document, profile, target);
   const files = written.paths.filter((file) => SESSION_FILE_SUFFIX.test(file));
   for (const path of files) {
     expect(violationsOf(path, written.paths[0])).toEqual([]);
@@ -218,10 +218,10 @@ function metaPathOf(transcript: string): string {
  * A home derived from the fixture under `home`: the main transcript and the sidechain's meta copied byte for byte,
  * the sidechain's rows as given; the main file's path comes back for the reader.
  */
-export function derivedSession(home: string, rows: readonly StoreRow[]): string {
+export async function derivedSession(home: string, rows: readonly StoreRow[]): Promise<string> {
   const main = join(home, relative(FULL_HOME, FULL_SESSION));
   const sidechain = join(home, relative(FULL_HOME, FULL_SIDECHAIN));
-  writeRows(sidechain, rows);
+  await writeRows(sidechain, rows);
   copyFileSync(FULL_SESSION, main);
   copyFileSync(metaPathOf(FULL_SIDECHAIN), metaPathOf(sidechain));
 
@@ -273,8 +273,8 @@ export function oneBlockRows(rows: readonly Row[]): Row[] {
 export async function oneBlockSession(home: string): Promise<string> {
   const main = join(home, relative(SEVERAL_BLOCK_HOME, SEVERAL_BLOCK_SESSION));
   const sidechain = join(home, relative(SEVERAL_BLOCK_HOME, SEVERAL_BLOCK_SIDECHAIN));
-  writeRows(main, oneBlockRows(await rowsOf<Row>(SEVERAL_BLOCK_SESSION)));
-  writeRows(sidechain, oneBlockRows(await rowsOf<Row>(SEVERAL_BLOCK_SIDECHAIN)));
+  await writeRows(main, oneBlockRows(await rowsOf<Row>(SEVERAL_BLOCK_SESSION)));
+  await writeRows(sidechain, oneBlockRows(await rowsOf<Row>(SEVERAL_BLOCK_SIDECHAIN)));
   copyFileSync(metaPathOf(SEVERAL_BLOCK_SIDECHAIN), metaPathOf(sidechain));
 
   return main;

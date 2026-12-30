@@ -225,7 +225,7 @@ test.each(CONTROLS.map((control) => [control.name, control] as const))(
         workspace: WORKSPACE,
       });
       const path = written.paths[0] ?? "";
-      writeRows(path, control.corrupt(await rowsOf<Row>(path)));
+      await writeRows(path, control.corrupt(await rowsOf<Row>(path)));
       expect(violationsOf(path).join("\n")).toMatch(control.names);
     });
   },
@@ -265,7 +265,7 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
     const index = at(rows, isResult);
 
     const unanswered = blob({ role: "user", content: [resultBlock("toolu_nobody")] });
-    writeRows(path, [...rows.slice(0, index), unanswered, ...rows.slice(index)]);
+    await writeRows(path, [...rows.slice(0, index), unanswered, ...rows.slice(index)]);
     expect(violationsOf(path)).toEqual([]);
 
     const call = blob({
@@ -277,7 +277,7 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
       ...result,
       message: { ...result.message, content: [resultBlock("toolu_blob")] },
     };
-    writeRows(path, [...rows.slice(0, index), call, orphaned, ...rows.slice(index + 1)]);
+    await writeRows(path, [...rows.slice(0, index), call, orphaned, ...rows.slice(index + 1)]);
     expect(violationsOf(path).join("\n")).toMatch(/tool_result toolu_blob answers no earlier call/);
   });
 });
@@ -292,7 +292,7 @@ test("a response regenerated without relinking the next row is named by the chec
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
-    writeRows(path, replace(rows, index, { uuid: "00000000-0000-4000-8000-00000000f1e5" }));
+    await writeRows(path, replace(rows, index, { uuid: "00000000-0000-4000-8000-00000000f1e5" }));
     expect(violationsOf(path).join("\n")).toMatch(/parentUuid is not the row before it/);
   });
 });
@@ -323,7 +323,7 @@ test("a usage count written from the record while the step speaks is named again
     const index = at(rows, (row) => row.type === "assistant");
     const message = rows[index]?.message as Record<string, unknown>;
     const usage = message.usage as Record<string, unknown>;
-    writeRows(
+    await writeRows(
       path,
       replace(rows, index, { message: { ...message, usage: { ...usage, output_tokens: 8 } } }),
     );
@@ -341,7 +341,7 @@ test("a text block written from its block's old text instead of the part is name
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
     const message = rows[index]?.message as Record<string, unknown>;
-    writeRows(
+    await writeRows(
       path,
       replace(rows, index, { message: { ...message, content: [{ type: "text", text: "old" }] } }),
     );

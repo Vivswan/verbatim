@@ -8,6 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { pickBy } from "es-toolkit";
@@ -17,6 +18,7 @@ import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/r
 import type { Profile } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { framed, writeLines } from "../../../shared/lines.ts";
 import {
   refusalOf,
   type SessionDocument,
@@ -1122,9 +1124,10 @@ function writeText(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
-/** Writes `rows` as the store's JSON Lines, one row per line, the directory made. */
-export function writeRows(path: string, rows: readonly StoreRow[]): void {
-  writeText(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+/** Writes `rows` as the store's JSON Lines, one row per line, the directory made; no string holds the file. */
+export async function writeRows(path: string, rows: readonly StoreRow[]): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeLines(path, framed(rows));
 }
 
 // A recorded sidechain keeps its path under the session's folder, whatever that folder is now named; one from
@@ -1163,7 +1166,7 @@ function sidechainMeta(
 /** One file to write: a session or sidechain transcript's rows, or a sidechain's meta. */
 interface Pending {
   readonly path: string;
-  readonly write: () => void;
+  readonly write: () => Promise<void>;
 }
 
 // A sidechain's transcript and, where it has one, its meta file, built and not yet written.
@@ -1175,7 +1178,7 @@ function sidechainFiles(trajectory: TrajectoryWithSteps, dir: string, context: C
   if (meta === undefined) return pending;
 
   const metaFile = file.replace(SESSION_FILE_SUFFIX, SUBAGENT_META_SUFFIX);
-  pending.push({ path: metaFile, write: () => writeFileSync(metaFile, JSON.stringify(meta)) });
+  pending.push({ path: metaFile, write: () => writeFile(metaFile, JSON.stringify(meta)) });
 
   return pending;
 }
@@ -1190,11 +1193,11 @@ function sidechainFiles(trajectory: TrajectoryWithSteps, dir: string, context: C
  * @throws {Error} a recorded sidechain names a file outside the session folder, or a step needs an exemplar the
  *   profile lacks
  */
-export function writeSession(
+export async function writeSession(
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
-): SessionFiles {
+): Promise<SessionFiles> {
   const main = rootTrajectory(document.trajectory);
   const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) =>
     walk({ ...document, trajectory: reduced }, target),
@@ -1228,7 +1231,7 @@ export function writeSession(
 
   const tasks = taskFiles(target.home, sessionId, replayTasks(main));
 
-  for (const file of pending) file.write();
+  for (const file of pending) await file.write();
 
   // The task store is the replay's alone: the folder an earlier write of this session laid goes once the
   // transcripts are written, then the replay's files are laid.

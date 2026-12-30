@@ -1276,7 +1276,9 @@ async function derivedDocument(
       after: rows.slice(at + 4),
     }),
   );
-  return withScratch((home) => readSession(derivedSession(home, file as unknown as StoreRow[])));
+  return withScratch(async (home) =>
+    readSession(await derivedSession(home, file as unknown as StoreRow[])),
+  );
 }
 
 // A text row of the response built from a call row, under the call's uuid unless another is given; the measured

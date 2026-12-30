@@ -4,6 +4,7 @@
 // has no count: the script never measures one, so the serializer leaves `tokens_before` out, and the writer refuses
 // it rather than lose it, the template's specimen of the contract every store fills.
 
+import { constants } from "node:buffer";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import writeFileAtomic from "write-file-atomic";
@@ -90,7 +91,8 @@ export function sessionIdOf(trajectory: AtifTrajectory): string {
 /**
  * Serialize a session file: the document as the file spells it, a compaction's count left out.
  *
- * @throws {Error} a blob does not hash to the digest it sits under
+ * @throws {Error} a blob does not hash to the digest it sits under, or a blob's base64 or the file's one string
+ *   would pass the runtime's string limit, named with the limit
  * @throws {AtifError} the document would not read back as valid ATIF
  */
 export function renderSessionFile(file: SessionFile): string {
@@ -99,14 +101,31 @@ export function renderSessionFile(file: SessionFile): string {
       if (sha256Urn(bytes) !== digest)
         throw new Error(`blob ${digest} does not hash to its digest`);
 
+      // base64 spells four characters per three bytes; past the runtime's string limit the conversion fails on
+      // its own error, which is no RangeError, so the size refuses first.
+      const spelled = Math.ceil(bytes.byteLength / 3) * 4;
+      if (spelled > constants.MAX_STRING_LENGTH) {
+        throw new Error(
+          `${EXAMPLE_NAME} refuses blob ${digest}: its base64 is ${spelled} characters, and the runtime builds no string past 0x${constants.MAX_STRING_LENGTH.toString(16)}`,
+        );
+      }
+
       return [digest, Buffer.from(bytes).toString("base64")];
     }),
   );
-  // The file holds the text as one JSON string, so the writer's lines are joined: the limit on a session's size is
-  // the format's own.
-  const atif = [...writeAtifV2(storedTrajectory(file.document.trajectory))].join("");
+  // The file holds the text as one JSON string, so the writer's lines are joined and the file is spelled whole: a
+  // session past the runtime's string limit is the format's own refusal, named here, where the engine raises it.
+  try {
+    const atif = [...writeAtifV2(storedTrajectory(file.document.trajectory))].join("");
 
-  return `${JSON.stringify({ home: file.home, atif, blobs }, null, 2)}\n`;
+    return `${JSON.stringify({ home: file.home, atif, blobs }, null, 2)}\n`;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+
+    throw new Error(
+      `${EXAMPLE_NAME} refuses the document: its file holds the session as one JSON string, and the runtime builds none past 0x${constants.MAX_STRING_LENGTH.toString(16)} characters (${error.message})`,
+    );
+  }
 }
 
 /**
@@ -116,7 +135,7 @@ export function renderSessionFile(file: SessionFile): string {
  *   before anything is written
  * @throws {UnwritableDocumentError} the document holds no trajectory, or its session id is not one path segment,
  *   before anything is created
- * @throws {Error} a blob does not hash to its digest, or the file could not be written
+ * @throws {Error} a wrong blob digest, a one-string file past the runtime's string limit, or a failed write
  * @throws {AtifError} the document would not read back as valid ATIF
  */
 export async function write(
@@ -131,8 +150,9 @@ export async function write(
 
   const sessionId = sessionIdOf(document.trajectory);
   const path = locate(target.home, sessionId);
+  const text = renderSessionFile({ home: target.home, document });
   await mkdir(dirname(path), { recursive: true });
-  await writeFileAtomic(path, renderSessionFile({ home: target.home, document }));
+  await writeFileAtomic(path, text);
 
   return { sessionId, paths: [path] };
 }

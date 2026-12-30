@@ -7,6 +7,7 @@ import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { JsonObject, JsonValue } from "../../shared/json.ts";
+import { framed } from "../../shared/lines.ts";
 import { type Blobs, writeArchive, writeBlobDirectory } from "../document/blobs.ts";
 import {
   AtifError,
@@ -202,13 +203,6 @@ function stringifyRecord(record: JsonObject): string {
   );
 }
 
-// The JSON Lines frame, a record then its newline, is spelled here and nowhere else: no JSON Lines library gives a
-// newline-terminated record per synchronous chunk with the exponent spelling above (js-jsonl, stream-chain,
-// json-stream-lite and json-ext checked).
-function* framed(records: readonly JsonObject[]): Generator<string> {
-  for (const record of records) yield `${stringifyRecord(record)}\n`;
-}
-
 // Pass one takes every line through the reader, the read-back a file gets, before any byte leaves; its byte count
 // sizes tar's document entry, so pass two runs the same framing over the same records.
 function checked(records: readonly JsonObject[]): number {
@@ -216,7 +210,7 @@ function checked(records: readonly JsonObject[]): number {
   let byteLength = 0;
 
   try {
-    for (const line of framed(records)) {
+    for (const line of framed(records, stringifyRecord)) {
       byteLength += Buffer.byteLength(line);
       reader.take(line.slice(0, -1));
     }
@@ -247,7 +241,7 @@ export function writeAtifV2(document: AtifTrajectory): AtifText {
   return {
     byteLength,
     [Symbol.iterator]() {
-      return framed(records);
+      return framed(records, stringifyRecord);
     },
   };
 }

@@ -271,9 +271,9 @@ export function withRow(record: JsonObject, change: Edit<JsonObject>, index = 0)
 }
 
 /** The typed refusal a write gives, as its fields. */
-export function refusedFields(run: () => unknown): readonly Refusal[] {
+export async function refusedFields(run: () => Promise<unknown>): Promise<readonly Refusal[]> {
   try {
-    run();
+    await run();
   } catch (error) {
     if (error instanceof UnsupportedFieldsError) return error.fields;
     throw error;
@@ -301,7 +301,7 @@ export async function expectRefused({ name, edit, refused, same, back }: Case): 
   const given = edit(fixture());
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
-    const fields = refusedFields(() =>
+    const fields = await refusedFields(() =>
       writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
     );
     expect(byPath(fields), name).toEqual(byPath(refused));

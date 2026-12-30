@@ -2009,7 +2009,7 @@ test("a system step whose injected kind rides on an image part is refused there 
   };
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
   await withScratch(async (home) => {
-    const refused = refusedFields(() =>
+    const refused = await refusedFields(() =>
       writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
     );
     expect(refused).toEqual([
@@ -2134,8 +2134,8 @@ test.each([
         } as unknown as ContentPart,
       ],
     }));
-    await withScratch((home) => {
-      const fields = refusedFields(() =>
+    await withScratch(async (home) => {
+      const fields = await refusedFields(() =>
         writeSession(given, profile(), { home, workspace: WORKSPACE }),
       );
       expect(fields.map((field) => [field.path, field.why])).toEqual([

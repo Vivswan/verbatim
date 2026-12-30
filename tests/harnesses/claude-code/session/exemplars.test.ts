@@ -69,7 +69,7 @@ async function exemplarsOf(
   change: (rows: StoreRow[]) => StoreRow[],
 ): Promise<Exemplars> {
   const path = join(home, `${SESSION_ID}.jsonl`);
-  writeRows(path, change(await rowsOf<StoreRow>(FULL_SESSION)));
+  await writeRows(path, change(await rowsOf<StoreRow>(FULL_SESSION)));
 
   return exemplars({ sessionId: SESSION_ID, paths: [path] });
 }

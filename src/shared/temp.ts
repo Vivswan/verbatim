@@ -1,11 +1,12 @@
-// A temp root: a directory under the OS temp directory that goes on every path. Dispose removes it on the normal
-// and thrown paths; a signal's default disposition unwinds nothing, so handlers for SIGINT, SIGTERM, SIGHUP, and
-// exit are on while a root is live or a writer registered, and the signal handler stops the writers, removes every
-// live root, and re-raises the signal. SIGKILL cannot be caught, so a root is left behind under it.
+// A temp root: a directory under the OS temp directory that goes on every path, and a staged file a write renames
+// into place, which goes the same way until it is. Dispose removes it on the normal and thrown paths; a signal's
+// default disposition unwinds nothing, so handlers for SIGINT, SIGTERM, SIGHUP, and exit are on while a root or a
+// staged file is live or a writer registered, and the signal handler stops the writers, removes every live path,
+// and re-raises the signal. SIGKILL cannot be caught, so a path is left behind under it.
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const STDERR = 2;
@@ -22,7 +23,7 @@ const REMOVAL_ATTEMPTS = 5;
 const REMOVAL_PAUSE_MS = 20;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 
-// The roots on disk right now, by canonical path, and the processes writing under them.
+// The roots and staged files on disk right now, by canonical path, and the processes writing under the roots.
 const live = new Set<string>();
 const writers = new Set<Writer>();
 
@@ -118,7 +119,7 @@ function remove(path: string): void {
   }
 }
 
-// Each root goes on its own: one that will not (a tree a grandchild keeps writing, a directory nobody may write) is
+// Each path goes on its own: one that will not (a tree a grandchild keeps writing, a directory nobody may write) is
 // named on stderr, synchronously, and left, and the next still goes.
 function cleanUp(): void {
   stopWriters();
@@ -197,6 +198,28 @@ export function rootWriter(writer: Writer): Disposable {
     [Symbol.dispose]() {
       writers.delete(writer);
       settle();
+    },
+  };
+}
+
+/**
+ * Own `path`, the file a write stages beside its destination before renaming it into place, until dispose, which
+ * removes whatever is still there: the destination, under its own name by then, is not. The directory is
+ * canonicalized, as a root's parent is, since the file itself is not there yet.
+ */
+export function stagedFile(path: string): Disposable {
+  const canonical = join(realpathSync(dirname(path)), basename(path));
+  live.add(canonical);
+  watch();
+
+  return {
+    [Symbol.dispose]() {
+      try {
+        rmSync(canonical, { force: true });
+      } finally {
+        live.delete(canonical);
+        settle();
+      }
     },
   };
 }

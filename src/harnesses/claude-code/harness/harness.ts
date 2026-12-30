@@ -43,7 +43,7 @@ export const harness: Harness = {
     read: readById,
     files,
     walk,
-    write: async (document, profile, target) => writeSession(document, profile, target),
+    write: writeSession,
     exemplars,
     unverified: catalogGaps,
   },

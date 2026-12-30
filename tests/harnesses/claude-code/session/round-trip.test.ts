@@ -455,7 +455,7 @@ test("a recorded sidechain path that leaves the session folder, names the folder
       `${main.trajectory_id}/subagents/agent-x.txt`,
     ]) {
       expect(
-        refusedFields(() =>
+        await refusedFields(() =>
           writeSession(withFile(file), profile(), { home, workspace: WORKSPACE }),
         ),
       ).toEqual([
@@ -605,9 +605,13 @@ test("a sidechain naming a call the session does not make is refused by its link
     trajectory: { ...read.trajectory, trajectories: [main, { ...sidechain, trajectory: header }] },
   });
   const elsewhere = linked({ ...sidechain.trajectory, parent_action_id: "toolu_nobody" });
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     expect(
-      refusedFields(() => writeSession(elsewhere, profile(), { home, workspace: WORKSPACE }))
+      (
+        await refusedFields(() =>
+          writeSession(elsewhere, profile(), { home, workspace: WORKSPACE }),
+        )
+      )
         .map((field) => field.path)
         .toSorted(),
     ).toEqual(
@@ -663,10 +667,10 @@ test("a response left with no model, its own or its trajectory's, is the unwrita
       ],
     },
   };
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const write = () => writeSession(unnamed, profile(), { home, workspace: WORKSPACE });
-    expect(write).toThrow(UnwritableDocumentError);
-    expect(write).toThrow(
+    await expect(write()).rejects.toThrow(UnwritableDocumentError);
+    await expect(write()).rejects.toThrow(
       /^claude-code cannot write steps\[1\]: an agent step names no model and the trajectory names none; name one on agent.model$/,
     );
     expect(readdirSync(home)).toEqual([]);
@@ -813,8 +817,10 @@ test.each(PARENTED_CASES)(
     const given = edit(await parented());
     const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
     await withScratch(async (home) => {
-      const refused = refusedFields(() =>
-        writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+      const refused = (
+        await refusedFields(() =>
+          writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+        )
       ).map((field) => field.path);
       expect(refused.toSorted()).toEqual(
         ["parent_trajectory_id", "parent_reason", ...also].toSorted(),
@@ -848,8 +854,10 @@ test("a subagent alone is the session, its parent links and its retained meta re
   const alone = withTrajectoryList(document, [withAppendedText(subagent)]);
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, alone.blobs);
   await withScratch(async (home) => {
-    const refused = refusedFields(() =>
-      writeSession(alone, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+    const refused = (
+      await refusedFields(() =>
+        writeSession(alone, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
+      )
     ).map((field) => field.path);
     expect(refused.toSorted()).toEqual(
       [
@@ -878,10 +886,12 @@ test("a subagent alone is the session, its parent links and its retained meta re
 test("a document with no trajectory is the unwritable-document error", async () => {
   const read = await readSession(FULL_SESSION);
   const empty = withTrajectoryList(read, []);
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const write = () => writeSession(empty, profile(), { home, workspace: WORKSPACE });
-    expect(write).toThrow(UnwritableDocumentError);
-    expect(write).toThrow(/^verbatim cannot write the document: the document holds no trajectory$/);
+    await expect(write()).rejects.toThrow(UnwritableDocumentError);
+    await expect(write()).rejects.toThrow(
+      /^verbatim cannot write the document: the document holds no trajectory$/,
+    );
     expect(readdirSync(home)).toEqual([]);
   });
 });
@@ -897,10 +907,10 @@ test("a session left with no step is the unwritable-document error with the home
     ...read,
     trajectory: { ...read.trajectory, trajectories: [{ ...main, steps: [] }] },
   };
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const write = () => writeSession(stepless, profile(), { home, workspace: WORKSPACE });
-    expect(write).toThrow(UnwritableDocumentError);
-    expect(write).toThrow(
+    await expect(write()).rejects.toThrow(UnwritableDocumentError);
+    await expect(write()).rejects.toThrow(
       /^claude-code cannot write steps: a session file holds at least one row, and this trajectory has no step left to write$/,
     );
     expect(readdirSync(home)).toEqual([]);
@@ -948,7 +958,7 @@ test("cache counts an input count does not cover are refused by their paths on a
   };
   const agents = theirs.steps.flatMap((step, index) => (step.source === "agent" ? [index] : []));
   await withScratch(async (home) => {
-    const read = refusedFields(() =>
+    const read = await refusedFields(() =>
       writeSession(lowered, profile(), { home, workspace: WORKSPACE }),
     );
     expect(read.map((field) => field.path)).toEqual([
@@ -956,8 +966,10 @@ test("cache counts an input count does not cover are refused by their paths on a
       "steps[7].metrics.cache_write_tokens",
     ]);
     expect(
-      refusedFields(() =>
-        writeSession(foreignLowered, profile(), { home, workspace: WORKSPACE }),
+      (
+        await refusedFields(() =>
+          writeSession(foreignLowered, profile(), { home, workspace: WORKSPACE }),
+        )
       ).map((field) => field.path),
     ).toEqual(agents.map((index) => `steps[${index}].metrics.cache_read_tokens`));
     expect(readdirSync(home)).toEqual([]);
@@ -1007,7 +1019,7 @@ test.each([
       },
     };
     await withScratch(async (home) => {
-      const refused = refusedFields(() =>
+      const refused = await refusedFields(() =>
         writeSession(partial, profile(), { home, workspace: WORKSPACE }),
       );
       expect(refused.map((field) => field.path)).toEqual(["steps[1].metrics"]);
@@ -1050,7 +1062,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
   };
   await withScratch(async (home) => {
     expect(
-      refusedFields(() =>
+      await refusedFields(() =>
         writeSession(
           edit(5, (step) => ({ ...step, content: [image] })),
           profile(),
@@ -1065,7 +1077,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
     ]);
 
     expect(
-      refusedFields(() =>
+      await refusedFields(() =>
         writeSession(
           edit(4, (step) => ({ ...step, content: [] })),
           profile(),
@@ -1087,7 +1099,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
     const bare = edit(4, ({ content: _gone, ...step }) => step);
     const layoutPath = `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`;
     expect(
-      refusedFields(() => writeSession(bare, profile(), { home, workspace: WORKSPACE })),
+      await refusedFields(() => writeSession(bare, profile(), { home, workspace: WORKSPACE })),
     ).toEqual([{ path: layoutPath, why: RENDERED_UNFILLED }]);
     const emptied = await writeChecked(
       { ...bare, trajectory: withoutFields(bare.trajectory, [layoutPath]) },
@@ -1242,7 +1254,7 @@ test("an attachment the harness rendered as blocks keeps a block that is not tex
   );
   await withScratch(async (home) => {
     const file = join(home, "derived", relative(FULL_HOME, FULL_SESSION));
-    writeRows(file, withImageBlock as StoreRow[]);
+    await writeRows(file, withImageBlock as StoreRow[]);
     const derived = await readSession(file);
     const instructions = derived.trajectory.trajectories[0]?.steps[3];
     expect((instructions?.content ?? []).map((part) => part.type)).toEqual(["text", "image"]);
@@ -1278,7 +1290,7 @@ test("an attachment the harness rendered as blocks keeps a block that is not tex
       },
     };
     expect(
-      refusedFields(() =>
+      await refusedFields(() =>
         writeSession(gained, profile(), { home: join(home, "gained"), workspace: WORKSPACE }),
       ),
     ).toEqual([
@@ -1391,7 +1403,7 @@ test("a new block of a recorded response takes the response's fields only: a fie
       : row,
   );
   await withScratch(async (home) => {
-    const read = await readSession(derivedSession(join(home, "derived"), rows));
+    const read = await readSession(await derivedSession(join(home, "derived"), rows));
     const [main, side] = read.trajectory.trajectories;
     if (main === undefined || side === undefined) throw new Error("no sidechain");
 
@@ -1495,7 +1507,7 @@ test("a response's rows restore byte for byte, each with its own time, in every 
         ...rows.slice(at + 2, -1),
         ...pick(unanswered),
       ]);
-      const main = derivedSession(join(home, `derived-${index}`), file as StoreRow[]);
+      const main = await derivedSession(join(home, `derived-${index}`), file as StoreRow[]);
       const sidechain = join(join(home, `derived-${index}`), relative(FULL_HOME, FULL_SIDECHAIN));
       const read = await readSession(main);
       const written = await writeChecked(read, profile(), {
