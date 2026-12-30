@@ -392,12 +392,7 @@ test("an action that ran without an output derives its call with an empty output
   });
 });
 
-// Measured on 1.6.5 in the fence, one resume per stored shape, `read_file` and `run_command` alike: agy answers a
-// replayed call whose result step holds no result with a tool message of its own, by the step's status, re-runs
-// nothing, adds no step, and rewrites a running step to canceled; a failed call replays its `short_error` alone,
-// where the reader's message is the `full_error` first. Real stores end so: a `run_command` canceled before it
-// ran, with no `task_details`, which the derive answered with nothing and the provider refused.
-test("a call whose kept result step holds no result derives the message agy replays for its status: the canceled error for canceled and running, an empty output for done, a failed call's short error alone", async () => {
+test("a replayed call's result message follows its stored status (GAPS unanswered-call), its body spelled as Go marshals it with the HTML characters escaped (GAPS messages)", async () => {
   const fixture = readFixture(CONVERSATION);
   const shaped = (
     status: string,
@@ -447,6 +442,24 @@ test("a call whose kept result step holds no result derives the message agy repl
       status: "CORTEX_STEP_STATUS_ERROR",
       error: { full_error: "full: refused by the check", error_code: 7 },
       expected: message('{"error":"Encountered error in tool execution: "}'),
+    },
+    {
+      name: "error with the HTML characters and the line separators",
+      status: "CORTEX_STEP_STATUS_ERROR",
+      error: {
+        short_error: '<x> & y\u2028z\u2029 "q" \\',
+        full_error: '<x> & y\u2028z\u2029 "q" \\',
+        error_code: 7,
+      },
+      expected: message(
+        '{"error":"Encountered error in tool execution: \\u003cx\\u003e \\u0026 y\\u2028z\\u2029 \\"q\\" \\\\"}',
+      ),
+    },
+    {
+      name: "done output with the HTML characters",
+      status: "CORTEX_STEP_STATUS_DONE",
+      generic: { result: { result: "<alpha> & beta > gamma" } },
+      expected: message('{"output":"\\u003calpha\\u003e \\u0026 beta \\u003e gamma"}'),
     },
   ];
   await withScratch(async (dir) => {

@@ -731,6 +731,45 @@ function refuseCanceled(written: WrittenStep): void {
   );
 }
 
+// Go's encoding/json writes a map's keys in byte order; the comparator hands that order to json-stable-stringify.
+function byUtf8Bytes(a: { readonly key: string }, b: { readonly key: string }): number {
+  return Buffer.compare(Buffer.from(a.key), Buffer.from(b.key));
+}
+
+// Go's Unmarshal reads an escaped lone surrogate as U+FFFD, in a key as in a value, and Marshal writes that rune
+// raw, as the stringify writes the literal toWellFormed gives. Marshal's own spelling of an invalid UTF-8 byte,
+// the six characters `\ufffd`, has no input here: a call's arguments travel as escaped JSON text, and a result
+// text the wire's UTF-8 cannot carry is refused before the derive (session/unsupported.ts).
+function toWellFormedJson(value: JsonObject): JsonObject;
+function toWellFormedJson(value: JsonValue): JsonValue;
+function toWellFormedJson(value: JsonValue): JsonValue {
+  if (typeof value === "string") return value.toWellFormed();
+  if (Array.isArray(value)) return value.map(toWellFormedJson);
+  if (!isJsonObject(value)) return value;
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key.toWellFormed(), toWellFormedJson(item)]),
+  );
+}
+
+// A well-formed JSON object (`toWellFormedJson`) as agy's Go marshals it: keys in UTF-8 byte order at every level,
+// compact, `&`, `<`, `>`, U+2028 and U+2029 as `\u` escapes (measured on 1.6.5 on a call's arguments against a
+// store agy wrote and a hand-authored text, and on 1.6.5 and 1.6.6 on a tool message's body). The order and the
+// escapes are Go's alone, so the comparator and the escape ride on json-stable-stringify. A JSON.rawJSON literal
+// it would spell as the object `{"rawJSON":"..."}`; the values arrive through JSON.parse and the store alone, so
+// none reaches it.
+function goMarshaled(wellFormed: JsonObject): string {
+  const text = stableStringify(wellFormed, { cmp: byUtf8Bytes }) ?? "{}";
+
+  // @tanstack/router-core's escapeHtml makes the same five replacements on serialized text, as a router's helper
+  // for embedding JSON in its own HTML, a contract that follows its rendering. This pass follows Go's encode.go,
+  // which the fence measures.
+  return text.replace(
+    GO_ESCAPED,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 // A call agy was stopped in: its result step canceled, or still running, which the resume rewrites to canceled.
 function stopped(record: StoredStep | undefined): boolean {
   const status = record?.payload.status;
@@ -758,7 +797,8 @@ function resultBody(action: Action, record: StoredStep | undefined): JsonObject 
   return { output: textOf(action.output) };
 }
 
-// Each result is a user message of its own, the call's.
+// Each result is a user message of its own, the call's, its body spelled as agy's Go marshals it (`messages`); the
+// body's texts are well-formed as they stand, since the writer refuses one the wire's UTF-8 cannot carry.
 function toolResult(action: Action, stepId: number, record: StoredStep | undefined): Message {
   const body = resultBody(action, record);
 
@@ -768,47 +808,17 @@ function toolResult(action: Action, stepId: number, record: StoredStep | undefin
       {
         type: "tool_result",
         call_id: action.action_id,
-        parts: [{ type: "text", text: JSON.stringify(body) }],
+        parts: [{ type: "text", text: goMarshaled(body) }],
       },
     ],
     origin: { from: "action", step: stepId, action: action.action_id },
   };
 }
 
-// Go's encoding/json writes a map's keys in byte order; the comparator hands that order to json-stable-stringify.
-function byUtf8Bytes(a: { readonly key: string }, b: { readonly key: string }): number {
-  return Buffer.compare(Buffer.from(a.key), Buffer.from(b.key));
-}
-
-// Go's decoder reads a lone surrogate as U+FFFD, in a key as in a value.
-function toWellFormedJson(value: JsonValue): JsonValue {
-  if (typeof value === "string") return value.toWellFormed();
-  if (Array.isArray(value)) return value.map(toWellFormedJson);
-  if (!isJsonObject(value)) return value;
-
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key.toWellFormed(), toWellFormedJson(item)]),
-  );
-}
-
-// A call's arguments as agy stores and replays them, Go's marshal of the parsed object (measured on 1.6.5 against
-// a store agy wrote and a hand-authored text): keys in UTF-8 byte order at every level, compact, `&`, `<`, `>`,
-// U+2028 and U+2029 as `\u` escapes. The order and the escapes are Go's alone, so the comparator and the escape
-// ride on json-stable-stringify. A JSON.rawJSON literal it would spell as the object `{"rawJSON":"..."}`; the
-// arguments arrive through JSON.parse alone, so none reaches it.
-function goMarshaled(arguments_: JsonObject): string {
-  const text = stableStringify(arguments_, { cmp: byUtf8Bytes }) ?? "{}";
-
-  return text.replace(
-    GO_ESCAPED,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-}
-
 // The call as the wire spells it: the arguments as Go's decoder reads them, and agy's text beside them, which the
 // chat dialect writes back as it is (`argumentsText`).
 function toolCall(action: Action, extras: Extras): ToolCallPart {
-  const arguments_ = toWellFormedJson(action.arguments ?? {}) as JsonObject;
+  const arguments_ = toWellFormedJson(action.arguments ?? {});
   const call: ToolCallPart = {
     type: "tool_call",
     id: action.action_id,
