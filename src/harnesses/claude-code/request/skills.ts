@@ -8,6 +8,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { uniqBy } from "es-toolkit";
+import { isDirectorySync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
 import { probe } from "../launch/probe.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
@@ -131,8 +132,9 @@ function isReservedFolder(name: string): boolean {
   );
 }
 
+// A regular file at the folder's path lists nothing, as a missing folder does.
 function skillsIn(root: string): Skill[] {
-  if (!existsSync(root)) return [];
+  if (!isDirectorySync(root)) return [];
 
   const skills: Skill[] = [];
   for (const name of readdirSync(root)) {

@@ -23,7 +23,7 @@ import type {
 import { fillProfile, rendererOf } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
+import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import {
   chained,
@@ -32,11 +32,14 @@ import {
   FULL_TREE,
   fixtureValues,
   foreignDocument,
+  LISTING_ATTACHMENTS,
   profile,
   rowsOf,
   SESSION_ID,
+  texts,
   WORKSPACE,
   withScratch,
+  wrapped,
 } from "../harness/fixtures.ts";
 
 // The fixture's rows name example-model, so a derive under it announces no model switch and the announcements
@@ -74,27 +77,17 @@ const INSTRUCTIONS_HEADER =
   "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.";
 const USER_CONTENTS = (home: string, content: string): string =>
   `Contents of ${join(home, "CLAUDE.md")} (user's private global instructions for all projects):\n\n${content.trimEnd()}`;
-const SWITCH_PIECES =
-  "You are powered by the model probe-model.\n\nThe following deferred tools are now available via ToolSearch:\nWebFetch";
+// The one piece a switch alone draws on a session carrying the listing rows: the deferred listing follows its row.
+const SWITCH_PIECES = "You are powered by the model probe-model.";
 const ENVIRONMENT_PIECE = (shell: string, platform: string): string =>
   `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${ELSEWHERE}\n - Is a git repository: true\n - Platform: ${platform}\n - Shell: ${shell}\n - OS Version: Linux 6.6.0-example`;
-
-function reminder(text: string): string {
-  return `<system-reminder>\n${text}\n</system-reminder>`;
-}
 
 function memoryReplaced(home: string): string {
   const file = join(home, memoryPath(ELSEWHERE));
 
-  return reminder(
+  return wrapped(
     `Auto-memory is shown below.\n\nThis replaces any earlier copy of the file.\nContents of ${file} (user's auto-memory, persists across conversations):\n\n${QUOTE_NOTE}\n\n> # Memory\n> \n> - remembered`,
   );
-}
-
-function texts(message: Message | undefined): string[] {
-  return (message?.parts ?? [])
-    .filter((part): part is TextPart => part.type === "text")
-    .map((part) => part.text);
 }
 
 /** The last two messages' texts: the user message the turn joins, then the system turn where there is one. */
@@ -109,8 +102,43 @@ function tail(request: Request): { user: string[]; system: string[] | undefined 
 /** An edit of the fixture's attachment rows: each row's attachment as written, or the row as it stands. */
 type RowEdit = (attachment: JsonObject) => JsonObject;
 
+// The rows the harness writes when it lists the deferred tools, the agents, and the skills and sends the
+// attribution reminder, hand-authored for the fixture profile's listings and lines as unrendered rows shaped on
+// `template`, the fixture's first attachment row: a session carrying them announces none of the four on resume
+// (GAPS `listings`), so the announcements under test stand alone. The caller chains them.
+function listingRows(template: StoreRow): StoreRow[] {
+  const {
+    rendered: _rendered,
+    renderedRole: _role,
+    ...bare
+  } = template as StoreRow & {
+    rendered?: unknown;
+    renderedRole?: unknown;
+  };
+
+  return LISTING_ATTACHMENTS.map((attachment, at) => ({
+    ...bare,
+    uuid: `00000000-0000-4000-8000-0000000000a${at}`,
+    attachment,
+  })) as StoreRow[];
+}
+
+// `rows` of the fixture with the listing rows chained in where a session the harness wrote carries them: before the
+// compaction boundary where the slice has one, after the last row otherwise.
+function withListingRows(rows: readonly (StoreRow & { subtype?: string })[]): StoreRow[] {
+  const template = rows.find((row) => row.type === "attachment");
+  if (template === undefined) throw new Error("the fixture lost its attachment rows");
+
+  const boundary = rows.findIndex(
+    (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
+  );
+  const at = boundary === -1 ? rows.length : boundary;
+
+  return chained(rows.toSpliced(at, 0, ...listingRows(template)));
+}
+
 // The full fixture written under `home` up to its compaction boundary (`whole` keeps the boundary and the rows
-// after it), each attachment row through `edit`.
+// after it), each attachment row through `edit`, the listing rows where the harness would have written them.
 async function written(home: string, edit: RowEdit, whole = false): Promise<SessionDocument> {
   const all = await rowsOf<StoreRow & { subtype?: string; attachment?: JsonObject }>(FULL_SESSION);
   const boundary = all.findIndex(
@@ -122,7 +150,7 @@ async function written(home: string, edit: RowEdit, whole = false): Promise<Sess
       : row,
   );
   const path = sessionPath(home, WORKSPACE, SESSION_ID);
-  await writeRows(path, rows);
+  await writeRows(path, withListingRows(rows));
 
   return readSession(path);
 }
@@ -229,7 +257,7 @@ test.each<{ name: string; slots: SlotValues; system: string[] }>([
 
       expect(tail(derive(document, placement, slots))).toEqual({
         user: [
-          `${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
+          `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
           "And now?",
         ],
         system,
@@ -295,14 +323,14 @@ test.each<{
     files: [STORED_PROJECT],
     tree: NO_FILES,
     memory: false,
-    user: [`${reminder(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD}.\n\n${GONE_PROJECT}`)}\n`, "And now?"],
   },
   {
     name: "no stored file and a project file at the new workspace",
     files: [],
     tree: PROJECT_FILE,
     memory: false,
-    user: [`${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}`)}\n`, "And now?"],
   },
   {
     name: "a stored project file and a memory file the rows never stored",
@@ -310,7 +338,7 @@ test.each<{
     tree: PROJECT_FILE,
     memory: true,
     user: [
-      reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`),
+      wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`),
       "MEMORY_REPLACED\n",
       "And now?",
     ],
@@ -321,7 +349,7 @@ test.each<{
     tree: PROJECT_FILE,
     memory: true,
     user: [
-      reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`),
+      wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`),
       "MEMORY_REPLACED\n",
       "And now?",
     ],
@@ -332,7 +360,7 @@ test.each<{
     tree: PROJECT_FILE,
     memory: false,
     user: [
-      `${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`)}\n`,
       "And now?",
     ],
   },
@@ -342,7 +370,7 @@ test.each<{
     tree: PROJECT_FILE,
     memory: false,
     user: [
-      `${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_MEMORY}\n\n${GONE_PROJECT}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_MEMORY}\n\n${GONE_PROJECT}`)}\n`,
       "And now?",
     ],
   },
@@ -353,7 +381,7 @@ test.each<{
     memory: false,
     userFile: USER_CONTENT,
     user: [
-      `${reminder(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
       "And now?",
     ],
   },
@@ -364,7 +392,7 @@ test.each<{
     memory: false,
     userFile: USER_CONTENT_CHANGED,
     user: [
-      `${reminder(`${REREAD_CHANGED}\n\nUSER_CHANGED\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\nUSER_CHANGED\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
       "And now?",
     ],
   },
@@ -374,7 +402,7 @@ test.each<{
     tree: PROJECT_FILE,
     memory: false,
     user: [
-      `${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_USER}\n\n${GONE_PROJECT}`)}\n`,
       "And now?",
     ],
   },
@@ -385,7 +413,7 @@ test.each<{
     memory: false,
     userFile: USER_CONTENT,
     user: [
-      `${reminder(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\nUSER_SAME\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}`)}\n`,
       "And now?",
     ],
   },
@@ -394,7 +422,7 @@ test.each<{
     files: [STORED_DOT],
     tree: DOT_FILE,
     memory: false,
-    user: [`${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`, "And now?"],
+    user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`, "And now?"],
   },
   {
     name: "both project locations present, the root one quoted first",
@@ -402,7 +430,7 @@ test.each<{
     tree: { ...PROJECT_FILE, ...DOT_FILE },
     memory: false,
     user: [
-      `${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${CONTENTS_DOT}\n\n${GONE_PROJECT}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${CONTENTS_DOT}\n\n${GONE_PROJECT}`)}\n`,
       "And now?",
     ],
   },
@@ -412,7 +440,7 @@ test.each<{
     tree: { "AGENTS.md": "# Agents project\n\nAnswer kindly.\n" },
     memory: false,
     user: [
-      `${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}\n\n${GONE_PROJECT}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}\n\n${GONE_PROJECT}`)}\n`,
       "And now?",
     ],
   },
@@ -451,7 +479,7 @@ test("the turn message goes out as a list of three text blocks with the notice a
     expect(turnOf(derive(document, moved))).toEqual([
       {
         type: "text",
-        text: reminder(
+        text: wrapped(
           `${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`,
         ),
       },
@@ -495,7 +523,7 @@ test("an @path inside a code span or a fenced block, wherever Markdown places it
     const placement = placed(home, ELSEWHERE, { "CLAUDE.md": `\uFEFF${content}` });
 
     expect(tail(derive(document, placement)).user[0]).toStartWith(
-      reminder(
+      wrapped(
         `${REREAD_CHANGED}\n\nContents of ${ELSEWHERE}/CLAUDE.md (project instructions, checked into the codebase):\n\n${content.trimEnd()}`,
       ),
     );
@@ -517,7 +545,7 @@ test("a fence opening the file after a byte-order mark keeps its comment, and a 
     const { user } = tail(derive(document, placement));
 
     expect(user[0]).toBe(
-      reminder(
+      wrapped(
         `${REREAD_CHANGED}\n\nContents of ${ELSEWHERE}/CLAUDE.md (project instructions, checked into the codebase):\n\n${body.trimEnd()}`,
       ),
     );
@@ -534,7 +562,7 @@ test("a regular file at .claude/rules holds no rules, and a directory named CLAU
     const placement = placed(home, ELSEWHERE, { ".claude/rules": "not a directory\n" });
     mkdirSync(join(placement.tree, "CLAUDE.md"), { recursive: true });
     const expected = {
-      user: [`${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}`)}\n`, "And now?"],
+      user: [`${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_AGENTS}`)}\n`, "And now?"],
       system: [`${UPDATE_HEADING}\n${CWD_LINE}`],
     };
     writeFileSync(join(placement.tree, "AGENTS.md"), "# Agents project\n\nAnswer kindly.\n");
@@ -595,14 +623,14 @@ test("a stored project location is held to the latest environment row's working 
       ];
     });
     const path = sessionPath(home, WORKSPACE, SESSION_ID);
-    await writeRows(path, chained(rows));
+    await writeRows(path, withListingRows(rows));
     const document = await readSession(path);
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
 
     expect(document.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd).toBe(first);
     expect(tail(derive(document, placement))).toEqual({
       user: [
-        `${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\nInstructions no longer present: ${latest}/CLAUDE.md`)}\n`,
+        `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\nInstructions no longer present: ${latest}/CLAUDE.md`)}\n`,
         "And now?",
       ],
       system: [`${UPDATE_HEADING}\n - Primary working directory: ${ELSEWHERE} (was ${latest})`],
@@ -623,7 +651,7 @@ test("a stored .claude/CLAUDE.md is held to the recorded cwd with the config dir
     writeFileSync(join(tree, ".claude", "CLAUDE.md"), "# Dot project\n\nAnswer softly.\n");
 
     expect(tail(derive(document, placement)).user[0]).toBe(
-      `${reminder(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`,
+      `${wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_DOT}\n\n${GONE_DOT}`)}\n`,
     );
   });
 });
@@ -662,7 +690,7 @@ test("an opening quotes the config directory's CLAUDE.md before the workspace's 
     const [instructions] = texts(opening.messages?.at(-2));
 
     expect(instructions).toBe(
-      reminder(
+      wrapped(
         `${INSTRUCTIONS_HEADER}\n\n${USER_CONTENTS(home, USER_CONTENT)}\n\n${CONTENTS_ELSEWHERE}`,
       ),
     );

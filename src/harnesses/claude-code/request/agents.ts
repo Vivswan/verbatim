@@ -5,9 +5,10 @@
 // its deny list, else everything. Every rule here is what the 2.1.353 binary showed on a placement authored for it;
 // the sub-agents page names the files and the fields and not the rendering.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { differenceBy, uniqBy } from "es-toolkit";
+import { isDirectorySync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 
@@ -28,6 +29,12 @@ const ENTRY = /^- (?<name>[^:]+): /;
 interface Agent {
   readonly name: string;
   readonly line: string;
+}
+
+/** The agent listing recomputed for a placement: the system turn's text with it, and the types it names in order; a text without a listing comes back as it is, with no types. */
+export interface AgentListing {
+  readonly text: string;
+  readonly types: readonly string[];
 }
 
 // A tool list is a comma-separated string or a YAML list; empty is none given.
@@ -60,8 +67,9 @@ export function agentOfText(text: string, fallback: string): Agent {
   return { name, line: `${ENTRY_PREFIX}${name}: ${description} (Tools: ${toolsText(fields)})` };
 }
 
+// A regular file at the folder's path lists nothing, as a missing folder does.
 function agentsIn(root: string): Agent[] {
-  if (!existsSync(root)) return [];
+  if (!isDirectorySync(root)) return [];
 
   const agents: Agent[] = [];
   for (const file of readdirSync(root)) {
@@ -99,22 +107,44 @@ function entriesOf(lines: readonly string[]): Agent[] {
   return entries;
 }
 
+/** The listing in a system turn's text: where it starts, its entries, and the lines after it; none without the header. */
+interface Listing {
+  readonly start: number;
+  readonly entries: Agent[];
+  readonly rest: string[];
+}
+
+function listingOf(text: string): Listing | undefined {
+  const start = text.indexOf(HEADER);
+  if (start === -1) return undefined;
+
+  const lines = text.slice(start + HEADER.length).split("\n");
+  const count = lines.indexOf("");
+
+  return {
+    start,
+    entries: entriesOf(count === -1 ? lines : lines.slice(0, count)),
+    rest: count === -1 ? [] : lines.slice(count),
+  };
+}
+
 /**
  * `text`, a system turn cloned from the profile, with its agent listing recomputed for `placement`: the placement's
- * agents and the bundled ones, by name with letter case aside; text without a listing is returned as it is.
+ * agents and the bundled ones, by name with letter case aside, and the types that listing names, taken from the
+ * merged entries (a description may hold a blank line, where a reparse of the rendered lines would stop short).
+ * Text without a listing is returned as it is, with no types.
  */
-export function withAgentListing(text: string, placement: Placement): string {
-  const start = text.indexOf(HEADER);
-  if (start === -1) return text;
+export function agentListingOf(text: string, placement: Placement): AgentListing {
+  const listing = listingOf(text);
+  if (listing === undefined) return { text, types: [] };
 
-  const body = start + HEADER.length;
-  const lines = text.slice(body).split("\n");
-  const count = lines.indexOf("");
-  const section = count === -1 ? lines : lines.slice(0, count);
-  const rest = count === -1 ? [] : lines.slice(count);
   const own = placementAgents(placement);
-  const bundled = differenceBy(entriesOf(section), own, (agent) => agent.name);
+  const bundled = differenceBy(listing.entries, own, (agent) => agent.name);
   const entries = [...own, ...bundled].sort((a, b) => a.name.localeCompare(b.name));
+  const lines = [...entries.map((agent) => agent.line), ...listing.rest];
 
-  return `${text.slice(0, start)}${HEADER}${[...entries.map((agent) => agent.line), ...rest].join("\n")}`;
+  return {
+    text: `${text.slice(0, listing.start)}${HEADER}${lines.join("\n")}`,
+    types: entries.map((agent) => agent.name),
+  };
 }

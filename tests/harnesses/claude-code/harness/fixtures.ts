@@ -38,8 +38,9 @@ import {
   slotValues,
 } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import type { Message, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
 
@@ -51,6 +52,24 @@ const PROBE_MODEL = "probe-model";
 /** The example session id the full fixture uses. */
 export const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
+/** The lines the fixture profile's attribution reminder asks for, which a session's `remote_session_change` row records as `commit` and `pr`. */
+export const PROFILE_ATTRIBUTION_LINES = {
+  commit: "Co-Authored-By: Probe Model <noreply@example.com>",
+  pr: "Generated with Example Code",
+} as const;
+
+/**
+ * The attachments of the rows the harness writes when it lists the deferred tools, the agents, and the skills and
+ * sends the attribution reminder, hand-authored for the fixture profile's listings and lines: a session carrying
+ * them announces none of the four on resume.
+ */
+export const LISTING_ATTACHMENTS: readonly JsonObject[] = [
+  { type: "deferred_tools_delta", addedNames: ["WebFetch"], removedNames: [] },
+  { type: "agent_listing_delta", addedTypes: ["general-purpose"], removedTypes: [] },
+  { type: "skill_listing", content: "- greet: Greets the probe" },
+  { type: "remote_session_change", url: null, ...PROFILE_ATTRIBUTION_LINES },
+];
+
 /** The example subagent id the full fixture uses. */
 export const AGENT_ID = "aaaa000000000001";
 
@@ -59,6 +78,9 @@ export const WORKSPACE = "/home/example/project";
 
 /** The model the full fixture's rows name, under which a derive of it announces no model switch. */
 export const SESSION_MODEL = "example-model";
+
+/** The commit line the session's own string would draw in the fixture profile's attribution reminder. */
+export const SESSION_COMMIT_LINE = "Co-Authored-By: Example Model <noreply@example.com>";
 
 /** The hand-authored home holding one session with one sidechain. */
 export const FULL_HOME = join(ROOT, "full", "home");
@@ -200,7 +222,8 @@ export const PIECES = {
   skills: "The following skills are available for use with the Skill tool:\n\n- dataviz: Charts",
   budget: "<total_tokens>15000000 tokens left</total_tokens>",
   date: "Today's date is 2026-01-02.",
-  attribution: "Attribution for git commits and pull requests you create from here on.",
+  attribution:
+    "Attribution for git commits and pull requests you create from here on:\n- End git commit messages with:\nCo-Authored-By: Claude Sonnet 4.5 <noreply@example.com>\n- End pull request descriptions with:\nGenerated with Example Code",
   task: "The task tools haven't been used recently. Consider using TaskCreate.\n",
   autoMode:
     "While bypass permissions mode is active:\n\nYou can do much of your work through the Bash tool when it is the simpler route.",
@@ -213,6 +236,26 @@ export const CONTEXT_PIECES = [
   PIECES.deferred,
   PIECES.agents,
   PIECES.skills,
+];
+
+/** The hand-authored profiles' deferred listing: its heading line, then its names. */
+export const [DEFERRED_HEADING = "", ...DEFERRED_NAMES] = PIECES.deferred.split("\n");
+
+/** The delta row listing every name of that listing. */
+export const DELTA_ROW: JsonObject = {
+  type: "deferred_tools_delta",
+  addedNames: DEFERRED_NAMES,
+  removedNames: [],
+};
+
+/** The auto-mode note's row, under bypass. */
+export const NOTE_ROW: JsonObject = { type: "auto_mode", bypass: true };
+
+/** The rows a session the harness wrote under the hand-authored profiles carries, which announce nothing on resume under the session's own string. */
+export const CARRIED_ROWS: readonly JsonObject[] = [
+  DELTA_ROW,
+  ...listingRows(SESSION_COMMIT_LINE),
+  NOTE_ROW,
 ];
 
 /** The hand-authored profile for the fixture's store version, under the current probe digest so it reads as current. */
@@ -519,6 +562,13 @@ export function wrapped(text: string): string {
   return `<system-reminder>\n${text}\n</system-reminder>`;
 }
 
+/** The texts of a message's text parts, in order; none for no message. */
+export function texts(message: Message | undefined): string[] {
+  return (message?.parts ?? [])
+    .filter((part): part is TextPart => part.type === "text")
+    .map((part) => part.text);
+}
+
 /** A text block of a captured body. */
 export function textBlock(text: string): JsonObject {
   return { type: "text", text };
@@ -563,11 +613,21 @@ export function withSteps(document: SessionDocument, steps: readonly Step[]): Se
   return setInUnsafe(document, ["trajectory", "trajectories", 0, "steps"], [...steps]);
 }
 
-/** `document` with `step` inserted before its last step. */
-export function withStepBeforeLast(document: SessionDocument, step: Step): SessionDocument {
-  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+function stepsOf(document: SessionDocument): readonly Step[] {
+  return document.trajectory.trajectories[0]?.steps ?? [];
+}
 
-  return withSteps(document, steps.toSpliced(-1, 0, step));
+// `document` with `rows` as unrendered attachment steps inserted before the step at `index`, in order, each row's
+// uuid counted on from the steps already there, so nested calls never repeat one.
+function withRowsBefore(
+  document: SessionDocument,
+  rows: readonly JsonObject[],
+  index: number,
+): SessionDocument {
+  const steps = stepsOf(document);
+  const inserted = rows.map((row, at) => attachmentStep(`row-${steps.length + at}`, row));
+
+  return withSteps(document, steps.toSpliced(index, 0, ...inserted));
 }
 
 /**
@@ -634,11 +694,19 @@ export function systemTurnsProfile(
   return { ...fixture, request: { turn, compact } };
 }
 
-/** `profile` with its turn body under the fixture session's own model, so a derive of that session announces nothing. */
+/**
+ * `profile` with its turn body under the fixture session's own model, its attribution reminder's commit line naming
+ * that model as the string's own would, so a continuing turn of a session carrying every row, at an unchanged
+ * placement, announces nothing.
+ */
 export function underSessionModel(profile: Profile): Profile {
+  const turn = mapStrings(profile.request.turn, (text) =>
+    text.replaceAll(PROFILE_ATTRIBUTION_LINES.commit, SESSION_COMMIT_LINE),
+  ) as JsonObject;
+
   return {
     ...profile,
-    request: { ...profile.request, turn: { ...profile.request.turn, model: SESSION_MODEL } },
+    request: { ...profile.request, turn: { ...turn, model: SESSION_MODEL } },
   };
 }
 
@@ -651,4 +719,37 @@ export function placementsUnder(scratch: string): {
     placement: { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
     fixturePlacement: { home: scratch, osHome: scratch, workspace: WORKSPACE, tree: FULL_TREE },
   };
+}
+
+/** `document` with `rows` as unrendered attachment steps before its last step, in order, each row's uuid counted on from the steps already there, so nested calls never repeat one. */
+export function withRows(document: SessionDocument, rows: readonly JsonObject[]): SessionDocument {
+  return withRowsBefore(document, rows, stepsOf(document).length - 1);
+}
+
+/** `document` with `rows` as unrendered attachment steps before its compaction boundary, where a session the harness wrote carries them; refused without one. */
+export function withRowsBeforeCompaction(
+  document: SessionDocument,
+  rows: readonly JsonObject[],
+): SessionDocument {
+  const boundary = stepsOf(document).findIndex((step) => step.compaction !== undefined);
+  if (boundary === -1)
+    throw new Error("the document has no compaction boundary to put rows before");
+
+  return withRowsBefore(document, rows, boundary);
+}
+
+/** The rows the harness writes when it lists the agents and the skills and sends the attribution reminder, hand-authored for a session under its own string, whose commit line is `commit`; the deferred and note rows are each test's own. */
+export function listingRows(commit: string): JsonObject[] {
+  return [
+    { type: "agent_listing_delta", addedTypes: ["Explore"], removedTypes: [] },
+    { type: "skill_listing", content: "- dataviz: Charts" },
+    { type: "remote_session_change", url: null, commit, pr: PROFILE_ATTRIBUTION_LINES.pr },
+  ];
+}
+
+/** The fixture profile's attribution reminder as a turn sends it again, the seam newline after it, its commit line `commit`. */
+export function attributionAgain(commit: string): string {
+  return `${wrapped(
+    `Attribution for git commits and pull requests you create from here on:\n- End git commit messages with:\n${commit}\n- End pull request descriptions with:\n${PROFILE_ATTRIBUTION_LINES.pr}`,
+  )}\n`;
 }

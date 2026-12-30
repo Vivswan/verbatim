@@ -8,11 +8,12 @@
 // the date and in which wording, and whether a per-turn control rides on a system message, its value the session's
 // own where its rows carry one; the derive reads each off the profile's own body and copies no table of models. A
 // session the harness wrote carries its prompt, and from its second snapshot row its tools, in its latest
-// prompt_snapshot row since its last compaction, which a resume replays whatever the model string; under another
-// model string than its rows name, a turn announces the model piece, the deferred names the rows lack, the
-// auto-mode note where the rows have none, and the attribution reminder; where the placement changed since the
-// rows were written, a continuing turn announces the environment update, the date line, and the instruction files
-// re-read. Every message names the step it renders, the turn, or the block the harness puts in; the
+// prompt_snapshot row since its last compaction, which a resume replays whatever the model string; a later turn
+// announces what the session's rows have not, a piece per row: the model piece under another string, the deferred
+// names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder;
+// where the placement changed since the rows were written, a continuing turn announces the environment update,
+// the date line, and the instruction files re-read. Every message names the step it renders, the turn, or the
+// block the harness puts in; the
 // reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for. The
 // placement's settings files move the request where a capture measured them (the effort variable and its cap, the
 // task switches, the bare deny rules), and a setting whose effect no capture or profile holds refuses by file; a
@@ -62,7 +63,7 @@ import { headResultsOf, responseBlocks } from "../store/parts.ts";
 import { callIdsOf, recordOf, recordOfAction, rowKindOf } from "../store/retained.ts";
 import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
-import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
+import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
 import {
   dateChangedText,
   type EnvironmentChange,
@@ -175,9 +176,20 @@ const TASK_TOOL_NAMES = ["TaskCreate", "TaskGet", "TaskList", "TaskUpdate"];
 const AUTO_MODE = "auto";
 const AUTO_MODE_KIND = "auto_mode";
 
-// The rows a resume reads under another model string: the model it announced, and the deferred tools it listed.
+// The rows a continuing turn reads its announcements against (GAPS `model-switch`, `listings`): the model row, the
+// rows the harness writes when it lists the deferred tools and the agents (a delta of names each), the skills, and
+// the auto-mode note (`AUTO_MODE_KIND`), and the row holding the attribution lines it sent.
 const MODEL_ROW_KIND = "model";
 const DEFERRED_DELTA_KIND = "deferred_tools_delta";
+const AGENT_DELTA_KIND = "agent_listing_delta";
+const SKILL_LISTING_KIND = "skill_listing";
+const ATTRIBUTION_ROW_KIND = "remote_session_change";
+
+// The attribution reminder among the opening's user-side blocks, and the headings its two lines follow, which the
+// attribution row records as `commit` and `pr`.
+const ATTRIBUTION_OPENING = "<system-reminder>\nAttribution for git commits";
+const COMMIT_LINE_HEADING = "- End git commit messages with:";
+const PR_LINE_HEADING = "- End pull request descriptions with:";
 
 // The tool whose schema loses its `effort` parameter under the effort variable, and that parameter.
 const AGENT_TOOL = "Agent";
@@ -260,10 +272,24 @@ interface Snapshot {
   readonly tools: ReadonlyMap<string, JsonObject> | undefined;
 }
 
-/** What a turn announces under another model string than the session's latest model row names (GAPS `model-switch`): the deferred names the session's rows never listed, and whether the auto-mode note is due, the session having no row of it. */
+/** The lines a string's attribution reminder asks for, each the line after its heading, which the attribution row records as `commit` and `pr`. */
+interface AttributionLines {
+  readonly commit: string;
+  readonly pr: string;
+}
+
+/**
+ * What a continuing turn announces of the context its rows have not (GAPS `model-switch`, `listings`), a piece per
+ * row: the model piece under another string, the deferred names no delta row listed, the agents and skills listings
+ * and the auto-mode note where no row of theirs stands, and the attribution where no row holds the string's lines.
+ */
 interface Announced {
+  readonly model: boolean;
   readonly deferred: readonly string[];
+  readonly agents: boolean;
+  readonly skills: boolean;
   readonly autoMode: boolean;
+  readonly attribution: boolean;
 }
 
 /** What a resume announces of a placement that changed since the session's rows were written (GAPS `resume-announcements`): the environment change, the date line, and the instruction files re-read. */
@@ -273,10 +299,16 @@ interface Resumed {
   readonly instructions: ResumedInstructions;
 }
 
-/** The turn's own pieces beyond the body's: the task reminder's text where it is due, the deferred listing as the settings leave it, what another model string announces, and what the changed placement does. */
+/**
+ * The turn's own pieces beyond the body's: the task reminder's text where it is due, the deferred listing as the
+ * settings leave it, the agents listing recomputed for the placement (read once after a compaction turn returns:
+ * the withdrawal check takes its types, an opening or an announcement its text), what the rows have not announced
+ * (none at an opening, which sends everything), and what the changed placement does.
+ */
 interface TurnPieces {
   readonly task: string | undefined;
   readonly listing: readonly string[];
+  readonly agents: AgentListing;
   readonly announced: Announced | undefined;
   readonly resumed: Resumed;
 }
@@ -391,37 +423,110 @@ function snapshotOf(trajectory: TrajectoryWithSteps): Snapshot | undefined {
   return { prompt: sections.join(SECTION_SEPARATOR), tools: new Map(named) };
 }
 
-// What the harness announces on a turn whose model string is not the one the session's latest model row names
-// (measured each way between fable and sonnet-5-5, and fable under sonnet-4-5): the string's model piece; its
-// deferred listing cut to the names the session's delta rows never listed (the four Task tools under sonnet-4-5);
-// its auto-mode note where the session has no such row (fable's over a sonnet session); and the attribution
-// reminder before the text. Nothing where the row names the request's model or there is no row. A listed name the
-// string's listing lacks is unmeasured and refuses.
+// The names the delta rows leave listed: each row's added names, less its removed ones.
+function listedNames(deltas: readonly JsonObject[], added: string, removed: string): Set<string> {
+  const listed = new Set<string>();
+  for (const delta of deltas) {
+    for (const name of strings(delta[added])) listed.add(name);
+    for (const name of strings(delta[removed])) listed.delete(name);
+  }
+
+  return listed;
+}
+
+// A listed name the placement's listing lacks refuses: the harness announces its withdrawal on resume (one fenced
+// resume of a session another home had listed drew `The following deferred tools are no longer available` and
+// `The following agent types are no longer available:`), in a wording no capture holds (GAPS `listing-withdrawal`).
+function refuseWithdrawn(what: string, gone: readonly string[]): void {
+  if (gone.length === 0) return;
+
+  throw new Error(
+    `the session's rows list ${what} this placement lacks (${gone.join(", ")}); the harness announces their withdrawal on resume and that wording is unmeasured (GAPS listing-withdrawal); run with --live`,
+  );
+}
+
+// The attribution reminder among the opening's user-side blocks, as `otherReminders` carries it; none where the
+// opening has none.
+function attributionReminder(exemplar: WireMessage | undefined): Block | undefined {
+  return otherReminders(exemplar).find((block) => isReminderOf(block, ATTRIBUTION_OPENING));
+}
+
+// The lines the string's attribution reminder asks for, each the line after its heading; none where the opening
+// carries no reminder or a heading is missing, and then the reminder is never sent again, having no lines a row
+// could hold.
+function attributionLinesOf(opening: WireMessage | undefined): AttributionLines | undefined {
+  const text = attributionReminder(opening)?.text;
+  const lines = typeof text === "string" ? text.split("\n") : [];
+  const after = (heading: string): string | undefined => {
+    const at = lines.indexOf(heading);
+
+    return at === -1 ? undefined : lines[at + 1];
+  };
+  const commit = after(COMMIT_LINE_HEADING);
+  const pr = after(PR_LINE_HEADING);
+
+  return commit === undefined || pr === undefined ? undefined : { commit, pr };
+}
+
+// What a continuing turn announces of the context its rows have not, a piece per row (a fenced resume of a session
+// without the rows under its own string drew the three listings, the note, and the attribution, and no model piece;
+// one carrying the rows drew none of them; GAPS `listings`): the model piece where the latest model row names
+// another string, nothing with no row (GAPS `model-switch`); the deferred listing cut to the names no delta row
+// listed, whole with none (a switch drew the four Task tools); the agents and skills listings and the auto-mode
+// note where no row of theirs stands; the attribution where the latest attribution row holds other lines than the
+// string's own, or none stands (its commit line names the model, so a switch draws it). A listed deferred tool or
+// agent type the placement lacks refuses first. The rows are read once, by kind.
 function announcedOf(
   trajectory: TrajectoryWithSteps,
   model: string,
   listing: readonly string[],
-): Announced | undefined {
-  const identity = attachmentsOf(trajectory.steps, MODEL_ROW_KIND).at(-1)?.identity;
-  const stored = isJsonObject(identity) ? identity.modelId : undefined;
-  if (typeof stored !== "string" || stored === model) return undefined;
+  agentTypes: readonly string[],
+  lines: AttributionLines | undefined,
+): Announced {
+  const rows = trajectory.steps.flatMap((step) => {
+    const attachment = attachmentOf(step);
 
-  const listed = new Set<string>();
-  for (const delta of attachmentsOf(trajectory.steps, DEFERRED_DELTA_KIND)) {
-    for (const name of strings(delta.addedNames)) listed.add(name);
-    for (const name of strings(delta.removedNames)) listed.delete(name);
-  }
-  const dropped = difference([...listed], listing);
-  if (dropped.length > 0) {
-    throw new Error(
-      `the session's deferred-tool rows list ${dropped.join(", ")}, which the listing under ${model} lacks; what the harness announces for a tool no longer listed is unmeasured (GAPS model-switch); run with --live`,
-    );
-  }
+    return attachment === undefined ? [] : [attachment];
+  });
+  const ofKind = (kind: string): JsonObject[] => rows.filter((row) => row.type === kind);
+  const agentDeltas = ofKind(AGENT_DELTA_KIND);
+  const listedTools = listedNames(ofKind(DEFERRED_DELTA_KIND), "addedNames", "removedNames");
+  const listedTypes = listedNames(agentDeltas, "addedTypes", "removedTypes");
+  refuseWithdrawn("deferred tools", difference([...listedTools], listing));
+  refuseWithdrawn("agent types", difference([...listedTypes], agentTypes));
+
+  const identity = ofKind(MODEL_ROW_KIND).at(-1)?.identity;
+  const stored = isJsonObject(identity) ? identity.modelId : undefined;
+  const attribution = ofKind(ATTRIBUTION_ROW_KIND).at(-1);
 
   return {
-    deferred: difference(listing, [...listed]),
-    autoMode: attachmentsOf(trajectory.steps, AUTO_MODE_KIND).length === 0,
+    model: typeof stored === "string" && stored !== model,
+    deferred: difference(listing, [...listedTools]),
+    agents: agentDeltas.length === 0,
+    skills: ofKind(SKILL_LISTING_KIND).length === 0,
+    autoMode: ofKind(AUTO_MODE_KIND).length === 0,
+    attribution:
+      lines !== undefined &&
+      (attribution === undefined ||
+        attribution.commit !== lines.commit ||
+        attribution.pr !== lines.pr),
   };
+}
+
+// Whether a continuing turn announces the context piece of `kind`, by what its rows have not (GAPS `listings`).
+function announces(announced: Announced, kind: PieceKind): boolean {
+  switch (kind) {
+    case "model":
+      return announced.model;
+    case "deferred":
+      return announced.deferred.length > 0;
+    case "agents":
+      return announced.agents;
+    case "skills":
+      return announced.skills;
+    default:
+      return false;
+  }
 }
 
 // What the harness announces on a turn whose placement changed since the session's rows were written, against
@@ -719,20 +824,12 @@ function deferredListingOf(
   return { names, added, listing: difference(merged, [...settings.denied.names]) };
 }
 
-// The context pieces a turn under another model string announces: the model piece, and the deferred listing cut
-// to the names the session never listed, where there are any.
-function announcedPieces(
-  pieces: readonly SystemPiece[],
-  announced: Announced | undefined,
-): SystemPiece[] {
-  if (announced === undefined) return [];
+// The agents listing recomputed for the placement from the profile's agents piece, once per user turn; an empty
+// one with no types where the profile has no such piece.
+function placementAgentListing(pieces: readonly SystemPiece[], placement: Placement): AgentListing {
+  const piece = pieces.find((candidate) => candidate.kind === "agents");
 
-  return pieces.flatMap((piece) => {
-    if (piece.kind === "model") return [piece];
-    if (piece.kind !== "deferred" || announced.deferred.length === 0) return [];
-
-    return [withListedTools(piece, announced.deferred)];
-  });
+  return piece === undefined ? { text: "", types: [] } : agentListingOf(piece.text, placement);
 }
 
 /** The rows a changed placement adds to a continuing turn, each where it goes: the environment's among the system-side lead, the instruction files' where the files go, the date line's where the date goes. */
@@ -786,42 +883,51 @@ function resumedRows(resumed: Resumed, piece: readonly SystemPiece[]): ResumedRo
 // reminder when due, the token budget and the auto-mode note as the profile's system turn orders them (the note
 // first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task's place against the note is
 // unmeasured), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
-// first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. Under
-// another model string than the session's rows name, `announced` adds the model piece and the deferred names the
-// rows lack before the task reminder, the auto-mode note where it is due, and the user-side reminders again (GAPS
-// `model-switch`). A placement that changed since the rows were written adds `resumed`'s pieces on a continuing
-// turn (GAPS `resume-announcements`): the environment update, or the environment piece again, first of all; the
+// first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. On a
+// later turn `announced` adds the context pieces, the note, and the user-side reminders its rows have not announced,
+// each where the opening puts it (GAPS `model-switch`, `listings`), and `resumed` adds the changed placement's
+// pieces (GAPS `resume-announcements`): the environment update, or the environment piece again, first of all; the
 // re-read notice and the memory reminder sent again where the files would go; the date line where the date goes.
 function openingAttachments(
   situation: Situation,
   messages: readonly WireMessage[],
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { task, listing, announced, resumed }: TurnPieces,
+  { task, listing, agents, announced, resumed }: TurnPieces,
 ): TurnAttachment[] {
   const [opening] = messages;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
-  // The listings are read off the placement only for the context pieces an opening emits; a listing left empty
-  // (every bundled skill a probe's, none in the placement) drops its piece, as the harness sends none.
-  const listed = (piece: SystemPiece): SystemPiece => {
-    const tools = withListedTools(piece, listing);
+  // The deferred and skills listings are recomputed for the context pieces a turn sends alone, so no placement
+  // skills directory is read for one that sends no listing (the agents listing came with the pieces, the
+  // withdrawal check needing its types); a listing left empty (every bundled skill a probe's, none in the
+  // placement) drops its piece, as the harness sends none.
+  const listed = (piece: SystemPiece, names: readonly string[]): SystemPiece => {
+    if (piece.kind === "deferred") return withListedTools(piece, names);
+    if (piece.kind === "skills") return { ...piece, text: withSkillListing(piece.text, placement) };
+    if (piece.kind === "agents") return { ...piece, text: agents.text };
 
-    return {
-      ...tools,
-      text: withAgentListing(withSkillListing(tools.text, placement), placement),
-    };
+    return piece;
   };
-  const context =
-    situation === "opening"
-      ? pieces
-          .filter((piece) => piece.kind !== "budget" && !TURN_PIECE_KINDS.has(piece.kind))
-          .map(listed)
-          .filter((piece) => piece.text !== "")
-      : announcedPieces(pieces, announced);
+  // The context pieces: at an opening every one, with the whole deferred listing; on a later turn those the rows
+  // have not announced, with the deferred names the rows lack.
+  const due =
+    announced === undefined
+      ? {
+          sent: (kind: PieceKind): boolean => kind !== "budget" && !TURN_PIECE_KINDS.has(kind),
+          names: listing,
+        }
+      : {
+          sent: (kind: PieceKind): boolean => announces(announced, kind),
+          names: announced.deferred,
+        };
+  const context = pieces
+    .filter((piece) => due.sent(piece.kind))
+    .map((piece) => listed(piece, due.names))
+    .filter((piece) => piece.text !== "");
   const taskRows =
     task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
-  // The budget rides with every turn of the person's, the note with an opening or a reopening, or where another
-  // model string announces it over a session with no row of it.
+  // The budget rides with every turn of the person's, the note with an opening or a reopening, or on a later turn
+  // of a session with no row of it.
   const noteDue = situation !== "continuing" || announced?.autoMode === true;
   const perTurnRows = pieces
     .filter((piece) => piece.kind === "budget" || (piece.kind === "autoMode" && noteDue))
@@ -838,11 +944,15 @@ function openingAttachments(
     ...perTurnRows,
   ];
   if (situation === "continuing") {
+    const attribution = attributionReminder(opening);
+
     return [
       ...lead,
       ...changed.files,
       ...changed.date,
-      ...(announced === undefined ? [] : rowsOn("user", otherReminders(opening), REMINDER_KIND)),
+      ...(announced?.attribution === true && attribution !== undefined
+        ? rowsOn("user", [attribution], REMINDER_KIND)
+        : []),
     ];
   }
 
@@ -1000,8 +1110,17 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
   const task =
     due && text !== undefined ? `${text}${taskList(replayTasks(trajectory))}` : undefined;
 
+  const agents = placementAgentListing(pieces, placement);
   const announced =
-    situation === "opening" ? undefined : announcedOf(trajectory, inputs.model, deferred.listing);
+    situation === "opening"
+      ? undefined
+      : announcedOf(
+          trajectory,
+          inputs.model,
+          deferred.listing,
+          agents.types,
+          attributionLinesOf(messages[0]),
+        );
 
   return {
     kind: "user",
@@ -1009,6 +1128,7 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
     attachments: openingAttachments(situation, messages, pieces, placement, {
       task,
       listing: deferred.listing,
+      agents,
       announced,
       resumed: resumedOf(trajectory, situation, placement, inputs.slots),
     }),

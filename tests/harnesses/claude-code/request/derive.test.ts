@@ -52,13 +52,14 @@ import {
 import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
-import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
+import type { Request } from "../../../../src/request/records.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
   attachmentStep,
   beforeCompaction,
+  CARRIED_ROWS,
   CONTEXT_PIECES,
   FULL_SESSION,
   FULL_SLOTS,
@@ -67,6 +68,7 @@ import {
   fixtureValues,
   foreignDocument,
   kept,
+  LISTING_ATTACHMENTS,
   PIECES,
   placementsUnder,
   profile,
@@ -76,10 +78,12 @@ import {
   settingsPlacement,
   systemTurnsProfile,
   textBlock,
+  texts,
   underSessionModel,
   WORKSPACE,
+  withRows,
+  withRowsBeforeCompaction,
   withScratch,
-  withStepBeforeLast,
   withSteps,
   wrapped,
   writeChecked,
@@ -106,12 +110,6 @@ const COMPACTION_PROMPT =
 const COMPACTION_PROMPT_ONE_TURN =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them.";
 
-function texts(message: Message | undefined): string[] {
-  return (message?.parts ?? [])
-    .filter((part): part is TextPart => part.type === "text")
-    .map((part) => part.text);
-}
-
 test("a session the store wrote: its messages composed from the store's rows in order, then the new turn, then the announcement its model row draws under the profile's model", async () => {
   await withScratch(async (home) => {
     const document = await readSession(await beforeCompaction(home));
@@ -122,8 +120,10 @@ test("a session the store wrote: its messages composed from the store's rows in 
       {},
     );
     const messages = request.messages ?? [];
-    // The profile's own model: the session's model row names example-model, the profile is keyed by probe-model, so
-    // the turn announces the model piece and the deferred listing the session's rows never listed (GAPS `model-switch`).
+    // The profile's own model: the session's model row names example-model, the profile is keyed by probe-model, and
+    // the session carries no listing or attribution row, so the turn announces the model piece, the deferred and
+    // agents listings whole (the skills listing is empty for the placement, so it is dropped), and the attribution
+    // (GAPS `model-switch`, `listings`).
     expect(request.model).toBe("probe-model");
     expect(texts(messages[0])[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(texts(messages[0]).at(-1)).toBe("Read notes.txt and summarize it.");
@@ -156,7 +156,7 @@ test("a session the store wrote: its messages composed from the store's rows in 
       parts: [{ extras: { cache_control: { type: "ephemeral" } } }],
     });
     expect(texts(messages.at(-1))).toEqual([
-      "You are powered by the model probe-model.\n\nThe following deferred tools are now available via ToolSearch:\nWebFetch",
+      "You are powered by the model probe-model.\n\nThe following deferred tools are now available via ToolSearch:\nWebFetch\n\nAvailable agent types for the Agent tool:\n- general-purpose: General-purpose agent.",
     ]);
   });
 });
@@ -621,7 +621,7 @@ test("a session whose last request follows the opening attachments gets one syst
     const path = join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
     writeFileSync(path, `${lines.slice(0, firstResponse + 2).join("\n")}\n`);
     const request = derive(
-      await readSession(path),
+      withRows(await readSession(path), LISTING_ATTACHMENTS),
       { type: "user", text: "Go on." },
       { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       { model: SESSION_MODEL },
@@ -715,7 +715,7 @@ test("a system step from elsewhere is the meta row the writer gives it, which th
 });
 
 test("after a compaction the conversation restarts with the summary, then the rows the boundary preserved; the harness's command rows, a local command's output, and the new turn go as one message behind the turn's reminders, the date after", async () => {
-  const document = await readSession(FULL_SESSION);
+  const document = withRowsBeforeCompaction(await readSession(FULL_SESSION), LISTING_ATTACHMENTS);
   await withScratch((home) => {
     const request = derive(
       document,
@@ -1165,17 +1165,17 @@ test("the merged system turn names the first step that gives it a text: a system
 
   await withScratch((scratch) => {
     const request = derive(
-      document,
+      withRows(document, LISTING_ATTACHMENTS),
       { type: "user", text: "Next." },
       { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
     );
 
     // The system turn follows the user message, as every measured turn showed; the unanswered prompt draws the
-    // harness's own response before the new turn.
+    // harness's own response before the new turn. The listing rows stand between the environment and the prompt.
     expect(
       request.messages?.map((message) => [message.extras?.role ?? message.role, message.origin]),
     ).toEqual([
-      ["user", { from: "step", step: 3 }],
+      ["user", { from: "step", step: 7 }],
       ["system", { from: "step", step: 2 }],
       ["assistant", { from: "injected", kind: "response" }],
       ["user", { from: "turn" }],
@@ -1412,7 +1412,7 @@ test("a person's prompt that opens with a tag or carries no text awaits a respon
 // The same classification decides the situation after the harness's own compaction: such a prompt answered after it
 // makes the next turn one more turn, not a reopening with the date and attribution again.
 test("a tagged or image-only prompt after the harness's own compaction is a turn of the person's: the next turn reopens nothing", async () => {
-  const document = await readSession(FULL_SESSION);
+  const document = withRowsBeforeCompaction(await readSession(FULL_SESSION), LISTING_ATTACHMENTS);
   await withScratch((home) => {
     const placement = { home, osHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const steps = document.trajectory.trajectories[0]?.steps ?? [];
@@ -2147,7 +2147,7 @@ const AUTO_MODE_NOTE =
   "While auto mode is active:\n\nStop and ask the user when a rule blocks the work.";
 
 test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
-  "the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, with a compaction prompt on a session the harness never opened, and never on one more turn: %s",
+  "the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, with a compaction prompt on a session the harness never opened, not on one more turn of a session with the row: %s",
   async (note) => {
     await withScratch(async (scratch) => {
       const { placement, fixturePlacement } = placementsUnder(scratch);
@@ -2163,7 +2163,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
       const reopened = deriveRequest(
-        await readSession(FULL_SESSION),
+        withRowsBeforeCompaction(await readSession(FULL_SESSION), CARRIED_ROWS),
         underSessionModel(noted),
         { type: "user", text: "And now?" },
         fixturePlacement,
@@ -2175,7 +2175,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       expect(texts(compact.messages?.at(-1))).toEqual([tail]);
 
       const continuing = deriveRequest(
-        await readSession(await beforeCompaction(scratch)),
+        withRows(await readSession(await beforeCompaction(scratch)), CARRIED_ROWS),
         underSessionModel(noted),
         turn,
         fixturePlacement,
@@ -2188,7 +2188,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
 
 // Under claude-fable-5-1 the harness's system turn carries the auto-mode note before the budget (a build at 2.1.353),
 // under no measured string the reverse: the derive emits the two in the order its profile's system turn shows them.
-test("the budget and the auto-mode note go out in the profile's order, the note first where the profile shows it first, at the opening and after the harness's compaction; one more turn carries the budget alone", async () => {
+test("the budget and the auto-mode note go out in the profile's order, the note first where the profile shows it first, at the opening and after the harness's compaction; one more turn of a session carrying the row gets the budget alone", async () => {
   await withScratch(async (scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
     const noteFirst = systemTurnsProfile([
@@ -2206,7 +2206,7 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
     expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
     const reopened = deriveRequest(
-      await readSession(FULL_SESSION),
+      withRowsBeforeCompaction(await readSession(FULL_SESSION), CARRIED_ROWS),
       underSessionModel(noteFirst),
       { type: "user", text: "And now?" },
       fixturePlacement,
@@ -2215,95 +2215,13 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
     expect(texts(reopened.messages?.at(-1))).toEqual([tail]);
 
     const continuing = deriveRequest(
-      await readSession(await beforeCompaction(scratch)),
+      withRows(await readSession(await beforeCompaction(scratch)), CARRIED_ROWS),
       underSessionModel(noteFirst),
       turn,
       fixturePlacement,
       {},
     );
     expect(texts(continuing.messages?.at(-1))).toEqual([PIECES.budget]);
-  });
-});
-
-// Measured on 2.1.353 by fenced resumes of the harness's own sessions under another model string (fable under
-// sonnet-5-5 and sonnet-4-5, sonnet-5-5 under fable; GAPS `model-switch`): a turn announces the string's model
-// piece and its deferred listing cut to the names the session's rows never listed, before the task reminder, the
-// auto-mode note where the string draws it and the session has no row of it, the budget as every turn, and the
-// attribution reminder before the text; nothing under the row's own model, and nothing on a compaction.
-test("under another model string than the session's model row names, a turn announces the model piece, the deferred names the rows lack, the note where no row has it, and the attribution; nothing under the row's model or on a compaction", async () => {
-  await withScratch(async (scratch) => {
-    const { fixturePlacement } = placementsUnder(scratch);
-    const switched = systemTurnsProfile([
-      ...CONTEXT_PIECES,
-      PIECES.autoMode,
-      PIECES.budget,
-      PIECES.date,
-    ]);
-    const turn = { type: "user", text: "Next." } as const;
-    const document = await readSession(await beforeCompaction(scratch));
-    const [heading = "", first = "", ...rest] = PIECES.deferred.split("\n");
-    const deferred = PIECES.deferred;
-
-    const announced = deriveRequest(document, switched, turn, fixturePlacement, {});
-    const [user, system] = (announced.messages ?? []).slice(-2);
-    expect(texts(user).at(-2)).toStartWith("<system-reminder>\nAttribution");
-    expect(texts(user).at(-1)).toBe("Next.");
-    expect(texts(system)).toEqual([
-      [PIECES.model, deferred, PIECES.autoMode, PIECES.budget].join("\n\n"),
-    ]);
-
-    const own = deriveRequest(document, underSessionModel(switched), turn, fixturePlacement, {});
-    expect(texts(own.messages?.at(-2))).toEqual(["Next."]);
-    expect(texts(own.messages?.at(-1))).toEqual([PIECES.budget]);
-
-    const listed = withStepBeforeLast(
-      document,
-      attachmentStep("row-delta", {
-        type: "deferred_tools_delta",
-        addedNames: [first],
-        removedNames: [],
-      }),
-    );
-    expect(
-      texts(deriveRequest(listed, switched, turn, fixturePlacement, {}).messages?.at(-1)),
-    ).toEqual([
-      [PIECES.model, [heading, ...rest].join("\n"), PIECES.autoMode, PIECES.budget].join("\n\n"),
-    ]);
-
-    const noted = withStepBeforeLast(
-      document,
-      attachmentStep("row-note", { type: "auto_mode", bypass: true }),
-    );
-    expect(
-      texts(deriveRequest(noted, switched, turn, fixturePlacement, {}).messages?.at(-1)),
-    ).toEqual([[PIECES.model, deferred, PIECES.budget].join("\n\n")]);
-
-    const compact = deriveRequest(document, switched, { type: "compact" }, fixturePlacement, {});
-    expect(JSON.stringify(compact.messages)).not.toContain(PIECES.model);
-    expect(JSON.stringify(compact.messages)).not.toContain("Attribution for git commits");
-
-    // After the harness's own compaction the reopening's date and reminders go out anyway; the model piece and the
-    // listing come first in the system turn.
-    const reopened = deriveRequest(
-      await readSession(FULL_SESSION),
-      switched,
-      turn,
-      fixturePlacement,
-      {},
-    );
-    expect(texts(reopened.messages?.at(-1))).toEqual([
-      [PIECES.model, deferred, PIECES.autoMode, PIECES.budget, PIECES.date].join("\n\n"),
-    ]);
-
-    const dropped = withStepBeforeLast(
-      document,
-      attachmentStep("row-delta", {
-        type: "deferred_tools_delta",
-        addedNames: [first, "Grep"],
-        removedNames: [],
-      }),
-    );
-    expect(() => deriveRequest(dropped, switched, turn, fixturePlacement, {})).toThrow("list Grep");
   });
 });
 

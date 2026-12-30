@@ -24,6 +24,28 @@ function skill(root: string, folder: string, frontmatter: string): void {
   writeFileSync(join(root, folder, "SKILL.md"), `---\n${frontmatter}\n---\n\nBody.\n`);
 }
 
+// A regular file where a skills folder would be is no folder: the reader lists nothing there, as for a missing
+// folder, instead of throwing ENOTDIR when a turn sends the listing.
+test("a regular file at a skills folder's path lists no skills, and the bundled entries stand", async () => {
+  await withScratch((home) => {
+    const workspace = join(home, "work");
+    mkdirSync(join(workspace, ".claude"), { recursive: true });
+    writeFileSync(join(workspace, ".claude", "skills"), "not a folder\n");
+    writeFileSync(join(home, "skills"), "not a folder\n");
+    const placement = { home, osHome: home, workspace, tree: workspace };
+
+    expect(placementSkills(placement)).toEqual([]);
+    expect(withSkillListing(CLONED, placement)).toBe(
+      [
+        "# Environment",
+        "You are powered by the model m.",
+        "The following skills are available for use with the Skill tool:\n\n- dataviz: Bundled one\n- init: Bundled two",
+        "Today's date is 2026-03-04.",
+      ].join("\n\n"),
+    );
+  });
+});
+
 test("frontmatter names and describes a skill as the binary reads it: yaml scalars, the body's first line when it is absent, a refused value read again quoted", () => {
   expect(
     skillOfText('---\nname: tally\ndescription: "Counts: every line, twice"\n---\n\nCount.\n', "x"),
