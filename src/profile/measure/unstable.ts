@@ -346,29 +346,33 @@ function recordOf(entry: DiffEntry): string {
 }
 
 /**
- * Whether a differing leaf, among `entries` (the whole diff), is the harness's own variation: two strings, or two
- * numbers by their spellings, at a path the runs showed vary that differ only in tokens the grammar owns on both
- * sides. A number varies as the harness's own only in a record whose text the harness also varied (the id minted
- * beside a fresh item's creation time); a record's number that changes alone is drift, a stored stamp rewritten. A
- * difference of shape never is, and the diff shows it.
+ * Whether a differing leaf is the grammar's own: two strings, or two numbers by their spellings, that differ only
+ * in tokens the grammar owns on both sides. A difference of shape never is, and the diff shows it. Each caller
+ * decides which paths, and which kinds of leaf, it asks about.
+ */
+export function grammarOwned(entry: DiffEntry, namer: SpanNamer): boolean {
+  const before = leafText(entry.before);
+  const after = leafText(entry.after);
+  if (before === undefined || after === undefined || typeof entry.before !== typeof entry.after) {
+    return false;
+  }
+
+  return ownedThroughout(before, after, variations(before, after), namer);
+}
+
+/**
+ * Whether a differing leaf, among `entries` (the whole diff), is the harness's own variation: the grammar's own
+ * at a path the runs showed vary. A number varies as the harness's own only in a record whose text the harness
+ * also varied (the id minted beside a fresh item's creation time); a record's number that changes alone is drift,
+ * a stored stamp rewritten.
  */
 export function ownedVariation(
   unstable: UnstableLeaves,
   entries: readonly DiffEntry[],
 ): (entry: DiffEntry) => boolean {
   const measured = leafMatcher(unstable.paths);
-  const ownedText = (entry: DiffEntry): boolean => {
-    const before = leafText(entry.before);
-    const after = leafText(entry.after);
-
-    return (
-      before !== undefined &&
-      after !== undefined &&
-      typeof entry.before === typeof entry.after &&
-      measured(entry.path) &&
-      ownedThroughout(before, after, variations(before, after), unstable.namer)
-    );
-  };
+  const ownedText = (entry: DiffEntry): boolean =>
+    measured(entry.path) && grammarOwned(entry, unstable.namer);
   const minted = new Set(
     entries.filter((entry) => typeof entry.before === "string" && ownedText(entry)).map(recordOf),
   );

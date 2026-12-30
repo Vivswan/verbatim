@@ -30,6 +30,7 @@ import {
 import {
   type BuildInput,
   buildProfile,
+  framingVariation,
   inDocumentOrder,
   leafLists,
   measureProfile,
@@ -42,11 +43,13 @@ import {
   variedLeaves,
   withinReordered,
 } from "../../../src/profile/build/build.ts";
-import { spanNamer } from "../../../src/profile/measure/unstable.ts";
+import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
+import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
 import {
+  type FirstTurnFraming,
   type Gap,
   type NamedSpan,
   PROBE_MODEL,
@@ -640,6 +643,88 @@ test("the places two texts disagree come back as the tokens the plug-in owns, on
   expect(() => promptSpans(example, first, second)).toThrow(
     'the text varied between two runs: "07" became "12", which no rule names',
   );
+});
+
+// Each run stamps its own clock into the first turn's framing, as agy does beside the user's text: the token the
+// grammar names is a row, and the check holds the text to the grammar; a variation no rule names stays a reading
+// of the framing, never a build failure, since the other harnesses' framings were never diffed before. A second
+// run whose framing could not be read (its user text standing twice) is a reading too, with its reason.
+test("two runs' first-turn framings: a grammar-named token is a row at its text, once; an unnamed variation, another block count, a nested list by its path, or an unreadable second run is a wrapping gap; an unreadable first run adds nothing", () => {
+  const clock = { unstableSpan: spanNamer([ISO_TIMESTAMP]) };
+  const first = "2026-01-01T10:00:00+00:00";
+  const second = "2026-01-01T10:05:30+00:00";
+  const built = (stamp: string, blocks = ["<env/>"]): FirstTurnFraming => ({
+    blocks_before: blocks.map((text) => ({ type: "text", text })),
+    text: { prefix: "<REQ>\n", suffix: `\n</REQ>\nnow: ${stamp}.` },
+    blocks_after: [{ type: "text", text: `<after at ${stamp}/>` }],
+  });
+  const framing = (stamp: string, blocks?: string[]): FirstTurnReading => ({
+    framing: built(stamp, blocks),
+  });
+  const twice = { note: "the user's first text stands 2 times in the first turn's messages" };
+
+  // The rows and gaps come in the diff's path order, the framing's keys sorted.
+  expect(framingVariation(clock, framing(first), framing(second))).toEqual({
+    rows: [
+      {
+        kind: "timestamp",
+        where: "wrapping: first_turn.blocks_after[0].text",
+        span: { start: 10, end: 35 },
+        excerpt: first,
+      },
+      {
+        kind: "timestamp",
+        where: "wrapping: first_turn.text.suffix",
+        span: { start: 13, end: 38 },
+        excerpt: first,
+      },
+    ],
+    unverified: [],
+  });
+  expect(framingVariation(example, framing(first), framing(second))).toEqual({
+    rows: [],
+    unverified: [
+      {
+        kind: "wrapping",
+        note: 'wrapping: first_turn.blocks_after[0].text varied between two runs: "0" became "5", which no rule names',
+      },
+      {
+        kind: "wrapping",
+        note: 'wrapping: first_turn.text.suffix varied between two runs: "0" became "5", which no rule names',
+      },
+    ],
+  });
+  expect(framingVariation(clock, framing(first), framing(first, []))).toEqual({
+    rows: [],
+    unverified: [
+      {
+        kind: "wrapping",
+        note: "the first turn's framing has 1 block before the user's text in one run and 0 in the other",
+      },
+    ],
+  });
+  // A list nested in a block is no block list: its gap keeps its path.
+  const cited = (citations: number[]): FirstTurnReading => {
+    const base = built(first);
+    const [block] = base.blocks_after;
+    if (block === undefined) throw new Error("the framing has a block after the text");
+
+    return { framing: { ...base, blocks_after: [{ ...block, extras: { citations } }] } };
+  };
+  expect(framingVariation(clock, cited([1]), cited([1, 2]))).toEqual({
+    rows: [],
+    unverified: [
+      {
+        kind: "wrapping",
+        note: "wrapping: first_turn.blocks_after[0].extras.citations differs between two runs where no text stands, which no rule names",
+      },
+    ],
+  });
+  expect(framingVariation(clock, framing(first), twice)).toEqual({
+    rows: [],
+    unverified: [{ kind: "wrapping", note: `the second run's first turn: ${twice.note}` }],
+  });
+  expect(framingVariation(clock, twice, framing(first))).toEqual({ rows: [], unverified: [] });
 });
 
 test("two runs' wire leaves name the owned token around what varied, in the first live text's offsets; a path, a session id, and a brace word are no variation; a leaf no rule names is kept with no token; one under a reordered list says so", () => {

@@ -93,6 +93,7 @@ import {
   type DerivedRequestOptions,
   type DiffEntry,
   type Drift,
+  type FirstTurnFraming,
   from,
   type FromOptions,
   harnesses,
@@ -183,6 +184,8 @@ export const records = {
   binary: async (options: ResolveHarnessOptions): Promise<Binary | undefined> =>
     (await resolveHarness(options)).binary,
   drift: (options: ProfileCheckOptions): Promise<Drift> => profileCheck(options),
+  firstTurn: async (options: ProfileShowOptions): Promise<FirstTurnFraming> =>
+    (await profileShow(options)).wrapping.first_turn,
   entry: async (options: ProfileCheckOptions): Promise<DiffEntry | undefined> =>
     (await profileCheck(options)).entries[0],
   remainder: (options: RequestCheckOptions): Promise<Remainder> => requestCheck(options),

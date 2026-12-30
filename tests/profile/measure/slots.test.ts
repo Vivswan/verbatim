@@ -59,6 +59,11 @@ const OPENCODE_VALUES: SlotValues = {
   os: "linux",
   git: "false",
 };
+const EMPTY_FIRST_TURN = {
+  blocks_before: [],
+  text: { prefix: "", suffix: "" },
+  blocks_after: [],
+};
 const MEASURED = {
   prompt: {
     text: "cwd {cwd}",
@@ -67,8 +72,11 @@ const MEASURED = {
   },
   tools: [{ type: "function" as const, name: "read", description: "under {cwd}" }],
   wrapping: {
-    first_turn_prefix: [{ type: "text" as const, text: "<env>{os}</env>" }],
-    first_turn_suffix: [],
+    first_turn: {
+      blocks_before: [{ type: "text" as const, text: "<env>{os}</env>" }],
+      text: { prefix: "", suffix: "" },
+      blocks_after: [],
+    },
     tool_result: { prefix: "", suffix: "" },
     compaction_prompt: "",
   },
@@ -389,7 +397,7 @@ test("profileSlots is every slot marked in the prompt or anywhere in the measure
     profileSlots({
       ...MEASURED,
       tools: [],
-      wrapping: { ...MEASURED.wrapping, first_turn_prefix: [] },
+      wrapping: { ...MEASURED.wrapping, first_turn: EMPTY_FIRST_TURN },
       request: { turn: {}, compact: null },
     }),
   ).toEqual(["cwd"]);
@@ -411,7 +419,9 @@ test("fillProfile fills every measured field, moves the prompt's spans, and leav
   expect(filled.tools).toEqual([
     { type: "function", name: "read", description: "under /tmp/probe/work" },
   ]);
-  expect(filled.wrapping.first_turn_prefix).toEqual([{ type: "text", text: "<env>linux</env>" }]);
+  expect(filled.wrapping.first_turn.blocks_before).toEqual([
+    { type: "text", text: "<env>linux</env>" },
+  ]);
   expect(filled.request).toEqual({
     turn: { model: "probe-model-7", messages: [{ content: [{ text: "on 2026-01-02" }] }] },
     compact: { system: "/tmp/probe/home" },
@@ -424,7 +434,10 @@ test("markMeasured marks every measured field in one pass, the prompt's text inc
     tools: [{ type: "function" as const, name: "read", description: "under /tmp/probe/work" }],
     wrapping: {
       ...MEASURED.wrapping,
-      first_turn_prefix: [{ type: "text" as const, text: "<env>linux</env>" }],
+      first_turn: {
+        ...EMPTY_FIRST_TURN,
+        blocks_before: [{ type: "text" as const, text: "<env>linux</env>" }],
+      },
     },
     request: { turn: { model: "probe-model-7" }, compact: null },
   };
@@ -433,7 +446,7 @@ test("markMeasured marks every measured field in one pass, the prompt's text inc
 
   expect(marked.prompt.text).toBe("cwd {cwd}");
   expect(marked.tools[0]?.description).toBe("under {cwd}");
-  expect(marked.wrapping.first_turn_prefix[0]?.text).toBe("<env>{os}</env>");
+  expect(marked.wrapping.first_turn.blocks_before[0]?.text).toBe("<env>{os}</env>");
   expect(marked.request.turn).toEqual({ model: "{model}" });
 });
 
@@ -442,7 +455,7 @@ test("a measured string that already spells a marker is refused by its field pat
     ...MEASURED,
     prompt: { text: "plain", slots: [] as SlotName[], unstable: [] },
     request: { turn: {}, compact: null },
-    wrapping: { ...MEASURED.wrapping, first_turn_prefix: [] },
+    wrapping: { ...MEASURED.wrapping, first_turn: EMPTY_FIRST_TURN },
   };
 
   expect(() => markMeasured(raw, VALUES)).toThrow(

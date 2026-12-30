@@ -105,8 +105,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       prompt: { text: EXAMPLE_PROMPT, slots: [], unstable: [] },
       tools: EXAMPLE_TOOLS,
       wrapping: {
-        first_turn_prefix: [],
-        first_turn_suffix: [],
+        first_turn: { blocks_before: [], text: { prefix: "", suffix: "" }, blocks_after: [] },
         tool_result: { prefix: "", suffix: "" },
         compaction_prompt: EXAMPLE_COMPACTION_PROMPT,
       },

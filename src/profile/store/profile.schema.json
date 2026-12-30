@@ -92,32 +92,32 @@
     "wrapping": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["first_turn_prefix", "first_turn_suffix", "tool_result", "compaction_prompt"],
+      "required": ["first_turn", "tool_result", "compaction_prompt"],
       "properties": {
-        "first_turn_prefix": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/textPart"
-          }
-        },
-        "first_turn_suffix": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/textPart"
+        "first_turn": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["blocks_before", "text", "blocks_after"],
+          "properties": {
+            "blocks_before": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/textPart"
+              }
+            },
+            "text": {
+              "$ref": "#/$defs/textFraming"
+            },
+            "blocks_after": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/textPart"
+              }
+            }
           }
         },
         "tool_result": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["prefix", "suffix"],
-          "properties": {
-            "prefix": {
-              "type": "string"
-            },
-            "suffix": {
-              "type": "string"
-            }
-          }
+          "$ref": "#/$defs/textFraming"
         },
         "compaction_prompt": {
           "type": "string"
@@ -336,6 +336,19 @@
           }
         }
       ]
+    },
+    "textFraming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prefix", "suffix"],
+      "properties": {
+        "prefix": {
+          "type": "string"
+        },
+        "suffix": {
+          "type": "string"
+        }
+      }
     }
   },
   "if": {

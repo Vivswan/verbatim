@@ -61,7 +61,10 @@ import {
   OTHER_MODEL,
   placeholderOf,
   resumeNotice,
+  SETTINGS_FROM_NONE,
+  type SettingsChange,
   settingsChange,
+  settingsChangeOf,
   systemMessage,
   text,
   userRequest,
@@ -113,9 +116,19 @@ interface CompactionFrame {
 
 /**
  * A slot's text as agy prints it, wherever it refers to it. A path slot is resolved: agy prints its cwd and home
- * with no trailing separator, and one would leave a double slash in every path built on it.
+ * with no trailing separator, and one would leave a double slash in every path built on it. The model is spelled
+ * twice: as given, and as its display name after the settings change's `from None to ` (`model-labels`), which
+ * the build marks `{model:display}`; the display site comes first, so under a name agy gives no label the one span
+ * both sites match is the display's.
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
+  if (name === "model") {
+    return [
+      { before: SETTINGS_FROM_NONE, text: modelDisplayOf(value), form: "display" },
+      { before: "", text: value },
+    ];
+  }
+
   return [{ before: "", text: name === "cwd" || name === "home" ? resolve(value) : value }];
 }
 
@@ -372,10 +385,14 @@ function compactionFrame(compaction: Request): CompactionFrame {
 // The new turn's settings change: the current model from None when no user step is there yet, an emptied other
 // name to the current one when the last user step was taken under another (`from  to model-b`, measured), none
 // when it was taken under the current one.
-function turnSettingsChange(last: History["lastUnderCurrent"], display: string): string {
-  if (last === null) return settingsChange("None", display);
+function turnSettingsChange(
+  last: History["lastUnderCurrent"],
+  display: string,
+  change: SettingsChange,
+): string {
+  if (last === null) return settingsChange(change, "None", display);
 
-  return last ? "" : settingsChange(OTHER_MODEL, display);
+  return last ? "" : settingsChange(change, OTHER_MODEL, display);
 }
 
 function liveBodies(profile: Profile): LiveBodies {
@@ -493,15 +510,15 @@ export function deriveRequest(
   const generations = keptGenerations(trajectory, profile);
   // agy prints a model by its label where it gives one (`model-labels`), so the blocks compare and print that name.
   const display = modelDisplayOf(model);
-  const history = historyMessages(
-    trajectory,
-    generations,
+  const settings = settingsChangeOf(profile, display);
+  const history = historyMessages(trajectory, generations, {
     display,
+    change: settings,
     now,
-    replayedCallExtras(bodies),
-    exemplarPlaceholder(profile),
-  );
-  const change = turnSettingsChange(history.lastUnderCurrent, display);
+    callExtras: replayedCallExtras(bodies),
+    exemplar: exemplarPlaceholder(profile),
+  });
+  const change = turnSettingsChange(history.lastUnderCurrent, display, settings);
   // agy compacts only a conversation it generated in: `/compact` on another goes as a plain turn (measured on a
   // written document). A plain turn past the bound is its own compaction first, the turn's text where `/compact`
   // would stand.

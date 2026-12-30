@@ -1,7 +1,8 @@
 // Builds the profile of one harness version under one model string: the plug-in's probe suites run twice, each in a
 // sandbox of its own and as many at once as the fence's cap admits, asking for that model; the prompt,
 // tools, wrapping, and side calls are read off the first run, the exemplars off its session files through the
-// plug-in, and the unstable spans off the two runs' disagreement; derived_exact is decided by deriving every
+// plug-in, and the unstable spans off the two runs' disagreement, the first turn's framing diffed as the prompt
+// is; derived_exact is decided by deriving every
 // captured turn, and every trajectory of the writer's suite written through the plug-in, and comparing with the
 // live capture after the slot rules fill the marks; a message text the two runs disagreed on (a wall clock stamped
 // into the turn) is unstable where it sits, as a prompt span is, each span widened to the token the plug-in's
@@ -41,7 +42,7 @@ import { openPickedSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { alignRequest, compareRequests } from "../measure/compare.ts";
-import { pathOf, structuralDiff } from "../measure/diff.ts";
+import { type DiffEntry, pathOf, structuralDiff } from "../measure/diff.ts";
 import {
   fillProfile,
   fillPrompt,
@@ -49,6 +50,7 @@ import {
   localDate,
   markBody,
   markMeasured,
+  markStrings,
   profileSlots,
   rendererOf,
   SLOT_RULES,
@@ -70,7 +72,12 @@ import {
   sessionPlacements,
   variations,
 } from "../measure/unstable.ts";
-import { type WrappingReading, wrappingOf } from "../measure/wrapping.ts";
+import {
+  type FirstTurnReading,
+  firstTurnOf,
+  type WrappingReading,
+  wrappingOf,
+} from "../measure/wrapping.ts";
 import type { ProbeSuite } from "../probe/runner/records.ts";
 import type { CapturedTurn, ProbeCapture } from "../probe/runner/run.ts";
 import {
@@ -87,6 +94,8 @@ import { underModel } from "../probe/suite/util.ts";
 import {
   type Exemplars,
   type Fence,
+  FIRST_TURN_KEYS,
+  type FirstTurnFraming,
   type Gap,
   type Gaps,
   type NamedSpan,
@@ -137,6 +146,9 @@ const SESSION_KIND = "session";
 const WRITER_KIND = "writer";
 const DERIVE_KIND = "derive";
 const ATIF_FIELDS_KIND = "atif-fields";
+const WRAPPING_KIND = "wrapping";
+
+const NO_FRAMING_VARIATION: FramingVariation = { rows: [], unverified: [] };
 
 // The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
 const TRAJECTORIES_KEY = "trajectories";
@@ -214,6 +226,12 @@ type PairsOf = (mine: string, theirs: string) => SpanPair[];
 export interface NamedPlaces {
   readonly named: readonly NamedSpan[];
   readonly unnamed: readonly Variation[];
+}
+
+/** What the two runs' first-turn framings disagreed in: the tokens the grammar names as rows, and what it could not name as unverified gaps. */
+export interface FramingVariation {
+  readonly rows: readonly UnstableRow[];
+  readonly unverified: readonly Gap[];
 }
 
 /** A build's profile, and the wire leaves (patterns, an index as `*`) its two runs disagreed in, named by the grammar or not, a reorder left out. */
@@ -309,6 +327,79 @@ export function promptSpans(
 
 function excerpt(text: string): string {
   return text.length <= EXCERPT_CHARS ? text : `${text.slice(0, EXCERPT_CHARS)}...`;
+}
+
+// Where a framing's text sits, as its rows and gaps name it: the profile's keys, then the path inside the framing.
+function framingWhere(keys: readonly (string | number)[]): string {
+  return `${FIRST_TURN_KEYS[0]}: ${pathOf([...FIRST_TURN_KEYS.slice(1), ...keys])}`;
+}
+
+// One of the framing's two block lists, of another length in the other run, is one entry whole; the framing's
+// gap says it in the framing's words. A list nested in a block (an extras field) keeps its path in the generic gap.
+function blockCountGap(entry: DiffEntry): Gap | undefined {
+  const [side, ...rest] = entry.keys;
+  if (rest.length > 0 || (side !== "blocks_before" && side !== "blocks_after")) return undefined;
+  if (!Array.isArray(entry.before) || !Array.isArray(entry.after)) return undefined;
+
+  const place = side === "blocks_before" ? "before" : "after";
+  const count = `${entry.before.length} block${entry.before.length === 1 ? "" : "s"}`;
+
+  return {
+    kind: WRAPPING_KIND,
+    note: `the first turn's framing has ${count} ${place} the user's text in one run and ${entry.after.length} in the other`,
+  };
+}
+
+/**
+ * What the two runs' first-turn framings disagreed in, leaf by leaf: the tokens the plug-in names, as rows in the
+ * first run's offsets; a variation no rule names, blocks of another count, or a second run whose framing could
+ * not be read, as unverified `wrapping` gaps, never a failure, since the framing is cloned by a derive that reads
+ * it and read by none that does not. A first run whose framing could not be read lists its reason itself.
+ */
+export function framingVariation(
+  plugin: Pick<Plugin, "unstableSpan">,
+  first: FirstTurnReading,
+  second: FirstTurnReading,
+): FramingVariation {
+  if ("note" in first) return NO_FRAMING_VARIATION;
+  if ("note" in second) {
+    return {
+      rows: [],
+      unverified: [{ kind: WRAPPING_KIND, note: `the second run's first turn: ${second.note}` }],
+    };
+  }
+
+  const rows: UnstableRow[] = [];
+  const unverified: Gap[] = [];
+  for (const entry of structuralDiff(first.framing, second.framing)) {
+    const where = framingWhere(entry.keys);
+    if (typeof entry.before !== "string" || typeof entry.after !== "string") {
+      unverified.push(
+        blockCountGap(entry) ?? {
+          kind: WRAPPING_KIND,
+          note: `${where} differs between two runs where no text stands, which no rule names`,
+        },
+      );
+      continue;
+    }
+
+    const places = namePlaces(
+      plugin,
+      entry.before,
+      entry.after,
+      variations(entry.before, entry.after),
+    );
+    rows.push(...spanRows(entry.before, places.named, where));
+    const [unnamed] = places.unnamed;
+    if (unnamed !== undefined) {
+      unverified.push({
+        kind: WRAPPING_KIND,
+        note: `${where} varied between two runs: ${sliceOf(unnamed.first)} became ${sliceOf(unnamed.second)}, which no rule names`,
+      });
+    }
+  }
+
+  return { rows, unverified };
 }
 
 // One row per named span, placed by `where`.
@@ -603,10 +694,31 @@ function firstRequest(capture: ProbeCapture): Request {
 }
 
 // The second run's prompt, marked alone, is what the first run's is diffed against for the unstable spans.
-function secondPromptText(second: Run, input: BuildInput, render: SlotRenderer): string {
-  const values = slotValues(inputsOf(second.base, input.model, input.env, firstCall(second.base)));
-
+function secondPromptText(second: Run, values: SlotValues, render: SlotRenderer): string {
   return findSlots(systemText(firstRequest(second.base)), values, render).text;
+}
+
+function userTextOf(run: Run): string {
+  const firstTurn = run.base.turns[0];
+
+  return firstTurn?.turn.type === "user" ? firstTurn.turn.text : "";
+}
+
+// The second run's first-turn framing marked with its own run's values, as the profile's is, so the two runs'
+// framings are diffed as the prompts are; a framing that could not be read keeps its reason.
+function secondFirstTurn(run: Run, values: SlotValues, render: SlotRenderer): FirstTurnReading {
+  const reading = firstTurnOf(firstRequest(run.base), userTextOf(run));
+  if ("note" in reading) return reading;
+
+  // The framing is JSON-shaped by the profile schema, which is what the casts say.
+  const marked = markStrings(
+    reading.framing as unknown as JsonValue,
+    values,
+    render,
+    FIRST_TURN_KEYS,
+  ) as unknown as FirstTurnFraming;
+
+  return { framing: marked };
 }
 
 function firstCompaction(captures: readonly ProbeCapture[]): CapturedCompaction | undefined {
@@ -1012,10 +1124,11 @@ interface Measurement {
   readonly render: SlotRenderer;
 }
 
-// A draft's measured fields marked, with the prompt's named spans.
+// A draft's measured fields marked, with the prompt's named spans and what the two runs' first-turn framings varied in.
 interface DraftFields {
   readonly fields: ProfileFields;
   readonly promptNamed: readonly NamedSpan[];
+  readonly framing: FramingVariation;
 }
 
 // The draft's measured fields marked: the prompt and the tools come from the first call, each stored body from its
@@ -1057,8 +1170,21 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     render,
     "request.turn",
   );
-  const secondText = secondPromptText(second, input, render);
+  // The second run's prompt and first-turn framing, marked with that run's values, against the first run's marked
+  // ones: the prompt's variation must be named, since the prompt is cloned; the framing's is recorded named or not,
+  // the first run's framing the profile's marked one where its reading found one, else that reading.
+  const secondValues = slotValues(
+    inputsOf(second.base, input.model, input.env, firstCall(second.base)),
+  );
+  const secondText = secondPromptText(second, secondValues, render);
   const promptNamed = promptSpans(input.plugin, marked.prompt.text, secondText);
+  const firstTurn: FirstTurnReading =
+    "note" in reading.firstTurn ? reading.firstTurn : { framing: marked.wrapping.first_turn };
+  const framing = framingVariation(
+    input.plugin,
+    firstTurn,
+    secondFirstTurn(second, secondValues, render),
+  );
   const prompt: Prompt = {
     text: marked.prompt.text,
     slots: slotsMarkedIn(marked.prompt.text),
@@ -1072,6 +1198,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
       request: { turn: turnBody, compact: markedCompaction(compaction, input, render) },
     },
     promptNamed,
+    framing,
   };
 }
 
@@ -1093,17 +1220,16 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
   );
   if (first === undefined || second === undefined) throw new Error("two probe runs are needed");
 
-  const firstTurn = first.base.turns[0];
   const compaction = firstCompaction(first.captures);
   const reading = wrappingOf({
     first: firstRequest(first.base),
-    firstUserText: firstTurn?.turn.type === "user" ? firstTurn.turn.text : "",
+    firstUserText: userTextOf(first),
     all: allCalls(first.captures).map((call) => call.request),
     compaction: compaction?.turn.first.request,
   });
   const paired = pairedTurns(input, first, second);
   const lists = leafLists(paired.flatMap((turn) => turn.leaves));
-  const { fields, promptNamed } = await draftFields({
+  const { fields, promptNamed, framing } = await draftFields({
     input,
     first,
     second,
@@ -1115,10 +1241,15 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
   const prompt = fields.prompt;
   const known: Gaps = {
     slots: profileSlots(fields).map((name) => ({ kind: name, note: SLOT_RULES[name].note })),
-    unstable: [...spanRows(prompt.text, promptNamed, "prompt"), ...leafVariation(paired)],
+    unstable: [
+      ...spanRows(prompt.text, promptNamed, "prompt"),
+      ...framing.rows,
+      ...leafVariation(paired),
+    ],
     open: [],
     unverified: [
       ...reading.unverified,
+      ...framing.unverified,
       ...compactionGaps(
         first.captures,
         input.plugin.probe,

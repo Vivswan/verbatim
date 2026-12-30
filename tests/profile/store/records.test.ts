@@ -36,8 +36,7 @@ const FIELDS: ProfileFields = {
   prompt: { text: "You work in {cwd}.", slots: ["cwd"], unstable: [] },
   tools: [],
   wrapping: {
-    first_turn_prefix: [],
-    first_turn_suffix: [],
+    first_turn: { blocks_before: [], text: { prefix: "", suffix: "" }, blocks_after: [] },
     tool_result: { prefix: "", suffix: "" },
     compaction_prompt: "Summarize the conversation.",
   },

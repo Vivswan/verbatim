@@ -16,8 +16,11 @@
   },
   "tools": [],
   "wrapping": {
-    "first_turn_prefix": [],
-    "first_turn_suffix": [],
+    "first_turn": {
+      "blocks_before": [],
+      "text": { "prefix": "", "suffix": "" },
+      "blocks_after": []
+    },
     "tool_result": {
       "prefix": "",
       "suffix": ""

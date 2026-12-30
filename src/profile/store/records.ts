@@ -8,7 +8,7 @@ import { uniq } from "es-toolkit";
 import { quote } from "shlex";
 import { printHarnessRef } from "../../harnesses/contract/records.ts";
 import type { HarnessId, TextPart, Tool } from "../../request/records.ts";
-import type { JsonObject } from "../../shared/json.ts";
+import type { JsonKeys, JsonObject } from "../../shared/json.ts";
 
 const CACHE_DIR = "verbatim";
 const PROFILES_DIR = "profiles";
@@ -21,6 +21,9 @@ declare const CACHE_ROOT: unique symbol;
 
 /** The model id the probe asks for when nothing names one, which the harness does not recognize: the default key of a harness version's profiles. */
 export const PROBE_MODEL = "probe-model";
+
+/** The profile keys of the first turn's framing: where the build's rows and gaps say a text of it sits, and what the check holds to the grammar. */
+export const FIRST_TURN_KEYS: JsonKeys = ["wrapping", "first_turn"];
 
 /** An absolute cache root; `cacheRoot` is its only source, so no path function can be handed a relative one. */
 export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
@@ -105,17 +108,23 @@ export interface Prompt {
   readonly unstable: readonly Span[];
 }
 
-/** The text a harness puts around a tool's result before the model sees it. */
-export interface ToolResultFraming {
+/** The text a harness puts inside one block around a text that is not its own (a tool's result, the user's first text) before the model sees it. */
+export interface TextFraming {
   readonly prefix: string;
   readonly suffix: string;
 }
 
-/** The fixed text a harness adds around the user's first turn and around tool results, and its compaction prompt. */
+/** How a harness frames the user's first text in the first turn's message: the blocks beside the block holding it, and the text inside that block around it. */
+export interface FirstTurnFraming {
+  readonly blocks_before: readonly TextPart[];
+  readonly text: TextFraming;
+  readonly blocks_after: readonly TextPart[];
+}
+
+/** The fixed text a harness adds around the user's first text and around tool results, and its compaction prompt. */
 export interface Wrapping {
-  readonly first_turn_prefix: readonly TextPart[];
-  readonly first_turn_suffix: readonly TextPart[];
-  readonly tool_result: ToolResultFraming;
+  readonly first_turn: FirstTurnFraming;
+  readonly tool_result: TextFraming;
   readonly compaction_prompt: string;
 }
 

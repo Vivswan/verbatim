@@ -102,6 +102,7 @@ export type {
   ExactProfile,
   Exemplars,
   Fence,
+  FirstTurnFraming,
   Gap,
   Gaps,
   InexactProfile,
@@ -113,7 +114,7 @@ export type {
   SideCall,
   SlotName,
   Span,
-  ToolResultFraming,
+  TextFraming,
   UnstableRow,
   Wrapping,
 } from "../profile/store/records.ts";

@@ -431,8 +431,12 @@ function straddled(prompt: Prompt): string | undefined {
   return undefined;
 }
 
-// Every string leaf marked, a refusal naming the leaf's path under the keys the caller's root names.
-function markStrings(
+/**
+ * Every string leaf of a JSON-shaped value marked where the harness prints a slot value, in one pass.
+ *
+ * @throws {Error} a string already spells a marker, named by its path under the keys the caller's root names
+ */
+export function markStrings(
   value: JsonValue,
   values: SlotValues,
   render: SlotRenderer,

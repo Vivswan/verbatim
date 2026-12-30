@@ -26,7 +26,7 @@ import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/w
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { findSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
+import { fillSlots, findSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
@@ -410,6 +410,90 @@ test("the caller's model and date slots win over the trajectory's model and toda
       ).toThrow(refusal);
     }
   });
+});
+
+// The settings-change block is the profile's, not the derive's words: the first turn's framing stores agy's
+// sentence with the display name marked where agy prints it (`wrapping` under settled), the fill writes the asked
+// model's name there, and the derive rewrites the pair for every change. The control is the fixture's own
+// sentence (the first test); a sentence planted into the framing reaches every block the derive renders.
+test("the settings change is rendered from the profile's first-turn block, the from and to names rewritten in it; a framing without the block, or whose block names another model, a longer one included, refuses by name", async () => {
+  const fixture = profileFixture();
+  const path = ["wrapping", "first_turn", "text", "suffix"];
+  const suffix = fixture.wrapping.first_turn.text.suffix;
+  const withSuffix = (text: string): Profile => setInUnsafe(fixture, path, text) as Profile;
+  const reworded = withSuffix(
+    suffix.replace(
+      "No need to comment on this change if the user doesn't ask about it.",
+      "Probe sentence.",
+    ),
+  );
+  const block = (from: string, to: string): string =>
+    `\n<USER_SETTINGS_CHANGE>\nThe user changed setting \`Model Selection\` from ${from} to ${to}. Probe sentence. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>`;
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const document = await readTrajectory(fixtureDb(dir));
+    const blocks = (subject: Profile, model?: string): string[] => {
+      const { profile, values } = filledFor(subject, document, placement, { model });
+      const request = deriveRequest(document, profile, SAY_HELLO, placement, values);
+
+      return (request.messages ?? []).flatMap((message) =>
+        message.parts.flatMap((part) => {
+          const at = part.type === "text" ? part.text.indexOf("\n<USER_SETTINGS_CHANGE>") : -1;
+
+          return part.type === "text" && at !== -1 ? [part.text.slice(at)] : [];
+        }),
+      );
+    };
+
+    // The fixture's two user steps print their change from None (`messages`); the new turn under the current
+    // model prints none, under another the emptied pair.
+    expect(blocks(reworded)).toEqual([block("None", "probe-model"), block("None", "probe-model")]);
+    expect(blocks(reworded, "gemini-4-neon")).toEqual([
+      block("None", ""),
+      block("None", ""),
+      block("", "Gemini 4 Neon (High)"),
+    ]);
+    expect(() => blocks(withSuffix("\n</USER_REQUEST>"))).toThrow(
+      "the profile's first-turn framing holds no <USER_SETTINGS_CHANGE> block after the user's text",
+    );
+    // The whole name: a block naming a longer model that opens with the asked one names another model.
+    for (const other of ["another-model", "probe-model-v2"]) {
+      expect(() => blocks(withSuffix(suffix.replace("{model:display}", other)))).toThrow(
+        'the profile\'s first-turn settings change names no change from None to "probe-model", so no block is rendered for it',
+      );
+    }
+  });
+});
+
+// Measured on 1.6.5 in the fence (`model-labels`): agy prints the configured name in the settings block, a label
+// where the catalog gives the id one, else the string. The site is the one place a request names the model in
+// prose, so the build marks it under either spelling, and the body's model keeps its own marker.
+test("the model's display name is marked at the settings change as {model:display}, under the probe name and under a labeled id alike, the body's model as {model}, and the fill writes the asked model's name there", () => {
+  const sentence = (name: string): string =>
+    `The user changed setting \`Model Selection\` from None to ${name}. No need to comment`;
+  const render = rendererOf(harness);
+
+  expect(
+    findSlots(`${sentence("probe-model")} model probe-model`, { model: "probe-model" }, render),
+  ).toEqual({ text: `${sentence("{model:display}")} model {model}`, slots: ["model"] });
+  expect(findSlots(sentence("Gemini 4 Neon (High)"), { model: "gemini-4-neon" }, render)).toEqual({
+    text: sentence("{model:display}"),
+    slots: ["model"],
+  });
+  expect(
+    fillSlots(
+      { text: sentence("{model:display}"), slots: ["model"] },
+      { model: "gemini-4-carbon" },
+      render,
+    ),
+  ).toBe(sentence("Gemini 4 Carbon (Medium)"));
+  expect(
+    fillSlots(
+      { text: sentence("{model:display}"), slots: ["model"] },
+      { model: "other-model" },
+      render,
+    ),
+  ).toBe(sentence("other-model"));
 });
 
 test("the git slot is not declared: agy writes no git state, so the word false a tool description spells (Leave false (the default)) stays prose and the build marks no git slot; the control with every slot marks it", () => {

@@ -58,6 +58,15 @@ const CONTEXT_SUMMARY_TAIL =
 /** The display of a model that is not the one the gateway serves now: agy prints the name only for the current one. */
 export const OTHER_MODEL = "";
 
+/** What agy prints before the model's display name in the first turn's settings change, the one place a request names the model in prose: the build marks the name after it. */
+export const SETTINGS_FROM_NONE = "from None to ";
+
+// The stop that closes the settings change's sentence after the name.
+const SETTINGS_NAME_STOP = ". ";
+
+// The opening of the settings-change block, which the profile's first-turn framing holds after the clock.
+const SETTINGS_CHANGE_OPEN = "\n<USER_SETTINGS_CHANGE>\n";
+
 // What agy opens a failed call's replayed result with, the stored `short_error` after it (`unanswered-call`).
 const TOOL_ERROR_PREFIX = "Encountered error in tool execution: ";
 
@@ -128,6 +137,21 @@ export interface WrittenStep {
   readonly input: UserInput | undefined;
 }
 
+/** The settings-change block the profile's first-turn framing holds, split at its `from None to <name>` pair: the text before `from`, and the text after the name. */
+export interface SettingsChange {
+  readonly head: string;
+  readonly tail: string;
+}
+
+/** What every step of the history walk is rendered under: the current model's display name and settings block, the turn's instant, what a replayed call carries, and the exemplar's placeholder. */
+export interface WalkContext {
+  readonly display: string;
+  readonly change: SettingsChange;
+  readonly now: Date;
+  readonly callExtras: CallExtras;
+  readonly exemplar: string | undefined;
+}
+
 /** What the history walk carries from step to step, and what its first message came from once one is there. */
 export interface History {
   /** The messages built so far, in order. */
@@ -138,6 +162,9 @@ export interface History {
 
   /** The name agy prints for the model the request is for, the one the gateway serves now. */
   readonly display: string;
+
+  /** The settings-change block of the profile's first-turn framing, split at its pair. */
+  readonly change: SettingsChange;
 
   /** The configured name the generator rows give each placeholder they name. */
   readonly names: ReadonlyMap<string, string>;
@@ -264,13 +291,37 @@ function mentionsOf(input: UserInput | undefined, index: number): string[] {
   return mentions;
 }
 
-/** The settings-change block agy renders for a model selection moved `from` one display name `to` another. */
-export function settingsChange(from: string, to: string): string {
-  return (
-    "\n<USER_SETTINGS_CHANGE>\n" +
-    `The user changed setting \`Model Selection\` from ${from} to ${to}. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n` +
-    "</USER_SETTINGS_CHANGE>"
-  );
+/**
+ * The settings-change block agy appends to the first turn after the request and its clock, naming the model's
+ * display name (`wrapping` under settled), from the profile's first-turn framing, where the name is filled for the
+ * asked model: split at the pair, so every change is rendered from it (`model-switch`).
+ *
+ * @throws {Error} the framing holds no block, or its block names another model
+ */
+export function settingsChangeOf(profile: Profile, display: string): SettingsChange {
+  const { suffix } = profile.wrapping.first_turn.text;
+  const open = suffix.indexOf(SETTINGS_CHANGE_OPEN);
+  if (open === -1) {
+    throw new Error(
+      "the profile's first-turn framing holds no <USER_SETTINGS_CHANGE> block after the user's text",
+    );
+  }
+
+  const block = suffix.slice(open);
+  const pair = `${SETTINGS_FROM_NONE}${display}`;
+  const at = block.indexOf(`${pair}${SETTINGS_NAME_STOP}`);
+  if (at === -1) {
+    throw new Error(
+      `the profile's first-turn settings change names no change from None to ${JSON.stringify(display)}, so no block is rendered for it`,
+    );
+  }
+
+  return { head: block.slice(0, at), tail: block.slice(at + pair.length) };
+}
+
+/** The settings-change block agy renders for a model selection moved `from` one display name `to` another, from the profile's block. */
+export function settingsChange(change: SettingsChange, from: string, to: string): string {
+  return `${change.head}from ${from} to ${to}${change.tail}`;
 }
 
 /**
@@ -607,14 +658,16 @@ function displayOf(history: History, placeholder: string): string {
 // while the last equals the own config, from None where it has no last, else the change (measured with two gateway
 // models: `from None to .`, then `from  to model-b`); a step without a config (the exemplar names none) renders the
 // block agy renders for one from elsewhere, the current model from None on the first user step and none after.
-function settingsChangeOf(history: History, snapshot: Snapshot): string {
+function stepSettingsChange(history: History, snapshot: Snapshot): string {
   const first = history.lastUnderCurrent === null;
   history.lastUnderCurrent = snapshot.model === undefined || underCurrent(history, snapshot.model);
-  if (snapshot.model === undefined) return first ? settingsChange("None", history.display) : "";
+  if (snapshot.model === undefined) {
+    return first ? settingsChange(history.change, "None", history.display) : "";
+  }
   if (snapshot.last === snapshot.model) return "";
   const from = snapshot.last === undefined ? "None" : displayOf(history, snapshot.last);
 
-  return settingsChange(from, displayOf(history, snapshot.model));
+  return settingsChange(history.change, from, displayOf(history, snapshot.model));
 }
 
 // One step's messages, each naming the step: a compaction replaces everything before it with its summary, a user
@@ -640,7 +693,7 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
     // agy prints the record's response text (measured on 1.6.5 against its items: the response stood), which the
     // writer spells from the ATIF text on a rendered step; a record without one is read for its text.
     const response = written.input?.user_response ?? userText;
-    const change = settingsChangeOf(history, snapshotOf(written.input));
+    const change = stepSettingsChange(history, snapshotOf(written.input));
     const mentions = mentionsOf(written.input, index);
     added.push(text(`${userRequest(response, ownTime(step), mentions)}${change}`, origin));
     history.requests.push(userText);
@@ -657,31 +710,29 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
 
 /**
  * The messages of the whole history, each step as the writer writes it (its place among `generations.places`) and
- * rendered as agy spells it: `display` is the name agy prints for the current model, `now` stands in for a
- * compaction's time the document lacks, `callExtras` is what rides beside a replayed call, and `exemplar` the
+ * rendered as agy spells it under `context`: the name agy prints for the current model and its settings block, the
+ * instant standing in for a compaction's time the document lacks, what rides beside a replayed call, and the
  * placeholder a rendered user step carries.
  */
 export function historyMessages(
   trajectory: TrajectoryWithSteps,
   generations: Generations,
-  display: string,
-  now: Date,
-  callExtras: CallExtras,
-  exemplar: string | undefined,
+  context: WalkContext,
 ): HistoryWalk {
   const history: History = {
     messages: [],
     requests: [],
-    display,
+    display: context.display,
+    change: context.change,
     names: modelNamesOf(generations.calls),
     places: generations.places,
-    callExtras,
-    exemplar,
+    callExtras: context.callExtras,
+    exemplar: context.exemplar,
     written: [],
     lastUnderCurrent: null,
   };
   for (const [index, step] of trajectory.steps.entries()) {
-    addStep(history, step, stepIdAt(trajectory, index), now, index);
+    addStep(history, step, stepIdAt(trajectory, index), context.now, index);
   }
 
   return {

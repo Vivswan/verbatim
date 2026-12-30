@@ -63,8 +63,11 @@ export const EXAMPLE_FIELDS: ProfileFields = {
     },
   ],
   wrapping: {
-    first_turn_prefix: [{ type: "text", text: "<context>workspace</context>" }],
-    first_turn_suffix: [],
+    first_turn: {
+      blocks_before: [{ type: "text", text: "<context>workspace</context>" }],
+      text: { prefix: "", suffix: "" },
+      blocks_after: [],
+    },
     tool_result: { prefix: "", suffix: "" },
     compaction_prompt: "Summarize the conversation so far.",
   },

@@ -99,9 +99,10 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
     );
 
     expect(shown.code).toBe(0);
-    expect(shown.stdout).toStartWith(`${name}@9.9.9\n  model             probe-model\n`);
+    // The label column is as wide as the longest wrapping label, `first_turn.blocks_before`.
+    expect(shown.stdout).toStartWith(`${name}@9.9.9\n  model                     probe-model\n`);
     expect(named.code).toBe(0);
-    expect(named.stdout).toStartWith(`${name}@9.9.9\n  model             a-model\n`);
+    expect(named.stdout).toStartWith(`${name}@9.9.9\n  model                     a-model\n`);
     expect(missing.code).toBe(2);
     expect(missing.stderr).toMatch(
       new RegExp(

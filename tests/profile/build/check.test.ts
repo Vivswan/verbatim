@@ -7,12 +7,17 @@ import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
-import { spanNamer } from "../../../src/profile/measure/unstable.ts";
+import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
 import type { Profile, Prompt, UnstableRow } from "../../../src/profile/store/records.ts";
 import type { Tool } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import { buildInput, exampleBinary, exampleProfile } from "../../helpers/profile/example.ts";
+import {
+  buildInput,
+  EXAMPLE_FIELDS,
+  exampleBinary,
+  exampleProfile,
+} from "../../helpers/profile/example.ts";
 import {
   MINTED_KIND,
   MINTED_LEAF,
@@ -220,6 +225,22 @@ function headed(id: string, owned: boolean, prefix = "req="): Profile {
   });
 }
 
+// A first-turn framing carrying a clock the grammar owns inside the user's block and in a block beside it, as agy
+// stamps its local time beside the user's text: each build stamps its own, so the text is held to the grammar,
+// as an owned leaf is, and the fixed text around the token stays the check's.
+function framed(stamp: string, close = "</REQ>"): Profile {
+  return exampleProfile({
+    wrapping: {
+      ...EXAMPLE_FIELDS.wrapping,
+      first_turn: {
+        blocks_before: [{ type: "text", text: `<env>at ${stamp}</env>` }],
+        text: { prefix: "<REQ>\n", suffix: `\n${close}\n<META>\nnow: ${stamp}.\n</META>` },
+        blocks_after: [],
+      },
+    },
+  });
+}
+
 test.each([
   ["another id inside the stored span", "Session xyz. Be brief.", []],
   ["a word changed outside the span", "Session xyz. Be terse.", ["prompt.text"]],
@@ -363,6 +384,23 @@ test("an owned leaf is held to the grammar: another id is no drift, a fixed char
   expect(paths(headed(ONE, true), headed(TWO, false, "Req="), [MINTED_LEAF])).toEqual([]);
   expect(paths(headed(ONE, false), headed(TWO, true, "Req="), [MINTED_LEAF])).toEqual([]);
   expect(paths(headed(ONE, true), bare(TWO, "Req="), [MINTED_LEAF])).toEqual([]);
+});
+
+test("a first-turn framing is held to the grammar: another clock inside its text or its blocks is no drift, a character changed beside the clock is that text's drift, and under a grammar naming no clock the clock is drift", () => {
+  const clock = { unstableSpan: spanNamer([ISO_TIMESTAMP]) };
+  const first = "2026-01-01T10:00:00+00:00";
+  const second = "2026-01-02T11:30:45+00:00";
+  const paths = (stored: Profile, rebuilt: Profile, namer = clock): string[] =>
+    profileDrift(stored, rebuilt, namer).entries.map((entry) => entry.path);
+
+  expect(paths(framed(first), framed(second))).toEqual([]);
+  expect(paths(framed(first), framed(second, "</REQUEST>"))).toEqual([
+    "wrapping.first_turn.text.suffix",
+  ]);
+  expect(paths(framed(first), framed(second), example)).toEqual([
+    "wrapping.first_turn.blocks_before[0].text",
+    "wrapping.first_turn.text.suffix",
+  ]);
 });
 
 // An unstable row is identified by its kind and its place; its span and excerpt are what one build measured

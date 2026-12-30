@@ -1,15 +1,18 @@
 // `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so a body
 // leaf either build measured as varying past its grammar is not drift, one the grammar owned throughout is held to
 // the grammar, a message's blocks in another order are the harness's own, each body's own session is a placement,
-// a body that carries the prompt is judged by the prompt's spans, and an exemplar is held to its shape. The build
-// time, the binary path, and the sessions are each build's own and expected; every other difference is drift.
+// a body that carries the prompt is judged by the prompt's spans, an exemplar is held to its shape, and the first
+// turn's framing is held to the grammar. The build time, the binary path, and the sessions are each build's own
+// and expected; every other difference is drift.
 
 import { difference } from "es-toolkit";
+import { atOrUnder } from "../../harnesses/contract/paths.ts";
 import type { Binary, Harness as Plugin } from "../../harnesses/contract/records.ts";
 import { BLOCK_SEPARATOR } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
 import {
+  grammarOwned,
   leafMatcher,
   leafText,
   matchesShape,
@@ -21,7 +24,13 @@ import {
   sessionPlacements,
   stableShape,
 } from "../measure/unstable.ts";
-import type { BodySessions, Profile, Prompt, UnstableRow } from "../store/records.ts";
+import {
+  type BodySessions,
+  FIRST_TURN_KEYS,
+  type Profile,
+  type Prompt,
+  type UnstableRow,
+} from "../store/records.ts";
 import { measureProfile, withinReordered } from "./build.ts";
 
 // Not diffed: identity by construction, and the measurement itself, which the rules below read.
@@ -176,6 +185,10 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
       return matchesShape(rebuilt.prompt.text, stableShape(stored.prompt));
     }
     if (entry.keys[0] === EXEMPLARS) return exemplarValue(entry);
+    // Each build stamps its own clock into the first turn's framing (a harness's local time beside the user's
+    // text), so a text of it is held to the grammar as an owned leaf is; the fixed text around the token is the
+    // check's.
+    if (atOrUnder(entry.keys, FIRST_TURN_KEYS)) return grammarOwned(entry, sides.namer);
 
     const body = bodyOf(entry.path);
     if (body === undefined) return false;
