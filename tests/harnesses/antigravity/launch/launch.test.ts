@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
+import { LABELED_MODELS } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import {
   binaryOn,
   fetchRelease,
@@ -22,6 +23,7 @@ import {
   launch,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { tarballOf } from "../../../helpers/host/npm.ts";
+import { modelLabels } from "../../../helpers/repo/gaps_rows.ts";
 import { withScratch } from "../harness/shared.ts";
 
 interface Release extends AsyncDisposable {
@@ -98,7 +100,11 @@ test("fetch refuses a download whose sha512 is not the manifest's", async () => 
   });
 });
 
-test("env names HOME as the one home beside the gateway variables, and refuses a placement with two homes", async () => {
+// Measured on agy 1.6.5 in the fence, one turn per string handed to the gateway list (GAPS `model-labels`): agy
+// stores its catalog label as the configured name of five ids, so a session read from the store names the label,
+// and the label handed back as a model string is a name agy does not know (a hash placeholder, the label sent as
+// the body's model); the id under the label is what the run asks for, and any other string goes as given.
+test("env names HOME as the one home beside the gateway variables, asks for the id under a measured label and for any other string as given, and refuses a placement with two homes", async () => {
   const input = {
     home: "/tmp/example-home",
     osHome: "/tmp/example-home/",
@@ -107,15 +113,31 @@ test("env names HOME as the one home beside the gateway variables, and refuses a
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   };
+  const asked = async (model: string) =>
+    (await launch.env({ ...input, model })).AGY_LLM_GATEWAY_MODELS;
 
-  expect(await launch.env(input)).toMatchObject({
+  expect(await launch.env(input)).toEqual({
     HOME: "/tmp/example-home",
     AGY_LLM_GATEWAY_URL: "http://127.0.0.1:4242",
+    AGY_LLM_GATEWAY_API_KEY: "verbatim",
+    AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
     AGY_LLM_GATEWAY_MODELS: "probe-model",
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   });
+  expect(await asked("Gemini 4 Neon (High)")).toBe("gemini-4-neon");
+  // Two ids share the label, the placeholder, and the body's model; the first listed is the one asked for.
+  expect(await asked("Gemini 3.1 Pro")).toBe("gemini-3.1-pro-preview");
+  expect(await asked("gemini-4-neon")).toBe("gemini-4-neon");
   await expect(launch.env({ ...input, osHome: "/tmp/example-other" })).rejects.toThrow(
     "the harness home must be the OS home",
   );
+});
+
+// The table is a fenced measurement the page records (GAPS `model-labels`), in the order the launcher reads them. A
+// model measured into the one and not the other, or listed in another order, would send a run after an id the page
+// does not vouch for.
+test("the labeled models the launcher reads are the ones GAPS.md's model-labels row lists, in its order", () => {
+  expect(modelLabels("antigravity")).toEqual([...LABELED_MODELS]);
 });
 
 test("a resume whose harness home is not its OS home is refused by name before the store is written or the binary runs", async () => {

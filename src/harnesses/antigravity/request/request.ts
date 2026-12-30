@@ -51,6 +51,8 @@ import {
   HARNESS_NAME,
   homeOf,
   INJECTED_SYSTEM_MESSAGE,
+  modelDisplayOf,
+  modelIdOf,
   PROBE_INPUT_TOKENS,
   STEP_STATUS,
   type StoredStep,
@@ -141,11 +143,12 @@ interface LiveBodies {
   readonly compact: Request | undefined;
 }
 
-/** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder and configured name, its usage. */
+/** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder, configured name, and the gateway's answer, its usage. */
 interface Generation {
   readonly lastRow: number;
   readonly placeholder: string | undefined;
   readonly name: string | undefined;
+  readonly gateway: string | undefined;
   readonly inputTokens: number;
 }
 
@@ -194,8 +197,8 @@ interface History {
   /** The user requests seen so far, which a checkpoint captures the last ten of. */
   readonly requests: string[];
 
-  /** The model the request is for, the one the gateway serves now. */
-  readonly model: string;
+  /** The name agy prints for the model the request is for, the one the gateway serves now. */
+  readonly display: string;
 
   /** The configured name the generator rows give each placeholder they name. */
   readonly names: ReadonlyMap<string, string>;
@@ -292,8 +295,8 @@ function settingsChange(from: string, to: string): string {
 // The model calls agy itself made in the conversation, from the `gen_metadata` rows the writer keeps: the retained
 // ones while the header is unchanged since read, none otherwise, as for a document from elsewhere, which agy treats
 // as a conversation it never generated in. The name is the configured one agy prints (`model_display_name`);
-// `response_model` is the gateway's own answer, which agy rewrites for a name it recognizes (gemini-3.1-pro-high
-// answered as gemini-3.1-pro-preview on 1.6.5). The steps are placed as the writer places them (the one operation,
+// `response_model` is the gateway's own answer, the body's model as agy sent it (gemini-3.1-pro-high rewritten to
+// gemini-3.1-pro-preview, a labeled id under its label, on 1.6.5). The steps are placed as the writer places them (the one operation,
 // `storedStepsOf`), so a row's indices are written rows and each step's retention is the writer's, whether or not
 // the header changed; the conversation read back after a write derives the same.
 function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profile): Generations {
@@ -313,6 +316,7 @@ function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profile): Gen
         lastRow: Math.max(-1, ...(step_indices ?? [])),
         placeholder: chat_model?.model,
         name: chat_model?.model_display_name,
+        gateway: chat_model?.response_model,
         inputTokens: Number(chat_model?.usage?.input_tokens ?? 0),
       },
     ];
@@ -330,6 +334,31 @@ function modelNamesOf(generations: readonly Generation[]): Map<string, string> {
   }
 
   return names;
+}
+
+// The body's model under the asked name: the gateway's answer in the rows naming it, since a session read under a
+// label agy gives a model (`model-labels`) names a string the provider refuses, and the rows carry the id it served;
+// with no such row the profile's own body model, which a build under the name spells the same. Either passes the
+// launcher's map (a store from a run handed the label answers with it), so no label reaches a provider. A row whose
+// steps are all gone names no answer, since agy's reading of it is unmeasured (`model-name`). Rows that answer
+// apart name no one model.
+function bodyModelOf(
+  generations: readonly Generation[],
+  display: string,
+  profiled: string,
+): string {
+  const answers = new Set<string>();
+  for (const { lastRow, name, gateway } of generations) {
+    if (lastRow !== -1 && name === display && gateway) answers.add(modelIdOf(gateway));
+  }
+  if (answers.size > 1) {
+    const listed = [...answers].map((answer) => JSON.stringify(answer)).join(", ");
+    throw new Error(
+      `the generator rows naming ${JSON.stringify(display)} answer ${answers.size} gateway models (${listed}), so the body names no one model`,
+    );
+  }
+
+  return [...answers][0] ?? modelIdOf(profiled);
 }
 
 // The input tokens the last call agy made reported, which it measures its context by: the last generator row's,
@@ -722,12 +751,12 @@ function ownTime(step: Step): Date | undefined {
 function underCurrent(history: History, placeholder: string): boolean {
   const name = history.names.get(placeholder);
 
-  return name === undefined ? placeholder === history.exemplar : name === history.model;
+  return name === undefined ? placeholder === history.exemplar : name === history.display;
 }
 
 // agy prints a model's name only while the gateway serves it: a step taken under another model shows an empty name.
 function displayOf(history: History, placeholder: string): string {
-  return underCurrent(history, placeholder) ? history.model : OTHER_MODEL;
+  return underCurrent(history, placeholder) ? history.display : OTHER_MODEL;
 }
 
 // The settings-change block a user step carries, from the pair the writer writes (`messages` under settled): none
@@ -737,7 +766,7 @@ function displayOf(history: History, placeholder: string): string {
 function settingsChangeOf(history: History, snapshot: Snapshot): string {
   const first = history.lastUnderCurrent === null;
   history.lastUnderCurrent = snapshot.model === undefined || underCurrent(history, snapshot.model);
-  if (snapshot.model === undefined) return first ? settingsChange("None", history.model) : "";
+  if (snapshot.model === undefined) return first ? settingsChange("None", history.display) : "";
   if (snapshot.last === snapshot.model) return "";
   const from = snapshot.last === undefined ? "None" : displayOf(history, snapshot.last);
 
@@ -781,7 +810,7 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
 function historyMessages(
   trajectory: TrajectoryWithSteps,
   generations: Generations,
-  model: string,
+  display: string,
   now: Date,
   callExtras: CallExtras,
   exemplar: string | undefined,
@@ -789,7 +818,7 @@ function historyMessages(
   const history: History = {
     messages: [],
     requests: [],
-    model,
+    display,
     names: modelNamesOf(generations.calls),
     places: generations.places,
     callExtras,
@@ -870,10 +899,10 @@ function compactionFrame(compaction: Request): CompactionFrame {
 // The new turn's settings change: the current model from None when no user step is there yet, an emptied other
 // name to the current one when the last user step was taken under another (`from  to model-b`, measured), none
 // when it was taken under the current one.
-function turnSettingsChange(last: History["lastUnderCurrent"], model: string): string {
-  if (last === null) return settingsChange("None", model);
+function turnSettingsChange(last: History["lastUnderCurrent"], display: string): string {
+  if (last === null) return settingsChange("None", display);
 
-  return last ? "" : settingsChange(OTHER_MODEL, model);
+  return last ? "" : settingsChange(OTHER_MODEL, display);
 }
 
 function liveBodies(profile: Profile): LiveBodies {
@@ -950,8 +979,8 @@ function baseOf(bodies: LiveBodies, turn: Turn): Request {
  * @throws {Error} the placement's harness home is not its OS home, the trajectory names no model and the slots give
  *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, the profile holds no
  *   compaction request for a compaction turn, the last reply reported more input tokens than the build measured
- *   under a model whose context bound is unmeasured, or a background task of the conversation was canceled, whose
- *   queued message the store does not carry
+ *   under a model whose context bound is unmeasured, the generator rows naming the model answer with two gateway
+ *   models, or a background task of the conversation was canceled, whose queued message the store does not carry
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -986,15 +1015,17 @@ export function deriveRequest(
       : [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
   const bodies = liveBodies(profile);
   const generations = keptGenerations(trajectory, profile);
+  // agy prints a model by its label where it gives one (`model-labels`), so the blocks compare and print that name.
+  const display = modelDisplayOf(model);
   const history = historyMessages(
     trajectory,
     generations,
-    model,
+    display,
     now,
     replayedCallExtras(bodies),
     exemplarPlaceholder(profile),
   );
-  const change = turnSettingsChange(history.lastUnderCurrent, model);
+  const change = turnSettingsChange(history.lastUnderCurrent, display);
   // agy compacts only a conversation it generated in: `/compact` on another goes as a plain turn (measured on a
   // written document). A plain turn past the bound is its own compaction first, the turn's text where `/compact`
   // would stand.
@@ -1015,6 +1046,7 @@ export function deriveRequest(
   const conversation = conversationNameOf(profile, conversationIdOf(trajectory));
   const request = {
     ...base,
+    model: bodyModelOf(generations.calls, display, base.model),
     system: systemBlocks(base.system ?? [], placement, conversation),
     messages,
   };

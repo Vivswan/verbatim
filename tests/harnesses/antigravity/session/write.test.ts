@@ -156,7 +156,11 @@ test("a planner whose own record went keeps its result's generator row at the re
       tables: {
         ...fixture.tables,
         gen_metadata: [
-          generatorRow(0, [1, 2], "MODEL_PLACEHOLDER_M341", "probe-model"),
+          generatorRow(0, [1, 2], {
+            placeholder: "MODEL_PLACEHOLDER_M341",
+            name: "probe-model",
+            response: "probe-model-api",
+          }),
           ...fixture.tables.gen_metadata.slice(1),
         ],
       },

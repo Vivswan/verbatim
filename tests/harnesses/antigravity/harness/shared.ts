@@ -118,19 +118,25 @@ export function withoutRecords(document: AtifTrajectory): AtifTrajectory {
   };
 }
 
+/** The model a generator row names: agy's placeholder, the configured name it displays, and the gateway's own answer. */
+export interface RowModel {
+  readonly placeholder: string;
+  readonly name: string;
+  readonly response: string;
+}
+
 /**
- * A `gen_metadata` row as agy writes one: the rows of the steps the call produced, its placeholder, the configured
- * name, and the gateway's own answer (`response_model`, another string for a name agy recognizes).
+ * A `gen_metadata` row as agy writes one: the rows of the steps the call produced, and its model; `response` is the
+ * gateway's answer, another string than the name where agy rewrites or labels a model.
  */
-export function generatorRow(
-  idx: number,
-  steps: readonly number[],
-  placeholder: string,
-  name: string,
-): SideRow {
+export function generatorRow(idx: number, steps: readonly number[], model: RowModel): SideRow {
   const bytes = GENERATOR_METADATA.encode({
     step_indices: steps,
-    chat_model: { model: placeholder, response_model: `${name}-api`, model_display_name: name },
+    chat_model: {
+      model: model.placeholder,
+      response_model: model.response,
+      model_display_name: model.name,
+    },
   });
 
   return { idx, data: blobToBase64(bytes), size: bytes.length };
@@ -152,7 +158,11 @@ export function withTwoNames(fixture: Conversation): Conversation {
       ...fixture.tables,
       gen_metadata: [
         ...rows.slice(0, -1),
-        generatorRow(last.idx, [10], "MODEL_PLACEHOLDER_M341", "other-model"),
+        generatorRow(last.idx, [10], {
+          placeholder: "MODEL_PLACEHOLDER_M341",
+          name: "other-model",
+          response: "other-model-api",
+        }),
       ],
     },
   };

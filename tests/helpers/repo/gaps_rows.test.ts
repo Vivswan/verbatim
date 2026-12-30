@@ -11,7 +11,14 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
-import { gatedModels, ownNameOf, repeatedKinds, sectionsOf, strayRows } from "./gaps_rows.ts";
+import {
+  gatedModels,
+  modelLabelsOf,
+  ownNameOf,
+  repeatedKinds,
+  sectionsOf,
+  strayRows,
+} from "./gaps_rows.ts";
 
 const GAPS = readFileSync(resolve(import.meta.dir, "../../../GAPS.md"), "utf8");
 
@@ -130,6 +137,49 @@ const GATED = [
   "- `billing` no gated-models row here",
   "",
 ].join("\n");
+
+const LABELS = [
+  "# Gaps",
+  "",
+  "## alpha",
+  "",
+  "### settled",
+  "",
+  "- `model-labels` the ids the harness shows under a catalog label",
+  "  - `a-1` stores `Label One (High)` (placeholder `M1`)",
+  "  - `a-2` and `a-3` store `Label Two` (`M2`, both)",
+  "  - a label handed back, `Label One (High)`, opens with prose and names no pair",
+  "",
+  "## beta",
+  "",
+  "### settled",
+  "",
+  "- `model-labels` a bullet naming no label",
+  "  - `b-1` stores nothing spelled with a space",
+  "",
+  "## gamma",
+  "",
+  "### settled",
+  "",
+  "- `model-labels` a bullet opening with its label",
+  "  - `Label Three (Low)` is stored for `c-1`",
+  "",
+].join("\n");
+
+test("the model-labels row reads each bullet opening with a code span as its ids then its label, in page order, a prose bullet counting for nothing; a bullet naming no label, or none before it, and a missing section refuse by name", () => {
+  expect(modelLabelsOf(LABELS, "alpha")).toEqual([
+    { id: "a-1", label: "Label One (High)" },
+    { id: "a-2", label: "Label Two" },
+    { id: "a-3", label: "Label Two" },
+  ]);
+  expect(() => modelLabelsOf(LABELS, "beta")).toThrow(
+    "the beta model-labels bullet opening with `b-1` names no label",
+  );
+  expect(() => modelLabelsOf(LABELS, "gamma")).toThrow(
+    "the gamma model-labels bullet opening with `Label Three (Low)` names no id before its label",
+  );
+  expect(() => modelLabelsOf(LABELS, "delta")).toThrow("GAPS.md has no ## delta section");
+});
 
 test("the gated-models row reads as its own code spans past the kind, none where it names none; a bullet's spans and a span spelled as text count for nothing; a section without the row, with two, or absent fails by name", () => {
   expect(gatedModels(GATED, "alpha")).toEqual({ models: ["a-1", "a-2"] });

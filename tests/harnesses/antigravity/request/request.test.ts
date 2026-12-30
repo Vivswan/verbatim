@@ -6,7 +6,8 @@ import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import { cloneDeepWith } from "es-toolkit";
+import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type {
@@ -18,7 +19,10 @@ import {
   unstableSpan,
   withSkills,
 } from "../../../../src/harnesses/antigravity/request/request.ts";
-import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import {
+  generationsOf,
+  readTrajectory,
+} from "../../../../src/harnesses/antigravity/session/read.ts";
 import { storedRecord } from "../../../../src/harnesses/antigravity/session/retained.ts";
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
@@ -43,6 +47,7 @@ import {
   fixtureDb,
   generatorRow,
   profileFixture,
+  type RowModel,
   withScratch,
 } from "../harness/shared.ts";
 
@@ -922,6 +927,130 @@ test("a user step with no start time derives without the local time line, one wi
   });
 });
 
+/** The fixture conversation with every generator row and every step's placeholder naming `model`, as a conversation agy ran under one model stores it. */
+function underRowModel(fixture: Conversation, model: RowModel): Conversation {
+  const steps = cloneDeepWith(fixture.steps, (value) =>
+    value === "MODEL_PLACEHOLDER_M341" ? model.placeholder : undefined,
+  );
+  const rows = generationsOf(fixture.tables.gen_metadata).map((generation, index) =>
+    generatorRow(
+      fixture.tables.gen_metadata[index]?.idx ?? index,
+      generation?.step_indices ?? [],
+      model,
+    ),
+  );
+
+  return { ...fixture, steps, tables: { ...fixture.tables, gen_metadata: rows } };
+}
+
+/** The settings-change blocks of a request's user messages, each as `from -> to`. */
+function settingsChanges(request: Request): string[] {
+  return (request.messages ?? []).flatMap((message) =>
+    message.parts.flatMap((part) => {
+      const match = part.type === "text" ? /from (.*?) to (.*?)\. No need/.exec(part.text) : null;
+
+      return match === null ? [] : [`${match[1]} -> ${match[2]}`];
+    }),
+  );
+}
+
+// Measured on agy 1.6.5 in the fence, one turn per id handed to the gateway list (GAPS `model-labels`): agy stores
+// its catalog label as the configured name of gemini-4-neon (`Gemini 4 Neon (High)`), prints the label in the
+// settings blocks, and sends the id as the body's model, which the gateway answers with. The reader serves the
+// label as stored, and a label handed to a provider is refused, so the body takes the rows' answer; the same
+// session asked for under the id derives the same request. Control: the fixture's rows answer with their own
+// name, and its expected request stands (the first test).
+test("a session whose rows label the model derives the body's model from the rows' gateway answer and prints the label, under the label or its id alike; two answers refuse by name", async () => {
+  const neon: RowModel = {
+    placeholder: "MODEL_PLACEHOLDER_M467",
+    name: "Gemini 4 Neon (High)",
+    response: "gemini-4-neon",
+  };
+  const fixture = profileFixture();
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const labeled = underRowModel(readFixture(CONVERSATION), neon);
+    const path = join(dir, "labeled.db");
+    writeConversation(path, labeled);
+    const document = await readTrajectory(path);
+    expect(modelOf(document.trajectory)).toBe(neon.name);
+    const derived = (slots: { model?: string }, subject: SessionDocument = document): Request => {
+      const { profile, values } = filledFor(fixture, subject, placement, slots);
+
+      return deriveRequest(subject, profile, SAY_HELLO, placement, values);
+    };
+
+    // The fixture's two user steps carry no last config, so each prints its change from None (`messages`).
+    const underLabel = derived({});
+    expect(underLabel.model).toBe(neon.response);
+    expect(settingsChanges(underLabel)).toEqual([`None -> ${neon.name}`, `None -> ${neon.name}`]);
+    expect(derived({ model: neon.response })).toEqual(underLabel);
+
+    // No row naming the asked display name leaves the profile's body model: a profile built under
+    // gemini-3.1-pro-high carries agy's rewrite in its body (measured), so the fixture's rows, answering for
+    // probe-model, leave that rewrite in place while the blocks print the asked id, which agy gives no label.
+    const plain = await readTrajectory(fixtureDb(dir));
+    const rewritten = setInUnsafe(
+      fixture,
+      ["request", "turn", "model"],
+      "gemini-3.1-pro-preview",
+    ) as Profile;
+    const { profile, values } = filledFor(rewritten, plain, placement, {
+      model: "gemini-3.1-pro-high",
+    });
+    const other = deriveRequest(plain, profile, SAY_HELLO, placement, values);
+    expect(other.model).toBe("gemini-3.1-pro-preview");
+    expect(settingsChanges(other)).toEqual(["None -> ", "None -> ", " -> gemini-3.1-pro-high"]);
+    // An id under a shared label prints that label, as agy does for both ids.
+    expect(settingsChanges(derived({ model: "gemini-3.1-pro-low" }, plain)).at(-1)).toBe(
+      " -> Gemini 3.1 Pro",
+    );
+    // No row naming the label and a profile whose body fills with the asked string (the fixture's `{model}`): the
+    // fallback passes the launcher's map too, so the label never reaches the body.
+    expect(derived({ model: neon.name }, plain).model).toBe(neon.response);
+
+    // A store from a run handed the label answers with the label (measured: a spelling placeholder, the label sent);
+    // the body takes the id under it, as the launcher does.
+    writeConversation(
+      join(dir, "label-answer.db"),
+      underRowModel(readFixture(CONVERSATION), {
+        ...neon,
+        placeholder: "MODEL_PLACEHOLDER_M364",
+        response: neon.name,
+      }),
+    );
+    expect(derived({}, await readTrajectory(join(dir, "label-answer.db"))).model).toBe(
+      neon.response,
+    );
+
+    // Two gateway answers under one display name are no one body model; a row whose steps are gone (agy's reading
+    // of it unmeasured) names none, so its other answer leaves the first standing.
+    const rows = labeled.tables.gen_metadata;
+    const last = rows.at(-1);
+    if (last === undefined) throw new Error("the fixture has no generator row");
+    const { step_indices } = generationsOf([last])[0] ?? {};
+    const answering = (steps: readonly number[]): Conversation => ({
+      ...labeled,
+      tables: {
+        ...labeled.tables,
+        gen_metadata: [
+          ...rows.slice(0, -1),
+          generatorRow(last.idx, steps, { ...neon, response: "gemini-4-neon-2" }),
+        ],
+      },
+    });
+    writeConversation(join(dir, "two-answers.db"), answering(step_indices ?? []));
+    const twoAnswers = await readTrajectory(join(dir, "two-answers.db"));
+    expect(() => derived({}, twoAnswers)).toThrow(
+      'the generator rows naming "Gemini 4 Neon (High)" answer 2 gateway models ("gemini-4-neon", "gemini-4-neon-2"), so the body names no one model',
+    );
+    writeConversation(join(dir, "orphan-answer.db"), answering([]));
+    expect(derived({}, await readTrajectory(join(dir, "orphan-answer.db"))).model).toBe(
+      neon.response,
+    );
+  });
+});
+
 // Measured with two gateway models in one conversation: the settings-change block names a model only while the
 // gateway serves it, so under the second model the first turn reads `from None to .` and the switched turn
 // `from  to model-b`; the names come from gen_metadata, the steps keeping agy's placeholders. The name printed is
@@ -935,8 +1064,16 @@ test("a conversation that switched gateway models renders each user step's setti
     tables: {
       ...fixture.tables,
       gen_metadata: [
-        generatorRow(0, [1], placeholders.first, "probe-model"),
-        generatorRow(1, [9], placeholders.second, "model-b"),
+        generatorRow(0, [1], {
+          placeholder: placeholders.first,
+          name: "probe-model",
+          response: "probe-model-api",
+        }),
+        generatorRow(1, [9], {
+          placeholder: placeholders.second,
+          name: "model-b",
+          response: "model-b-api",
+        }),
       ],
     },
     steps: fixture.steps.map((step) => {
@@ -964,16 +1101,8 @@ test("a conversation that switched gateway models renders each user step's setti
     const fixtureProfile = profileFixture();
     const changes = (model: string, subject: SessionDocument = document): string[] => {
       const { profile, values } = filledFor(fixtureProfile, subject, placement, { model });
-      const request = deriveRequest(subject, profile, SAY_HELLO, placement, values);
 
-      return (request.messages ?? []).flatMap((message) =>
-        message.parts.flatMap((part) => {
-          const match =
-            part.type === "text" ? /from (.*?) to (.*?)\. No need/.exec(part.text) : null;
-
-          return match === null ? [] : [`${match[1]} -> ${match[2]}`];
-        }),
-      );
+      return settingsChanges(deriveRequest(subject, profile, SAY_HELLO, placement, values));
     };
 
     expect(changes("model-b")).toEqual(["None -> ", " -> model-b"]);

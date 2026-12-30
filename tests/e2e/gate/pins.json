@@ -1,7 +1,13 @@
 {
   "antigravity": {
     "version": "1.6.5",
-    "models": ["claude-sonnet-5-5", "gemini-3.1-pro-high"]
+    "models": [
+      "claude-sonnet-5-5",
+      "gemini-3.1-pro-high",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-4-hydrogen"
+    ]
   },
   "claude-code": {
     "version": "2.1.353",

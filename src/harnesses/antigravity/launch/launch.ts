@@ -25,7 +25,7 @@ import type {
   ResumeInput,
 } from "../../contract/records.ts";
 import { unlimited } from "../../contract/records.ts";
-import { homeOf, PROBE_INPUT_TOKENS } from "../harness/records.ts";
+import { homeOf, modelIdOf, PROBE_INPUT_TOKENS } from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 import { startConversation } from "../session/write.ts";
 
@@ -196,13 +196,15 @@ function homeUnder(osHome: string): string {
 // agy pulls nothing at start: a run in an empty home inside the fence completes without a seed.
 async function seed(): Promise<void> {}
 
+// The gateway list names the id under a measured label (GAPS `model-labels`): a label handed back is a name agy does
+// not know, stored under a hash placeholder and sent as the body's model.
 async function env(input: EnvInput): Promise<Record<string, string>> {
   return {
     HOME: homeOf(input),
     AGY_LLM_GATEWAY_URL: input.recorderUrl,
     AGY_LLM_GATEWAY_API_KEY: GATEWAY_API_KEY,
     AGY_LLM_GATEWAY_WIRE_PROTOCOL: GATEWAY_WIRE_PROTOCOL,
-    AGY_LLM_GATEWAY_MODELS: input.model,
+    AGY_LLM_GATEWAY_MODELS: modelIdOf(input.model),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
 }

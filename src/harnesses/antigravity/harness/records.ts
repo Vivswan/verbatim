@@ -87,6 +87,21 @@ export const TRAJECTORY_META = { trajectory_type: 4, source: 17 } as const;
 /** The protobuf enum the wire spells a model by; its zero name is dropped on the wire. */
 export const MODEL_ENUM = "exa.codeium_common_pb.Model";
 
+/** An id agy shows under a catalog label, the configured name its store carries and its settings blocks print. */
+export interface LabeledModel {
+  readonly id: string;
+  readonly label: string;
+}
+
+/** The ids agy labels, measured on 1.6.5 in the fence one turn per id (GAPS `model-labels`); two ids under one label are one model to agy, and the first listed is the one a run asks for. */
+export const LABELED_MODELS: readonly LabeledModel[] = [
+  { id: "gemini-4-neon", label: "Gemini 4 Neon (High)" },
+  { id: "gemini-4-carbon", label: "Gemini 4 Carbon (Medium)" },
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (Medium)" },
+  { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro" },
+  { id: "gemini-3.1-pro-low", label: "Gemini 3.1 Pro" },
+];
+
 /** The enums a stored step's type and status name, the two the store writes into its row's columns as well. */
 export const STEP_TYPE_ENUM = "exa.cortex_pb.CortexStepType";
 export const STEP_STATUS_ENUM = "exa.cortex_pb.CortexStepStatus";
@@ -365,4 +380,14 @@ export function homeOf(placement: Roots): string {
   }
 
   return home;
+}
+
+/** The model string a run asks agy for: the first id under a measured label, else the string as given. */
+export function modelIdOf(model: string): string {
+  return LABELED_MODELS.find((entry) => entry.label === model)?.id ?? model;
+}
+
+/** The name agy prints for a model string: its label where agy gives one, else the string. */
+export function modelDisplayOf(model: string): string {
+  return LABELED_MODELS.find((entry) => entry.id === model)?.label ?? model;
 }
