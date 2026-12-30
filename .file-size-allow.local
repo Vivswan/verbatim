@@ -1,2 +1,3 @@
 # Files over a cap, each with the reason a reader accepts; an entry whose file is under every cap is stale.
 tests/harnesses/claude-code/request/derive.test.ts # holds every claude-code derive case while the request folder sits at the layout's eight-name cap; the tools cases move to request/tools.test.ts in #180, which removes this entry
+tests/harnesses/claude-code/store/boundary.test.ts # holds every claude-code store boundary case while the store folder sits at the layout's eight-name cap; the walk rules move under the piece they test in #180's regroup, which removes this entry
