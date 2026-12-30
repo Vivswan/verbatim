@@ -2,17 +2,48 @@
 // (`context_manager/updates.rs` at rust-v0.179.0), each placement Codex gives an update (`Placement` in
 // `context/world_state/mod.rs`) and the tool catalog's updates under theirs.
 import { partitionBy } from "@thi.ng/transducers";
+import { XMLParser } from "fast-xml-parser";
 import { v7 } from "uuid";
 import type { Profile } from "../../../profile/store/records.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { SKILLS_INSTRUCTIONS_CLOSE, SKILLS_INSTRUCTIONS_OPEN } from "../harness/blocks.ts";
 import { COMMAND_SESSIONS_KIND, type InjectedKind } from "../harness/records.ts";
 import type { Minted, OriginatedItem } from "../request/passthrough.ts";
-import { matchesMarked } from "../request/settings.ts";
+import { type ConfiguredSettings, matchesMarked } from "../request/settings.ts";
+import { trimWhiteSpace } from "../store/util.ts";
 import { type CatalogBlockKind, type CatalogUpdate, exposesTool } from "./catalog.ts";
 
 /** The tools declaration item of the Responses Lite route, and the prefix of its id. */
 export const DECLARATION_TYPE = "additional_tools";
 export const DECLARATION_ID = "at";
+
+// What re-sends the environment block (`environment.rs`): the cwd and the shell under the local environment, the
+// date and the zone at the top.
+const ENVIRONMENT_TRIGGERS = ["cwd", "shell", "current_date", "timezone"];
+
+const LOCAL_TRIGGERS = ["cwd", "shell"];
+
+// The environment block's elements as Codex writes them, read back as written: no value coerced or trimmed, the
+// five XML entities decoded.
+const ENVIRONMENT_PARSER = new XMLParser({
+  ignoreAttributes: true,
+  parseTagValue: false,
+  trimValues: false,
+});
+
+// The block's lines by element, as the inline render writes them (`push_optional_element`,
+// `push_environment_values` in `environment.rs`), and the element a removed date leaves (measured).
+const ENVIRONMENT_LINE = (tag: string): RegExp => new RegExp(`\\n *<${tag}>[^<]*</${tag}>`);
+
+const ENVIRONMENT_TIME_UNAVAILABLE = '<current_date status="unavailable" />';
+
+// The notices the two skills sections send in place of a listing when the listing is switched off
+// (`HIDDEN_HOST_SKILLS_BODY`, `HIDDEN_EXECUTOR_SKILLS_BODY` in `ext/skills/src/world_state.rs`, each under the
+// skills tags), the host's where its listing stood, the selected environment's after the tools block (its section
+// is an extension's, registered after the built-in sections; measured in both places).
+const HIDDEN_HOST_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Host skills update\nHost skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
+
+const HIDDEN_SELECTED_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Skills update\nSelected-environment skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
 
 // Where each of the catalog's text updates goes (`top_level_tools.rs`): the hint a prefix item and the notice a
 // standalone fragment, each a message of its own; the namespace instructions a mergeable developer fragment.
@@ -21,8 +52,6 @@ const CATALOG_PLACEMENTS = {
   tools_removed: "standalone",
   namespace_instructions: "mergeable",
 } as const;
-
-/** The command sessions fragment Codex renders anew on a resumed turn that retains one (`command_sessions.rs`). */
 
 /** One block Codex injects at a turn: its text and its kind, a harness block's, the tool catalog's, or the command sessions'. */
 export interface Block {
@@ -129,7 +158,9 @@ export function sessionsBlock(
   history: readonly OriginatedItem[],
   profile: Profile,
 ): Block | undefined {
-  if (!retainsSessions(history)) return undefined;
+  if (!retainsDeveloperText(history, (text) => matchesMarked(text, COMMAND_SESSIONS_MARKERS))) {
+    return undefined;
+  }
   if (!exposesWriteStdin(profile)) {
     throw new Error(
       "the history retains a <command_sessions> fragment and the profile's catalog declares neither exec nor write_stdin, so whether Codex notes write_stdin unavailable in the block it renders anew is unmeasured; use --live",
@@ -141,9 +172,12 @@ export function sessionsBlock(
   return { kind: COMMAND_SESSIONS_KIND, text: `${open}none${close}` };
 }
 
-// Whether the history as sent retains a command sessions fragment: a developer message whose text part carries
-// the markers.
-function retainsSessions(history: readonly OriginatedItem[]): boolean {
+// Whether the history as sent retains a developer fragment whose text `matches`: a developer message's
+// `input_text` part, the one kind Codex's history diff reads (`ContentItem::InputText` in `world_state/mod.rs`).
+function retainsDeveloperText(
+  history: readonly OriginatedItem[],
+  matches: (text: string) => boolean,
+): boolean {
   return history.some(
     (entry) =>
       entry.item.type === "message" &&
@@ -154,7 +188,7 @@ function retainsSessions(history: readonly OriginatedItem[]): boolean {
           isJsonObject(part) &&
           part.type === "input_text" &&
           typeof part.text === "string" &&
-          matchesMarked(part.text, COMMAND_SESSIONS_MARKERS),
+          matches(part.text),
       ),
   );
 }
@@ -171,4 +205,133 @@ function exposesWriteStdin(profile: Profile): boolean {
   const tools = Array.isArray(profile.request.turn.tools) ? profile.request.turn.tools : [];
 
   return exposesTool(declaration, tools.filter(isJsonObject), WRITE_STDIN);
+}
+
+// The environment block's elements by name, from one parse: each value whole, its entities decoded.
+function environmentValues(block: string): Record<string, string> {
+  const parsed: unknown = ENVIRONMENT_PARSER.parse(block);
+  const context = isJsonObject(parsed) ? parsed.environment_context : undefined;
+
+  return Object.fromEntries(
+    Object.entries(isJsonObject(context) ? context : {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
+}
+
+// The block with the named elements' lines taken out.
+function withoutLines(block: string, tags: readonly string[]): string {
+  return tags.reduce((text, tag) => text.replace(ENVIRONMENT_LINE(tag), ""), block);
+}
+
+// The block as the time switch leaves it (`environment.rs`): off, the timezone line goes and the date line goes
+// too, or gives way to `<current_date status="unavailable" />` where the stored snapshot had a date
+// (`current_date_removed`; measured so on a thread whose cwd had moved).
+function timedEnvironment(block: string, time: boolean, previousDate: boolean): string {
+  if (time) return block;
+
+  const dated = withoutLines(block, ["timezone"]);
+  if (!previousDate) return withoutLines(dated, ["current_date"]);
+
+  return dated.replace(
+    ENVIRONMENT_LINE("current_date"),
+    (line) => `\n${line.slice(1, line.indexOf("<"))}${ENVIRONMENT_TIME_UNAVAILABLE}`,
+  );
+}
+
+/**
+ * The environment block Codex sends (`environment.rs`): the filled exemplar as the time switch leaves it, when the
+ * rollout kept no environment or one of the triggers moved since; the stored values sit beside the cwd under
+ * `environments.local`, raw, where the block spells them XML-escaped. A turn-level move alone (the date, the zone)
+ * re-sends the block without its cwd and shell lines, which the standing environment entry does not repeat
+ * (`updates` empty, `legacy_single` rendering none); from the source, no fenced run having resumed on another day.
+ */
+export function environmentDelta(
+  configured: ConfiguredSettings,
+  stored: JsonObject | undefined,
+  exemplar: string,
+): string | undefined {
+  const was = stored?.environments;
+  const known = isJsonObject(was) ? was : undefined;
+  const block = timedEnvironment(
+    exemplar,
+    configured.environmentTime,
+    typeof known?.current_date === "string",
+  );
+  if (known === undefined) return block;
+
+  const local =
+    isJsonObject(known.environments) && isJsonObject(known.environments.local)
+      ? known.environments.local
+      : {};
+  const spelled = environmentValues(block);
+  const moved = (tag: string): boolean =>
+    (LOCAL_TRIGGERS.includes(tag) ? local[tag] : known[tag]) !== spelled[tag];
+  if (!ENVIRONMENT_TRIGGERS.some(moved)) return undefined;
+
+  return LOCAL_TRIGGERS.some(moved) ? block : withoutLines(block, LOCAL_TRIGGERS);
+}
+
+// Whether a skills section's stored snapshot already holds the listing hidden with no body, the state this turn
+// would write again, which sends nothing (`skills_world_state_section`: the previous body and switch equal).
+function hiddenAlready(snapshot: JsonObject): boolean {
+  return (
+    snapshot.includeInstructions === false &&
+    (snapshot.body === undefined || snapshot.body === null)
+  );
+}
+
+/**
+ * The host skills block a turn sends, where the host listing stands (before the permissions block): the listing
+ * where the model saw another body or none, nothing where it saw this one; with `skills.include_instructions` off
+ * (`listing` absent) the hidden-listing notice where the stored snapshot is known and not already hidden, nothing
+ * where the section has no snapshot (the host section has no legacy matcher, so a listing in the history alone
+ * leaves it absent; measured on a stored listing).
+ */
+export function hostSkillsBlock(
+  stored: JsonObject | undefined,
+  listing: string | undefined,
+): Block[] {
+  const snapshot = isJsonObject(stored?.host_skills) ? stored.host_skills : undefined;
+  if (listing === undefined) {
+    return snapshot !== undefined && !hiddenAlready(snapshot)
+      ? [{ kind: "skills_instructions", text: HIDDEN_HOST_SKILLS }]
+      : [];
+  }
+
+  // The skills state holds a flag beside its body; the body is the text the block carries, so it decides.
+  const body = listing.slice(SKILLS_INSTRUCTIONS_OPEN.length, -SKILLS_INSTRUCTIONS_CLOSE.length);
+
+  return snapshot?.body === body ? [] : [{ kind: "skills_instructions", text: listing }];
+}
+
+// Whether a text is a skills listing, as the selected environment's section matches a retained legacy one
+// (`with_legacy_matcher` in `executor_skills_world_state_section`): the tags at its ends trimmed as Rust trims
+// (White_Space), in their case.
+function isSkillsListing(text: string): boolean {
+  const trimmed = trimWhiteSpace(text);
+
+  return (
+    trimmed.startsWith(SKILLS_INSTRUCTIONS_OPEN) && trimmed.endsWith(SKILLS_INSTRUCTIONS_CLOSE)
+  );
+}
+
+/**
+ * The selected environment's skills notice a turn with a turn reference sends with `skills.include_instructions`
+ * off, after the tools block: where the section's stored snapshot is known and not already hidden, or where no
+ * snapshot is stored and the history retains a skills listing (Unknown, `render_history_diff`); nothing where the
+ * section is absent, as every section of a window opened anew is (`render_full`) (measured: the notice after the
+ * tools block on a written thread knowing the section alone).
+ */
+export function selectedSkillsNotice(
+  stored: JsonObject | undefined,
+  history: readonly OriginatedItem[],
+): Block | undefined {
+  const snapshot = isJsonObject(stored?.skills) ? stored.skills : undefined;
+  const known =
+    snapshot === undefined
+      ? retainsDeveloperText(history, isSkillsListing)
+      : !hiddenAlready(snapshot);
+
+  return known ? { kind: "selected_skills", text: HIDDEN_SELECTED_SKILLS } : undefined;
 }

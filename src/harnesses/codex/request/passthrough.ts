@@ -31,7 +31,12 @@ export const BLOCK_ATTRIBUTION: Readonly<
   Record<InjectedKind | typeof COMMAND_SESSIONS_KIND, ContentAttribution>
 > = {
   base_instructions: { kind: "model.base_instructions", provenance: HARNESS_PROVENANCE },
+  developer_instructions: {
+    kind: "generic.developer_instructions",
+    provenance: { type: "developer_instructions", from_additional_requirements: false },
+  },
   skills_instructions: { kind: "host_skills.instructions", provenance: { type: "skills" } },
+  selected_skills: { kind: "skills.instructions", provenance: { type: "skills" } },
   permissions_instructions: { kind: "permissions.instructions", provenance: HARNESS_PROVENANCE },
   tools: {
     kind: "tools.deferred_namespaces",
@@ -249,8 +254,14 @@ export function freshItem(
 }
 
 // The live turn item stands, text swapped for this turn's and its passthrough minted for it; the compaction prompt
-// is the live item as it is. The live turn item is the one before the effort update where the body closes on one.
-function turnItem(turn: Turn, liveInput: readonly JsonValue[], minted: Minted): JsonObject {
+// is the live item as it is, its text config.toml's where the home sets one (`compact_prompt`, measured). The live
+// turn item is the one before the effort update where the body closes on one.
+function turnItem(
+  turn: Turn,
+  liveInput: readonly JsonValue[],
+  minted: Minted,
+  compactPrompt: string | undefined,
+): JsonObject {
   const closing = liveInput.at(-1);
   const last =
     isJsonObject(closing) && closing.type === CONFIGURATION_UPDATE_TYPE
@@ -258,7 +269,11 @@ function turnItem(turn: Turn, liveInput: readonly JsonValue[], minted: Minted): 
       : closing;
   if (!isJsonObject(last)) throw new Error("the live request has no turn item last in input");
 
-  if (turn.type === "compact") return last;
+  if (turn.type === "compact") {
+    return compactPrompt === undefined
+      ? last
+      : { ...last, content: [{ type: "input_text", text: compactPrompt }] };
+  }
 
   const item = freshItem(
     { ...last, content: [{ type: "input_text", text: turn.text }] },
@@ -301,10 +316,15 @@ export function harnessAuthored(metadata: unknown): boolean {
 }
 
 // The turn's own entries: its message, then the effort update where the live body closes on one.
-export function turnEntries(turn: Turn, liveInput: JsonValue[], minted: Minted): OriginatedItem[] {
+export function turnEntries(
+  turn: Turn,
+  liveInput: JsonValue[],
+  minted: Minted,
+  compactPrompt: string | undefined,
+): OriginatedItem[] {
   return [
     {
-      item: turnItem(turn, liveInput, minted),
+      item: turnItem(turn, liveInput, minted, compactPrompt),
       origin: { from: "turn" },
       parts: [],
       baseFragment: false,

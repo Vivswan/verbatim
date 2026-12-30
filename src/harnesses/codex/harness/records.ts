@@ -409,7 +409,9 @@ export const COMMAND_SESSIONS_KIND = "command_sessions";
 /** A block the harness wrote into the conversation, named by the text it opens with; `tools` is the deferred namespaces block of the Responses Lite route. */
 export type InjectedKind =
   | "base_instructions"
+  | "developer_instructions"
   | "skills_instructions"
+  | "selected_skills"
   | "permissions_instructions"
   | "tools"
   | "agents_md"

@@ -1,7 +1,7 @@
 // What would drift silently without this: which keys of a resumed home's config.toml count as a difference from
 // the launcher's own keys of the configuration it lays (`laidConfig` in launch.ts, read back through the loader's
 // parser): each away from its laid value, the recorder's endpoint by its shape, a forwarded key at any value and
-// the inert rest no difference, each named; and `latest_dynamic_tools`
+// the inert rest no difference, each named, the provider by whether the thread records one; and `latest_dynamic_tools`
 // (`history/src/lib.rs`): the thread's newest owned compaction checkpoint decides over the session_meta's list, a
 // fresh compaction's own checkpoint from the writer's exemplar among them, another thread's not, ownership read as
 // a parsed UUID under the written identity or the kept original, each named by its source.
@@ -24,8 +24,8 @@ import { PROFILE_LITE } from "../request/helpers.ts";
 const PATH = "/home/example/.codex/config.toml";
 const LAID = laidTable("gpt-example", "verbatim");
 
-function difference(table: Record<string, unknown> | undefined, laid = LAID) {
-  return homeDifference({ path: PATH, table }, laid);
+function difference(table: Record<string, unknown> | undefined, laid = LAID, recorded = true) {
+  return homeDifference({ path: PATH, table }, laid, recorded);
 }
 
 // A home's config.toml as the launcher would write it for `provider` with the recorder at `endpoint`, read through
@@ -116,11 +116,49 @@ test("the laid configuration as its TOML spells it, a forwarded key at any value
       },
       analytics: { enabled: true },
     }).unmeasured,
-  ).toEqual(["model_provider", "web_search", "model_providers", "analytics"]);
+  ).toEqual(["web_search", "model_providers", "analytics"]);
   expect(() => refuseHomeDifference(difference({ analytics: { enabled: true } }))).toThrow(
     `${PATH} sets analytics away from the launcher's fenced configuration`,
   );
   expect(() => refuseHomeDifference(difference({}))).not.toThrow();
+  // Measured in the fence on 0.179.0: a home naming another provider, with that provider's own table beside the
+  // thread's, derived exact on a thread whose rollout records a provider (Codex resumes under the record, and the
+  // other table reaches no request); on a thread recording none the same home drew no request within the lane's
+  // time (stopped at the timeout) where the control drew one in two minutes, so the key is overridden with a
+  // record and refused without one.
+  const other = {
+    ...LAID,
+    model_provider: "other",
+    model_providers: {
+      ...(LAID.model_providers as Record<string, object>),
+      other: { name: "Other", base_url: "http://127.0.0.1:9/v1", wire_api: "responses" },
+    },
+  };
+  expect(difference(other)).toMatchObject({ unmeasured: [], provider: undefined });
+  // The measured home: another provider's table alone, the thread's entry unset, so nothing is compared there.
+  const alone = {
+    model_provider: "other",
+    model_providers: {
+      other: { name: "Other", base_url: "http://127.0.0.1:9/v1", wire_api: "responses" },
+    },
+  };
+  expect(difference(alone)).toMatchObject({ unmeasured: [], provider: undefined });
+  expect(difference(alone, LAID, false).provider).toBe("other");
+  // A value off the loader's shape is named among the differing keys, never followed or narrowed away: a number
+  // under `model_provider`, a date under `model_providers` (`config_toml.rs` reads a string and a table there).
+  expect(difference(parsedConfig(PATH, "model_provider = 42\n"), LAID, false)).toEqual({
+    path: PATH,
+    unmeasured: ["model_provider"],
+    provider: undefined,
+  });
+  expect(difference(parsedConfig(PATH, "model_providers = 2026-01-01\n")).unmeasured).toEqual([
+    "model_providers",
+  ]);
+  expect(difference(other, LAID, false)).toMatchObject({ unmeasured: [], provider: "other" });
+  expect(difference(LAID, LAID, false).provider).toBeUndefined();
+  expect(() => refuseHomeDifference(difference(other, LAID, false))).toThrow(
+    `${PATH} sets model_provider = "other" and the thread records no provider; Codex then resumes under it and calls the endpoint its table names`,
+  );
 });
 
 test("the newest owned checkpoint decides the restored dynamic tools over the session_meta's list, a fresh compaction clears them, another thread's leaves them, ownership read as a UUID under either identity", () => {

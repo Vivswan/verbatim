@@ -7,9 +7,18 @@ import type { InjectedKind } from "./records.ts";
 
 /** The mark of the base instructions part, the one kind no opening names. */
 export const BASE_INSTRUCTIONS: InjectedKind = "base_instructions";
+
+/** The tag a skills block closes on (`SKILLS_INSTRUCTIONS_CLOSE_TAG`), the host's and the selected environment's alike. */
+export const SKILLS_INSTRUCTIONS_CLOSE = "</skills_instructions>";
 const AGENTS_HEADING = "# AGENTS.md instructions";
+// The selected environment's skills section writes under the host skills' tags (`SKILLS_INSTRUCTIONS_OPEN_TAG`
+// in `ext/skills/src/world_state.rs`), so a text opening on them reads as the host's, listed first.
+/** The tag a skills block opens on, the host's and the selected environment's alike. */
+export const SKILLS_INSTRUCTIONS_OPEN = "<skills_instructions>";
+
 const INJECTED_PREFIXES: readonly (readonly [string, InjectedKind])[] = [
-  ["<skills_instructions>", "skills_instructions"],
+  [SKILLS_INSTRUCTIONS_OPEN, "skills_instructions"],
+  [SKILLS_INSTRUCTIONS_OPEN, "selected_skills"],
   ["<permissions instructions>", "permissions_instructions"],
   ["<tools>", "tools"],
   [AGENTS_HEADING, "agents_md"],
@@ -57,8 +66,10 @@ export function blockKind(input: BlockInput): InjectedKind | undefined {
   return kind === "agents_md" && !AGENTS_BLOCK.test(text) ? undefined : kind;
 }
 
-/** The text a harness block of `kind` opens with, by which the reader, the writer, and the derivation know it. */
-export function injectedOpening(kind: Exclude<InjectedKind, "base_instructions">): string {
+/** The text a harness block of `kind` opens with, by which the reader, the writer, and the derivation know it; the developer instructions open on nothing (`DeveloperInstructions::type_markers`). */
+export function injectedOpening(
+  kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
+): string {
   const found = INJECTED_PREFIXES.find(([, own]) => own === kind);
   if (found === undefined) throw new Error(`no opening is known for the ${kind} block`);
 

@@ -32,7 +32,6 @@ import { basename, dirname, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
-import { XMLParser } from "fast-xml-parser";
 import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import {
@@ -72,7 +71,12 @@ import {
   type SessionDocument,
   type Turn,
 } from "../../contract/records.ts";
-import { BASE_INSTRUCTIONS, injectedOpening } from "../harness/blocks.ts";
+import {
+  BASE_INSTRUCTIONS,
+  injectedOpening,
+  SKILLS_INSTRUCTIONS_CLOSE,
+  SKILLS_INSTRUCTIONS_OPEN,
+} from "../harness/blocks.ts";
 import {
   type CompactionExtension,
   type InjectedKind,
@@ -98,8 +102,11 @@ import {
   catalogContext,
   DECLARATION_ID,
   DECLARATION_TYPE,
+  environmentDelta,
   type Fragment,
+  hostSkillsBlock,
   mergeUpdates,
+  selectedSkillsNotice,
   sessionsBlock,
 } from "../resumed/updates.ts";
 import { baseInstructionsOf } from "../session/assignments.ts";
@@ -123,12 +130,13 @@ import {
   foldWorld,
   keptExtension,
   laterHeaderOrdinals,
+  providerOf,
   threadIdOf,
   uuidSpelled,
 } from "../store/util.ts";
 import { fileBytes, fileText, isAbsent } from "./files.ts";
-import { checkListing } from "./listing.ts";
-import { clientMetadata, INSTALLATION_FILE, type TurnIds } from "./metadata.ts";
+import { checkListing, type ListingBudget } from "./listing.ts";
+import { clientMetadata, INSTALLATION_FILE, type TurnMetadata } from "./metadata.ts";
 import {
   BLOCK_ATTRIBUTION,
   CONFIGURATION_UPDATE_TYPE,
@@ -243,27 +251,13 @@ const AGENTS_REMOVED = "The previously provided AGENTS.md instructions no longer
 const SKILLS_HEADING = "## Skills";
 const ROOTS_HEADING = "### Skill roots";
 const LIST_HEADING = "### Available skills";
-const SKILLS_OPEN = injectedOpening("skills_instructions");
-const SKILLS_CLOSE = "</skills_instructions>";
 const SKILL_ENTRY = /^- (?<name>.+?): \(file: (?<root>r\d+)\/(?<directory>.+)\/SKILL\.md\)$/;
 const SKILL_ROOT = /^- `(?<alias>r\d+)` = `(?<path>.*)`$/;
-
-// What re-sends the environment block (`environment.rs`): the cwd and the shell under the local environment, the
-// date and the zone at the top.
-const ENVIRONMENT_TRIGGERS = ["cwd", "shell", "current_date", "timezone"];
 
 // The tags Codex XML-escapes the workspace path inside (`push_xml_escaped_text` in `environment.rs` and
 // `environment_context.rs`): the cwd line, and each root of the filesystem line; everywhere else the path is raw.
 const XML_PATH_TAGS = ["<cwd>", "<root>"] as const;
 const XML_FORM = "xml";
-// The environment block's elements as Codex writes them, read back as written: no value coerced or trimmed, the
-// five XML entities decoded.
-const ENVIRONMENT_PARSER = new XMLParser({
-  ignoreAttributes: true,
-  parseTagValue: false,
-  trimValues: false,
-});
-
 /**
  * One skill as the listing names it: under the directory that holds its SKILL.md, relative to its root, and the
  * SKILL.md's path with symlinks resolved, by which Codex tells one skill reached twice.
@@ -296,6 +290,7 @@ interface Delta {
   readonly agents: AgentsDelta;
   readonly environment: Block | undefined;
   readonly tools: Block | undefined;
+  readonly selectedSkills: Block | undefined;
   readonly sessions: Block | undefined;
   readonly catalog: readonly CatalogUpdate[];
 }
@@ -354,18 +349,6 @@ interface Scan {
   readonly queue: Level[];
 }
 
-// The environment block's elements by name, from one parse: each value whole, its entities decoded.
-function environmentValues(block: string): Record<string, string> {
-  const parsed: unknown = ENVIRONMENT_PARSER.parse(block);
-  const context = isJsonObject(parsed) ? parsed.environment_context : undefined;
-
-  return Object.fromEntries(
-    Object.entries(isJsonObject(context) ? context : {}).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string",
-    ),
-  );
-}
-
 function textParts(item: JsonValue): string[] {
   if (!isJsonObject(item) || item.type !== "message" || !Array.isArray(item.content)) return [];
 
@@ -378,7 +361,7 @@ function textParts(item: JsonValue): string[] {
 // block's text, filled by the profile for this placement, and the derivation recomputes only what the files decide.
 function findExemplarBlock(
   profile: Profile,
-  kind: Exclude<InjectedKind, "base_instructions">,
+  kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
 ): string | undefined {
   const opening = injectedOpening(kind);
   const input = Array.isArray(profile.request.turn.input) ? profile.request.turn.input : [];
@@ -386,7 +369,10 @@ function findExemplarBlock(
   return input.flatMap(textParts).find((text) => text.startsWith(opening));
 }
 
-function exemplarBlock(profile: Profile, kind: Exclude<InjectedKind, "base_instructions">): string {
+function exemplarBlock(
+  profile: Profile,
+  kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
+): string {
   const found = findExemplarBlock(profile, kind);
   if (found === undefined) {
     throw new Error(
@@ -728,7 +714,11 @@ function exemplarSystemSkills(exemplar: string): Skill[] {
 // system root it installs under the home, then `.agents/skills` from the project root down to the workspace, each
 // path once; a skill reached under two roots is listed under the first (`host_merge.rs`), and a root with no skill
 // to list has no alias. The system root of a home Codex has not run in lists what it installs on its first run.
-function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
+function skillRoots(
+  placement: Placement,
+  exemplar: string,
+  markers: readonly string[],
+): SkillRoot[] {
   const canonical = (configured: string): string => resolvedPath(configured) ?? configured;
   const host = (path: string, rank: number, named = path): SkillRoot => ({
     path,
@@ -755,7 +745,7 @@ function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
       rank: SYSTEM_RANK,
       skills: skillsUnder(system, SYSTEM_WALK) ?? exemplarSystemSkills(exemplar),
     },
-    ...repositoryDirectories(placement.tree).map(repository),
+    ...repositoryDirectories(placement.tree, markers).map(repository),
   ];
   const seen = new Set<string>();
   const once = uniqBy(roots, (root) => root.path).map((root) => ({
@@ -774,11 +764,14 @@ function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
 /** What bounds the skills listing beside the files: Codex's token budget for it, and the project's trust. */
 interface ListingBounds {
   /** The token budget, from `skillsBudget`. */
-  readonly budget: bigint;
+  readonly budget: ListingBudget;
 
   /** Whether the `projects` table marks the project untrusted, and the path of the config.toml that does. */
   readonly untrusted: boolean;
   readonly path: string;
+
+  /** The project root markers, from `rootMarkers`. */
+  readonly markers: readonly string[];
 }
 
 /**
@@ -795,7 +788,7 @@ function skillsBlock(profile: Profile, placement: Placement, bounds: ListingBoun
   if (intro === undefined)
     throw new Error("the profile's skills block has no line after its heading");
 
-  const roots = skillRoots(placement, exemplar);
+  const roots = skillRoots(placement, exemplar, bounds.markers);
   const repository = roots.find((root) => root.rank === REPO_RANK);
   if (bounds.untrusted && repository !== undefined) {
     throw new Error(
@@ -832,7 +825,7 @@ function skillsBlock(profile: Profile, placement: Placement, bounds: ListingBoun
     ...entries.map((entry) => entry.aliased),
   ];
 
-  return `${SKILLS_OPEN}\n${body.join("\n")}\n${SKILLS_CLOSE}`;
+  return `${SKILLS_INSTRUCTIONS_OPEN}\n${body.join("\n")}\n${SKILLS_INSTRUCTIONS_CLOSE}`;
 }
 
 // The first candidate name in a directory that is a regular file, as Codex selects a project document; a name
@@ -855,10 +848,10 @@ function regularFile(directory: string, names: readonly string[]): string | unde
 // remainder is cut at the byte (a cut character reads as U+FFFD, as Codex's lossy decode has it), and nothing is
 // read once the budget is spent, a budget of zero reading none. The budget is a `usize`, so it stays a bigint
 // until a document's own length bounds it.
-function projectDocuments(workspace: string, budget: bigint): string[] {
+function projectDocuments(workspace: string, budget: bigint, markers: readonly string[]): string[] {
   const documents: string[] = [];
   let remaining = budget;
-  for (const directory of repositoryDirectories(workspace)) {
+  for (const directory of repositoryDirectories(workspace, markers)) {
     if (remaining === 0n) break;
 
     const path = regularFile(directory, AGENTS_FILES);
@@ -895,8 +888,12 @@ function homeInstructions(home: string): string | undefined {
 
 // The home's instructions, then the project documents, the first of which the project-doc marker introduces;
 // nothing for a placement without any.
-function agentsText(placement: Placement, budget: bigint): AgentsText | undefined {
-  const documents = projectDocuments(placement.tree, budget);
+function agentsText(
+  placement: Placement,
+  budget: bigint,
+  markers: readonly string[],
+): AgentsText | undefined {
+  const documents = projectDocuments(placement.tree, budget, markers);
   let text = homeInstructions(placement.home);
   for (const [index, document] of documents.entries()) {
     if (text === undefined) {
@@ -954,8 +951,13 @@ type AgentsDelta =
 // text, announced as a replacement when the model had seen another; the removal notice when it had seen text and
 // there is none. The heading names the workspace only when a project document is in the text
 // (`single_project_cwd`); the home's instructions alone name none.
-function agentsDelta(previous: PreviousAgents, placement: Placement, budget: bigint): AgentsDelta {
-  const agents = agentsText(placement, budget);
+function agentsDelta(
+  previous: PreviousAgents,
+  placement: Placement,
+  budget: bigint,
+  markers: readonly string[],
+): AgentsDelta {
+  const agents = agentsText(placement, budget, markers);
   const directory = agents?.project === true ? placement.workspace : undefined;
   if (
     previous.kind === "known" &&
@@ -976,25 +978,6 @@ function agentsDelta(previous: PreviousAgents, placement: Placement, budget: big
   const text = sawText ? `${AGENTS_REPLACED}\n\n${agents.text}` : agents.text;
 
   return { kind: "loaded", block: agentsBlock(directory, text) };
-}
-
-// The environment block Codex sends: the filled exemplar, when the rollout kept no environment or one of the
-// triggers moved since; the stored values sit beside the cwd under `environments.local`, raw, where the block
-// spells them XML-escaped.
-function environmentDelta(stored: JsonObject | undefined, block: string): string | undefined {
-  const was = stored?.environments;
-  if (!isJsonObject(was)) return block;
-
-  const local =
-    isJsonObject(was.environments) && isJsonObject(was.environments.local)
-      ? was.environments.local
-      : {};
-  const spelled = environmentValues(block);
-  const same = ENVIRONMENT_TRIGGERS.every(
-    (tag) => (tag === "shell" || tag === "cwd" ? local[tag] : was[tag]) === spelled[tag],
-  );
-
-  return same ? undefined : block;
 }
 
 // The world the probe's first run recorded, as the profile keeps it: the state every block is compared against.
@@ -1254,22 +1237,27 @@ function deltaBlocks(
   // A project the `projects` table marks untrusted loads no project document (`load_project_instructions` returns
   // before reading), whatever the budget.
   const untrusted = projectTrust(configured.projects, trustLookup(placement)) === "untrusted";
-  const skills = skillsBlock(profile, placement, {
-    budget: skillsBudget(configured, catalogWindow(profile)),
-    untrusted,
-    path: configured.path,
-  });
-  // The skills state holds a flag beside its body; the body is the text the block carries, so it decides.
-  const storedBody = isJsonObject(stored?.host_skills) ? stored.host_skills.body : undefined;
+  const skills = configured.skillsListing
+    ? skillsBlock(profile, placement, {
+        budget: skillsBudget(configured, catalogWindow(profile)),
+        untrusted,
+        path: configured.path,
+        markers: configured.rootMarkers,
+      })
+    : undefined;
   const permissions = profileWorld(profile).permissions;
   const samePermissions =
     stored !== undefined &&
     permissions !== undefined &&
     isDeepStrictEqual(stored.permissions, permissions);
+  // A window opened anew takes the home's developer instructions as its first developer fragment
+  // (`assemble_initial_context`, measured inert on a resumed window).
+  const instructions = configured.developerInstructions;
   const developer: Block[] = [
-    ...(storedBody === skills.slice(SKILLS_OPEN.length, -SKILLS_CLOSE.length)
-      ? []
-      : [{ kind: "skills_instructions" as const, text: skills }]),
+    ...(opened && instructions !== undefined
+      ? [{ kind: "developer_instructions" as const, text: instructions }]
+      : []),
+    ...hostSkillsBlock(stored, skills),
     ...(samePermissions
       ? []
       : [
@@ -1283,8 +1271,11 @@ function deltaBlocks(
     previousAgents(trajectory, stored, opened),
     placement,
     untrusted ? 0n : configured.budget,
+    configured.rootMarkers,
   );
-  const environment = environmentDelta(stored, exemplarBlock(profile, "environment_context"));
+  const environment = configured.environment
+    ? environmentDelta(configured, stored, exemplarBlock(profile, "environment_context"))
+    : undefined;
 
   return {
     developer,
@@ -1292,6 +1283,9 @@ function deltaBlocks(
     environment:
       environment === undefined ? undefined : { kind: "environment_context", text: environment },
     tools: toolsDelta(stored, profile),
+    // A window opened anew renders the full context, every section absent, so no notice (`render_full`).
+    selectedSkills:
+      configured.skillsListing || opened ? undefined : selectedSkillsNotice(stored, history),
     sessions: opened ? undefined : sessionsBlock(history, profile),
   };
 }
@@ -1307,7 +1301,7 @@ function fragmentsOf(delta: Delta, first: boolean): Fragment[] {
   const under = (role: Fragment["role"], blocks: readonly (Block | undefined)[]): Fragment[] =>
     blocks.flatMap((block) => (block === undefined ? [] : [{ role, block }]));
   const developer = under("developer", delta.developer);
-  const tools = under("developer", [delta.tools]);
+  const tools = under("developer", [delta.tools, delta.selectedSkills]);
   const agents = under("user", [
     delta.agents.kind === "none" ? undefined : { kind: "agents_md", text: delta.agents.block },
   ]);
@@ -1744,19 +1738,16 @@ function validWindowId(stored: unknown): string {
 function requestBody(
   wire: JsonObject,
   input: readonly OriginatedItem[],
-  model: string,
-  home: string,
-  ids: TurnIds,
-  effort: string | undefined,
+  turn: TurnMetadata,
 ): JsonObject {
   const body: Record<string, JsonValue> = {
     ...wire,
-    model,
+    model: turn.model,
     input: input.map((entry) => entry.item),
   };
-  if (wire.prompt_cache_key !== undefined) body.prompt_cache_key = ids.threadId;
+  if (wire.prompt_cache_key !== undefined) body.prompt_cache_key = turn.ids.threadId;
   if (isJsonObject(wire.client_metadata)) {
-    body.client_metadata = clientMetadata(wire.client_metadata, ids, home, model, effort);
+    body.client_metadata = clientMetadata(wire.client_metadata, turn);
   }
 
   return body;
@@ -1809,7 +1800,15 @@ function refuseUnmeasuredResume(
   refuseRestoredTools(
     restoredDynamicTools(trajectory.steps, kept, profile, trajectory.trajectory_id),
   );
-  refuseHomeDifference(homeDifference(config, laidTable(model, laidProvider(trajectory))));
+  // The thread records a provider where the trajectory names one (the writer puts it in the header of the rollout
+  // it produces) or where the kept rollout names one as Codex's startup backfill reads it (`providerOf`: the
+  // header's, displaced by each decodable settings event's).
+  const recorded =
+    trajectory.trajectory.agent.model?.provider !== undefined ||
+    (kept !== undefined && providerOf(kept.rollout.meta.payload, kept.rollout.lines) !== undefined);
+  refuseHomeDifference(
+    homeDifference(config, laidTable(model, laidProvider(trajectory)), recorded),
+  );
 }
 
 /**
@@ -1898,21 +1897,21 @@ export function deriveRequest(
     ...history,
     ...prefix.behind,
     ...injected,
-    ...turnEntries(asked, liveInput, minted),
+    ...turnEntries(asked, liveInput, minted, configured.compactPrompt),
   ]);
-  const body = requestBody(
-    settled.wire,
-    input,
-    model,
-    placement.home,
-    {
+  const body = requestBody(settled.wire, input, {
+    ids: {
       threadId,
       turnId: minted.turnId,
       windows,
       contextWindow: contextWindowId(document, trajectory),
     },
-    asked.type === "compact" ? undefined : settled.effort,
-  );
+    home: placement.home,
+    model,
+    compaction: asked.type === "compact",
+    effort: asked.type === "compact" ? undefined : settled.effort,
+    extras: configured.metadata,
+  });
 
   return originated(openaiResponses.parse(body, profile.harness), input);
 }

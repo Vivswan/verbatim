@@ -106,3 +106,100 @@ test("a configured effort stays out of a compaction request's turn metadata", as
     },
   );
 });
+
+// Measured in the fence on 0.179.0: a `[responses_api_metadata]` entry rode in the `x-codex-turn-metadata` string
+// after `reasoning_effort`, where Codex's `BTreeMap` of extras puts it (`set_responses_api_metadata`,
+// `responses_metadata_template`), so each entry lands among the extras in key order; a key Codex once accepted
+// (`BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS`) loads and is filtered out, the client session header kept
+// (measured under its own name).
+test("responses_api_metadata rides in the turn metadata string among the extras in key order, a once-accepted reserved key filtered out and the client session header kept", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: {
+        ...PROFILE.request.turn,
+        client_metadata: {
+          "x-codex-turn-metadata": JSON.stringify({
+            turn_id: "t",
+            analytics_enabled: "false",
+            model: "probe-model",
+          }),
+        },
+      },
+    },
+  };
+  const config = [
+    "[responses_api_metadata]",
+    'team = "example"',
+    'alpha = "first"',
+    'window_number = "7"',
+    'ws_request_header_oai_client_session = "example-session"',
+    'constructor = "own"',
+    'model = "audit"',
+    "",
+  ].join("\n");
+  await withPlacement({ "home/config.toml": config }, (laid) => {
+    const body = bodyOf(
+      deriveRequest(
+        document,
+        profile,
+        { type: "user", text: "x" },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      ),
+    );
+    const metadata = String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+
+    // The execution metadata writes the model as run over a configured `model`; a key named like a prototype
+    // member is the home's own.
+    expect(metadata.slice(metadata.indexOf('"analytics_enabled"'))).toBe(
+      '"analytics_enabled":"false","alpha":"first","constructor":"own","model":"example-model","team":"example","ws_request_header_oai_client_session":"example-session"}',
+    );
+  });
+});
+
+// A compaction's request metadata takes no execution metadata (`compaction_responses_metadata_for_window` in
+// `session/session.rs`, `ExecutionMetadata::apply_to` in `turn_metadata.rs`), so a configured `model` or
+// `reasoning_effort` entry stands there as given, from the source (an ordinary entry was measured on a compaction);
+// a non-ASCII value is escaped as Codex escapes it (`to_ascii_json_string`: UTF-16 code units).
+test("a configured model and effort entry stand in a compaction request's turn metadata, and a non-ASCII value is escaped", async () => {
+  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const live = JSON.stringify({
+    turn_id: "t",
+    request_kind: "compaction",
+    analytics_enabled: "false",
+  });
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      compact: { ...PROFILE.request.compact, client_metadata: { "x-codex-turn-metadata": live } },
+    },
+  };
+  const config = [
+    "model_auto_compact_token_limit = 1",
+    "[responses_api_metadata]",
+    'model = "audit"',
+    'reasoning_effort = "high"',
+    'team = "\u00e9t\u00e9"',
+    "",
+  ].join("\n");
+  await withPlacement({ "home/config.toml": config }, (laid) => {
+    const body = bodyOf(
+      deriveRequest(
+        document,
+        profile,
+        { type: "compact" },
+        { ...PLACEMENT, home: laid.home },
+        RECORDED,
+      ),
+    );
+    const metadata = String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+
+    expect(metadata.slice(metadata.indexOf('"analytics_enabled"'))).toBe(
+      '"analytics_enabled":"false","model":"audit","reasoning_effort":"high","team":"\\u00e9t\\u00e9"}',
+    );
+  });
+});

@@ -246,7 +246,6 @@ test("a home away from the launcher's own keys refuses on every window; a retain
   // any value, a laid key at its laid value, and a key that reaches no request derive.
   for (const [config, named] of [
     ['web_search = "live"\n', "web_search"],
-    ['model_provider = "other"\n', "model_provider"],
     ["[analytics]\nenabled = true\n", "analytics"],
     ['[model_providers.verbatim]\nname = "verbatim"\nwire_api = "chat"\n', "model_providers"],
   ] as const) {
@@ -259,6 +258,15 @@ test("a home away from the launcher's own keys refuses on every window; a retain
       );
     });
   }
+  // The home's provider follows the record (measured in the fence): the fixture's rollout records one, so another
+  // provider in the home derives on either window; a thread recording none resumes under the home's provider.
+  await under('model_provider = "other"\n', (placement) => {
+    expect(() => derived(gone, placement)).not.toThrow();
+    expect(() => derived(moved, placement)).not.toThrow();
+    expect(() => derived(fresh(), placement)).toThrow(
+      'sets model_provider = "other" and the thread records no provider; Codex then resumes under it',
+    );
+  });
   for (const config of [
     "[features]\nreasoning_effort_override = true\n",
     "model_context_window = 258400\n",
@@ -415,7 +423,8 @@ test("the laid provider is the trajectory's agent provider, else the launcher's,
 });
 
 // The probe runner's document before a build's first turn names the build's provider, as the session Codex writes
-// after that turn does (`session_meta.model_provider`), so the home laid for the provider passes the check above.
+// after that turn does (`session_meta.model_provider`), so the home laid for the provider passes the check above;
+// one naming none records no provider, so the home's is the one Codex would follow, refused by name.
 test("the probe runner's fresh document names the build's provider, so an openai build's first turn passes its laid home; one naming none is held to the launcher's", async () => {
   const LAID_OPENAI = 'model_provider = "openai"\nopenai_base_url = "http://127.0.0.1:43121/v1"\n';
   await withPlacement({ "home/config.toml": LAID_OPENAI }, (placement) => {
@@ -429,7 +438,7 @@ test("the probe runner's fresh document names the build's provider, so an openai
       );
     expect(under("openai")).not.toThrow();
     expect(under(undefined)).toThrow(
-      "sets model_provider away from the launcher's fenced configuration",
+      'sets model_provider = "openai" and the thread records no provider; Codex then resumes under it',
     );
   });
 });

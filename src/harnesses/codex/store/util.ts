@@ -59,6 +59,15 @@ const UUID_HEX_LENGTH = 32;
 // same four. The `uuid` library's validate and parse take the hyphenated form alone, so it cannot read them.
 const URN_PREFIX = "urn:uuid:";
 
+// Unicode's White_Space property, what Rust's `str::trim` trims; JavaScript's trim takes U+FEFF too and leaves
+// U+0085, so a text a harness trims in Rust is trimmed here by the property.
+const WHITE_SPACE_ENDS = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
+/** `text` without the White_Space at its ends, as Rust's `str::trim` leaves it. */
+export function trimWhiteSpace(text: string): string {
+  return text.replace(WHITE_SPACE_ENDS, "");
+}
+
 /** Whether an item type is a bare item of the harness's, which no part expresses: the tools declaration, and the reasoning effort update; the reader gives each a step of its own. */
 export function isBareItemKind(type: unknown): type is "additional_tools" | "configuration_update" {
   return type === "additional_tools" || type === "configuration_update";

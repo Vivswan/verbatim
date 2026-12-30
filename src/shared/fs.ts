@@ -103,15 +103,20 @@ export function beside(path: string, name: string): string {
 
 /**
  * The directories from the repository root down to `workspace`, the root being the nearest of `workspace` and its
- * ancestors holding `.git`; `workspace` alone when none does. `existsSync` looks for the marker: a `.git` a
- * permission hides is no root, not a failure.
+ * ancestors holding one of `markers` (`.git` by default); `workspace` alone when none does, or when the list is
+ * empty. `existsSync` looks for a marker: one a permission hides is no root, not a failure.
  */
-export function repositoryDirectories(workspace: string): string[] {
+export function repositoryDirectories(
+  workspace: string,
+  markers: readonly string[] = [REPOSITORY_MARKER],
+): string[] {
   const start = resolve(workspace);
+  if (markers.length === 0) return [start];
+
   const directories: string[] = [];
   for (let directory = start; ; directory = dirname(directory)) {
     directories.unshift(directory);
-    if (existsSync(join(directory, REPOSITORY_MARKER))) return directories;
+    if (markers.some((marker) => existsSync(join(directory, marker)))) return directories;
     if (dirname(directory) === directory) return [start];
   }
 }

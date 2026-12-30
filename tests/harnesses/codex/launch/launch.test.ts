@@ -203,11 +203,19 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
       'model_reasoning_effort = "high"',
       "model_context_window = 10000.0",
       'personality = "friendly"',
+      "daybreak = true",
+      'developer_instructions = "Be brief."',
+      "project_root_markers = []",
       'web_search = "live"',
       "hide_agent_reasoning = true",
       "",
       "[features]",
       "reasoning_effort_override = false",
+      "",
+      "[agents]",
+      "max_depth = 2",
+      "",
+      "[tools.update_plan]",
       "",
       "[analytics]",
       "enabled = true",
@@ -232,9 +240,11 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
   });
 
   // Read as Codex's integer keys read it: the home's float stays a float, which the loader then refuses, as the
-  // derivation does; no limit is written over a home that holds a config.toml. The unmeasured `personality` is
-  // forwarded (the derivation refuses it by name, a live run meets it); the inert `hide_agent_reasoning`, the
-  // home's provider table and its analytics sink stay behind.
+  // derivation does; no limit is written over a home that holds a config.toml. The keys measured inert
+  // (`personality`, `daybreak`, the `agents` table, an empty `tools.update_plan` table) and the keys the derivation
+  // reads (`developer_instructions`, `project_root_markers`) are forwarded whole, a live run meeting them as the
+  // home has them; `hide_agent_reasoning`, which reaches no request, the home's provider table and its analytics
+  // sink stay behind.
   const written = readFileSync(join(home, "config.toml"), "utf8");
   expect(written).toContain("model_context_window = 10000.0");
   expect(parseToml(written, { integersAsBigInt: true })).toEqual({
@@ -243,8 +253,13 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
     model_reasoning_effort: "high",
     model_context_window: 10000,
     personality: "friendly",
+    daybreak: true,
+    developer_instructions: "Be brief.",
+    project_root_markers: [],
     web_search: "disabled",
     features: { reasoning_effort_override: false },
+    agents: { max_depth: 2n },
+    tools: { update_plan: {} },
     projects: { "/home/example/project": { trust_level: "untrusted" } },
     analytics: { enabled: false },
     model_providers: {

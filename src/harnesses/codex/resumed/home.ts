@@ -6,6 +6,7 @@
 // (`latest_dynamic_tools`), a catalog of the client's that the profile never declared. Each is named for the
 // refusal, on every turn.
 import { isDeepStrictEqual } from "node:util";
+import { isPlainObject, pick } from "es-toolkit";
 import { stringify as stringifyToml } from "smol-toml";
 import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
@@ -22,17 +23,24 @@ const ENDPOINT_KEYS = ["base_url", "openai_base_url"];
 
 // The laid key a resumed thread's own record overrides: Codex restores the persisted model (`previous_turn_settings`,
 // the writer's turn contexts carry it) and a `--model` naming another announces the switch (`checkStoredModel`), so
-// the home's `model` key reaches no request.
+// the home's `model` key reaches no request. The provider is overridden the same way where the thread records one
+// (measured: a home naming another provider, with its table, derived exact), and followed where it records none
+// (measured: a home provider whose table named a dead port drew no request where the control did).
 const OVERRIDDEN_KEYS = ["model"];
+
+const PROVIDER_KEY = "model_provider";
+
+const PROVIDERS_KEY = "model_providers";
 const ENDPOINT_SHAPE = /^http:\/\/127\.0\.0\.1:\d+\/v1$/;
 const ENDPOINT_MARK = Symbol("the recorder's endpoint");
 const LAID_RECORDER = "http://127.0.0.1:0";
 const LAID_NAME = "the launcher's configuration";
 
-/** What a resumed home's config.toml at `path` sets away from the launcher's own keys of the laid configuration, each named, or none. */
+/** What a resumed home's config.toml at `path` sets away from the launcher's own keys of the laid configuration, each named, or none; and the provider it names while the thread records none, which Codex follows. */
 export interface HomeDifference {
   readonly path: string;
   readonly unmeasured: readonly string[];
+  readonly provider: string | undefined;
 }
 
 /** The dynamic tools a thread restores, with the record they come from. */
@@ -43,22 +51,16 @@ export interface RestoredTools {
 
 type HomeConfig = ReturnType<typeof homeConfig>;
 
-// A table of config.toml as Codex's loader reads it: an object that is no date (the TOML reader's dates are
-// `Date` instances); any other value is a shape the loader rejects.
-function tableOf(value: unknown): JsonObject | undefined {
-  return isJsonObject(value) && !(value instanceof Date) ? value : undefined;
-}
-
-// A value as the comparison sees it: a plain object tree (the TOML reader's tables carry no prototype), a date a
-// scalar, each endpoint leaf of the recorder's shape replaced by one mark no TOML string can spell, so two runs'
-// ports compare equal and another host, or the mark's own text, does not.
+// A value as the comparison sees it: a plain object tree (the TOML reader's tables carry no prototype, its dates
+// are `Date` instances, which `isPlainObject` tells apart), a date a scalar, each endpoint leaf of the recorder's
+// shape replaced by one mark no TOML string can spell, so two runs' ports compare equal and another host, or the
+// mark's own text, does not.
 function comparable(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(comparable);
-  const table = tableOf(node);
-  if (table === undefined) return node;
+  if (!isPlainObject(node)) return node;
 
   return Object.fromEntries(
-    Object.entries(table).map(([name, value]) => [
+    Object.entries(node).map(([name, value]) => [
       name,
       ENDPOINT_KEYS.includes(name) && typeof value === "string" && ENDPOINT_SHAPE.test(value)
         ? ENDPOINT_MARK
@@ -78,33 +80,70 @@ export function laidTable(model: string, provider: string): Record<string, unkno
   return parsedConfig(LAID_NAME, text);
 }
 
+// The home's value under `key` as compared with the laid one: the whole value, but for a provider table (a value
+// that is none, a date included, is the loader's refusal and compares whole), whose entry under the laid provider
+// alone is the launcher's (the recorder's endpoint under the thread's provider) and is compared where the home
+// sets it; a home's table for another provider is its own and reaches no request.
+function compared(
+  table: Record<string, unknown>,
+  laid: Record<string, unknown>,
+  key: string,
+): [unknown, unknown] {
+  const own = ownValue(table, key);
+  const expected = laid[key];
+  if (key !== PROVIDERS_KEY || !isPlainObject(own) || !isPlainObject(expected)) {
+    return [own, expected];
+  }
+
+  const set = pick(own, Object.keys(expected));
+
+  return [set, pick(expected, Object.keys(set))];
+}
+
 /**
  * What the home's config.toml sets away from the launcher's own keys: each laid key the home sets must equal the
- * laid value, the recorder's endpoint by its shape; a forwarded key (`FORWARDED_KEYS`) is settings.ts's to read or
- * refuse at any value, the thread's record overrides `model`, and every other key reaches no request.
+ * laid value, the recorder's endpoint by its shape under the thread's provider alone; a forwarded key
+ * (`FORWARDED_KEYS`) is settings.ts's to read or refuse at any value, the thread's record overrides `model`, and
+ * `model_provider` too while the thread records a provider (`recorded`); where it records none, another provider
+ * is the one Codex follows, named apart, and a `model_provider` that is no string is the loader's refusal, named
+ * with the differing keys; every other key reaches no request.
  */
-export function homeDifference(config: HomeConfig, laid: Record<string, unknown>): HomeDifference {
+export function homeDifference(
+  config: HomeConfig,
+  laid: Record<string, unknown>,
+  recorded: boolean,
+): HomeDifference {
   const table = config.table ?? {};
-  const unmeasured = Object.keys(laid).filter(
-    (key) =>
-      !FORWARDED_KEYS.includes(key) &&
-      !OVERRIDDEN_KEYS.includes(key) &&
-      Object.hasOwn(table, key) &&
-      !isDeepStrictEqual(
-        comparable({ [key]: ownValue(table, key) }),
-        comparable({ [key]: laid[key] }),
-      ),
+  const differs = (key: string): boolean => {
+    if (!Object.hasOwn(table, key)) return false;
+
+    const [own, expected] = compared(table, laid, key);
+
+    return !isDeepStrictEqual(comparable({ [key]: own }), comparable({ [key]: expected }));
+  };
+  const own = ownValue(table, PROVIDER_KEY);
+  const named = typeof own === "string" && differs(PROVIDER_KEY);
+  const unmeasured = Object.keys(laid).filter((key) =>
+    key === PROVIDER_KEY
+      ? typeof own !== "string" && differs(key)
+      : !FORWARDED_KEYS.includes(key) && !OVERRIDDEN_KEYS.includes(key) && differs(key),
   );
 
-  return { path: config.path, unmeasured };
+  return { path: config.path, unmeasured, provider: !recorded && named ? own : undefined };
 }
 
 /**
  * Stops a turn derived against a home that differs from the laid configuration.
  *
- * @throws {Error} naming the keys
+ * @throws {Error} naming the keys, or the provider a thread recording none would resume under
  */
 export function refuseHomeDifference(home: HomeDifference): void {
+  if (home.provider !== undefined) {
+    throw new Error(
+      `${home.path} sets ${PROVIDER_KEY} = ${JSON.stringify(home.provider)} and the thread records no provider; ` +
+        "Codex then resumes under it and calls the endpoint its table names (measured: a table at a dead port drew no request where the control did), so use --live",
+    );
+  }
   if (home.unmeasured.length === 0) return;
 
   throw new Error(
