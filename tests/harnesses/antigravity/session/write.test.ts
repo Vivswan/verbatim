@@ -4,6 +4,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { validate, version } from "uuid";
 import {
   type Action,
   type Step,
@@ -1861,6 +1862,11 @@ test("a step of a kind the reader never renders writes back unchanged, and refus
   });
 });
 
+// An id the writer minted is a version 4 UUID (randomUUID), never the document's own.
+function expectMinted(id: string): void {
+  expect([validate(id), version(id)]).toEqual([true, 4]);
+}
+
 // The id the derive writes into the prompt is the one the writer names the conversation by, so the two share one
 // rule: the session id, else the trajectory id, whichever is a UUID, else a minted one.
 test("a document with no session id is written under its trajectory id when that is one plain path segment, else under a minted one", async () => {
@@ -1899,9 +1905,7 @@ test("a document with no session id is written under its trajectory id when that
       },
     );
     expect(plain.sessionId).toBe("fresh");
-    expect(readConversation(plain.paths[0] as string).trajectory.trajectory_id).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-    );
+    expectMinted(readConversation(plain.paths[0] as string).trajectory.trajectory_id);
 
     const minted = await writeTrajectory(
       withTrajectory({ ...unsessioned, trajectory_id: "not one/segment" }),
@@ -1913,10 +1917,23 @@ test("a document with no session id is written under its trajectory id when that
         tree: WORKSPACE,
       },
     );
-    expect(minted.sessionId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-    );
+    expectMinted(minted.sessionId);
     expect(minted.sessionId).not.toBe(trajectory.trajectory_id);
+
+    // A lone surrogate fits neither grammar, so both ids are minted: the one store where such an id is no
+    // refusal, since it hashes nothing and spells nothing of it.
+    const lone = await writeTrajectory(
+      withTrajectory({ ...unsessioned, trajectory_id: LONE }),
+      profile,
+      {
+        home: join(dir, "lone"),
+        osHome: join(dir, "lone"),
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      },
+    );
+    expectMinted(lone.sessionId);
+    expectMinted(readConversation(lone.paths[0] as string).trajectory.trajectory_id);
   });
 });
 

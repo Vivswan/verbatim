@@ -7,6 +7,7 @@
 // document the other drops leave.
 import { expect, type Mock, mock, test } from "bun:test";
 import { join } from "node:path";
+import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
   ExtensionRecord,
@@ -47,11 +48,13 @@ import {
   refuseLeaves,
   refuseUnwrittenNamespace,
   type SessionDocument,
+  UNSPELLED_ID,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   UnsupportedFieldsError,
   underLimit,
   unlimited,
+  unspelledIds,
   versionNotice,
   WriteAfterDropError,
   withDropped,
@@ -709,6 +712,37 @@ test("refuseEncoding names a negative zero, an unsafe integer, a non-finite numb
     "steps[1].metrics.output_tokens",
     "steps[1].metrics.cache_read_tokens",
   ]);
+});
+
+// A store that hashes the root's id (uuid v5 to a session or thread id when it is no UUID), keys a child by it,
+// or spells it into a file name loses a lone surrogate: v5 throws a URIError the walk never named, and a file so
+// named comes back from the disk as U+FFFD. No drop removes an id, so the root's is the writer's own error; a
+// carried child is named for the store to refuse whole. A paired surrogate hashes and spells.
+test("unspelledIds throws the writer's error at the root's id and names the carried children whose id holds a lone surrogate, a paired surrogate passing", () => {
+  const document = twoTrajectories();
+  const [child, root] = document.trajectories as [TrajectoryWithSteps, TrajectoryWithSteps];
+  const renamed = (suffix: string): AtifTrajectory => ({
+    ...document,
+    trajectories: [
+      {
+        ...child,
+        trajectory_id: `${child.trajectory_id}${suffix}`,
+        trajectory: { ...child.trajectory, parent_trajectory_id: `${root.trajectory_id}${suffix}` },
+      },
+      { ...root, trajectory_id: `${root.trajectory_id}${suffix}` },
+    ],
+  });
+  expect(unspelledIds(document, "stub", [0, 1])).toEqual(new Set());
+  expect(unspelledIds(renamed("\u{1F600}"), "stub", [0, 1])).toEqual(new Set());
+  const childLone = {
+    ...document,
+    trajectories: [{ ...child, trajectory_id: "child\ud800" }, root],
+  };
+  expect(unspelledIds(childLone, "stub", [0, 1])).toEqual(new Set([0]));
+  expect(unspelledIds(childLone, "stub")).toEqual(new Set());
+  const rootLone = (): unknown => unspelledIds(renamed("\ud800"), "stub", [0, 1]);
+  expect(rootLone).toThrow(UnwritableDocumentError);
+  expect(rootLone).toThrow(`stub cannot write trajectory_id: ${UNSPELLED_ID}`);
 });
 
 // A time field is held to what the store keeps of one, found by the ATIF schema's positions: as text every

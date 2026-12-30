@@ -658,9 +658,12 @@ export function partRecordFault(payload: unknown): Fault {
   return faultOf(PART_RECORD, payload);
 }
 
-// A transcript path under the session folder, as the reader finds one: inside subagents/, with a transcript
-// suffix, and not leaving the folder; nothing otherwise.
+// A transcript path under the session folder, as the reader finds one: well formed (the disk spells a lone
+// surrogate as U+FFFD, so two names apart only there would be one file), inside subagents/, with a transcript
+// suffix, and not leaving the folder; nothing otherwise. The name is judged as given, before a resolver spells it.
 function transcriptUnder(relative: string): string | undefined {
+  if (!relative.isWellFormed()) return undefined;
+
   const resolved = posix.resolve(ROOT, relative);
   const inside =
     resolved.startsWith(`${ROOT}/${SUBAGENTS_DIR}/`) && SESSION_FILE_SUFFIX.test(resolved);
@@ -668,19 +671,29 @@ function transcriptUnder(relative: string): string | undefined {
   return inside ? resolved.slice(ROOT.length + 1) : undefined;
 }
 
+/** Why a fresh sidechain's id, which names its file, names no transcript: a path separator, or a lone surrogate. */
+export type FreshNameFault = "separator" | "unspelled";
+
+/** The fault in `id` as a fresh sidechain's file name (`subagents/agent-<id>.jsonl`), or nothing when it names one. */
+export function freshNameFault(id: string): FreshNameFault | undefined {
+  if (id.includes("/")) return "separator";
+
+  return id.isWellFormed() ? undefined : "unspelled";
+}
+
 /**
  * Where a sidechain's transcript goes under the session's folder: its record's file past the first segment (the
  * folder's old name), else `subagents/agent-<trajectory id>.jsonl`; nothing when that path leaves the folder,
- * sits outside subagents/, or lacks a transcript suffix, which the reader would never find or the meta file
- * would overwrite, and nothing for a fresh sidechain whose id carries a path separator, since its file is named
- * by the id. The walk judges uniqueness by this and the writer writes to it.
+ * sits outside subagents/, lacks a transcript suffix, or is not well formed, which the reader would never find or
+ * the meta file would overwrite, and nothing for a fresh sidechain whose id has a fault as a name
+ * (freshNameFault). The walk judges uniqueness by this and the writer writes to it.
  */
 export function sidechainDestination(
   trajectory: TrajectoryWithSteps,
   record: TrajectoryRecord | undefined,
 ): string | undefined {
   if (record !== undefined) return transcriptUnder(record.file.split("/").slice(1).join("/"));
-  if (trajectory.trajectory_id.includes("/")) return undefined;
+  if (freshNameFault(trajectory.trajectory_id) !== undefined) return undefined;
 
   return transcriptUnder(
     posix.join(
@@ -700,7 +713,7 @@ export function trajectoryRecordFault(record: unknown, sidechain: boolean): Faul
 
   const { file } = record as TrajectoryRecord;
   if (sidechain && transcriptUnder(file.split("/").slice(1).join("/")) === undefined) {
-    return `file: a transcript under the session folder's ${SUBAGENTS_DIR}/, with a transcript suffix`;
+    return `file: a transcript under the session folder's ${SUBAGENTS_DIR}/, with a transcript suffix and a well-formed name`;
   }
 
   return undefined;

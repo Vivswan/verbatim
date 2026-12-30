@@ -9,7 +9,12 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { jsonl } from "js-jsonl";
-import { markedStep, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import { validate, version } from "uuid";
+import {
+  markedStep,
+  rootTrajectory,
+  UnwritableDocumentError,
+} from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type ContentPart,
@@ -29,10 +34,11 @@ import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts"
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { extensionOf, threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   type SessionDocument,
+  UNSPELLED_ID,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
@@ -1613,5 +1619,49 @@ test("a timeless document's zero duration passes the walk and reads back zero", 
 
     expect(back.trajectories[0]?.trajectory.final_metrics?.total_duration_ms).toBe(0);
     expect(back.sessions[0]?.session.final_metrics?.total_duration_ms).toBe(0);
+  });
+});
+
+// The thread id is the trajectory id when that is a UUID, else its v5 UUID, and uuid v5 throws a URIError on a
+// lone surrogate: the walk admitted such a root and the writer let the error escape before any file, and with a
+// kept rollout record naming its file the walk itself threw while checking the name. A paired surrogate hashes,
+// so an emoji id is written under its v5 thread id.
+test("a lone surrogate in the trajectory id is refused before anything is written, with or without a kept rollout record, and a paired one is written under its v5 thread id", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const renamed = (suffix: string): SessionDocument => {
+    const id = `${rootTrajectory(document.trajectory).trajectory_id}${suffix}`;
+
+    return {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: document.trajectory.trajectories.map((entry) => ({
+          ...entry,
+          trajectory_id: id,
+        })),
+        extensions: document.trajectory.extensions.map((record) => ({
+          ...record,
+          trajectory_id: id,
+        })),
+      },
+    };
+  };
+  const lone = renamed("\ud800");
+  const unkept = { ...lone, trajectory: { ...lone.trajectory, extensions: [] } };
+  for (const given of [lone, unkept]) {
+    const walk = (): unknown => unsupportedFields(given.trajectory, given.blobs);
+    expect(walk).toThrow(UnwritableDocumentError);
+    expect(walk).toThrow(`codex cannot write trajectory_id: ${UNSPELLED_ID}`);
+  }
+  await withHome(async (home) => {
+    const thrown = await refusalOf(lone, home);
+    expect(thrown).toBeInstanceOf(UnwritableDocumentError);
+    expect(readdirSync(home)).toEqual([]);
+
+    const paired = renamed("\u{1F600}");
+    const written = await writeInto(home, paired);
+    expect(written.sessionId).toBe(threadIdOf(rootTrajectory(paired.trajectory).trajectory_id));
+    expect([validate(written.sessionId), version(written.sessionId)]).toEqual([true, 5]);
+    expect(written.sessionId).not.toBe(rootTrajectory(document.trajectory).trajectory_id);
   });
 });

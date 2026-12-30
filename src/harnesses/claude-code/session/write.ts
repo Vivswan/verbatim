@@ -1578,7 +1578,7 @@ function recordedModels(trajectories: readonly TrajectoryWithSteps[]): readonly 
  * no drop makes writable on the way.
  *
  * @throws {UnsupportedFieldsError} the document carries a field no row has a place for, every one named by path
- * @throws {UnwritableDocumentError} no trajectory; a response naming no model, its trajectory none; a session left stepless
+ * @throws {UnwritableDocumentError} no trajectory; the root's id not well formed (the file is named by its hash); a response naming no model, its trajectory none; a session left stepless
  */
 export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
   admitByWalk(HARNESS_NAME, walk, document, target);

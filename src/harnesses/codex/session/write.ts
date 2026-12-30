@@ -1544,8 +1544,9 @@ function laidFiles(run: LaidRun, segments: readonly Segment[]): Laid[] {
  *
  * @returns the thread id the harness resumes by, and the files written, oldest first
  * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named
- * @throws {UnwritableDocumentError} the document holds no trajectory, writes a turn context or usage record and
- * names no model for it, or has a lineage's fresh successor that would not be the thread's newest file
+ * @throws {UnwritableDocumentError} the document holds no trajectory, its root's id is not well formed (the thread
+ * id is its hash), writes a turn context or usage record and names no model for it, or has a lineage's fresh
+ * successor that would not be the thread's newest file
  * @throws {Error} the profile lacks an exemplar a fresh step needs
  */
 export async function write(

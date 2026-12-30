@@ -21,6 +21,7 @@ import {
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import {
   type SessionDocument,
+  UNSPELLED_ID,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
@@ -946,9 +947,7 @@ test("a child trajectory whose id is not well formed goes whole with the session
     },
   };
   const own = (): unknown => unsupportedFields(rootUnspelled.trajectory, rootUnspelled.blobs);
-  expect(own).toThrow(
-    "opencode cannot write trajectory_id: the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session",
-  );
+  expect(own).toThrow(`opencode cannot write trajectory_id: ${UNSPELLED_ID}`);
   await inScratch("root-unspelled", async (root) => {
     const thrown = await write(rootUnspelled, PROFILE, {
       home: root,
@@ -980,6 +979,29 @@ test("a child trajectory whose id is not well formed goes whole with the session
     "trajectories[1]",
     "trajectories[2]",
   ]);
+  const fields = unsupportedFields(childUnspelled.trajectory, childUnspelled.blobs);
+  expect(fields.find((field) => field.path === "trajectories[1]")?.why).toBe(UNSPELLED_ID);
+  // The control: a paired surrogate is well formed, so an id in the store's grammar is kept and read back as given.
+  const paired = "ses_foreign000000000000000\u{1F600}";
+  const foreign = foreignDocument();
+  const [only] = foreign.trajectory.trajectories;
+  if (only === undefined) throw new Error("the foreign document has no trajectory");
+  const rootPaired = {
+    ...foreign,
+    trajectory: { ...foreign.trajectory, trajectories: [{ ...only, trajectory_id: paired }] },
+  };
+  expect(onePass(rootPaired, "root id paired").paths).toEqual([]);
+  await inScratch("root-paired", async (scratch) => {
+    const files = await write(rootPaired, PROFILE, {
+      home: scratch,
+      osHome: scratch,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    expect(files.sessionId).toBe(paired);
+    const back = await read(locate(scratch, files.sessionId));
+    expect(back.trajectory.trajectories[0]?.trajectory_id).toBe(paired);
+  });
 });
 
 test("a failed compaction given an empty compaction stands, its trigger the store's own on read back", async () => {

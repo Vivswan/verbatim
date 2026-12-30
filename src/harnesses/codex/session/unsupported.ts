@@ -48,6 +48,7 @@ import {
   refuseWhole,
   type SessionWalk,
   type UnsupportedField,
+  unspelledIds,
 } from "../../contract/records.ts";
 import { type TurnEnd, turnEndOf } from "../harness/end-state.ts";
 import type {
@@ -1155,8 +1156,8 @@ function recordWritten(document: AtifTrajectory): (holder: readonly FieldKey[]) 
  * `now` is the instant a line with no time of its own takes, the writer's when it admits the document it renders,
  * so the admission holds the document to what the file will read back.
  *
- * @throws {UnwritableDocumentError} the document holds no trajectory, or names no model once the fields named
- * are dropped
+ * @throws {UnwritableDocumentError} the document holds no trajectory, the root's id is not well formed (the thread
+ * id is its hash), or the document names no model once the fields named are dropped
  */
 export function admission(
   document: AtifTrajectory,
@@ -1165,6 +1166,9 @@ export function admission(
 ): Admission {
   const out: Out = [];
   const root = rootTrajectory(document);
+  // The thread id is the root's id hashed (threadIdOf), so an unspelled one goes before any rule reads it; the
+  // rollout carries no other trajectory.
+  unspelledIds(document, HARNESS_NAME);
   const at = trajectoryKeys(document, rootIndex(document));
   checkHeader(out, root, at);
   const walked = walkSteps(root, at, blobs);

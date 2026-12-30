@@ -44,7 +44,9 @@ import {
   type SessionWalk,
   type Skip,
   skipNamed,
+  UNSPELLED_ID,
   type UnsupportedField,
+  unspelledIds,
 } from "../../contract/records.ts";
 import {
   type ApiRequestShapeRow,
@@ -56,13 +58,13 @@ import {
 } from "../harness/records.ts";
 import {
   callIdsOf,
+  freshNameFault,
   type ResultPlan,
   recordAsListed,
   recordKeys,
   recordOf,
   recordOfTrajectory,
   resultIdsOf,
-  sidechainDestination,
   sideRowsOf,
 } from "../store/retained.ts";
 import {
@@ -290,12 +292,12 @@ function checkTrajectory(
   if (!sidechain && record?.meta !== undefined) {
     refuseField(own, [...recordKeys(at), "meta"], MAIN_META);
   }
-  if (
-    sidechain &&
-    record === undefined &&
-    sidechainDestination(trajectory, undefined) === undefined
-  ) {
-    refuseField(out, at, NO_DESTINATION);
+  // A fresh sidechain's transcript is named by its id, so an id with a fault as a name leaves it no file; a
+  // recorded one keeps its recorded name, its rows carrying the id.
+  const nameFault =
+    sidechain && record === undefined ? freshNameFault(trajectory.trajectory_id) : undefined;
+  if (nameFault !== undefined) {
+    refuseField(out, at, nameFault === "separator" ? NO_DESTINATION : UNSPELLED_ID);
     return;
   }
 
@@ -648,14 +650,18 @@ function requireModels(out: Out, document: AtifTrajectory, main: TrajectoryWithS
  *
  * @param workspace - the cwd the session claims, which the environment the reader derives stands on
  * @param blobs - the bytes the document's media parts name by digest
- * @throws {UnwritableDocumentError} a response left with no model to write, its own or its trajectory's, or a
- *   session left with no step
+ * @throws {UnwritableDocumentError} the root's id is not well formed (the session file is named by its hash), a
+ *   response left with no model to write, its own or its trajectory's, or a session left with no step
  */
 export function unsupportedFields(
   document: AtifTrajectory,
   workspace: string,
   blobs: Blobs,
 ): UnsupportedField[] {
+  // The session file is named by the root's id hashed (sessionIdOf), so an unspelled one goes before any rule
+  // reads it; a sidechain's id is judged at the name it would mint (checkTrajectory).
+  unspelledIds(document, HARNESS_NAME);
+
   return judged(document, workspace, blobs, encodingFaultsOf(document), new Map());
 }
 

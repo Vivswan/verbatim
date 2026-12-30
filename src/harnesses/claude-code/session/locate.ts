@@ -11,19 +11,18 @@ import { randomUUID } from "node:crypto";
 import { constants, readdirSync } from "node:fs";
 import { copyFile, cp, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { Schema } from "effect";
 import { v5 } from "uuid";
 import { isDirectorySync, isPresent } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { fileLines } from "../../../shared/lines.ts";
-import {
-  isChainKind,
-  PROJECTS_DIR,
-  SESSION_ID_GRAMMAR,
-  SESSION_SUFFIX,
-} from "../harness/records.ts";
+import { isChainKind, PROJECTS_DIR, SESSION_SUFFIX } from "../harness/records.ts";
 import { taskDirectory } from "../store/tasks.ts";
 
 const NOT_ALPHANUMERIC = /[^A-Za-z0-9]/g;
+// A session id is a UUID's shape (hex in either case, any version), the one name the harness gives a session
+// file, so an id names a file and nothing beyond it.
+const isSessionId = Schema.is(Schema.String.check(Schema.isGUID()));
 const SLUG_LIMIT = 200;
 const HASH_RADIX = 36;
 const HASH_MULTIPLIER = 31;
@@ -62,10 +61,7 @@ function sessionFiles(home: string): string[] {
     if (!isDirectorySync(dir)) continue;
 
     for (const name of readdirSync(dir).sort()) {
-      if (
-        name.endsWith(SESSION_SUFFIX) &&
-        SESSION_ID_GRAMMAR.test(basename(name, SESSION_SUFFIX))
-      ) {
+      if (name.endsWith(SESSION_SUFFIX) && isSessionId(basename(name, SESSION_SUFFIX))) {
         files.push(join(dir, name));
       }
     }
@@ -84,7 +80,7 @@ function sessionFiles(home: string): string[] {
 export function locate(home: string): string;
 export function locate(home: string, id: string): string | undefined;
 export function locate(home: string, id?: string): string | undefined {
-  if (id !== undefined && !SESSION_ID_GRAMMAR.test(id)) {
+  if (id !== undefined && !isSessionId(id)) {
     throw new Error(
       `session id ${JSON.stringify(id)} is not a UUID, the one name the harness gives a session`,
     );
@@ -113,7 +109,7 @@ export function mint(): string {
 
 /** The session id a trajectory is written under: its own id when that is a UUID, else the v5 UUID of it, the same on every write. */
 export function sessionIdOf(trajectoryId: string): string {
-  return SESSION_ID_GRAMMAR.test(trajectoryId) ? trajectoryId : v5(trajectoryId, SESSION_NAMESPACE);
+  return isSessionId(trajectoryId) ? trajectoryId : v5(trajectoryId, SESSION_NAMESPACE);
 }
 
 /**
@@ -191,7 +187,7 @@ async function identityOf(
  */
 export async function lay(file: string, home: string): Promise<void> {
   const { sessionId, cwd } = await identityOf(file);
-  if (!SESSION_ID_GRAMMAR.test(sessionId)) {
+  if (!isSessionId(sessionId)) {
     throw new Error(
       `${file}: session id ${JSON.stringify(sessionId)} is not a UUID, the one name the harness gives a session`,
     );

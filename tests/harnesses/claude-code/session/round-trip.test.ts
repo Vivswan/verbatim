@@ -887,7 +887,7 @@ test("a recorded sidechain path that leaves the session folder, names the folder
       ).toEqual([
         {
           path: `trajectories[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`,
-          why: "the retained record is not the shape the reader wrote (file: a transcript under the session folder's subagents/, with a transcript suffix)",
+          why: "the retained record is not the shape the reader wrote (file: a transcript under the session folder's subagents/, with a transcript suffix and a well-formed name)",
         },
       ]);
     }

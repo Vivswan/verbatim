@@ -11,7 +11,11 @@ import type { Action, AtifTrajectory } from "../../../src/atif/document/records.
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
-import { parseHarnessRef, printHarnessRef } from "../../../src/harnesses/contract/records.ts";
+import {
+  parseHarnessRef,
+  printHarnessRef,
+  UNSPELLED_ID,
+} from "../../../src/harnesses/contract/records.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/session/write.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
@@ -379,7 +383,7 @@ test("a document no drop makes writable exits 1 with the writer's message, nothi
   expect(outcome.code).toBe(1);
   expect(outcome.stdout).toBe("");
   expect(outcome.stderr).toBe(
-    "verbatim to: opencode cannot write trajectory_id: the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session\n",
+    `verbatim to: opencode cannot write trajectory_id: ${UNSPELLED_ID}\n`,
   );
   expect(existsSync(home)).toBe(false);
 });

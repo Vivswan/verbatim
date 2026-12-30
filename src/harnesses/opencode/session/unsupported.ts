@@ -51,8 +51,10 @@ import {
   refuseNamespaces,
   type SessionWalk,
   storeSession,
+  UNSPELLED_ID,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
+  unspelledIds,
   withoutDescendants,
 } from "../../contract/records.ts";
 import { spellingOf } from "../harness/end-state.ts";
@@ -224,10 +226,6 @@ const NO_COMPACTION_LEFT =
   "every key of the compaction goes, and a system step without a compaction has no row";
 const NON_RECORD_PAYLOAD =
   "verbatim's namespace here holds the record the reader wrote, and this value is no record";
-const UNSPELLED_ID =
-  "the store keys a session by its id, and this one is not well formed (a lone surrogate), so the record and the sessions under it have no row";
-const UNSPELLED_ROOT =
-  "the root's id is not well formed (a lone surrogate); the store keys a session by its id and every child names its parent by it, so no row holds this session";
 const NATIVE_OBJECT = "a reasoning row's native replay data is an object (2.6.7)";
 // The keys the reader writes under verbatim's namespace: a record on a step, an agent step's text or data part,
 // and a call; the harness beside the record on a trajectory header; nothing anywhere else.
@@ -1045,39 +1043,28 @@ function refuseRecords(out: Out, document: AtifTrajectory, walked: ReadonlySet<n
   }
 }
 
-// Whether the store keeps a session id as given: well formed, since the id column gives a lone surrogate back
-// replaced and every child names its parent by it; a child whose id is not goes whole with its descendants, and
-// a root whose id is not leaves nothing to write, which no path names, so it is the writer's own error.
-function spelledId(entry: TrajectoryWithSteps): boolean {
-  return uncarriedValue(entry.trajectory_id) === undefined;
-}
-
-/** The root's position and the positions the reader walks from it. */
+/** The root's position, the positions the reader walks from it, and the positions whose id the store cannot spell. */
 interface Reach {
   readonly root: number;
   readonly walked: ReadonlySet<number>;
+  readonly unspelled: ReadonlySet<number>;
 }
 
 // The records the reader walks, by position: the root and every session under it through their parent ids, each
-// id once, since the store keys a session by it, and none under an id the store would not keep.
+// id once, since the store keys a session by it, and none under an id the store would not keep (the id column
+// gives a lone surrogate back replaced, and every child names its parent by it).
 function reachable(document: AtifTrajectory): Reach {
-  const walked = new Set<number>();
-  const ids = new Set<string>();
-  const first = rootTrajectory(document);
   const root = rootIndex(document);
-  if (!spelledId(first)) {
-    throw refusal(fieldPath(...trajectoryKeys(document, root), "trajectory_id"), UNSPELLED_ROOT);
-  }
-
-  walked.add(root);
-  ids.add(first.trajectory_id);
+  const unspelled = unspelledIds(document, HARNESS_NAME, document.trajectories.keys());
+  const walked = new Set<number>([root]);
+  const ids = new Set<string>([rootTrajectory(document).trajectory_id]);
   let grew = true;
   while (grew) {
     grew = false;
     for (const [index, entry] of document.trajectories.entries()) {
       const parent = entry.trajectory.parent_trajectory_id;
       if (walked.has(index) || parent === undefined || !ids.has(parent)) continue;
-      if (ids.has(entry.trajectory_id) || !spelledId(entry)) continue;
+      if (ids.has(entry.trajectory_id) || unspelled.has(index)) continue;
 
       walked.add(index);
       ids.add(entry.trajectory_id);
@@ -1085,7 +1072,7 @@ function reachable(document: AtifTrajectory): Reach {
     }
   }
 
-  return { root, walked };
+  return { root, walked, unspelled };
 }
 
 // The store keys a message row by its id and brands it with msg_ (2.6.7); the ids a trajectory's records name
@@ -1228,8 +1215,12 @@ function knownPartPlaces(out: Out, document: AtifTrajectory, walked: ReadonlySet
 
 // Why a record the reader would not walk goes whole: its id is not well formed, repeats a walked one, or hangs on
 // nothing the reader walks (the root's own id is the writer's error before anything is named).
-function unwalkedWhy(entry: TrajectoryWithSteps, walkedIds: ReadonlySet<string>): string {
-  if (!spelledId(entry)) return UNSPELLED_ID;
+function unwalkedWhy(
+  entry: TrajectoryWithSteps,
+  index: number,
+  { walkedIds, unspelled }: { walkedIds: ReadonlySet<string>; unspelled: ReadonlySet<number> },
+): string {
+  if (unspelled.has(index)) return UNSPELLED_ID;
 
   return walkedIds.has(entry.trajectory_id) ? DUPLICATE_ID : UNREACHABLE;
 }
@@ -1246,7 +1237,7 @@ function unwalkedWhy(entry: TrajectoryWithSteps, walkedIds: ReadonlySet<string>)
  */
 export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): UnsupportedField[] {
   const out: Out = [];
-  const { root, walked } = reachable(given);
+  const { root, walked, unspelled } = reachable(given);
   refuseRecords(out, given, walked);
   // A record refused whole is no record for the rest of the walk: it is set aside as named, so its owner renders
   // from the ATIF as one from elsewhere and what else sits under the namespace is walked on this pass; a record
@@ -1271,7 +1262,11 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
   for (const [index, entry] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
     if (!walked.has(index)) {
-      refuseField(out, ["trajectories", index], unwalkedWhy(entry, walkedIds));
+      refuseField(
+        out,
+        ["trajectories", index],
+        unwalkedWhy(entry, index, { walkedIds, unspelled }),
+      );
       continue;
     }
 

@@ -7,7 +7,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { difference, omit, pick, trimEnd } from "es-toolkit";
 import type { Blobs } from "../../atif/document/blobs.ts";
-import { rootTrajectory } from "../../atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import {
   type AtifTrajectory,
   type Extensible,
@@ -50,6 +50,7 @@ import {
   pathOfKeys,
   pathUnder,
   type Removed,
+  rootIndex,
   SESSION,
   SESSION_ID,
   SESSIONS,
@@ -58,6 +59,7 @@ import {
   strictlyUnder,
   stripFields,
   TRAJECTORIES,
+  TRAJECTORY_ID,
   trajectoryKeys,
   valueAt,
 } from "./paths.ts";
@@ -155,6 +157,14 @@ export const EMPTY_EXTENSIONS =
 
 const ENCODED_TEXT =
   "a string that is not well formed (a lone surrogate), which no encoding gives back as given";
+
+/**
+ * Why a trajectory id holding a lone surrogate is refused by a store that hashes it (uuid v5 to a session or
+ * thread id when it is no UUID), keys a session by it, or spells it into a file name: none gives such an id back.
+ * A store that mints an id in its place never asks.
+ */
+export const UNSPELLED_ID =
+  "the id is not well formed (a lone surrogate), and the store hashes it or spells it as a name, neither of which gives it back";
 
 // The fraction digits a store's count of a time keeps.
 const COUNT_DIGITS: Readonly<Record<TimeCount, number>> = { milliseconds: 3, nanoseconds: 9 };
@@ -1581,6 +1591,32 @@ export function refuseEncoding(
   for (const [index, record] of document.extensions.entries()) {
     refuseLeaves(out, record, [EXTENSIONS, index], walk);
   }
+}
+
+/**
+ * The positions among `carried` whose trajectory id is not well-formed UTF-16 (`String.prototype.isWellFormed`),
+ * for a store that keys a child by its id to refuse whole with `UNSPELLED_ID` where its order meets them (a store
+ * judging a child at the name it mints passes none); the root's such id, which no drop removes, is the writer's
+ * own error at its path.
+ *
+ * @throws {UnwritableDocumentError} the root trajectory's id is not well formed, or the document holds no trajectory
+ */
+export function unspelledIds(
+  document: AtifTrajectory,
+  harness: string,
+  carried: Iterable<number> = [],
+): ReadonlySet<number> {
+  const root = rootIndex(document);
+  const unspelled = (index: number): boolean =>
+    document.trajectories[index]?.trajectory_id.isWellFormed() === false;
+  if (unspelled(root)) {
+    throw new UnwritableDocumentError(UNSPELLED_ID, {
+      harness,
+      path: pathOfKeys(document, [TRAJECTORIES, root, TRAJECTORY_ID]),
+    });
+  }
+
+  return new Set([...carried].filter(unspelled));
 }
 
 // A container the pass's drops would leave empty: a list or record under a step or a header (never the step, the
