@@ -45,7 +45,8 @@ import { WITH_IMAGE } from "../../../../src/profile/probe/suite/with-image.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { wire } from "../../../../src/request/util.ts";
+import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import {
   FULL_SESSION,
   filledProfile,
@@ -1381,8 +1382,9 @@ test("the compaction request leaves out the response after the last call's resul
   });
 });
 
-// The reminders layout, as a model the harness sends no system turns to draws it, measured on 2.1.353 under
-// claude-sonnet-4-5: the pieces are hand-authored here, one opening each.
+// The system-side pieces the hand-authored fixtures share, one opening each: the reminders layout's, as a model the
+// harness sends no system turns to draws them (measured on 2.1.353 under claude-sonnet-4-5), and the auto-mode note
+// of the system-turns layout under claude-opus-5-5.
 const PIECES = {
   environment: "# Environment\nPlatform: linux",
   model: "You are powered by the model named Sonnet 4.5. The exact model ID is claude-sonnet-4-5.",
@@ -1393,7 +1395,18 @@ const PIECES = {
   date: "Today's date is 2026-01-02.",
   attribution: "Attribution for git commits and pull requests you create from here on.",
   task: "The task tools haven't been used recently. Consider using TaskCreate.\n",
+  autoMode:
+    "While bypass permissions mode is active:\n\nYou can do much of your work through the Bash tool when it is the simpler route.",
 } as const;
+
+// The context pieces in the order the harness writes them, which both layouts share.
+const CONTEXT_PIECES = [
+  PIECES.environment,
+  PIECES.model,
+  PIECES.deferred,
+  PIECES.agents,
+  PIECES.skills,
+];
 
 function wrapped(text: string): string {
   return `<system-reminder>\n${text}\n</system-reminder>`;
@@ -1408,15 +1421,7 @@ function textBlock(text: string): JsonObject {
 function remindersProfile(model: string, bodyModel = model): Profile {
   const opening = {
     role: "user",
-    content: [
-      PIECES.environment,
-      PIECES.model,
-      PIECES.deferred,
-      PIECES.agents,
-      PIECES.skills,
-      PIECES.budget,
-      PIECES.date,
-    ]
+    content: [...CONTEXT_PIECES, PIECES.budget, PIECES.date]
       .map((text) => textBlock(wrapped(text)))
       .concat([textBlock(`${wrapped(PIECES.attribution)}\n`), textBlock("Read it.")]),
   };
@@ -1691,5 +1696,186 @@ test("the instruction reminder reads CLAUDE.md under the tree and names it under
     );
     expect(text).toContain("Keep it short.");
     expect(text).not.toContain(tree);
+  });
+});
+
+// The per-turn control, measured on 2.1.353 under claude-opus-5-5, claude-sonnet-5-5, and claude-haiku-5-5: the
+// system message right after the conversation's first message carries `output_config` as a key of its own.
+const CONTROL = { effort: "medium" };
+// The compaction body's own control differs from the turn body's and from the fixture's top-level effort, so a
+// compaction turn is seen to copy the body it clones.
+const COMPACT_CONTROL = { effort: "low" };
+
+// A system turn of one text block as a captured body carries it, with its control where one is given.
+function controlledSystemTurn(text: string, control: JsonObject | undefined): JsonObject {
+  return wire({ role: "system", content: [textBlock(text)], output_config: control });
+}
+
+// A profile whose bodies show the system-turns layout: the turn body's second message becomes the system turn of
+// `pieces`, the compaction body gets a system turn of its own text after its first message, and each carries its
+// control where one is given.
+function systemTurnsProfile(
+  pieces: readonly string[],
+  control?: JsonObject,
+  compactControl = control,
+): Profile {
+  const fixture = profile();
+  const turnMessages = fixture.request.turn.messages as JsonObject[];
+  const compactMessages = (fixture.request.compact?.messages ?? []) as JsonObject[];
+  const turn = {
+    ...fixture.request.turn,
+    messages: turnMessages.with(1, controlledSystemTurn(pieces.join("\n\n"), control)),
+  };
+  const compact = {
+    ...fixture.request.compact,
+    messages:
+      compactControl === undefined
+        ? compactMessages
+        : compactMessages.toSpliced(1, 0, controlledSystemTurn(PIECES.date, compactControl)),
+  };
+
+  return { ...fixture, request: { turn, compact } };
+}
+
+// The two placements the control and note tests use: one with everything under the scratch dir, and one for the
+// fixture session's workspace, as the file's other tests of that session place it.
+function placementsUnder(scratch: string): {
+  readonly placement: Placement;
+  readonly fixturePlacement: Placement;
+} {
+  return {
+    placement: { home: scratch, osHome: scratch, workspace: scratch, tree: scratch },
+    fixturePlacement: { home: scratch, osHome: scratch, workspace: WORKSPACE, tree: WORKSPACE },
+  };
+}
+
+// The messages as the dialect renders them for the wire, each role and key as sent.
+function wireMessagesOf(request: Request): JsonObject[] {
+  return anthropic.render(request).messages as JsonObject[];
+}
+
+function wireRoles(request: Request): (JsonValue | undefined)[] {
+  return wireMessagesOf(request).map((message) => message.role);
+}
+
+function controlsOf(request: Request): (JsonValue | undefined)[] {
+  return wireMessagesOf(request).map((message) => message.output_config);
+}
+
+test("the per-turn control a profile's system message carries goes on the system message after the first message, into one with no content where none follows it, and nowhere else; a profile without it adds nothing", async () => {
+  await withScratch((scratch) => {
+    const { placement, fixturePlacement } = placementsUnder(scratch);
+    const turn = { type: "user", text: "Next." } as const;
+    const controlled = systemTurnsProfile(
+      [...CONTEXT_PIECES, PIECES.date],
+      CONTROL,
+      COMPACT_CONTROL,
+    );
+
+    // An empty history: the turn's own message comes first and the context system turn follows it, its text kept.
+    const opening = deriveRequest(suiteDocument("empty-doc", []), controlled, turn, placement, {});
+    expect(wireRoles(opening)).toEqual(["user", "system"]);
+    expect(controlsOf(opening)).toEqual([undefined, CONTROL]);
+    expect(texts(opening.messages?.[1])[0]).toStartWith(PIECES.environment);
+    expect(texts(opening.messages?.[1])[0]).toEndWith(PIECES.date);
+
+    // A history verbatim wrote: the response follows the first prompt, so a content-less message stands between;
+    // the unanswered result draws the harness's own response before the turn.
+    const history = deriveRequest(conversation(1), controlled, turn, placement, {});
+    expect(wireRoles(history)).toEqual([
+      "user",
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "system",
+    ]);
+    expect(controlsOf(history)).toEqual([undefined, CONTROL, ...Array(5).fill(undefined)]);
+    expect(history.messages?.[1]).toMatchObject({
+      parts: [],
+      origin: { from: "injected", kind: "output-config" },
+    });
+
+    // After the harness's own compaction the summary is the first message and a preserved response follows it.
+    const reopened = deriveRequest(
+      readSession(FULL_SESSION),
+      controlled,
+      { type: "user", text: "And now?" },
+      fixturePlacement,
+      {},
+    );
+    expect(texts(reopened.messages?.[0])[0]).toStartWith("This session is being continued");
+    expect(wireRoles(reopened).slice(0, 3)).toEqual(["user", "system", "assistant"]);
+    const reopenedControls = controlsOf(reopened);
+    expect(reopenedControls[1]).toEqual(CONTROL);
+    expect(reopenedControls.filter((control) => control !== undefined)).toHaveLength(1);
+    expect(reopened.messages?.[1]?.parts).toEqual([]);
+
+    // The compaction prompt: the inserted message carries the compaction body's control and nothing else; the cache
+    // mark stays on the message before the prompt's, past the inserted one; the date follows the prompt as its own
+    // system turn.
+    const compact = deriveRequest(conversation(1), controlled, { type: "compact" }, placement, {});
+    expect(wireRoles(compact)).toEqual(["user", "system", "assistant", "user", "system"]);
+    expect(wireMessagesOf(compact)[1]).toEqual({
+      role: "system",
+      content: [],
+      output_config: COMPACT_CONTROL,
+    });
+    expect(controlsOf(compact).slice(2)).toEqual([undefined, undefined, undefined]);
+    const marked = compact.messages?.[2]?.parts.at(-1);
+    expect(marked?.type === "tool_call" ? marked.extras?.cache_control : undefined).toEqual({
+      type: "ephemeral",
+    });
+
+    // A profile whose system message carries no key: nothing is added.
+    const plain = deriveRequest(
+      conversation(1),
+      systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]),
+      turn,
+      placement,
+      {},
+    );
+    expect(wireRoles(plain)).toEqual(["user", "assistant", "user", "assistant", "user", "system"]);
+    expect(controlsOf(plain)).toEqual(Array(6).fill(undefined));
+  });
+});
+
+// The auto-mode note (the harness's `auto_mode` row), measured on 2.1.353 under claude-opus-5-5 alone: a
+// system-side piece between the skills listing and the date, sent as the date is.
+test("the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, with a compaction prompt on a session the harness never opened, and never on one more turn", async () => {
+  await withScratch((scratch) => {
+    const { placement, fixturePlacement } = placementsUnder(scratch);
+    const noted = systemTurnsProfile([...CONTEXT_PIECES, PIECES.autoMode, PIECES.date]);
+    const turn = { type: "user", text: "Next." } as const;
+    const tail = `${PIECES.autoMode}\n\n${PIECES.date}`;
+
+    const opening = texts(
+      deriveRequest(conversation(1), noted, turn, placement, {}).messages?.at(-1),
+    );
+    expect(opening).toHaveLength(1);
+    expect(opening[0]).toStartWith(PIECES.environment);
+    expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
+
+    const reopened = deriveRequest(
+      readSession(FULL_SESSION),
+      noted,
+      { type: "user", text: "And now?" },
+      fixturePlacement,
+      {},
+    );
+    expect(texts(reopened.messages?.at(-1))).toEqual([tail]);
+
+    const compact = deriveRequest(conversation(1), noted, { type: "compact" }, placement, {});
+    expect(texts(compact.messages?.at(-1))).toEqual([tail]);
+
+    const continuing = deriveRequest(
+      readSession(beforeCompaction(scratch)),
+      noted,
+      turn,
+      fixturePlacement,
+      {},
+    );
+    expect((continuing.messages ?? []).flatMap(texts).join("\n")).not.toContain(PIECES.autoMode);
   });
 });
