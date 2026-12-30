@@ -32,6 +32,7 @@ import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, parsedObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import { verifiedAt } from "../../contract/records.ts";
+import { stopReasonOf } from "../harness/end-state.ts";
 import type {
   Conversation,
   ConversationHeader,
@@ -296,7 +297,7 @@ function agentStep(
   const atif = envelopeOf(step, "agent", names);
   if (content.length > 0) atif.content = content;
   if (actions.length > 0) atif.actions = [...actions];
-  const stop = step.payload.planner_response?.stop_reason;
+  const stop = stopReasonOf(step.payload.planner_response?.stop_reason, actions.length > 0);
   if (stop !== undefined) atif.stop_reason = stop;
 
   return atif;

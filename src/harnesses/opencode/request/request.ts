@@ -44,6 +44,7 @@ import {
   type SessionDocument,
   type Turn,
 } from "../../contract/records.ts";
+import { spellingOf, withCalls } from "../harness/end-state.ts";
 import {
   attachmentBytes,
   attachmentPlacements,
@@ -51,7 +52,6 @@ import {
   compactionOutcome,
   HARNESS_NAME,
   isAttachment,
-  MESSAGE_FINISHES,
   namedActions,
   OUTPUT_LIMIT,
   PROVIDER_ID,
@@ -803,7 +803,7 @@ function replayedParts(step: Step, actions: ReadonlyMap<string, Action>): readon
   const parts = markedContent(step);
   const finished =
     step.stop_reason !== undefined &&
-    (MESSAGE_FINISHES as readonly string[]).includes(step.stop_reason);
+    spellingOf(step.stop_reason, withCalls(step)).finish !== undefined;
   if (step.error === undefined && finished) return parts;
 
   let kept = parts;

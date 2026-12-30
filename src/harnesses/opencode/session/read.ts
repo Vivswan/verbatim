@@ -27,6 +27,7 @@ import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import { verifiedAt } from "../../contract/records.ts";
+import { stopReasonOf } from "../harness/end-state.ts";
 import {
   type AssistantMessageData,
   attachmentKindOf,
@@ -339,7 +340,7 @@ function assistantStep(row: MessageRow, parts: readonly PartRow[]): Step {
     ...(actions.length === 0 ? {} : { actions }),
     ...(usage === undefined ? {} : { metrics: usage }),
     ...(time.completed === undefined ? {} : { end_time: isoTime(time.completed) }),
-    ...(finish === undefined ? {} : { stop_reason: finish }),
+    ...(finish === undefined ? {} : { stop_reason: stopReasonOf(finish, actions.length > 0) }),
     ...(error === undefined ? {} : { error: stepError(error) }),
   };
 

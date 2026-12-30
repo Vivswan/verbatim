@@ -38,10 +38,11 @@ import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 import { fixtureProfile } from "../helpers/profile/fixtures.ts";
 
 // The codex fixture profile, planted in the launcher's cache so its version needs no binary: the one plug-in among
-// the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for FRESH.
+// the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for LONG
+// (a failing call's error, which no rollout field holds, and its flag, which the output text does not carry).
 const CODEX_ID = fixtureProfile(codex).harness;
 const CODEX: ResolvedHarness = { ...CODEX_ID, binary: undefined };
-const CODEX_REFUSES = ["status", "steps[1].stop_reason"];
+const CODEX_REFUSES = ["steps[4].actions[0].error", "steps[4].actions[0].errored"];
 // The suite's fresh trajectory as `from` hands a document over: in memory, with no blobs.
 const FRESH_DOCUMENT: SessionDocument = { trajectory: FRESH.trajectory, blobs: new Map() };
 
@@ -302,7 +303,7 @@ test.each(MALFORMED)(
 test("a store that cannot carry a field refuses by type with every path and writes nothing; dropUnsupported drops exactly those and lists them", async () => {
   await writeProfile(cacheRoot(process.env), fixtureProfile(codex));
   const home = join(fx.work, "home-codex");
-  const options = { harness: CODEX, atif: fx.atif("fresh"), home };
+  const options = { harness: CODEX, atif: fx.atif("long"), home };
 
   const refusal = await to(options).then(
     () => undefined,

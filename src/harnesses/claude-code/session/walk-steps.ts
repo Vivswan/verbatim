@@ -33,6 +33,7 @@ import {
   refuseWhole,
   type UnsupportedField,
 } from "../../contract/records.ts";
+import { readsBackAs } from "../harness/end-state.ts";
 import {
   type Attachment,
   type Block,
@@ -139,6 +140,7 @@ import {
   RESULT_SHARED_END,
   RESULT_STRAY,
   RESULT_UNHELD,
+  readsBackReason,
   SECOND_MARKER,
   SOURCE_EXTRAS,
   STRING_FRAGMENT,
@@ -842,6 +844,17 @@ function checkTurnCalls(
   if (step.actions !== undefined) refuseField(out, [...at, "actions"], RESPONSE_ONLY);
 }
 
+// A response's stop reason as the row will spell it: an API word given as the ATIF word, or `completed` on a
+// response whose calls stand (a marker among the surviving parts for each; a response with calls stopped to call
+// tools), reads back as the table's word, so it goes by its path naming that word.
+function checkStopReason(out: Out, step: Step, at: readonly FieldKey[], left: Surviving): void {
+  if (step.stop_reason === undefined) return;
+
+  const call = left.parts.some((part) => part.type === "action");
+  const back = readsBackAs(step.stop_reason, call);
+  if (back !== undefined) refuseField(out, [...at, "stop_reason"], readsBackReason(back));
+}
+
 // A person's or the harness's step: a response row alone holds a model, a stop reason, usage, and calls; its one
 // row carries one time, the step's start; a compaction is the harness's boundary row, which a person's step never
 // is, and the boundary row with its summary row hold the summary alone.
@@ -1511,6 +1524,7 @@ function checkResponseStep(
   // the order the tails must come in.
   walk.uuids.place(left.plan);
   checkEnd(own, step, at, left);
+  checkStopReason(own, step, at, left);
   out.push(...own);
 
   return left.plan;

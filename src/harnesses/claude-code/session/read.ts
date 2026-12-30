@@ -32,6 +32,7 @@ import { anthropic } from "../../../request/anthropic.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
+import { stopReasonOf } from "../harness/end-state.ts";
 import {
   type ApiRequestShapeRow,
   type AssistantRow,
@@ -241,7 +242,9 @@ function stepOfAgent(draft: AgentDraft): Step {
     start_time: draft.first.timestamp,
     end_time: draft.end,
     model: { name: last.model },
-    ...(last.stop_reason === null ? {} : { stop_reason: last.stop_reason }),
+    ...(last.stop_reason === null
+      ? {}
+      : { stop_reason: stopReasonOf(last.stop_reason, actions.length > 0) }),
     metrics: metricsOf(draft.last),
     content,
     ...(actions.length === 0 ? {} : { actions }),

@@ -143,7 +143,7 @@ test("the rows of one response fold into one agent step, in block order, with th
   ]);
   expect(agent).toMatchObject({
     model: { name: "example-model" },
-    stop_reason: "tool_use",
+    stop_reason: "tools",
     end_time: "2026-03-04T09:00:02.000Z",
   });
   expect(agent.metrics).toEqual({ input_tokens: 120, output_tokens: 8, response_id: "msg_001" });

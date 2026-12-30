@@ -102,11 +102,13 @@ test("a removed action is gone from the written conversation, its result step wi
   const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
+    // Without its call the planner is a text answer, so its stop reason is `completed` (the end-state table).
     const edited = withSteps(document, (steps) => {
       const { actions: _removed, ...planner } = steps[1] as Step;
       steps[1] = {
         ...planner,
         content: (planner.content ?? []).filter((part) => part.type !== "action"),
+        stop_reason: "completed",
       };
 
       return steps;
@@ -1236,9 +1238,11 @@ test("a call the wire drops frees no copy: an unanswered call with an empty name
     const marker = (trajectory.steps[1] as Step).content?.findIndex(
       (part) => part.type === "action",
     );
+    // The one call gone, `tools` would read back as completed, so the stop reason goes with the actions.
     expect(unsupportedFields(nameless.trajectory).map((field) => field.path)).toEqual([
       `steps[1].content[${marker}]`,
       "steps[1].actions",
+      "steps[1].stop_reason",
     ]);
     const { reduced } = expectOnePass(unsupportedFields, nameless.trajectory, "nameless call");
     const written = await writeTrajectory({ ...nameless, trajectory: reduced }, profile, {

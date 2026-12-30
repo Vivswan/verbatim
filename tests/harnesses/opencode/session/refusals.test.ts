@@ -15,6 +15,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
+import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
 import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   RECORD_KEYS,
@@ -131,11 +132,11 @@ test(
         { path: "tags", why: "the store has no field for it" },
         {
           path: "steps[1].stop_reason",
-          why: "the store holds a finish of stop, length, tool-calls, content-filter, error, unknown; another word would read back changed",
+          why: "the store holds a finish of stop (read as tools), length (read as max_tokens), tool-calls (read as tools), content-filter (read as refused), error (read as errored), unknown (read as unknown); another word would read back changed",
         },
         {
           path: "steps[2].stop_reason",
-          why: "the store holds a finish of stop, length, tool-calls, content-filter, error, unknown; another word would read back changed",
+          why: "the store holds a finish of stop (read as completed), length (read as max_tokens), tool-calls (read as tools), content-filter (read as refused), error (read as errored), unknown (read as unknown); another word would read back changed",
         },
       ]);
       expect(existsSync(databasePath(home))).toBe(false);
@@ -889,4 +890,49 @@ test("a millisecond spelled with ten fraction digits writes the column its digit
     Date.parse(start) + 1,
     `${whole}.001Z`,
   ]);
+});
+
+// A response's stop reason is judged on the calls that stand: a `completed` response whose only call goes (an
+// unanswered call, which the store cannot hold) keeps its word, and the trajectory its status, in one pass; the
+// written store reads both back.
+test("a completed response whose only call is refused keeps its stop reason and the trajectory its status", async () => {
+  const [entry] = FRESH_TRAJECTORY.trajectories;
+  if (entry === undefined) throw new Error("the fresh document is short");
+
+  const last = entry.steps.length - 1;
+  const unanswered: Step = {
+    source: "agent",
+    content: [
+      { type: "text", text: "Checking." },
+      { type: "action", action_id: "call_1" },
+    ],
+    actions: [{ action_id: "call_1", name: "bash", arguments: { command: "true" } }],
+    stop_reason: "completed",
+  };
+  const document: AtifTrajectory = {
+    ...FRESH_TRAJECTORY,
+    trajectories: [
+      {
+        ...entry,
+        trajectory: { ...entry.trajectory, status: "completed" },
+        steps: entry.steps.map((step, index) => (index === last ? unanswered : step)),
+      },
+    ],
+  };
+  const { paths, reduced } = expectOnePass(
+    (current) => unsupportedFields(current, new Map()),
+    document,
+    "the walk",
+  );
+  expect(paths.toSorted()).toEqual([`steps[${last}].actions`, `steps[${last}].content[1]`]);
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-stop-"));
+  try {
+    await write({ trajectory: reduced, blobs: new Map() }, PROFILE, { home, workspace: WORKSPACE });
+    const back = hydrate((await read(locate(home))).trajectory).trajectories[0];
+
+    expect(back?.steps[last]?.stop_reason).toBe("completed");
+    expect(back?.trajectory.status).toBe("completed");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

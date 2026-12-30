@@ -1239,7 +1239,7 @@ test("a response with no finish word or with an error is replayed cut: a call th
     "assistant:text+text",
     "user:text",
   ]);
-  expect(shape(reply("stop", failed(enoent)))).toEqual([
+  expect(shape(reply("tools", failed(enoent)))).toEqual([
     "user:text",
     "assistant:text+tool_use+text",
     "user:tool_result",
@@ -1257,7 +1257,7 @@ test("a response with no finish word or with an error is replayed cut: a call th
     "user:tool_result",
     "user:text",
   ]);
-  const cutOff = reply("stop", failed(enoent, "2026-01-02T10:00:01.000Z"), {
+  const cutOff = reply("tools", failed(enoent, "2026-01-02T10:00:01.000Z"), {
     code: "provider.overloaded",
     message: "busy",
   });
@@ -1267,7 +1267,7 @@ test("a response with no finish word or with an error is replayed cut: a call th
     "user:tool_result",
     "user:text",
   ]);
-  const aborted = reply("stop", failed(enoent, "2026-01-02T10:00:01.000Z"), {
+  const aborted = reply("tools", failed(enoent, "2026-01-02T10:00:01.000Z"), {
     code: "aborted",
     message: "stopped",
   });

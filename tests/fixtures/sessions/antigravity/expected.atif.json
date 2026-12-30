@@ -89,7 +89,7 @@
               ]
             }
           ],
-          "stop_reason": "STOP_REASON_STOP_PATTERN",
+          "stop_reason": "tools",
           "metrics": {
             "input_tokens": 10,
             "output_tokens": 5,
@@ -127,7 +127,7 @@
               }
             }
           ],
-          "stop_reason": "STOP_REASON_STOP_PATTERN",
+          "stop_reason": "tools",
           "metrics": {
             "input_tokens": 20,
             "output_tokens": 5,
@@ -146,7 +146,7 @@
               "text": "All done."
             }
           ],
-          "stop_reason": "STOP_REASON_STOP_PATTERN",
+          "stop_reason": "completed",
           "metrics": {
             "input_tokens": 30,
             "output_tokens": 5,
@@ -200,7 +200,7 @@
               "text": "Resumed reply."
             }
           ],
-          "stop_reason": "STOP_REASON_STOP_PATTERN",
+          "stop_reason": "completed",
           "metrics": {
             "input_tokens": 40,
             "output_tokens": 5,
@@ -257,7 +257,7 @@
               ]
             }
           ],
-          "stop_reason": "STOP_REASON_STOP_PATTERN",
+          "stop_reason": "tools",
           "metrics": {
             "input_tokens": 50,
             "output_tokens": 6,

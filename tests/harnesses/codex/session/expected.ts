@@ -1,11 +1,13 @@
 // The differential's expectation of the codex walk, stated apart from the writer: the paths an edited document is
 // refused by, rule by rule, from the ATIF shapes and the store's tables alone (GAPS `atif-fields`). differential.test.ts
 // edits every fixture every way the schema allows and holds the writer's refusal to this list.
+import { isDeepStrictEqual } from "node:util";
 import { frequencies } from "@thi.ng/transducers";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
+import { omit, pick } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf, isMediaType } from "../../../../src/atif/document/data-url.ts";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -16,7 +18,8 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { parseTimestamp, utcMs } from "../../../../src/atif/document/util.ts";
+import { instantOf, parseTimestamp, utcMs } from "../../../../src/atif/document/util.ts";
+import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -27,6 +30,8 @@ import type {
   StepExtension,
   TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
+import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import extension from "../../../../src/harnesses/codex/store/extension.schema.json" with {
   type: "json",
 };
@@ -51,7 +56,13 @@ import {
   schemaAt,
   withoutFields,
 } from "../../../../src/harnesses/contract/paths.ts";
-import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import {
+  DERIVED_HEADER,
+  foldEmptied,
+  SESSION_DERIVED,
+  type SessionDocument,
+} from "../../../../src/harnesses/contract/records.ts";
+import { compact } from "../../../../src/request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import {
   derivedMismatches,
@@ -61,7 +72,13 @@ import {
   sessionFieldPaths,
   sessionMismatches,
 } from "../../contract/derived.ts";
-import { keptRecordIndex, outputFailed } from "../harness/fixtures.ts";
+import {
+  keptRecordIndex,
+  outputFailed,
+  PROFILE,
+  WORKSPACE,
+  withHome,
+} from "../harness/fixtures.ts";
 
 export type AtifClass = "carried" | "refused" | "own" | "derived";
 
@@ -80,7 +97,7 @@ export const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "step.actions": "carried",
   "step.citations": "refused",
   "step.error": "refused",
-  "step.stop_reason": "refused",
+  "step.stop_reason": "carried",
   "step.modified_fields": "refused",
   "step.extensions": "refused",
   "step.metrics.input_tokens": "carried",
@@ -153,7 +170,7 @@ export const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "trajectory.title": "refused",
   "trajectory.principal": "refused",
   "trajectory.status": "derived",
-  "trajectory.error": "refused",
+  "trajectory.error": "carried",
   "trajectory.start_time": "carried",
   "trajectory.end_time": "own",
   "trajectory.environments": "refused",
@@ -270,8 +287,8 @@ export const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "action.metrics.extensions": "refused",
   "trajectory.principal.identifier": "refused",
   "trajectory.principal.extensions": "refused",
-  "trajectory.error.code": "refused",
-  "trajectory.error.message": "refused",
+  "trajectory.error.code": "carried",
+  "trajectory.error.message": "carried",
   "trajectory.error.extensions": "refused",
   "trajectory.environments.name": "refused",
   "trajectory.environments.os": "refused",
@@ -556,15 +573,34 @@ function keptItemsOf(step: Step): readonly KeptItem[] {
   return record === undefined || "compacted" in record ? [] : record.items;
 }
 
+// A timestamp Codex could have stamped on a rollout line: an RFC 3339 date-time (the repository's parser, a leap
+// second included) whose UTC year the file name's four digits spell, at or after the instant its resume reads
+// back (1969-09-26T12:49:58.772Z; a count before 2020 is taken as seconds).
+function stamped(text: string): boolean {
+  const parsed = parseTimestamp(text);
+  const instant = instantOf(text);
+  if (parsed === undefined || instant === undefined) return false;
+
+  const year = new Date(parsed.seconds * 1000).getUTCFullYear();
+
+  return year >= 0 && year <= 9999 && instant >= -8334601228;
+}
+
 // A step's record fits its kind: a compaction keeps its compacted line and nothing else; a usage record rides on
 // a response's record alone; a person's or the harness's step keeps one message, or one harness item (BARE_KINDS)
 // on the harness's step with no content (the reader gives that item a bare step of the harness's); the model's
 // its messages, reasoning, calls, and the kinds carried with no part.
+// Every line it keeps is one Codex stamped (the reader read it from Codex's own file).
 function stepRecordFits(step: Step, record: StepExtension | CompactionExtension): boolean {
   const compaction = step.compaction !== undefined && step.source === "system";
   if (compaction !== "compacted" in record) return false;
-  if ("compacted" in record) return true;
+  if ("compacted" in record) return stamped(record.compacted.line.timestamp);
   if (step.source !== "agent" && record.usage !== undefined) return false;
+  const lines = [
+    ...record.items.map((kept) => kept.line),
+    ...(record.usage ? [record.usage.line] : []),
+  ];
+  if (lines.some((line) => !stamped(line.timestamp))) return false;
 
   const kinds = record.items.map((kept) => kept.item.type);
   if (step.source === "agent") {
@@ -733,32 +769,35 @@ function partRecordPaths(part: ContentPart, at: string, inOutput: boolean): stri
     : [];
 }
 
-// A call's record names the kept call item it renders from; one naming another kind of item, or none, is not the
-// reader's, and one naming an item an earlier call's record named would write the item twice; the record
-// requires the index, so either goes whole.
+// A call's record stands where it names the kept call item it renders from, its retained output is what Codex
+// pairs with the call (of its pairing, under its call id; a call Codex pairs nothing with pairs with no output,
+// which the arguments rules name by path), and its output line is one Codex stamped; a record not the reader's
+// goes whole, as does one naming an item an earlier standing record named, which would write the item twice.
 function callRecordPaths(action: Action, step: Step, at: string): string[] {
   const index = recordOf<ActionExtension>(action, "action")?.item;
   if (index === undefined) return [];
 
   const kept = keptItemsOf(step);
   const actions = step.actions ?? [];
-  const repeated = actions.slice(0, actions.indexOf(action)).some((own) => {
-    const named = recordOf<ActionExtension>(own, "action")?.item;
+  const stands = (own: Action): number | undefined => {
+    const record = recordOf<ActionExtension>(own, "action");
+    const call = record === undefined ? undefined : kept[record.item]?.item;
+    if (record === undefined || call === undefined || !isCallKind(call.type)) return undefined;
 
-    return named === index && isCallKind(kept[named]?.item.type);
-  });
-  // The retained output must be what Codex pairs with the call: of its pairing, under its call id; a call Codex
-  // pairs nothing with pairs with no output, which the arguments rules name by path.
-  const call = kept[index]?.item;
-  const output = recordOf<ActionExtension>(action, "action")?.output?.item;
-  const key = call === undefined ? undefined : pairKeyOf(call);
-  const answer = output === undefined ? undefined : pairKeyOf(output);
-  const pairs =
-    output === undefined ||
-    key === undefined ||
-    (answer !== undefined && answer.kind === key.kind && answer.id === key.id);
+    const output = record.output;
+    const key = pairKeyOf(call);
+    const answer = output === undefined ? undefined : pairKeyOf(output.item);
+    const pairs =
+      output === undefined ||
+      key === undefined ||
+      (answer !== undefined && answer.kind === key.kind && answer.id === key.id);
+    if (!pairs || (output !== undefined && !stamped(output.line.timestamp))) return undefined;
 
-  return isCallKind(call?.type) && !repeated && pairs
+    return record.item;
+  };
+  const repeated = actions.slice(0, actions.indexOf(action)).some((own) => stands(own) === index);
+
+  return stands(action) !== undefined && !repeated
     ? []
     : [spell(at, "extensions", VERBATIM_EXTENSION_NAMESPACE)];
 }
@@ -1466,7 +1505,7 @@ function expectedResponsePaths(step: Step, at: string): string[] {
   return out;
 }
 
-// A person's or the harness's step: its actions with their markers, its model and metrics, refused whole.
+// A person's or the harness's step: its actions with their markers, its model, metrics, and stop reason, refused whole.
 function expectedTurnPaths(step: Step, at: string): string[] {
   const markers = (step.content ?? []).flatMap((part, j) =>
     part.type === "action" ? [`${at}.content[${j}]`] : [],
@@ -1474,10 +1513,88 @@ function expectedTurnPaths(step: Step, at: string): string[] {
 
   return [
     ...(step.actions === undefined ? [] : [`${at}.actions`, ...markers]),
-    ...(["model", "metrics"] as const)
+    ...(["model", "metrics", "stop_reason"] as const)
       .filter((key) => step[key] !== undefined)
       .map((key) => `${at}.${key}`),
   ];
+}
+
+// The words the writer spells on a response's last item, the model's own statement of the boundary: ATIF's words
+// the table pairs with a Responses item status (completed on a message, completed on a call as `tools`, incomplete
+// with its reason as `max_tokens` or `refused`), and an item status given as the word (in_progress, incomplete)
+// where it reads back as itself; `completed` on a call reads back as `tools`, and no status spells `tools` on a
+// message.
+const SPELLED_ON_MESSAGE: readonly string[] = [
+  "completed",
+  "max_tokens",
+  "refused",
+  "in_progress",
+  "incomplete",
+];
+const SPELLED_ON_CALL: readonly string[] = [
+  "tools",
+  "max_tokens",
+  "refused",
+  "in_progress",
+  "incomplete",
+];
+
+// A response's stop reason, judged like its times on the document the other paths leave: the last item the plan
+// writes carries no status (a reasoning item), or the word is none the writer spells on that item.
+function stopReasonPaths(left: AtifTrajectory, kept: readonly number[]): string[] {
+  const steps = rootTrajectory(left).steps;
+
+  return kept.flatMap((position, index) => {
+    const step = steps[index];
+    if (step?.source !== "agent" || step.stop_reason === undefined) return [];
+
+    const last = planItems(step).items.at(-1);
+    let spelled: readonly string[] = [];
+    if (last?.kind === "call") spelled = SPELLED_ON_CALL;
+    else if (last?.kind === "message") spelled = SPELLED_ON_MESSAGE;
+
+    return spelled.includes(step.stop_reason) ? [] : [`steps[${position}].stop_reason`];
+  });
+}
+
+// The written file read back, the way `to` writes the document the other paths leave and `from` reads it: the
+// headers the next file would say, the status and error from the kept end event or the derivation, the rollups
+// counted over the steps as the file gives them back. A measurement, never a prediction, so the walk's own
+// reading is held to the real file. A document the writer cannot take at all (no model to name) measures nothing.
+async function readBackDocument(
+  left: AtifTrajectory,
+  blobs: Blobs,
+): Promise<AtifTrajectory | undefined> {
+  const root = rootTrajectory(left);
+  // The header's and the session records' derived fields go before the write: the writer judges them, and the
+  // model judges them apart (derivedMismatches, sessionMismatches) once it knows what the file gives back.
+  const bare = {
+    ...left,
+    sessions: left.sessions.map((record) => ({
+      ...record,
+      session: omit(record.session, SESSION_DERIVED),
+    })),
+    trajectories: left.trajectories.map((entry) =>
+      entry === root
+        ? { ...entry, trajectory: omit(entry.trajectory, [...DERIVED_HEADER, "error"]) }
+        : entry,
+    ),
+  };
+
+  return withHome(async (home) => {
+    try {
+      const files = await write({ trajectory: bare, blobs }, PROFILE, {
+        home,
+        workspace: WORKSPACE,
+      });
+      const back = await read(files.paths[0] as string);
+
+      return hydrate(back.trajectory);
+    } catch (error) {
+      if (error instanceof UnwritableDocumentError) return undefined;
+      throw error;
+    }
+  });
 }
 
 /** A step's paths and the parts the drops leave, which the mirror rule is judged on. */
@@ -1605,7 +1722,7 @@ function expectedCheckpointPaths(step: Step, own: readonly string[], at: string)
   return {
     paths: [
       ...own,
-      ...(["content", "actions", "metrics", "model"] as const)
+      ...(["content", "actions", "metrics", "stop_reason", "model"] as const)
         .filter((key) => step[key] !== undefined)
         .map((key) => `${at}.${key}`),
       ...refusedKeys(step.compaction ?? {}, "step.compaction", `${at}.compaction`),
@@ -1736,25 +1853,61 @@ function expectedAgentModelPaths(model: object | undefined, modelLine: boolean):
   ];
 }
 
-// The thread's start is the trajectory's, else the first step's on the document the drops leave (`first`, the
-// first surviving step): the file is named by its UTC day with a four-digit year, and Codex reads it back on
-// resume, which fails before 1969-09-26T12:49:58.772Z (a count before 2020 read as seconds); a start that fails
-// either, a text that is no date-time included, goes by its path.
-function unnameableStart(root: TrajectoryWithSteps, first: number | undefined): string[] {
-  const named = (text: string): boolean => {
-    const parsed = parseTimestamp(text);
-    if (parsed === undefined) return false;
+// The candidates for a step's first line's time in the writer's order, each with where it comes from: the first
+// item's own time (a call's action start, the action by id), the step's start, an end alone (a one-line step's);
+// a kept line's own stands (the walk refused a record with a line Codex could not have stamped), and the write
+// instant always names the file, so the list ends there.
+function startCandidates(
+  step: Step,
+): { readonly time: string; readonly field: string; readonly action?: string }[] {
+  const checkpoint = step.compaction !== undefined && step.source === "system";
+  const first = checkpoint ? undefined : planItems(step).items[0];
+  const out: { time: string; field: string; action?: string }[] = [];
+  if (first?.kind === "call" && first.action.start_time !== undefined) {
+    out.push({
+      time: first.action.start_time,
+      field: "start_time",
+      action: first.action.action_id,
+    });
+  }
+  if (step.start_time !== undefined) out.push({ time: step.start_time, field: "start_time" });
+  const count = checkpoint ? 1 : lineEnds(step).count;
+  if (count === 1 && step.end_time !== undefined) {
+    out.push({ time: step.end_time, field: "end_time" });
+  }
 
-    const year = new Date(parsed.seconds * 1000).getUTCFullYear();
+  return out;
+}
 
-    return year >= 0 && year <= 9999 && Date.parse(text) >= -8334601228;
-  };
+// The thread's start is the trajectory's, else the first surviving step's first line's time, the first of its
+// candidates that stands (`left`, the document the drops leave, whose first step sits at `first` on the document
+// given, `root`): the file is named by its UTC day with a four-digit year, and Codex reads it back on resume,
+// which fails before 1969-09-26T12:49:58.772Z (a count before 2020 read as seconds); a start that fails either, a
+// text that is no date-time included, goes by its path, and every candidate before the one that stands by its
+// own field, an action's at its place on the document given.
+function unnameableStart(
+  root: TrajectoryWithSteps,
+  left: TrajectoryWithSteps,
+  first: number | undefined,
+): string[] {
   const own = root.trajectory.start_time;
-  const ownGoes = own !== undefined && !named(own);
-  const start = first === undefined ? undefined : root.steps[first]?.start_time;
-  const firstGoes = (own === undefined || ownGoes) && start !== undefined && !named(start);
+  const ownGoes = own !== undefined && !stamped(own);
+  const paths = ownGoes ? ["start_time"] : [];
+  const step = left.steps[0];
+  const given = first === undefined ? undefined : root.steps[first];
+  if ((own === undefined || ownGoes) && step !== undefined && first !== undefined) {
+    for (const candidate of startCandidates(step)) {
+      if (stamped(candidate.time)) break;
 
-  return [...(ownGoes ? ["start_time"] : []), ...(firstGoes ? [`steps[${first}].start_time`] : [])];
+      const at =
+        candidate.action === undefined
+          ? candidate.field
+          : `actions[${(given?.actions ?? []).findIndex((action) => action.action_id === candidate.action)}].${candidate.field}`;
+      paths.push(`steps[${first}].${at}`);
+    }
+  }
+
+  return paths;
 }
 
 // A name's two ids as Codex parses them (any UUID spelling, either case), the rollout's the thread's where the
@@ -2752,7 +2905,7 @@ function foldUnder(paths: readonly string[]): string[] {
 }
 
 /** Every path the writer must refuse for the document, by the rules above, as the refusal folds them. */
-export function expectedUnsupported(document: SessionDocument): string[] {
+export async function expectedUnsupported(document: SessionDocument): Promise<string[]> {
   const root = rootTrajectory(document.trajectory);
   const header = root.trajectory;
   const others = document.trajectory.trajectories.flatMap((entry, k) =>
@@ -2786,7 +2939,8 @@ export function expectedUnsupported(document: SessionDocument): string[] {
   const before = [
     ...refusedKeys(header, "trajectory", ""),
     ...otherNamespaces(header, ""),
-    ...unnameableStart(root, kept[0]),
+    ...refusedKeys(header.error, "trajectory.error", "error"),
+    ...otherNamespaces(header.error, "error"),
     ...refusedKeys(header.agent, "agent", "agent"),
     ...otherNamespaces(header.agent, "agent"),
     ...(spelledLeaf(header.agent.system_instructions) ? [] : ["agent.system_instructions"]),
@@ -2820,17 +2974,34 @@ export function expectedUnsupported(document: SessionDocument): string[] {
     ),
   );
   paths.push(...unwrittenNamespacePaths(document.trajectory, paths));
-  // A step's times are judged last, on the start and end the other paths leave it.
-  paths.push(...timePaths(reduced(document.trajectory, paths), kept));
-  // The file's derivation is judged on the document the drops leave, since a dropped stop reason moves it.
-  const left = withoutFields(document.trajectory, paths);
+  // A step's times and stop reason are judged last, on the step the other paths leave it.
+  const settled = reduced(document.trajectory, paths);
+  // The thread's start is judged before the times, on the first step those drops leave, as the writer lays it, so
+  // the times judged against a refused start stand.
+  paths.push(...unnameableStart(root, rootTrajectory(settled), kept[0]));
+  const timed = reduced(document.trajectory, paths);
+  paths.push(...timePaths(timed, kept), ...stopReasonPaths(timed, kept));
+  // The run's status and error are what the written file gives back, measured on the document the drops leave;
+  // the rollup is the file's derivation on it, since a dropped stop reason moves it.
+  const left = reduced(document.trajectory, paths);
+  const back = await readBackDocument(left, document.blobs);
+  const backRoot = back?.trajectories[0]?.trajectory;
+  const error =
+    header.error === undefined
+      ? undefined
+      : compact({ code: header.error.code, message: header.error.message });
+  if (error !== undefined && !isDeepStrictEqual(error, backRoot?.error)) paths.push("error");
+  const derived =
+    backRoot === undefined
+      ? derivedOf(left, root.trajectory_id)
+      : { ...derivedOf(left, root.trajectory_id), ...pick(backRoot, DERIVED_HEADER) };
   const all = [
-    ...paths,
-    ...derivedMismatches(header, derivedOf(left, root.trajectory_id), ""),
+    ...foldUnder(paths),
+    ...derivedMismatches(header, derived, ""),
     ...left.sessions.flatMap((record, index) =>
       sessionMismatches(
         record,
-        derivedSessionOf(left, index),
+        back?.sessions[0]?.session ?? derivedSessionOf(left, index),
         givenSessionIndex(document.trajectory, record),
       ),
     ),

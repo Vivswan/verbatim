@@ -21,6 +21,7 @@ import {
   parsedObject,
 } from "../../../shared/json.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
+import { spellingOf, withItemStatus } from "../harness/end-state.ts";
 import {
   type ActionExtension,
   type CompactionExtension,
@@ -45,6 +46,7 @@ import {
   type MessagePart,
   messageRole,
   messageStands,
+  ownStopReason,
   type PlannedPart,
   planItems,
   TEXT_TYPE_BY_ROLE,
@@ -110,6 +112,27 @@ export const OUTPUT_KIND_BY_CALL: Readonly<Record<PairedCallKind, OutputOfCall>>
 /** Whether a call item's type is one ITEM_KINDS pairs with an output (OUTPUT_KIND_BY_CALL). */
 export function isPairedCallKind(type: unknown): type is PairedCallKind {
   return typeof type === "string" && Object.hasOwn(OUTPUT_KIND_BY_CALL, type);
+}
+
+// The step's stop reason spelled on the last item it writes, where that item is a message or a call and the table
+// spells the word (the walk refused it otherwise): an item that already reads as the word stands as built, its
+// own status and reason with it (a reason the table does not map rides along under the word it reads as).
+function withStopReason(
+  step: Step,
+  slots: readonly ItemSlot[],
+  items: readonly BuiltItem[],
+): BuiltItem[] {
+  const slot = slots.at(-1);
+  const last = items.at(-1);
+  if (step.stop_reason === undefined || slot === undefined || last === undefined) return [...items];
+  if (slot.kind !== "message" && slot.kind !== "call") return [...items];
+
+  if (ownStopReason(step) === step.stop_reason) return [...items];
+
+  const spelled = spellingOf(step.stop_reason, slot.kind === "call").item;
+  if (spelled === undefined) return [...items];
+
+  return [...items.slice(0, -1), { ...last, item: withItemStatus(last.item, spelled) }];
 }
 
 /**
@@ -608,7 +631,11 @@ export class ItemBuilder {
 
     const kept = extensionOf<StepExtension>(step)?.items ?? [];
     const plan = planItems(step);
-    const items = plan.items.map((slot) => this.#render(step, kept, slot));
+    const items = withStopReason(
+      step,
+      plan.items,
+      plan.items.map((slot) => this.#render(step, kept, slot)),
+    );
     const outputs = plan.outputs.flatMap((slot) => {
       if (slot.kind === "bare") return [this.#render(step, kept, slot)];
       if (slot.kind !== "output") return [];

@@ -783,12 +783,14 @@ const HELD_TO_PATH: Readonly<Record<string, string>> = {
   "metrics.model": "step.model.name",
   start_time: "step.start_time",
   end_time: "step.end_time",
+  stop_reason: "step.stop_reason",
   "actions.arguments": "action.arguments",
   "actions.output": "action.output",
   "actions.errored": "action.errored",
   "actions.start_time": "action.start_time",
   "actions.end_time": "action.end_time",
   "trajectory.start_time": "trajectory.start_time",
+  "trajectory.error": "trajectory.error",
   "trajectory.model": "agent.model.name",
   "trajectory.provider": "agent.model.provider",
   "trajectory.system_instructions": "agent.system_instructions",
@@ -814,7 +816,7 @@ test("the projection compares every carried path, the action's derived flag, and
     trajectory: { agent: { name: "x" } },
     steps: [],
   } as unknown as TrajectoryWithSteps;
-  const trajectory = Object.keys(heldTrajectory("expected", bare, bare, undefined))
+  const trajectory = Object.keys(heldTrajectory("expected", bare, bare, undefined, undefined))
     .filter((key) => key !== "trajectory_id")
     .map((key) => `trajectory.${key}`);
   // The extensions keys compare that nothing under a namespace the walk refuses survives a write, and that the
@@ -1637,10 +1639,12 @@ function kindCases(document: SessionDocument): Case[] {
                 arguments: { input: { x: 1 } },
               })),
             })),
+            // The call gone, the reasoning item is the last the step writes, and it carries no status for `tools`.
             refused: [
               `steps[${custom}].actions`,
               `steps[${custom}].content[${customMarker}]`,
               `steps[${custom}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+              `steps[${custom}].stop_reason`,
             ],
           },
           {
@@ -1653,6 +1657,7 @@ function kindCases(document: SessionDocument): Case[] {
               `steps[${custom}].actions`,
               `steps[${custom}].content[${customMarker}]`,
               `steps[${custom}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+              `steps[${custom}].stop_reason`,
             ],
           },
           {
@@ -1670,6 +1675,7 @@ function kindCases(document: SessionDocument): Case[] {
               `steps[${custom}].content[${customMarker}]`,
               `steps[${custom}].content[${stepsOf(document)[custom]?.content?.length}]`,
               `steps[${custom}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+              `steps[${custom}].stop_reason`,
             ],
           },
         ]),

@@ -6,6 +6,8 @@
 // order, so the writer can put the files back as they were. One model response is one agent step: its items run
 // until an output arrives, and the next assistant-side item after an output opens the next step. The lines come
 // parsed and checked from rollout.ts.
+// A response's last item's status is the step's stop reason and the last turn's end event the trajectory's status
+// and error, in ATIF's words by the end-state table (harness/end-state.ts).
 
 import { basename } from "node:path";
 import { pick } from "es-toolkit";
@@ -32,6 +34,7 @@ import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, parsedObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import { blockKind } from "../harness/blocks.ts";
+import { type ItemEnd, itemStatusOf, stopReasonOf, turnEndOf } from "../harness/end-state.ts";
 import {
   type ActionExtension,
   type AdditionalToolsItem,
@@ -332,6 +335,24 @@ function openStep(line: ResponseItemLine): OpenStep {
   };
 }
 
+// How the item at `index` ends its response: a message by its status, a call (an item an action of the step was
+// opened from) by its status or as a call, an item of another kind, a reasoning item say, with none.
+function itemEnd(open: OpenStep, index: number, item: JsonObject): ItemEnd {
+  if (item.type === "message") return "message";
+  if (open.actions.some((action) => action.extension.item === index)) return "call";
+
+  return "none";
+}
+
+// The response's end is its last item's, by the kind of item it is.
+function lastStopReason(open: OpenStep): string | undefined {
+  const last = open.items.length - 1;
+  const item = open.items[last]?.item;
+  if (item === undefined) return undefined;
+
+  return stopReasonOf(itemStatusOf(item), itemEnd(open, last, item));
+}
+
 function closedStep(open: OpenStep): Step {
   return compact({
     source: "agent",
@@ -340,6 +361,7 @@ function closedStep(open: OpenStep): Step {
     model: open.usage?.payload.model === undefined ? undefined : { name: open.usage.payload.model },
     content: open.content.length === 0 ? undefined : open.content,
     actions: open.actions.length === 0 ? undefined : open.actions.map(closedAction),
+    stop_reason: lastStopReason(open),
     metrics: open.metrics,
     extensions: under(compact({ items: open.items, usage: open.usage })),
   });
@@ -581,11 +603,15 @@ export async function read(path: string): Promise<SessionDocument> {
     name: lastTurn?.payload.model,
     provider: providerOf(meta, leaf.lines),
   });
+  // The last turn's end, where the event lines close one; a turn still open leaves the status to the file.
+  const end = turnEndOf(context);
   const trajectory: TrajectoryWithSteps = {
     type: "trajectory",
     session_id: meta.id,
     trajectory_id: meta.id,
     trajectory: compact({
+      status: end?.status,
+      error: end?.error,
       agent: compact({
         name: HARNESS_NAME,
         version: meta.cli_version,

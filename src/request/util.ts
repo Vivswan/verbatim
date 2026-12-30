@@ -2,7 +2,9 @@
 // not take (the extras), a writer that puts the neutral fields over the extras, the rule for a provider spelling
 // kept for fidelity, the content and arguments spellings every provider shares, and the data URL form two
 // providers use for an inline image.
+
 import { isDeepStrictEqual } from "node:util";
+import { isUndefined, omitBy } from "es-toolkit";
 import { find } from "tree-visit";
 import {
   isJsonObject,
@@ -298,9 +300,9 @@ export function wire(
   return { ...extras, ...Object.fromEntries(defined) };
 }
 
-/** The record with its undefined fields dropped, so an absent optional never shows as a key. */
+/** The record with its undefined fields dropped, so an absent optional never shows as a key; es-toolkit's omitBy under the record's own type, since every caller builds the record with its optionals typed as absent. */
 export function compact<T extends object>(record: T): T {
-  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined)) as T;
+  return omitBy(record as Record<string, unknown>, isUndefined) as T;
 }
 
 /** The content under a required key: bare text as one text part, or a list of blocks each read by parseBlock. */

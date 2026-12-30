@@ -394,7 +394,8 @@ test("a local shell call's edited command renders the kept action anew under its
     expect(output).toMatchObject({ call_id: "call_1", output: "notes.txt\n" });
     expectReadsBackAs(await read(written.path), edited);
 
-    // The one call gone takes the list, and the kept item no call expresses goes by its path.
+    // The one call gone takes the list, and the kept item no call expresses goes by its path; the response left is
+    // its reasoning item alone, which carries no status, so the stop reason read from the call goes too.
     for (const call of [{ name: "shell" }, { arguments: { type: "exec" } }]) {
       const error = await refusalOf(withCall(call), home);
       expect(error).toBeInstanceOf(UnsupportedFieldsError);
@@ -402,6 +403,7 @@ test("a local shell call's edited command renders the kept action anew under its
         "steps[3].content[1]",
         "steps[3].actions",
         `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+        "steps[3].stop_reason",
       ]);
     }
   });
@@ -487,10 +489,12 @@ test("edited arguments that are no action Codex reads are refused with the schem
       home,
     );
     expect(shellError).toBeInstanceOf(UnsupportedFieldsError);
+    // The call gone, the reasoning item left carries no status for the stop reason read from it.
     expect((shellError as UnsupportedFieldsError).paths).toEqual([
       "steps[3].content[1]",
       "steps[3].actions",
       `steps[3].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+      "steps[3].stop_reason",
     ]);
     // The list goes as one holder, the call's own fault kept beside it.
     expect((shellError as UnsupportedFieldsError).message).toContain(
@@ -607,6 +611,8 @@ test("of two edited web search ids that collide the first goes whole and the sec
   await withHome(async (home) => {
     const bothError = await refusalOf(renamed("ws_0009", 1, 2), home);
     expect(bothError).toBeInstanceOf(UnsupportedFieldsError);
+    // The second call, fresh and unmarked, lands after the content, so the response ends with a call and the
+    // `completed` read from its message would read back as `tools`.
     expect((bothError as UnsupportedFieldsError).paths.toSorted()).toEqual(
       [
         "steps[3].content[2]",
@@ -616,6 +622,7 @@ test("of two edited web search ids that collide the first goes whole and the sec
         `${record}.items[2]`,
         `${record}.items[3]`,
         "steps[3].content[4].extensions",
+        "steps[3].stop_reason",
       ].toSorted(),
     );
 

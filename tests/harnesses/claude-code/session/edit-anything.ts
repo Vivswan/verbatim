@@ -638,7 +638,13 @@ function structuralMutations(step: Step, at: number, index: number): Mutation[] 
           : [],
       );
 
-      return { ...target, content: swapped, actions: byMarker.filter((a) => a !== undefined) };
+      return {
+        ...target,
+        content: swapped,
+        actions: byMarker.filter((a) => a !== undefined),
+        // A response with calls stopped to call tools (the end-state table), so its word follows the swap.
+        ...(target.stop_reason === "completed" ? { stop_reason: "tools" } : {}),
+      };
     });
   }
 
@@ -1634,7 +1640,7 @@ function kindMutations(document: SessionDocument): Mutation[] {
     },
     ...[user, system].flatMap((index) => [
       added(index, "model", { name: "example-model" }),
-      added(index, "stop_reason", "end_turn"),
+      added(index, "stop_reason", "completed"),
       added(index, "metrics", { input_tokens: 1, output_tokens: 1 }),
       added(index, "actions", [{ action_id: "toolu_added", name: "Bash", arguments: {} }]),
       added(index, "end_time", "2026-03-04T09:59:59.000Z"),

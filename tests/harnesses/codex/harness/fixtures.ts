@@ -20,14 +20,17 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { turnEndOf } from "../../../../src/harnesses/codex/harness/end-state.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   PartExtension,
   StepExtension,
+  TrajectoryExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
+import { planItems } from "../../../../src/harnesses/codex/store/plan.ts";
 import {
   extensionOf,
   freshRolloutName,
@@ -569,7 +572,24 @@ export function held(side: Side, step: Step, edited: Step, lent: Lent): Record<s
     extensions: heldExtensions(side, step, { record: heldStepRecord(edited, model) }),
     start_time: sideValue(side, step.start_time, edited.start_time ?? STORE),
     end_time: sideValue(side, step.end_time, edited.end_time ?? STORE),
+    stop_reason: sideValue(side, step.stop_reason, edited.stop_reason ?? heldStopReason(edited)),
   };
+}
+
+// A response's stop reason where the edited step names none: the store's own when the last item the step writes
+// is a call (a call reads as tools with or without a status) or a message with a status (a kept one's, the
+// exemplar's on a fresh one); none when it is a kept message without a status, a reasoning item, or no response.
+function heldStopReason(edited: Step): string | undefined {
+  if (edited.source !== "agent" || edited.compaction !== undefined) return undefined;
+
+  const last = planItems(edited).items.at(-1);
+  if (last?.kind === "call") return STORE;
+  if (last?.kind !== "message") return undefined;
+
+  const kept =
+    last.kept === undefined ? undefined : extensionOf<StepExtension>(edited)?.items[last.kept];
+
+  return kept !== undefined && kept.item.status === undefined ? undefined : STORE;
 }
 
 export function stepsOf(document: SessionDocument): readonly Step[] {
@@ -586,8 +606,17 @@ export function heldTrajectory(
   trajectory: TrajectoryWithSteps,
   edited: TrajectoryWithSteps,
   model: string | undefined,
+  kept: TrajectoryExtension | undefined,
 ): Record<string, unknown> {
   return {
+    // The run's error as edited, else the last turn's kept end event's in the order the writer lays the lines, by
+    // ordinal (the store's own where the document names none).
+    error:
+      side === "expected"
+        ? (edited.trajectory.error ??
+          turnEndOf([...(kept?.rollout.lines ?? [])].toSorted((a, b) => a.ordinal - b.ordinal))
+            ?.error)
+        : trajectory.trajectory.error,
     trajectory_id: sideValue(
       side,
       trajectory.trajectory_id,
@@ -618,8 +647,9 @@ export function expectReadsBackAs(back: SessionDocument, edited: SessionDocument
   if (root === undefined || readRoot === undefined) throw new Error("no trajectory");
 
   const model = modelOf(edited.trajectory);
-  expect(heldTrajectory("actual", readRoot, root, model)).toEqual(
-    heldTrajectory("expected", root, root, model),
+  const kept = keptExtension(edited, root.trajectory_id);
+  expect(heldTrajectory("actual", readRoot, root, model, kept)).toEqual(
+    heldTrajectory("expected", root, root, model, kept),
   );
 
   const lent = { model, blobs: edited.blobs };

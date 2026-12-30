@@ -9,6 +9,7 @@
 // found for it; GAPS `atif-fields` lists the rest. Every path named is one the CLI can drop, and no path is named
 // under a record refused whole, so a document stripped of what one refusal named is never refused again.
 
+import { isDeepStrictEqual } from "node:util";
 import { frequencies } from "@thi.ng/transducers";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
@@ -23,6 +24,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
+import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   atOrUnder,
@@ -47,6 +49,7 @@ import {
   type SessionWalk,
   type UnsupportedField,
 } from "../../contract/records.ts";
+import { type TurnEnd, turnEndOf } from "../harness/end-state.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -61,11 +64,16 @@ import {
   isTurnContextLine,
   type Plan,
   planLines,
+  projected,
+  startCandidates,
+  type TimeSource,
+  trajectoryStart,
   writesTurnContext,
 } from "../store/plan.ts";
 import { recordFault } from "../store/record-schema.ts";
 import {
   compareRollouts,
+  EARLIEST_RESUMED_START_MS,
   extensionOf,
   idWrittenFromAction,
   isKeptRecord,
@@ -87,7 +95,7 @@ import {
   BASE_FROM_TRAJECTORY,
   DUPLICATE_ITEM_ID,
   DUPLICATE_RESPONSE_ID,
-  EARLIEST_RESUMED_START_MS,
+  END_EVENT_ONLY,
   type IdCensus,
   KEPT,
   KEPT_NAME_REASONS,
@@ -123,6 +131,7 @@ import {
   checkLineTimes,
   checkpointWhole,
   checkStep,
+  checkStopReason,
   derivable,
   dropShiftedRecords,
   heldStep,
@@ -187,23 +196,48 @@ function startRefusal(start: string): string | undefined {
   return instant < EARLIEST_RESUMED_START_MS ? UNRESUMABLE_START : undefined;
 }
 
-// The thread's start is the trajectory's, else the first step's on the document the drops leave (`first`, the
-// first surviving step): the file is named by its UTC day and clock, and Codex reads it back on resume; a start
-// that fails either goes by its path.
+/** The first step the drops leave: its position on the document, and the candidates for its first line's time as the writer lays it (plan.ts `startCandidates`). */
+interface FirstStep {
+  readonly position: number;
+  readonly candidates: readonly TimeSource[];
+}
+
+// The thread's start is the trajectory's, else the first surviving step's first line's time, which the writer
+// takes from the first candidate that stands (`first`: a call's own time, the step's start, an end alone, a kept
+// line's own, then the write instant): the file is named by its UTC day and clock, and Codex reads it back on
+// resume; a trajectory's start that fails either goes by its path, and every candidate before the one that
+// stands goes by the field it came from, so one pass names them all.
 function checkStart(
   out: Out,
   root: TrajectoryWithSteps,
   at: readonly FieldKey[],
-  first: number | undefined,
+  first: FirstStep | undefined,
 ): void {
   const own = root.trajectory.start_time;
   const ownRefusal = own === undefined ? undefined : startRefusal(own);
   if (ownRefusal !== undefined) refuseField(out, [...at, "start_time"], ownRefusal);
   if ((own !== undefined && ownRefusal === undefined) || first === undefined) return;
 
-  const start = root.steps[first]?.start_time;
-  const refusal = start === undefined ? undefined : startRefusal(start);
-  if (refusal !== undefined) refuseField(out, [...at, "steps", first, "start_time"], refusal);
+  const given = root.steps[first.position];
+  for (const { time, from } of first.candidates) {
+    // A kept line's own timestamp stands: the record walk refused a record with a line Codex could not have
+    // stamped (walk-steps.ts, RECORD_LINE_UNSTAMPED); the write instant always does.
+    if (from.kind === "kept" || from.kind === "now") return;
+
+    const refusal = startRefusal(time);
+    if (refusal === undefined) return;
+
+    // The action at its place on the document as given: the candidates come from the step the drops leave.
+    const field: FieldKey[] =
+      from.kind === "step"
+        ? [from.field]
+        : [
+            "actions",
+            (given?.actions ?? []).findIndex((action) => action.action_id === from.action_id),
+            from.field,
+          ];
+    refuseField(out, [...at, "steps", first.position, ...field], refusal);
+  }
 }
 
 /** The root's kept rollout record, when the document has one the reader wrote, with its lineage's names as admitted: the ancestors' kept names, and the leaf's where kept and not refused. */
@@ -593,6 +627,10 @@ function checkUniqueIds(
 function checkHeader(out: Out, root: TrajectoryWithSteps, at: readonly FieldKey[]): void {
   refuseKeys(out, root.trajectory, KEPT.trajectory, at, NO_FIELD);
   refuseNamespaces(out, root.trajectory, at);
+  if (root.trajectory.error !== undefined) {
+    refuseKeys(out, root.trajectory.error, KEPT.error, [...at, "error"], NO_FIELD);
+    refuseNamespaces(out, root.trajectory.error, [...at, "error"]);
+  }
   refuseKeys(out, root.trajectory.agent, KEPT.agent, [...at, "agent"], NO_FIELD);
   refuseNamespaces(out, root.trajectory.agent, [...at, "agent"]);
   if (!isSpelled(root.trajectory.agent.system_instructions)) {
@@ -940,6 +978,43 @@ function checkTimes(
   }
 }
 
+// Each standing response's stop reason, judged on the document every other drop leaves (`left`, as checkTimes
+// reads it), since the drops move the last item the step writes.
+function checkStopReasons(
+  out: Out,
+  left: AtifTrajectory,
+  kept: readonly number[],
+  at: readonly FieldKey[],
+): void {
+  const steps = rootTrajectory(left).steps;
+  for (const [index, position] of kept.entries()) {
+    const step = steps[index];
+    if (step !== undefined) checkStopReason(out, step, [...at, "steps", position]);
+  }
+}
+
+// The kept context lines as the written file will hold them: the ones the drops leave, in the plan's order (the
+// writer sorts the lines by ordinal, so the last end event is the last by ordinal, not by place in the record).
+function plannedContextOf(body: PlannedBody): TrajectoryExtension["rollout"]["lines"] {
+  return body.plan.lines.flatMap((line) => (line.kind === "context" ? [line.line] : []));
+}
+
+// The run's error is what the last turn's kept end event gives back: a declared one that differs from it (none
+// kept included) goes whole, its own refused keys with it; the code and the message alone are compared, since
+// the namespaces go by their own paths.
+function checkEndError(
+  out: Out,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  end: TurnEnd | undefined,
+): void {
+  const declared = root.trajectory.error;
+  if (declared === undefined) return;
+
+  const given = compact({ code: declared.code, message: declared.message });
+  if (!isDeepStrictEqual(given, end?.error)) refuseWhole(out, [...at, "error"], END_EVENT_ONLY);
+}
+
 // Emit each step's refusals: a whole step names nothing beneath it; a step that stays names its own, a part that
 // would read back as the base part by its path (the content whole when every survivor would, as the empty list
 // left would read back as none), with nothing of its own named under a part so refused, and a base mark the
@@ -1077,10 +1152,17 @@ function recordWritten(document: AtifTrajectory): (holder: readonly FieldKey[]) 
  * would give to a response; with them, the model the document those drops leave names, which every turn context
  * and usage record carries.
  *
+ * `now` is the instant a line with no time of its own takes, the writer's when it admits the document it renders,
+ * so the admission holds the document to what the file will read back.
+ *
  * @throws {UnwritableDocumentError} the document holds no trajectory, or names no model once the fields named
  * are dropped
  */
-export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
+export function admission(
+  document: AtifTrajectory,
+  blobs: Blobs,
+  now: string = new Date().toISOString(),
+): Admission {
   const out: Out = [];
   const root = rootTrajectory(document);
   const at = trajectoryKeys(document, rootIndex(document));
@@ -1089,7 +1171,6 @@ export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
   markWhole(walked, root, at);
   const kept = admitSteps(out, at, walked);
   checkMirror(out, root, basePartsOf(walked), at);
-  checkStart(out, root, at, kept[0]);
   for (const [index, entry] of document.trajectories.entries()) {
     if (entry !== root) refuseField(out, ["trajectories", index], ONE_THREAD);
   }
@@ -1108,6 +1189,18 @@ export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
   checkUniqueIds(out, walked, at, kept, rollout);
   // The plan reads the document less every drop so far, a record refused for the id it carries included.
   const body = plannedBody(document, out, rollout, root.trajectory_id);
+  // The thread's start is judged before the times, on the first surviving step as the writer lays it (its first
+  // line's time), so the times judged against a refused start stand.
+  const [position] = kept;
+  const first = rootTrajectory(reduced(document, out)).steps[0];
+  checkStart(
+    out,
+    root,
+    at,
+    position === undefined || first === undefined
+      ? undefined
+      : { position, candidates: startCandidates(first, body.plan.byStep[0] ?? [], now) },
+  );
   const modelLine = writesTurnContext(body.plan);
   checkAgentModel(out, root.trajectory.agent, [...at, "agent"], modelLine);
   checkKeptProvider(out, rollout, root, at);
@@ -1116,9 +1209,33 @@ export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
   checkRemovedLines(out, rollout, body);
   refuseEncoding(out, document, ENCODING);
   refuseUnwrittenNamespace(out, document, recordWritten(document));
-  // A step's times are judged last, on the start and end the other drops leave it.
-  checkTimes(out, reduced(document, out), kept, at);
-  refuseDerived(out, document);
+  // A step's times and stop reason are judged last, on the step the other drops leave it.
+  const settled = reduced(document, out);
+  checkTimes(out, settled, kept, at);
+  checkStopReasons(out, settled, kept, at);
+  // The run's end is the last turn's kept end event's, as the written file orders the lines the drops leave;
+  // the file derives it otherwise.
+  const settledBody = plannedBody(document, out, rollout, root.trajectory_id);
+  const end = turnEndOf(plannedContextOf(settledBody));
+  checkEndError(out, root, at, end);
+  // The derivations count the steps as the file reads them back, the writer's own projection of each (its lines'
+  // times, its stop reason), and the status is the kept end event's first.
+  const { byStep } = settledBody.plan;
+  const projectedSteps = (steps: readonly Step[]): Step[] =>
+    steps.map((step, position) => projected(step, byStep[position] ?? [], now).step);
+  refuseDerived(out, document, (entry) => {
+    if (entry.trajectory_id !== root.trajectory_id) return {};
+
+    const steps = projectedSteps(entry.steps);
+
+    return {
+      steps,
+      header: compact({
+        status: end?.status,
+        start_time: trajectoryStart(entry.trajectory, steps[0], now),
+      }),
+    };
+  });
   const left = withoutFields(
     document,
     out.map((field) => field.path),

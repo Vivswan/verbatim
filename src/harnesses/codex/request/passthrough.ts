@@ -161,7 +161,9 @@ function isPrefixed(id: string): boolean {
 // allocation and no kind prefix is a provider's opaque one, removed before sending
 // (`prepare_response_items_for_request`).
 function identified(item: JsonObject): JsonObject {
-  const bare = omit(item, ["id_allocation"]);
+  // The hub's `incomplete_details` on an item stays in the rollout; Codex's typed items carry no such field
+  // (`ResponseItem` in protocol/src/models.rs), so a resumed Codex never sends it.
+  const bare = omit(item, ["id_allocation", "incomplete_details"]);
   const opaque =
     item.id_allocation === undefined && typeof item.id === "string" && !isPrefixed(item.id);
 

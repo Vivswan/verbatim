@@ -82,7 +82,7 @@ test("an edited step wins over the identity record it still carries: its times, 
           ...step,
           start_time: "2025-01-15T10:00:02.250Z",
           end_time: "2025-01-15T10:00:03.750Z",
-          stop_reason: "stop",
+          stop_reason: "max_tokens",
         };
       if (index === 2) {
         const actions = (step.actions ?? []).map((action) => {
@@ -110,7 +110,7 @@ test("an edited step wins over the identity record it still carries: its times, 
       finish: string;
       rawFinish: string;
     };
-    expect([first.finish, first.rawFinish]).toEqual(["stop", "end_turn"]);
+    expect([first.finish, first.rawFinish]).toEqual(["length", "max_tokens"]);
     // The stream marks are instants of the stream the row recorded: a moved start takes neither along.
     expect(first.time).toEqual({ created: 1736935202250, completed: 1736935203750 });
     const parts = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal");

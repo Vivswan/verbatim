@@ -375,11 +375,13 @@ test.each(RECORD_RULE_CASES)(
 const UNANSWERED =
   "a result row carries the flag and the end, and a call without an output writes no result row";
 
+// The call makes the response one with calls, which stopped to call tools (the end-state table), so its word follows.
 function withUnansweredCall(document: SessionDocument, call: Action): SessionDocument {
   return withStep(document, 13, (step) => ({
     ...step,
     content: [...(step.content ?? []), MARKER],
     actions: [call],
+    stop_reason: "tools",
   }));
 }
 

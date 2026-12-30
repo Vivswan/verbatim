@@ -16,6 +16,11 @@ export const NAMESPACE = VERBATIM_EXTENSION_NAMESPACE;
 
 // The reason each rule gives, in the words the refusal carries.
 export const NO_FIELD = "no row of the store has a field for it";
+/** Why a stop reason goes: the row's word for it reads back as the table's word (an API word given as ATIF's, `completed` on a response with calls). */
+export function readsBackReason(word: string): string {
+  return `would read back as ${JSON.stringify(word)}: the row spells it with the API's word, which reads as that (the end-state table)`;
+}
+
 export const RESPONSE_ONLY = "only a response row holds it";
 export const ONE_TIME = "a row that is no response carries one time, read as the step's start";
 export const ALL_REFUSED = "none of its keys has a field, so the record goes whole";

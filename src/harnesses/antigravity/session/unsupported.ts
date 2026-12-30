@@ -66,6 +66,7 @@ import {
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
 } from "../../contract/records.ts";
+import { enumNameOf, stopReasonOf } from "../harness/end-state.ts";
 import {
   type ConversationHeader,
   HARNESS_NAME,
@@ -736,18 +737,27 @@ function knownModel(out: Out, model: ModelMetadata | undefined, at: readonly Fie
   refuseVerbatim(out, model, at, READER_MARKS.none);
 }
 
-// A stop reason agy's enum names, and not at its zero, which the wire drops.
-function knownStopReason(out: Out, step: Step, at: readonly FieldKey[]): void {
+// A stop reason the end-state table spells as a name of agy's enum (harness/end-state.ts), not at its zero, which
+// the wire drops, and not a word that reads back as another: an enum name given as the word, or `tools` on a step
+// whose calls all go (`call`, whether any call the content's rule left stands).
+function knownStopReason(out: Out, step: Step, at: readonly FieldKey[], call: boolean): void {
   if (step.source !== "agent" || step.stop_reason === undefined) return;
 
-  if (!hasEnumValue(STOP_REASON_ENUM, step.stop_reason)) {
+  const name = enumNameOf(step.stop_reason, call);
+  if (!hasEnumValue(STOP_REASON_ENUM, name)) {
     refuseField(
       out,
       [...at, "stop_reason"],
-      `${JSON.stringify(step.stop_reason)} is not one of agy's stop reasons`,
+      `${JSON.stringify(step.stop_reason)} is not one of agy's stop reasons, nor a word the end-state table spells with one`,
     );
-  } else if (enumNumber(STOP_REASON_ENUM, step.stop_reason) === 0) {
+  } else if (enumNumber(STOP_REASON_ENUM, name) === 0) {
     refuseField(out, [...at, "stop_reason"], ZERO_ENUM);
+  } else if (stopReasonOf(name, call) !== step.stop_reason) {
+    refuseField(
+      out,
+      [...at, "stop_reason"],
+      `would read back as ${JSON.stringify(stopReasonOf(name, call))}: agy's ${name} on a step ${call ? "with" : "without"} calls reads as that`,
+    );
   }
 }
 
@@ -1001,7 +1011,8 @@ function stepRules(out: Out, step: Step, at: readonly FieldKey[], document: Atif
   knownModel(out, step.model, [...at, "model"]);
   knownMetrics(out, step, [...at, "metrics"]);
   if (step.error !== undefined) knownError(out, step.error, [...at, "error"]);
-  knownStopReason(out, step, at);
+  // The calls the step writes once the content's rule took its callers: what the planner's stop reason reads by.
+  knownStopReason(out, step, at, (step.actions?.length ?? 0) > gone.size);
   out.push(...compaction);
 }
 

@@ -16,8 +16,14 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { jsonl } from "js-jsonl";
-import type { MediaPart, Step, TextPart } from "../../../../src/atif/document/records.ts";
+import type {
+  MediaPart,
+  Step,
+  TextPart,
+  TrajectoryWithSteps,
+} from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import {
   type ActionExtension,
@@ -1514,3 +1520,195 @@ test.each(LINEAGE_REFUSALS)(
     await expect(read(laid.child)).rejects.toThrow(why);
   },
 );
+
+// A rollout of one turn whose response is one assistant message carrying `item` beside its content, hand-written in
+// the hub's shape (a Responses status on the last item, and `incomplete_details` beside an incomplete one), then
+// the event lines given; the first turn_context and the user line as every fixture has them.
+function endedRollout(
+  item: Record<string, unknown>,
+  events: readonly Record<string, unknown>[],
+): string[] {
+  const envelope = { history_sequence: 0, sampled_through_sequence: 0, client_authored: false };
+  const rows = [
+    JSON.parse(META_LINE),
+    {
+      timestamp: "2026-03-04T09:00:00.050Z",
+      ordinal: 1,
+      type: "event_msg",
+      payload: { type: "task_started", turn_id: "t1", root_turn_id: "t1" },
+    },
+    {
+      timestamp: "2026-03-04T09:00:00.100Z",
+      ordinal: 2,
+      type: "turn_context",
+      payload: {
+        turn_id: "t1",
+        root_turn_id: "t1",
+        cwd: "/home/example/project",
+        model: "example-model",
+      },
+    },
+    {
+      timestamp: "2026-03-04T09:00:00.200Z",
+      ordinal: 3,
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "msg_u",
+        role: "user",
+        content: [{ type: "input_text", text: "Hi." }],
+      },
+      metadata: { ...envelope, history_sequence: 1 },
+    },
+    {
+      timestamp: "2026-03-04T09:00:01.000Z",
+      ordinal: 4,
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "msg_a",
+        role: "assistant",
+        content: [{ type: "output_text", text: "Hello." }],
+        ...item,
+      },
+      metadata: { ...envelope, history_sequence: 2, sampled_through_sequence: 1 },
+    },
+    ...events.map((payload, index) => ({
+      timestamp: `2026-03-04T09:00:02.${String(index).padStart(3, "0")}Z`,
+      ordinal: 5 + index,
+      type: "event_msg",
+      payload,
+    })),
+  ];
+
+  return rows.map((row) => JSON.stringify(row));
+}
+
+// The hub's nine hand-written rollout endings: the last message item's status, completed, incomplete, incomplete
+// with its reason, failed, cancelled, in_progress, paused, queued, and none (the Responses API itself gives an item
+// in_progress, completed or incomplete alone). Each reads to its own stop reason, ATIF's word where one fits (GAPS
+// `end-state`), and the status a caller sees is the file's derivation from it.
+const ENDINGS: readonly (readonly [Record<string, unknown>, string | undefined, string])[] = [
+  [{ status: "completed" }, "completed", "completed"],
+  [{ status: "incomplete" }, "incomplete", "running"],
+  [
+    { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+    "max_tokens",
+    "failed",
+  ],
+  [{ status: "failed" }, "errored", "failed"],
+  [{ status: "cancelled" }, "cancelled", "cancelled"],
+  [{ status: "in_progress" }, "in_progress", "running"],
+  [{ status: "paused" }, "paused", "running"],
+  [{ status: "queued" }, "queued", "running"],
+  [{}, undefined, "running"],
+];
+
+test("a rollout whose last message ends completed, incomplete, incomplete with max_output_tokens, failed, cancelled, in_progress, paused, queued, or with no status reads to its own stop reason, and the status derives from each", async () => {
+  const read = await Promise.all(
+    ENDINGS.map(async ([item]) => {
+      const document = await readLines(endedRollout(item, []));
+      const hydrated = hydrate(document.trajectory).trajectories[0];
+
+      return [hydrated?.steps.at(-1)?.stop_reason, hydrated?.trajectory.status] as const;
+    }),
+  );
+
+  expect(read).toEqual(ENDINGS.map(([, stop, status]) => [stop, status]));
+  expect(new Set(read.map(([stop]) => stop)).size).toBe(ENDINGS.length);
+});
+
+test("a response whose last item is a call reads as tools, one whose last item is a message as completed, and the item's own status stays under the step's record", async () => {
+  const { steps } = await readFixture("tool-calls.jsonl");
+  const agent = steps.filter((step) => step.source === "agent");
+
+  expect(agent.map((step) => step.stop_reason)).toEqual(["tools", "tools", "tools", "completed"]);
+  expect(ext<StepExtension>(agent[0]).items.at(-1)?.item).toMatchObject({
+    type: "function_call",
+    status: "completed",
+  });
+});
+
+test("the last turn's end event is the trajectory's status and error: task_complete completed, with an error failed or context_limit, turn_aborted cancelled, a turn still open none", async () => {
+  const endOf = async (events: readonly Record<string, unknown>[]) => {
+    const { trajectory } = (await readLines(endedRollout({ status: "completed" }, events)))
+      .trajectory.trajectories[0] as TrajectoryWithSteps;
+
+    return [trajectory.status, trajectory.error] as const;
+  };
+  const complete = { type: "task_complete", turn_id: "t1", last_agent_message: "Hello." };
+  const started = { type: "task_started", turn_id: "t2", root_turn_id: "t2" };
+
+  expect(await endOf([complete])).toEqual(["completed", undefined]);
+  expect(
+    await endOf([
+      {
+        ...complete,
+        error: { message: "context exceeded", codex_error_info: "context_window_exceeded" },
+      },
+    ]),
+  ).toEqual(["context_limit", { code: "context_window_exceeded", message: "context exceeded" }]);
+  expect(
+    await endOf([
+      {
+        ...complete,
+        error: {
+          message: "connection failed",
+          codex_error_info: { http_connection_failed: { http_status_code: 502 } },
+        },
+      },
+    ]),
+  ).toEqual(["failed", { code: "http_connection_failed", message: "connection failed" }]);
+  expect(await endOf([{ ...complete, error: { message: "it broke" } }])).toEqual([
+    "failed",
+    { message: "it broke" },
+  ]);
+  expect(await endOf([{ type: "turn_aborted", turn_id: "t1", reason: "interrupted" }])).toEqual([
+    "cancelled",
+    undefined,
+  ]);
+  expect(
+    await endOf([
+      {
+        type: "turn_aborted",
+        turn_id: "t1",
+        reason: "replaced",
+        error: { message: "steered", codex_error_info: "other" },
+      },
+    ]),
+  ).toEqual(["cancelled", { code: "other", message: "steered" }]);
+  expect(await endOf([complete, started])).toEqual([undefined, undefined]);
+  expect(await endOf([])).toEqual([undefined, undefined]);
+  // A fixture with no task_started line at all keeps the file's derivation.
+  expect((await readFixture("compaction.jsonl")).trajectory.trajectory.status).toBeUndefined();
+  expect((await readFixture("text-turn.jsonl")).trajectory.trajectory.status).toBe("completed");
+});
+
+// The Responses API and Codex both allow a function call without a status (models.rs at rust-v0.179.0 makes it
+// optional); a response that ends in such a call still stopped to call tools.
+test("a final function call with no status reads as tools, and an incomplete item's unmapped reason reads as incomplete", async () => {
+  const lines = readFileSync(join(FIXTURES, "tool-calls.jsonl"), "utf8").trim().split("\n");
+  const stripped = lines.map((line) => {
+    const row = JSON.parse(line) as {
+      payload?: { type?: string; call_id?: string; status?: string };
+    };
+    if (row.payload?.type !== "function_call" || row.payload.call_id !== "call_1") return line;
+
+    const { status: _status, ...payload } = row.payload;
+
+    return JSON.stringify({ ...row, payload });
+  });
+  const document = await readLines(stripped);
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  expect(steps.filter((step) => step.source === "agent").map((step) => step.stop_reason)).toEqual([
+    "tools",
+    "tools",
+    "tools",
+    "completed",
+  ]);
+
+  const unmapped = await readLines(
+    endedRollout({ status: "incomplete", incomplete_details: { reason: "max_messages" } }, []),
+  );
+  expect(unmapped.trajectory.trajectories[0]?.steps.at(-1)?.stop_reason).toBe("incomplete");
+});

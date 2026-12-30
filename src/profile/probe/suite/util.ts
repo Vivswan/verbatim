@@ -62,7 +62,7 @@ export function agentStep(text: string, actions: readonly Action[] = []): Step {
     source: "agent",
     content: [{ type: "text", text }, ...markers],
     ...(actions.length > 0 ? { actions: [...actions] } : {}),
-    stop_reason: actions.length === 0 ? "completed" : "tool_use",
+    stop_reason: actions.length === 0 ? "completed" : "tools",
     metrics: { input_tokens: 100, output_tokens: 10 },
   };
 }

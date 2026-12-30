@@ -16,6 +16,7 @@ import type {
   ReasoningPart,
   Step,
   TextPart,
+  Trajectory,
 } from "../../../atif/document/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonValue } from "../../../shared/json.ts";
@@ -25,6 +26,7 @@ import {
   blockEligible,
   blockKind,
 } from "../harness/blocks.ts";
+import { type ItemEnd, itemStatusOf, stopReasonOf } from "../harness/end-state.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -918,4 +920,187 @@ export function isTurnContextLine(line: PlannedLine): boolean {
 /** Whether the plan writes a turn context, kept or opened, once the empty turns are gone. */
 export function writesTurnContext(plan: Pick<Plan, "lines">): boolean {
   return plan.lines.some(isTurnContextLine);
+}
+
+/**
+ * Where a planned line's time comes from: the step's own start or end, a call's own time (its action by id, since
+ * the step's place on the document is the admission's to know), a kept line's own timestamp (which the step's
+ * record holds), or the write instant.
+ */
+export type TimeOrigin =
+  | { readonly kind: "step"; readonly field: "start_time" | "end_time" }
+  | {
+      readonly kind: "action";
+      readonly action_id: string;
+      readonly field: "start_time" | "end_time";
+    }
+  | { readonly kind: "kept" }
+  | { readonly kind: "now" };
+
+/** One candidate for a planned line's time, and where it comes from. */
+export interface TimeSource {
+  readonly time: string;
+  readonly from: TimeOrigin;
+}
+
+// The candidates for one planned line's time (an item, the usage record, or the compacted line), in the writer's
+// order: a call its action's start and an output its action's end; otherwise the step's start on its first line
+// and its end on its last; a kept line keeps its own timestamp while no time names it, which is what reading it
+// gave; what is left falls to the step's start, then to the write instant, which closes every list.
+function timeCandidates(
+  step: Step,
+  slots: readonly PlannedLine[],
+  index: number,
+  now: string,
+): TimeSource[] {
+  const slot = slots[index];
+  const last = slots.length - 1;
+  const named = slot?.kind === "item" ? namedTimeOf(slot.slot) : undefined;
+  const start = fieldTime(step, "start_time");
+  const end = fieldTime(step, "end_time");
+  const keptTime = slot === undefined ? undefined : keptTimeOf(step, slot);
+  const kept: TimeSource | undefined =
+    keptTime === undefined ? undefined : { time: keptTime, from: { kind: "kept" } };
+  let order: readonly (TimeSource | undefined)[];
+  if (index === 0 && index === last) order = [named, start, end, kept];
+  else if (index === 0) order = [named, start, kept];
+  else if (index === last) order = [named, end, kept, start];
+  else order = [named, kept, start];
+
+  return [
+    ...order.filter((source): source is TimeSource => source !== undefined),
+    { time: now, from: { kind: "now" } },
+  ];
+}
+
+// One timestamp per line of a step: the first candidate of each (timeCandidates).
+function slotTimes(step: Step, slots: readonly PlannedLine[], now: string): string[] {
+  return slots.map((_slot, index) => timeCandidates(step, slots, index, now)[0]?.time ?? now);
+}
+
+// The step's start or end as a time source, where it names one.
+function fieldTime(step: Step, field: "start_time" | "end_time"): TimeSource | undefined {
+  const time = step[field];
+
+  return time === undefined ? undefined : { time, from: { kind: "step", field } };
+}
+
+// The time a slot's line carries of its own, and where it comes from: a call its action's start, an output its
+// action's end, the action named by its id.
+function namedTimeOf(slot: ItemSlot): TimeSource | undefined {
+  const time = slotTime(slot);
+  if (time === undefined || (slot.kind !== "call" && slot.kind !== "output")) return undefined;
+
+  return {
+    time,
+    from: {
+      kind: "action",
+      action_id: slot.action.action_id,
+      field: slot.kind === "call" ? "start_time" : "end_time",
+    },
+  };
+}
+
+/** The candidates for a step's first line's time in the writer's order (its first planned line's, turn context aside), which name the file where the step is the thread's first: the first that stands names it. */
+export function startCandidates(
+  step: Step,
+  lines: readonly PlannedLine[],
+  now: string,
+): TimeSource[] {
+  const slots = lines.filter((line) => line.kind !== "turn_context");
+
+  return timeCandidates(step, slots, 0, now);
+}
+
+// The timestamp a planned line keeps from the file it was read from: an item's own line, the step's usage record,
+// or its compacted line; none for a fresh line.
+function keptTimeOf(step: Step, slot: PlannedLine): string | undefined {
+  if (slot.kind === "item") return slotLine(step, slot.slot)?.timestamp;
+  if (slot.kind === "compacted") {
+    return extensionOf<CompactionExtension>(step)?.compacted?.line.timestamp;
+  }
+
+  return extensionOf<StepExtension>(step)?.usage?.line.timestamp;
+}
+
+// How the step's last item ends it, and the kept item it renders from when one: a message's or a call's status is
+// the stop reason's source, a reasoning item's or a bare item's never is.
+function lastItemEnd(step: Step): { readonly end: ItemEnd; readonly kept: KeptItem | undefined } {
+  const last = planItems(step).items.at(-1);
+  if (last?.kind !== "message" && last?.kind !== "call") return { end: "none", kept: undefined };
+
+  const kept =
+    last.kept === undefined ? undefined : extensionOf<StepExtension>(step)?.items[last.kept];
+
+  return { end: last.kind, kept };
+}
+
+/**
+ * The stop reason a response's last item reads as on its own, apart from what the step names: a kept item's status
+ * through the end-state table; a fresh message's `completed` and a fresh call's `tools`, the exemplar's status being
+ * a done item's; none under an item of another kind, or on a step that is no response.
+ */
+export function ownStopReason(step: Step): string | undefined {
+  if (step.source !== "agent" || step.compaction !== undefined) return undefined;
+
+  const { end, kept } = lastItemEnd(step);
+  if (end === "none") return undefined;
+  if (kept === undefined) return end === "call" ? "tools" : "completed";
+
+  return stopReasonOf(itemStatusOf(kept.item), end);
+}
+
+/** The thread's start the writer puts in session_meta, which the file reads back as the trajectory's: the trajectory's own, else the projected first step's (its first line's time), else now. */
+export function trajectoryStart(
+  trajectory: Trajectory,
+  first: Step | undefined,
+  now: string,
+): string {
+  return trajectory.start_time ?? first?.start_time ?? now;
+}
+
+/** What the writer lays a step as, and what the file then reads back: its lines' times, and the step with those times on its start, its end and its calls and its stop reason as given, else its last item's own. */
+export interface Projected {
+  readonly times: readonly string[];
+  readonly step: Step;
+}
+
+/**
+ * The one projection of a step the writer and the admission share: the writer times the step's lines by it, and
+ * the admission derives the file's status and rollups from the step it gives back, so no field of the read-back
+ * is derived twice. `lines` are the step's planned lines; `now` stands in where no time names a line.
+ */
+export function projected(step: Step, lines: readonly PlannedLine[], now: string): Projected {
+  const slots = lines.filter((line) => line.kind !== "turn_context");
+  const times = slotTimes(step, slots, now);
+  const calls = new Map<string, { start?: string; end?: string }>();
+  slots.forEach((line, index) => {
+    if (line.kind !== "item" || (line.slot.kind !== "call" && line.slot.kind !== "output")) return;
+
+    const id = line.slot.action.action_id;
+    const own = calls.get(id) ?? {};
+    calls.set(
+      id,
+      line.slot.kind === "call" ? { ...own, start: times[index] } : { ...own, end: times[index] },
+    );
+  });
+  const actions = step.actions?.map((action) =>
+    compact({
+      ...action,
+      start_time: calls.get(action.action_id)?.start ?? action.start_time,
+      end_time: calls.get(action.action_id)?.end,
+    }),
+  );
+
+  return {
+    times,
+    step: compact({
+      ...step,
+      start_time: times[0] ?? step.start_time,
+      end_time: times.at(-1) ?? step.end_time,
+      actions,
+      stop_reason:
+        step.source === "agent" ? (step.stop_reason ?? ownStopReason(step)) : step.stop_reason,
+    }),
+  };
 }

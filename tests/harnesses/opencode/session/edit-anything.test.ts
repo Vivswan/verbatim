@@ -136,7 +136,7 @@ const UNCARRIED: readonly Uncarried[] = [
   { path: "trajectories[0].trajectory.environments[0].os", value: "linux" },
   { path: "trajectories[0].trajectory.environments[1]", value: { cwd: "/elsewhere" } },
   { path: "trajectories[0].steps[0].agent_name", value: "build" },
-  { path: "trajectories[0].steps[0].stop_reason", value: "stop" },
+  { path: "trajectories[0].steps[0].stop_reason", value: "completed" },
   { path: "trajectories[0].steps[0].metrics", value: { input_tokens: 1 } },
   { path: "trajectories[0].steps[0].content[1]", value: { type: "data", data: {} } },
   { path: "trajectories[0].steps[0].extensions", value: { "example.com": {} } },
@@ -707,11 +707,13 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
       }),
     },
     {
+      // A response with calls stopped to call tools (the end-state table), so its word follows the call.
       name: `${label}: action appended`,
       document: withStep(document, at, index, {
         ...step,
         content: [...content, { type: "action", action_id: added.action_id }],
         actions: [...actions, added],
+        ...(step.stop_reason === "completed" ? { stop_reason: "tools" } : {}),
       }),
     },
   ];

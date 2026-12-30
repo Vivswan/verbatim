@@ -55,6 +55,7 @@ import {
   type UnsupportedField,
   withoutDescendants,
 } from "../../contract/records.ts";
+import { spellingOf } from "../harness/end-state.ts";
 import {
   absentAction,
   attachmentKindOf,
@@ -69,7 +70,6 @@ import {
   idleRecords,
   isAttachment,
   isRefused,
-  MESSAGE_FINISHES,
   MESSAGE_ID_PREFIX,
   METRIC_COLUMNS,
   metricsAsRecorded,
@@ -185,7 +185,6 @@ const NO_MODEL_NAME =
 const EMPTY_PROVIDER =
   "the store spells a provider by a word; an empty one is none, so the agent's or the plug-in's stands";
 const ZERO_COUNT = "the store's zero is ATIF's absence here; name no count or a positive one";
-const STORE_FINISHES = `the store holds a finish of ${MESSAGE_FINISHES.join(", ")}; another word would read back changed`;
 const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASONS.join(", ")}; another word would read back changed`;
 const NO_RESULT_LEFT =
   "the store holds a completed call's result as one or more texts, and this call's result holds none; the call goes with its marker";
@@ -759,18 +758,23 @@ function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey
   modelSpelling(name === undefined ? given : name, provider(own) ?? provider(fallback), holder);
 }
 
-// A response's own fields: its keys, its model, a finish among the store's words, an agent name the store gives
-// back as given, and a content with parts in it (the reader gives a message with no parts no content at all).
+// A response's own fields: its keys, its model, an agent name the store gives back as given, and a content with
+// parts in it (the reader gives a message with no parts no content at all); its stop reason is judged once its
+// calls are (knownStopReason).
 function knownResponseFields(out: Out, step: Step, at: FieldKey[]): void {
   knownRecord(out, step, KNOWN.agentStep, at, RECORD_ONLY);
   knownModel(out, step.model, [...at, "model"]);
-  const finishes: readonly string[] = MESSAGE_FINISHES;
-  if (step.stop_reason !== undefined && !finishes.includes(step.stop_reason)) {
-    refuseField(out, [...at, "stop_reason"], STORE_FINISHES);
-  }
   if (step.content !== undefined && step.content.length === 0) {
     refuseField(out, [...at, "content"], EMPTY_CONTENT);
   }
+}
+
+// A response's stop reason among the store's finishes, judged on the calls that stand (`call`): a response whose
+// calls all go stopped with none, so its `completed` spells as stop; a word the store holds no finish for, or
+// whose finish would read back as another word, goes by its path.
+function knownStopReason(out: Out, step: Step, at: FieldKey[], call: boolean): void {
+  const spelled = step.stop_reason === undefined ? undefined : spellingOf(step.stop_reason, call);
+  if (spelled?.refused !== undefined) refuseField(out, [...at, "stop_reason"], spelled.refused);
 }
 
 // The store places a call by the part that names it, a call no part names after the content: a marker naming no
@@ -790,6 +794,12 @@ function knownAgentStep(
   knownMarkers(out, step, at, blobs, misordered);
   const actions = step.actions ?? [];
   const fates = actions.map((action) => callWhole(action, misordered));
+  knownStopReason(
+    out,
+    step,
+    at,
+    fates.some((fate) => fate === undefined),
+  );
   if (step.actions !== undefined && fates.every((fate) => fate !== undefined)) {
     const folded = fates.map((fate, index) => `actions[${index}]: ${fate}`);
     refuseField(

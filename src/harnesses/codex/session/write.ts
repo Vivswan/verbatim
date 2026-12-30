@@ -43,7 +43,13 @@ import {
 } from "../harness/records.ts";
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { byPlace, type Key } from "../store/ordinals.ts";
-import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "../store/plan.ts";
+import {
+  type Plan,
+  type PlannedLine,
+  planLines,
+  projected,
+  trajectoryStart,
+} from "../store/plan.ts";
 import {
   checkHomeHolds,
   compareRollouts,
@@ -141,7 +147,7 @@ type Filled = "kept" | "trajectory" | "exemplar" | "target";
 const ITEM_CONTENT_FIELDS: Readonly<Record<string, Filled>> = {
   type: "trajectory",
   role: "trajectory",
-  status: "kept",
+  status: "trajectory",
   content: "trajectory",
   "content.type": "trajectory",
   "content.text": "trajectory",
@@ -402,6 +408,8 @@ interface BodyRun {
   readonly builder: ItemBuilder;
   readonly model: string | undefined;
   readonly threadId: string;
+  /** The instant a line with no time of its own takes, the one the admission projected the document with. */
+  readonly now: string;
 }
 
 /** A typed store record as the JSON it is on the line. */
@@ -1114,26 +1122,6 @@ function line(
   return built;
 }
 
-// One timestamp per line of a step (its items and its usage record, as planned), the time of what the line
-// records: a call its action's start and an output its action's end; otherwise the step's start on its first line
-// and its end on its last; a kept line keeps its own timestamp while no time names it, which is what reading it
-// gave; what is left falls to the step's start, then to now.
-function slotTimes(step: Step, slots: readonly PlannedLine[], now: string): string[] {
-  const { start_time: start, end_time: end } = step;
-  const last = slots.length - 1;
-  const keptUsage = extensionOf<StepExtension>(step)?.usage?.line.timestamp;
-
-  return slots.map((slot, index) => {
-    const named = slot.kind === "item" ? slotTime(slot.slot) : undefined;
-    const kept = slot.kind === "item" ? slotLine(step, slot.slot)?.timestamp : keptUsage;
-    if (index === 0 && index === last) return named ?? start ?? end ?? kept ?? now;
-    if (index === 0) return named ?? start ?? kept ?? now;
-    if (index === last) return named ?? end ?? kept ?? start ?? now;
-
-    return named ?? kept ?? start ?? now;
-  });
-}
-
 /** The body of the file: the steps as lines, rendered at the places the plan gives them, with the bookkeeping fresh lines need before the final pass. */
 class Body {
   readonly #profile: Profile;
@@ -1143,6 +1131,7 @@ class Body {
   readonly #builder: ItemBuilder;
   readonly #threadId: string;
   readonly #model: string | undefined;
+  readonly #now: string;
   #since: Step[] = [];
   #lastItem: Placed | undefined;
   #lastResponseEnd: Placed | undefined;
@@ -1156,6 +1145,7 @@ class Body {
     this.#builder = run.builder;
     this.#model = run.model;
     this.#threadId = run.threadId;
+    this.#now = run.now;
   }
 
   /** Render one step's planned lines. */
@@ -1167,7 +1157,10 @@ class Body {
     }
 
     const compacted = own.find((line) => line.kind === "compacted");
-    if (compacted !== undefined) this.#placeCompaction(step, compacted);
+    if (compacted !== undefined) {
+      const [timestamp] = projected(step, [compacted], this.#now).times;
+      this.#placeCompaction(step, compacted, timestamp ?? "");
+    }
     this.#since = [...retainedAcross(this.#since), step];
   }
 
@@ -1181,7 +1174,7 @@ class Body {
 
     this.#sampledFrom = agent ? this.#lastItem : this.#lastResponseEnd;
     const slots = own.filter((line) => line.kind === "item" || line.kind === "usage");
-    const times = slotTimes(step, slots, new Date().toISOString());
+    const { times } = projected(step, slots, this.#now);
     const items = [...built.items, ...built.outputs];
     let next = 0;
     for (const [index, slot] of slots.entries()) {
@@ -1231,7 +1224,7 @@ class Body {
       cwd: this.#target.workspace,
       model: this.#model,
     });
-    const timestamp = step.start_time ?? new Date().toISOString();
+    const timestamp = step.start_time ?? this.#now;
     this.#lines.put(line(TURN_CONTEXT, timestamp, payload), planned, { fresh: true });
   }
 
@@ -1286,7 +1279,7 @@ class Body {
   }
 
   // The window chain and the history numbers are placeholders until the final pass.
-  #placeCompaction(step: Step, planned: PlannedLine): void {
+  #placeCompaction(step: Step, planned: PlannedLine, timestamp: string): void {
     const kept = extensionOf<CompactionExtension>(step)?.compacted;
     const history = this.#builder.history(step, this.#since);
     const summary = step.compaction?.summary ?? "";
@@ -1298,7 +1291,6 @@ class Body {
       const mark: Mark = unchanged
         ? KEPT
         : { fresh: false, sampledFrom: this.#lastItem, rebuilt: keptEntriesOf(kept.payload) };
-      const timestamp = step.start_time ?? step.end_time ?? kept.line.timestamp;
       this.#lines.put(line(COMPACTED, timestamp, payload), planned, mark);
       return;
     }
@@ -1310,7 +1302,6 @@ class Body {
       window_id: v7(),
       compaction_response_id: this.#builder.id("resp", step),
     });
-    const timestamp = step.start_time ?? step.end_time ?? new Date().toISOString();
     this.#lines.put(line(COMPACTED, timestamp, payload), planned, {
       fresh: true,
       sampledFrom: this.#lastItem,
@@ -1363,7 +1354,7 @@ export async function writeSeed(
 // launcher's own profile, which holds the record. The last pass, on the document the drops leave, resolves the model
 // the turn contexts and usage records carry, none when the document writes neither, and the kept name of each
 // segment.
-function admitted(document: SessionDocument, profile: Profile): Admission {
+function admitted(document: SessionDocument, profile: Profile, now: string): Admission {
   const passes: Admission[] = [];
   const under = profile.provider === undefined ? "" : ` under the provider ${profile.provider}`;
   const noRecord =
@@ -1372,7 +1363,7 @@ function admitted(document: SessionDocument, profile: Profile): Admission {
         "Codex compacting through the provider's own route there, which no fenced run measures (remote-compaction)"
       : undefined;
   const refusal = refusalOf(HARNESS_NAME, document.trajectory, (reduced) => {
-    const pass = admission(reduced, document.blobs);
+    const pass = admission(reduced, document.blobs, now);
     passes.push(pass);
 
     return noRecord === undefined
@@ -1397,7 +1388,8 @@ function admitted(document: SessionDocument, profile: Profile): Admission {
  * and names no model for it
  */
 export function admit(document: SessionDocument, profile: Profile): void {
-  admitted(document, profile);
+  // An instant of its own: nothing is rendered against it here.
+  admitted(document, profile, new Date().toISOString());
 }
 
 /** Where a settings event is moved to: the target workspace, the provider the thread resumes under, and the model as settled. */
@@ -1560,18 +1552,25 @@ export async function write(
   profile: Profile,
   target: SessionTarget,
 ): Promise<SessionFiles> {
-  const { model, names } = admitted(document, profile);
+  // One instant for every line with no time of its own, the admission's and the rendering's alike, so what the
+  // admission held the document to is what the file reads back.
+  const now = new Date().toISOString();
+  const { model, names } = admitted(document, profile, now);
   const trajectory = rootTrajectory(document.trajectory);
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
   const id = threadIdOf(trajectory.trajectory_id);
-  const startTime =
-    trajectory.trajectory.start_time ?? trajectory.steps[0]?.start_time ?? new Date().toISOString();
   const segments = keptSegments(kept).map((segment, k) => ({
     header: segment.header,
     name: names[k],
   }));
   const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
+  const [firstStep] = trajectory.steps;
+  const startTime = trajectoryStart(
+    trajectory.trajectory,
+    firstStep === undefined ? undefined : projected(firstStep, plan.byStep[0] ?? [], now).step,
+    now,
+  );
   const lines = new Lines();
   const laid = laidFiles(
     { profile, trajectory, target, id, startTime },
@@ -1606,6 +1605,7 @@ export async function write(
     builder: new ItemBuilder(profile, document.blobs, { id, steps: trajectory.steps, context }),
     model,
     threadId: id,
+    now,
   });
   for (const [index, step] of trajectory.steps.entries()) body.place(step, index);
 

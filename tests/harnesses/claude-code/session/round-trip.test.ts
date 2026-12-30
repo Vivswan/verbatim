@@ -455,7 +455,7 @@ test("a call no part names is laid after the content and reads back with its mar
       start_time: "2026-03-04T10:00:10Z",
       end_time: "2026-03-04T10:00:12Z",
       model: { name: "example-model" },
-      stop_reason: "tool_use",
+      stop_reason: "tools",
       metrics: { input_tokens: 10, output_tokens: 3, response_id: "msg_f004" },
       ...(content === undefined ? {} : { content }),
       actions: calls,
@@ -510,7 +510,7 @@ test("a part appended after a read, a call added to a read response, and edited 
       return {
         ...step,
         model: { name: "edited-model" },
-        stop_reason: "end_turn",
+        stop_reason: "tools",
         metrics: { ...step.metrics, input_tokens: 999, output_tokens: 77 },
         content: [
           ...(step.content ?? []),
@@ -543,7 +543,7 @@ test("a part appended after a read, a call added to a read response, and edited 
     const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
     const back = (await readSession(written.paths[0] ?? "")).trajectory.trajectories[0];
     const agent = back?.steps[6];
-    expect(agent).toMatchObject({ model: { name: "edited-model" }, stop_reason: "end_turn" });
+    expect(agent).toMatchObject({ model: { name: "edited-model" }, stop_reason: "tools" });
     expect(agent?.metrics).toMatchObject({ input_tokens: 999, output_tokens: 77 });
     expect(agent?.content?.map((part) => part.type)).toEqual(["text", "action", "text", "action"]);
     expect(agent?.actions?.map((action) => action.action_id)).toEqual(["toolu_001", "toolu_added"]);
@@ -2037,5 +2037,96 @@ test("a call added to the forked home's rerun response keeps the rerun as the ca
     expect(parent?.type === "assistant" ? parent.message.content[0]?.id : undefined).toBe(
       "toolu_added",
     );
+  });
+});
+
+// The row spells a stop reason with the Messages API's word (harness/end-state.ts): an API word given as the ATIF
+// word would read back as the table's, and `completed` on a response with calls as `tools` (a response with calls
+// stopped to call tools, whatever word the row holds), so each goes by its path naming that word; the table's word
+// stands, `tools` on a response without calls included (its row says tool_use, which reads as tools).
+test("an API stop word given as the ATIF word, or completed on a response with calls, is refused naming what it would read back as, and the table's word stands", () => {
+  const document = fixture();
+  const root = document.trajectory.trajectories[0];
+  const steps = root?.steps ?? [];
+  const answer = steps.findIndex((step) => step.source === "agent" && step.actions === undefined);
+  const calling = steps.findIndex((step) => step.source === "agent" && step.actions !== undefined);
+  if (root === undefined || answer < 0 || calling < 0) {
+    throw new Error("the fixture lacks a response with calls or one without");
+  }
+
+  const respelled = (at: number, stop: string): SessionDocument => ({
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: document.trajectory.trajectories.map((entry) =>
+        entry === root
+          ? {
+              ...entry,
+              steps: entry.steps.map((step, index) =>
+                index === at ? { ...step, stop_reason: stop } : step,
+              ),
+            }
+          : entry,
+      ),
+    },
+  });
+  const fields = (at: number, stop: string) =>
+    unsupportedFields(respelled(at, stop).trajectory, WORKSPACE, respelled(at, stop).blobs)
+      .filter((field) => field.path.endsWith("stop_reason"))
+      .map((field) => [field.path, field.why]);
+  const readsBack = (word: string) =>
+    `would read back as ${JSON.stringify(word)}: the row spells it with the API's word, which reads as that (the end-state table)`;
+
+  expect(fields(answer, "end_turn")).toEqual([
+    [`steps[${answer}].stop_reason`, readsBack("completed")],
+  ]);
+  expect(fields(calling, "end_turn")).toEqual([
+    [`steps[${calling}].stop_reason`, readsBack("tools")],
+  ]);
+  expect(fields(calling, "completed")).toEqual([
+    [`steps[${calling}].stop_reason`, readsBack("tools")],
+  ]);
+  expect(fields(answer, "completed")).toEqual([]);
+  expect(fields(calling, "tools")).toEqual([]);
+  expect(fields(answer, "tools")).toEqual([]);
+  expect(fields(answer, "pause_turn")).toEqual([]);
+});
+
+// The rule every harness shares: a response with calls stopped to call tools, whatever word its row holds, so a
+// row holding end_turn beside a tool_use block reads as `tools`; unchanged, the row writes back with its own word
+// (the table's word is a fresh or changed row's), so the file comes back byte for byte.
+test("a response row holding end_turn beside a tool_use block reads as tools, and unchanged writes back as read", async () => {
+  const callRow = (row: Row): boolean =>
+    row.type === "assistant" &&
+    Array.isArray(row.message.content) &&
+    row.message.content.some((block) => block.type === "tool_use");
+  const rows = (await rowsOf<Row>(FULL_SESSION)).map(
+    (row): Row =>
+      callRow(row) && row.type === "assistant"
+        ? { ...row, message: { ...row.message, stop_reason: "end_turn" } }
+        : row,
+  );
+  expect(rows.filter(callRow).length).toBeGreaterThan(0);
+  await withScratch(async (home) => {
+    const given = await fullHomeWith(join(home, "given"), "main", rows);
+    const read = await readSession(given);
+    const calling = (read.trajectory.trajectories[0]?.steps ?? []).filter(
+      (step) => step.source === "agent" && step.actions !== undefined,
+    );
+    expect(calling.length).toBeGreaterThan(0);
+    expect(calling.map((step) => step.stop_reason)).toEqual(calling.map(() => "tools"));
+    expect(unsupportedFields(read.trajectory, WORKSPACE, read.blobs)).toEqual([]);
+    const written = await writeChecked(read, profile(), {
+      home: join(home, "written"),
+      workspace: WORKSPACE,
+    });
+    const back = await rowsOf<Row>(written.paths[0] ?? "");
+    const words = back
+      .filter(callRow)
+      .map((row) => (row.type === "assistant" ? row.message.stop_reason : undefined));
+    expect(words).toEqual(words.map(() => "end_turn"));
+    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(given, "utf8"));
+    const reread = await readSession(written.paths[0] ?? "");
+    expect(withoutNamespace(reread.trajectory)).toEqual(withoutNamespace(read.trajectory));
   });
 });

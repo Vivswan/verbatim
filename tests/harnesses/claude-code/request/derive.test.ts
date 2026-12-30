@@ -1755,7 +1755,7 @@ function afterTaskCall(after: number): SessionDocument {
         })),
       ],
       actions: [call],
-      stop_reason: "tool_use",
+      stop_reason: "tools",
       metrics: { input_tokens: 100, output_tokens: 10 },
     },
     agentStep("Done."),

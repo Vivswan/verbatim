@@ -443,7 +443,7 @@ const CROSS_LINE_RULES: readonly CrossLineRule[] = [
       records[0].meta.manifest.trajectories = [entry, entry];
     },
     control: (records) => {
-      records[0].meta.manifest.trajectories[0].trajectory = { status: "running" };
+      records[0].meta.manifest.trajectories[0].trajectory = { status: "completed" };
     },
   },
   {

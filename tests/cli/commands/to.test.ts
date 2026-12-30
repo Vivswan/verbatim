@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
-import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
+import type { Action, AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
@@ -148,7 +148,8 @@ test("a missing --home or --atif is a usage refusal with exit 2", async () => {
 
 // What a codex rollout carries of a document, which the round trip must hand back whole; only what the store
 // mints or owns is set aside: every extension, the ids, the trajectory's end (the last line's time), the agent's
-// name and version (the harness's), a step's model it fills from the agent's, a response id it mints.
+// name and version (the harness's), a step's model it fills from the agent's, a response id it mints, and a call's
+// times, which its lines carry (the step's where the document names none).
 function contentOf(document: AtifTrajectory): unknown {
   const bare = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(bare);
@@ -159,6 +160,11 @@ function contentOf(document: AtifTrajectory): unknown {
         .filter(([key]) => key !== "extensions")
         .map(([key, item]) => [key, bare(item)]),
     );
+  };
+  const timeless = (action: Action): Omit<Action, "start_time" | "end_time"> => {
+    const { start_time: _start, end_time: _end, ...rest } = action;
+
+    return rest;
   };
   const root = rootTrajectory(document);
   const { agent, start_time } = root.trajectory;
@@ -174,7 +180,7 @@ function contentOf(document: AtifTrajectory): unknown {
         start_time: step.start_time,
         end_time: step.end_time,
         content: step.content,
-        actions: step.actions,
+        actions: step.actions?.map(timeless),
         stop_reason: step.stop_reason,
         compaction: step.compaction,
         metrics:
@@ -189,11 +195,11 @@ test(
   "a field the store cannot carry refuses by path, every one at once, exit 1, nothing written; --drop-unsupported drops exactly those, lists each once, exits 0, and the session reads back as the document minus them",
   async () => {
     const home = join(fx.work, "home-codex");
-    // The file derived its status from the last stop reason; with that stop reason refused, the derivation moves, so
-    // the status goes too. The rollup equals its derivation either way and passes.
-    const unsupported = ["status", "steps[1].stop_reason"];
+    // The two paths the store names for LONG: a failing call's error, which no rollout field holds, and its flag,
+    // which the output text does not carry.
+    const unsupported = ["steps[4].actions[0].error", "steps[4].actions[0].errored"];
 
-    const refused = await verbatim("to", CODEX, "--atif", fx.atif("fresh"), "--home", home);
+    const refused = await verbatim("to", CODEX, "--atif", fx.atif("long"), "--home", home);
     expect(refused.code).toBe(1);
     expect(refused.stdout).toBe("");
     expect(refused.stderr).toMatch(
@@ -209,7 +215,7 @@ test(
       "to",
       CODEX,
       "--atif",
-      fx.atif("fresh"),
+      fx.atif("long"),
       "--home",
       home,
       "--drop-unsupported",
@@ -225,7 +231,7 @@ test(
 
     const back = await verbatim("from", "codex", "--home", home);
     expect(back.code).toBe(0);
-    const given = (await readAtifFile(fx.atif("fresh"))).document;
+    const given = (await readAtifFile(fx.atif("long"))).document;
     expect(contentOf(parseAtifV2(back.stdout).document)).toEqual(
       contentOf(withoutFields(given, unsupported)),
     );
@@ -297,14 +303,17 @@ test("a write that fails after the drop still lists every dropped path before th
     "to",
     CODEX,
     "--atif",
-    fx.atif("fresh"),
+    fx.atif("long"),
     "--home",
     home,
     "--drop-unsupported",
   );
 
   expect(outcome.code).toBe(2);
-  expect(droppedPaths(outcome.stderr).toSorted()).toEqual(["status", "steps[1].stop_reason"]);
+  expect(droppedPaths(outcome.stderr).toSorted()).toEqual([
+    "steps[4].actions[0].error",
+    "steps[4].actions[0].errored",
+  ]);
   expect(outcome.stderr.trimEnd().split("\n").at(-1)).toMatch(/^verbatim to: (?!dropped )/);
   expect(outcome.stdout).toBe("");
 });

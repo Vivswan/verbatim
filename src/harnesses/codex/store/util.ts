@@ -16,7 +16,7 @@ import {
   type ExtensionRecord,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
-import { parseTimestamp } from "../../../atif/document/util.ts";
+import { instantOf, parseTimestamp } from "../../../atif/document/util.ts";
 import { isMissing, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { encodable, type SessionDocument } from "../../contract/records.ts";
@@ -317,6 +317,25 @@ export function rolloutStamp(
     date: iso.slice(0, STAMP_DATE_LENGTH),
     clock: iso.slice(STAMP_DATE_LENGTH + 1, STAMP_LENGTH),
   };
+}
+
+/**
+ * The earliest start Codex resumes, in milliseconds since the epoch: it reads a thread's start back in milliseconds
+ * and takes a count before 2020 as seconds (`epoch_millis_to_datetime` in its state crate), so the smallest count
+ * whose thousandfold its calendar still holds (measured: 1969-09-26T12:49:58.772Z resumes, one millisecond earlier
+ * fails).
+ */
+export const EARLIEST_RESUMED_START_MS = -8334601228;
+
+/** Whether Codex could have stamped `text` on a rollout line: the file name spells its UTC day (rolloutStamp) and resume reads it back (EARLIEST_RESUMED_START_MS on). */
+export function stampedByCodex(text: string): boolean {
+  const instant = instantOf(text);
+
+  return (
+    instant !== undefined &&
+    instant >= EARLIEST_RESUMED_START_MS &&
+    rolloutStamp(text) !== undefined
+  );
 }
 
 // Codex parses the stamp as a calendar time (rollout_file_name.rs) and lists no file named otherwise: the

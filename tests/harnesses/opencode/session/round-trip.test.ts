@@ -223,7 +223,7 @@ test("a call no part names takes a part row after the content and reads back wit
       actions: calls,
       metrics: { input_tokens: 530, output_tokens: 4 },
       end_time: "2026-02-01T08:00:06.000Z",
-      stop_reason: "tool-calls",
+      stop_reason: "tools",
     };
 
     return {
@@ -892,6 +892,40 @@ test("a row whose usage reads as none comes back as read, and a step read from i
         `steps[${index}].metrics`,
       ]);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// An unchanged row keeps its finish and what the store bound to the response: a finish of stop beside tool parts
+// reads as `tools`, as tool-calls does, so the row writes back as read, its raw finish and bound fields with it.
+test("to(from(s)) of a row whose finish says stop beside its tool parts writes the row back as read", async () => {
+  const root = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-stop-"));
+  const source = join(root, "source");
+  const target = join(root, "target");
+  try {
+    const rows = withRows((row) =>
+      row.id === A1
+        ? {
+            ...row,
+            data: {
+              ...dataOf(row),
+              finish: "stop",
+              rawFinish: "end_turn",
+              credentialID: "cred_keep",
+              native: { tag: "keep-me" },
+            },
+          }
+        : row,
+    );
+    const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
+    const document = await read(locate(source));
+    expect(document.trajectory.trajectories[0]?.steps[1]?.stop_reason).toBe("tools");
+
+    const files = await write(document, PROFILE, { home: target, workspace: WORKSPACE });
+    expect(tableRows(files.paths[0] ?? "", "session_message", "seq")).toEqual(
+      tableRows(sourceDb, "session_message", "seq"),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

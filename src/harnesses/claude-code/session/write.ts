@@ -26,6 +26,7 @@ import {
   type SessionFiles,
   type SessionTarget,
 } from "../../contract/records.ts";
+import { rowStopReasonOf, stopReasonOf } from "../harness/end-state.ts";
 import {
   type ApiRequestRow,
   ASSISTANT_ROW_FIELDS,
@@ -479,6 +480,18 @@ function responseIdOf(step: Step): string {
   return step.metrics?.response_id ?? `${RESPONSE_PREFIX}${randomUUID()}`;
 }
 
+// The word a kept row writes for the step's stop reason: its own while it reads back as the step's (an unchanged
+// row writes as read, `end_turn` beside a tool_use block included), else the table's; null where the step names none.
+function rowStopWordOf(step: Step, message: JsonObject): string | null {
+  if (step.stop_reason === undefined) return null;
+
+  const kept = typeof message.stop_reason === "string" ? message.stop_reason : undefined;
+  const call = (step.actions?.length ?? 0) > 0;
+  if (kept !== undefined && stopReasonOf(kept, call) === step.stop_reason) return kept;
+
+  return rowStopReasonOf(step.stop_reason);
+}
+
 function restoredResponseRow(
   step: Step,
   row: StoreRow,
@@ -492,7 +505,7 @@ function restoredResponseRow(
     ...message,
     id,
     model,
-    stop_reason: step.stop_reason ?? null,
+    stop_reason: rowStopWordOf(step, message),
     usage: usageOf(step, message.usage),
   };
 
@@ -518,7 +531,7 @@ function responseMessage(
     id,
     model: modelOf(step, context),
     content: [block],
-    stop_reason: step.stop_reason ?? null,
+    stop_reason: step.stop_reason === undefined ? null : rowStopReasonOf(step.stop_reason),
     usage: anthropic.renderUsage({
       input_tokens: metrics?.input_tokens ?? 0,
       output_tokens: metrics?.output_tokens ?? 0,

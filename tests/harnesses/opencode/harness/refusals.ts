@@ -134,7 +134,7 @@ export function reasonedDocument(before: readonly ContentPart[]): AtifTrajectory
             source: "agent",
             start_time: "2026-01-02T10:00:01.000Z",
             content: [...before, row, { type: "text", text: "Two." }],
-            stop_reason: "stop",
+            stop_reason: "completed",
             metrics: { input_tokens: 100, output_tokens: 10 },
           },
         ],

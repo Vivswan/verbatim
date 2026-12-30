@@ -24,6 +24,7 @@ import {
   refuseWhole,
 } from "../../contract/records.ts";
 import { BASE_INSTRUCTIONS, blockEligible, blockKind } from "../harness/blocks.ts";
+import { spellingOf } from "../harness/end-state.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -47,6 +48,7 @@ import {
   mediaTypeCarried,
   pairKeyOf,
   searchOutputReading,
+  stampedByCodex,
 } from "../store/util.ts";
 import {
   type Assignments,
@@ -100,6 +102,7 @@ import {
   NO_FAILURE_MARK,
   NO_FIELD,
   NO_ITEM,
+  NO_LAST_STATUS,
   NO_OUTPUT_FORM,
   NO_PART_RECORD,
   NO_SUMMARY,
@@ -112,6 +115,7 @@ import {
   PART_RECORD_ITEM,
   RECORD_FAULT,
   RECORD_KIND,
+  RECORD_LINE_UNSTAMPED,
   REPEATED_ITEM,
   REPEATED_MARKER,
   RESPONSE_ONLY,
@@ -119,6 +123,7 @@ import {
   type Read,
   SEARCH_OUTPUT_UNPAIRED,
   START_ON_LINE,
+  STOP_ON_RESPONSE,
   SURPLUS_METADATA,
   TYPED_URI_IMAGE,
   UNSPELLED,
@@ -234,12 +239,31 @@ function heldStepRecord(
   }
 
   const record = extensionOf<StepExtension | CompactionExtension>(own);
-  const fault = record === undefined ? undefined : recordKindFault(own, record);
+  const fault =
+    record === undefined
+      ? undefined
+      : (recordKindFault(own, record) ??
+        (unstampedLine(record) ? RECORD_LINE_UNSTAMPED : undefined));
   if (fault === undefined) return own;
 
   refuseField(out, [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE], fault);
 
   return unrecorded(own);
+}
+
+// Whether a step's record keeps a line Codex could not have stamped (stampedByCodex): its compacted line, or its
+// items' lines and its usage line. The writer lays a kept line at its own timestamp, and the thread's start can be
+// one, so a record with such a line is no reading of Codex's file and goes whole, its dependents with it.
+function unstampedLine(record: StepExtension | CompactionExtension): boolean {
+  const lines =
+    "compacted" in record
+      ? [record.compacted.line]
+      : [
+          ...record.items.map((kept) => kept.line),
+          ...(record.usage === undefined ? [] : [record.usage.line]),
+        ];
+
+  return lines.some((line) => !stampedByCodex(line.timestamp));
 }
 
 // A step as the rules read it: its own record held first (heldStepRecord), then its parts' and actions' records
@@ -276,6 +300,9 @@ export function heldStep(out: Out, given: Step, at: readonly FieldKey[]): Held {
         if (call === undefined || !isCallKind(call.type)) return CALL_INDEX;
         if (named.has(index)) return REPEATED_ITEM;
         if (output !== undefined && !outputPairs(call, output.item)) return OUTPUT_KIND;
+        if (output !== undefined && !stampedByCodex(output.line.timestamp)) {
+          return RECORD_LINE_UNSTAMPED;
+        }
 
         named.add(index);
 
@@ -790,7 +817,7 @@ export function checkLineTimes(
 // A checkpoint is one compacted line: the summary (checkpointWhole holds the step to one), and nothing the step
 // carries beside it; its times are judged with every other step's (checkTimes).
 function checkCheckpoint(out: Out, step: Step, at: readonly FieldKey[]): void {
-  for (const key of ["content", "actions", "metrics"] as const) {
+  for (const key of ["content", "actions", "metrics", "stop_reason"] as const) {
     if (step[key] !== undefined) refuseField(out, [...at, key], COMPACTED_ONLY);
   }
   if (step.model !== undefined) refuseField(out, [...at, "model"], RESPONSE_ONLY);
@@ -805,7 +832,8 @@ function checkCheckpoint(out: Out, step: Step, at: readonly FieldKey[]): void {
 }
 
 // A person's or the harness's step: a response alone writes a usage record, so only a response holds metrics
-// and a model, and only a response holds call items, whose markers go with the actions.
+// and a model, only a response holds call items, whose markers go with the actions, and only a response's last
+// item carries the status a stop reason is spelled with.
 function checkTurnStep(out: Out, step: Step, at: readonly FieldKey[]): void {
   if (step.actions !== undefined) {
     refuseField(out, [...at, "actions"], CALL_ONLY);
@@ -816,6 +844,25 @@ function checkTurnStep(out: Out, step: Step, at: readonly FieldKey[]): void {
   for (const key of ["model", "metrics"] as const) {
     if (step[key] !== undefined) refuseField(out, [...at, key], RESPONSE_ONLY);
   }
+  if (step.stop_reason !== undefined) refuseField(out, [...at, "stop_reason"], STOP_ON_RESPONSE);
+}
+
+/**
+ * A response's stop reason against the last item the step writes, judged on the step the other drops leave (the
+ * plan's last slot moves with them): refused where that item carries no status (a reasoning item), where no item
+ * status spells the word, and where the spelling would read back as another word (harness/end-state.ts).
+ */
+export function checkStopReason(out: Out, step: Step, at: readonly FieldKey[]): void {
+  if (step.source !== "agent" || step.stop_reason === undefined) return;
+
+  const last = planItems(step).items.at(-1);
+  if (last?.kind !== "message" && last?.kind !== "call") {
+    refuseField(out, [...at, "stop_reason"], NO_LAST_STATUS);
+    return;
+  }
+
+  const spelled = spellingOf(step.stop_reason, last.kind === "call");
+  if (spelled.refused !== undefined) refuseField(out, [...at, "stop_reason"], spelled.refused);
 }
 
 // A count the usage record spells as given: present, and no negative zero, which JSON spells as 0. The record

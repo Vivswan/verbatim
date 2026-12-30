@@ -4,6 +4,7 @@
 // its rows say.
 
 import { isDeepStrictEqual } from "node:util";
+import { FinishReason } from "@opencode/schema/llm";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { markedContent, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
@@ -53,15 +54,8 @@ export const SESSION_TITLE = "verbatim session";
 /** The reasons a compaction row may carry: the harness's own on overflow, and the API route's; the writer refuses any other word. */
 export const COMPACTION_REASONS = ["auto", "manual"] as const;
 
-/** The finish words an assistant message may carry; the harness refuses a message with any other on resume, and so does the writer. */
-export const MESSAGE_FINISHES = [
-  "stop",
-  "length",
-  "tool-calls",
-  "content-filter",
-  "error",
-  "unknown",
-] as const;
+/** The finish words an assistant message may carry, the pinned package's own tuple; the harness refuses a message with any other on resume, and so does the writer. */
+export const MESSAGE_FINISHES = FinishReason.literals;
 
 /** The tool states a call sits in before it ran to an end (2.6.7); a call read in one is written back in it. */
 export const UNFINISHED_STATES = ["streaming", "running"] as const;

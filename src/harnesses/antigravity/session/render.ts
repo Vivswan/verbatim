@@ -10,6 +10,7 @@ import type { Action, Step } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { textOf } from "../../../atif/document/util.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { enumNameOf } from "../harness/end-state.ts";
 import type {
   Conversation,
   GeneratorMetadata,
@@ -219,7 +220,8 @@ function plannerBuilt(step: Step): Built {
   if (calls.length > 0) body.tool_calls = calls;
   // agy stamps the provider's response id on the step's message id as well.
   if (step.metrics?.response_id !== undefined) body.message_id = step.metrics.response_id;
-  if (step.stop_reason !== undefined) body.stop_reason = step.stop_reason;
+  if (step.stop_reason !== undefined)
+    body.stop_reason = enumNameOf(step.stop_reason, calls.length > 0);
 
   return {
     type: STEP_TYPE.plannerResponse,

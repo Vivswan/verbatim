@@ -252,11 +252,13 @@ test("an unspelled scalar a line cannot stand without takes its holder on the fi
     compaction: { summary: UNSPELLED },
   }));
   await withHome(async (home) => {
-    // The call gone, the kept call item has nothing to express it and goes by its path too.
+    // The call gone, the kept call item has nothing to express it and goes by its path too, and the reasoning item
+    // left last carries no status for the step's `tools`.
     await runCase(join(home, "input"), input, [
       `steps[${call}].actions`,
       `steps[${call}].content[${marker}]`,
       `steps[${call}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
+      `steps[${call}].stop_reason`,
     ]);
     await runCase(join(home, "summary"), summary, [`steps[${compacted}]`]);
   });
@@ -2369,6 +2371,233 @@ test("a marked part object placed twice is judged at both positions on the one p
     await runCase(home, edited, [
       `steps[${response}].content[0].extensions`,
       `steps[${response}].content[1].extensions`,
+    ]);
+  });
+});
+
+// The thread's start is the first candidate for the first line's time that stands, in the writer's order (a call's
+// own time, the step's start, an end alone, a kept line's own, then the instant of the write): each candidate before
+// it that fails goes by its own field, all in one pass, and a field that merely spells the same instant stands.
+test("the start candidates before the one that stands go by their own fields in one pass: a call's start before the step's, a kept line's own before the write instant", async () => {
+  const early = "1960-01-01T00:00:00Z";
+  const firstStep = (step: Step): SessionDocument => ({
+    blobs: new Map(),
+    trajectory: {
+      meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+      sessions: [{ type: "session", session_id: "s", session: {} }],
+      trajectories: [
+        {
+          type: "trajectory",
+          trajectory_id: "00000000-0000-4000-8000-00000000000f",
+          session_id: "s",
+          trajectory: {
+            agent: { name: "codex", model: { name: "example-model", provider: "verbatim" } },
+          },
+          steps: [step],
+        },
+      ],
+      extensions: [],
+    },
+  });
+  const calling = (times: Partial<Pick<Step, "start_time" | "end_time">>): Step => ({
+    source: "agent",
+    ...times,
+    content: [{ type: "action", action_id: "call-1" }],
+    actions: [
+      {
+        action_id: "call-1",
+        name: "shell",
+        arguments: { command: "true" },
+        start_time: early,
+        end_time: early,
+        output: [{ type: "text", text: "" }],
+      },
+    ],
+  });
+  await withHome(async (home) => {
+    // The call's own start names the file; the end spelling the same instant stands on the output line.
+    await runCase(join(home, "twin-end"), firstStep(calling({ end_time: early })), [
+      "steps[0].actions[0].start_time",
+    ]);
+    // The call's start and then the step's start would each name it, so both go at once.
+    await runCase(
+      join(home, "twin-start"),
+      firstStep(calling({ start_time: early, end_time: early })),
+      ["steps[0].actions[0].start_time", "steps[0].start_time"],
+    );
+    // The call is named at its place on the document given: a call before it that goes whole (no marker names
+    // it) does not move the name.
+    const unmarked = { action_id: "call-0", name: "shell", arguments: { command: "true" } };
+    const shifted = calling({ end_time: early });
+    await runCase(
+      join(home, "shifted"),
+      firstStep({ ...shifted, actions: [unmarked, ...(shifted.actions ?? [])] }),
+      ["steps[0].actions[0]", "steps[0].actions[1].start_time"],
+    );
+  });
+
+  // A kept line's own timestamp is one Codex stamped, or the record is no reading of its file and goes in the
+  // record walk (its extensions whole, the record being their only member), its dependents with it; the start
+  // then falls to the step's own times: on a one-line step an end spelling the same instant goes too. The fixture's
+  // session record declares nothing the drops would move.
+  const far = "9999-12-31T23:59:59-02:00";
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
+  const [root] = textTurn.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+  const headerless: SessionDocument = {
+    ...textTurn,
+    trajectory: {
+      ...textTurn.trajectory,
+      trajectories: [{ ...root, trajectory: omit(root.trajectory, ["start_time"]) }],
+    },
+  };
+  const keptFar = (step: Step): Step => {
+    const own = extensionOf<StepExtension>(step);
+    if (own === undefined) throw new Error("the fixture's first step keeps no record");
+
+    return {
+      ...without(without(step, "start_time"), "end_time"),
+      extensions: {
+        ...step.extensions,
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          ...own,
+          items: own.items.map((kept, index) =>
+            index === 0 ? { ...kept, line: { ...kept.line, timestamp: far } } : kept,
+          ),
+        } as unknown as JsonObject,
+      },
+    };
+  };
+  await withHome(async (home) => {
+    await runCase(join(home, "kept"), replacing(headerless, 0, keptFar), ["steps[0].extensions"]);
+    await runCase(
+      join(home, "kept-end"),
+      replacing(headerless, 0, (step) => ({ ...keptFar(step), end_time: far })),
+      ["steps[0].end_time", "steps[0].extensions"],
+    );
+  });
+
+  // The record goes with what depends on it, in the one pass: a call's record naming an item of the gone record,
+  // and, where a kept turn context held the step's line alone, the body the fresh step writes instead (a turn
+  // context needing the model, the kept provider, the emptied kept line).
+  const toolCalls = await readFixtureDocument("tool-calls.jsonl");
+  const callStep = stepsOf(toolCalls).find((step) => (step.actions?.length ?? 0) > 0);
+  if (callStep === undefined) throw new Error("the fixture has no call step");
+  const keptEarly = (step: Step): Step => {
+    const own = extensionOf<StepExtension>(step);
+    if (own === undefined) throw new Error("the step keeps no record");
+
+    return {
+      ...without(without(step, "start_time"), "end_time"),
+      actions: step.actions?.map((action) => omit(action, ["start_time"])),
+      extensions: {
+        ...step.extensions,
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          ...own,
+          items: own.items.map((kept, index) =>
+            index === 0 ? { ...kept, line: { ...kept.line, timestamp: early } } : kept,
+          ),
+        } as unknown as JsonObject,
+      },
+    };
+  };
+  const [callRoot] = toolCalls.trajectory.trajectories;
+  if (callRoot === undefined) throw new Error("the fixture has no trajectory");
+  const recordless: SessionDocument = {
+    ...toolCalls,
+    trajectory: {
+      ...toolCalls.trajectory,
+      extensions: [],
+      trajectories: [
+        {
+          ...callRoot,
+          trajectory: omit(callRoot.trajectory, ["start_time"]),
+          steps: [keptEarly(callStep)],
+        },
+      ],
+    },
+  };
+  const inTurn: SessionDocument = {
+    ...textTurn,
+    trajectory: {
+      ...textTurn.trajectory,
+      trajectories: [
+        {
+          ...root,
+          trajectory: omit(root.trajectory, ["start_time"]),
+          steps: [keptFar(root.steps[0] as Step)],
+        },
+      ],
+    },
+  };
+  // A leap second is a timestamp Codex could have stamped (the repository's parser reads it), so a kept line
+  // carrying one stands; a second call's record naming the kept call item a first call's record fell from (its
+  // output line unstamped) claims it unopposed, so the first record alone goes.
+  const leap = replacing(textTurn, 0, (step) => {
+    const own = extensionOf<StepExtension>(step);
+    if (own === undefined) throw new Error("the fixture's first step keeps no record");
+
+    return {
+      ...step,
+      extensions: {
+        ...step.extensions,
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          ...own,
+          items: own.items.map((kept, index) =>
+            index === 0
+              ? { ...kept, line: { ...kept.line, timestamp: "2026-01-01T23:59:60Z" } }
+              : kept,
+          ),
+        } as unknown as JsonObject,
+      },
+    };
+  });
+  const callAt = stepsOf(toolCalls).indexOf(callStep);
+  const reclaimed = replacing(toolCalls, callAt, (step) => {
+    const [first] = step.actions ?? [];
+    const own = first === undefined ? undefined : extensionOf<ActionExtension>(first);
+    if (first === undefined || own?.output === undefined)
+      throw new Error("the call keeps no output record");
+
+    const unstamped: Action = {
+      ...first,
+      extensions: {
+        ...first.extensions,
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          ...own,
+          output: { ...own.output, line: { ...own.output.line, timestamp: early } },
+        } as unknown as JsonObject,
+      },
+    };
+    const second: Action = {
+      action_id: "call-second",
+      name: first.name,
+      arguments: first.arguments,
+      output: [{ type: "text", text: "" }],
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: own.item } as unknown as JsonObject },
+    };
+
+    return {
+      ...step,
+      content: [...(step.content ?? []), { type: "action", action_id: "call-second" }],
+      actions: [unstamped, second],
+    };
+  });
+  await withHome(async (home) => {
+    await runCase(join(home, "leap"), leap, []);
+    await runCase(join(home, "reclaimed"), reclaimed, [`steps[${callAt}].actions[0].extensions`]);
+    // With the rollout record gone too, no end event settles the status, and the fresh call-ending response reads
+    // back `tools`, so the declared status goes with the derivation.
+    await runCase(join(home, "recordless"), recordless, [
+      "steps[0].extensions",
+      "steps[0].actions[0].extensions",
+      "status",
+    ]);
+    await runCase(join(home, "in-turn"), inTurn, [
+      "steps[0].extensions",
+      "agent.model",
+      "extensions[0].extension.data.rollout.meta.payload.model_provider",
+      "extensions[0].extension.data.rollout.lines[2]",
     ]);
   });
 });

@@ -53,6 +53,7 @@ import {
   type SessionTarget,
   storeSession,
 } from "../../contract/records.ts";
+import { spellingOf, stopReasonOf, withCalls } from "../harness/end-state.ts";
 import {
   attachmentBytes,
   attachmentPlacements,
@@ -236,6 +237,22 @@ function recordOf(owner: Extensible): JsonObject {
   const payload = verbatimExtension("step", owner);
 
   return payload?.record ?? {};
+}
+
+// The finish the step's stop reason spells as (harness/end-state.ts); none where the step names none.
+function finishOf(step: Step): string | undefined {
+  return step.stop_reason === undefined
+    ? undefined
+    : spellingOf(step.stop_reason, withCalls(step)).finish;
+}
+
+// Whether the finish a row recorded still reads as the step's stop reason on the response as it stands, so an
+// unchanged row keeps its finish and what the store bound to the response (a finish of stop beside tool parts
+// reads as `tools`, as tool-calls does).
+function recordedFinishStands(step: Step, recorded: unknown): recorded is string {
+  return (
+    typeof recorded === "string" && stopReasonOf(recorded, withCalls(step)) === step.stop_reason
+  );
 }
 
 function rawFinishOf(finish: string | undefined): string | undefined {
@@ -760,14 +777,16 @@ function usageData(step: Step, record: JsonObject): Record<string, unknown> {
   return { cost: step.metrics.cost_usd ?? 0, tokens: tokensOf(step) };
 }
 
-// Whether the response an assistant row recorded is the step's: the model the row writes, the finish, the error,
-// the usage, and the parts as read, so the keys the store binds to that response (ASSISTANT_BOUND) still describe it.
+// Whether the response an assistant row recorded is the step's: the model the row writes, the finish it writes
+// (`finish`), the error, the usage, and the parts as read, so the keys the store binds to that response
+// (ASSISTANT_BOUND) still describe it.
 function responseAsRead(
   step: Step,
   stored: JsonObject,
   model: JsonObject,
   errored: JsonObject | undefined,
   partsSame: boolean,
+  finish: string | undefined,
 ): boolean {
   const read = isJsonObject(stored.model) ? stored.model : {};
 
@@ -775,7 +794,7 @@ function responseAsRead(
     partsSame &&
     read.id === model.id &&
     read.providerID === model.providerID &&
-    stored.finish === step.stop_reason &&
+    stored.finish === finish &&
     errored === stored.error &&
     usageAsRead(step)
   );
@@ -795,8 +814,9 @@ function assistantData(
 ): { readonly data: Record<string, unknown>; readonly asRead: boolean } {
   const read = rowFields(record);
   const { time, content, finish: recorded, rawFinish, error } = read;
-  // A store finish: the walk refused any other word.
-  const finish = step.stop_reason;
+  // The row's own finish while it reads as the step's word, else the table's spelling of that word (the walk
+  // refused any other).
+  const finish = recordedFinishStands(step, recorded) ? recorded : finishOf(step);
   const raw = recorded === finish ? rawFinish : rawFinishOf(finish);
   const errored = errorData(step, error, where);
   const agent = step.agent_name ?? String(exemplar.agent ?? "");
@@ -804,7 +824,7 @@ function assistantData(
   const placements = partPlacements(step);
   const asRead =
     read.agent === agent &&
-    responseAsRead(step, read, model, errored, partsAsRead(record, placements, where));
+    responseAsRead(step, read, model, errored, partsAsRead(record, placements, where), finish);
   const fresh = {
     time: assistantTime(step, time, created),
     agent,

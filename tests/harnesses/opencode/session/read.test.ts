@@ -25,7 +25,7 @@ import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
+import { A1, buildStore, fixture, type RowsFixture, type SchemaFixture } from "../harness/store.ts";
 
 // Every test builds the fixture store and reads it, the first six through readFixture, so the file runs under the store cap.
 setDefaultTimeout(STORE_CAP);
@@ -138,7 +138,7 @@ test("an assistant message keeps its text, its tool calls as actions, and inclus
   try {
     const first = steps(document, ROOT)[1];
     expect(first?.agent_name).toBe("build");
-    expect(first?.stop_reason).toBe("tool-calls");
+    expect(first?.stop_reason).toBe("tools");
     expect(first?.model).toEqual({ name: "example-model", provider: "anthropic" });
     expect(first?.metrics).toEqual({
       input_tokens: 1200,
@@ -541,4 +541,29 @@ test("lay leaves a regular file named blobs beside the database where it is, sin
 
   expect(pick(home)).toBe(ROOT);
   expect(existsSync(join(dirname(databasePath(home)), "blobs"))).toBe(false);
+});
+
+// The rule every harness shares: a response with calls stopped to call tools, whatever word its row holds, so a
+// row whose finish says stop beside its tool parts reads as `tools`, as the row saying tool-calls does.
+test("an assistant row whose finish says stop beside its tool parts reads as tools", async () => {
+  const rows = fixture<RowsFixture>("session.json");
+  const respelled: RowsFixture = {
+    ...rows,
+    session_message: (rows.session_message ?? []).map((row) =>
+      row.id === A1
+        ? { ...row, data: { ...(row.data as JsonObject), finish: "stop", rawFinish: "end_turn" } }
+        : row,
+    ),
+  };
+  const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-read-stop-"));
+  try {
+    buildStore(home, fixture<SchemaFixture>("schema.json"), respelled);
+    const { trajectory } = await read(locate(home));
+    const first = steps(trajectory, ROOT)[1];
+
+    expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
+    expect(first?.stop_reason).toBe("tools");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

@@ -5,7 +5,7 @@
 
 import { relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { difference, omit } from "es-toolkit";
+import { difference, omit, pick } from "es-toolkit";
 import type { Blobs } from "../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import {
@@ -14,6 +14,9 @@ import {
   type ExtensionRecord,
   type Session,
   type SessionRecord,
+  type Step,
+  type Trajectory,
+  type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../atif/document/records.ts";
 import { compareTimestamps, isTimestamp, parseTimestamp } from "../../atif/document/util.ts";
@@ -92,8 +95,9 @@ export const OWN_HEADER = [
 
 /**
  * The header fields the ATIF layer fills from the steps on every file that declares none: a declared value equal
- * to that derivation says nothing a store lacks, so every writer passes it, and one that differs is refused, since
- * no store keeps a status or a rollup of its own and the next file would say the derivation instead.
+ * to what the next file would say passes, and one that differs is refused. For most stores that is the derivation,
+ * since they keep no status or rollup of their own; a store whose kept record settles a status (an end event) gives
+ * it to `refuseDerived` through its hook, and the declared value is held to that first.
  */
 export const DERIVED_HEADER = ["status", "final_metrics"] as const;
 
@@ -126,7 +130,7 @@ export const RECORD_KEYS: readonly FieldKey[] = [
 ];
 
 const DERIVED =
-  "the file derives it (a header's from its steps, a session's from the trajectories that name it), and this value differs from that derivation";
+  "the file derives it (a header's from its kept end state or its steps, a session's from the trajectories that name it), and this value differs from that derivation";
 
 const ENCODED_NUMBER =
   "a number no store's encoding gives back as given: not finite, a negative zero, or an integer past 2^53 - 1";
@@ -1147,6 +1151,21 @@ function refuseAbove(
 }
 
 /**
+ * What a store itself gives back of one trajectory's derived fields: `steps`, its steps as the written file reads
+ * them back (a dropped stop reason filled with the store's own, its lines' times), which every derivation then
+ * counts from; `header`, the fields its kept record settles or its writer chooses: a `start_time` the writer puts
+ * on the file, which the derivation counts from, and a status from an end event, which a declared value is held
+ * to before the derivation.
+ */
+export interface StoreView {
+  readonly steps?: readonly Step[];
+  readonly header?: Partial<Pick<Trajectory, (typeof DERIVED_HEADER)[number] | "start_time">>;
+}
+
+/** A store's view of each trajectory the document keeps, read once per trajectory; the default views the document as given. */
+export type StoreViewOf = (entry: TrajectoryWithSteps) => StoreView;
+
+/**
  * Name each derived field a record declares with a value other than the file would derive once the fields `out`
  * already names are dropped: a trajectory header's status and rollup (DERIVED_HEADER), a session record's times
  * and rollup (SESSION_DERIVED, from the trajectories that name the session). A drop that takes a stop reason or a
@@ -1154,33 +1173,62 @@ function refuseAbove(
  * refused whole is not looked at. A field named whole takes with it what the earlier rules named beneath it (a
  * leaf of its extensions, say), so nothing in `out` sits under another path.
  */
-export function refuseDerived(out: UnsupportedField[], document: AtifTrajectory): void {
+export function refuseDerived(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  viewOf: StoreViewOf = () => ({}),
+): void {
   const { document: kept, removed } = stripFields(
     document,
     out.map((field) => field.path),
   );
   // Each kept record's place on the document as given, the records dropped whole counted back in.
   const before = keysBeforeRemoval(removed);
-  const derived = derivedDocument(kept);
+  // The document as the file gives it back: each trajectory's steps and start as the store views them, so the
+  // session's start and every rollup count from what the file will hold.
+  const views = kept.trajectories.map((entry) => viewOf(entry));
+  const readBack = {
+    ...kept,
+    trajectories: kept.trajectories.map((entry, index) => ({
+      ...entry,
+      trajectory: { ...entry.trajectory, ...pick(views[index]?.header ?? {}, ["start_time"]) },
+      steps: views[index]?.steps ?? entry.steps,
+    })),
+  };
+  const derived = derivedDocument(readBack);
   for (const [index, entry] of kept.trajectories.entries()) {
     const [, given] = before([TRAJECTORIES, index]);
-    const at = trajectoryKeys(document, given as number);
-    const header = derived.trajectories[index]?.trajectory;
-    for (const key of DERIVED_HEADER) {
-      const declared = entry.trajectory[key];
-      if (declared !== undefined && !derivedAlike(declared, header?.[key])) {
-        refuseAbove(out, document, [...at, key], DERIVED);
-      }
-    }
+    const expected = { ...derived.trajectories[index]?.trajectory, ...views[index]?.header };
+    refuseDerivedFields(out, document, trajectoryKeys(document, given as number), {
+      declared: entry.trajectory,
+      expected,
+      keys: DERIVED_HEADER,
+    });
   }
   for (const [index, record] of kept.sessions.entries()) {
-    const at = [...before([SESSIONS, index]), SESSION];
-    const session = derived.sessions[index]?.session;
-    for (const key of SESSION_DERIVED) {
-      const declared = record.session[key];
-      if (declared !== undefined && !derivedAlike(declared, session?.[key])) {
-        refuseAbove(out, document, [...at, key], DERIVED);
-      }
+    refuseDerivedFields(out, document, [...before([SESSIONS, index]), SESSION], {
+      declared: record.session,
+      expected: derived.sessions[index]?.session ?? {},
+      keys: SESSION_DERIVED,
+    });
+  }
+}
+
+/** One record's derived fields: each `keys` member `declared` carries with another value than `expected` holds, named whole under `at`. */
+function refuseDerivedFields<K extends string>(
+  out: UnsupportedField[],
+  document: AtifTrajectory,
+  at: readonly FieldKey[],
+  record: {
+    readonly declared: Partial<Record<K, unknown>>;
+    readonly expected: Partial<Record<K, unknown>>;
+    readonly keys: readonly K[];
+  },
+): void {
+  for (const key of record.keys) {
+    const declared = record.declared[key];
+    if (declared !== undefined && !derivedAlike(declared, record.expected[key])) {
+      refuseAbove(out, document, [...at, key], DERIVED);
     }
   }
 }

@@ -11,6 +11,12 @@ import type { KeptNameFate } from "../store/util.ts";
 export const NO_FIELD = "no rollout line has a field for it";
 export const RESPONSE_ONLY =
   "the usage record is the only line that holds it, and only a response writes one";
+export const STOP_ON_RESPONSE =
+  "a response's last item alone carries a status; a person's or the harness's step writes no response";
+export const NO_LAST_STATUS =
+  "the last item the step writes carries no status (a reasoning item), so the stop reason would not come back";
+export const END_EVENT_ONLY =
+  "the last turn's end event alone carries the run's error, and the kept event lines give back none, or another";
 export const CALL_ONLY = "only a response holds a call item";
 export const COMPACTED_ONLY =
   "a compacted line holds the summary and the replacement history alone";
@@ -87,10 +93,6 @@ export const UNNAMEABLE_START =
 export const UNRESUMABLE_START =
   "Codex reads a thread's start back in milliseconds and takes a count before 2020 as seconds (epoch_millis_to_datetime in its state crate), so a start before 1969-09-26T12:49:58.772Z falls outside its calendar on resume and the thread fails to read";
 
-// The earliest start Codex resumes, in milliseconds since the epoch: the smallest count whose thousandfold its
-// calendar still holds (measured: 1969-09-26T12:49:58.772Z resumes, one millisecond earlier fails).
-export const EARLIEST_RESUMED_START_MS = -8334601228;
-
 // Why a retained rollout name goes by its path, by the fate the store gives it (keptNameFate in store/util.ts).
 export const KEPT_NAME_REASONS: Readonly<Record<Exclude<KeptNameFate["kind"], "kept">, string>> = {
   "off-grammar":
@@ -154,6 +156,8 @@ export const DUPLICATE_RESPONSE_ID =
   "a response id another record of the document carries; the rollout indexes its usage records by it";
 export const RECORD_FAULT =
   "the retained record is not one the reader wrote, so nothing of it can go back as read";
+export const RECORD_LINE_UNSTAMPED =
+  "the retained record keeps a line Codex could not have stamped (the rollout name spells its UTC day with four digits, and resume reads a start from 1969-09-26T12:49:58.772Z on), so it is no reading of Codex's own file and goes whole";
 export const PART_RECORD_ITEM =
   "a content part's record names the item the part came from or the block it is, and this one names neither";
 export const NO_PART_RECORD = "the reader keeps no record on an output part or an action marker";
@@ -173,7 +177,8 @@ export const TOKEN_USAGE_RECORD = "token_usage_record";
 
 /** What the rollout has a place for, per record kind; `extensions` means verbatim's namespace alone. */
 export const KEPT = {
-  trajectory: ["start_time", ...OWN_HEADER, ...DERIVED_HEADER, "agent", "extensions"],
+  trajectory: ["start_time", ...OWN_HEADER, ...DERIVED_HEADER, "error", "agent", "extensions"],
+  error: ["code", "message", "extensions"],
   agent: ["name", "version", "model", "system_instructions", "extensions"],
   agentModel: ["name", "provider", "extensions"],
   step: [
@@ -183,6 +188,7 @@ export const KEPT = {
     "content",
     "actions",
     "model",
+    "stop_reason",
     "metrics",
     "compaction",
     "extensions",

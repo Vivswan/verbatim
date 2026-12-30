@@ -120,7 +120,7 @@ export async function runCase(
 ): Promise<void> {
   // Two rules may name one path (a marker on a person's step that names no action); the refusal names it once.
   // A case that states its paths holds the expectation model to them too, so the model never drifts unseen.
-  const modeled = [...new Set(expectedUnsupported(edited))].toSorted();
+  const modeled = [...new Set(await expectedUnsupported(edited))].toSorted();
   const unsupported = stated === undefined ? modeled : [...new Set(stated)];
   if (stated !== undefined) expect(modeled).toEqual([...unsupported].toSorted());
   let document = edited;
