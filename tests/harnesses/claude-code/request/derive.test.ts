@@ -3,9 +3,10 @@
 // regenerated for the placement. A drift here is exactly the diff `request --check` would print.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { placementLayout } from "../../../../src/api/placement.ts";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
@@ -14,6 +15,7 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
+import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   type Block,
   COMPACT_BOUNDARY,
@@ -61,6 +63,7 @@ import {
   profile,
   rowsOf,
   SESSION_ID,
+  settingsPlacement,
   WORKSPACE,
   withScratch,
   writeChecked,
@@ -1409,7 +1412,7 @@ test("the compaction request leaves out the response after the last call's resul
 const PIECES = {
   environment: "# Environment\nPlatform: linux",
   model: "You are powered by the model named Sonnet 4.5. The exact model ID is claude-sonnet-4-5.",
-  deferred: "The following deferred tools are now available via ToolSearch.\nWebFetch",
+  deferred: "The following deferred tools are now available via ToolSearch.\nWebFetch\nWebSearch",
   agents: "Available agent types for the Agent tool:\n- Explore: searches the tree",
   skills: "The following skills are available for use with the Skill tool:\n\n- dataviz: Charts",
   budget: "<total_tokens>15000000 tokens left</total_tokens>",
@@ -2212,5 +2215,343 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
     const bare = deriveRequest(conversation(1), atMedium, turn, placement, {});
     expect(controlsSet(bare)).toEqual([CONTROL]);
     expect(bodyEffortOf(bare)).toBe("medium");
+  });
+});
+
+// Every request of a session in auto mode carries `safeguards` while the server review is on, which the derive
+// does not compose (GAPS `auto-mode-request`), so the rows that record the mode refuse the derive by name: a user
+// row's `permissionMode`, or the auto-mode note row with its `bypass` flag off (GAPS `permission-mode`); the live
+// path stays.
+test("a session whose rows record auto mode is refused naming safeguards, by a user row's permissionMode or an auto_mode row with bypass false; the same session under bypass derives", async () => {
+  await withScratch((scratch) => {
+    const { placement, fixturePlacement } = placementsUnder(scratch);
+    const turn = { type: "user", text: "Next." } as const;
+    const dir = join(scratch, "projects", projectSlug(WORKSPACE));
+    cpSync(dirname(FULL_SESSION), dir, { recursive: true });
+    const path = join(dir, `${SESSION_ID}.jsonl`);
+    const rows = rowsOf<StoreRow & { permissionMode?: string }>(FULL_SESSION);
+    const withMode = (mode: string): StoreRow[] =>
+      rows.map((row) =>
+        row.permissionMode === undefined ? row : { ...row, permissionMode: mode },
+      );
+
+    writeRows(path, withMode("auto"));
+    expect(() => derive(readSession(path), turn, fixturePlacement)).toThrow(/safeguards/);
+    writeRows(path, withMode("bypassPermissions"));
+    expect(() => derive(readSession(path), turn, fixturePlacement)).not.toThrow();
+
+    // The mode on a tool result's user row alone, which the reader retains on the result's action, refuses too.
+    const isResult = (row: StoreRow): boolean => {
+      const message = row.message as { content?: unknown } | undefined;
+
+      return (
+        Array.isArray(message?.content) &&
+        message.content.some((block) => (block as { type?: unknown }).type === "tool_result")
+      );
+    };
+    const result = withMode("bypassPermissions").findIndex(
+      (row) => row.type === "user" && isResult(row),
+    );
+    expect(result).toBeGreaterThan(-1);
+    writeRows(
+      path,
+      withMode("bypassPermissions").map((row, at) =>
+        at === result ? { ...row, permissionMode: "auto" } : row,
+      ),
+    );
+    expect(() => derive(readSession(path), turn, fixturePlacement)).toThrow(/safeguards/);
+
+    const noted = (bypass: boolean): SessionDocument =>
+      suiteDocument("note-doc", [
+        userStep("Read it."),
+        attachmentStep("a1", { type: "auto_mode", bypass }, PIECES.autoMode, "system"),
+        agentStep("Done."),
+      ]);
+    expect(() => derive(noted(false), turn, placement)).toThrow(/safeguards/);
+    expect(() => derive(noted(true), turn, placement)).not.toThrow();
+  });
+});
+
+// The settings tests share one placement: a config directory and a workspace under the scratch, the three settings
+// files the derive reads, a profile with a controlled system turn and an Agent tool (the fixture's tools carry none,
+// so one with the `effort` parameter joins them), and the full fixture session at xhigh for the stored-rows cases.
+interface SettingsLab {
+  readonly placement: Placement;
+  readonly fixturePlacement: Placement;
+  readonly files: {
+    readonly user: string;
+    readonly project: string;
+    readonly local: string;
+    readonly fixtureUser: string;
+  };
+  readonly set: (file: string, settings: JsonObject | undefined) => void;
+  readonly env: (variables: Record<string, string>) => JsonObject;
+  readonly at: (document: SessionDocument, where?: Placement) => Request;
+  readonly controls: (request: Request) => JsonValue[];
+  readonly toolNames: (request: Request) => string[];
+  readonly agentParameters: (request: Request) => string[];
+  readonly listing: (request: Request) => string;
+  readonly listed: (request: Request) => string | undefined;
+  readonly heading: string;
+  readonly stored: () => SessionDocument;
+  readonly profile: Profile;
+}
+
+function settingsLab(scratch: string): SettingsLab {
+  const { placement, files, set } = settingsPlacement(scratch);
+  const agentTool: JsonObject = {
+    name: "Agent",
+    description: "Launch a new agent.",
+    input_schema: {
+      type: "object",
+      properties: { prompt: { type: "string" }, effort: { type: "string" } },
+      required: ["prompt"],
+    },
+  };
+  const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date], CONTROL, COMPACT_CONTROL);
+  const controlled: Profile = {
+    ...base,
+    request: {
+      ...base.request,
+      turn: {
+        ...base.request.turn,
+        tools: [...(base.request.turn.tools as JsonObject[]), agentTool],
+      },
+    },
+  };
+  const turn = { type: "user", text: "Next." } as const;
+  const dir = join(scratch, "projects", projectSlug(WORKSPACE));
+  cpSync(dirname(FULL_SESSION), dir, { recursive: true });
+  const path = join(dir, `${SESSION_ID}.jsonl`);
+  writeRows(
+    path,
+    rowsOf<StoreRow>(FULL_SESSION).map((row) =>
+      row.type === "assistant" ? { ...row, perTurnEffort: "xhigh" } : row,
+    ),
+  );
+  const [heading] = PIECES.deferred.split("\n");
+
+  return {
+    placement,
+    fixturePlacement: { ...placement, home: scratch, workspace: WORKSPACE },
+    files: { ...files, fixtureUser: join(scratch, "settings.json") },
+    set,
+    env: (variables) => ({ env: variables }),
+    at: (document, where = placement) => deriveRequest(document, controlled, turn, where, {}),
+    controls: (request) =>
+      controlsOf(request).filter((control): control is JsonValue => control !== undefined),
+    toolNames: (request) =>
+      (anthropic.render(request).tools as JsonObject[]).map((tool) => String(tool.name)),
+    agentParameters: (request) => {
+      const agent = (anthropic.render(request).tools as JsonObject[]).find(
+        (tool) => tool.name === "Agent",
+      );
+
+      const schema = (agent?.input_schema ?? {}) as JsonObject;
+
+      return Object.keys((schema.properties ?? {}) as JsonObject);
+    },
+    listing: (request) => texts(request.messages?.at(-1))[0] ?? "",
+    // The names under the deferred heading, up to the next piece.
+    listed: (request) =>
+      (texts(request.messages?.at(-1))[0] ?? "").split(`${heading}\n`)[1]?.split("\n\n")[0],
+    heading: heading ?? "",
+    stored: () => readSession(path),
+    profile: controlled,
+  };
+}
+
+// Measured under claude-fable-5-1 (GAPS `settings-files`): the variable moved the body's control and the new turn's
+// over rows at xhigh and took the Agent tool's `effort` parameter away, a later file's variable won.
+test("the env effort variable sets the body's control and the new turn's over the session's own, takes the Agent tool's effort parameter, and the later file wins, user, project, local", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const lab = settingsLab(scratch);
+    const { files, set, env, at } = lab;
+    const unset = bodyEffortOf(at(foreign));
+    expect(unset).not.toBe("low");
+    expect(lab.agentParameters(at(foreign))).toContain("effort");
+
+    set(files.user, env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }));
+    const opening = at(foreign);
+    expect(bodyEffortOf(opening)).toBe("low");
+    expect(lab.controls(opening)).toEqual([{ effort: "low" }]);
+    expect(lab.agentParameters(opening)).not.toContain("effort");
+
+    expect(bodyEffortOf(at(lab.stored(), lab.fixturePlacement))).toBe("xhigh");
+    set(files.fixtureUser, env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }));
+    const overridden = at(lab.stored(), lab.fixturePlacement);
+    expect(bodyEffortOf(overridden)).toBe("low");
+    expect(lab.controls(overridden)).toEqual([{ effort: "xhigh" }, { effort: "low" }]);
+
+    set(files.project, env({ CLAUDE_CODE_EFFORT_LEVEL: "xhigh" }));
+    expect(bodyEffortOf(at(foreign))).toBe("xhigh");
+    set(files.local, env({ CLAUDE_CODE_EFFORT_LEVEL: "medium" }));
+    expect(bodyEffortOf(at(foreign))).toBe("medium");
+
+    set(files.local, env({ CLAUDE_CODE_EFFORT_LEVEL: "auto" }));
+    expect(() => at(foreign)).toThrow(files.local);
+    set(files.local, env({ CLAUDE_CODE_EFFORT_LEVEL: "max" }));
+    expect(() => at(foreign)).toThrow(files.local);
+  });
+});
+
+// Measured: a cap of low alone drew low on the body and the control, and low beside a variable of high drew low;
+// the cases no capture measured refuse by file.
+test("maxEffortLevel caps the variable and the default, clamps max, leaves a lower variable, and is no cap at max; a second file's cap, a stored turn above it, and a cap under modelSettings refuse", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const lab = settingsLab(scratch);
+    const { files, set, env, at } = lab;
+    const unset = bodyEffortOf(at(foreign));
+
+    set(files.user, { maxEffortLevel: "low" });
+    expect(bodyEffortOf(at(foreign))).toBe("low");
+    expect(lab.controls(at(foreign))).toEqual([{ effort: "low" }]);
+    set(files.user, { maxEffortLevel: "low", ...env({ CLAUDE_CODE_EFFORT_LEVEL: "high" }) });
+    expect(bodyEffortOf(at(foreign))).toBe("low");
+    set(files.user, { maxEffortLevel: "medium", ...env({ CLAUDE_CODE_EFFORT_LEVEL: "max" }) });
+    expect(bodyEffortOf(at(foreign))).toBe("medium");
+    set(files.user, { maxEffortLevel: "xhigh", ...env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }) });
+    expect(bodyEffortOf(at(foreign))).toBe("low");
+    set(files.user, { maxEffortLevel: "max" });
+    expect(bodyEffortOf(at(foreign))).toBe(unset);
+
+    set(files.user, { maxEffortLevel: "low" });
+    set(files.project, { maxEffortLevel: "medium" });
+    expect(() => at(foreign)).toThrow(files.project);
+    set(files.project, undefined);
+    set(files.user, { modelSettings: { "claude-fable-5-1": { maxEffortLevel: "low" } } });
+    expect(() => at(foreign)).toThrow(/modelSettings/);
+    set(files.fixtureUser, { maxEffortLevel: "low" });
+    expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(/xhigh/);
+  });
+});
+
+// The betas switch loads the deferred tools' schemas inline, which no profile keeps (measured), so it refuses by
+// the file a live run lays from the config directory into the sandbox's; `0` leaves the request as it was.
+test("the betas switch refuses naming the user settings file, the one the live placement lays under the sandbox home; off, it leaves the request as it was", async () => {
+  const foreign = foreignDocument();
+  await withScratch(async (scratch) => {
+    const lab = settingsLab(scratch);
+    const { files, set, env, at, placement } = lab;
+    const control = anthropic.render(at(foreign));
+
+    set(files.user, env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "true" }));
+    expect(() => at(foreign)).toThrow(files.user);
+    const laid = (await placementLayout(harness, placement))({
+      ...placement,
+      home: join(scratch, "sandbox"),
+    });
+    expect(laid).toContainEqual(
+      expect.objectContaining({
+        kind: "file",
+        root: "home",
+        path: "settings.json",
+        bytes: Buffer.from(JSON.stringify(env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "true" }))),
+      }),
+    );
+    set(files.user, env({ CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "0" }));
+    expect(anthropic.render(at(foreign))).toEqual(control);
+  });
+});
+
+// Measured under claude-fable-5-1, whose listing names no Task tool, at an opening: the todo switch listed the four
+// in name order, TodoWrite alone beside the tasks variable off, nothing for the tasks variable alone; the reminder's
+// text, a listing already naming the family, and the switch on a later turn or a compaction (whether the stored
+// listing gains the tools) are unmeasured and refuse.
+test("the todo switch lists the four Task tools in name order, or TodoWrite beside the tasks variable off, at an opening; a due reminder, a listing already naming the family, a later turn, and a compaction refuse by file", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const lab = settingsLab(scratch);
+    const { files, set, env, at, heading } = lab;
+
+    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
+    expect(lab.listing(at(foreign))).toContain(
+      `${heading}\nTaskCreate\nTaskGet\nTaskList\nTaskUpdate\nWebFetch`,
+    );
+    expect(() => at(conversation(9))).toThrow(/task reminder/);
+    set(files.fixtureUser, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
+    expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(/stored listing gains the tools/);
+    expect(() =>
+      deriveRequest(foreign, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
+    ).toThrow(/on a compaction/);
+    set(files.fixtureUser, undefined);
+    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1", CLAUDE_CODE_ENABLE_TASKS: "0" }));
+    expect(lab.listing(at(foreign))).toContain(`${heading}\nTodoWrite\nWebFetch`);
+    set(files.user, env({ CLAUDE_CODE_ENABLE_TASKS: "0" }));
+    expect(lab.listing(at(foreign))).toContain(`${heading}\nWebFetch\n`);
+    set(files.user, undefined);
+    expect(() => at(conversation(9))).not.toThrow();
+
+    // A profile whose listing already names the family: the tasks variable off refuses.
+    const listed = systemTurnsProfile(
+      [PIECES.environment, `${heading}\nTaskCreate\nTaskUpdate\nWebFetch`, PIECES.date],
+      CONTROL,
+    );
+    set(files.user, env({ CLAUDE_CODE_ENABLE_TASKS: "0" }));
+    expect(() =>
+      deriveRequest(foreign, listed, { type: "user", text: "Next." }, lab.placement, {}),
+    ).toThrow(files.user);
+  });
+});
+
+// Measured: a bare deny rule removed an inline tool from the tools (Read, which also took the CLAUDE.md reminder with
+// it, so that one refuses) and a deferred one from the listing (WebFetch), a command-specific pattern removed nothing;
+// the whole-tool forms, a denied ToolSearch (the MCP page: it loads the MCP tools upfront), a denied EndConversation
+// (the permissions page: exempt while another tool remains), a later turn, the compaction's request on one, an
+// effort setting on a compaction, and an emptied listing are unmeasured and refuse by file.
+test("a bare deny rule removes its tool from the tools and the listing, a command pattern leaves it; whole-tool forms, Read, ToolSearch, EndConversation, a later turn, a compaction, and an emptied listing refuse", async () => {
+  const foreign = foreignDocument();
+  await withScratch((scratch) => {
+    const lab = settingsLab(scratch);
+    const { files, set, env, at } = lab;
+    const control = at(foreign);
+    expect(lab.toolNames(control)).toContain("Bash");
+    expect(lab.listed(control)).toBe("WebFetch\nWebSearch");
+
+    set(files.project, { permissions: { deny: ["WebFetch", "Bash", "Bash(rm -rf *)"] } });
+    const denied = at(foreign);
+    expect(lab.toolNames(denied)).toEqual(lab.toolNames(control).filter((name) => name !== "Bash"));
+    expect(lab.listed(denied)).toBe("WebSearch");
+
+    for (const rule of ["Bash(*)", "Web*"]) {
+      set(files.project, { permissions: { deny: [rule] } });
+      expect(() => at(foreign)).toThrow(files.project);
+    }
+    set(files.project, { permissions: { deny: ["Read"] } });
+    expect(() => at(foreign)).toThrow(/Read, which took the instruction reminder/);
+    set(files.project, { permissions: { deny: ["ToolSearch"] } });
+    expect(() => at(foreign)).toThrow(/ToolSearch, whose removal loads the MCP tools upfront/);
+    set(files.project, { permissions: { deny: ["EndConversation"] } });
+    expect(() => at(foreign)).toThrow(/EndConversation, whose deny the permissions page exempts/);
+    set(files.project, undefined);
+    set(files.fixtureUser, { permissions: { deny: ["WebFetch"] } });
+    expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(files.fixtureUser);
+    for (const document of [lab.stored(), foreign]) {
+      expect(() =>
+        deriveRequest(document, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
+      ).toThrow(files.fixtureUser);
+    }
+
+    // Unmeasured too: the effort variable or its cap on a compaction's request, and rules that remove every deferred
+    // tool, judged after the task switch adds its tools (the profile's two denied leave the four, while a rule naming
+    // one of the four refuses).
+    for (const settings of [env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }), { maxEffortLevel: "low" }]) {
+      set(files.fixtureUser, settings);
+      expect(() =>
+        deriveRequest(foreign, lab.profile, { type: "compact" }, lab.fixturePlacement, {}),
+      ).toThrow(/unmeasured on a compaction's request/);
+    }
+    set(files.fixtureUser, undefined);
+    set(files.project, { permissions: { deny: ["WebSearch", "WebFetch"] } });
+    expect(() => at(foreign)).toThrow(/remove every deferred tool/);
+    set(files.project, { permissions: { deny: ["WebSearch"] } });
+    expect(lab.listed(at(foreign))).toBe("WebFetch");
+    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
+    set(files.project, { permissions: { deny: ["WebSearch", "WebFetch"] } });
+    expect(lab.listed(at(foreign))).toBe("TaskCreate\nTaskGet\nTaskList\nTaskUpdate");
+    set(files.project, { permissions: { deny: ["TaskCreate"] } });
+    expect(() => at(foreign)).toThrow(/a tool the task switch adds/);
   });
 });

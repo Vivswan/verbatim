@@ -7,14 +7,16 @@ import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
-import { fieldPath } from "../../contract/paths.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath } from "../../contract/paths.ts";
 import schema from "./record.schema.json" with { type: "json" };
 
-const INDEX = /^\d+$/;
-// The keywords whose fault names a property the instance path does not reach: one missing, one past the record.
+// The keywords whose fault names a property the instance path does not reach: one missing, one past the record, one
+// whose name is out of shape.
 const NAMED_KEYWORDS: Readonly<Record<string, string>> = {
   required: "missingProperty",
   additionalProperties: "additionalProperty",
+  propertyNames: "propertyName",
 };
 // The schema is compiled on the first fault asked for, definition by definition, so the CLI starts without it.
 let ajv: Ajv2020 | undefined;
@@ -31,18 +33,32 @@ function validatorOf(definition: string): ValidateFunction {
   return validate;
 }
 
-// The instance path as a field path reads: `entries[0].row.uuid`, with a missing property appended.
-function spelled(error: ErrorObject): string {
-  const keys = pointer
-    .parse(error.instancePath)
-    .map((key) => (INDEX.test(key) ? Number(key) : key));
+/**
+ * The field `error` names on `value`, in the field grammar: `entries[0].row.uuid`, with the property a keyword
+ * names appended. A segment of digits is an index only where the value holds an array there, so an object key of
+ * digits keeps its quotes.
+ */
+export function spelledField(error: ErrorObject, value: unknown): string {
+  const keys: FieldKey[] = [];
+  let current: unknown = value;
+  for (const segment of pointer.parse(error.instancePath)) {
+    if (Array.isArray(current)) {
+      keys.push(Number(segment));
+      current = current[Number(segment)];
+      continue;
+    }
+
+    keys.push(segment);
+    current = isJsonObject(current) ? current[segment] : undefined;
+  }
   const named = NAMED_KEYWORDS[error.keyword];
   const missing = named === undefined ? [] : [String(error.params[named])];
 
   return fieldPath(...keys, ...missing);
 }
 
-function said(error: ErrorObject): string {
+// What `error` says of its field, in the record grammar's words.
+function saidOf(error: ErrorObject): string {
   if (error.keyword === "required") return "a required property";
   if (error.keyword === "additionalProperties") return "not a field of the record";
   if (error.keyword === "false schema") return "not a field of the record here";
@@ -51,6 +67,13 @@ function said(error: ErrorObject): string {
     return `must be one of ${JSON.stringify(error.params.allowedValues)}`;
 
   return error.message ?? error.keyword;
+}
+
+/** The fault `error` reports on `value`: its field and what is said of it, or the saying alone at the root. */
+export function faultText(error: ErrorObject, value: unknown): string {
+  const field = spelledField(error, value);
+
+  return field === "" ? saidOf(error) : `${field}: ${saidOf(error)}`;
 }
 
 /**
@@ -64,7 +87,5 @@ export function faultOf(definition: string, value: unknown): string | undefined 
   const error = deepestError(validate.errors);
   if (error === undefined) throw new Error("the validator refused and named no error");
 
-  const field = spelled(error);
-
-  return field === "" ? said(error) : `${field}: ${said(error)}`;
+  return faultText(error, value);
 }

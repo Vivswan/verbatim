@@ -9,11 +9,15 @@
 // own where its rows carry one; the derive reads each off the profile's own body and copies no table of models. A
 // session this store wrote under the same model names the system blocks and tools of its last request, which stand
 // in for the clone's. Every message names the step it renders, the turn, or the block the harness puts in; the
-// reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for.
+// reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for. The
+// placement's settings files move the request where a capture measured them (the effort variable and its cap, the
+// task switches, the bare deny rules), and a setting whose effect no capture or profile holds refuses by file; a
+// session whose rows record auto mode is refused by name, since its requests carry the server review's `safeguards`
+// context while that review is on, which the derive cannot reproduce.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { difference, union } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
@@ -32,19 +36,27 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
-import { messageOf } from "../../../shared/error.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
-import { type Block, configFileOf, PROJECTS_DIR } from "../harness/records.ts";
+import { type Block, configFileOf, PROJECTS_DIR, SETTINGS_FILE } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
 import { responseRowTemplates } from "../session/write.ts";
 import { responseBlocks } from "../store/parts.ts";
-import { recordOf } from "../store/retained.ts";
+import { recordOf, recordOfAction } from "../store/retained.ts";
 import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
 import { instructionsText, memoryPath, memoryText, unwrapped, type Values } from "./blocks.ts";
+import {
+  cappedEffort,
+  exceedsCap,
+  isMaxEffort,
+  jsonFileOf,
+  type RequestSettings,
+  refusedBy,
+  requestSettings,
+} from "./settings.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
   type ComposedMessage,
@@ -108,6 +120,31 @@ const TURN_PIECE_KINDS: ReadonlySet<PieceKind> = new Set(["autoMode", "date"]);
 const TASK_OPENING = "The task tools haven't been used recently";
 const TASK_REMINDER_ROWS = 10;
 
+// The task tools the harness lists among the deferred tools once a settings file turns them on under a model that
+// has them off: the four names join the list in code-unit order (measured once under claude-fable-5-1).
+const TASK_TOOL_NAMES = ["TaskCreate", "TaskGet", "TaskList", "TaskUpdate"];
+
+// The marks of a session in auto mode (GAPS `permission-mode`): a user row's mode, and the note row's flag off.
+const AUTO_MODE = "auto";
+const AUTO_MODE_KIND = "auto_mode";
+
+// The tool whose schema loses its `effort` parameter under the effort variable, and that parameter.
+const AGENT_TOOL = "Agent";
+const EFFORT_PARAMETER = "effort";
+
+// The tools whose bare deny rule does more or less than remove the tool, so the derive refuses them (GAPS
+// `settings-files`): Read took the CLAUDE.md reminder with it in the one capture; ToolSearch's removal loads the MCP
+// tools upfront by the MCP page, the built-in listing unmeasured; EndConversation's deny is exempt while another
+// tool remains by the permissions page, unmeasured.
+const DENIED_UNMEASURED: Readonly<Record<string, string>> = {
+  Read: "which took the instruction reminder with it in the one capture",
+  ToolSearch: "whose removal loads the MCP tools upfront, the built-in listing unmeasured",
+  EndConversation: "whose deny the permissions page exempts while another tool remains, unmeasured",
+};
+
+// The one tool the todo switch lists when the tasks variable is off, in place of the four Task tools.
+const TODO_TOOL_NAMES = ["TodoWrite"];
+
 // The billing header's version suffix: a sha256 over this salt, which the 2.1.353 binary carries, three characters
 // of the conversation's first message, and the version, cut to three hex digits (GAPS `billing-suffix`).
 const BILLING_SALT = "59cf53e54c78";
@@ -131,6 +168,49 @@ type PieceKind = keyof typeof PIECE_OPENINGS | "head";
 interface SystemPiece {
   readonly kind: PieceKind;
   readonly text: string;
+}
+
+/** What a turn's items are composed from: the turn, the document and its main trajectory, the profile's bodies, the placement, and the settings read from it. */
+interface TurnInputs {
+  readonly turn: Turn;
+  readonly document: SessionDocument;
+  readonly trajectory: TrajectoryWithSteps;
+  readonly exemplars: LiveRequests;
+  readonly placement: Placement;
+  readonly settings: RequestSettings;
+}
+
+/** The profile's deferred-tools listing and what the settings make of it: the names the profile lists, the task tools a switch adds, and the listing as it goes out (the added joined in name order, a bare deny rule's tool gone). */
+interface DeferredListing {
+  readonly names: readonly string[];
+  readonly added: readonly string[];
+  readonly listing: readonly string[];
+}
+
+/** The effort the new turn runs at, for the body's own control, and the fallback for a turn whose rows carry none. */
+interface TurnEffort {
+  readonly body: string | undefined;
+  readonly fallback: JsonValue | undefined;
+}
+
+// A session in auto mode, by its rows: a user row's `permissionMode`, or the auto-mode note row with its `bypass`
+// flag off, among the rows retained on the steps and on their actions (a tool result's user row sits on its
+// action). Such a session's requests carry the server review's `safeguards` context while that review is on, which
+// the derive cannot reproduce (GAPS `auto-mode-request`).
+function recordsAutoMode(trajectory: TrajectoryWithSteps): boolean {
+  const rows = trajectory.steps.flatMap((step) =>
+    [recordOf(step), ...(step.actions ?? []).map(recordOfAction)].flatMap(
+      (record) => record?.entries.map(({ row }) => row) ?? [],
+    ),
+  );
+
+  return rows.some(
+    (row) =>
+      row.permissionMode === AUTO_MODE ||
+      (isJsonObject(row.attachment) &&
+        row.attachment.type === AUTO_MODE_KIND &&
+        row.attachment.bypass === false),
+  );
 }
 
 // A session the harness itself opened carries its attachment rows; one verbatim wrote has none, and the harness
@@ -334,27 +414,59 @@ function asBlocks(pieces: readonly SystemPiece[]): Block[] {
   return pieces.map((piece) => ({ type: TEXT, text: piece.text }));
 }
 
+// The deferred-tools piece with the listing the settings leave (its heading line, then the names); any other piece
+// as it is.
+function withListedTools(piece: SystemPiece, listing: readonly string[]): SystemPiece {
+  if (piece.kind !== "deferred") return piece;
+
+  const [heading] = piece.text.split("\n");
+
+  return { ...piece, text: [heading, ...listing].join("\n") };
+}
+
+// The deferred listing as the settings leave it, computed once per turn: the task tools a switch turns on join the
+// profile's names (then every name in code-unit order), and a bare deny rule's tool leaves.
+function deferredListingOf(
+  pieces: readonly SystemPiece[],
+  settings: RequestSettings,
+): DeferredListing {
+  const names = deferredNames(pieces);
+  let added: readonly string[] = [];
+  if (settings.todoTools !== undefined) {
+    added = settings.tasksOff === undefined ? TASK_TOOL_NAMES : TODO_TOOL_NAMES;
+  }
+  const merged = added.length === 0 ? names : union(names, added).sort();
+
+  return { names, added, listing: difference(merged, [...settings.denied.names]) };
+}
+
 // The order the harness writes a turn's reminder rows in: the context pieces when the session opens, the task
 // reminder when due, the token budget and the auto-mode note as the profile's system turn orders them (the note
 // first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task's place against the note is
 // unmeasured), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
 // first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. `task`
-// is the reminder's text when it is due, else nothing.
+// is the reminder's text when it is due, else nothing; `pieces` are the turn body's, read once per turn; `listing`
+// is the deferred listing as the settings leave it.
 function openingAttachments(
   situation: Situation,
   messages: readonly WireMessage[],
+  pieces: readonly SystemPiece[],
   placement: Placement,
   task: string | undefined,
+  listing: readonly string[],
 ): TurnAttachment[] {
   const [opening] = messages;
-  const pieces = openingPieces(messages);
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
   // The listings are read off the placement only for the context pieces an opening emits; a listing left empty
   // (every bundled skill a probe's, none in the placement) drops its piece, as the harness sends none.
-  const listed = (piece: SystemPiece): SystemPiece => ({
-    ...piece,
-    text: withAgentListing(withSkillListing(piece.text, placement), placement),
-  });
+  const listed = (piece: SystemPiece): SystemPiece => {
+    const tools = withListedTools(piece, listing);
+
+    return {
+      ...tools,
+      text: withAgentListing(withSkillListing(tools.text, placement), placement),
+    };
+  };
   const context =
     situation === "opening"
       ? pieces
@@ -407,26 +519,116 @@ function promptText(exemplars: LiveRequests, prompts: number): string {
   return prompts < MULTI_TURN ? block.text.replace(MULTI_TURN_NOTE, "") : block.text;
 }
 
+// The names the profile's deferred-tools piece lists, none where it has no such piece.
+function deferredNames(pieces: readonly SystemPiece[]): readonly string[] {
+  const piece = pieces.find((candidate) => candidate.kind === "deferred");
+
+  return piece === undefined ? [] : piece.text.split("\n").slice(1);
+}
+
+// The deny rules whose effect at this turn no capture measured refuse by file. Measured: a bare rule's tool leaves
+// the tools and the listing at an opening's user turn. Unmeasured: a later turn, where the stored listing stands
+// (the harness adds a withdrawal note to it, seen under auto alone), and a compaction's request; a denied Read,
+// ToolSearch, or EndConversation (`DENIED_UNMEASURED`); a rule naming a tool the task switch adds; and rules that
+// would empty the listing, whose heading alone no capture shows.
+function refuseDenyUnmeasured(
+  settings: RequestSettings,
+  later: boolean,
+  deferred: DeferredListing,
+): void {
+  const [denied] = settings.denied.rules;
+  if (denied === undefined) return;
+
+  if (later) {
+    throw new Error(
+      `${refusedBy(denied)} with a tool's name, unmeasured under bypass on a turn after the opening (the stored listing's withdrawal note) and on a compaction (GAPS settings-files); run with --live`,
+    );
+  }
+
+  for (const [tool, effect] of Object.entries(DENIED_UNMEASURED)) {
+    const rule = settings.denied.rules.find((setting) => setting.value === tool);
+    if (rule !== undefined) {
+      throw new Error(
+        `${refusedBy(rule)} with ${tool}, ${effect} (GAPS settings-files); run with --live`,
+      );
+    }
+  }
+
+  const addedRule = settings.denied.rules.find((rule) => deferred.added.includes(rule.value));
+  if (addedRule !== undefined) {
+    throw new Error(
+      `${refusedBy(addedRule)} with a tool the task switch adds, a pair no capture measured (GAPS settings-files); run with --live`,
+    );
+  }
+
+  if (deferred.names.length > 0 && deferred.listing.length === 0) {
+    throw new Error(
+      `${refusedBy(denied)} and the rules beside it remove every deferred tool, a listing of its heading alone no capture shows (GAPS settings-files); run with --live`,
+    );
+  }
+}
+
+// The switches and efforts whose effect at this turn no capture measured refuse by file. Measured: the task
+// switch's tools join the listing at an opening's user turn; the effort variable and its cap move a user turn's
+// body and control; the tasks variable off changes nothing under a string whose listing names no Task tool.
+// Unmeasured: the task switch on a later turn or a compaction, the variable or the cap on a compaction's request,
+// and the tasks variable off under a listing that names the family.
+function refuseSwitchesUnmeasured(
+  settings: RequestSettings,
+  later: boolean,
+  turn: Turn,
+  deferred: DeferredListing,
+): void {
+  if (settings.todoTools !== undefined && later) {
+    throw new Error(
+      `${refusedBy(settings.todoTools)}, unmeasured on a turn after the opening (whether the stored listing gains the tools) and on a compaction (GAPS settings-files); run with --live`,
+    );
+  }
+
+  const effort = settings.effort ?? settings.cap;
+  if (effort !== undefined && turn.type === "compact") {
+    throw new Error(
+      `${refusedBy(effort)}, unmeasured on a compaction's request (GAPS settings-files); run with --live`,
+    );
+  }
+
+  const listedTasks = deferred.names.some((name) => TASK_TOOL_NAMES.includes(name));
+  if (settings.tasksOff !== undefined && listedTasks) {
+    throw new Error(
+      `${refusedBy(settings.tasksOff)} under a profile whose listing names the Task tools, which the switch would replace in a way no capture measured (GAPS settings-files); run with --live`,
+    );
+  }
+}
+
+// The settings whose effect at this turn no capture measured refuse by file before anything is composed.
+function refuseUnmeasured(
+  settings: RequestSettings,
+  situation: Situation,
+  turn: Turn,
+  deferred: DeferredListing,
+): void {
+  const later = situation !== "opening" || turn.type === "compact";
+  refuseDenyUnmeasured(settings, later, deferred);
+  refuseSwitchesUnmeasured(settings, later, turn, deferred);
+}
+
 // The turn as the harness adds it: a user turn's text, and with it the reminders the situation calls for, the
 // listings recomputed for the placement; a compaction on a session the harness opens attaches the turn's own pieces
 // alone, the date and the auto-mode note where the model draws one (the e2e's written members), nothing on one it
 // wrote. The probe's turn body is read once here for every reader.
-function turnItemsOf(
-  turn: Turn,
-  document: SessionDocument,
-  trajectory: TrajectoryWithSteps,
-  exemplars: LiveRequests,
-  placement: Placement,
-  prompts: number,
-): TurnItems {
+function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
+  const { turn, document, trajectory, exemplars, placement, settings } = inputs;
   const situation = situationOf(trajectory);
   const messages = messagesOf(exemplars.turn);
+  const pieces = openingPieces(messages);
+  const deferred = deferredListingOf(pieces, settings);
+
+  refuseUnmeasured(settings, situation, turn, deferred);
+
   if (turn.type === "compact") {
     // The turn's own pieces alone, so no placement file is read for a turn that sends none of them.
     const own =
-      situation === "opening"
-        ? openingPieces(messages).filter((piece) => TURN_PIECE_KINDS.has(piece.kind))
-        : [];
+      situation === "opening" ? pieces.filter((piece) => TURN_PIECE_KINDS.has(piece.kind)) : [];
 
     return {
       kind: "compaction",
@@ -435,18 +637,26 @@ function turnItemsOf(
     };
   }
 
-  // The count is taken only where the probe drew a task reminder at all; with tasks on file the list follows the
-  // text (GAPS `task-list`).
+  // The count is taken where the probe drew a task reminder, and where a settings file turns the task tools on. In
+  // the second case the reminder fires with a text this profile never drew, so a due one is refused by that file.
   const text = taskReminderText(messages);
+  const todo = settings.todoTools;
+  const due =
+    (text !== undefined || todo !== undefined) && taskReminderDue(trajectory, document.blobs);
+  if (due && text === undefined && todo !== undefined) {
+    throw new Error(
+      `${refusedBy(todo)}, and the task reminder is due at this turn with a text the profile never drew (GAPS task-reminder); run with --live`,
+    );
+  }
+
+  // With tasks on file the list follows the reminder's text (GAPS `task-list`).
   const task =
-    text !== undefined && taskReminderDue(trajectory, document.blobs)
-      ? `${text}${taskList(replayTasks(trajectory))}`
-      : undefined;
+    due && text !== undefined ? `${text}${taskList(replayTasks(trajectory))}` : undefined;
 
   return {
     kind: "user",
     text: turn.text,
-    attachments: openingAttachments(situation, messages, placement, task),
+    attachments: openingAttachments(situation, messages, pieces, placement, task, deferred.listing),
   };
 }
 
@@ -680,17 +890,75 @@ function composedOrigins(
 
 function deviceId(placement: Placement): string {
   const { root, path } = configFileOf(placement);
-  const file = join(placement[root], path);
-  if (!existsSync(file)) return "";
+  const parsed = jsonFileOf(join(placement[root], path));
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    throw new Error(`${file} is not JSON: ${messageOf(error)}`);
+  return typeof parsed?.userID === "string" ? parsed.userID : "";
+}
+
+// The tools as the harness sends them under the settings: a bare deny rule's tool gone (measured on an inline
+// tool), and the Agent tool's `effort` parameter gone under the effort variable (every capture with the variable set
+// lacked it, every one without had it; nothing else in the tools moved).
+function toolsOf(tools: JsonValue | undefined, settings: RequestSettings): JsonValue | undefined {
+  if (!Array.isArray(tools)) return tools;
+
+  return tools.flatMap((tool) => {
+    if (!isJsonObject(tool)) return [tool];
+    if (typeof tool.name === "string" && settings.denied.names.has(tool.name)) return [];
+    if (
+      settings.effort === undefined ||
+      tool.name !== AGENT_TOOL ||
+      !isJsonObject(tool.input_schema)
+    ) {
+      return [tool];
+    }
+
+    const { [EFFORT_PARAMETER]: _effort, ...properties } = isJsonObject(
+      tool.input_schema.properties,
+    )
+      ? tool.input_schema.properties
+      : {};
+
+    return [{ ...tool, input_schema: { ...tool.input_schema, properties } }];
+  });
+}
+
+// The effort of the new turn: the settings' variable over the session's own (rows at xhigh beside a `low` variable
+// drew low on the body and the new turn, xhigh on the first turn's own control), the body's own where neither names
+// one; `maxEffortLevel` caps it, the default included (a cap of low alone drew low), and a stored turn above the
+// cap is refused, its control under a cap being unmeasured, as is `max`, the level no capture sent as given.
+function effectiveEffort(
+  settings: RequestSettings,
+  efforts: StepEfforts,
+  body: JsonObject,
+  control: JsonObject | undefined,
+): TurnEffort {
+  const requested = settings.effort?.value ?? sessionEffort(efforts);
+  const { cap } = settings;
+  if (cap === undefined) {
+    if (settings.effort !== undefined && isMaxEffort(settings.effort.value)) {
+      throw new Error(
+        `${refusedBy(settings.effort)} to ${settings.effort.value}, the level no capture sent as given (GAPS settings-files); run with --live`,
+      );
+    }
+
+    return { body: requested, fallback: requested ?? control?.effort };
   }
 
-  return isJsonObject(parsed) && typeof parsed.userID === "string" ? parsed.userID : "";
+  const above = efforts.find((stored) => stored !== undefined && exceedsCap(stored, cap));
+  if (above !== undefined) {
+    throw new Error(
+      `${refusedBy(cap)} to ${cap.value} under a stored turn at ${above}, whose control under a cap is unmeasured (GAPS settings-files); run with --live`,
+    );
+  }
+
+  const own = isJsonObject(body[CONTROL_KEY]) ? body[CONTROL_KEY].effort : undefined;
+  const bodyEffort = requested ?? (typeof own === "string" ? own : undefined);
+  const fallback = requested ?? (typeof control?.effort === "string" ? control.effort : undefined);
+
+  return {
+    body: bodyEffort === undefined ? undefined : cappedEffort(bodyEffort, cap),
+    fallback: fallback === undefined ? undefined : cappedEffort(fallback, cap),
+  };
 }
 
 function metadataOf(values: Values, sessionId: string): JsonObject {
@@ -712,12 +980,13 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   return [own, { before: `${PROJECTS_DIR}/`, text: projectSlug(resolve(value)), form: "slug" }];
 }
 
-/** What the harness reads under the homes for a request: the config directory's skills, agents, and memory file for the workspace, and the config file where the layout keeps it. */
+/** What the harness reads under the homes for a request: the config directory's skills, agents, memory file for the workspace, and user settings file, and the config file where the layout keeps it. */
 export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
     { root: "home", path: CONFIG_SKILLS_DIR },
     { root: "home", path: CONFIG_AGENTS_DIR },
     { root: "home", path: memoryPath(placement.workspace) },
+    { root: "home", path: SETTINGS_FILE },
     configFileOf(placement),
   ];
 }
@@ -725,12 +994,12 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
 /**
  * The request the harness would send next for `document`, at `turn`, placed in `placement`. `profile` arrives with
  * its slots filled by the profile module and was built under the model string the request names, so its turn body
- * carries the `model` the harness sends for that string (an alias, a context tag, or a capital rewritten), the
- * layout the derive composes in, and the per-turn control the harness puts where a turn's effort begins or changes; `slots` holds the
- * values the caller fixed; an image's bytes come from the document's blobs.
+ * carries the `model` the harness sends for that string, the layout the derive composes in, and the per-turn
+ * control; `slots` holds the values the caller fixed; an image's bytes come from the document's blobs.
  *
- * @throws {Error} the document has no main trajectory, the profile's compaction request ends in no prompt, or an
- *   image names a blob the document lacks
+ * @throws {Error} the document has no main trajectory, the profile's compaction request ends in no prompt, an image
+ *   names a blob the document lacks, the session's rows record auto mode, or a settings file in the placement is
+ *   out of the shape read or sets what no capture measured
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -740,6 +1009,19 @@ export function deriveRequest(
   _slots: SlotValues,
 ): Request {
   const main = rootTrajectory(document.trajectory);
+  if (recordsAutoMode(main)) {
+    throw new Error(
+      "the session ran in auto mode, whose requests carry the server review's safeguards context while that review is on, which the derive cannot reproduce (GAPS auto-mode-request); run with --live",
+    );
+  }
+
+  const settings = requestSettings(placement);
+  if (settings.betasOff !== undefined) {
+    throw new Error(
+      `${refusedBy(settings.betasOff)}, which loads the deferred tools' schemas the profile does not keep (GAPS settings-files); run with --live`,
+    );
+  }
+
   const index = requestIndexOf(main);
   const exemplars = profile.request;
   const body =
@@ -750,30 +1032,33 @@ export function deriveRequest(
     entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
   };
   const layout: Layout = layoutOf(exemplars.turn);
+  const inputs: TurnInputs = { turn, document, trajectory: main, exemplars, placement, settings };
   const composition = composeMessages(main, document.blobs, layout, (history) =>
-    turnItemsOf(turn, document, main, exemplars, placement, history.prompts),
+    turnItemsOf(inputs, history.prompts),
   );
   const control = turnControlOf(body);
   const efforts = stepEffortsOf(main, profile, document.blobs);
-  const effort = sessionEffort(efforts);
+  const effort = effectiveEffort(settings, efforts, body, control);
   const messages = withTurnControls(
     withTurnBreakpoint(composition.messages, turn),
     control,
     main,
     efforts,
-    effort ?? control?.effort,
+    effort.fallback,
   );
-  // The body's own control follows the session's effort as the launcher's `--effort` sets it (a session at xhigh
-  // under the fence's high drew xhigh there); the clone's stands where the session has none.
+  // The body's own control follows the new turn's effort (a session at xhigh under the fence's high drew xhigh
+  // there); the clone's stands where neither the session nor a settings file names one.
   const own: JsonObject =
-    isJsonObject(body[CONTROL_KEY]) && effort !== undefined
-      ? { [CONTROL_KEY]: { ...body[CONTROL_KEY], effort } }
+    isJsonObject(body[CONTROL_KEY]) && effort.body !== undefined
+      ? { [CONTROL_KEY]: { ...body[CONTROL_KEY], effort: effort.body } }
       : {};
   const shaped: JsonObject = { ...body, ...own, ...ownShape(index, body, model) };
   const system = withBillingSuffix(shaped.system, composition.firstText);
+  const tools = toolsOf(shaped.tools, settings);
   const wire: JsonObject = {
     ...shaped,
     ...(system === undefined ? {} : { system }),
+    ...(tools === undefined ? {} : { tools }),
     model,
     metadata: metadataOf(values, sessionIdOf(main.trajectory_id)),
     messages: messages.map(asSent),

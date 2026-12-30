@@ -28,6 +28,9 @@ export const DEFAULT_CONFIG_DIR = ".claude";
 /** The config file whose `userID` is the request's `device_id`. */
 export const CONFIG_FILE = ".claude.json";
 
+/** The user settings file under the config directory, the one settings file a request reads outside the workspace. */
+export const SETTINGS_FILE = "settings.json";
+
 /** The directory under the config dir that holds one folder per workspace. */
 export const PROJECTS_DIR = "projects";
 

@@ -7,9 +7,11 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { uniqBy } from "es-toolkit";
 import type { Placement } from "../../contract/records.ts";
 import { probe } from "../launch/probe.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
+import { isSetWord } from "./settings.ts";
 
 /** The personal skills directory under the config directory. */
 export const CONFIG_SKILLS_DIR = "skills";
@@ -23,7 +25,6 @@ const DISABLE_MODEL_INVOCATION = "disable-model-invocation";
 const WHEN_TO_USE = "when_to_use";
 const WHEN_TO_USE_JOINER = " - ";
 const PATHS = "paths";
-const SET_WORDS = new Set(["true", "yes", "on", "1"]);
 // A paths glob that matches everything leaves the skill listed; any other hides it until a matching file is touched.
 const MATCH_ALL_GLOBS = new Set(["*", "**"]);
 const GLOB_TAIL = "/**";
@@ -90,11 +91,12 @@ function isConditional(paths: unknown): boolean {
   });
 }
 
-// The page's boolean forms; YAML 1.2, which the parser speaks, reads only true and false as booleans.
+// The page's boolean forms; YAML 1.2, which the parser speaks, reads only true and false as booleans, and the
+// string forms are the harness's on-words.
 function isSet(value: unknown): boolean {
   if (value === true || value === 1) return true;
 
-  return typeof value === "string" && SET_WORDS.has(value.toLowerCase());
+  return typeof value === "string" && isSetWord(value);
 }
 
 /**
@@ -148,17 +150,13 @@ function skillsIn(root: string): Skill[] {
 
 /** The skills the placement holds as the harness lists them: the config directory's, then the workspace's, each root by name with letter case aside, a name listed once under its first root. */
 export function placementSkills(placement: Placement): Skill[] {
-  const seen = new Set<string>();
-
-  return [
-    ...skillsIn(join(placement.home, CONFIG_SKILLS_DIR)),
-    ...skillsIn(join(placement.tree, WORKSPACE_SKILLS_DIR)),
-  ].filter((skill) => {
-    if (seen.has(skill.name)) return false;
-    seen.add(skill.name);
-
-    return true;
-  });
+  return uniqBy(
+    [
+      ...skillsIn(join(placement.home, CONFIG_SKILLS_DIR)),
+      ...skillsIn(join(placement.tree, WORKSPACE_SKILLS_DIR)),
+    ],
+    (skill) => skill.name,
+  );
 }
 
 // The listing shows angle brackets as entities, then cuts the text at the cap with an ellipsis as its last character.

@@ -2,10 +2,10 @@
 // removed however the test ends.
 
 import { expect } from "bun:test";
-import { copyFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { sessionOf } from "../../../../src/api/atif.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
@@ -31,6 +31,7 @@ import {
   slotValues,
 } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { contentViolationsOf, violationsOf } from "../store/invariants.ts";
 
@@ -199,4 +200,40 @@ export function derivedSession(home: string, rows: readonly StoreRow[]): string 
 /** The sidechain transcript among the paths a write returned. */
 export function sidechainPathOf(paths: readonly string[]): string {
   return paths.find((path) => /subagents\/agent-[^/]+\.jsonl$/.test(path)) ?? "";
+}
+
+/** A placement under a scratch directory with the three settings files the request reads, and a writer for any of them. */
+export interface SettingsPlacement {
+  readonly placement: Placement;
+
+  /** The user file under the config directory, the project and local files under the workspace's `.claude`. */
+  readonly files: { readonly user: string; readonly project: string; readonly local: string };
+
+  /** Writes `settings` to `file` as JSON, a string as it is, or removes the file for nothing. */
+  readonly set: (file: string, settings: JsonObject | string | undefined) => void;
+}
+
+/** The settings placement under `scratch`: a config directory and a workspace of its own, nothing in them yet. */
+export function settingsPlacement(scratch: string): SettingsPlacement {
+  const home = join(scratch, "cfg");
+  const workspace = join(scratch, "work");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+
+  return {
+    placement: { home, osHome: scratch, workspace, tree: workspace },
+    files: {
+      user: join(home, "settings.json"),
+      project: join(workspace, ".claude", "settings.json"),
+      local: join(workspace, ".claude", "settings.local.json"),
+    },
+    set: (file, settings) => {
+      if (settings === undefined) {
+        rmSync(file, { force: true });
+        return;
+      }
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, typeof settings === "string" ? settings : JSON.stringify(settings));
+    },
+  };
 }

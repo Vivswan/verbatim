@@ -7,6 +7,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { differenceBy, uniqBy } from "es-toolkit";
 import type { Placement } from "../../contract/records.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 
@@ -76,17 +77,13 @@ function agentsIn(root: string): Agent[] {
 
 /** The agents the placement holds as the harness lists them: the workspace's, then the config directory's, a name listed once under its first root. */
 export function placementAgents(placement: Placement): Agent[] {
-  const seen = new Set<string>();
-
-  return [
-    ...agentsIn(join(placement.tree, WORKSPACE_AGENTS_DIR)),
-    ...agentsIn(join(placement.home, CONFIG_AGENTS_DIR)),
-  ].filter((agent) => {
-    if (seen.has(agent.name)) return false;
-    seen.add(agent.name);
-
-    return true;
-  });
+  return uniqBy(
+    [
+      ...agentsIn(join(placement.tree, WORKSPACE_AGENTS_DIR)),
+      ...agentsIn(join(placement.home, CONFIG_AGENTS_DIR)),
+    ],
+    (agent) => agent.name,
+  );
 }
 
 // An entry runs from its dash to the next entry's: a description over several lines stays with its agent.
@@ -116,8 +113,7 @@ export function withAgentListing(text: string, placement: Placement): string {
   const section = count === -1 ? lines : lines.slice(0, count);
   const rest = count === -1 ? [] : lines.slice(count);
   const own = placementAgents(placement);
-  const names = new Set(own.map((agent) => agent.name));
-  const bundled = entriesOf(section).filter((agent) => !names.has(agent.name));
+  const bundled = differenceBy(entriesOf(section), own, (agent) => agent.name);
   const entries = [...own, ...bundled].sort((a, b) => a.name.localeCompare(b.name));
 
   return `${text.slice(0, start)}${HEADER}${[...entries.map((agent) => agent.line), ...rest].join("\n")}`;
