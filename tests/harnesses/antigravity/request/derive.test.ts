@@ -2008,7 +2008,7 @@ test("a generation's step copied past a checkpoint, and one whose result lost it
     expect(compactsFirst(recordless)).toBe(true);
     expect(compactsFirst(await rereadOf(recordless, "recordless"))).toBe(true);
   });
-}, 20_000);
+});
 
 // The reader refuses a store whose generator row is not agy's protobuf and the walk a header record holding one
 // (`side-tables`), so the derive, which runs no walk, meets one only on a document edited after the read.
