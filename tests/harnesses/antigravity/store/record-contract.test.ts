@@ -170,7 +170,7 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     const workspace = join(dir, "workspace");
     mkdirSync(home, { recursive: true });
     mkdirSync(workspace, { recursive: true });
-    const placement = { home, osHome: home, workspace };
+    const placement = { home, osHome: home, workspace, tree: workspace };
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(fixture, document, placement);
     const derived = deriveRequest(

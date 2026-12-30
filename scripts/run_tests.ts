@@ -24,7 +24,24 @@ const LAUNCHER_MARK = "VERBATIM_TEST_LAUNCHER";
 const TIER_MARK = "VERBATIM_TEST_TIER";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
-const UNIT_TOOLS = ["node", "git", "sh", "ip", "unshare", "bwrap", "docker", "podman"];
+// The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, mountpoint, umount, and
+// rmdir through the same PATH, so a host that can mount shows it in the unit tier.
+const UNIT_TOOLS = [
+  "node",
+  "git",
+  "sh",
+  "ip",
+  "unshare",
+  "bwrap",
+  "docker",
+  "podman",
+  "mkdir",
+  "mount",
+  "dirname",
+  "mountpoint",
+  "umount",
+  "rmdir",
+];
 const HOME_PREFIX = "verbatim-test-home-";
 const HOME_NAME = new RegExp(`^${HOME_PREFIX}([1-9]\\d*)-[A-Za-z0-9]{6}$`);
 const GROUP_FLAG = "--group";

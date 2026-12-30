@@ -1,6 +1,6 @@
 // `to`: a trajectory in, the harness's own session out, written into a home laid out so the harness's resume finds
-// it. The workspace the session claims is the one given, else the trajectory's cwd, else the process's. A field the
-// harness's store cannot carry is refused by path, every one at once, before anything is written; `dropUnsupported`
+// it. The workspace the session claims is the trajectory's recorded cwd, else the one given, else the process's. A
+// field the harness's store cannot carry is refused by path, every one at once, before anything is written; `dropUnsupported`
 // drops exactly those fields through the drop every write shares and writes the session, each dropped path in the
 // result. The plug-in knows nothing of the flag: it refuses, and the contract's `writeSession` drops, the one rule
 // `request` writes by too.
@@ -52,15 +52,15 @@ export interface ToResult {
 
 /**
  * The workspace the written session claims, and the one a store judges the document against under `to` and under
- * `request` alike: the caller's as spelled, else the trajectory's first environment's cwd as recorded, else the
- * process's. A writer that holds the recorded cwd against the claimed one compares the spellings, so neither is
- * resolved here, and one argument reaches the writer the same under both commands.
+ * `request` alike: the trajectory's first environment's cwd as recorded (an empty one records nothing), else the
+ * caller's, else the process's. A recording names the cwd the session had, so it is kept whatever directory the
+ * caller names; the caller's directory is where a request's files come from, and the claim only when nothing was
+ * recorded. Nothing is resolved here: `to` passes the caller's spelling on, and `request` resolves it as its tree.
  */
 export function workspaceOf(given: string | undefined, document: AtifTrajectory): Workspace {
-  if (given !== undefined) return { path: given, source: "given" };
-
   const cwd = rootTrajectory(document).trajectory.environments?.[0]?.cwd;
-  if (cwd !== undefined) return { path: cwd, source: "trajectory" };
+  if (cwd !== undefined && cwd !== "") return { path: cwd, source: "trajectory" };
+  if (given !== undefined) return { path: given, source: "given" };
 
   return { path: process.cwd(), source: "process" };
 }

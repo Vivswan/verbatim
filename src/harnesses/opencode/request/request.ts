@@ -31,7 +31,13 @@ import {
 import { within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import {
+  claimedPath,
+  type HomePath,
+  type Placement,
+  type SessionDocument,
+  type Turn,
+} from "../../contract/records.ts";
 import {
   attachmentBytes,
   CONTEXT_LIMIT,
@@ -414,7 +420,7 @@ function skillOf(root: string, file: string): Skill | undefined {
  */
 function skillRoots(placement: Placement): string[] {
   const home = resolve(placement.osHome);
-  const far = ancestorsOf(placement.workspace).reverse();
+  const far = ancestorsOf(placement.tree).reverse();
   const compatibility = [CLAUDE_DIR, AGENTS_DIR].flatMap((tree) =>
     [join(home, tree), ...far.map((dir) => join(dir, tree))].map((dir) =>
       join(dir, COMPATIBILITY_SKILLS),
@@ -492,7 +498,7 @@ function instructionFiles(
   placement: Placement,
 ): { readonly path: string; readonly text: string }[] {
   const home = resolve(placement.osHome);
-  const workspace = resolve(placement.workspace);
+  const workspace = resolve(placement.tree);
   const stop = within(home, workspace) ? home : projectRootOf(workspace);
   const candidates = [
     GLOBAL_INSTRUCTIONS.map((name) => join(home, name)),
@@ -504,7 +510,7 @@ function instructionFiles(
       const text = instructionText(path);
       if (text === undefined) continue;
 
-      files.push({ path, text });
+      files.push({ path: claimedPath(placement, path), text });
       break;
     }
   }
@@ -520,9 +526,11 @@ function renderInstructions(placement: Placement): string {
 
 /** The injected block kinds, each regenerated from the placement by its rule: the skill listing, then the instruction files. */
 function fillInjected(text: string, placement: Placement): string {
+  // The date line is looked for after the skills block, where it stands: a filled slot before it (the cwd) may spell
+  // the prefix itself.
   const open = text.indexOf(SKILLS_OPEN);
   const close = text.indexOf(SKILLS_CLOSE);
-  const date = text.indexOf(DATE_PREFIX);
+  const date = close < 0 ? -1 : text.indexOf(DATE_PREFIX, close);
   if (open < 0 || close < open || date < close) return text;
 
   const listingEnd = close + SKILLS_CLOSE.length;

@@ -34,7 +34,7 @@ A settled harness from `resolveHarness` is what the operations that run or read 
 | `verbatim from <harness> --home H --out run.atif.jsonl`                | a session in a harness home | ATIF, its blobs in a `blobs/` directory beside it, or one `.atif.tar.zst` with `--tar` |
 | `verbatim request <harness> --atif run.atif.jsonl --turn "..." --live` | ATIF and a turn             | the next request, as JSON                                                              |
 
-`request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--os-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is the session's cwd.
+`request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--os-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files when it can.
 
 `--os-home` and `--workspace` default to new temp directories, so a real home enters a request only when named: `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --os-home ~ --live`.
 
@@ -42,7 +42,7 @@ A settled harness from `resolveHarness` is what the operations that run or read 
 
 `verbatim to <harness> --atif run.atif.jsonl --home H --drop-unsupported` drops exactly those fields, writes the session, and lists each dropped path on stderr. Each harness's `atif-fields` row in [GAPS.md](GAPS.md) names what it cannot carry, and its `cross-harness` row counts what it drops of each other harness's fixture session on the way through ATIF.
 
-`request --drop-unsupported` derives from exactly the document `to` would write for the same line (the store judging it against the workspace given, else the trajectory's, else the process's), and `--live` and `--check` write that session; the library's `to` and `request` results carry those fields as `dropped`.
+`request --drop-unsupported` derives from exactly the document `to` would write for the same line (the store judging it against the trajectory's recorded cwd, else the workspace given, else the process's), and `--live` and `--check` write that session, claiming the recorded cwd where the fence shows the workspace there (below); the library's `to` and `request` results carry those fields as `dropped`.
 
 Hand-written example, shortened:
 
@@ -100,7 +100,11 @@ verbatim request claude-code --atif run.atif.jsonl --turn "continue" --live
 
 A real one carries the whole system prompt and every tool as the harness sends them.
 
-`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first that works here, else none with a notice). The binary is the installed one, or a version named whose profile the cache already holds, fetched for the run.
+`--live` runs the harness binary against the recorder under the fence `--isolate` picks (`auto` takes the first whose control passes here, else none with a notice). The binary is the installed one, or a version named whose profile the cache already holds, fetched for the run.
+
+A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then prefers a fence passing that placement control too.
+
+Where no fence can, the run stays in the sandbox's own tree and says so, and a store that holds the recorded cwd against the session's refuses or drops it, as for any session written for another tree.
 
 `request --as` renders a provider's shape instead (`wire`, `anthropic`, `openai-responses`, or `openai-chat`); the wire is the provider's body as sent.
 

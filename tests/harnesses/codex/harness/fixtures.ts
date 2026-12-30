@@ -66,6 +66,7 @@ export const PLACEMENT = {
   home: "/home/example/.codex",
   osHome: "/home/example",
   workspace: WORKSPACE,
+  tree: WORKSPACE,
 };
 // The derivation's slots are the caller's: the date the fixtures were recorded on, and one model, so the
 // comparison is over what the document gives the request (the trajectory's own model fallback is pinned in

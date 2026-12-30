@@ -153,3 +153,30 @@ test("a harness home laid apart keeps its own files when the OS home's default t
   await shared[Symbol.asyncDispose]();
   expect(tmp.leftovers()).toEqual([]);
 });
+
+// A run that claims a path has the plug-in told that path, so a file derived from it (a memory file under its slug)
+// is laid for the cwd the harness will have, while the workspace's own files land in the tree under the root, which
+// the fence shows at the claim; nothing is made at the claim on this host.
+test("a claimed workspace: the plug-in is told the claim, the files land in the tree under the root, the paths say both, and the claim is untouched here", async () => {
+  using tmp = tmpdirScope("verbatim-home-test-");
+  const claim = join(tmp.path, "claimed", "project");
+  const told: string[] = [];
+  {
+    await using home = await makeHome(
+      "default",
+      configDirUnder,
+      (placement) => {
+        told.push(placement.workspace, placement.tree);
+        return FILES;
+      },
+      claim,
+    );
+
+    expect(home.workspace).toBe(claim);
+    expect(home.tree).toBe(join(home.root, "workspace"));
+    expect(told).toEqual([claim, home.tree]);
+    expect(readFileSync(join(home.tree, "AGENTS.md"), "utf8")).toBe("Keep answers short.\n");
+    expect(existsSync(claim)).toBe(false);
+  }
+  expect(tmp.leftovers()).toEqual([]);
+});

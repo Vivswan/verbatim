@@ -3,7 +3,7 @@
 // the request it would send.
 // The reference grammar is here too, because the profile file name is a printed reference.
 
-import { resolve } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Blobs } from "../../atif/document/blobs.ts";
 import {
@@ -27,6 +27,7 @@ import type {
 } from "../../profile/store/records.ts";
 import type { DialectName, Request } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
+import { within } from "../../shared/fs.ts";
 import { isJsonObject, type JsonObject, withoutKeys } from "../../shared/json.ts";
 import {
   atOrUnder,
@@ -263,14 +264,45 @@ export interface SessionTarget {
  * `~/...` paths). A harness whose default store hangs from `HOME` has one directory under both names; neither ever
  * stands in for the other.
  */
-export interface Placement extends SessionTarget {
+export interface Roots extends SessionTarget {
   readonly osHome: string;
 }
 
+/**
+ * The roots, and `tree`, the directory on this host holding the workspace's files: the workspace itself, or the
+ * laid tree a fenced run shows at the workspace, which the harness then has as its cwd. A derive reads the files
+ * under `tree` and names them under `workspace`, as the harness does; a launcher, inside the fence, has them at
+ * the workspace and takes the roots alone.
+ */
+export interface Placement extends Roots {
+  readonly tree: string;
+}
+
+/** A root a placement lays files under: one of the two homes, or the workspace, whose files are the tree's. */
+export type PlacementRoot = keyof Roots;
+
 /** A path under one root of a placement, relative to it: a file, or a directory read whole. */
 export interface PlacementPath {
-  readonly root: keyof Placement;
+  readonly root: PlacementRoot;
   readonly path: string;
+}
+
+/**
+ * The path the harness names for `path`: one of the tree's files is named under the workspace, where the run shows
+ * the tree; any other path as it is. A file under a home that sits inside the tree is the home's, not the tree's,
+ * since the homes are laid apart from it.
+ */
+export function claimedPath(placement: Placement, path: string): string {
+  const { tree, workspace } = placement;
+  if (!within(tree, path)) return path;
+
+  const homes = [placement.home, placement.osHome];
+  if (homes.some((home) => home !== tree && within(tree, home) && within(home, path))) return path;
+
+  const under = relative(tree, path);
+  if (under === "") return workspace;
+
+  return workspace.endsWith(sep) ? `${workspace}${under}` : `${workspace}${sep}${under}`;
 }
 
 /** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which is laid whole. */
@@ -282,20 +314,20 @@ export interface HomePath extends PlacementPath {
 }
 
 /** What the harness's environment must point at: the recorder's URL and the model id to ask for. */
-export interface EnvInput extends Placement {
+export interface EnvInput extends Roots {
   readonly recorderUrl: string;
   readonly model: string;
 }
 
 /** A session to continue with one more user text, through the binary named. */
-export interface ResumeInput extends Placement {
+export interface ResumeInput extends Roots {
   readonly binary: Binary;
   readonly sessionId: string;
   readonly text: string;
 }
 
 /** A session to compact, through the binary named. */
-export interface CompactInput extends Placement {
+export interface CompactInput extends Roots {
   readonly binary: Binary;
   readonly sessionId: string;
 }
@@ -463,10 +495,7 @@ function sessionFieldsOf<K extends "file" | "store">(kind: K): readonly SessionF
   );
 }
 
-export function isDefaultLayout(
-  placement: Placement,
-  homeUnder: (osHome: string) => string,
-): boolean {
+export function isDefaultLayout(placement: Roots, homeUnder: (osHome: string) => string): boolean {
   return resolve(placement.home) === resolve(homeUnder(placement.osHome));
 }
 

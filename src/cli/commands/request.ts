@@ -67,7 +67,7 @@ function line() {
     .option("--os-home <dir>", "HOME as the harness reads it (default: a new temp directory)")
     .option(
       "--workspace <dir>",
-      "the session's cwd (default: a new temp directory; the store judges the trajectory's, else the process's, as to does)",
+      "the directory the workspace's files come from (default: a new temp directory); the session's cwd is the trajectory's recorded one, else this directory, and a live run has the fence show the files there where it can",
     )
     .optionsGroup("Slots:")
     .option(

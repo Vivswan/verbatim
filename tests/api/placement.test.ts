@@ -14,6 +14,7 @@ import {
   mkdtempDisposableSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -72,7 +73,7 @@ function workspaceWith(
 
 // What the walk lays of a caller's workspace alone; the example lists no path under either home.
 async function workspaceLayout(workspace: string): Promise<Laid[]> {
-  const placement = { home: workspace, osHome: workspace, workspace };
+  const placement = { home: workspace, osHome: workspace, workspace, tree: workspace };
   const lay = await placementLayout(example, placement);
 
   return lay(placement);
@@ -81,7 +82,12 @@ async function workspaceLayout(workspace: string): Promise<Laid[]> {
 // The example's prompt derived from the tree a live run lays from `workspace`, so the AGENTS.md fold is what the
 // harness's own read finds in the sandbox.
 async function promptLaidFrom(workspace: string): Promise<string> {
-  const lay = await placementLayout(example, { home: workspace, osHome: workspace, workspace });
+  const lay = await placementLayout(example, {
+    home: workspace,
+    osHome: workspace,
+    workspace,
+    tree: workspace,
+  });
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
   return systemText(example.deriveRequest(sessionWith([]), exampleProfile(), HI, home, {}));
@@ -122,6 +128,7 @@ test("the live placement lays the workspace whole and, under a home, only the pa
     home: join(root.path, "home"),
     osHome: join(root.path, "os-home"),
     workspace: join(root.path, "work"),
+    tree: join(root.path, "work"),
   };
   plant(join(placement.osHome, ".agents", "skills", "tide", "SKILL.md"), "tide");
   plant(join(placement.osHome, "stray.txt"), "never read");
@@ -166,7 +173,7 @@ test("every root of a placement comes back resolved: a relative caller's root ag
 
   const placement = await placementOf(example, { workspace: relativeWorkspace, home: `${home}/` });
 
-  expect(placement.workspace).toBe(given);
+  expect(placement.workspace).toBe(realpathSync(given));
   expect(placement.home).toBe(home);
   expect(placement.osHome).toBe(resolve(placement.osHome));
   await placement[Symbol.asyncDispose]();
@@ -180,11 +187,13 @@ test("a placement path derived from the workspace is laid at the sandbox placeme
     home: join(root.path, "home"),
     osHome: join(root.path, "os-home"),
     workspace: join(root.path, "work-a"),
+    tree: join(root.path, "work-a"),
   };
   const destination: Placement = {
     home: join(root.path, "sandbox", "home"),
     osHome: join(root.path, "sandbox", "os-home"),
     workspace: join(root.path, "sandbox", "workspace"),
+    tree: join(root.path, "sandbox", "workspace"),
   };
   const slugged = {
     ...example,
@@ -220,16 +229,36 @@ test("the live layout is default for a harness home at the plug-in's place under
   const workspace = "/tmp/example-work";
 
   expect(
-    layoutOf(configDir, { home: "/tmp/example-os/.cfg/", osHome: "/tmp/example-os", workspace }),
+    layoutOf(configDir, {
+      home: "/tmp/example-os/.cfg/",
+      osHome: "/tmp/example-os",
+      workspace,
+      tree: workspace,
+    }),
   ).toBe("default");
   expect(
-    layoutOf(configDir, { home: "/tmp/example-custom", osHome: "/tmp/example-os", workspace }),
+    layoutOf(configDir, {
+      home: "/tmp/example-custom",
+      osHome: "/tmp/example-os",
+      workspace,
+      tree: workspace,
+    }),
   ).toBe("apart");
-  expect(layoutOf(example, { home: "/tmp/example-os", osHome: "/tmp/example-os", workspace })).toBe(
-    "default",
-  );
   expect(
-    layoutOf(example, { home: "/tmp/example-custom", osHome: "/tmp/example-os", workspace }),
+    layoutOf(example, {
+      home: "/tmp/example-os",
+      osHome: "/tmp/example-os",
+      workspace,
+      tree: workspace,
+    }),
+  ).toBe("default");
+  expect(
+    layoutOf(example, {
+      home: "/tmp/example-custom",
+      osHome: "/tmp/example-os",
+      workspace,
+      tree: workspace,
+    }),
   ).toBe("apart");
 });
 
@@ -294,7 +323,12 @@ test("a file's bytes reach the layout and the laid tree unchanged", async () => 
   const workspace = join(root.path, "work");
   plant(join(workspace, "blob.bin"), BLOB);
 
-  const lay = await placementLayout(example, { home: workspace, osHome: workspace, workspace });
+  const lay = await placementLayout(example, {
+    home: workspace,
+    osHome: workspace,
+    workspace,
+    tree: workspace,
+  });
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
   expect(lay(home)).toEqual([
@@ -313,7 +347,12 @@ test("an executable file keeps its mode through the layout and the laid tree, an
   plant(join(workspace, "config.toml"), "model = 'x'\n");
   chmodSync(join(workspace, "config.toml"), 0o444);
 
-  const lay = await placementLayout(example, { home: workspace, osHome: workspace, workspace });
+  const lay = await placementLayout(example, {
+    home: workspace,
+    osHome: workspace,
+    workspace,
+    tree: workspace,
+  });
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
   expect(lay(home)).toEqual([
@@ -348,7 +387,7 @@ test("an empty directory is laid on its own, in the workspace and as a listed ho
     ...example,
     placementPaths: (): HomePath[] => [{ root: "osHome", path: ".agents/skills" }],
   };
-  const placement = { home: workspace, osHome, workspace };
+  const placement = { home: workspace, osHome, workspace, tree: workspace };
 
   const lay = await placementLayout(skills, placement);
   await using home = await makeHome("default", example.launch.homeUnder, lay);
@@ -593,7 +632,7 @@ async function observe(kind: Kind, reach: Reach): Promise<Outcome> {
     ...example,
     placementPaths: (): HomePath[] => (reach === "listed" ? [{ root: "home", path: name }] : []),
   };
-  const placement = { home, osHome: home, workspace: work };
+  const placement = { home, osHome: home, workspace: work, tree: work };
 
   let lay: (destination: Placement) => Laid[];
   try {
@@ -618,4 +657,27 @@ test("the layout matrix: every kind of path, by how the walk reaches it, lays wh
   }
 
   expect(observed).toEqual(MATRIX);
+});
+
+// A derive canonicalizes some of what it reads under the tree (a skill root, say), so the tree is the real path of
+// the directory named, and such a path is still named under the workspace; the claim keeps its spelling.
+test("the tree is the real path of the workspace named, through a link too; with nothing recorded it is the workspace, and a claim stands over it as spelled", async () => {
+  using root = tmpRoot("verbatim-placement-");
+  const nested = join(root.path, "nested");
+  const files = join(nested, "inner");
+  const link = join(root.path, "link");
+  mkdirSync(files, { recursive: true });
+  symlinkSync(join("nested", "inner"), link);
+
+  await using unclaimed = await placementOf(example, { workspace: link });
+  await using claimed = await placementOf(example, { workspace: link }, "/home/example/project");
+  // A `..` after the link is walked as the kernel walks it, from the link's target, not from its own parent; the
+  // spelling is kept apart from `join`, which would collapse it before the placement saw it.
+  await using above = await placementOf(example, { workspace: `${link}/..` });
+
+  expect(unclaimed.tree).toBe(realpathSync(files));
+  expect(unclaimed.workspace).toBe(unclaimed.tree);
+  expect(claimed.tree).toBe(realpathSync(files));
+  expect(claimed.workspace).toBe("/home/example/project");
+  expect(above.tree).toBe(realpathSync(nested));
 });

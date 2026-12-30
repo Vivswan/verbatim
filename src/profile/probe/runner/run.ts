@@ -16,6 +16,7 @@ import type {
 import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records.ts";
 import type { Metrics, Request } from "../../../request/records.ts";
 import type { FenceChoice } from "../../../sandbox/fence/select/records.ts";
+import { sandboxPlacement } from "../../../sandbox/process/home.ts";
 import type { SandboxRun } from "../../../sandbox/process/records.ts";
 import { openSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
 import { isMissing, isPresent } from "../../../shared/fs.ts";
@@ -347,11 +348,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
       notice: options.notice,
     }),
   );
-  const placement: Placement = {
-    home: sandbox.home,
-    osHome: sandbox.osHome,
-    workspace: sandbox.workspace,
-  };
+  const placement = sandboxPlacement(sandbox);
   const sessionId = options.plugin.session.mint();
   const fresh = freshDocument(sessionId, options.plugin.name, options.model);
   const beforeCompact: Metrics = {

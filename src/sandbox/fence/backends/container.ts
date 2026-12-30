@@ -4,9 +4,11 @@
 // read-write at their own paths, so every path in the inner program's input holds inside. Each runtime maps the
 // host user its own way, so the files the run writes stay the host user's. The image is never pulled by a run: it
 // is fetched before the fence, by the profile's prefetch or the end-to-end job, and a runtime without it is absent.
+// The image is the container's root, so a plan is the tree bound at the claim and the program started there: the
+// runtime makes the mount point in that root, and nothing of the host's tree stands at the claim's ancestors.
 
 import { execa, execaSync } from "execa";
-import type { FenceBackend, FencedProgram, FenceMounts } from "../select/records.ts";
+import type { FenceBackend, FencedProgram, FenceMounts, RootPlan } from "../select/records.ts";
 import { toolAbsent } from "../select/util.ts";
 
 /** The image the container backends run; it must already be present, since the fence pulls nothing. */
@@ -48,16 +50,28 @@ const PODMAN: Runtime = {
   userFlags: () => ["--userns=keep-id"],
 };
 
-function bindFlags(mounts: FenceMounts): readonly string[] {
-  const bind = (path: string, readOnly: boolean): readonly string[] => [
-    "--mount",
-    `type=bind,source=${path},target=${path}${readOnly ? ",readonly" : ""}`,
-  ];
+// A --mount value is one CSV record: a field holding a comma, a quote, or a line break is quoted, its quotes
+// doubled, as the runtimes' CSV readers expect; a claim is a path the trajectory spells, so its field may hold any.
+function csvField(text: string): string {
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
 
+function bind(source: string, target: string, readOnly: boolean): readonly string[] {
+  const fields = ["type=bind", `source=${source}`, `target=${target}`];
+  if (readOnly) fields.push("readonly");
+
+  return ["--mount", fields.map(csvField).join(",")];
+}
+
+function bindFlags(mounts: FenceMounts): readonly string[] {
   return [
-    ...mounts.writable.flatMap((path) => bind(path, false)),
-    ...mounts.readOnly.flatMap((path) => bind(path, true)),
+    ...mounts.writable.flatMap((path) => bind(path, path, false)),
+    ...mounts.readOnly.flatMap((path) => bind(path, path, true)),
   ];
+}
+
+function placing(plan: RootPlan | undefined, cwd: string): readonly string[] {
+  return plan === undefined ? [] : bind(plan.tree, cwd, false);
 }
 
 // The image must be in the runtime's store already: the fence pulls nothing, so a runtime that cannot show it is
@@ -86,6 +100,7 @@ function backendOn(runtime: Runtime): FenceBackend {
       "--workdir",
       program.cwd,
       ...bindFlags(program.mounts()),
+      ...placing(program.plan, program.cwd),
       CONTAINER_IMAGE,
       INTERPRETER,
       program.script,

@@ -79,7 +79,7 @@ export function placementAgents(placement: Placement): Agent[] {
   const seen = new Set<string>();
 
   return [
-    ...agentsIn(join(placement.workspace, WORKSPACE_AGENTS_DIR)),
+    ...agentsIn(join(placement.tree, WORKSPACE_AGENTS_DIR)),
     ...agentsIn(join(placement.home, CONFIG_AGENTS_DIR)),
   ].filter((agent) => {
     if (seen.has(agent.name)) return false;

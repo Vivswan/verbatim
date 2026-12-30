@@ -4,7 +4,7 @@
 
 import { resolve } from "node:path";
 import type { JsonObject } from "../../../shared/json.ts";
-import type { Placement } from "../../contract/records.ts";
+import type { Roots } from "../../contract/records.ts";
 
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "antigravity";
@@ -295,7 +295,7 @@ export interface Conversation {
  *
  * @throws {Error} the harness home is not the OS home
  */
-export function homeOf(placement: Placement): string {
+export function homeOf(placement: Roots): string {
   const home = resolve(placement.home);
   if (home !== resolve(placement.osHome)) {
     throw new Error(

@@ -34,14 +34,14 @@ function distAt(path: string): string {
 }
 
 function inputFor(home: SandboxHome, dist: string): InsideInput {
-  const { root, osHome, home: harnessHome, configDir, workspace } = home;
+  const { root, osHome, home: harnessHome, configDir, workspace, tree } = home;
 
   return {
     harness: example.name,
     binary: { path: join(dist, `${EXAMPLE_SCRIPT}.js`), version: EXAMPLE_VERSION },
     model: MODEL,
     fence: "none",
-    paths: { root, osHome, home: harnessHome, configDir, workspace },
+    paths: { root, osHome, home: harnessHome, configDir, workspace, tree },
     logDirectory: join(root, LOG_DIR),
     run: {
       turn: { type: "user", text: "Say hello." },

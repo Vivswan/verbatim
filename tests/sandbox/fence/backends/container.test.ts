@@ -5,7 +5,98 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONTAINER_IMAGE, pullImage } from "../../../../src/sandbox/fence/backends/container.ts";
+import {
+  CONTAINER_IMAGE,
+  containers,
+  pullImage,
+} from "../../../../src/sandbox/fence/backends/container.ts";
+import type { RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
+
+const SCRIPT = "/opt/verbatim/src/sandbox/process/inside.ts";
+const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];
+const MOUNTS = () => ({ writable: ["/tmp/s"], readOnly: ["/opt/verbatim"] });
+const PLAN: RootPlan = {
+  tree: "/tmp/s/workspace",
+  entry: "/home",
+  rebind: [],
+  scratch: "/tmp/s/stage",
+};
+const DOCKER = containers.find((backend) => backend.tool === "docker");
+const USER =
+  process.getuid === undefined || process.getgid === undefined
+    ? []
+    : ["--user", `${process.getuid()}:${process.getgid()}`];
+
+// The image is the container's root, so a plan needs no fresh entry and no rebinds there: the tree bound at the
+// claim and the program started in it are all that changes.
+test("docker runs the program in the image with every mount at its own path; with a plan, the tree is bound at the cwd too", () => {
+  if (DOCKER === undefined) throw new Error("no docker backend");
+  const run = ["docker", "run", "--rm", "--pull=never", "--network", "none", ...USER];
+  const mounts = [
+    "--mount",
+    "type=bind,source=/tmp/s,target=/tmp/s",
+    "--mount",
+    "type=bind,source=/opt/verbatim,target=/opt/verbatim,readonly",
+  ];
+
+  expect(
+    DOCKER.wrap({ script: SCRIPT, args: ARGS, cwd: "/tmp/s/workspace", mounts: MOUNTS }),
+  ).toEqual([
+    ...run,
+    "--workdir",
+    "/tmp/s/workspace",
+    ...mounts,
+    CONTAINER_IMAGE,
+    "node",
+    SCRIPT,
+    ...ARGS,
+  ]);
+  expect(
+    DOCKER.wrap({
+      script: SCRIPT,
+      args: ARGS,
+      cwd: "/home/example/project",
+      plan: PLAN,
+      mounts: MOUNTS,
+    }),
+  ).toEqual([
+    ...run,
+    "--workdir",
+    "/home/example/project",
+    ...mounts,
+    "--mount",
+    "type=bind,source=/tmp/s/workspace,target=/home/example/project",
+    CONTAINER_IMAGE,
+    "node",
+    SCRIPT,
+    ...ARGS,
+  ]);
+});
+
+// A --mount value is one CSV record to the runtimes, so a claim spelled with a comma or a quote is one field only
+// when quoted; unquoted, the runtime reads the rest as another option and refuses the mount.
+test("a mount field holding a comma or a quote is quoted as one CSV field, its quotes doubled", () => {
+  if (DOCKER === undefined) throw new Error("no docker backend");
+  const argv = DOCKER.wrap({
+    script: SCRIPT,
+    args: ARGS,
+    cwd: '/home/example/project,archive "a"',
+    plan: PLAN,
+    mounts: () => ({ writable: [], readOnly: [] }),
+  });
+
+  expect(argv).toContain(
+    'type=bind,source=/tmp/s/workspace,"target=/home/example/project,archive ""a"""',
+  );
+  // A host mount path may hold a line break (a temp directory's), which the plan never sees: quoted as well.
+  const broken = DOCKER.wrap({
+    script: SCRIPT,
+    args: ARGS,
+    cwd: "/tmp/s\nspace/workspace",
+    mounts: () => ({ writable: ["/tmp/s\nspace"], readOnly: [] }),
+  });
+  expect(broken).toContain('type=bind,"source=/tmp/s\nspace","target=/tmp/s\nspace"');
+});
 
 // A runtime that writes its arguments to a log and exits as its name says; PATH is the stub directory alone, so
 // a real runtime on this machine is never the one found. The scripts run through their absolute shebang.

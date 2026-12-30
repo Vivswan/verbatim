@@ -46,7 +46,9 @@ import { locate } from "../../../src/harnesses/example/session/locate.ts";
 import { laidText } from "../../../src/profile/probe/runner/records.ts";
 import type { Fence } from "../../../src/profile/store/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
+import { NONE_NOTICE, NONE_UNPLACED } from "../../../src/sandbox/fence/backends/none.ts";
 import type { FenceChoice } from "../../../src/sandbox/fence/select/records.ts";
+import { sandboxPlacement } from "../../../src/sandbox/process/home.ts";
 import type { SandboxOptions } from "../../../src/sandbox/process/records.ts";
 import {
   insideResultOf,
@@ -67,7 +69,7 @@ import {
 } from "../../harnesses/example/harness/fixtures.ts";
 import { withVariable } from "../../helpers/host/env.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
-import { type TmpdirScope, tmpdirScope } from "./fixtures.ts";
+import { CLAIM, measuredClaim, type TmpdirScope, tmpdirScope } from "./fixtures.ts";
 
 const HELLO: Turn = { type: "user", text: "--hello: say hello." };
 const NOTES_QUESTION: Turn = { type: "user", text: "What does notes.txt say?" };
@@ -89,12 +91,8 @@ function options(fence: FenceChoice, notices: string[]): SandboxOptions {
   };
 }
 
-function placementOf(sandbox: Sandbox): Placement {
-  return { home: sandbox.home, osHome: sandbox.osHome, workspace: sandbox.workspace };
-}
-
 async function seeded(sandbox: Sandbox): Promise<string> {
-  const written = await example.session.write(sessionWith([]), PROFILE, placementOf(sandbox));
+  const written = await example.session.write(sessionWith([]), PROFILE, sandboxPlacement(sandbox));
 
   return written.sessionId;
 }
@@ -121,7 +119,7 @@ test("a user turn, its text opening with a dash: one scripted request in request
   expect(run.recorderUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   const [request] = scriptedRequests(run.requestsLog);
   expect(request).toEqual(
-    withoutOrigins(deriveRequest(sessionWith([]), PROFILE, HELLO, placementOf(sandbox), {})),
+    withoutOrigins(deriveRequest(sessionWith([]), PROFILE, HELLO, sandboxPlacement(sandbox), {})),
   );
   expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
   expect((await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps).toEqual([
@@ -172,7 +170,7 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
   };
   expect(scriptedRequests(run.requestsLog)).toEqual([
     withoutOrigins(
-      deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, placementOf(sandbox), {}),
+      deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, sandboxPlacement(sandbox), {}),
     ),
     requestOf(midway, framing, undefined, MODEL),
   ]);
@@ -211,7 +209,7 @@ test("a compaction turn: the request ends in the compaction prompt and the reply
   expect(run.exitCode).toBe(0);
   const [request] = scriptedRequests(run.requestsLog);
   expect(request).toEqual(
-    withoutOrigins(deriveRequest(sessionWith([]), PROFILE, COMPACT, placementOf(sandbox), {})),
+    withoutOrigins(deriveRequest(sessionWith([]), PROFILE, COMPACT, sandboxPlacement(sandbox), {})),
   );
   expect(request?.messages?.at(-1)).toEqual({
     role: "user",
@@ -468,3 +466,87 @@ test.skipIf(INSIDE_PACKAGE)(
     });
   },
 );
+
+// A run that claims a path for its workspace: under none the sandbox says the claim did not hold and runs in its
+// own tree; under a fence passing the placement control the script's cwd is the claim and holds the laid files,
+// the host having nothing there; under one failing it, the reason is on record and the run goes on in the tree.
+// The fence auto picks here is measured once, so each case runs or skips by that measurement, never by a guess.
+const CLAIMING = await measuredClaim(CLAIM, BINARY);
+const PLACED = CLAIMING.placed;
+
+test("under none, a claimed workspace stays in the sandbox's own tree: the outcome and the notice say why, the paths agree, and the run goes on there", async () => {
+  const notices: string[] = [];
+  await using sandbox = await openSandbox({ ...options("none", notices), workspaceAt: CLAIM });
+
+  expect(sandbox.placing).toEqual({ at: CLAIM, placed: false, reason: NONE_UNPLACED });
+  expect(sandbox.workspace).toBe(sandbox.tree);
+  expect(notices).toEqual([
+    `${NONE_NOTICE}; the workspace stays in the sandbox's own tree, not at ${CLAIM}: ${NONE_UNPLACED}`,
+  ]);
+  const sessionId = await seeded(sandbox);
+  const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
+  expect(run.exitCode).toBe(0);
+  const [request] = scriptedRequests(run.requestsLog);
+  expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
+});
+
+const SHOWN_AT_CLAIM =
+  "through the fence auto picks here, a claimed workspace is shown at the claim: the script reads the laid files at its cwd there, the request derives for that placement, and the host is left as it was";
+
+test.skipIf(!PLACED)(`${SHOWN_AT_CLAIM}${CLAIMING.skipped}`, async () => {
+  const stood = existsSync(CLAIM);
+  const notices: string[] = [];
+  await using sandbox = await openSandbox({ ...options("auto", notices), workspaceAt: CLAIM });
+
+  expect(sandbox.placing).toEqual({ at: CLAIM, placed: true });
+  expect(sandbox.workspace).toBe(CLAIM);
+  expect(sandbox.tree).toBe(join(sandbox.root, "workspace"));
+  expect(notices).toEqual([
+    `isolate: ${sandbox.fence} (${CLAIMING.tool}), the workspace at ${CLAIM}`,
+  ]);
+  const sessionId = await seeded(sandbox);
+  // The file is asked for by the claim's own path: the script answers it only from a cwd at the claim, since it
+  // reads nothing outside the workspace it stands in.
+  const run = await sandbox.run({
+    turn: NOTES_QUESTION,
+    sessionId,
+    turns: [readFileTurn(`${CLAIM}/notes.txt`), textTurn("It lists milk, eggs, and bread.")],
+  });
+  expect(run.stderr).toBe("");
+  expect(run.exitCode).toBe(0);
+  const [request] = scriptedRequests(run.requestsLog);
+  expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
+  expect(request).toEqual(
+    withoutOrigins(
+      deriveRequest(sessionWith([]), PROFILE, NOTES_QUESTION, sandboxPlacement(sandbox), {}),
+    ),
+  );
+  const steps = (await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps ?? [];
+  expect(steps[1]?.actions?.[0]?.output).toEqual([{ type: "text", text: "Milk, eggs, bread.\n" }]);
+  expect(existsSync(CLAIM)).toBe(stood);
+});
+
+const KEPT_IN_TREE =
+  "through the fence auto picks here, which shows no tree at the claim, the run stays in the sandbox's own tree with the reason on record";
+const SKIP_KEPT =
+  PLACED || CLAIMING.fence === "none"
+    ? ` (skipped: ${PLACED ? "the fence shows the tree at the claim" : "no fence works here"})`
+    : "";
+
+test.skipIf(PLACED || CLAIMING.fence === "none")(`${KEPT_IN_TREE}${SKIP_KEPT}`, async () => {
+  const notices: string[] = [];
+  await using sandbox = await openSandbox({ ...options("auto", notices), workspaceAt: CLAIM });
+
+  expect(sandbox.placing).toMatchObject({ at: CLAIM, placed: false });
+  expect(sandbox.placing?.placed === false && sandbox.placing.reason !== "").toBe(true);
+  expect(sandbox.workspace).toBe(sandbox.tree);
+  expect(notices[0]).toContain(
+    `; the workspace stays in the sandbox's own tree, not at ${CLAIM}: `,
+  );
+  const sessionId = await seeded(sandbox);
+  const run = await sandbox.run({ turn: HELLO, sessionId, turns: [textTurn("Hello.")] });
+  expect(run.stderr).toBe("");
+  expect(run.exitCode).toBe(0);
+  const [request] = scriptedRequests(run.requestsLog);
+  expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
+});

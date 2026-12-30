@@ -35,7 +35,13 @@ import {
 } from "../../../request/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import {
+  claimedPath,
+  type HomePath,
+  type Placement,
+  type SessionDocument,
+  type Turn,
+} from "../../contract/records.ts";
 import { HARNESS_NAME, homeOf, INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "../harness/records.ts";
 import { unchangedSinceRead } from "../session/retained.ts";
 import { answered, base64ToBlob, instantOf, ran, textOf } from "../session/util.ts";
@@ -371,13 +377,16 @@ function systemBlocks(
   placement: Placement,
   conversation: ConversationName | undefined,
 ): SystemBlock[] {
-  const skills = placementSkills(placement);
+  // The roots are read under the tree and named under the workspace, as the prompt's own lines name them.
+  const named = (path: string): string => claimedPath(placement, path);
+  const skills = placementSkills(placement).map((skill) => ({ ...skill, path: named(skill.path) }));
+  const roots = skillRoots(placement).map(named);
 
   return blocks.map((block) => ({
     ...withText(
       block,
       withConversation(
-        withUserRules(withSkills(block.text, skillRoots(placement), skills), placement),
+        withUserRules(withSkills(block.text, roots, skills), placement),
         conversation,
       ),
     ),

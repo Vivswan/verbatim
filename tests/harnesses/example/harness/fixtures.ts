@@ -3,6 +3,7 @@
 // answers with; and the requests a requests.jsonl holds.
 
 import { readFileSync } from "node:fs";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   ATIF_SCHEMA_VERSION,
   type AtifTrajectory,
@@ -167,4 +168,18 @@ export function scriptedRequests(log: string): Request[] {
 
     return call.request;
   });
+}
+
+/** `document` with `cwd` recorded as its root trajectory's first environment, wherever the root sits in the list: how a trajectory claims a cwd. */
+export function withRecordedCwd(document: AtifTrajectory, cwd: string): AtifTrajectory {
+  const root = rootTrajectory(document);
+
+  return {
+    ...document,
+    trajectories: document.trajectories.map((record) =>
+      record === root
+        ? { ...record, trajectory: { ...record.trajectory, environments: [{ cwd }] } }
+        : record,
+    ),
+  };
 }

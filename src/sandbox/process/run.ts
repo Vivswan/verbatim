@@ -1,6 +1,8 @@
 // A sandbox: the fence picked, the temp tree made and seeded outside it, then each run spawned through the fence
 // as the inner program, which starts the recorder and drives the plug-in. Seeding happens before the fence because
-// it may need the network; everything after it cannot reach one.
+// it may need the network; everything after it cannot reach one. A run that claims a path for its workspace has
+// the fence show the laid tree there when the pick's placement control passed; otherwise the workspace keeps its
+// own path under the temp root, and the sandbox says which, so the caller can say what the session then claims.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -14,7 +16,14 @@ import { isJsonObject } from "../../shared/json.ts";
 import { IMAGE_BIN_DIRS } from "../fence/backends/container.ts";
 import { fenceHolds, parseNetworkCheck } from "../fence/control/network.ts";
 import { pickFence } from "../fence/select/pick.ts";
-import type { FenceBackend, FenceMounts, FenceProbe } from "../fence/select/records.ts";
+import { planFor, treesFor } from "../fence/select/plan.ts";
+import type {
+  FenceBackend,
+  FenceMounts,
+  FenceProbe,
+  PlacingOutcome,
+  RootPlan,
+} from "../fence/select/records.ts";
 import { makeHome, type SandboxHome } from "./home.ts";
 import type {
   InsideInput,
@@ -50,6 +59,9 @@ export interface Sandbox extends SandboxPaths, AsyncDisposable {
 
   /** Every backend probed on the way to `fence`, with the reason each one that failed did. */
   readonly probes: readonly FenceProbe[];
+
+  /** The pick's answer to the path the run claimed, when it claimed one: shown there, or kept under the temp root and why. */
+  readonly placing?: PlacingOutcome;
 
   /** Take one turn inside the fence; a session the plug-in wrote under `home` is what it continues. */
   run(input: RunInput): Promise<SandboxRun>;
@@ -113,9 +125,10 @@ function binaryMounts(binary: Binary): string[] {
 }
 
 /**
- * The mounts a container needs for a run of `binary` over the sandbox `root`, none mounted twice and every path
- * canonical but an npm launcher's platform package, mounted at the path the launcher resolves. Asked for only by a
- * backend that mounts, so the cache root is read only then.
+ * The trees a fenced run of `binary` over the sandbox `root` must see where they are: what a container binds at
+ * its own paths, and what a plan keeps under a fresh entry. None twice, every path canonical but an npm launcher's
+ * platform package, mounted at the path the launcher resolves. Asked for only by a backend that mounts or plans,
+ * so the cache root is read only then.
  */
 export function mountsFor(root: string, binary: Binary): FenceMounts {
   const cache = cacheRoot(process.env);
@@ -213,6 +226,24 @@ async function callsLogged(log: string): Promise<number> {
   return text.split("\n").filter((line) => line !== "").length;
 }
 
+// The plan that shows the tree at the workspace the run claims, nothing when the workspace is the tree. The pick
+// held the same plan over a scratch root, so a refusal here is a defect, named.
+function planOf(paths: SandboxPaths, backend: FenceBackend, binary: Binary): RootPlan | undefined {
+  if (paths.workspace === paths.tree) return undefined;
+
+  const planned = planFor({
+    at: paths.workspace,
+    tree: paths.tree,
+    root: paths.root,
+    ...treesFor(backend.name, mountsFor(paths.root, binary)),
+  });
+  if ("refused" in planned) {
+    throw new Error(`no plan shows the workspace at ${paths.workspace}: ${planned.refused}`);
+  }
+
+  return planned;
+}
+
 async function runOnce(
   options: SandboxOptions,
   backend: FenceBackend,
@@ -227,6 +258,7 @@ async function runOnce(
     home: home.home,
     configDir: home.configDir,
     workspace: home.workspace,
+    tree: home.tree,
   };
   const inside: InsideInput = {
     harness: options.harness.name,
@@ -243,14 +275,17 @@ async function runOnce(
   const resultPath = join(runDir, RESULT_FILE);
   await writeFile(inputPath, JSON.stringify(inside));
 
+  // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim.
+  const plan = planOf(paths, backend, options.binary);
   const argv = backend.wrap({
     script: shippedScript(SANDBOX_SCRIPTS.inside),
     args: [inputPath, resultPath],
     cwd: paths.workspace,
+    ...(plan === undefined ? {} : { plan }),
     mounts: () => mountsFor(paths.root, options.binary),
   });
   const collected = await runCollected(argv, {
-    cwd: paths.workspace,
+    cwd: paths.tree,
     env: process.env,
     ownGroup: true,
   });
@@ -271,7 +306,8 @@ async function runOnce(
 }
 
 /**
- * Pick the fence, make and seed the temp tree, and hand back the sandbox to run turns in.
+ * Pick the fence, make and seed the temp tree, and hand back the sandbox to run turns in. A `workspaceAt` is asked
+ * of the pick; the workspace is laid for that path when the fence shows the tree there, else for its own.
  *
  * @throws {Error} the named fence does not work here, the tree could not be made, or the plug-in's seed failed;
  *   nothing is left behind
@@ -279,10 +315,15 @@ async function runOnce(
 export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
   const binary = { ...options.binary, path: realpathSync(options.binary.path) };
   const canonical: SandboxOptions = { ...options, binary };
-  const picked = await pickFence(options.fence, options.notice);
+  const placing =
+    options.workspaceAt === undefined
+      ? undefined
+      : { at: options.workspaceAt, mounts: (root: string) => mountsFor(root, binary) };
+  const picked = await pickFence(options.fence, options.notice, placing);
+  const claim = picked.placing?.placed === true ? picked.placing.at : undefined;
   await using stack = new AsyncDisposableStack();
   const home = stack.use(
-    await makeHome(options.homeLayout, options.harness.launch.homeUnder, options.files),
+    await makeHome(options.homeLayout, options.harness.launch.homeUnder, options.files, claim),
   );
   await options.harness.launch.seed(home.home);
 
@@ -296,8 +337,10 @@ export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
     home: home.home,
     configDir: home.configDir,
     workspace: home.workspace,
+    tree: home.tree,
     fence: picked.backend.name,
     probes: picked.probes,
+    ...(picked.placing === undefined ? {} : { placing: picked.placing }),
     run: async (input) => {
       runs += 1;
       const run = await runOnce(

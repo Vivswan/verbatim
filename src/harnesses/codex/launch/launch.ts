@@ -22,13 +22,7 @@ import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
 import { hostPlatform, npmLaunch, type PlatformPackage } from "../../contract/launch.ts";
-import type {
-  CompactInput,
-  EnvInput,
-  Launch,
-  Placement,
-  ResumeInput,
-} from "../../contract/records.ts";
+import type { CompactInput, EnvInput, Launch, ResumeInput, Roots } from "../../contract/records.ts";
 import { pastLimit } from "../../contract/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
@@ -77,7 +71,7 @@ const PACKAGES: Readonly<Record<string, Published>> = {
 };
 
 // The two homes as the binary reads them: its host roots from HOME, everything of its own from CODEX_HOME.
-function homesOf(placement: Placement): Record<string, string> {
+function homesOf(placement: Roots): Record<string, string> {
   return { HOME: placement.osHome, [HOME_VARIABLE]: placement.home };
 }
 
@@ -143,7 +137,7 @@ function installRoot(path: string): string | undefined {
 }
 
 // Every turn of the binary sees this process's environment, the homes given over it, and the key the config names.
-function run(path: string, args: readonly string[], placement: Placement): Promise<Collected> {
+function run(path: string, args: readonly string[], placement: Roots): Promise<Collected> {
   return runCollected([path, ...args], {
     cwd: placement.workspace,
     env: { ...process.env, ...homesOf(placement), [API_KEY_VARIABLE]: API_KEY },

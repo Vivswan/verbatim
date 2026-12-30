@@ -19,7 +19,13 @@ import type {
   Turn,
   UnsupportedField,
 } from "../harnesses/contract/records.ts";
-import { printHarnessRef, withDropped, writeSession } from "../harnesses/contract/records.ts";
+import {
+  printHarnessRef,
+  refusalOf,
+  UnsupportedFieldsError,
+  withDropped,
+  writeSession,
+} from "../harnesses/contract/records.ts";
 import { fetchForFence } from "../profile/build/build.ts";
 import {
   type Alignment,
@@ -47,8 +53,10 @@ import {
   type Request,
   withOrigins,
 } from "../request/records.ts";
+import { onOneLine } from "../sandbox/fence/select/plan.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
-import { openSandbox } from "../sandbox/process/run.ts";
+import { sandboxPlacement } from "../sandbox/process/home.ts";
+import { openSandbox, type Sandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
 import { tempRoot } from "../shared/temp.ts";
@@ -75,8 +83,9 @@ export type CalendarDay = string & { readonly [CALENDAR_DAY]: true };
 /**
  * What every request runs with: the settled harness, the ATIF file, the turn, and the placement and slots the
  * caller fixes. `home` is the harness's own home, `osHome` the HOME it reads its `~/...` paths by, and `workspace`
- * the session's cwd: each read as it is when named; absent, `osHome` and `workspace` are empty temp directories and
- * `home` sits where the plug-in lays it under `osHome`. `model` defaults to the trajectory's. `dropUnsupported`
+ * where the workspace's files come from, the session's cwd being the trajectory's recorded one, else that
+ * directory: each read as it is when named; absent, `osHome` and `workspace` are empty temp directories and `home`
+ * sits where the plug-in lays it under `osHome`. `model` defaults to the trajectory's. `dropUnsupported`
  * drops the fields the harness's store cannot carry, as `to` does; without it such a field is refused by path.
  */
 export interface RequestInputs {
@@ -256,6 +265,14 @@ function dateOf(options: RequestOptions): CalendarDay | undefined {
   return options.live === true ? undefined : options.date;
 }
 
+// The cwd the trajectory records, which the session claims as `to` claims it; with none, the workspace claims its
+// tree, the caller's directory or the temp one.
+function claimOf(settings: Settings): string | undefined {
+  const claimed = workspaceOf(settings.workspace, settings.session.trajectory);
+
+  return claimed.source === "trajectory" ? claimed.path : undefined;
+}
+
 // The plug-in is looked up first, then the inputs are read, then the profile: an unknown harness is named before a
 // fault in the file, and a fault in the file before a missing profile.
 async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prepared> {
@@ -382,23 +399,84 @@ async function afterDrop<T>(
   }
 }
 
+const ENVIRONMENTS_KEY = "environments";
+
+// Whether a refused path is the cwd the fence was asked for, recorded as a trajectory's first environment's as
+// `workspaceOf` reads it, or that environment or the list folded whole around it: the keys name the environments,
+// the first one, or its `cwd`, and the first environment records the claim.
+function namesRecordedCwd(document: AtifTrajectory, path: string, claim: string): boolean {
+  const [, index, record, ...inside] = documentKeys(document, path);
+  const recorded = document.trajectories[Number(index)]?.trajectory.environments?.[0]?.cwd;
+  if (record !== "trajectory" || inside[0] !== ENVIRONMENTS_KEY || recorded !== claim) return false;
+
+  const [, position, field] = inside;
+
+  return inside.length === 1 || (position === 0 && (inside.length === 2 || field === "cwd"));
+}
+
+// The session written for the placement the turn runs in. A fence that could not show the workspace at the claim
+// leaves the session claiming the tree, so the store refuses the recorded cwd as `to` would for that path; the
+// refusal then says why the claim did not hold, since the fence, not the document, stood in the way. With the drop
+// allowed the write drops and lists it as `to` does, the pick's notice having named the fence and the path.
+async function writtenFor(
+  run: Prepared,
+  sandbox: Sandbox,
+  placement: Placement,
+): Promise<DroppedWrite> {
+  const { plugin, settings, profile } = run;
+  try {
+    return await writeSession(plugin, settings.session, profile, placement, settings.drop);
+  } catch (error) {
+    const { placing } = sandbox;
+    if (placing?.placed !== false || !(error instanceof UnsupportedFieldsError)) throw error;
+
+    const note = onOneLine(
+      `the ${sandbox.fence} fence leaves the workspace in the sandbox's own tree, not at ${placing.at}: ${placing.reason}`,
+    );
+    // A field the store would refuse with the workspace at the claim too (a store that carries no environment at
+    // all) is not the fence's doing, so it keeps its own reason alone.
+    const atClaim = refusalOf(plugin.name, settings.session.trajectory, (reduced) =>
+      plugin.session.walk(
+        { ...settings.session, trajectory: reduced },
+        { home: placement.home, workspace: placing.at },
+      ),
+    );
+    const unconditional = new Set(atClaim?.paths ?? []);
+    throw new UnsupportedFieldsError(
+      error.harness,
+      error.fields.map((field) =>
+        namesRecordedCwd(settings.session.trajectory, field.path, placing.at) &&
+        !unconditional.has(field.path)
+          ? { ...field, why: `${field.why}; ${note}` }
+          : field,
+      ),
+    );
+  }
+}
+
 // The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
 // plug-in reads), the session written into the sandbox's home as `to` writes it, one turn taken, the first scripted
 // call kept. The binary and the sandbox go on the caller's stack, so a comparison that follows reads the placement
 // the turn ran in. A harness home the caller named apart from its default place is laid apart from the OS home, as
-// the caller has it, so a file under the OS home's default tree never lands on one of its files.
+// the caller has it, so a file under the OS home's default tree never lands on one of its files. A cwd the
+// trajectory records is asked of the sandbox, whose fence shows the laid workspace there when it can.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
-  const { resolved, plugin, profile, settings, fence, notice } = run;
+  const { resolved, plugin, settings, fence, notice } = run;
   await fetchForFence(fence, notice);
   const binary = stack.use(await heldBinary(resolved, notice));
+  const claim = claimOf(settings);
   const given = stack.use(
-    await placementOf(plugin, {
-      home: settings.home,
-      osHome: settings.osHome,
-      workspace: settings.workspace,
-    }),
+    await placementOf(
+      plugin,
+      { home: settings.home, osHome: settings.osHome, workspace: settings.workspace },
+      claim,
+    ),
   );
   const files = await placementLayout(plugin, given);
+  // The fence is asked for the workspace the session claims when the trajectory records one or the caller named
+  // the directory; a temp tree claims nothing, so the run sits in the sandbox's own.
+  const asked =
+    claim === undefined && settings.workspace === undefined ? undefined : given.workspace;
   const sandbox = stack.use(
     await openSandbox({
       harness: plugin,
@@ -408,20 +486,11 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       files,
       fence,
       notice,
+      ...(asked === undefined ? {} : { workspaceAt: asked }),
     }),
   );
-  const placement: Placement = {
-    home: sandbox.home,
-    osHome: sandbox.osHome,
-    workspace: sandbox.workspace,
-  };
-  const { written, ...reduced } = await writeSession(
-    plugin,
-    settings.session,
-    profile,
-    placement,
-    settings.drop,
-  );
+  const placement = sandboxPlacement(sandbox);
+  const { written, ...reduced } = await writtenFor(run, sandbox, placement);
   const { dropped } = reduced;
   const outcome = await afterDrop(dropped, () =>
     runTurn(sandbox, settings.turn, written.sessionId, [SUMMARY_TURN], "the live request"),
@@ -464,15 +533,16 @@ async function reducedDocument(run: Prepared, workspace: string): Promise<Reduce
 // Derived: the document as the store writes it, from an exact profile alone (the store's refusal first, an input's
 // fault before the profile's), in the placement given, the rest of it empty temp directories.
 async function derivedOf(run: Prepared): Promise<Mapped> {
-  await using placement = await placementOf(run.plugin, {
-    home: run.settings.home,
-    osHome: run.settings.osHome,
-    workspace: run.settings.workspace,
-  });
-  // The write is judged against the workspace `to` claims for the same line (the caller's as spelled, else the
-  // trajectory's), so the two commands refuse and drop alike; the derive's own placement stays the directory
-  // given, resolved, else its temp one.
-  const judged = workspaceOf(run.settings.workspace, run.settings.session.trajectory).path;
+  const { settings } = run;
+  await using placement = await placementOf(
+    run.plugin,
+    { home: settings.home, osHome: settings.osHome, workspace: settings.workspace },
+    claimOf(settings),
+  );
+  // The write is judged against the workspace `to` claims for the same line (the trajectory's recorded cwd, else
+  // the directory given as spelled, else the process's), so the two commands refuse and drop alike; the derive's
+  // own placement claims the recorded cwd, else its tree, and reads the files under the tree.
+  const judged = workspaceOf(settings.workspace, settings.session.trajectory).path;
   const reduced = await reducedDocument(run, judged);
   const request = await afterDrop(reduced.dropped, async () => {
     refuseInexact(run);

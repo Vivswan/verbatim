@@ -34,8 +34,8 @@ import type {
   CompactInput,
   EnvInput,
   Launch,
-  Placement,
   ResumeInput,
+  Roots,
 } from "../../contract/records.ts";
 import {
   CONTEXT_LIMIT,
@@ -83,7 +83,7 @@ interface HomeEnv extends Record<string, string> {
 }
 
 // The store is the data directory under the harness home; the config, the cache, and the state are the OS home's.
-function homeEnv(placement: Placement): HomeEnv {
+function homeEnv(placement: Roots): HomeEnv {
   return {
     HOME: placement.osHome,
     XDG_CONFIG_HOME: join(placement.osHome, ".config"),
@@ -128,7 +128,7 @@ function platformPackage(): PlatformPackage {
 }
 
 // A turn that outlives RUN_MS is killed, so a harness that hangs on a reply ends as a failed turn.
-function run(binary: Binary, args: readonly string[], placement: Placement): Promise<Collected> {
+function run(binary: Binary, args: readonly string[], placement: Roots): Promise<Collected> {
   return runCollected([binary.path, ...args], {
     cwd: placement.workspace,
     env: { ...process.env, ...homeEnv(placement) },
@@ -155,7 +155,7 @@ function endedBefore(ended: Pick<Result, "exitCode" | "signal">, lines: readonly
 // password, read from either stream as the server prints them, on the server ending first, or on the clock, and a
 // start that fails stops the server first. `stop` is SIGTERM, then execa's SIGKILL five seconds later for a server
 // that ignores it.
-async function startServer(binary: Binary, placement: Placement): Promise<Server> {
+async function startServer(binary: Binary, placement: Roots): Promise<Server> {
   const lines: string[] = [];
   const address = Promise.withResolvers<Address>();
   let url: string | undefined;
@@ -224,7 +224,7 @@ interface Pin {
 }
 
 // The pin env() wrote into the config, `<provider>/<model>`, split at its first separator as the harness splits it.
-function pinnedModel(placement: Placement): Pin {
+function pinnedModel(placement: Roots): Pin {
   const file = homeEnv(placement).OPENCODE_CONFIG;
   const { model } = JSON.parse(readFileSync(file, "utf8")) as { readonly model?: unknown };
   const at = typeof model === "string" ? model.indexOf(MODEL_SEPARATOR) : -1;

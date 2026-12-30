@@ -29,6 +29,7 @@ const COLLECT_OPTIONS = {
 export const SANDBOX_SCRIPTS = {
   inside: "sandbox/process/inside",
   check: "sandbox/fence/control/check",
+  place: "sandbox/fence/control/place",
 } as const;
 
 /** What a collected spawn ends with; `code` is -1 when a signal or the timeout ended the process. */
@@ -125,6 +126,8 @@ interface Walk {
   real: string;
   kind: Kind;
   hops: number;
+  /** The real directory holding each link the walk passed, in order. */
+  readonly holders: string[];
 }
 
 // One plain name applied to the real directory the walk reached: an entry moves the walk onto it, a missing name
@@ -145,6 +148,7 @@ function step(walk: Walk, name: string): readonly string[] | undefined {
     walk.hops += 1;
     if (walk.hops > MAX_LINK_HOPS) return undefined;
 
+    walk.holders.push(walk.real);
     const target = readlinkSync(candidate).split(sep);
     if (target[0] === "") {
       walk.real = sep;
@@ -163,9 +167,14 @@ function step(walk: Walk, name: string): readonly string[] | undefined {
 // Where the filesystem would place `path`, walked from the real directory `start` one name at a time as the kernel
 // walks it: `.` is nothing, `..` is the real parent, and anything after a file or a missing name is nothing. Only
 // the split on the separator is lexical. What the filesystem refuses for other reasons (permission, I/O) is thrown.
-function placedBy(start: string, path: string): string | undefined {
+function walked(start: string, path: string): Walk | undefined {
   const names = path.split(sep);
-  const walk: Walk = { real: names[0] === "" ? sep : start, kind: "directory", hops: 0 };
+  const walk: Walk = {
+    real: names[0] === "" ? sep : start,
+    kind: "directory",
+    hops: 0,
+    holders: [],
+  };
   if (names[0] === "") names.shift();
 
   for (let index = 0; index < names.length; index += 1) {
@@ -184,7 +193,20 @@ function placedBy(start: string, path: string): string | undefined {
     names.splice(index + 1, 0, ...linked);
   }
 
-  return walk.real;
+  return walk;
+}
+
+// Where the filesystem would place `path`, walked from the real directory `start`: the walk's end, or nothing.
+function placedBy(start: string, path: string): string | undefined {
+  return walked(start, path)?.real;
+}
+
+/**
+ * The real directories a lookup of the absolute `path` passes through links in, as the kernel walks it (a link's
+ * target before a `..` after it), one per link in order; nothing for a path the kernel cannot walk.
+ */
+export function linkHolders(path: string): string[] {
+  return walked(sep, path)?.holders ?? [];
 }
 
 /**

@@ -85,7 +85,7 @@ async function scratch(): Promise<Scratch> {
 
 /** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile filled with them. */
 /** The three roots a derivation is placed in. */
-type Roots = Pick<Scratch, "home" | "osHome" | "workspace">;
+type Roots = Pick<Scratch, "home" | "osHome" | "workspace"> & { readonly tree?: string };
 
 function derive(
   document: SessionDocument,
@@ -94,7 +94,12 @@ function derive(
   slots: SlotValues = {},
   profile: Profile = PROFILE,
 ): ReturnType<typeof deriveRequest> {
-  const placement = { home: place.home, osHome: place.osHome, workspace: place.workspace };
+  const placement = {
+    home: place.home,
+    osHome: place.osHome,
+    workspace: place.workspace,
+    tree: place.tree ?? place.workspace,
+  };
   const values: SlotValues = {
     ...slotValues({
       ...placement,
@@ -881,7 +886,12 @@ test("a document naming no model anywhere, with no model slot, is refused by the
       ],
     },
   };
-  const placement = { home: place.home, osHome: place.osHome, workspace: place.workspace };
+  const placement = {
+    home: place.home,
+    osHome: place.osHome,
+    workspace: place.workspace,
+    tree: place.workspace,
+  };
   expect(() =>
     deriveRequest(nameless, PROFILE, { type: "user", text: "x" }, placement, {}),
   ).toThrow(`${HARNESS_NAME} cannot write agent.model.name: neither it nor any step names a model`);
@@ -1176,4 +1186,19 @@ test.each([
   { first: "id 12345678901234", second: "id 12345678901299" },
 ])("$first against $second names no token, the control for the naming", ({ first, second }) => {
   expect(unstableSpan(vary(first, second))).toBeUndefined();
+});
+
+// The instruction files are read under the tree and named where the harness has them, at the claim a live run shows
+// the tree at; the OS home's file keeps its own path, since the homes are laid apart.
+test("the instruction files are read under the tree and named under the workspace the session claims", async () => {
+  using place = await scratch();
+  const claimed = { ...place, workspace: "/home/example/project", tree: place.workspace };
+
+  const long = systemText(wire(place.document, { type: "user", text: "x" }, claimed), 2);
+
+  expect(long).toContain(`Instructions from: /home/example/project/AGENTS.md\n${PLACEMENT}`);
+  expect(long).toContain(
+    `Instructions from: ${place.osHome}/.config/opencode/AGENTS.md\n${MEMORY}`,
+  );
+  expect(long).not.toContain(`Instructions from: ${place.workspace}/AGENTS.md`);
 });

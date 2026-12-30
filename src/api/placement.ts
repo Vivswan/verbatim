@@ -1,6 +1,6 @@
 // The placement a request runs in: three roots, the harness home, the OS home the harness reads `~/...` paths by,
-// and the workspace, each the caller's when named and a temp directory otherwise; what a live run lays from it
-// into the sandbox; and where the sandbox lays the harness home. Under the homes, the plug-in's listed paths alone
+// and the workspace, each the caller's when named and a temp directory otherwise, the workspace claiming the path
+// the session claims; what a live run lays from it into the sandbox; and where the sandbox lays the harness home. Under the homes, the plug-in's listed paths alone
 // are read, and what a link under the workspace or a listed path points at, so nothing else under a caller's real
 // home is ever opened.
 import { constants, type Dirent, type Stats } from "node:fs";
@@ -10,13 +10,14 @@ import {
   type HomeRoot,
   isDefaultLayout,
   type Placement,
+  type PlacementRoot,
   type Harness as Plugin,
 } from "../harnesses/contract/records.ts";
 import type { HomeLayout, Laid, LaidFile } from "../sandbox/process/records.ts";
 import { isMissing, within } from "../shared/fs.ts";
 import { tempRoot } from "../shared/temp.ts";
 
-const ROOT_NAMES: Readonly<Record<keyof Placement, string>> = {
+const ROOT_NAMES: Readonly<Record<PlacementRoot, string>> = {
   home: "harness home",
   osHome: "OS home",
   workspace: "workspace",
@@ -26,7 +27,7 @@ const ROOT_NAMES: Readonly<Record<keyof Placement, string>> = {
 const UNREACHED = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
 /** The roots a caller names for a request; the rest are made. */
-export type GivenPlacement = Partial<Record<keyof Placement, string>>;
+export type GivenPlacement = Partial<Record<PlacementRoot, string>>;
 
 /** One path laid from a plug-in's placement entry: which entry of the list, and the path under it (empty for the entry itself). */
 interface ReadEntry {
@@ -36,7 +37,7 @@ interface ReadEntry {
 
 /** One tree being laid: the root it lays under, its real root, the real path of every directory the walk is in, and where its entries go. */
 interface Walk {
-  readonly root: keyof Placement;
+  readonly root: PlacementRoot;
   readonly real: string;
   readonly inside: readonly string[];
   readonly into: Laid[];
@@ -86,7 +87,7 @@ async function realpathOrNothing(path: string): Promise<string | undefined> {
 // read and write bits among them, since the copy's owner is who reads it, a launcher rewrites a laid config, and
 // the tree goes with the run.
 async function laidFile(
-  root: keyof Placement,
+  root: PlacementRoot,
   path: string,
   at: string,
   info: Stats,
@@ -151,7 +152,7 @@ async function entriesUnder(walk: Walk, level: Level): Promise<void> {
 
 // Everything under `dir`, whose real path is `real`, laid under `root` by its path under `dir`, as `laidEntry` has
 // each entry.
-async function treeUnder(root: keyof Placement, dir: string, real: string): Promise<Laid[]> {
+async function treeUnder(root: PlacementRoot, dir: string, real: string): Promise<Laid[]> {
   const into: Laid[] = [];
   await entriesUnder({ root, real, inside: [], into }, { dir, at: "", real });
 
@@ -188,7 +189,7 @@ async function readEntry(root: HomeRoot, base: string, path: string): Promise<La
 }
 
 // A caller's directory is read as it is: one that is missing or not a directory is refused by its root's name.
-async function checkGiven(root: keyof Placement, dir: string): Promise<void> {
+async function checkGiven(root: PlacementRoot, dir: string): Promise<void> {
   const info = await statOrNothing(dir);
   if (info === undefined) throw new Error(`the ${ROOT_NAMES[root]} ${dir} does not exist`);
   if (!info.isDirectory()) throw new Error(`the ${ROOT_NAMES[root]} ${dir} is not a directory`);
@@ -216,11 +217,7 @@ export async function placementLayout(
   plugin: Plugin,
   source: Placement,
 ): Promise<(destination: Placement) => Laid[]> {
-  const workspace = await treeUnder(
-    "workspace",
-    source.workspace,
-    await realpath(source.workspace),
-  );
+  const workspace = await treeUnder("workspace", source.tree, await realpath(source.tree));
   const read: ReadEntry[] = [];
   for (const [index, { root, path }] of plugin.placementPaths(source).entries()) {
     for (const laid of await readEntry(root, source[root], path)) read.push({ index, laid });
@@ -250,38 +247,52 @@ export async function placementLayout(
 /**
  * A placement for a request, every root resolved to an absolute path: each root the caller named, read as it is;
  * for the rest, an empty temp OS home or workspace that goes when disposed, and the harness home where the plug-in
- * lays it under the OS home. Only a directory under the temp root is made; the plug-in's default under a caller's
- * OS home is read as it is. The temp root's removal is registered the moment it exists, so a failure while laying it
- * out leaves nothing.
+ * lays it under the OS home. The tree is the caller's directory or the temp one; the workspace is `claim` as
+ * spelled when the session claims a path of its own (the trajectory's recorded cwd), else the tree. Only a
+ * directory under the temp root is made; the plug-in's default under a caller's OS home is read as it is. The temp
+ * root's removal is registered the moment it exists, so a failure while laying it out leaves nothing.
  *
  * @throws {Error} a directory the caller named is missing or not a directory
  */
 export async function placementOf(
   plugin: Plugin,
   given: GivenPlacement,
+  claim?: string,
 ): Promise<Placement & AsyncDisposable> {
-  for (const root of Object.keys(ROOT_NAMES) as (keyof Placement)[]) {
+  for (const root of Object.keys(ROOT_NAMES) as PlacementRoot[]) {
     const dir = given[root];
     if (dir !== undefined) await checkGiven(root, dir);
   }
 
   await using stack = new AsyncDisposableStack();
-  let scratch: string | undefined;
-  if (given.osHome === undefined || given.workspace === undefined) {
-    scratch = stack.use(tempRoot("verbatim-request-")).path;
-  }
-
-  const osHome = resolve(given.osHome ?? join(scratch ?? "", "os-home"));
-  const dirs: Placement = {
-    osHome,
-    home: resolve(given.home ?? plugin.launch.homeUnder(osHome)),
-    workspace: resolve(given.workspace ?? join(scratch ?? "", "workspace")),
-  };
-  for (const dir of [dirs.osHome, dirs.home, dirs.workspace]) {
-    if (scratch !== undefined && within(scratch, dir)) await mkdir(dir, { recursive: true });
-  }
+  const scratch =
+    given.osHome === undefined || given.workspace === undefined
+      ? stack.use(tempRoot("verbatim-request-")).path
+      : undefined;
+  const dirs = await rootsOf(plugin, given, scratch, claim);
 
   const kept = stack.move();
 
   return { ...dirs, [Symbol.asyncDispose]: () => kept.disposeAsync() };
+}
+
+// The roots: each as given, resolved, else under the scratch and made there. The tree is the real path of the
+// directory as spelled (a `..` after a link is walked as the kernel walks it), so a path a derive canonicalizes
+// under it (a skill root, say) is still named under the workspace; the claim keeps the spelling the session claims.
+async function rootsOf(
+  plugin: Plugin,
+  given: GivenPlacement,
+  scratch: string | undefined,
+  claim: string | undefined,
+): Promise<Placement> {
+  const under = (name: string): string => join(scratch ?? "", name);
+  const osHome = resolve(given.osHome ?? under("os-home"));
+  const home = resolve(given.home ?? plugin.launch.homeUnder(osHome));
+  const workspace = given.workspace ?? under("workspace");
+  for (const dir of [osHome, home, resolve(workspace)]) {
+    if (scratch !== undefined && within(scratch, dir)) await mkdir(dir, { recursive: true });
+  }
+  const tree = await realpath(workspace);
+
+  return { osHome, home, workspace: claim ?? tree, tree };
 }

@@ -23,6 +23,7 @@ import {
 } from "../../../src/harnesses/contract/paths.ts";
 import {
   allRefused,
+  claimedPath,
   droppedBefore,
   EMPTY_EXTENSIONS,
   EMPTY_NAMESPACE,
@@ -1738,4 +1739,38 @@ test("refuseEncoding names a session record's fields by path and leaves its id a
     "sessions[0].session.title",
     "sessions[0].session.final_metrics.total_steps",
   ]);
+});
+
+// A derive reads a file under the tree and names it where the harness has it; a home laid inside the tree is still
+// the home's, as the sandbox lays the homes apart from the workspace, and a tree inside a home is still the tree.
+test("claimedPath names a tree file under the workspace, a home's file inside the tree and any path outside it as they are, and the tree's files when the tree sits inside a home", () => {
+  const homeInside = {
+    home: "/t/home/.h",
+    osHome: "/t/home",
+    workspace: "/home/example/project",
+    tree: "/t",
+  };
+  expect(claimedPath(homeInside, "/t/src/CLAUDE.md")).toBe("/home/example/project/src/CLAUDE.md");
+  expect(claimedPath(homeInside, "/t/home/.h/skills/a/SKILL.md")).toBe(
+    "/t/home/.h/skills/a/SKILL.md",
+  );
+  expect(claimedPath(homeInside, "/t/home/notes.md")).toBe("/t/home/notes.md");
+  expect(claimedPath(homeInside, "/elsewhere/AGENTS.md")).toBe("/elsewhere/AGENTS.md");
+
+  const treeInside = {
+    home: "/o/.h",
+    osHome: "/o",
+    workspace: "/home/example/project",
+    tree: "/o/proj",
+  };
+  expect(claimedPath(treeInside, "/o/proj/AGENTS.md")).toBe("/home/example/project/AGENTS.md");
+  expect(claimedPath(treeInside, "/o/.h/config.toml")).toBe("/o/.h/config.toml");
+
+  // The claim is named as spelled: a recorded cwd of `/bin/..` denotes `/usr` on a host whose `/bin` is a link,
+  // and the harness prints it as recorded, so no normalization touches it; the tree itself is the workspace.
+  const spelled = { home: "/h", osHome: "/h", workspace: "/bin/..", tree: "/usr" };
+  expect(claimedPath(spelled, "/usr/CLAUDE.md")).toBe("/bin/../CLAUDE.md");
+  expect(claimedPath(spelled, "/usr")).toBe("/bin/..");
+  const slashed = { ...spelled, workspace: "/from/atif/" };
+  expect(claimedPath(slashed, "/usr/CLAUDE.md")).toBe("/from/atif/CLAUDE.md");
 });

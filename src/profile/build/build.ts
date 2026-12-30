@@ -25,6 +25,7 @@ import { DIALECTS } from "../../request/dialects.ts";
 import { type Request, systemText } from "../../request/records.ts";
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
+import { sandboxPlacement } from "../../sandbox/process/home.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
@@ -78,7 +79,12 @@ import {
 } from "../store/records.ts";
 
 // The placement a suite's files are read at for the digest: any fixed one, so a changed file changes the digest.
-const DIGEST_PLACEMENT: Placement = { home: "/home", osHome: "/os-home", workspace: "/workspace" };
+const DIGEST_PLACEMENT: Placement = {
+  home: "/home",
+  osHome: "/os-home",
+  workspace: "/workspace",
+  tree: "/workspace",
+};
 
 // The fences whose image this process has pulled.
 const FENCES_PREPARED = new Set<FenceChoice>();
@@ -321,7 +327,14 @@ function leafPatterns(paired: readonly PairedTurn[]): string[] {
 }
 
 function inputsOf(placement: Placement, model: string, env: BuildInput["env"]): SlotInputs {
-  return { workspace: placement.workspace, home: placement.home, model, date: localDate(), env };
+  return {
+    workspace: placement.workspace,
+    tree: placement.tree,
+    home: placement.home,
+    model,
+    date: localDate(),
+    env,
+  };
 }
 
 // A plug-in that declares one dialect while the harness speaks another is refused at the first capture that shows it.
@@ -657,11 +670,7 @@ async function writerGaps(
     fence: input.fence,
     notice: input.notice,
   });
-  const placement: Placement = {
-    home: sandbox.home,
-    osHome: sandbox.osHome,
-    workspace: sandbox.workspace,
-  };
+  const placement = sandboxPlacement(sandbox);
   const whole: SessionDocument = {
     trajectory: underModel(entry.trajectory, input.model),
     blobs: new Map(),

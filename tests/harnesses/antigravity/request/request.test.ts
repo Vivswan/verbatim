@@ -78,7 +78,7 @@ function placementIn(dir: string, withRules: boolean): Placement {
   }
   if (withRules) writeFileSync(join(workspace, "AGENTS.md"), RULES);
 
-  return { home, osHome: home, workspace };
+  return { home, osHome: home, workspace, tree: workspace };
 }
 
 // The placement paths and the two time slots become markers, so the expectation is a fixture.
@@ -115,6 +115,7 @@ test("the fixture conversation plus one user turn derives the expected request",
       home: `${placement.home}/`,
       osHome: `${placement.osHome}/`,
       workspace: `${placement.workspace}/`,
+      tree: `${placement.workspace}/`,
     };
     const slashedFill = filledFor(fixture, document, slashed, gateway);
     expect(
@@ -714,6 +715,7 @@ test("the skills block keeps its shape with one newline before its close, with n
       home: join(dir, "home"),
       osHome: join(dir, "home"),
       workspace: join(dir, "bare"),
+      tree: join(dir, "bare"),
     };
     mkdirSync(placement.workspace, { recursive: true });
     const document = await readTrajectory(fixtureDb(dir));

@@ -15,7 +15,12 @@ import {
   sessionTexts,
 } from "./cross.ts";
 
-const PLACEMENT = { home: "/tmp/home/.example", osHome: "/tmp/home", workspace: "/tmp/work" };
+const PLACEMENT = {
+  home: "/tmp/home/.example",
+  osHome: "/tmp/home",
+  workspace: "/tmp/work",
+  tree: "/tmp/work",
+};
 const CALL: ToolCall = { name: "read", arguments: {}, expect: { result_contains: "x" } };
 const MUTE: ProbeSuite = {
   name: "mute",

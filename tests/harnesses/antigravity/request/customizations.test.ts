@@ -79,7 +79,7 @@ function probeTree(dir: string): Placement {
     "home/.gemini/skills/gemini-skill/SKILL.md": skill("gemini-skill", "Gemini root."),
   });
 
-  return { home, osHome: home, workspace };
+  return { home, osHome: home, workspace, tree: workspace };
 }
 
 test("the rules block lists the home's files under one tag, each directory's files root down, the always-on folder rules, then the model-decision ones; manual, glob, and frontmatter-less files and a folder named like a rule leave no trace", async () => {
@@ -129,13 +129,29 @@ test("the directories end at the repository root: a workspace holding .git lists
     expect(repositoryDirectories(join(dir, "b", "workspace"))).toEqual([
       join(dir, "b", "workspace"),
     ]);
-    expect(rulesBlock({ home, osHome: home, workspace: join(dir, "a", "repo") })).toBe(
+    expect(
+      rulesBlock({
+        home,
+        osHome: home,
+        workspace: join(dir, "a", "repo"),
+        tree: join(dir, "a", "repo"),
+      }),
+    ).toBe(
       `<user_rules>\n${PREAMBLE}${block(join(dir, "a", "repo", "AGENTS.md"), "rule: root\n")}</user_rules>\n`,
     );
-    expect(rulesBlock({ home, osHome: home, workspace: join(dir, "b", "workspace") })).toBe(
+    expect(
+      rulesBlock({
+        home,
+        osHome: home,
+        workspace: join(dir, "b", "workspace"),
+        tree: join(dir, "b", "workspace"),
+      }),
+    ).toBe(
       `<user_rules>\n${PREAMBLE}${block(join(dir, "b", "workspace", "AGENTS.md"), "rule: workspace no git\n")}</user_rules>\n`,
     );
-    expect(rulesBlock({ home, osHome: home, workspace: join(dir, "home") })).toBeUndefined();
+    expect(
+      rulesBlock({ home, osHome: home, workspace: join(dir, "home"), tree: join(dir, "home") }),
+    ).toBeUndefined();
   });
 });
 
@@ -159,7 +175,7 @@ test("a rule file past 24,000 bytes is cut to the whole lines that fit with a ma
     const workspace = join(dir, "workspace");
 
     expect(Buffer.byteLength(big)).toBe(29_215);
-    expect(rulesBlock({ home, osHome: home, workspace })).toBe(
+    expect(rulesBlock({ home, osHome: home, workspace, tree: workspace })).toBe(
       `<user_rules>\n${PREAMBLE}${[
         block(
           join(workspace, "AGENTS.md"),
@@ -246,5 +262,23 @@ test("every home path the rules and skills come from is one the placement paths 
     expect(HOME_PATHS.every((entry) => entry.root === "home")).toBe(true);
     expect(homeRules.length + homeSkills.length).toBe(1 + 4);
     expect([...homeRules, ...homeSkills].filter((path) => !under(path))).toEqual([]);
+  });
+});
+
+// The rules are read under the tree and named where the harness has them, at the claim a live run shows the tree at.
+test("the rules block reads the workspace's files under the tree and names them under the workspace the session claims", async () => {
+  await withScratch((dir) => {
+    lay(dir, { "tree/AGENTS.md": "rule: claimed\n" });
+    const home = join(dir, "home");
+    const placement = {
+      home,
+      osHome: home,
+      workspace: "/home/example/project",
+      tree: join(dir, "tree"),
+    };
+
+    expect(rulesBlock(placement)).toBe(
+      `<user_rules>\n${PREAMBLE}${block("/home/example/project/AGENTS.md", "rule: claimed\n")}</user_rules>\n`,
+    );
   });
 });

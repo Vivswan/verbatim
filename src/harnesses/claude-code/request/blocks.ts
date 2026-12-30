@@ -5,7 +5,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { Placement } from "../../contract/records.ts";
+import { claimedPath, type Placement } from "../../contract/records.ts";
 import { PROJECTS_DIR } from "../harness/records.ts";
 import { projectSlug } from "../session/locate.ts";
 
@@ -168,14 +168,14 @@ function loadedMemory(text: string): LoadedMemory {
 
 /** The instruction-file reminder the first user message opens with, when the workspace has a CLAUDE.md. */
 export function instructionsText(placement: Placement): string | undefined {
-  const file = join(placement.workspace, PROJECT_FILE);
+  const file = join(placement.tree, PROJECT_FILE);
   if (!existsSync(file)) return undefined;
 
   return reminder(
     [
       "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.",
       "",
-      `Contents of ${file} (project instructions, checked into the codebase):`,
+      `Contents of ${claimedPath(placement, file)} (project instructions, checked into the codebase):`,
       "",
       withoutBlockComments(readFileSync(file, "utf8")).trimEnd(),
     ].join("\n"),

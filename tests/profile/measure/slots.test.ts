@@ -26,6 +26,7 @@ import type { JsonObject } from "../../../src/shared/json.ts";
 
 const INPUTS: SlotInputs = {
   workspace: "/tmp/probe/work",
+  tree: "/tmp/probe/work",
   home: "/tmp/probe/home",
   model: "probe-model-7",
   date: "2026-01-02",
@@ -132,7 +133,13 @@ test("the rules name the values from the inputs, and a slot with no value is abs
     timezone: expect.any(String),
   });
   expect(
-    slotValues({ ...INPUTS, workspace: scratch.path, env: {}, tokenBudget: undefined }),
+    slotValues({
+      ...INPUTS,
+      workspace: scratch.path,
+      tree: scratch.path,
+      env: {},
+      tokenBudget: undefined,
+    }),
   ).toEqual({
     cwd: scratch.path,
     home: "/tmp/probe/home",
@@ -162,8 +169,8 @@ test("the git slot answers as the harnesses' own git call does: true in a reposi
   mkdirSync(join(emptyGit, ".git"), { recursive: true });
   mkdirSync(plain);
   mkdirSync(withoutGit);
-  const git = (workspace: string, environment: SlotInputs["env"] = env): string | undefined =>
-    slotValues({ ...INPUTS, workspace, env: environment }).git;
+  const git = (tree: string, environment: SlotInputs["env"] = env): string | undefined =>
+    slotValues({ ...INPUTS, tree, env: environment }).git;
 
   expect(git(repository)).toBe("true");
   expect(git(join(repository, "sub"))).toBe("true");

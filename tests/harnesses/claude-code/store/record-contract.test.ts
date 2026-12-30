@@ -339,7 +339,7 @@ test("an agent under the workspace's .claude/agents is listed in the derived sys
       join(workspace, ".claude", "agents", "example-agent.md"),
       "---\nname: example-agent\ndescription: Counts the notes.\n---\n\nCount them.\n",
     );
-    const placement = { home, osHome: home, workspace };
+    const placement = { home, osHome: home, workspace, tree: workspace };
     const request = deriveRequest(
       foreign,
       filledProfile(placement),
@@ -507,7 +507,7 @@ test("compaction-tail: the derived compaction request leaves out the last respon
     steps.slice(0, LAST_RESPONSE + 1),
   );
   await withScratch((home) => {
-    const placement = { home, osHome: home, workspace: WORKSPACE };
+    const placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const request = deriveRequest(
       before,
       filledProfile(placement),

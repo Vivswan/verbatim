@@ -39,10 +39,16 @@ import {
   type Request,
   withOrigins,
 } from "../../../request/records.ts";
-import { repositoryDirectories } from "../../../shared/fs.ts";
+import { repositoryDirectories, within } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records.ts";
+import {
+  claimedPath,
+  type HomePath,
+  type Placement,
+  type SessionDocument,
+  type Turn,
+} from "../../contract/records.ts";
 import { BASE_INSTRUCTIONS, injectedOpening } from "../harness/blocks.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
@@ -148,9 +154,10 @@ interface Skill {
   readonly canonical: string;
 }
 
-/** One root of the skill roots table, its rank in the listing, and the skills listed under it. */
+/** One root of the skill roots table: its real path on this host, the path the table names it by, its rank in the listing, and the skills listed under it. */
 interface SkillRoot {
   readonly path: string;
+  readonly named: string;
   readonly rank: number;
   readonly skills: readonly Skill[];
 }
@@ -616,23 +623,32 @@ function exemplarSystemSkills(exemplar: string): Skill[] {
 // to list has no alias. The system root of a home Codex has not run in lists what it installs on its first run.
 function skillRoots(placement: Placement, exemplar: string): SkillRoot[] {
   const canonical = (configured: string): string => resolvedPath(configured) ?? configured;
-  const host = (configured: string, rank: number): SkillRoot => {
-    const path = canonical(configured);
+  const host = (path: string, rank: number, named = path): SkillRoot => ({
+    path,
+    named,
+    rank,
+    skills: skillsUnder(path, HOST_WALK) ?? [],
+  });
+  // A repository root is named as the harness names it at the workspace: the tree is laid with a copy of what a
+  // link out of it reaches, so a root the link leads out of the tree is named by its own spelling under it.
+  const repository = (directory: string): SkillRoot => {
+    const configured = join(directory, AGENTS_SKILLS);
+    const real = canonical(configured);
+    const spelled = within(placement.tree, real) ? real : configured;
 
-    return { path, rank, skills: skillsUnder(path, HOST_WALK) ?? [] };
+    return host(real, REPO_RANK, claimedPath(placement, spelled));
   };
   const system = canonical(join(placement.home, SYSTEM_SKILLS));
   const roots: SkillRoot[] = [
-    host(join(placement.home, USER_SKILLS), USER_RANK),
-    host(join(placement.osHome, AGENTS_SKILLS), USER_RANK),
+    host(canonical(join(placement.home, USER_SKILLS)), USER_RANK),
+    host(canonical(join(placement.osHome, AGENTS_SKILLS)), USER_RANK),
     {
       path: system,
+      named: system,
       rank: SYSTEM_RANK,
       skills: skillsUnder(system, SYSTEM_WALK) ?? exemplarSystemSkills(exemplar),
     },
-    ...repositoryDirectories(placement.workspace).map((directory) =>
-      host(join(directory, AGENTS_SKILLS), REPO_RANK),
-    ),
+    ...repositoryDirectories(placement.tree).map(repository),
   ];
   const seen = new Set<string>();
   const once = roots
@@ -683,7 +699,7 @@ function skillsBlock(profile: Profile, placement: Placement): string {
     SKILLS_HEADING,
     intro,
     ROOTS_HEADING,
-    ...roots.map((root, index) => `- \`r${index}\` = \`${root.path}\``),
+    ...roots.map((root, index) => `- \`r${index}\` = \`${root.named}\``),
     LIST_HEADING,
     ...entries.map((entry) => entry.line),
   ];
@@ -750,7 +766,7 @@ function homeInstructions(home: string): string | undefined {
 // The home's instructions, then the project documents, the first of which the project-doc marker introduces;
 // nothing for a placement without any.
 function agentsText(placement: Placement): AgentsText | undefined {
-  const documents = projectDocuments(placement.workspace);
+  const documents = projectDocuments(placement.tree);
   let text = homeInstructions(placement.home);
   for (const [index, document] of documents.entries()) {
     if (text === undefined) {

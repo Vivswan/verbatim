@@ -22,6 +22,7 @@ const BARE: Placement = {
   home: "/nonexistent/home",
   osHome: "/nonexistent/home",
   workspace: "/nonexistent/workspace",
+  tree: "/nonexistent/workspace",
 };
 
 function user(text: string): Step {
@@ -257,6 +258,7 @@ test("a user text opening with a slash is a command the script answers itself: t
     home: "/home/user",
     osHome: "/home/user",
     workspace: "/home/user/project",
+    tree: "/home/user/project",
   };
 
   expect(() =>

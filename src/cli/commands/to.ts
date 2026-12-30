@@ -40,7 +40,7 @@ function line() {
     .requiredOption("--home <dir>", "the harness's home the session is written under")
     .option(
       "--workspace <dir>",
-      "the session's cwd (default: the trajectory's, else the process's)",
+      "the session's cwd when the trajectory records none (default: the process's); a recorded cwd is kept",
     )
     .addOption(dropUnsupportedOption())
     .addOption(isolateOption("the profile built on first use"));

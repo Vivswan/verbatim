@@ -1,5 +1,5 @@
 // `to` through the library: the result names the version it settled on, the session's files, and the workspace with
-// its source (the caller's, else the trajectory's first environment, else the process's cwd); a store that cannot
+// its source (the trajectory's first environment, else the caller's, else the process's cwd); a store that cannot
 // carry a field refuses by type before anything is written, `dropUnsupported` lists what it dropped, and a write that
 // fails after the drop still names it. The command tests pin the printed lines; this pins the records a caller gets
 // and the errors it catches.
@@ -20,6 +20,7 @@ import { writeAtifV2 } from "../../src/atif/v2/write.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot, type Profile } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
+import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
 
@@ -44,21 +45,20 @@ afterAll(async () => {
 
 test("the result names the settled version, the session's files, and the workspace by its source", async () => {
   const home = join(fx.work, "home");
-  const [root] = FRESH.trajectory.trajectories;
-  const withCwd = {
-    ...FRESH.trajectory,
-    trajectories: [
-      { ...root, trajectory: { ...root?.trajectory, environments: [{ cwd: "/from/atif/" }] } },
-    ],
-  } as typeof FRESH.trajectory;
   const cwdPath = join(fx.work, "with-cwd.atif.jsonl");
-  await writeFile(cwdPath, writeAtifV2(withCwd));
+  await writeFile(cwdPath, writeAtifV2(withRecordedCwd(FRESH.trajectory, "/from/atif/")));
 
   const given = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w" });
   const fromTrajectory = await to({ harness: example, atif: cwdPath, home });
+  // A recording names the cwd the session had, so it is kept whatever directory the caller names; an empty one
+  // names no directory and claims nothing.
+  const both = await to({ harness: example, atif: cwdPath, home, workspace: "/w" });
+  const emptyPath = join(fx.work, "empty-cwd.atif.jsonl");
+  await writeFile(emptyPath, writeAtifV2(withRecordedCwd(FRESH.trajectory, "")));
+  const emptied = await to({ harness: example, atif: emptyPath, home, workspace: "/w" });
   const fromProcess = await to({ harness: example, atif: fx.atif("fresh"), home });
-  // The caller's spelling reaches the writer as it is, under `request` as under `to`: a writer that holds the
-  // recorded cwd against the claimed one compares the two strings, so a path is never resolved on its way.
+  // The caller's spelling reaches `to`'s writer as it is: nothing is resolved on its way (`request` resolves the
+  // directory as its tree, and the recorded cwd is the claim under both).
   const slashed = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w/" });
 
   expect(given).toEqual({
@@ -70,6 +70,8 @@ test("the result names the settled version, the session's files, and the workspa
   });
   // The recorded cwd reaches the writer as recorded, its separator included, as the caller's spelling does.
   expect(fromTrajectory.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
+  expect(both.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
+  expect(emptied.workspace).toEqual({ path: "/w", source: "given" });
   expect(fromProcess.workspace).toEqual({ path: process.cwd(), source: "process" });
   expect(slashed.workspace).toEqual({ path: "/w/", source: "given" });
   expect(existsSync(given.paths[0] ?? "")).toBe(true);

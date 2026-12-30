@@ -88,6 +88,7 @@ test("the suite members lay down instruction files and skills that differ in id,
     home: "/home/example",
     osHome: "/home/example",
     workspace: "/home/example/project",
+    tree: "/home/example/project",
   };
   const perSuite = PROBE.map((suite) => {
     const files = suite.files(placement);

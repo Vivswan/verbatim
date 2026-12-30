@@ -68,7 +68,7 @@ test("the placement's agents come workspace first, then config directory, a name
       "notes.txt",
       "name: skipped\ndescription: Not an agent file",
     );
-    const placement = { home, osHome: home, workspace };
+    const placement = { home, osHome: home, workspace, tree: workspace };
 
     expect(placementAgents(placement).map((entry) => entry.name)).toEqual(["both", "homeagent"]);
     expect(withAgentListing(CLONED, placement)).toBe(

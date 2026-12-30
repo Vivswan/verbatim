@@ -47,6 +47,7 @@ const PLACEMENT = {
   home: "/home/example/.codex",
   osHome: "/home/example",
   workspace: "/home/example/project",
+  tree: "/home/example/project",
 };
 const RECORDED = { date: "2026-03-04" };
 const FRESH_THREAD = "00000000-0000-4000-8000-00000000aa01";
@@ -138,6 +139,7 @@ async function withPlacement<T>(
       home: realpathSync(join(root, "home")),
       osHome: realpathSync(join(root, "os-home")),
       workspace: realpathSync(join(root, "workspace")),
+      tree: realpathSync(join(root, "workspace")),
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -558,10 +560,12 @@ test("a moved home re-injects the skills block alone, a moved workspace and anot
   const elsewhere = JSON.parse(
     JSON.stringify(PROFILE).replaceAll("/home/example/project", "/elsewhere"),
   ) as Profile;
-  expect(injected(derive({ ...PLACEMENT, workspace: "/elsewhere" }, elsewhere))).toEqual([
-    ["user", "<environment_context>"],
-  ]);
-  expect(derive({ ...PLACEMENT, workspace: "/elsewhere" }, elsewhere)[5]).toMatchObject({
+  expect(
+    injected(derive({ ...PLACEMENT, workspace: "/elsewhere", tree: "/elsewhere" }, elsewhere)),
+  ).toEqual([["user", "<environment_context>"]]);
+  expect(
+    derive({ ...PLACEMENT, workspace: "/elsewhere", tree: "/elsewhere" }, elsewhere)[5],
+  ).toMatchObject({
     content: [{ text: expect.stringContaining("<cwd>/elsewhere</cwd>") }],
   });
 
@@ -599,7 +603,7 @@ test("a stored AGENTS.md text gone from the disk is announced first, in a user i
       document,
       elsewhere,
       { type: "user", text: "x" },
-      { ...PLACEMENT, workspace: "/elsewhere" },
+      { ...PLACEMENT, workspace: "/elsewhere", tree: "/elsewhere" },
       RECORDED,
     ),
   );
@@ -911,7 +915,11 @@ test("the project documents share Codex's 32768-byte budget: a document of that 
       "workspace/sub/AGENTS.md": "# Sub\n",
     },
     (placement) => {
-      const sub = { ...placement, workspace: join(placement.workspace, "sub") };
+      const sub = {
+        ...placement,
+        workspace: join(placement.workspace, "sub"),
+        tree: join(placement.tree, "sub"),
+      };
 
       expect(instructionsAt(sub)).toBe("r".repeat(32_768));
     },
@@ -939,7 +947,11 @@ test("AGENTS.override.md outranks AGENTS.md, and a project root marked by .git a
       "workspace/sub/AGENTS.md": "# Sub\n",
     },
     (placement) => {
-      const sub = { ...placement, workspace: join(placement.workspace, "sub") };
+      const sub = {
+        ...placement,
+        workspace: join(placement.workspace, "sub"),
+        tree: join(placement.tree, "sub"),
+      };
       const [, , user] = inputOf(
         deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, sub, {}),
       );
@@ -1294,4 +1306,25 @@ test.each([
 
 test("GAPS.md's unstable rows for codex are the kinds the rules name", () => {
   expect([...gapRows("codex", "unstable")].sort()).toEqual(["minted-id", "turn-start"]);
+});
+
+// The repository skill root and the project document are read under the tree and named where the harness has them,
+// at the claim a live run shows the tree at; nothing in the request names the tree's own path.
+test("a repository skill root and the project document are read under the tree and named under the workspace the session claims", async () => {
+  await withPlacement(
+    {
+      "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
+      "workspace/AGENTS.md": "# Project\n\nBe brief.\n",
+    },
+    (placement) => {
+      const claimed = { ...placement, workspace: "/home/example/project" };
+
+      const request = deriveRequest(fresh(), PROFILE, { type: "user", text: "Hi." }, claimed, {});
+      const all = JSON.stringify(inputOf(request));
+
+      expect(all).toContain("/home/example/project/.agents/skills");
+      expect(all).toContain("Be brief.");
+      expect(all).not.toContain(placement.tree);
+    },
+  );
 });

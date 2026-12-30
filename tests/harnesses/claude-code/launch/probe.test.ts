@@ -10,6 +10,7 @@ const PLACEMENT = {
   home: "/tmp/example-home",
   osHome: "/tmp/example-home",
   workspace: "/tmp/example-work",
+  tree: "/tmp/example-work",
 };
 
 function modelSteps(steps: readonly ProbeStep[]): ModelStep[] {

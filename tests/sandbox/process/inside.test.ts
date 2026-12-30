@@ -24,6 +24,7 @@ test("an unknown harness comes back as a failure result with its reason, never a
       home,
       configDir: join(home, ".config"),
       workspace: join(scratch.path, "workspace"),
+      tree: join(scratch.path, "workspace"),
     },
     logDirectory: join(scratch.path, "recorder"),
     run: { turn: { type: "user", text: "hi" }, sessionId: "s", turns: [] },
@@ -63,6 +64,7 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
         home: example.launch.homeUnder(home),
         configDir: join(home, ".config"),
         workspace,
+        tree: workspace,
       },
       logDirectory: join(scratch.path, "recorder"),
       run: {

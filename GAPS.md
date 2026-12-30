@@ -72,6 +72,7 @@ A profile is built under the exact model string a request names (`request --mode
 
 - `gated-models` `claude-sonnet-4-5` and `claude-opus-5`, the strings the end-to-end tier builds and judges beyond the probe name; the claim as the paragraph under [README's harness table](README.md#harnesses) states it
   - `claude-opus-5-5` built inexact in one fenced probe on 2.1.353 (derived differs from live at `messages[1].output_config` on every member and turn, the binary carrying its row), so it stays unlisted; the nightly's provider check posts under `claude-opus-5`, the listed string the provider serves (`claude-sonnet-4-5` is retired on the API)
+- `ancestors` the harness reads a CLAUDE.md from the directories above its cwd and reports a git repository a parent holds (measured at 2.1.353 against a loopback server); a fenced run's cwd has fresh ancestors and the derive reads the tree's files alone, so a file or a repository above the workspace is outside the model on both sides
 - `billing-suffix` the billing header's `cc_version=2.1.353.<hex>` suffix is the first three hex digits of sha256 over the salt `59cf53e54c78` (in the binary), the 5th, 8th, and 21st characters of the conversation's first message (a missing one as `0`), and the version; the first message is the first user row not marked meta: the summary after a compaction, the turn's text on an empty history; measured on 18 texts and two summaries
 - `model-string` the request follows the model string the harness is asked for, so a profile is built under the exact string and serves it alone, and the derive copies no table of models: ten names probed in one fenced run each gave five request vectors (the layout of the context pieces, the budget, the betas, thinking, effort, max_tokens, the system prompt's text, eight tool descriptions)
   - an unknown id (`probe-model`, `claude-sonnet-9-9`) falls on the newest side with no budget; a dated or provider-prefixed spelling prints the raw id only where the model slot sits
@@ -130,7 +131,7 @@ A profile is built under the exact model string a request names (`request --mode
   - a compaction record's summary entry (`entries[1]`) on a step naming no summary goes by its path, the rows before it with it, and the boundary row is written alone; its uuid is not claimed for the file
   - an end on an answered response whose start and result times are all unknown reads back as the chain's time, so one given is refused by its path (RESULT_END), as any end the result rows would not give back
 - `json-numbers` a number JSON changes (a negative zero, an integer past 2^53 - 1) is refused by its path with the shared leaf check's reason; on a count a row always writes, the owner goes whole; a retained record holding such a number goes whole; a lone surrogate round-trips through the JSONL as its escape and stands
-- `workspace` a session read from one workspace and written for another gets the target workspace as the `cwd` of every row and its folder under projects/, since `--workspace` is the cwd the session claims; the same workspace writes the rows byte for byte
+- `workspace` a session is written claiming the cwd the trajectory records, else the directory `--workspace` names, so a `--workspace` apart from a recording changes no row; a session recording none and written for a workspace gets it as the `cwd` of every row and its folder under projects/; the same workspace writes the rows byte for byte
 
 Settled by the fenced probe of 2.1.353, the controls beside the rows that ran one:
 
@@ -211,6 +212,7 @@ Codex sends no system prompt, so the two runs' comparison has no prompt text; wh
 
 ### unverified
 
+- `ancestors` whether the harness reads instruction files or a repository root from the directories above its cwd is unmeasured; the derive walks the tree's ancestors on this host while a fenced run's cwd has fresh ones, so a file or a repository above the workspace is outside the model on both sides
 - `compaction` the second probe suite has no compact step, so the build measures one compaction, the first suite's
 - `compaction-world` Codex persists a full `world_state`, a turn context, and a settings event after a `compacted` line, and a paginated resume replays the suffix after the newest compaction alone while that one carries a replacement history and a window number, its `resume_metadata` absent or readable (`session/mod.rs`, `rollout_reconstruction.rs` at the tag; one the loaders cannot read drops the line, `compaction-record`); the compaction fixture carries that state
   - the derivation folds every state in file order, a full one replacing what came before, so a `compacted` line with no state after it keeps the earlier one, unmeasured
@@ -414,6 +416,7 @@ The two runs' prompts agreed to the byte: none of these reaches the request.
 
 ### unverified
 
+- `ancestors` whether the harness reads instruction files or a repository root from the directories above its cwd is unmeasured; the derive walks the tree's ancestors on this host while a fenced run's cwd has fresh ones, so a file or a repository above the workspace is outside the model on both sides
 - `media-refs` 2.6.7 writes a user file as the `media:<sha256>` reference only with `experimental.media_blob` on, which a release build leaves off (flag/resolve.ts), so every measured store held the bytes inline; the reader takes a reference's bytes from `<data>/blobs/<hash>` and refuses one with no file there, where the harness also reads its `blob_v2` and legacy tables (session/blob.ts); a store holding a reference is unmeasured
 - `result-file` a `read` of an image returns a text item and a `file` item holding a data URI (tool/plugin/read.ts), stored as the tool part's content (session/message-updater.ts) and sent to Anthropic as an image or document block (anthropic-messages.ts); the reader refuses a stored file item by name and the writer a non-text output part, so a session whose model read an image is refused on read; no probe read one
 - `message-kinds` 2.6.7 stores eleven message kinds (session-message.ts): five the reader maps (model-switched a turn row, `moved-store`; one within a provider and model is refused, since 2.6.7 replays it as an effort note by its variants when resumed on that model, else nothing; runner/to-llm-message.ts) and six (agent-switched, location-switched, synthetic, system, skill, shell) a session is refused for, by id and type; no probe produced one of the six
@@ -554,6 +557,7 @@ The 1.6.4 build of 2026-12-27 fetched the binary (the manifest named 1.6.4 and i
 
 ### unverified
 
+- `ancestors` whether the harness reads instruction files or a repository root from the directories above its cwd is unmeasured; the derive walks the tree's ancestors on this host while a fenced run's cwd has fresh ones, so a file or a repository above the workspace is outside the model on both sides
 - `bare-results` the reader folds a tool step with no result body and no times into its call as a bare record, and a copy past the call count stays a step of its own; whether 1.6.5 stores such steps is unmeasured: a `run_command` sent to the background with a 20-second sleep still stored a full result (agy waited for it), and no interrupted or canceled call was produced
 - `wrapping` the build reads the first user text as a block of its own and finds none, since agy wraps it in `<USER_REQUEST>` with the time and the settings change; the profile's first-turn wrapping is empty and the derive writes the turn by its own rule, which the build's request comparison holds. The kind stays listed because every build reports it
 - `model-name` the store keeps a placeholder enum for the gateway model on each step (`MODEL_PLACEHOLDER_M341` for one name, `M347` and `M357` for two others on 1.6.5), the real name in `gen_metadata`'s `chat_model.response_model`; the ATIF step's model name is the placeholder, so `modelOf` names it and a request without `--model` asks the gateway for it

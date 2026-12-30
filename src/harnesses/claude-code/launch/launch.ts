@@ -8,7 +8,7 @@
 import { runCollected } from "../../../sandbox/process/util.ts";
 import { isFile } from "../../../shared/fs.ts";
 import { hostPlatform, npmLaunch } from "../../contract/launch.ts";
-import type { CompactInput, EnvInput, Placement, ResumeInput } from "../../contract/records.ts";
+import type { CompactInput, EnvInput, ResumeInput, Roots } from "../../contract/records.ts";
 import { isDefaultLayout, unlimited } from "../../contract/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder } from "../harness/records.ts";
 import { sessionPath } from "../session/locate.ts";
@@ -87,7 +87,7 @@ export const {
 
 // The variable is set only off the default layout, so a default install's run keeps its config file where the
 // binary keeps it then, beside the config directory under HOME.
-function homeVariables(placement: Placement): Record<string, string> {
+function homeVariables(placement: Roots): Record<string, string> {
   return isDefaultLayout(placement, homeUnder)
     ? { HOME: placement.osHome }
     : { HOME: placement.osHome, [CONFIG_DIR_VARIABLE]: placement.home };
@@ -97,7 +97,7 @@ function homeVariables(placement: Placement): Record<string, string> {
  * The environment the binary is spawned with: this process's, the placement's homes over it, and no inherited
  * config directory in the default layout, so the binary reads the directory the writer and the derive use.
  */
-export function binaryEnvironment(placement: Placement): NodeJS.ProcessEnv {
+export function binaryEnvironment(placement: Roots): NodeJS.ProcessEnv {
   const { [CONFIG_DIR_VARIABLE]: _inherited, ...rest } = process.env;
 
   return { ...rest, ...homeVariables(placement) };

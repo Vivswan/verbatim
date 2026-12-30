@@ -152,7 +152,7 @@ export function placementSkills(placement: Placement): Skill[] {
 
   return [
     ...skillsIn(join(placement.home, CONFIG_SKILLS_DIR)),
-    ...skillsIn(join(placement.workspace, WORKSPACE_SKILLS_DIR)),
+    ...skillsIn(join(placement.tree, WORKSPACE_SKILLS_DIR)),
   ].filter((skill) => {
     if (seen.has(skill.name)) return false;
     seen.add(skill.name);
@@ -180,7 +180,7 @@ function nameOfEntry(line: string): string {
 
 function probeSkillNames(): Set<string> {
   const names = new Set<string>();
-  const placement: Placement = { home: "", osHome: "", workspace: "" };
+  const placement: Placement = { home: "", osHome: "", workspace: "", tree: "" };
   for (const suite of probe) {
     for (const file of suite.files(placement)) {
       if (!file.path.endsWith(SKILL_FILE)) continue;

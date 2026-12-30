@@ -174,6 +174,7 @@ function sandboxLeaving(root: string, requestsLog: string): Sandbox {
     home: join(root, "home"),
     configDir: join(root, "config"),
     workspace: join(root, "workspace"),
+    tree: join(root, "workspace"),
   };
 
   return {

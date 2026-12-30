@@ -17,6 +17,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
 import {
+  linkHolders,
   realInside,
   runCollected,
   runCollectedSync,
@@ -230,3 +231,25 @@ test.each(COLLECTORS)(
     await expect(collect(["verbatim-no-such-command"], options)).rejects.toThrow("ENOENT");
   },
 );
+
+// The directories a lookup passes through links in are what a fresh entry must keep for the lookup to resolve: a
+// link's target is walked before a `..` after it, as the kernel walks it, where a lexical join would name a
+// directory that does not exist.
+test("linkHolders names the real directory holding each link a lookup passes, walking a link's target before a dot-dot after it", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-util-test-"));
+  const root = realpathSync(scratch.path);
+  const bin = join(root, "bin");
+  const deep = join(root, "deep", "dir");
+  const real = join(root, "deep", "real", "node");
+  mkdirSync(bin);
+  mkdirSync(deep, { recursive: true });
+  mkdirSync(dirname(real), { recursive: true });
+  writeFileSync(real, "");
+  symlinkSync(join("deep", "dir"), join(root, "lnk"));
+  // The link's text is kept apart from `join`, which would collapse the `lnk/..` the walk must pass through.
+  symlinkSync("../lnk/../real/node", join(bin, "node"));
+
+  expect(linkHolders(join(bin, "node"))).toEqual([bin, root]);
+  expect(linkHolders(real)).toEqual([]);
+  expect(linkHolders(join(root, "missing", "node"))).toEqual([]);
+});

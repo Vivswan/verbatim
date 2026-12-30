@@ -207,9 +207,7 @@ export function deriveRequest(
   const cloned: Request = {
     ...anthropic.parse(live, profile.harness),
     model: slots.model ?? namedModel(document.trajectory),
-    system: [
-      { text: promptFor(profile.prompt.text, placement.workspace), origin: { from: "prompt" } },
-    ],
+    system: [{ text: promptFor(profile.prompt.text, placement.tree), origin: { from: "prompt" } }],
     messages: messagesFor(document.trajectory, turn, profile.wrapping.compaction_prompt),
   };
 

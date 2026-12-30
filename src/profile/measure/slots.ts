@@ -28,14 +28,14 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
     },
   },
   git: {
-    note: "whether git sees a work tree at the workspace, as true or false",
+    note: "whether git sees a work tree at the workspace's files, as true or false",
     // What git answers is what the harness prints: git.ts repo.discover runs `git rev-parse` beside the nearest
     // `.git`. The caller's git variables stay out, as under the fence; a GIT_DIR would answer for another
     // repository. A home is kept, which a `~` in the repository's configuration needs.
     value: (inputs) => {
       try {
         const result = runCollectedSync(["git", "rev-parse", "--is-inside-work-tree"], {
-          cwd: inputs.workspace,
+          cwd: inputs.tree,
           env: { PATH: inputs.env.PATH ?? "", HOME: inputs.home },
         });
 
@@ -84,9 +84,10 @@ const sameText: SlotRenderer = (_name, value) => [{ before: "", text: value }];
 // A marker: the slot's name in braces, with the spelling's form after a colon where the site has one.
 const MARKER = new RegExp(`\\{(${SLOT_NAMES.join("|")})(?::([a-z][a-z-]*))?\\}`, "g");
 
-/** What the rules read: the session's workspace and harness home, the model, the day, the budget the harness reports, and the environment. */
+/** What the rules read: the workspace the session claims and the tree holding its files, the harness home, the model, the day, the budget the harness reports, and the environment. */
 export interface SlotInputs {
   readonly workspace: string;
+  readonly tree: string;
   readonly home: string;
   readonly model: string;
 

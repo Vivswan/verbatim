@@ -5,6 +5,7 @@
     "src/api/index.ts",
     "src/sandbox/process/inside.ts",
     "src/sandbox/fence/control/check.ts",
+    "src/sandbox/fence/control/place.ts",
     "src/harnesses/example/launch/script.ts",
     "tests/profile/build/minting_example.ts",
     "tests/shared/temp_child.ts",

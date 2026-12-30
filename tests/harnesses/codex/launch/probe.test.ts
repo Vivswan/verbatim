@@ -33,6 +33,7 @@ test("the two suite members place different files, so the blocks built from them
     home: "/home/example/.codex",
     osHome: "/home/example",
     workspace: "/home/example/project",
+    tree: "/home/example/project",
   };
   const firstFiles = first.files(placement);
   const secondFiles = second.files(placement);

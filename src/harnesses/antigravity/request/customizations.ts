@@ -9,7 +9,7 @@ import { parse as parseYaml } from "yaml";
 import { messageOf } from "../../../shared/error.ts";
 import { repositoryDirectories } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import type { HomePath, Placement } from "../../contract/records.ts";
+import { claimedPath, type HomePath, type Placement } from "../../contract/records.ts";
 
 /** The rule files a directory holds at its top, in the order agy lists them. */
 export const RULE_FILES: readonly string[] = ["AGENTS.md", "GEMINI.md"];
@@ -196,15 +196,20 @@ function folderRules(
  */
 export function rulesBlock(placement: Placement): string | undefined {
   const home = resolve(placement.home);
-  const directories = repositoryDirectories(placement.workspace);
+  const directories = repositoryDirectories(placement.tree);
   const folder = folderRules(home, directories);
   const rules = [...standaloneRules(home, directories), ...folder.always];
   if (rules.length === 0 && folder.conditional.length === 0) return undefined;
 
-  const listed = folder.conditional.map((rule) => `- file://${rule.path}: ${rule.description}\n`);
+  // The files are read under the tree and named as the harness names them, under the workspace.
+  const named = (path: string): string => claimedPath(placement, path);
+  const listed = folder.conditional.map(
+    (rule) => `- file://${named(rule.path)}: ${rule.description}\n`,
+  );
   const tail = listed.length === 0 ? "" : `${CONDITIONAL_PREAMBLE}${listed.join("")}\n`;
+  const blocks = rules.map((rule) => ruleBlock({ ...rule, tag: named(rule.tag) })).join("");
 
-  return `<user_rules>\n${RULES_PREAMBLE}${rules.map(ruleBlock).join("")}${tail}</user_rules>\n`;
+  return `<user_rules>\n${RULES_PREAMBLE}${blocks}${tail}</user_rules>\n`;
 }
 
 // A skill's name and description are its SKILL.md frontmatter; a missing name falls back to the folder, a missing
@@ -241,7 +246,7 @@ export function skillRoots(placement: Placement): string[] {
 
   return [
     ...CLI_SKILL_ROOTS.map((root) => join(home, root)),
-    ...repositoryDirectories(placement.workspace)
+    ...repositoryDirectories(placement.tree)
       .reverse()
       .flatMap((dir) => SCOPED_SKILL_ROOTS.map((root) => join(dir, root))),
     ...PERSONAL_SKILL_ROOTS.map((root) => join(home, root)),
