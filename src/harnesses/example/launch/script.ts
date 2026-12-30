@@ -15,7 +15,7 @@ import {
   type Step,
 } from "../../../atif/document/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
-import { realInside } from "../../../sandbox/process/util.ts";
+import { realInside } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { Turn } from "../../contract/records.ts";

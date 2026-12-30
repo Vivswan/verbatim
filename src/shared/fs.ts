@@ -2,10 +2,13 @@
 // failure is not a missing path and never reads as one, so a broken store never passes as an unwritten session.
 // The one directory predicate adds one case: a file standing where a directory was asked for (ENOTDIR) is no
 // directory there, since the callers that take a folder's contents take none from a file.
-import { constants, statSync } from "node:fs";
+import { constants, lstatSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
 import { copyFile, mkdir, stat } from "node:fs/promises";
 import { dirname, format, join, parse, resolve, sep } from "node:path";
 import { up } from "empathic/walk";
+
+// The kernel's limit on symlink hops in one path walk, 40 on Linux, which the walk below mirrors.
+const MAX_LINK_HOPS = 40;
 
 // What parse reads as the base of a path that names no entry of its own: nothing, or a dot segment.
 const NO_NAME = new Set(["", ".", ".."]);
@@ -117,6 +120,122 @@ function marks(directory: string, marker: RepositoryMarker): boolean {
   } catch {
     return false;
   }
+}
+
+// What sits at a real directory plus one name: its entry, nothing, or a name the kernel can never open.
+function entryAt(path: string): Stats | "missing" | "unopenable" {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) ?? "missing";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return "unopenable";
+
+    throw error;
+  }
+}
+
+type Kind = "directory" | "file" | "missing";
+
+interface Walk {
+  real: string;
+  kind: Kind;
+  hops: number;
+  /** The real directory holding each link the walk passed, in order. */
+  readonly holders: string[];
+}
+
+// One plain name applied to the real directory the walk reached: an entry moves the walk onto it, a missing name
+// places the walk there, and a link hands back its target's names to be walked next, from the root for an absolute
+// target. A name the kernel can never open, or a link past the hop limit, ends the walk with nothing.
+function step(walk: Walk, name: string): readonly string[] | undefined {
+  const candidate = walk.real === sep ? `${sep}${name}` : `${walk.real}${sep}${name}`;
+  const entry = entryAt(candidate);
+  if (entry === "unopenable") return undefined;
+
+  if (entry === "missing") {
+    walk.real = candidate;
+    walk.kind = "missing";
+    return [];
+  }
+
+  if (entry.isSymbolicLink()) {
+    walk.hops += 1;
+    if (walk.hops > MAX_LINK_HOPS) return undefined;
+
+    walk.holders.push(walk.real);
+    const target = readlinkSync(candidate).split(sep);
+    if (target[0] === "") {
+      walk.real = sep;
+      target.shift();
+    }
+
+    return target;
+  }
+
+  walk.real = candidate;
+  walk.kind = entry.isDirectory() ? "directory" : "file";
+
+  return [];
+}
+
+// Where the filesystem would place `path`, walked from the real directory `start` one name at a time as the kernel
+// walks it: `.` is nothing, `..` is the real parent, and anything after a file or a missing name is nothing. Only
+// the split on the separator is lexical. What the filesystem refuses for other reasons (permission, I/O) is thrown.
+function walked(start: string, path: string): Walk | undefined {
+  const names = path.split(sep);
+  const walk: Walk = {
+    real: names[0] === "" ? sep : start,
+    kind: "directory",
+    hops: 0,
+    holders: [],
+  };
+  if (names[0] === "") names.shift();
+
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index] ?? "";
+    if (walk.kind !== "directory") return undefined;
+    if (name === "" || name === ".") continue;
+
+    if (name === "..") {
+      walk.real = dirname(walk.real);
+      continue;
+    }
+
+    const linked = step(walk, name);
+    if (linked === undefined) return undefined;
+
+    names.splice(index + 1, 0, ...linked);
+  }
+
+  return walk;
+}
+
+// Where the filesystem would place `path`, walked from the real directory `start`: the walk's end, or nothing.
+function placedBy(start: string, path: string): string | undefined {
+  return walked(start, path)?.real;
+}
+
+/**
+ * The real directories a lookup of the absolute `path` passes through links in, as the kernel walks it (a link's
+ * target before a `..` after it), one per link in order; nothing for a path the kernel cannot walk.
+ */
+export function linkHolders(path: string): string[] {
+  return walked(sep, path)?.holders ?? [];
+}
+
+/**
+ * `path` under `root` as the kernel would place it, when that sits strictly inside the real `root`, else nothing: a
+ * path that climbs out, a link that points out, a dangling link that points out, a name under a file, a name after a
+ * missing one, a loop of links, a name the kernel can never open, and a path with a NUL byte are all nothing.
+ */
+export function realInside(root: string, path: string): string | undefined {
+  if (path === "" || path.includes("\0")) return undefined;
+
+  const realRoot = realpathSync.native(root);
+  const placed = placedBy(realRoot, path);
+
+  return placed !== undefined && placed !== realRoot && within(realRoot, placed)
+    ? placed
+    : undefined;
 }
 
 /**

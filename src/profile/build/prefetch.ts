@@ -15,9 +15,8 @@ import {
   verifiedClauseFor,
 } from "../../harnesses/contract/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
-import { realInside } from "../../sandbox/process/util.ts";
 import { messageOf } from "../../shared/error.ts";
-import { isPresent } from "../../shared/fs.ts";
+import { isPresent, realInside } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import { cachedBinary } from "../store/binaries.ts";
 import {
