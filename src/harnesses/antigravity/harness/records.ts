@@ -116,14 +116,18 @@ export interface StoredToolCall {
   readonly arguments_json?: string;
 }
 
+/** The five counts of agy's usage this plug-in maps, under agy's field names: decimal strings as the codec decodes a uint64, numbers in hand; the input is what remains after the cache (GAPS `token-counts`). */
+export interface UsageCounts<Value> {
+  readonly input_tokens?: Value;
+  readonly output_tokens?: Value;
+  readonly cache_read_tokens?: Value;
+  readonly cache_write_tokens?: Value;
+  readonly thinking_output_tokens?: Value;
+}
+
 /** What the model call behind a step cost; the counts are uint64 and so arrive as decimal strings. */
-export interface ModelUsage {
+export interface ModelUsage extends UsageCounts<string> {
   readonly model?: string;
-  readonly input_tokens?: string;
-  readonly output_tokens?: string;
-  readonly cache_read_tokens?: string;
-  readonly cache_write_tokens?: string;
-  readonly thinking_output_tokens?: string;
   readonly response_id?: string;
 }
 

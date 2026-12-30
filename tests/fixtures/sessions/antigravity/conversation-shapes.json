@@ -49,11 +49,11 @@
           "source": "CORTEX_STEP_SOURCE_MODEL",
           "model_usage": {
             "model": "MODEL_PLACEHOLDER_M341",
-            "input_tokens": "12",
+            "input_tokens": "4",
             "output_tokens": "7",
             "thinking_output_tokens": "4",
             "cache_write_tokens": "3",
-            "cache_read_tokens": "2",
+            "cache_read_tokens": "60",
             "response_id": "chatcmpl-000101"
           },
           "source_trajectory_step_info": {

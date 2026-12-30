@@ -557,10 +557,11 @@ test("past the context bound the first user message goes, Continue stands before
       text: expect.stringMatching(/^(?!<USER_REQUEST>)/),
     });
 
-    // A checkpoint after the heavy reply resets the measure to its own call's usage: no trim, no compaction.
+    // A checkpoint after the heavy reply resets the measure to its own call's usage, agy's uncached count as the
+    // generator rows keep it (the file's input covers the cache reads): at the bound, no trim, no compaction.
     const heavy = withLastUsage(fixture, 95_000);
     const row = heavy.steps.length;
-    const checkpointed: Conversation = {
+    const checkpointedAt = (inputTokens: string): Conversation => ({
       ...heavy,
       steps: [
         ...heavy.steps,
@@ -573,8 +574,9 @@ test("past the context bound the first user message goes, Continue stands before
               source: "CORTEX_STEP_SOURCE_SYSTEM",
               model_usage: {
                 model: "MODEL_PLACEHOLDER_M341",
-                input_tokens: "1200",
+                input_tokens: inputTokens,
                 output_tokens: "40",
+                cache_read_tokens: "100",
               },
             },
             checkpoint: {
@@ -585,8 +587,8 @@ test("past the context bound the first user message goes, Continue stands before
           },
         } as unknown as Conversation["steps"][number],
       ],
-    };
-    const afterCheckpoint = await derive(checkpointed, "checkpointed", SAY_HELLO);
+    });
+    const afterCheckpoint = await derive(checkpointedAt("27050"), "checkpointed", SAY_HELLO);
     expect(afterCheckpoint[0]).toMatchObject({
       type: "text",
       text: expect.stringMatching(/^<CONTEXT_SUMMARY>\n/),
@@ -595,6 +597,14 @@ test("past the context bound the first user message goes, Continue stands before
       text: expect.stringContaining("<SYSTEM_MESSAGE>"),
     });
     expect(JSON.stringify(afterCheckpoint)).not.toContain("ON-DEMAND COMPACTION");
+
+    // The same checkpoint one token past the bound compacts, so the measure is agy's count and not a zero.
+    const afterCheckpointPast = await derive(
+      checkpointedAt("27051"),
+      "checkpointed-past",
+      SAY_HELLO,
+    );
+    expect(JSON.stringify(afterCheckpointPast)).toContain("ON-DEMAND COMPACTION");
   });
 });
 

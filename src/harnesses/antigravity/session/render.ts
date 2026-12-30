@@ -24,16 +24,7 @@ import {
 } from "../harness/records.ts";
 import { hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import { unchangedSinceRead } from "./retained.ts";
-import { isoToTimestamp, ran, reasoningOf, textOf } from "./util.ts";
-
-/** ATIF's token counts and the usage fields agy keeps them in. */
-const USAGE_FIELDS = [
-  ["input_tokens", "input_tokens"],
-  ["output_tokens", "output_tokens"],
-  ["cache_read_tokens", "cache_read_tokens"],
-  ["cache_write_tokens", "cache_write_tokens"],
-  ["reasoning_tokens", "thinking_output_tokens"],
-] as const;
+import { isoToTimestamp, ran, reasoningOf, textOf, tokensOf } from "./util.ts";
 
 // agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
 const CAPTURED_REQUESTS = 10;
@@ -96,11 +87,9 @@ function modelFields(step: Step): Fields {
 
 // The counts are uint64 on agy's wire, so they travel as decimal strings.
 function usageOf(step: Step): ModelUsage | undefined {
-  const counts = USAGE_FIELDS.flatMap(([field, stored]) => {
-    const value = step.metrics?.[field];
-
-    return value === undefined ? [] : [[stored, String(value)] as const];
-  });
+  const counts = Object.entries(tokensOf(step.metrics)).map(
+    ([stored, value]) => [stored, String(value)] as const,
+  );
   const id = step.metrics?.response_id;
   const usage: Fields = {
     ...Object.fromEntries(counts),

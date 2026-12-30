@@ -1,5 +1,5 @@
 // What agy's store has no home for, by path, found over the whole document before anything is built: a key the
-// reader never exposes, a value a field cannot hold (a zero or unsafe count, an error code outside 32 bits, a stop
+// reader never exposes, a value a field cannot hold (a zero or unsafe count, a cache count no input covers, an error code outside 32 bits, a stop
 // reason outside agy's enum or at its zero, a second, empty, or non-base64 signature, an empty string the wire
 // drops, a time the wire does not keep to the instant), a part with no home or out of the place the reader gives
 // it, a call no marker names, an empty list, an extension under a namespace verbatim does not write, a compaction
@@ -23,6 +23,7 @@ import type {
   ErrorInfo,
   Extensible,
   Step,
+  StepMetrics,
   Trajectory,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
@@ -127,6 +128,8 @@ const NOT_BASE64 = "agy keeps the signature as bytes, spelled here as canonical 
 const ZERO_ENUM = "the enum's zero name, which agy's wire drops";
 const ALL_REFUSED = "none of its keys has a home, so the record goes whole";
 const NOTHING_LEFT = "nothing of it would come back, so the record goes whole";
+const UNCOVERED_CACHE =
+  "agy's input is what remains after the cache counts, which ATIF's input covers; with no input, or one below them, nothing agy stores gives these back, so the metrics go whole";
 const PERSON_PART = "a person's step holds text alone; agy renders nothing else of it";
 const FALSE_FLAG = "agy's wire drops a false errored flag, so it does not come back";
 const NO_MODEL_NAME =
@@ -178,6 +181,12 @@ const READ_BACK =
 const RETAINED_RESULT =
   "a tool step kept as read right after the model's step names a call the document leaves unanswered, so agy's reader would give it as that call's answer";
 
+/** The counts ATIF's input covers, which agy's input is what remains after. */
+const CACHE_COUNTS = ["cache_read_tokens", "cache_write_tokens"] as const;
+
+/** ATIF's token counts, each a uint64 on agy's wire. */
+const COUNTS = ["input_tokens", "output_tokens", ...CACHE_COUNTS, "reasoning_tokens"] as const;
+
 /**
  * The fields the writer takes from the document, per record kind: each has a home in agy's tables, and comes back
  * as given.
@@ -213,14 +222,7 @@ export const CARRIED = {
   reasoningContent: ["text", "signature"],
   marker: ["type", "action_id"],
   model: ["name"],
-  metrics: [
-    "input_tokens",
-    "output_tokens",
-    "cache_read_tokens",
-    "cache_write_tokens",
-    "reasoning_tokens",
-    "response_id",
-  ],
+  metrics: [...COUNTS, "response_id"],
   error: ["code", "message"],
   compaction: ["summary"],
 } as const satisfies Record<string, readonly string[]>;
@@ -273,14 +275,7 @@ const READER_MARKS = {
   none: {},
 } as const satisfies Record<string, Readonly<Record<string, JsonValue | undefined>>>;
 
-/** ATIF's token counts, each a uint64 on agy's wire. */
-const COUNTS = [
-  "input_tokens",
-  "output_tokens",
-  "cache_read_tokens",
-  "cache_write_tokens",
-  "reasoning_tokens",
-] as const;
+type Count = (typeof COUNTS)[number];
 
 type Out = UnsupportedField[];
 
@@ -497,9 +492,22 @@ function knownTimes(
   }
 }
 
+// Whether a kept cache count has no kept input at or above the cache sum: agy's input is what remains after the
+// cache (tokensOf), so none, or a negative one, would come back changed.
+function uncoveredCache(metrics: StepMetrics, kept: (field: Count) => boolean): boolean {
+  const cached = CACHE_COUNTS.filter(kept);
+  if (cached.length === 0) return false;
+  if (!kept("input_tokens")) return true;
+
+  const sum = cached.reduce((total, field) => total + (metrics[field] ?? 0), 0);
+
+  return (metrics.input_tokens ?? 0) < sum;
+}
+
 // agy's wire drops a zero count, which would read back as none, and keeps a count as a decimal, which a JSON
 // number past the safe integers cannot spell exactly. A count the wire keeps is a positive whole number, and a
-// response id one that is not empty; metrics with neither left go whole.
+// response id one that is not empty; metrics with neither left go whole, and so do metrics whose kept cache
+// counts no kept input covers.
 function knownMetrics(out: Out, step: Step, at: readonly FieldKey[]): void {
   const { metrics } = step;
   if (metrics === undefined) return;
@@ -509,11 +517,16 @@ function knownMetrics(out: Out, step: Step, at: readonly FieldKey[]): void {
 
     return value !== undefined && (!Number.isSafeInteger(value) || value <= 0);
   });
-  const countLeft = COUNTS.some((field) => metrics[field] !== undefined && !unkept.includes(field));
+  const kept = (field: Count): boolean => metrics[field] !== undefined && !unkept.includes(field);
+  const countLeft = COUNTS.some(kept);
   const id = metrics.response_id;
   const idLeft = id !== undefined && id !== "" && wellFormed(id);
   if (allRefused(metrics, KNOWN.metrics) || !(countLeft || idLeft)) {
     refuseField(out, at, allRefused(metrics, KNOWN.metrics) ? ALL_REFUSED : NOTHING_LEFT);
+    return;
+  }
+  if (uncoveredCache(metrics, kept)) {
+    refuseField(out, at, UNCOVERED_CACHE);
     return;
   }
 

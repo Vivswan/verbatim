@@ -115,12 +115,18 @@ function actionOf(call: StoredToolCall, result: StoredStep | undefined): Action 
   return answered;
 }
 
+// ATIF's input covers the cache reads and writes; agy keeps the input left after them (GAPS `token-counts`), so the
+// three add up, the sum standing wherever any of them does. agy's output covers its thinking as ATIF's covers the
+// reasoning, so those pass as they are.
 function metricsOf(payload: StepPayload): StepMetrics | undefined {
   const usage = payload.metadata?.model_usage;
   if (usage === undefined) return undefined;
 
   const metrics: Mutable<StepMetrics> = {};
-  if (usage.input_tokens !== undefined) metrics.input_tokens = Number(usage.input_tokens);
+  const inputs = [usage.input_tokens, usage.cache_read_tokens, usage.cache_write_tokens].flatMap(
+    (count) => (count === undefined ? [] : [Number(count)]),
+  );
+  if (inputs.length > 0) metrics.input_tokens = inputs.reduce((sum, count) => sum + count, 0);
   if (usage.output_tokens !== undefined) metrics.output_tokens = Number(usage.output_tokens);
   if (usage.cache_read_tokens !== undefined) {
     metrics.cache_read_tokens = Number(usage.cache_read_tokens);

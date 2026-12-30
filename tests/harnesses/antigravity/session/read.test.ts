@@ -11,6 +11,7 @@ import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import { writeAtifV2 } from "../../../../src/atif/v2/write.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { storedRecord } from "../../../../src/harnesses/antigravity/session/retained.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
@@ -284,10 +285,88 @@ test("a thinking signature, every usage count, an action's error code, and argum
     type: "reasoning",
     reasoning: { text: "The user wants the notes file.", signature: "c2ln" },
   });
-  expect(first?.metrics).toMatchObject({ cache_write_tokens: 3, reasoning_tokens: 4 });
+  expect(first?.metrics).toEqual({
+    input_tokens: 13,
+    output_tokens: 5,
+    cache_write_tokens: 3,
+    reasoning_tokens: 4,
+    response_id: "chatcmpl-000001",
+  });
   expect(first?.actions?.[0]?.arguments).toBeUndefined();
   expect(second?.actions?.[0]?.error).toEqual({ code: "7", message: "file does not exist" });
 });
+
+// ATIF's input covers the cache reads and writes and its output the reasoning (the file's non-inclusive-tokens
+// law); agy stores the input left after the cache and an output that covers its thinking (GAPS `token-counts`), so a
+// reader copying the counts gave an input below its cache as soon as the cache reads exceeded the uncached input.
+test("the shapes fixture's cached step, its cache reads above its stored input, reads as ATIF's inclusive counts, which the file's law accepts", async () => {
+  await withScratch(async (dir) => {
+    const path = join(dir, "shapes.db");
+    buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
+    const document = await readTrajectory(path);
+    const cached = (document.trajectory.trajectories[0]?.steps ?? []).find(
+      (step) => storedRecord(step)?.columns.idx === 1,
+    );
+
+    expect(cached?.metrics).toEqual({
+      input_tokens: 67,
+      output_tokens: 7,
+      cache_read_tokens: 60,
+      cache_write_tokens: 3,
+      reasoning_tokens: 4,
+      response_id: "chatcmpl-000101",
+    });
+    expect(() => writeAtifV2(document.trajectory)).not.toThrow();
+  });
+});
+
+test.each([
+  [
+    "an input the cache covers whole, which agy's wire dropped",
+    { output_tokens: "5", cache_read_tokens: "10" },
+    { input_tokens: 10, output_tokens: 5, cache_read_tokens: 10 },
+  ],
+  [
+    "an output that is all thinking",
+    { input_tokens: "10", output_tokens: "5", thinking_output_tokens: "5" },
+    { input_tokens: 10, output_tokens: 5, reasoning_tokens: 5 },
+  ],
+])(
+  "a usage with %s reads as ATIF's inclusive counts, which the file's law accepts",
+  async (_name, usage, metrics) => {
+    const fixture = readFixture(CONVERSATION);
+    const steps = fixture.steps.map((step) =>
+      step.columns.idx === 1
+        ? {
+            ...step,
+            payload: {
+              ...step.payload,
+              metadata: {
+                ...step.payload.metadata,
+                model_usage: {
+                  model: "MODEL_PLACEHOLDER_M341",
+                  ...usage,
+                  response_id: "chatcmpl-000001",
+                },
+              },
+            },
+          }
+        : step,
+    );
+    const { trajectory } = await withScratch(async (dir) => {
+      const path = join(dir, "usage.db");
+      writeConversation(path, { ...fixture, steps });
+
+      return readTrajectory(path);
+    });
+
+    expect(trajectory.trajectories[0]?.steps[1]?.metrics).toEqual({
+      ...metrics,
+      response_id: "chatcmpl-000001",
+    });
+    expect(() => writeAtifV2(trajectory)).not.toThrow();
+  },
+);
 
 test("a workspace URI that is not a file URL refuses with the database path and the URI", async () => {
   const fixture = readFixture(CONVERSATION);
@@ -340,12 +419,7 @@ test("a user step whose text items say nothing reads as its response text, as a 
     buildFixture(join(FIXTURES, "conversation-shapes.json"), path);
     const document = await readTrajectory(path);
     const steps = document.trajectory.trajectories[0]?.steps ?? [];
-    const command = steps.find((step) => {
-      const record = verbatimExtension("step", step)?.record as
-        | Conversation["steps"][number]
-        | undefined;
-      return record?.columns.idx === 6;
-    });
+    const command = steps.find((step) => storedRecord(step)?.columns.idx === 6);
 
     expect(command?.content).toEqual([{ type: "text", text: "/compact" }]);
   });

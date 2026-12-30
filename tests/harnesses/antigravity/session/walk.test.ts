@@ -305,6 +305,30 @@ const CASES: readonly Case[] = [
     refused: [],
   },
   {
+    name: "cache counts the input does not cover take the metrics whole: agy's input is what remains, and here it would be negative",
+    step: TEXT,
+    edit: (step) => ({
+      ...step,
+      metrics: { ...step.metrics, input_tokens: 10, cache_read_tokens: 20 },
+    }),
+    refused: ["steps[3].metrics"],
+  },
+  {
+    name: "cache counts with no input take the metrics whole: the read-back would give the cache sum as the input",
+    step: TEXT,
+    edit: (step) => ({ ...step, metrics: { output_tokens: 5, cache_read_tokens: 20 } }),
+    refused: ["steps[3].metrics"],
+  },
+  {
+    name: "an input the cache counts cover whole is carried: agy's input is zero, which the wire drops and the read-back restores",
+    step: TEXT,
+    edit: (step) => ({
+      ...step,
+      metrics: { ...step.metrics, input_tokens: 25, cache_read_tokens: 20, cache_write_tokens: 5 },
+    }),
+    refused: [],
+  },
+  {
     name: "an empty response id is refused by path, the counts beside it kept",
     step: TEXT,
     edit: (step) => ({ ...step, metrics: { ...step.metrics, response_id: "" } }),

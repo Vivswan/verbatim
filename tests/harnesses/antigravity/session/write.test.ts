@@ -206,6 +206,12 @@ test("a trajectory from another harness is written from the exemplars and keeps 
       input_tokens: "60",
       output_tokens: "8",
     });
+    // ATIF's input covers the cache reads; agy's is what remains, so the store holds 30 of the document's 40.
+    expect(planner?.payload.metadata?.model_usage).toEqual({
+      input_tokens: "30",
+      output_tokens: "9",
+      cache_read_tokens: "10",
+    });
 
     const back = await readTrajectory(written.paths[0] as string);
     const steps = back.trajectory.trajectories[0]?.steps ?? [];
@@ -213,7 +219,44 @@ test("a trajectory from another harness is written from the exemplars and keeps 
       list.map((step) => step.content?.filter((part) => part.type === "text"));
     expect(texts(steps)).toEqual(texts(document.trajectory.trajectories[0]?.steps ?? []));
     expect(steps[1]?.actions?.[0]?.output).toEqual([{ type: "text", text: "README.md\n" }]);
+    expect(steps[1]?.metrics).toEqual({
+      input_tokens: 40,
+      output_tokens: 9,
+      cache_read_tokens: 10,
+    });
     expect(steps[2]?.metrics).toMatchObject({ input_tokens: 60, output_tokens: 8 });
+  });
+});
+
+test("a step whose input the cache covers whole writes no input count, which agy's wire drops, and reads back as the cache sum", async () => {
+  const profile = await profileFixture();
+  const metrics = {
+    input_tokens: 15,
+    output_tokens: 3,
+    cache_read_tokens: 10,
+    cache_write_tokens: 5,
+    response_id: "chatcmpl-000001",
+  };
+  await withScratch(async (dir) => {
+    const document = withSteps(await readTrajectory(fixtureDb(dir)), (steps) =>
+      steps.map((step, index) => (index === 1 ? { ...step, metrics } : step)),
+    );
+    expect(unsupportedFields(document.trajectory)).toEqual([]);
+
+    const written = await writeTrajectory(document, profile, {
+      home: join(dir, "home"),
+      workspace: WORKSPACE,
+    });
+    const [, planner] = readConversation(written.paths[0] as string).steps;
+    expect(planner?.payload.metadata?.model_usage).toEqual({
+      model: "MODEL_PLACEHOLDER_M341",
+      output_tokens: "3",
+      cache_read_tokens: "10",
+      cache_write_tokens: "5",
+      response_id: "chatcmpl-000001",
+    });
+    const back = await readTrajectory(written.paths[0] as string);
+    expect(back.trajectory.trajectories[0]?.steps[1]?.metrics).toEqual(metrics);
   });
 });
 

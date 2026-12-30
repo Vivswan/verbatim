@@ -1,10 +1,11 @@
 // What the store's codecs and the request share: the protobuf timestamp against the RFC 3339 text ATIF carries,
 // kept to the nanosecond so a step read and written back has the same instant, the blob columns as base64, the
-// text of an ATIF step's content, and which actions left a result or a trace.
+// text of an ATIF step's content, which actions left a result or a trace, and the counts agy stores for a step's
+// metrics.
 
-import type { Action, ContentPart } from "../../../atif/document/records.ts";
+import type { Action, ContentPart, StepMetrics } from "../../../atif/document/records.ts";
 import { compareTimestamps, elapsedMs, type Mutable } from "../../../atif/document/util.ts";
-import type { ProtoTimestamp } from "../harness/records.ts";
+import type { ProtoTimestamp, UsageCounts } from "../harness/records.ts";
 
 const EPOCH = "1970-01-01T00:00:00Z";
 const FRACTION = /(?<=[Tt ]\d{2}:\d{2}:\d{2})\.(?<digits>\d+)/;
@@ -104,4 +105,29 @@ export function answered(action: Action): boolean {
 /** True when the action left any trace agy keeps as a tool step: a result, or the times it ran at. */
 export function ran(action: Action): boolean {
   return answered(action) || action.start_time !== undefined || action.end_time !== undefined;
+}
+
+/**
+ * A step's metrics as agy stores its counts, the inverse of the reader's `metricsOf`: ATIF's input covers the cache
+ * reads and writes, so agy's input is what remains after them (a zero its wire drops); ATIF's output covers the
+ * reasoning as agy's covers its thinking, so both pass as they are. The derive measures agy's context by this
+ * reading too, so a checkpoint's count is the one agy recorded (GAPS `token-counts`).
+ */
+export function tokensOf(metrics: StepMetrics | undefined): UsageCounts<number> {
+  const counts: Mutable<UsageCounts<number>> = {};
+  if (metrics === undefined) return counts;
+
+  const read = metrics.cache_read_tokens ?? 0;
+  const write = metrics.cache_write_tokens ?? 0;
+  if (metrics.input_tokens !== undefined) counts.input_tokens = metrics.input_tokens - read - write;
+  if (metrics.output_tokens !== undefined) counts.output_tokens = metrics.output_tokens;
+  if (metrics.cache_read_tokens !== undefined) counts.cache_read_tokens = metrics.cache_read_tokens;
+  if (metrics.cache_write_tokens !== undefined) {
+    counts.cache_write_tokens = metrics.cache_write_tokens;
+  }
+  if (metrics.reasoning_tokens !== undefined) {
+    counts.thinking_output_tokens = metrics.reasoning_tokens;
+  }
+
+  return counts;
 }

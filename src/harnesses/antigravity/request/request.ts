@@ -44,7 +44,7 @@ import {
 } from "../../contract/records.ts";
 import { HARNESS_NAME, homeOf, INJECTED_SYSTEM_MESSAGE, UUID_SOURCE } from "../harness/records.ts";
 import { unchangedSinceRead } from "../session/retained.ts";
-import { answered, base64ToBlob, instantOf, ran, textOf } from "../session/util.ts";
+import { answered, base64ToBlob, instantOf, ran, textOf, tokensOf } from "../session/util.ts";
 import { conversationIdOf } from "../session/write.ts";
 import { GENERATOR_METADATA } from "../store/schema.ts";
 import {
@@ -206,7 +206,8 @@ function storedRow(step: Step): number | undefined {
 
 // The input tokens the last call agy made reported, which it measures its context by: the last generator row's,
 // unless a checkpoint came after it, whose summary call leaves no generator row and keeps its usage on the
-// checkpoint step (measured: the turn after a compaction of a 95,000-token history was not trimmed).
+// checkpoint step, read back as agy's own count, the cache counts the file's input covers taken off again (measured:
+// the turn after a compaction of a 95,000-token history was not trimmed).
 function lastReportedInput(generations: readonly Generation[], steps: readonly Step[]): number {
   const generation = generations.at(-1);
   const checkpoint = steps.findLast(
@@ -214,7 +215,7 @@ function lastReportedInput(generations: readonly Generation[], steps: readonly S
   );
   const checkpointRow = checkpoint === undefined ? undefined : storedRow(checkpoint);
   if (checkpointRow !== undefined && checkpointRow > (generation?.lastRow ?? -1)) {
-    return checkpoint?.metrics?.input_tokens ?? 0;
+    return tokensOf(checkpoint?.metrics).input_tokens ?? 0;
   }
 
   return generation?.inputTokens ?? 0;
