@@ -72,6 +72,27 @@ const CONTROLS: Control[] = [
       ),
     names: /parentUuid is not the row before it/,
   },
+  // The checker lets a row hang past a notice only where the notice's own parent is named (the store's skip); a
+  // row reaching past that parent, or past a row that is no notice, is still out of the chain.
+  {
+    name: "a row after a notice hanging past the notice's parent",
+    corrupt: (rows) => {
+      const index = at(rows, (row) => row.subtype === "local_command");
+      const noticeParent = rows.find((row) => row.uuid === rows[index - 1]?.parentUuid);
+
+      return replace(rows, index, { parentUuid: noticeParent?.parentUuid });
+    },
+    names: /parentUuid is not the row before it/,
+  },
+  {
+    name: "a result row hanging past its call's row, which is no notice",
+    corrupt: (rows) => {
+      const index = at(rows, isResult);
+
+      return replace(rows, index, { parentUuid: rows[index - 1]?.parentUuid });
+    },
+    names: /parentUuid is not the row before it/,
+  },
   {
     name: "a boundary whose logical parent is not the row before it",
     corrupt: (rows) =>
@@ -198,17 +219,32 @@ const CONTROLS: Control[] = [
 test.each(CONTROLS.map((control) => [control.name, control] as const))(
   "the checker names %s",
   async (_name, control) => {
-    await withScratch((home) => {
-      const written = writeChecked(readSession(FULL_SESSION), profile(), {
+    await withScratch(async (home) => {
+      const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
         home,
         workspace: WORKSPACE,
       });
       const path = written.paths[0] ?? "";
-      writeRows(path, control.corrupt(rowsOf<Row>(path)));
+      writeRows(path, control.corrupt(await rowsOf<Row>(path)));
       expect(violationsOf(path).join("\n")).toMatch(control.names);
     });
   },
 );
+
+// The store never writes a blank line, so the checker names one; a JSON Lines parser that skipped it would pass a
+// writer that emitted one.
+test("the checker names a blank line between two rows", async () => {
+  await withScratch(async (home) => {
+    const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
+      home,
+      workspace: WORKSPACE,
+    });
+    const path = written.paths[0] ?? "";
+    const lines = readFileSync(path, "utf8").split("\n");
+    writeFileSync(path, [...lines.slice(0, 3), "", ...lines.slice(3)].join("\n"));
+    expect(violationsOf(path)).toEqual(["line 4: blank line"]);
+  });
+});
 
 // A wire message a side row carries is not a row of the chain: its blocks answer nothing and answer for nothing.
 test("the checker leaves the blocks of a wire message inside a blob row alone", async () => {
@@ -219,13 +255,13 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
     message,
   });
   const resultBlock = (id: string) => ({ type: "tool_result", tool_use_id: id, content: "x" });
-  await withScratch((home) => {
-    const written = writeChecked(readSession(FULL_SESSION), profile(), {
+  await withScratch(async (home) => {
+    const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
       workspace: WORKSPACE,
     });
     const path = written.paths[0] ?? "";
-    const rows = rowsOf<Row>(path);
+    const rows = await rowsOf<Row>(path);
     const index = at(rows, isResult);
 
     const unanswered = blob({ role: "user", content: [resultBlock("toolu_nobody")] });
@@ -248,13 +284,13 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
 
 // The writer's own past bugs, re-introduced on a written file: the guards that own them fail.
 test("a response regenerated without relinking the next row is named by the checker", async () => {
-  await withScratch((home) => {
-    const written = writeChecked(readSession(FULL_SESSION), profile(), {
+  await withScratch(async (home) => {
+    const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
       workspace: WORKSPACE,
     });
     const path = written.paths[0] ?? "";
-    const rows = rowsOf<Row>(path);
+    const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
     writeRows(path, replace(rows, index, { uuid: "00000000-0000-4000-8000-00000000f1e5" }));
     expect(violationsOf(path).join("\n")).toMatch(/parentUuid is not the row before it/);
@@ -262,7 +298,7 @@ test("a response regenerated without relinking the next row is named by the chec
 });
 
 test("a usage count written from the record while the step speaks is named against the document", async () => {
-  const read = readSession(FULL_SESSION);
+  const read = await readSession(FULL_SESSION);
   const [main] = read.trajectory.trajectories;
   if (main === undefined) throw new Error("no main trajectory");
 
@@ -280,10 +316,10 @@ test("a usage count written from the record while the step speaks is named again
       ],
     },
   };
-  await withScratch((home) => {
-    const written = writeChecked(edited, profile(), { home, workspace: WORKSPACE });
+  await withScratch(async (home) => {
+    const written = await writeChecked(edited, profile(), { home, workspace: WORKSPACE });
     const path = written.paths[0] ?? "";
-    const rows = rowsOf<Row>(path);
+    const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
     const message = rows[index]?.message as Record<string, unknown>;
     const usage = message.usage as Record<string, unknown>;
@@ -298,11 +334,11 @@ test("a usage count written from the record while the step speaks is named again
 });
 
 test("a text block written from its block's old text instead of the part is named against the document", async () => {
-  const read = readSession(FULL_SESSION);
-  await withScratch((home) => {
-    const written = writeChecked(read, profile(), { home, workspace: WORKSPACE });
+  const read = await readSession(FULL_SESSION);
+  await withScratch(async (home) => {
+    const written = await writeChecked(read, profile(), { home, workspace: WORKSPACE });
     const path = written.paths[0] ?? "";
-    const rows = rowsOf<Row>(path);
+    const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
     const message = rows[index]?.message as Record<string, unknown>;
     writeRows(
@@ -317,7 +353,7 @@ test("a text block written from its block's old text instead of the part is name
 
 // The schema's complement: a payload is opaque, whatever keys or uuid-shaped values it carries.
 test("a tool input carrying reference-shaped keys and uuid-shaped values is written whole and passes the checker", async () => {
-  const read = readSession(FULL_SESSION);
+  const read = await readSession(FULL_SESSION);
   const [main] = read.trajectory.trajectories;
   if (main === undefined) throw new Error("no main trajectory");
 
@@ -345,16 +381,16 @@ test("a tool input carrying reference-shaped keys and uuid-shaped values is writ
       ],
     },
   };
-  await withScratch((home) => {
-    const written = writeChecked(edited, profile(), { home, workspace: WORKSPACE });
-    const back = readSession(written.paths[0] ?? "").trajectory.trajectories[0]?.steps[6];
+  await withScratch(async (home) => {
+    const written = await writeChecked(edited, profile(), { home, workspace: WORKSPACE });
+    const back = (await readSession(written.paths[0] ?? "")).trajectory.trajectories[0]?.steps[6];
     expect(back?.actions?.[0]?.arguments).toEqual(input);
   });
 });
 
 test("the checker names a sidechain meta whose call the main session does not make", async () => {
-  await withScratch((home) => {
-    const written = writeChecked(readSession(FULL_SESSION), profile(), {
+  await withScratch(async (home) => {
+    const written = await writeChecked(await readSession(FULL_SESSION), profile(), {
       home,
       workspace: WORKSPACE,
     });

@@ -34,7 +34,6 @@ import {
   NS,
   ONE_ROW_END,
   outOfShape,
-  RESULT_END,
   recordOf,
   recordPath,
   stepOf,
@@ -179,8 +178,8 @@ const IDENTITY_CASES: Case[] = [
         ...main,
         steps: [...main.steps, main.steps[15] as Step],
       })),
-    refused: [wholeRecord("steps[16]", DUPLICATE_ROWS)],
-    same: [0, 16],
+    refused: [wholeRecord("steps[18]", DUPLICATE_ROWS)],
+    same: [0, 18],
   },
   // The session folder's name is the record's first segment, whatever it was when the sidechain was read.
   {
@@ -511,9 +510,11 @@ const IDENTITY_CASES: Case[] = [
       expect(meta.toolUseId).toBe("toolu_004");
     },
   },
-  // A result row written fresh goes last, so the end the rows give back is that result's.
+  // A result row written fresh goes at the last line the step's rows and recorded results reach, before a recorded
+  // result at that line only by call order: here the first call's, ahead of the recorded second result, which
+  // still carries the step's end.
   {
-    name: "a result record whose row's uuid is its response's, so the result is written fresh and last",
+    name: "a result record whose row's uuid is its response's, so the result is written fresh before the recorded second",
     edit: (document) =>
       withStep(
         document,
@@ -531,10 +532,7 @@ const IDENTITY_CASES: Case[] = [
           ),
         1,
       ),
-    refused: [
-      wholeRecord("trajectories[1].steps[3].actions[0]", DUPLICATE_ROWS),
-      { path: "trajectories[1].steps[3].end_time", why: RESULT_END },
-    ],
+    refused: [wholeRecord("trajectories[1].steps[3].actions[0]", DUPLICATE_ROWS)],
     same: [1, 3],
   },
   {
@@ -573,19 +571,19 @@ const IDENTITY_CASES: Case[] = [
         };
       }),
     refused: [
-      wholeRecord("steps[16]", DUPLICATE_ROWS),
+      wholeRecord("steps[18]", DUPLICATE_ROWS),
       {
-        path: "steps[16].actions",
+        path: "steps[18].actions",
         why: "no part of the step names any of them, and the reader gives a part for every block it writes; name each with a marker",
       },
-      { path: "steps[16].end_time", why: ONE_ROW_END },
+      { path: "steps[18].end_time", why: ONE_ROW_END },
       {
-        path: "steps[16].metrics.response_id",
+        path: "steps[18].metrics.response_id",
         why: "the reader folds rows into one response by this id, and another response of the file already carries it; without it the writer mints one",
       },
     ],
     back: (_reduced, back) => {
-      const ids = [6, 16].map((index) => stepOf(back, [0, index])?.metrics?.response_id);
+      const ids = [6, 18].map((index) => stepOf(back, [0, index])?.metrics?.response_id);
       expect(ids.every((id) => id !== undefined) && ids[0] !== ids[1]).toBe(true);
     },
   },
@@ -620,9 +618,9 @@ test("a record whose rows carry another session id is written under the session'
       })),
     ),
   );
-  await withScratch((home) => {
-    const written = writeChecked(given, profile(), { home, workspace: WORKSPACE });
-    const back = readSession(written.paths[0] ?? "").trajectory;
+  await withScratch(async (home) => {
+    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const row = entriesOf(recordOf(stepOf(back, [0, 8]) as Step))[0]?.row as JsonObject;
     expect([back.trajectories[0]?.trajectory_id, row.sessionId]).toEqual([SESSION_ID, SESSION_ID]);
   });
@@ -634,10 +632,10 @@ test("a sidechain whose retained rows lack its id is written with it on every ro
   const given = withTrajectory(fixture(), 1, (side) =>
     withRows(side, (row) => without(row, "agentId")),
   );
-  await withScratch((home) => {
-    const written = writeChecked(given, profile(), { home, workspace: WORKSPACE });
-    const back = readSession(written.paths[0] ?? "").trajectory;
-    const ids = rowsOf<JsonObject>(sidechainPathOf(written.paths))
+  await withScratch(async (home) => {
+    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
+    const ids = (await rowsOf<JsonObject>(sidechainPathOf(written.paths)))
       .filter((row) => (CHAIN_KINDS as readonly string[]).includes(String(row.type)))
       .map((row) => row.agentId);
     expect({

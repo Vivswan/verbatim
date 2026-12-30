@@ -1,7 +1,11 @@
 // A retained record out of the shape the reader wrote, one case per field the writer reads off it: the record goes
 // whole at its path with the schema's deepest fault as the reason, and the step writes fresh.
 import { test } from "bun:test";
-import { CHAIN_KINDS, SIDE_KINDS } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import {
+  CHAIN_KINDS,
+  NOTICE_SUBTYPES,
+  SIDE_KINDS,
+} from "../../../../src/harnesses/claude-code/harness/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import {
@@ -207,6 +211,20 @@ const RECORD_CASES: RecordCase[] = [
     owner: PERSON,
     change: (record) => withRow(record, (row) => ({ ...row, type: "note" })),
     fault: `entries[0].row.type: must be one of ${ROW_KINDS}`,
+  },
+  // A compaction's own row under a person's record: the schema's notice list, held to the roster.
+  {
+    name: "a person's row that is a compaction boundary",
+    owner: PERSON,
+    change: (record) =>
+      withRow(record, (row) => ({
+        ...row,
+        type: "system",
+        subtype: "compact_boundary",
+        content: "Conversation compacted",
+        compactMetadata: { trigger: "manual", preTokens: 1, postTokens: 1 },
+      })),
+    fault: `entries[0].row.subtype: must be one of ${JSON.stringify([...NOTICE_SUBTYPES])}`,
   },
   {
     name: "a row without its uuid",

@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { pickBy } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
@@ -27,9 +28,11 @@ import {
   ASSISTANT_ROW_FIELDS,
   type AssistantFieldKind,
   type Block,
+  COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
   isChainKind,
+  NOTICE_KIND,
   RESULT_CALL_FIELD,
   RESULT_SOURCE_FIELD,
   type RenderedFragment,
@@ -54,11 +57,21 @@ import {
   responseBlocks,
 } from "../store/parts.ts";
 import {
+  type AgentGroups,
+  agentGroups,
+  emittedGroups,
+  inFileOrder,
+  noticeText,
+  type RecordedBlock,
+  type RowGroup,
+  recordedBlocks,
   recordOf,
   recordOfAction,
   recordOfTrajectory,
+  restoredInPlace,
   rowKindOf,
   sidechainDestination,
+  stepGroups,
   type TurnRowKind,
   turnRowOf,
 } from "../store/retained.ts";
@@ -234,11 +247,18 @@ function renderedAttachment(row: StoreRow, step: Step, context: Context): StoreR
   return { ...row, rendered };
 }
 
+// A notice row with the text the step gives it (noticeText) where the row carries one; as read otherwise.
+function noticeRow(row: StoreRow, step: Step): StoreRow {
+  const content = noticeText(step, recordOf(step));
+
+  return content === undefined ? row : { ...row, content };
+}
+
 // A turn row of `kind`: the recorded row where the record holds one of that kind, the exemplar's row otherwise,
 // with the step's content after `role`.
 function turnRow(
   step: Step,
-  kind: Exclude<TurnRowKind, "attachment">,
+  kind: Exclude<TurnRowKind, "attachment" | "notice">,
   entry: RowEntry | undefined,
   context: Context,
   chain: Chain,
@@ -257,19 +277,19 @@ function turnRow(
 // the recorded row of its kind where the record has one, the exemplar's otherwise, and the step says the trigger
 // and the counts. The store writes all three on the boundary, so a step without one is refused by name. The summary
 // row keeps its own time while the boundary's stands and takes the boundary's when the step moved it.
-function compactionRows(
-  step: Step,
-  record: RowRecord | undefined,
-  context: Context,
-  chain: Chain,
-): Emitted[] {
+function compactionRows(step: Step, context: Context, chain: Chain): Emitted[] {
   const { trigger, tokens_before, tokens_after, summary } = step.compaction ?? {};
   if (trigger === undefined || tokens_before === undefined || tokens_after === undefined) {
     throw new Error("a boundary short of a field was refused by the walk before any row was built");
   }
 
-  const boundaryEntry = record?.entries.find((entry) => entry.row.type === "system");
-  const summaryEntry = record?.entries.find((entry) => entry.row.type === "user");
+  // The boundary row's group and the summary row's (stepGroups), each placing the row written for it.
+  const groups = stepGroups(step);
+  const groupOf = (type: string) => groups.find((group) => group.entries[0]?.row.type === type);
+  const boundaryGroup = groupOf("system");
+  const summaryGroup = groupOf("user");
+  const boundaryEntry = boundaryGroup?.entries[0];
+  const summaryEntry = summaryGroup?.entries[0];
   const start = step.start_time ?? chain.timestamp;
   const boundaryRow =
     boundaryEntry === undefined
@@ -285,9 +305,7 @@ function compactionRows(
       postTokens: tokens_after,
     },
   };
-  const emitted: Emitted[] = [
-    { line: boundaryEntry?.line, rows: [...(boundaryEntry?.before ?? []), boundary] },
-  ];
+  const emitted: Emitted[] = [placed(boundaryGroup, [boundary])];
   if (summary === undefined) return emitted;
 
   const moved = boundaryEntry === undefined || boundaryEntry.row.timestamp !== start;
@@ -296,10 +314,7 @@ function compactionRows(
       ? identified(exemplarOf(context, COMPACT_SUMMARY_KIND), context, chain, start)
       : timed(restored(summaryEntry, context), moved ? start : undefined, chain);
   chain.timestamp = start;
-  emitted.push({
-    line: summaryEntry?.line,
-    rows: [...(summaryEntry?.before ?? []), messageRow(summaryRow, "role", summary)],
-  });
+  emitted.push(placed(summaryGroup, [messageRow(summaryRow, "role", summary)]));
 
   return emitted;
 }
@@ -504,7 +519,7 @@ function resultText(action: Action): string {
 
 // A recorded result keeps its row at `at`; the harness's own structured copy of the result, `toolUseResult`, stands
 // while the result's content hashes as recorded and is the result's text otherwise.
-function resultRow(action: Action, context: Context, chain: Chain, at: string): Emitted {
+function resultRow(action: Action, context: Context, chain: Chain, at: string): StoreRow {
   const record = recordOfAction(action);
   const entry = record?.entries[0];
   if (entry !== undefined) {
@@ -515,15 +530,9 @@ function resultRow(action: Action, context: Context, chain: Chain, at: string): 
     const unchanged = entry.digest !== undefined && entry.digest === resultDigest(block);
 
     return {
-      line: entry.line,
-      rows: [
-        ...entry.before,
-        {
-          ...timed(row, at, chain),
-          message: { ...message, content: [block] },
-          ...(unchanged ? {} : { toolUseResult: resultText(action) }),
-        },
-      ],
+      ...timed(row, at, chain),
+      message: { ...message, content: [block] },
+      ...(unchanged ? {} : { toolUseResult: resultText(action) }),
     };
   }
 
@@ -532,49 +541,10 @@ function resultRow(action: Action, context: Context, chain: Chain, at: string): 
   const [template] = Array.isArray(message.content) ? (message.content as Block[]) : [];
 
   return {
-    line: undefined,
-    rows: [
-      {
-        ...identified(exemplar, context, chain, at),
-        message: { ...message, content: [resultBlock(action, template, context.blobs)] },
-        toolUseResult: resultText(action),
-      },
-    ],
+    ...identified(exemplar, context, chain, at),
+    message: { ...message, content: [resultBlock(action, template, context.blobs)] },
+    toolUseResult: resultText(action),
   };
-}
-
-function indexOf(entry: RowEntry): number {
-  return typeof entry.row.apiBlockIndex === "number" ? entry.row.apiBlockIndex : 0;
-}
-
-function blockOf(row: StoreRow): Block {
-  const message = isJsonObject(row.message) ? row.message : {};
-  const [block] = Array.isArray(message.content) ? (message.content as Block[]) : [];
-
-  return block ?? { type: "" };
-}
-
-/** A recorded row of a response: its position among the response's blocks, and the identity of the block it held. */
-interface RecordedBlock {
-  readonly entry: RowEntry;
-  readonly position: number;
-  readonly identity: string;
-}
-
-// The reader keeps blocks in `apiBlockIndex` order as a dense list, so a recorded row's position is its rank by that
-// index; each row carries the kind and, for a call, the id of the block it held. The list keeps the file's order.
-function recordedBlocks(record: RowRecord): RecordedBlock[] {
-  const ordered = [...record.entries].sort((a, b) => indexOf(a) - indexOf(b));
-  const identities = blockIdentities(ordered.map((entry) => blockOf(entry.row)));
-  const ranked = new Map(
-    ordered.flatMap((entry, position) => {
-      const identity = identities[position];
-
-      return identity === undefined ? [] : [[entry, { entry, position, identity }] as const];
-    }),
-  );
-
-  return record.entries.flatMap((entry) => ranked.get(entry) ?? []);
 }
 
 // The fields a new row of a recorded response takes from the response's first row: the response's and the
@@ -582,8 +552,9 @@ function recordedBlocks(record: RowRecord): RecordedBlock[] {
 function responseTemplate(row: StoreRow): StoreRow {
   const kinds: Readonly<Record<string, AssistantFieldKind | undefined>> = ASSISTANT_ROW_FIELDS;
 
-  return Object.fromEntries(
-    Object.entries(row).filter(([key]) => kinds[key] === "response" || kinds[key] === "identity"),
+  return pickBy(
+    row,
+    (_value, key) => kinds[key] === "response" || kinds[key] === "identity",
   ) as StoreRow;
 }
 
@@ -620,10 +591,10 @@ type ResponsePlan =
 
 // The one plan every writer of a response's rows follows, and the derive reads a turn's effort from (GAPS
 // `per-turn-control`): the retained rows restored as they stand (in file order, as `recordOf` lists them) where they
-// stand for the blocks (as many, the same identities in order); else one row per block, a block a retained row stood
-// for keeping that row, any other taking the first retained row's response fields, the assistant exemplar's where
-// none was retained. The exemplar is asked for only on that last path, so a profile without one still restores a
-// response whose every block has its row.
+// stand for the blocks (restoredInPlace: as many, the same identities in order, the rule the store's grouping goes
+// by too); else one row per block, a block a retained row stood for keeping that row, any other taking the first
+// retained row's response fields, the assistant exemplar's where none was retained. The exemplar is asked for only
+// on that last path, so a profile without one still restores a response whose every block has its row.
 function plannedRows(
   step: Step,
   record: RowRecord | undefined,
@@ -633,11 +604,7 @@ function plannedRows(
   const blocks = responseBlocks(step, blobs);
   const recorded = record === undefined ? [] : recordedBlocks(record);
   const identities = blockIdentities(blocks);
-  const restored =
-    recorded.length > 0 &&
-    blocks.length === recorded.length &&
-    recorded.every(({ position, identity }) => identities[position] === identity);
-  if (restored) {
+  if (restoredInPlace(step.content ?? [], record)) {
     const rows = recorded.map(
       (kept): RestoredRow => ({
         block: blocks[kept.position] as Block,
@@ -646,7 +613,7 @@ function plannedRows(
       }),
     );
 
-    return { restored, rows, recorded, identities };
+    return { restored: true, rows, recorded, identities };
   }
 
   const first = recorded[0]?.entry.row;
@@ -658,7 +625,7 @@ function plannedRows(
     return { block, template: kept?.row ?? fallback, ...(kept === undefined ? {} : { kept }) };
   });
 
-  return { restored, rows, recorded, identities };
+  return { restored: false, rows, recorded, identities };
 }
 
 /** The rows the writer plans for a response, as `write` gives them: each row's template, in writing order; none for a step that is no response. */
@@ -671,15 +638,26 @@ export function responseRowTemplates(step: Step, profile: Profile, blobs: Blobs)
   return plannedRows(step, recordOf(step), exemplar, blobs).rows.map((row) => row.template);
 }
 
-// A response whose blocks changed in number or order is rendered from its blocks, one row per block, by the plan: a
-// block a recorded row stood for keeps that row's fields and its own time, any other takes the first recorded row's
-// response fields, which keep the response's id. A reference to a recorded row follows the block it was about.
+// A built run of rows at its group's place in the file, the group's side rows ahead of it.
+function placed(group: RowGroup | undefined, rows: readonly StoreRow[]): Emitted {
+  return {
+    line: group?.line,
+    rows: [...(group?.entries ?? []).flatMap((entry) => entry.before), ...rows],
+  };
+}
+
+// A response whose blocks changed in number or order is rendered from its blocks, one row per block, by the plan,
+// into the first recorded row's group; a later recorded row's group keeps its side rows at its line and holds no
+// row. A block a recorded row stood for keeps that row's fields and its own time, any other takes the first
+// recorded row's response fields, which keep the response's id. A reference to a recorded row follows the block it
+// was about.
 function renderedAgentRows(
   step: Step,
   plan: ResponsePlan,
+  groups: readonly RowGroup[],
   context: Context,
   chain: Chain,
-): Emitted {
+): Emitted[] {
   const { recorded, identities } = plan;
   const { start } = stepTimes(step, chain);
   const id = responseIdOf(step);
@@ -705,40 +683,66 @@ function renderedAgentRows(
       : [];
   });
 
-  return {
-    line: recorded[0]?.entry.line,
-    rows: [...recorded.flatMap(({ entry }) => entry.before), ...rows],
-    renamed,
-  };
+  const [head, ...rest] = groups;
+
+  return [{ ...placed(head, rows), renamed }, ...rest.map((group) => placed(group, []))];
 }
 
 // The recorded rows stand for byte identity while the step has as many blocks as rows, with the same identities in
-// the same order (the plan's restored case). Otherwise per-row fields would land on the wrong rows, so the response
-// is rendered. The rows are restored in file order, each with the block at its position. The step's start goes to
-// the first row of the file, where the reader took it from; a later row keeps its own.
+// the same order (the plan's restored case); otherwise per-row fields would land on the wrong rows, so the response
+// is rendered. Each group's row is restored with the block the plan gives its entry. The step's start goes to the
+// first row of the file, where the reader took it from; a later row keeps its own.
 function restoredAgentRows(
   step: Step,
-  record: RowRecord,
+  plan: Extract<ResponsePlan, { restored: true }>,
+  groups: readonly RowGroup[],
   context: Context,
   chain: Chain,
 ): Emitted[] {
-  const plan = plannedRows(step, record, () => exemplarOf(context, "assistant"), context.blobs);
-  if (!plan.restored) return [renderedAgentRows(step, plan, context, chain)];
-
+  const byEntry = new Map(plan.rows.map((row) => [row.kept, row]));
   const { start } = stepTimes(step, chain);
   const id = responseIdOf(step);
 
-  return plan.rows.map(({ block, kept }, index) => {
-    const row = restoredResponseRow(
-      step,
-      timed(restored(kept, context), index === 0 ? start : undefined, chain),
-      block,
-      id,
-      context,
-    );
+  return groups.map((group, index) =>
+    placed(
+      group,
+      group.entries.flatMap((entry) => {
+        const planned = byEntry.get(entry);
 
-    return { line: kept.line, rows: [...kept.before, row] };
-  });
+        return planned === undefined
+          ? []
+          : [
+              restoredResponseRow(
+                step,
+                timed(restored(entry, context), index === 0 ? start : undefined, chain),
+                planned.block,
+                id,
+                context,
+              ),
+            ];
+      }),
+    ),
+  );
+}
+
+// A response's own rows: synthesized where no record holds any, else restored or rendered as the plan says, each
+// at its group's place (agentGroups).
+function responseRows(
+  step: Step,
+  { response }: AgentGroups,
+  context: Context,
+  chain: Chain,
+): Emitted[] {
+  const record = recordOf(step);
+  if (record === undefined) {
+    return [placed(response[0], synthesizedAssistantRows(step, context, chain))];
+  }
+
+  const plan = plannedRows(step, record, () => exemplarOf(context, "assistant"), context.blobs);
+
+  return plan.restored
+    ? restoredAgentRows(step, plan, response, context, chain)
+    : renderedAgentRows(step, plan, response, context, chain);
 }
 
 // The step's rows in file order. The reader takes the step's start from the first row and its end from the last,
@@ -770,36 +774,19 @@ function endedInFileOrder(groups: readonly Emitted[], end: string, chain: Chain)
   );
 }
 
-// A result without a line of its own sits with its response, at the last line its rows and recorded results reach,
-// before a recorded result at that line only by call order (the sort is stable). A
-// response with no rows of its own sits at the first of its recorded results' lines, ahead of that result; a
-// result without an end sits at the end of the result before it, or at the step's start.
+// A step's rows keep the order the file had them in (a result row may have sat between two response rows); rows
+// the step gained take the last line the step's rows reach and keep their place among the rows at that line
+// (agentGroups), before a recorded result at that line only by call order (the sort is stable). Steps follow the
+// step list, so a row never leaves its step for the end of the file. A result without an end sits at the end of
+// the result before it, or at the step's start.
 function agentRows(step: Step, context: Context, chain: Chain): Emitted[] {
-  const record = recordOf(step);
   const { start, end } = stepTimes(step, chain);
+  const groups = agentGroups(step);
+  const emitted = responseRows(step, groups, context, chain);
   let last = start;
-  // An unanswered call's record is never written, so its lines place nothing.
-  const resultLines = (step.actions ?? [])
-    .filter((action) => action.output !== undefined)
-    .flatMap((action) => (recordOfAction(action)?.entries ?? []).map((entry) => entry.line));
-  const emitted =
-    record === undefined
-      ? [
-          {
-            line: resultLines.length === 0 ? undefined : Math.min(...resultLines),
-            rows: synthesizedAssistantRows(step, context, chain),
-          },
-        ]
-      : restoredAgentRows(step, record, context, chain);
-  const lines = [...(record?.entries ?? []).map((entry) => entry.line), ...resultLines];
-  const anchor = lines.length === 0 ? undefined : Math.max(...lines);
-
-  for (const action of step.actions ?? []) {
-    if (action.output === undefined) continue;
-
+  for (const { action, ...group } of groups.results) {
     last = action.end_time ?? last;
-    const result = resultRow(action, context, chain, last);
-    emitted.push(result.line === undefined ? { ...result, line: anchor } : result);
+    emitted.push(placed(group, [resultRow(action, context, chain, last)]));
   }
 
   return endedInFileOrder(emitted, end, chain);
@@ -810,20 +797,18 @@ function agentRows(step: Step, context: Context, chain: Chain): Emitted[] {
 function stepRows(step: Step, context: Context, chain: Chain): Emitted[] {
   if (step.source === "agent") return agentRows(step, context, chain);
 
-  const record = recordOf(step);
-  if (step.compaction !== undefined) return compactionRows(step, record, context, chain);
+  if (step.compaction !== undefined) return compactionRows(step, context, chain);
 
-  const entry = record?.entries[0];
+  // A turn's recorded row is its one group (stepGroups), which places the row written for it.
+  const [group] = stepGroups(step);
+  const entry = group?.entries[0];
   const mapped = turnRowOf(step, entry, injectedOf(step));
-  if (mapped.kind === "attachment") {
+  if (mapped.kind === "attachment" || mapped.kind === NOTICE_KIND) {
     const row = restoredAt(mapped.entry, chain, context, step.start_time);
+    const written =
+      mapped.kind === "attachment" ? renderedAttachment(row, step, context) : noticeRow(row, step);
 
-    return [
-      {
-        line: mapped.entry.line,
-        rows: [...mapped.entry.before, renderedAttachment(row, step, context)],
-      },
-    ];
+    return [placed(group, [written])];
   }
 
   const kept = entry !== undefined && rowKindOf(entry.row) === mapped.kind ? entry : undefined;
@@ -836,22 +821,51 @@ function stepRows(step: Step, context: Context, chain: Chain): Emitted[] {
       ? [[entry.row.uuid, row.uuid] as const]
       : [];
 
-  return [{ line: entry?.line, rows: [...(entry?.before ?? []), row], renamed }];
+  return [{ ...placed(group, [row]), renamed }];
+}
+
+function isNotice(row: StoreRow): boolean {
+  return row.type === "system" && row.subtype !== COMPACT_BOUNDARY;
+}
+
+// The recorded link a chain row hangs from: a boundary's logical parent, any other row's parent.
+function incomingLink(row: StoreRow): unknown {
+  return row.type === "system" && row.subtype === COMPACT_BOUNDARY
+    ? row.logicalParentUuid
+    : row.parentUuid;
+}
+
+// Whether the store hung the chain row after `index` past the notice there: its recorded link the notice's own
+// parent, a row the notice names (a notice with none, or an exemplar's blank, is skipped by nothing).
+function skippedByNext(rows: readonly StoreRow[], index: number): boolean {
+  const parent = rows[index]?.parentUuid;
+  if (typeof parent !== "string" || parent === "") return false;
+
+  for (let at = index + 1; at < rows.length; at += 1) {
+    const next = rows[at];
+    if (next === undefined || !isChainKind(next.type)) continue;
+
+    return incomingLink(next) === parent;
+  }
+
+  return false;
 }
 
 // Every chain row's parent is the chain row before it in the file; a compaction boundary starts a new chain and
-// names that row as its logical parent, or none when it is first. Computed once over the final order, the links
-// hold whatever rows were kept, rendered, or added, and equal the recorded ones on an unchanged session.
+// names that row as its logical parent, or none when it is first; a notice the store's next row skipped (a
+// turn_duration row, at times) stays skipped, unless it is the file's first chain row, which the next row hangs
+// from (a prefix cut before it leaves it the root). Computed once over the final order, the links hold whatever
+// rows were kept, rendered, or added, and equal the recorded ones on an unchanged session.
 function linked(rows: readonly StoreRow[]): StoreRow[] {
   let previous: string | null = null;
   const out: StoreRow[] = [];
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     if (!isChainKind(row.type)) {
       out.push(row);
       continue;
     }
 
-    if (row.type === "system") {
+    if (row.type === "system" && row.subtype === COMPACT_BOUNDARY) {
       const { logicalParentUuid: _stale, ...rest } = row;
       out.push({
         ...(previous === null ? rest : { ...row, logicalParentUuid: previous }),
@@ -860,6 +874,8 @@ function linked(rows: readonly StoreRow[]): StoreRow[] {
     } else {
       out.push({ ...row, parentUuid: previous });
     }
+
+    if (previous !== null && isNotice(row) && skippedByNext(rows, index)) continue;
 
     previous = typeof row.uuid === "string" ? row.uuid : null;
   }
@@ -1050,22 +1066,38 @@ function settled(
   return prunedIndex(referenced, composed);
 }
 
-// A step's rows keep the order the file had them in (a result row may have sat between two response rows); rows
-// the step gained take the last line the step's rows reach and keep their place among the rows at that line. Steps
-// follow the step list, so a row never leaves its step for the end of the file.
-/** `groups` in the order of the file: by line, one without a line last, ties in the order given. */
-export function inFileOrder<T extends { readonly line?: number }>(groups: readonly T[]): T[] {
-  return groups.toSorted((a, b) => (a.line ?? Infinity) - (b.line ?? Infinity));
+// The groups' chain rows at `time`, where one is given.
+function retimed(groups: readonly Emitted[], time: unknown): Emitted[] {
+  if (typeof time !== "string") return [...groups];
+
+  return groups.map((group) => ({
+    ...group,
+    rows: group.rows.map((row) => (isChainKind(row.type) ? { ...row, timestamp: time } : row)),
+  }));
 }
 
 function trajectoryRows(trajectory: TrajectoryWithSteps, context: Context): StoreRow[] {
   const chain: Chain = {
     timestamp: trajectory.trajectory.start_time ?? new Date().toISOString(),
   };
-  const emitted: Emitted[] = [];
-  for (const step of trajectory.steps) {
-    emitted.push(...stepRows(step, context, chain));
-  }
+  let clock = chain.timestamp;
+  const emitted = emittedGroups(
+    trajectory.steps,
+    (step) => {
+      clock = chain.timestamp;
+
+      return stepRows(step, context, chain);
+    },
+    // A notice went back before rows already written: an untimed one takes the time of the chain row it now
+    // follows (the last one among the groups before it, a group holding no chain row passed over), and the clock
+    // stays at the last row written.
+    (step, groups, before) => {
+      chain.timestamp = clock;
+      const row = before.flatMap((group) => group.rows).findLast((kept) => isChainKind(kept.type));
+
+      return step.start_time === undefined ? retimed(groups, row?.timestamp) : groups;
+    },
+  );
 
   const record = recordOfTrajectory(trajectory.trajectory);
   const renamed = new Map(emitted.flatMap((group) => group.renamed ?? []));

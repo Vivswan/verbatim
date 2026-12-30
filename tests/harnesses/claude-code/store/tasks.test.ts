@@ -179,11 +179,11 @@ function shapesDocument(): SessionDocument {
 }
 
 test("the fixture's calls replay to the list 2.1.353's reminder showed and the store it kept under tasks/<session id>/, no .lock, which files() lists", async () => {
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const document = sessionOf(readAtifFile(TASKS_ATIF));
     expect(taskList(replayTasks(rootTrajectory(document.trajectory)))).toBe(LIST);
 
-    const written = writeChecked(document, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
     const dir = join(home, "tasks", TASKS_SESSION_ID);
 
     expect(written.sessionId).toBe(TASKS_SESSION_ID);
@@ -206,7 +206,7 @@ test("the fixture's calls replay to the list 2.1.353's reminder showed and the s
 // tasks and not at all toward a task not on file; a delete clears the task's id from the others' edges and sets the
 // highwatermark to the id taken off, so the next id is one past the highest on file or in the mark.
 test("the replay applies the update rules 2.1.353 showed: defaults, repaired spellings, merged metadata, edges only between tasks on file, a delete's mark and edge cleanup", async () => {
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const document = shapesDocument();
     const store = replayTasks(rootTrajectory(document.trajectory));
     const task = (
@@ -243,7 +243,7 @@ test("the replay applies the update rules 2.1.353 showed: defaults, repaired spe
       ],
     });
 
-    const written = writeChecked(document, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
     const dir = join(home, "tasks", SHAPES_SESSION_ID);
     expect(written.paths.slice(1)).toEqual(
       [".highwatermark", "1.json", "2.json", "4.json", "5.json"].map((name) => join(dir, name)),
@@ -256,12 +256,15 @@ test("the replay applies the update rules 2.1.353 showed: defaults, repaired spe
 // The store is the replay's alone, as the harness's own folder is the calls' alone: a session written again into a
 // home that holds its earlier folder gets the new replay, the earlier files gone.
 test("a rewrite of the session into the same home replaces its task folder, gone when the trajectory has no task calls", async () => {
-  await withScratch((home) => {
-    writeChecked(sessionOf(readAtifFile(TASKS_ATIF)), profile(), { home, workspace: WORKSPACE });
+  await withScratch(async (home) => {
+    await writeChecked(sessionOf(readAtifFile(TASKS_ATIF)), profile(), {
+      home,
+      workspace: WORKSPACE,
+    });
     const dir = join(home, "tasks", TASKS_SESSION_ID);
     expect(existsSync(join(dir, "3.json"))).toBe(true);
 
-    const written = writeChecked(noTaskDocument(TASKS_SESSION_ID), profile(), {
+    const written = await writeChecked(noTaskDocument(TASKS_SESSION_ID), profile(), {
       home,
       workspace: WORKSPACE,
     });
@@ -338,9 +341,9 @@ test("the replay skips an errored or unanswered create and an update of an unkno
 });
 
 test("a document with no task calls writes no tasks folder, lists no task file, and appends no list", async () => {
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const document = noTaskDocument("no-tasks");
-    const written = writeChecked(document, profile(), { home, workspace: WORKSPACE });
+    const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
 
     expect(written.paths).toHaveLength(1);
     expect(files(home, written.sessionId)).toEqual(written.paths);

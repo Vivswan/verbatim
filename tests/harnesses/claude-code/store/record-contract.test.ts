@@ -59,6 +59,7 @@ const FAILED_CALL = 11;
 const LAST_RESPONSE = 13;
 const COMPACTION = 14;
 const CAVEAT = 15;
+const LOCAL_COMMAND = 17;
 
 const LAST_RESPONSE_TEXT = "The folder is missing; the count is delegated.";
 
@@ -159,14 +160,14 @@ function walkPaths(document: SessionDocument): string[] {
 }
 
 // The document written under a scratch home and read back, with the rows the main file holds.
-function roundTrip(
+async function roundTrip(
   document: SessionDocument,
   home: string,
-): { readonly back: SessionDocument; readonly rows: StoreRow[]; readonly path: string } {
-  const written = writeChecked(document, profile(), { home, workspace: WORKSPACE });
+): Promise<{ readonly back: SessionDocument; readonly rows: StoreRow[]; readonly path: string }> {
+  const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
   const path = written.paths[0] ?? "";
 
-  return { back: readSession(path), rows: rowsOf<StoreRow>(path), path };
+  return { back: await readSession(path), rows: await rowsOf<StoreRow>(path), path };
 }
 
 function recordOfStep(document: SessionDocument, step: number): JsonObject {
@@ -231,10 +232,10 @@ function callRenamed(step: number, from: string, to: string): SessionDocument {
 
 // `document`, its second prompt edited, written under `home`: the main file's request rows, by the ids kept and
 // dropped against the fixture's.
-function prunedByPromptEdit(home: string, document = fixture()): Pruned {
+async function prunedByPromptEdit(home: string, document = fixture()): Promise<Pruned> {
   const ids = (rows: readonly StoreRow[]) =>
     rowsOfKind(rows, "api-request").map((row) => String(row.id));
-  const { back, rows } = roundTrip(
+  const { back, rows } = await roundTrip(
     withStep(document, PROMPT, (step) => withText(step, 0, "Show me chart.png only.")),
     home,
   );
@@ -244,7 +245,7 @@ function prunedByPromptEdit(home: string, document = fixture()): Pruned {
     back,
     rows,
     kept,
-    dropped: ids(rowsOf<StoreRow>(FULL_SESSION)).filter((id) => !kept.includes(id)),
+    dropped: ids(await rowsOf<StoreRow>(FULL_SESSION)).filter((id) => !kept.includes(id)),
   };
 }
 
@@ -272,15 +273,15 @@ test.each(OWNED)(
   "$label: a valid conflicting value passes the walk unnamed and comes back as the writer's own",
   (owned) =>
     expectOwned(fixture(), owned, walkPaths, (document) =>
-      withScratch((home) => roundTrip(document, home).back),
+      withScratch(async (home) => (await roundTrip(document, home)).back),
     ),
 );
 
 test("an edited response text is written in place: the rows keep their uuids and their usage as read, the block takes the text", async () => {
   const document = withStep(fixture(), RESPONSE, (step) => withText(step, 1, "Edited answer."));
-  await withScratch((home) => {
-    const { back, rows } = roundTrip(document, home);
-    const was = responseRows(rowsOf<StoreRow>(FULL_SESSION), "msg_002");
+  await withScratch(async (home) => {
+    const { back, rows } = await roundTrip(document, home);
+    const was = responseRows(await rowsOf<StoreRow>(FULL_SESSION), "msg_002");
     const now = responseRows(rows, "msg_002");
 
     expect(now.map((row) => row.uuid)).toEqual(was.map((row) => row.uuid));
@@ -301,13 +302,13 @@ test("an edited output count rewrites that count alone: every other key of both 
     ...step,
     metrics: { ...step.metrics, output_tokens: 13 },
   }));
-  await withScratch((home) => {
-    const { rows } = roundTrip(document, home);
+  await withScratch(async (home) => {
+    const { rows } = await roundTrip(document, home);
     const usage = (own: readonly StoreRow[]) =>
       responseRows(own, "msg_002").map((row) => messageOf(row as JsonObject).usage as JsonObject);
 
     expect(usage(rows)).toEqual(
-      usage(rowsOf<StoreRow>(FULL_SESSION)).map((each) => ({ ...each, output_tokens: 13 })),
+      usage(await rowsOf<StoreRow>(FULL_SESSION)).map((each) => ({ ...each, output_tokens: 13 })),
     );
   });
 });
@@ -319,8 +320,8 @@ test("an edited compaction summary rewrites the summary row's content under the 
     compaction: { ...step.compaction, summary: "Shorter summary." },
   }));
   const summaryUuid = rowOf(recordOfStep(pristine, COMPACTION), 1).uuid;
-  await withScratch((home) => {
-    const { rows } = roundTrip(document, home);
+  await withScratch(async (home) => {
+    const { rows } = await roundTrip(document, home);
     const summary = rows.find((row) => row.uuid === summaryUuid) as JsonObject;
 
     expect(messageOf(summary).content).toBe("Shorter summary.");
@@ -364,8 +365,8 @@ test("main-record-file: the main record's file is ignored unnamed: the written f
   const document = planted(fixture(), keys, "other.jsonl");
   expect(walkPaths(document)).toEqual([]);
 
-  await withScratch((home) => {
-    const { back, path } = roundTrip(document, home);
+  await withScratch(async (home) => {
+    const { back, path } = await roundTrip(document, home);
 
     expect(basename(path)).toBe(`${SESSION_ID}.jsonl`);
     expect(at(back, keys)).toBe(`${SESSION_ID}.jsonl`);
@@ -374,11 +375,11 @@ test("main-record-file: the main record's file is ignored unnamed: the written f
 // A request row the written conversation can no longer answer for, hash by hash or through its base, is
 // dropped; every kept row still resolves against the written session.
 test("pruned-requests: an edited prompt drops exactly the request rows the edited conversation cannot answer, and every kept row still resolves", async () => {
-  await withScratch((home) => {
-    const { back, kept, dropped } = prunedByPromptEdit(home);
+  await withScratch(async (home) => {
+    const { back, kept, dropped } = await prunedByPromptEdit(home);
     const main = rootTrajectory(back.trajectory);
     const seen = new Set(composeMessages(main, back.blobs, "system-turns").seen.map(messageHash));
-    const was = rowsOfKind(rowsOf<StoreRow>(FULL_SESSION), "api-request");
+    const was = rowsOfKind(await rowsOf<StoreRow>(FULL_SESSION), "api-request");
 
     expect([kept.length, dropped.length]).toEqual([2, 4]);
     // Each kept row is the fixture's own, base, keep, and tail included, before its answers are judged.
@@ -410,13 +411,13 @@ test("pruned-request-ref: a response row referencing a pruned request loses the 
   const referencing = planted(fixture(), rowKeys(LAST_RESPONSE, 0, "requestRef"), THIRD_REQUEST);
   const plantedUuid = rowOf(recordOfStep(referencing, LAST_RESPONSE)).uuid;
   const originals = new Map(
-    rowsOfKind(rowsOf<StoreRow>(FULL_SESSION), "assistant").map((row) => [
+    rowsOfKind(await rowsOf<StoreRow>(FULL_SESSION), "assistant").map((row) => [
       row.uuid,
       row.requestRef,
     ]),
   );
-  await withScratch((home) => {
-    const { rows, dropped } = prunedByPromptEdit(home, referencing);
+  await withScratch(async (home) => {
+    const { rows, dropped } = await prunedByPromptEdit(home, referencing);
     const responses = rowsOfKind(rows, "assistant");
 
     expect(dropped).toContain(THIRD_REQUEST);
@@ -427,17 +428,17 @@ test("pruned-request-ref: a response row referencing a pruned request loses the 
 });
 // A call-started row names its call, and goes once no written row holds that call.
 test("call-started-orphan: a call-started row is written while its call stands and goes with a renamed call", async () => {
-  const callStarted = rowsOfKind(rowsOf<StoreRow>(FULL_SESSION), "call-started");
+  const callStarted = rowsOfKind(await rowsOf<StoreRow>(FULL_SESSION), "call-started");
   expect(callStarted.map((row) => row.toolUseId)).toEqual(["toolu_003"]);
 
   const renamed = callRenamed(FAILED_CALL, "toolu_003", "toolu_303");
-  await withScratch((home) => {
-    expect(rowsOfKind(roundTrip(fixture(), join(home, "same")).rows, "call-started")).toHaveLength(
-      1,
-    );
-    expect(rowsOfKind(roundTrip(renamed, join(home, "renamed")).rows, "call-started")).toHaveLength(
-      0,
-    );
+  await withScratch(async (home) => {
+    expect(
+      rowsOfKind((await roundTrip(fixture(), join(home, "same"))).rows, "call-started"),
+    ).toHaveLength(1);
+    expect(
+      rowsOfKind((await roundTrip(renamed, join(home, "renamed"))).rows, "call-started"),
+    ).toHaveLength(0);
   });
 });
 // A reference to a row re-identified by a rendering follows it, and one to a row no longer written goes.
@@ -448,10 +449,10 @@ test("dangling-references: a renamed call's response is re-identified, the resul
   const oldResponseUuid = rowOf(recordOfStep(pristine, IMAGE_CALL)).uuid;
   const oldResultUuid = at(pristine, actionRowKeys(IMAGE_CALL, 0, "uuid"));
   expect(
-    rowsOfKind(rowsOf<StoreRow>(FULL_SESSION), "call-started").map((row) => row.lastRowUuid),
+    rowsOfKind(await rowsOf<StoreRow>(FULL_SESSION), "call-started").map((row) => row.lastRowUuid),
   ).toEqual([oldResultUuid]);
-  await withScratch((home) => {
-    const { rows } = roundTrip(document, home);
+  await withScratch(async (home) => {
+    const { rows } = await roundTrip(document, home);
     const response = responseRows(rows, "msg_003");
     const result = rows.find(
       (row) =>
@@ -485,8 +486,8 @@ test("lost-block-rows: a response less its text is one fresh row with the thinki
   const [thinking, text] = entriesOf(recordOfStep(fixture(), RESPONSE)).map(
     (entry) => entry.row as JsonObject,
   );
-  await withScratch((home) => {
-    const { rows } = roundTrip(document, home);
+  await withScratch(async (home) => {
+    const { rows } = await roundTrip(document, home);
     const now = responseRows(rows, "msg_002");
     const fresh = now[0] as JsonObject;
 
@@ -524,9 +525,10 @@ test("compaction-tail: the derived compaction request leaves out the last respon
   });
 });
 
-// The harness sends a compaction summary and the user row after it as one user message of two text blocks, the
-// summary with a trailing newline; with nothing preserved between them, the composition would too.
-test("a summary and the user row after it compose as one user message of two text blocks", () => {
+// The harness sends a compaction summary, the user row after it, and a local command's output after that as one
+// user message of three text blocks, each earlier text with a trailing newline; with nothing preserved between
+// them, the composition would too (the hook summary between them, without a text, composes as nothing).
+test("a summary, the user row after it, and a local command's notice compose as one user message of three text blocks", () => {
   const document = without(
     fixture(),
     rowKeys(COMPACTION, 0, "compactMetadata", "preservedMessages"),
@@ -534,6 +536,8 @@ test("a summary and the user row after it compose as one user message of two tex
   const main = rootTrajectory(document.trajectory);
   const summary = main.steps[COMPACTION]?.compaction?.summary ?? "";
   const caveat = textOf(main.steps[CAVEAT]?.content?.[0]);
+  const output = textOf(main.steps[LOCAL_COMMAND]?.content?.[0]);
+  expect(output).toStartWith("<local-command-stdout>");
 
   const { messages } = composeMessages(main, document.blobs, "system-turns");
   const from = messages.findIndex((message) => message.content[0]?.text === `${summary}\n`);
@@ -543,7 +547,8 @@ test("a summary and the user row after it compose as one user message of two tex
       role: "user",
       content: [
         { type: "text", text: `${summary}\n` },
-        { type: "text", text: caveat },
+        { type: "text", text: `${caveat}\n` },
+        { type: "text", text: output },
       ],
     },
   ]);

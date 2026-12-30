@@ -1,19 +1,25 @@
-// One row of each kind the writer clones from the plug-in's own probe session, identity and content blanked. A kind
-// is a row type, split where the writer treats rows of one type differently: a user's text turn, a tool result, the
-// compaction summary, and the harness's own caveats are four kinds of user row. The prompt snapshot and the request
-// shape ride along because they carry the version's own system prompt; nothing else of the probe's is kept.
+// One row of each kind the writer clones from the plug-in's own probe session, identity and content blanked, and
+// the run's own values inside a row's nested objects blanked by path, so two probe runs give one exemplar set. A
+// kind is a row type, split where the writer treats rows of one type differently: a user's text turn, a tool
+// result, the compaction summary, and the harness's own caveats are four kinds of user row. The prompt snapshot
+// rides along because it carries the version's own system prompt, the request shape for its tool list; nothing
+// else of the probe's is kept.
 
 import { readFileSync } from "node:fs";
+import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { mapValues, omit } from "es-toolkit";
 import type { Exemplars, Gap } from "../../../profile/store/records.ts";
 import { messageOf } from "../../../shared/error.ts";
-import type { JsonObject } from "../../../shared/json.ts";
+import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { SessionFiles } from "../../contract/records.ts";
 import {
   type AttachmentRow,
   type Block,
+  COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
   META_KIND,
+  ROW_REFERENCES,
   type Row,
   SESSION_SUFFIX,
   SUBAGENT_META_KIND,
@@ -31,7 +37,8 @@ const MODEL_ATTACHMENT = "model";
 
 /** The gap kind a build reports when the probe's session shows no catalog row for the model it ran under, or none at all. */
 export const CATALOG_KIND = "published-catalog";
-// What the writer clones, plus the two records that carry the version's own system prompt.
+// What the writer clones, plus the prompt snapshot (the version's own system prompt) and the request shape (its
+// tool list; the shape's system texts are blanked, the run's cwd inside them).
 const CLONED_KINDS = new Set([
   USER_KIND,
   TOOL_RESULT_KIND,
@@ -68,6 +75,18 @@ const BLANK_STRING_KEYS = new Set([
 const BLANK_VALUE_KEYS = new Set(["toolUseResult"]);
 const BLANK_LIST_KEYS = new Set(["tail"]);
 const BLANK_NUMBER_KEYS = new Set(["sentAtMs", "startTime"]);
+// The run's own values inside a row's nested objects, by path: a boundary's duration, and the rows a boundary names
+// under its metadata, as the writer's own reference table lists them (ROW_REFERENCES; a list of uuids emptied, a
+// uuid blanked). A reference at a row's top level is blanked by its key (BLANK_STRING_KEYS) with the other identity
+// fields; a tool definition under the shape row is the version's own and stays as it is.
+const BLANKED_PATHS: readonly (readonly [path: readonly string[], blank: JsonValue])[] = [
+  [["compactMetadata", "durationMs"], 0],
+  ...ROW_REFERENCES.system
+    .filter(({ path }) => path.includes("."))
+    .map(({ path, list }) => [path.split("."), list === true ? [] : ""] as const),
+];
+// The shape row's system blocks carry the run's environment block, its cwd inside; their texts go.
+const SHAPE_SYSTEM = ["shape", "system"];
 
 function kindOfUser(row: UserRow): string {
   if (row.isCompactSummary === true) return COMPACT_SUMMARY_KIND;
@@ -80,12 +99,15 @@ function kindOfUser(row: UserRow): string {
     : USER_KIND;
 }
 
+// A notice is no boundary: cloned for a fresh compaction, its subtype would read back as a notice.
 function kindOf(row: Row): string {
   switch (row.type) {
     case "user":
       return kindOfUser(row);
     case "attachment":
       return `${ATTACHMENT_PREFIX}${(row as AttachmentRow).attachment.type}`;
+    case "system":
+      return row.subtype === COMPACT_BOUNDARY ? row.type : `${row.type}:${row.subtype}`;
     default:
       return row.type;
   }
@@ -95,10 +117,8 @@ function blankedBlocks(blocks: readonly Block[]): Block[] {
   const [first] = blocks;
   if (first?.type !== "tool_result") return [];
 
-  const template = Object.fromEntries(
-    Object.entries(first)
-      .filter(([key]) => key !== "content" && key !== "is_error")
-      .map(([key, value]) => [key, key === "tool_use_id" ? "" : value]),
+  const template = mapValues(omit(first, ["content", "is_error"]), (value, key) =>
+    key === "tool_use_id" ? "" : value,
   );
 
   return [template as Block];
@@ -131,17 +151,34 @@ function blankedField(key: string, value: unknown): unknown {
   return value;
 }
 
-function blanked(row: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(row).map(([key, value]) => [key, blankedField(key, value)]),
+function blankedByPath(row: Record<string, unknown>): Record<string, unknown> {
+  let out = row;
+  for (const [path, blank] of BLANKED_PATHS) {
+    if (getInUnsafe(out, path) !== undefined) out = setInUnsafe(out, path, blank);
+  }
+
+  const system: unknown = getInUnsafe(out, SHAPE_SYSTEM);
+  if (!Array.isArray(system)) return out;
+
+  const blocks = system.map((block: unknown) =>
+    isJsonObject(block) && typeof block.text === "string" ? { ...block, text: "" } : block,
   );
+
+  return setInUnsafe(out, SHAPE_SYSTEM, blocks);
 }
 
-/** The session files the probe left: the main session and every sidechain under it. */
-function sessionRows(files: SessionFiles): Row[] {
-  return files.paths
-    .filter((path) => path.endsWith(SESSION_SUFFIX))
-    .flatMap((path) => readRows(path).map((line) => line.row));
+function blanked(row: Record<string, unknown>): Record<string, unknown> {
+  return blankedByPath(mapValues(row, (value, key) => blankedField(key, value)));
+}
+
+/** The rows of the session files the probe left: the main session and every sidechain under it. */
+async function sessionRows(files: SessionFiles): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (const path of files.paths.filter((path) => path.endsWith(SESSION_SUFFIX))) {
+    rows.push(...(await readRows(path)).map((line) => line.row));
+  }
+
+  return rows;
 }
 
 /** The first sidechain meta file among the probe's files, blanked, under its own kind. */
@@ -166,7 +203,7 @@ function metaExemplar(files: SessionFiles): JsonObject | undefined {
  */
 export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   const exemplars = new Map<string, JsonObject>();
-  for (const row of sessionRows(files)) {
+  for (const row of await sessionRows(files)) {
     const kind = kindOf(row);
     if (!CLONED_KINDS.has(kind) || exemplars.has(kind)) continue;
 
@@ -187,7 +224,7 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
  * @throws {StoreError} a row of a file is out of its kind's shape
  */
 export async function catalogGaps(files: SessionFiles): Promise<readonly Gap[]> {
-  const row = sessionRows(files).find(
+  const row = (await sessionRows(files)).find(
     (candidate) =>
       candidate.type === "attachment" && candidate.attachment.type === MODEL_ATTACHMENT,
   );

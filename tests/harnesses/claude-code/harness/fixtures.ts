@@ -131,16 +131,16 @@ export async function withScratch<T>(body: (dir: string) => T | Promise<T>): Pro
 }
 
 /** The rows of a session file, through the store's own reader, so a row the store would refuse fails the test. */
-export function rowsOf<T>(path: string): T[] {
-  return readRows(path).map(({ row }) => row as unknown as T);
+export async function rowsOf<T>(path: string): Promise<T[]> {
+  return (await readRows(path)).map(({ row }) => row as unknown as T);
 }
 
 /** Writes `document` and fails the test unless every file written holds together and carries the document. */
-export function writeChecked(
+export async function writeChecked(
   document: SessionDocument,
   profile: Profile,
   target: SessionTarget,
-): SessionFiles {
+): Promise<SessionFiles> {
   const written = writeSession(document, profile, target);
   const files = written.paths.filter((file) => SESSION_FILE_SUFFIX.test(file));
   for (const path of files) {

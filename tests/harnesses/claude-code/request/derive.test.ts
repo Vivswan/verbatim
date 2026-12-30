@@ -96,8 +96,8 @@ function texts(message: Message | undefined): string[] {
 
 // The full fixture up to its last response, before the compaction that follows it; `efforts` sets `perTurnEffort`
 // on each response's rows in order of first appearance, a response past the list keeping its rows as they are.
-function beforeCompaction(home: string, efforts: readonly string[] = []): string {
-  const all = rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
+async function beforeCompaction(home: string, efforts: readonly string[] = []): Promise<string> {
+  const all = await rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
   const boundary = all.findIndex(
     (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
   );
@@ -120,8 +120,8 @@ function beforeCompaction(home: string, efforts: readonly string[] = []): string
 }
 
 test("a session the store wrote: its messages composed from the store's rows in order, then the new turn", async () => {
-  await withScratch((home) => {
-    const document = readSession(beforeCompaction(home));
+  await withScratch(async (home) => {
+    const document = await readSession(await beforeCompaction(home));
     const request = derive(
       document,
       { type: "user", text: "And now?" },
@@ -163,8 +163,8 @@ test("a session the store wrote: its messages composed from the store's rows in 
 });
 
 test("every message and system block names what it renders: a written session's reminders name the system steps that hold them, a foreign document's the kinds the derive puts in", async () => {
-  await withScratch((home) => {
-    const document = readSession(beforeCompaction(home));
+  await withScratch(async (home) => {
+    const document = await readSession(await beforeCompaction(home));
     const request = derive(
       document,
       { type: "user", text: "And now?" },
@@ -218,8 +218,8 @@ test("every message and system block names what it renders: a written session's 
 // The prompt and the tools follow the model, so a session's own last shape stands in for the clone's only under
 // the model the session ran; a profile built under another model keeps its own.
 test("the system blocks and tools of a written session come from its own last shape, behind the billing header, under the session's model; under another model the profile's own stand", async () => {
-  await withScratch((home) => {
-    const document = readSession(beforeCompaction(home));
+  await withScratch(async (home) => {
+    const document = await readSession(await beforeCompaction(home));
     const placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const turn = { type: "user", text: "And now?" } as const;
     const names = (request: Request): (string | undefined)[] =>
@@ -268,8 +268,8 @@ test("the system blocks and tools of a written session come from its own last sh
 });
 
 test("a compaction turn leaves out the response after the last call's results and appends the prompt to that results message; a waiting user message takes the prompt too", async () => {
-  await withScratch((home) => {
-    const document = readSession(beforeCompaction(home));
+  await withScratch(async (home) => {
+    const document = await readSession(await beforeCompaction(home));
     const request = derive(
       document,
       { type: "compact" },
@@ -495,13 +495,13 @@ test("a slot the caller fixes wins over the rule: the date and the model as give
 test("a session whose last request follows the opening attachments gets one system turn, not two", async () => {
   const lines = readFileSync(FULL_SESSION, "utf8").split("\n");
   const firstResponse = lines.findIndex((line) => line.includes('"type":"assistant"'));
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const dir = join(home, "projects", projectSlug(WORKSPACE));
     mkdirSync(dir, { recursive: true });
     const path = join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
     writeFileSync(path, `${lines.slice(0, firstResponse + 2).join("\n")}\n`);
     const request = derive(
-      readSession(path),
+      await readSession(path),
       { type: "user", text: "Go on." },
       { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
       {},
@@ -513,7 +513,7 @@ test("a session whose last request follows the opening attachments gets one syst
 
 test("a document written here and read back still opens with the reminders and the system turn", async () => {
   const foreign = foreignDocument();
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
     mkdirSync(workspace, { recursive: true });
@@ -529,8 +529,8 @@ test("a document written here and read back still opens with the reminders and t
         })),
       },
     };
-    const written = writeChecked(here, profile(), { home, workspace });
-    const back = readSession(written.paths[0] ?? "");
+    const written = await writeChecked(here, profile(), { home, workspace });
+    const back = await readSession(written.paths[0] ?? "");
     const request = derive(
       back,
       { type: "user", text: "Next." },
@@ -545,7 +545,7 @@ test("a document written here and read back still opens with the reminders and t
 
 test("a system step from elsewhere is the meta row the writer gives it, which the harness never answers: the request derived before the round trip and after it are one", async () => {
   const foreign = foreignDocument();
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
     mkdirSync(workspace, { recursive: true });
@@ -571,8 +571,8 @@ test("a system step from elsewhere is the meta row the writer gives it, which th
     const placement = { home, osHome: home, workspace, tree: workspace };
 
     const before = derive(noticed, turn, placement, {});
-    const written = writeChecked(noticed, profile(), { home, workspace });
-    const after = derive(readSession(written.paths[0] ?? ""), turn, placement, {});
+    const written = await writeChecked(noticed, profile(), { home, workspace });
+    const after = derive(await readSession(written.paths[0] ?? ""), turn, placement, {});
 
     expect(after).toEqual(before);
     const messages = before.messages ?? [];
@@ -594,8 +594,8 @@ test("a system step from elsewhere is the meta row the writer gives it, which th
   });
 });
 
-test("after a compaction the conversation restarts with the summary, then the rows the boundary preserved; the harness's command rows and the new turn go as one message behind the turn's reminders, the date after", async () => {
-  const document = readSession(FULL_SESSION);
+test("after a compaction the conversation restarts with the summary, then the rows the boundary preserved; the harness's command rows, a local command's output, and the new turn go as one message behind the turn's reminders, the date after", async () => {
+  const document = await readSession(FULL_SESSION);
   await withScratch((home) => {
     const request = derive(
       document,
@@ -607,12 +607,14 @@ test("after a compaction the conversation restarts with the summary, then the ro
     expect(texts(messages[0])[0]).toStartWith("This session is being continued");
     expect(
       messages.slice(1).map((message) => message.parts.map((part) => part.type).join("+")),
-    ).toEqual(["tool_call", "tool_result", "text", "text+text+text", "text"]);
+    ).toEqual(["tool_call", "tool_result", "text", "text+text+text+text", "text"]);
     expect(texts(messages[3])).toEqual(["The folder is missing; the count is delegated."]);
     expect(texts(messages[4])[0]).toStartWith("<system-reminder>\nAttribution");
     expect(texts(messages[4])[1]).toStartWith("<local-command-caveat>");
     expect(texts(messages[4])[1]).toEndWith("\n");
-    expect(texts(messages[4])[2]).toBe("And now?");
+    expect(texts(messages[4])[2]).toStartWith("<local-command-stdout>");
+    expect(texts(messages[4])[2]).toEndWith("\n");
+    expect(texts(messages[4])[3]).toBe("And now?");
     expect(texts(messages[5])).toEqual([`Today's date is ${localDate()}.`]);
   });
 });
@@ -620,7 +622,7 @@ test("after a compaction the conversation restarts with the summary, then the ro
 // A boundary that keeps a result row without the row of its call: the result goes without its block, as a call
 // without its result does, so no request carries a result before its call (the pairing holds in both directions).
 test("a result the boundary kept without its call is left out of the request after the compaction", async () => {
-  const document = readSession(FULL_SESSION);
+  const document = await readSession(FULL_SESSION);
   const steps = document.trajectory.trajectories[0]?.steps ?? [];
   const compaction = steps.findIndex((step) => step.compaction !== undefined);
   // The row of the result the boundary keeps, read off its action's record, as the fixture carries it.
@@ -736,8 +738,8 @@ test("an action no content part names still sends its tool_use, as the writer st
 });
 
 test("a read session edited before its last request is derived from the edit, not from the index", async () => {
-  await withScratch((home) => {
-    const read = readSession(beforeCompaction(home));
+  await withScratch(async (home) => {
+    const read = await readSession(await beforeCompaction(home));
     const [main] = read.trajectory.trajectories;
     if (main === undefined) throw new Error("no main trajectory");
 
@@ -1116,7 +1118,7 @@ test("the billing header's version suffix follows the conversation's first messa
     ["Look at the notes and tidy them.", "d63"],
   ];
   const header = (request: Request): string => request.system?.[0]?.text ?? "";
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
     for (const [text, suffix] of measured) {
       const opened = openingWith(foreign, text);
@@ -1131,7 +1133,7 @@ test("the billing header's version suffix follows the conversation's first messa
     expect(header(fresh)).toContain("cc_version=2.1.353.741;");
 
     const compacted = derive(
-      readSession(FULL_SESSION),
+      await readSession(FULL_SESSION),
       { type: "user", text: "And now?" },
       { ...placement, workspace: WORKSPACE, tree: WORKSPACE },
       {},
@@ -1282,7 +1284,7 @@ test("a person's prompt that opens with a tag or carries no text awaits a respon
 // The same classification decides the situation after the harness's own compaction: such a prompt answered after it
 // makes the next turn one more turn, not a reopening with the date and attribution again.
 test("a tagged or image-only prompt after the harness's own compaction is a turn of the person's: the next turn reopens nothing", async () => {
-  const document = readSession(FULL_SESSION);
+  const document = await readSession(FULL_SESSION);
   await withScratch((home) => {
     const placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const steps = document.trajectory.trajectories[0]?.steps ?? [];
@@ -1794,7 +1796,7 @@ function controlsOf(request: Request): (JsonValue | undefined)[] {
 }
 
 test("the per-turn control a profile's system message carries goes on the system message after the first message, into one with no content where none follows it, and nowhere else; a profile without it adds nothing", async () => {
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
     const turn = { type: "user", text: "Next." } as const;
     const controlled = systemTurnsProfile(
@@ -1830,7 +1832,7 @@ test("the per-turn control a profile's system message carries goes on the system
 
     // After the harness's own compaction the summary is the first message and a preserved response follows it.
     const reopened = deriveRequest(
-      readSession(FULL_SESSION),
+      await readSession(FULL_SESSION),
       controlled,
       { type: "user", text: "And now?" },
       fixturePlacement,
@@ -1881,7 +1883,7 @@ const AUTO_MODE_NOTE =
 test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
   "the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, with a compaction prompt on a session the harness never opened, and never on one more turn: %s",
   async (note) => {
-    await withScratch((scratch) => {
+    await withScratch(async (scratch) => {
       const { placement, fixturePlacement } = placementsUnder(scratch);
       const noted = systemTurnsProfile([...CONTEXT_PIECES, note, PIECES.date]);
       const turn = { type: "user", text: "Next." } as const;
@@ -1895,7 +1897,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
       const reopened = deriveRequest(
-        readSession(FULL_SESSION),
+        await readSession(FULL_SESSION),
         noted,
         { type: "user", text: "And now?" },
         fixturePlacement,
@@ -1907,7 +1909,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       expect(texts(compact.messages?.at(-1))).toEqual([tail]);
 
       const continuing = deriveRequest(
-        readSession(beforeCompaction(scratch)),
+        await readSession(await beforeCompaction(scratch)),
         noted,
         turn,
         fixturePlacement,
@@ -1921,7 +1923,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
 // Under claude-fable-5-1 the harness's system turn carries the auto-mode note before the budget (a build at 2.1.353),
 // under no measured string the reverse: the derive emits the two in the order its profile's system turn shows them.
 test("the budget and the auto-mode note go out in the profile's order, the note first where the profile shows it first, at the opening and after the harness's compaction; one more turn carries the budget alone", async () => {
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
     const noteFirst = systemTurnsProfile([
       ...CONTEXT_PIECES,
@@ -1938,7 +1940,7 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
     expect(opening[0]).toEndWith(`${PIECES.skills}\n\n${tail}`);
 
     const reopened = deriveRequest(
-      readSession(FULL_SESSION),
+      await readSession(FULL_SESSION),
       noteFirst,
       { type: "user", text: "And now?" },
       fixturePlacement,
@@ -1947,7 +1949,7 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
     expect(texts(reopened.messages?.at(-1))).toEqual([tail]);
 
     const continuing = deriveRequest(
-      readSession(beforeCompaction(scratch)),
+      await readSession(await beforeCompaction(scratch)),
       noteFirst,
       turn,
       fixturePlacement,
@@ -2088,14 +2090,14 @@ function bodyEffortOf(request: Request): JsonValue | undefined {
 }
 
 // The `perTurnEffort` the launcher reads off the session as `profile` writes `document` under `home`.
-function writtenEffort(
+async function writtenEffort(
   document: SessionDocument,
   profile: Profile,
   home: string,
-): string | undefined {
-  const written = writeChecked(document, profile, { home, workspace: WORKSPACE });
+): Promise<string | undefined> {
+  const written = await writeChecked(document, profile, { home, workspace: WORKSPACE });
 
-  return lastPerTurnEffort(rowsOf<StoreRow>(written.paths[0] ?? ""));
+  return lastPerTurnEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
 }
 
 // `document` with every retained record's entries reversed, so a record's array order no longer agrees with its
@@ -2140,7 +2142,11 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
     // The first turn's responses at medium, the second's at xhigh: medium at the first system message, a
     // content-less system message after the second prompt with xhigh, nothing on the new turn at xhigh.
     const efforts = ["medium", "medium", "xhigh", "xhigh", "xhigh", "xhigh"];
-    const twoTurns = readSession(beforeCompaction(join(scratch, "a"), efforts));
+    const stored = async (home: string, at?: readonly string[]) =>
+      readSession(await beforeCompaction(join(scratch, home), at));
+    const written = (document: SessionDocument, name: string) =>
+      writtenEffort(document, atMedium, join(scratch, name));
+    const twoTurns = await stored("a", efforts);
     const two = deriveRequest(twoTurns, atMedium, turn, fixturePlacement, {});
     expect(controlsOf(two)[1]).toEqual(CONTROL);
     expect(controlsSet(two)).toEqual([CONTROL, { effort: "xhigh" }]);
@@ -2151,39 +2157,39 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
     expect(messages[inserted]?.output_config).toEqual({ effort: "xhigh" });
     expect(messages[inserted - 1]?.role).toBe("user");
     expect(bodyEffortOf(two)).toBe("xhigh");
-    expect(writtenEffort(twoTurns, atMedium, join(scratch, "written-a"))).toBe("xhigh");
+    expect(await written(twoTurns, "written-a")).toBe("xhigh");
 
     // A fresh answered exchange after rows at xhigh: its rows are the exemplar's, so a control at medium after its
     // prompt, the new turn and the body at medium, as the written file's last row says.
-    const atXhigh = readSession(beforeCompaction(join(scratch, "b"), Array(6).fill("xhigh")));
+    const atXhigh = await stored("b", Array(6).fill("xhigh"));
     const fresh = appended(atXhigh, [userStep("Thanks."), agentStep("Welcome.")]);
     const answered = deriveRequest(fresh, atMedium, turn, fixturePlacement, {});
     expect(controlsSet(answered)).toEqual([{ effort: "xhigh" }, CONTROL]);
     expect(bodyEffortOf(answered)).toBe("medium");
-    expect(writtenEffort(fresh, atMedium, join(scratch, "written-b"))).toBe("medium");
+    expect(await written(fresh, "written-b")).toBe("medium");
 
     // A response whose two rows carry high (the first in the file) then xhigh, read by a reader that lists its
     // record's entries last row first, with no later response carrying the field: the writer restores the rows
     // in file order, so the session's effort is xhigh, the derive's and the file's alike.
-    const perRow = rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
+    type Indexed = StoreRow & { message?: { id?: string }; apiBlockIndex?: number };
+    const perRow = await rowsOf<Indexed>(FULL_SESSION);
     const twoRows = perRow.filter((row) => row.type === "assistant").map((row) => row.message?.id);
     const second = [...new Set(twoRows)][1];
-    const reversedHome = join(scratch, "d");
-    const reversedPath = beforeCompaction(reversedHome);
+    const reversedPath = await beforeCompaction(join(scratch, "d"));
+    const reversedRows = await rowsOf<Indexed>(reversedPath);
     writeRows(
       reversedPath,
-      rowsOf<StoreRow & { message?: { id?: string }; apiBlockIndex?: number }>(reversedPath).map(
-        (row) =>
-          row.type === "assistant" && row.message?.id === second
-            ? { ...row, perTurnEffort: row.apiBlockIndex === 0 ? "high" : "xhigh" }
-            : row,
+      reversedRows.map((row) =>
+        row.type === "assistant" && row.message?.id === second
+          ? { ...row, perTurnEffort: row.apiBlockIndex === 0 ? "high" : "xhigh" }
+          : row,
       ),
     );
-    const reversedDocument = withReversedEntries(readSession(reversedPath));
+    const reversedDocument = withReversedEntries(await readSession(reversedPath));
     const reversedRequest = deriveRequest(reversedDocument, atMedium, turn, fixturePlacement, {});
     expect(bodyEffortOf(reversedRequest)).toBe("xhigh");
     expect(controlsSet(reversedRequest)).toEqual([{ effort: "xhigh" }]);
-    expect(writtenEffort(reversedDocument, atMedium, join(scratch, "written-d"))).toBe("xhigh");
+    expect(await written(reversedDocument, "written-d")).toBe("xhigh");
 
     // The same reversed record with a text block appended to the response whose call a result answers: the rows
     // are rendered anew from the first file row, so they keep their place before the result and the written
@@ -2198,9 +2204,7 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
       (content: readonly ContentPart[] = []) => [...content, also],
     );
     const grownRequest = deriveRequest(grown, atMedium, turn, fixturePlacement, {});
-    expect(bodyEffortOf(grownRequest)).toBe(
-      writtenEffort(grown, atMedium, join(scratch, "written-e")) ?? "",
-    );
+    expect(bodyEffortOf(grownRequest)).toBe((await written(grown, "written-e")) ?? "");
 
     // An unanswered prompt after rows at xhigh writes no response row: the session stays at xhigh, the harness's
     // own answer carries no effort of its own, and the body says xhigh, as the file does.
@@ -2208,7 +2212,7 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
     const unanswered = deriveRequest(pending, atMedium, turn, fixturePlacement, {});
     expect(controlsSet(unanswered)).toEqual([{ effort: "xhigh" }]);
     expect(bodyEffortOf(unanswered)).toBe("xhigh");
-    expect(writtenEffort(pending, atMedium, join(scratch, "written-c"))).toBe("xhigh");
+    expect(await written(pending, "written-c")).toBe("xhigh");
 
     // A document with no rows of its own: every response is written from the exemplar, so the first message's
     // control alone goes out (as the 5-5 builds measured) and the body is at the exemplar's effort.
@@ -2223,31 +2227,29 @@ test("the per-turn control takes each turn's perTurnEffort as the writer's rows 
 // row's `permissionMode`, or the auto-mode note row with its `bypass` flag off (GAPS `permission-mode`); the live
 // path stays.
 test("a session whose rows record auto mode is refused naming safeguards, by a user row's permissionMode or an auto_mode row with bypass false; the same session under bypass derives", async () => {
-  await withScratch((scratch) => {
+  await withScratch(async (scratch) => {
     const { placement, fixturePlacement } = placementsUnder(scratch);
     const turn = { type: "user", text: "Next." } as const;
     const dir = join(scratch, "projects", projectSlug(WORKSPACE));
     cpSync(dirname(FULL_SESSION), dir, { recursive: true });
     const path = join(dir, `${SESSION_ID}.jsonl`);
-    const rows = rowsOf<StoreRow & { permissionMode?: string }>(FULL_SESSION);
+    const derived = async () => derive(await readSession(path), turn, fixturePlacement);
+    const rows = await rowsOf<StoreRow & { permissionMode?: string }>(FULL_SESSION);
     const withMode = (mode: string): StoreRow[] =>
       rows.map((row) =>
         row.permissionMode === undefined ? row : { ...row, permissionMode: mode },
       );
 
     writeRows(path, withMode("auto"));
-    expect(() => derive(readSession(path), turn, fixturePlacement)).toThrow(/safeguards/);
+    await expect(derived()).rejects.toThrow(/safeguards/);
     writeRows(path, withMode("bypassPermissions"));
-    expect(() => derive(readSession(path), turn, fixturePlacement)).not.toThrow();
+    await expect(derived()).resolves.toBeDefined();
 
     // The mode on a tool result's user row alone, which the reader retains on the result's action, refuses too.
     const isResult = (row: StoreRow): boolean => {
-      const message = row.message as { content?: unknown } | undefined;
+      const content = (row.message as { content?: unknown } | undefined)?.content;
 
-      return (
-        Array.isArray(message?.content) &&
-        message.content.some((block) => (block as { type?: unknown }).type === "tool_result")
-      );
+      return Array.isArray(content) && content.some((block) => block?.type === "tool_result");
     };
     const result = withMode("bypassPermissions").findIndex(
       (row) => row.type === "user" && isResult(row),
@@ -2259,7 +2261,7 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
         at === result ? { ...row, permissionMode: "auto" } : row,
       ),
     );
-    expect(() => derive(readSession(path), turn, fixturePlacement)).toThrow(/safeguards/);
+    await expect(derived()).rejects.toThrow(/safeguards/);
 
     const noted = (bypass: boolean): SessionDocument =>
       suiteDocument("note-doc", [
@@ -2297,7 +2299,7 @@ interface SettingsLab {
   readonly profile: Profile;
 }
 
-function settingsLab(scratch: string): SettingsLab {
+async function settingsLab(scratch: string): Promise<SettingsLab> {
   const { placement, files, set } = settingsPlacement(scratch);
   const agentTool: JsonObject = {
     name: "Agent",
@@ -2325,10 +2327,11 @@ function settingsLab(scratch: string): SettingsLab {
   const path = join(dir, `${SESSION_ID}.jsonl`);
   writeRows(
     path,
-    rowsOf<StoreRow>(FULL_SESSION).map((row) =>
+    (await rowsOf<StoreRow>(FULL_SESSION)).map((row) =>
       row.type === "assistant" ? { ...row, perTurnEffort: "xhigh" } : row,
     ),
   );
+  const stored = await readSession(path);
   const [heading] = PIECES.deferred.split("\n");
 
   return {
@@ -2356,7 +2359,7 @@ function settingsLab(scratch: string): SettingsLab {
     listed: (request) =>
       (texts(request.messages?.at(-1))[0] ?? "").split(`${heading}\n`)[1]?.split("\n\n")[0],
     heading: heading ?? "",
-    stored: () => readSession(path),
+    stored: () => stored,
     profile: controlled,
   };
 }
@@ -2365,8 +2368,8 @@ function settingsLab(scratch: string): SettingsLab {
 // over rows at xhigh and took the Agent tool's `effort` parameter away, a later file's variable won.
 test("the env effort variable sets the body's control and the new turn's over the session's own, takes the Agent tool's effort parameter, and the later file wins, user, project, local", async () => {
   const foreign = foreignDocument();
-  await withScratch((scratch) => {
-    const lab = settingsLab(scratch);
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
     const { files, set, env, at } = lab;
     const unset = bodyEffortOf(at(foreign));
     expect(unset).not.toBe("low");
@@ -2400,8 +2403,8 @@ test("the env effort variable sets the body's control and the new turn's over th
 // the cases no capture measured refuse by file.
 test("maxEffortLevel caps the variable and the default, clamps max, leaves a lower variable, and is no cap at max; a second file's cap, a stored turn above it, and a cap under modelSettings refuse", async () => {
   const foreign = foreignDocument();
-  await withScratch((scratch) => {
-    const lab = settingsLab(scratch);
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
     const { files, set, env, at } = lab;
     const unset = bodyEffortOf(at(foreign));
 
@@ -2433,7 +2436,7 @@ test("maxEffortLevel caps the variable and the default, clamps max, leaves a low
 test("the betas switch refuses naming the user settings file, the one the live placement lays under the sandbox home; off, it leaves the request as it was", async () => {
   const foreign = foreignDocument();
   await withScratch(async (scratch) => {
-    const lab = settingsLab(scratch);
+    const lab = await settingsLab(scratch);
     const { files, set, env, at, placement } = lab;
     const control = anthropic.render(at(foreign));
 
@@ -2462,8 +2465,8 @@ test("the betas switch refuses naming the user settings file, the one the live p
 // listing gains the tools) are unmeasured and refuse.
 test("the todo switch lists the four Task tools in name order, or TodoWrite beside the tasks variable off, at an opening; a due reminder, a listing already naming the family, a later turn, and a compaction refuse by file", async () => {
   const foreign = foreignDocument();
-  await withScratch((scratch) => {
-    const lab = settingsLab(scratch);
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
     const { files, set, env, at, heading } = lab;
 
     set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
@@ -2503,8 +2506,8 @@ test("the todo switch lists the four Task tools in name order, or TodoWrite besi
 // effort setting on a compaction, and an emptied listing are unmeasured and refuse by file.
 test("a bare deny rule removes its tool from the tools and the listing, a command pattern leaves it; whole-tool forms, Read, ToolSearch, EndConversation, a later turn, a compaction, and an emptied listing refuse", async () => {
   const foreign = foreignDocument();
-  await withScratch((scratch) => {
-    const lab = settingsLab(scratch);
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
     const { files, set, env, at } = lab;
     const control = at(foreign);
     expect(lab.toolNames(control)).toContain("Bash");

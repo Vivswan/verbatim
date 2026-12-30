@@ -207,8 +207,8 @@ function claudeCodeStepRoot(step: Step): string {
 }
 
 // The claude-code full fixture's records: a part's whole payload, every other holder's `record`.
-function claudeCodeRecords(): (readonly [string, JsonValue])[] {
-  return recordsOf(readSession(FULL_SESSION).trajectory, (site, payload) => {
+async function claudeCodeRecords(): Promise<(readonly [string, JsonValue])[]> {
+  return recordsOf((await readSession(FULL_SESSION)).trajectory, (site, payload) => {
     const definition =
       site.kind === "step" && site.step !== undefined
         ? claudeCodeStepRoot(site.step)
@@ -307,7 +307,7 @@ const CENSUSES: readonly Census[] = [
       `${CLAUDE_CODE}#/$defs/trajectoryRecord`,
       `${CLAUDE_CODE}#/$defs/partRecord`,
     ],
-    records: () => Promise.resolve(claudeCodeRecords()),
+    records: claudeCodeRecords,
   },
   {
     name: "opencode",

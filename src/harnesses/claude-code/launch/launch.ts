@@ -127,8 +127,8 @@ export async function env(input: EnvInput): Promise<Record<string, string>> {
 
 // The effort the session's last response row carries: a resume carries it forward as the binary's own setting, so
 // the new turn's control is the session's, not the fence's default (GAPS `per-turn-control`).
-function storedEffort(path: string): string | undefined {
-  return lastPerTurnEffort(readRows(path).map(({ row }) => row));
+async function storedEffort(path: string): Promise<string | undefined> {
+  return lastPerTurnEffort((await readRows(path)).map(({ row }) => row));
 }
 
 /** The arguments of one headless turn: a resume at the session's own effort when the session exists, a start under the id when it does not. */
@@ -140,7 +140,7 @@ export async function turnArgs(
 ): Promise<string[]> {
   const path = sessionPath(home, workspace, sessionId);
   const exists = await isFile(path);
-  const effort = exists ? storedEffort(path) : undefined;
+  const effort = exists ? await storedEffort(path) : undefined;
 
   return [
     ...HEADLESS_ARGS,

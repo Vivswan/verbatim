@@ -72,6 +72,8 @@ const ENCODED_NUMBER =
 const RECORD_ENCODING = "the retained record holds a value no store's encoding gives back as given";
 const RESULT_ROW_OPENING =
   "a person's row opening with a tool_result block is read as a result row, which names no call of this step";
+const RESULT_CONTENT =
+  "a result block's content is text or blocks, as the reader holds it, so this content would never read back; the block stands without it";
 const NO_DIGEST =
   "a media block carries its bytes from the document's blob, which only a digest names";
 const ACTION_ORDER =
@@ -88,8 +90,7 @@ const BARE_BLOCK =
   "a data part's block is written as given and read back bare, so nothing under its namespace comes back";
 const SOURCE_EXTRAS =
   "a media source's extras ride beside its digest as an object with a key; anything else the writer drops";
-const STRING_FRAGMENT =
-  "the attachment rendered its text as a bare string, which carries no extras";
+const STRING_FRAGMENT = "the row renders its text as a bare string, which carries no extras";
 const BLOCK_TEXT_EXTRAS =
   "a text rendered as a block reads back with the block's type in its extras, so one left without extras would not come back as given";
 const RENDERED_UNFILLED =
@@ -1317,6 +1318,26 @@ const CARRIED_CASES: Case[] = [
     refused: [{ path: `steps[1].content[0].extensions["${NS}"].extras`, why: STRING_FRAGMENT }],
     same: [0, 1],
   },
+  // A notice row renders its text as a bare string too, so the extras on its one text go by that one rule, once:
+  // a second rule naming the extras' own field beside it (a copy of the text), or the same path for being empty,
+  // would name a path under a field already named, which the fold rejects. Step 17 is the fixture's local command.
+  ...(
+    [
+      ["extras copying the text", { type: "text", text: "copied" }],
+      ["empty extras", {}],
+    ] as const
+  ).map(
+    ([what, extras]): Case => ({
+      name: `${what} on the text of a notice, which renders it as a string`,
+      edit: (document) =>
+        withStep(document, 17, (step) => ({
+          ...step,
+          content: (step.content ?? []).map((part) => withNamespaceKey(part, "extras", extras)),
+        })),
+      refused: [{ path: `steps[17].content[0].extensions["${NS}"].extras`, why: STRING_FRAGMENT }],
+      same: [0, 17],
+    }),
+  ),
   // An attachment's record keeps its fragments' layout, which the parts left after their own drops fill or the
   // content goes whole, the layout with it: the row writes unrendered. Step 3's instructions render one block.
   ...(
@@ -1948,9 +1969,9 @@ test.each(ENCODING_CASES)(
 // Claude Code's JSONL keeps a lone surrogate as its escape, so a string is held to no encoding here.
 test("a lone surrogate in a call's arguments is written and read back as given", async () => {
   const given = withArguments(fixture(), { text: "half \ud83d of a pair" });
-  await withScratch((home) => {
-    const written = writeChecked(given, profile(), { home, workspace: WORKSPACE });
-    const back = readSession(written.paths[0] ?? "").trajectory;
+  await withScratch(async (home) => {
+    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 6])?.actions?.[0]?.arguments).toEqual(
       stepOf(given.trajectory, [0, 6])?.actions?.[0]?.arguments,
     );
@@ -1959,9 +1980,9 @@ test("a lone surrogate in a call's arguments is written and read back as given",
 
 test("a zero and the largest exact integer are written as given", async () => {
   const given = withArguments(fixture(), { offset: 0, limit: 2 ** 53 - 1 });
-  await withScratch((home) => {
-    const written = writeChecked(given, profile(), { home, workspace: WORKSPACE });
-    const back = readSession(written.paths[0] ?? "").trajectory;
+  await withScratch(async (home) => {
+    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 6])?.actions?.[0]?.arguments).toEqual(
       stepOf(given.trajectory, [0, 6])?.actions?.[0]?.arguments,
     );
@@ -1987,7 +2008,7 @@ test("a system step whose injected kind rides on an image part is refused there 
     blobs: new Map([...document.blobs, [DIGEST, BYTES]]),
   };
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const refused = refusedFields(() =>
       writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
     );
@@ -1998,11 +2019,11 @@ test("a system step whose injected kind rides on an image part is refused there 
       },
     ]);
     const { reduced } = expectOnePass(walk, given.trajectory, "a kind on an image part");
-    const written = writeChecked({ ...given, trajectory: reduced }, profile(), {
+    const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
       home: join(home, "reduced"),
       workspace: WORKSPACE,
     });
-    const back = readSession(written.paths[0] ?? "").trajectory;
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const row = entriesOf(recordOf(stepOf(back, [0, 15]) as Step))[0]?.row as JsonObject;
     expect([
       back.trajectories[0]?.steps.length,
@@ -2021,9 +2042,9 @@ test("a compact summary step of two text parts after a summaryless compaction is
     ...step,
     content: [...(step.content ?? []), { type: "text", text: "and more" }],
   }));
-  await withScratch((home) => {
-    const written = writeChecked(given, profile(), { home, workspace: WORKSPACE });
-    const back = readSession(written.paths[0] ?? "").trajectory;
+  await withScratch(async (home) => {
+    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect([
       back.trajectories[0]?.steps.length,
       stepOf(back, [0, 14])?.compaction?.summary,
@@ -2058,11 +2079,11 @@ test("a compact summary step whose text carries extras of an empty list is writt
       },
     ],
   }));
-  await withScratch((home) => {
-    const written = writeChecked(given, profile(), { home, workspace: WORKSPACE });
+  await withScratch(async (home) => {
+    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
     expectOwnRow("compact_summary")(
       given.trajectory,
-      readSession(written.paths[0] ?? "").trajectory,
+      (await readSession(written.paths[0] ?? "")).trajectory,
     );
   });
 });
@@ -2083,11 +2104,90 @@ test("a media source's extras with a key come back beside the digest", async () 
     })),
     blobs: new Map([...fixture().blobs, [DIGEST, BYTES]]),
   };
-  await withScratch((home) => {
-    const written = writeChecked(given, profile(), { home, workspace: WORKSPACE });
-    const back = readSession(written.paths[0] ?? "").trajectory;
+  await withScratch(async (home) => {
+    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 8])?.content?.[1]?.extensions).toEqual({
       [NS]: { extras: { source: { label: "ok" } } },
     });
+  });
+});
+
+// A result block past a person's opening writes as given, so a content the reader holds to text or blocks is
+// named where it sits: the content itself, whatever the validator names under it (a block missing its type is a
+// property the document does not hold, which no drop could remove), the block standing without it. The walk alone
+// is held here, since the written row would answer no call.
+test.each([
+  ["an object", { text: "unreadable" }],
+  ["a block without a type", [{}]],
+  ["a block whose type is a number", [{ type: 3, text: "bad" }]],
+])(
+  "a user turn carrying a tool_result payload whose content is %s is refused at that content, once",
+  async (_what, content) => {
+    const given = withStep(fixture(), 8, (step) => ({
+      ...step,
+      content: [
+        ...(step.content ?? []),
+        {
+          type: "data",
+          data: { type: "tool_result", tool_use_id: "toolu_x", content },
+        } as unknown as ContentPart,
+      ],
+    }));
+    await withScratch((home) => {
+      const fields = refusedFields(() =>
+        writeSession(given, profile(), { home, workspace: WORKSPACE }),
+      );
+      expect(fields.map((field) => [field.path, field.why])).toEqual([
+        ["steps[8].content[1].data.content", RESULT_CONTENT],
+      ]);
+      expectOnePass(
+        (document) => unsupportedFields(document, WORKSPACE, given.blobs),
+        given.trajectory,
+        "a malformed result content",
+      );
+    });
+  },
+);
+
+// The same content under a call's output names the content alone: the part stands without it, so the call stays
+// answered and keeps its flag, its end, and its retained row, which a refusal of the whole part would have taken
+// (the result row then written fresh, the flag and the end gone with it).
+test("a call's output holding a tool_result payload whose content is neither text nor blocks keeps the call answered", async () => {
+  await expectRefused({
+    name: "a malformed result content under a call's output",
+    edit: (document) =>
+      withStep(document, 11, (step) =>
+        withAction(step, 0, (action) => ({
+          ...action,
+          output: [
+            {
+              type: "data",
+              data: { type: "tool_result", tool_use_id: "toolu_x", content: { text: "bad" } },
+            },
+          ] as unknown as Action["output"],
+        })),
+      ),
+    refused: [{ path: "steps[11].actions[0].output[0].data.content", why: RESULT_CONTENT }],
+    same: [0, 11],
+  });
+});
+
+// A result whose record went (a fresh result) is written at the last line the step's rows and recorded results
+// reach, after a recorded result at that line only by call order, so the end the rows give back is the recorded
+// second result's, the step's own, and nothing is refused; a walk placing the fresh result past every row read
+// the end as the first result's and refused the step's end. The sidechain's step 4 answers two calls, its second
+// result at line 9.
+test("a response whose first result lost its record keeps its end, which the recorded second result still carries", async () => {
+  const given = withStep(
+    fixture(),
+    3,
+    (step) => withAction(step, 0, (action) => without(action, "extensions") as Action),
+    1,
+  );
+  await withScratch(async (home) => {
+    const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
+    expect(stepOf(back, [1, 3])?.end_time).toBe(stepOf(given.trajectory, [1, 3])?.end_time);
   });
 });

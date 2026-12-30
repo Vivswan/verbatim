@@ -14,7 +14,7 @@ import { AGENT_ID, FULL_SESSION, SESSION_ID, WORKSPACE } from "../harness/fixtur
 
 const HELLO_DIGEST = "urn:sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
-const { trajectory: document, blobs } = readSession(FULL_SESSION);
+const { trajectory: document, blobs } = await readSession(FULL_SESSION);
 const [main, sidechain] = document.trajectories;
 const steps = main?.steps ?? [];
 
@@ -171,7 +171,7 @@ test("a compaction boundary and its summary row are one system step with the com
     content: [{ type: "text", text: expect.stringContaining("local-command-caveat") }],
   });
   expect(injectedKind((step(16).content ?? [])[0] as never)).toBe("meta");
-  expect(steps).toHaveLength(16);
+  expect(steps).toHaveLength(18);
 });
 
 test("a sidechain is a sibling trajectory under the call that spawned it, with its agent id and meta", () => {

@@ -185,7 +185,7 @@ test("a resume passes the session's last stored perTurnEffort as --effort; a ses
   await withScratch(async (home) => {
     const id = "55555555-5555-4555-8555-555555555555";
     const path = sessionPath(home, WORKSPACE, id);
-    const rows = rowsOf<StoreRow & { perTurnEffort?: string }>(FULL_SESSION);
+    const rows = await rowsOf<StoreRow & { perTurnEffort?: string }>(FULL_SESSION);
     const responses = rows.filter((row) => row.type === "assistant");
     const atEfforts = (efforts: readonly (string | undefined)[]): StoreRow[] => {
       responses.forEach((row, at) => {

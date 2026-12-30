@@ -19,17 +19,22 @@ import type {
 } from "../../../atif/document/records.ts";
 import { callsOrigin, type Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type {
-  ApiRequestRow,
-  ApiRequestShapeRow,
-  Block,
-  RenderedRole,
-  StoreRow,
+import {
+  type ApiRequestRow,
+  type ApiRequestShapeRow,
+  type Block,
+  NOTICE_KIND,
+  type RenderedRole,
+  type StoreRow,
 } from "../harness/records.ts";
 import { sideRowsOf } from "../session/unsupported.ts";
-import { inFileOrder, resultBlock } from "../session/write.ts";
+import { resultBlock } from "../session/write.ts";
 import { contentOfParts, injectedOf, responseBlocks } from "../store/parts.ts";
 import {
+  agentGroups,
+  inFileOrder,
+  isNoticeStep,
+  noticeText,
   recordOf,
   recordOfAction,
   rowKindOf,
@@ -700,10 +705,7 @@ class Composer {
   }
 
   #addAgent(step: Step, stepId: number): void {
-    const answered = inRowOrder(
-      step,
-      (step.actions ?? []).filter((action) => action.output !== undefined),
-    );
+    const answered = inRowOrder(step);
     const blocks = responseBlocks(step, this.#blobs);
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
@@ -733,9 +735,11 @@ class Composer {
   // message; a reminder is an attachment on its row's side, a row the harness renders at request time on the
   // user's side with the blocks it renders.
   #addSystem(step: Step, stepId: number): void {
+    const record = recordOf(step);
+    const notice = isNoticeStep(step, record) ? noticeText(step, record) : undefined;
     const content = step.content ?? [];
     const placement = placementOf(step);
-    if (content.length === 0) {
+    if (content.length === 0 && notice === undefined) {
       const rendered = renderedAtRequest(step);
       if (rendered !== undefined) {
         this.#items.push({
@@ -748,9 +752,12 @@ class Composer {
     if (placement === null) return;
 
     if (placement === "message") {
+      // A notice sends the text its row writes (noticeText), the row's own where the step's part was dropped.
+      const blocks: Block[] | undefined =
+        notice === undefined ? undefined : [{ type: TEXT, text: notice }];
       this.#items.push({
-        ...this.#item("user", null, step, stepId, false),
-        meta: turnKindOf(step) === "meta",
+        ...this.#item("user", null, step, stepId, false, blocks),
+        meta: turnKindOf(step) === "meta" || turnKindOf(step) === NOTICE_KIND,
       });
       return;
     }
@@ -792,19 +799,9 @@ function rowUuids(owner: Step | Action): string[] {
 }
 
 // Results go to the model in the order the harness wrote their rows, the order the calls finished (the build's two
-// runs once had the probe's two reads swapped): a recorded result at its line, one without a row at the last line
-// the response's rows and its recorded results reach, as the writer places it, ties in call order.
-function inRowOrder(step: Step, answered: readonly Action[]): Action[] {
-  const lineOf = (action: Action): number | undefined => recordOfAction(action)?.entries[0]?.line;
-  const lines = [
-    ...(recordOf(step)?.entries ?? []).map((entry) => entry.line),
-    ...answered.flatMap((action) => lineOf(action) ?? []),
-  ];
-  const anchor = lines.length === 0 ? undefined : Math.max(...lines);
-
-  return inFileOrder(answered.map((action) => ({ line: lineOf(action) ?? anchor, action }))).map(
-    (entry) => entry.action,
-  );
+// runs once had the probe's two reads swapped): where the writer places them (agentGroups), ties in call order.
+function inRowOrder(step: Step): Action[] {
+  return inFileOrder(agentGroups(step).results).map((group) => group.action);
 }
 
 /** What a compaction's boundary names: the rows preserved after it and the row they are spliced after. */
@@ -861,7 +858,7 @@ function resultBlockOf(action: Action, blobs: Blobs): Block {
 // the writer stores as a meta row; a reminder rides in the user's message or in the system turn, as its row says.
 function placementOf(step: Step): "message" | RenderedRole {
   const row = recordOf(step)?.entries[0]?.row;
-  if (row === undefined || row.type === "user") return "message";
+  if (row === undefined || row.type === "user" || rowKindOf(row) === NOTICE_KIND) return "message";
 
   const role = row.renderedRole;
 

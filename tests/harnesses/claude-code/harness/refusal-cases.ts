@@ -97,8 +97,10 @@ export function wholeRecord(owner: string, why: string): Refusal {
 // text block; step 13 a recorded response of one text block; step 6 a recorded response whose call toolu_001 a
 // result row answers; step 8 a user turn; step 4 a rendered attachment; step 14 a compaction; step 15 the harness's
 // meta row; the sidechain's step 3 a two-call response.
+const FIXTURE_DOCUMENT = await readSession(FULL_SESSION);
+
 export function fixture(): SessionDocument {
-  return readSession(FULL_SESSION);
+  return structuredClone(FIXTURE_DOCUMENT);
 }
 
 export function withTrajectory(
@@ -298,18 +300,18 @@ export function expectIds(
 export async function expectRefused({ name, edit, refused, same, back }: Case): Promise<void> {
   const given = edit(fixture());
   const walk = (document: AtifTrajectory) => unsupportedFields(document, WORKSPACE, given.blobs);
-  await withScratch((home) => {
+  await withScratch(async (home) => {
     const fields = refusedFields(() =>
       writeSession(given, profile(), { home: join(home, "given"), workspace: WORKSPACE }),
     );
     expect(byPath(fields), name).toEqual(byPath(refused));
 
     const { reduced } = expectOnePass(walk, given.trajectory, name);
-    const written = writeChecked({ ...given, trajectory: reduced }, profile(), {
+    const written = await writeChecked({ ...given, trajectory: reduced }, profile(), {
       home: join(home, "reduced"),
       workspace: WORKSPACE,
     });
-    const read = readSession(written.paths[0] ?? "").trajectory;
+    const read = (await readSession(written.paths[0] ?? "")).trajectory;
     if (same !== undefined) {
       expect(withoutNamespace(stepOf(read, same)), name).toEqual(
         withoutNamespace(withOwn(stepOf(reduced, same), stepOf(read, same))),

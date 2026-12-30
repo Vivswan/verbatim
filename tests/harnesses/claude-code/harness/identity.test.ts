@@ -31,7 +31,7 @@ test("an unwritten session reads as none yet with no files; the fixture session 
     expect(await readById(home, SESSION_ID)).toBeUndefined();
     expect(files(home, SESSION_ID)).toEqual([]);
 
-    const written = writeSession(readSession(FULL_SESSION), profile(), {
+    const written = writeSession(await readSession(FULL_SESSION), profile(), {
       home,
       workspace: WORKSPACE,
     });
@@ -39,7 +39,7 @@ test("an unwritten session reads as none yet with no files; the fixture session 
     expect(await readById(home, OTHER)).toBeUndefined();
     expect(files(home, OTHER)).toEqual([]);
     expect((await readById(home, written.sessionId))?.trajectory.trajectories.length).toBe(
-      readSession(FULL_SESSION).trajectory.trajectories.length,
+      (await readSession(FULL_SESSION)).trajectory.trajectories.length,
     );
     expect(files(home, written.sessionId)).toEqual([...written.paths].sort());
     expect(pick(home)).toBe(written.sessionId);
@@ -54,7 +54,7 @@ test("a .jsonl under a project folder whose name is no UUID is no session: alone
 
     expect(() => pick(home)).toThrow(`no session under ${home}`);
 
-    const written = writeSession(readSession(FULL_SESSION), profile(), {
+    const written = writeSession(await readSession(FULL_SESSION), profile(), {
       home,
       workspace: WORKSPACE,
     });

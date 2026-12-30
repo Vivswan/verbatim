@@ -175,9 +175,10 @@ function backAsPlanted(kept: unknown, planted: unknown, pristine: unknown): bool
 }
 
 // The census of one holder: each object of its record under each mutation, the labels of the silent ones.
-function silentAt(holder: Holder, read: SessionDocument, home: string): string[] {
-  return objectPaths(holder.value).flatMap((keys) =>
-    RECORD_MUTATIONS.flatMap(([mutation, mutate], attempt) => {
+async function silentAt(holder: Holder, read: SessionDocument, home: string): Promise<string[]> {
+  const silent: string[] = [];
+  for (const keys of objectPaths(holder.value)) {
+    for (const [attempt, [mutation, mutate]] of RECORD_MUTATIONS.entries()) {
       const label = `${holder.label} ${fieldPath(...keys) || "(record)"}: ${mutation}`;
       const value = replacedAt(holder.value, keys, mutate);
       const document = {
@@ -192,40 +193,45 @@ function silentAt(holder: Holder, read: SessionDocument, home: string): string[]
         unsupportedFields(reduced, WORKSPACE, document.blobs);
       const { paths, reduced } = expectOnePass(walk, document.trajectory, label);
       const target = [...fieldKeys(holder.path), ...keys];
-      if (covered(paths, target, mutation === EXTRA_KEY ? "extra" : undefined)) return [];
+      if (covered(paths, target, mutation === EXTRA_KEY ? "extra" : undefined)) continue;
 
       // Let stand, the object is the store's own, carried as read: written with whatever else the walk named
       // dropped, the mutation comes back where it was planted.
       const scratch = `${home}/${holder.label.replaceAll(/\W/g, "_")}-${fieldPath(...keys).replaceAll(/\W/g, "_")}-${attempt}`;
-      const written = writeChecked({ ...document, trajectory: reduced }, profile(), {
+      const written = await writeChecked({ ...document, trajectory: reduced }, profile(), {
         home: scratch,
         workspace: WORKSPACE,
       });
-      const back = readSession(written.paths[0] ?? "").trajectory;
+      const back = (await readSession(written.paths[0] ?? "")).trajectory;
       const site = ["trajectories", ...holder.keys, ...keys];
       const planted = getInUnsafe(document.trajectory, site);
 
-      return backAsPlanted(getInUnsafe(back, site), planted, getInUnsafe(read.trajectory, site))
-        ? []
-        : [`${label} (not back as planted)`];
-    }),
-  );
+      if (!backAsPlanted(getInUnsafe(back, site), planted, getInUnsafe(read.trajectory, site))) {
+        silent.push(`${label} (not back as planted)`);
+      }
+    }
+  }
+
+  return silent;
 }
 
 test("every object of every retained record is held: a mutation is named on pass one, or comes back as planted", async () => {
-  const read = readSession(FULL_SESSION);
+  const read = await readSession(FULL_SESSION);
   const holders = holdersOf(read.trajectory);
   const census = holders.reduce((sum, holder) => sum + objectPaths(holder.value).length, 0);
-  const silent = await withScratch((home) =>
-    holders.flatMap((holder) => silentAt(holder, read, home)),
-  );
+  const silent = await withScratch(async (home) => {
+    const labels: string[] = [];
+    for (const holder of holders) labels.push(...(await silentAt(holder, read, home)));
+
+    return labels;
+  });
 
   expect(silent).toEqual([]);
-  expect([holders.length, census]).toEqual([43, 346]);
+  expect([holders.length, census]).toEqual([46, 370]);
 }, 60_000);
 
-test("every object the schema declares is reached by some retained record of the fixture", () => {
-  const holders = holdersOf(readSession(FULL_SESSION).trajectory);
+test("every object the schema declares is reached by some retained record of the fixture", async () => {
+  const holders = holdersOf((await readSession(FULL_SESSION)).trajectory);
   const records = holders.flatMap((holder) =>
     holder.root === undefined ? [] : [[holder.root, holder.value] as const],
   );

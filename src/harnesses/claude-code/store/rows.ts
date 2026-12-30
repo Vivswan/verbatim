@@ -3,7 +3,7 @@
 // unknown keys; what the conversion reads is the row shape record.schema.json declares, the same shape the walk
 // holds a retained row to.
 
-import { readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { verifiedAt } from "../../contract/records.ts";
@@ -16,6 +16,9 @@ import {
   type StoreRow,
 } from "../harness/records.ts";
 import { faultOf } from "./schema.ts";
+
+/** The line reader's highWaterMark; a test sets it small to see lines assembled across the stream's pieces. */
+const CHUNK_BYTES = 1024 * 1024;
 
 /** A row with the line it came from, for refusals downstream of the parse. */
 export interface Line {
@@ -94,17 +97,20 @@ export function lastPerTurnEffort(rows: Iterable<StoreRow>): string | undefined 
 }
 
 /**
- * Every row of a session file, in file order; blank lines are skipped.
+ * Every row of a session file, in file order, read line by line (a session file can outgrow one string); blank
+ * lines are skipped.
  *
  * @throws {StoreError} a line is not JSON, or not a row of a kind the store has in that kind's shape
  */
-export function readRows(file: string): Line[] {
-  const text = readFileSync(file, "utf8");
+export async function readRows(file: string, highWaterMark = CHUNK_BYTES): Promise<Line[]> {
+  await using handle = await open(file);
   const lines: Line[] = [];
-  text.split("\n").forEach((raw, index) => {
-    if (raw.trim() === "") return;
+  let line = 0;
+  for await (const raw of handle.readLines({ encoding: "utf8", highWaterMark, autoClose: false })) {
+    line += 1;
+    if (raw.trim() === "") continue;
 
-    const where = { file, line: index + 1 };
+    const where = { file, line };
     let value: unknown;
     try {
       value = JSON.parse(raw);
@@ -112,8 +118,8 @@ export function readRows(file: string): Line[] {
       throw new StoreError(where, `not JSON: ${messageOf(error)}`);
     }
 
-    lines.push({ row: rowOf(value, where), line: where.line });
-  });
+    lines.push({ row: rowOf(value, where), line });
+  }
 
   return lines;
 }

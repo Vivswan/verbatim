@@ -53,11 +53,12 @@ import {
   type StoreRow,
 } from "../harness/records.ts";
 import {
+  emittedGroups,
   recordKeys,
   recordOf,
-  recordOfAction,
   recordOfTrajectory,
   sidechainDestination,
+  stepGroups,
 } from "../store/retained.ts";
 import {
   checkIdentities,
@@ -112,22 +113,16 @@ import {
   writesNamespace,
 } from "./walk-steps.ts";
 
-// Every side row the trajectory's records carry, in the order the writer emits them: within a step its entries
-// by file line, a result's entry only while its action still carries an output (an unanswered action's rows are
-// never written), each entry's rows before it; then the rows that trailed the file.
+// Every side row the trajectory's records carry, in the order the writer emits them: the steps' groups as the
+// writer lays them out (stepGroups, a notice's back among the step before's, emittedGroups), each group's side rows
+// ahead of it; then the rows that trailed the file.
 export function sideRowsOf(trajectory: TrajectoryWithSteps): StoreRow[] {
-  const rows: StoreRow[] = [];
-  for (const step of trajectory.steps) {
-    const answered = (step.actions ?? []).filter((action) => action.output !== undefined);
-    const entries = [
-      ...(recordOf(step)?.entries ?? []),
-      ...answered.flatMap((action) => recordOfAction(action)?.entries ?? []),
-    ].toSorted((a, b) => a.line - b.line);
-    for (const entry of entries) rows.push(...entry.before);
-  }
-  rows.push(...(recordOfTrajectory(trajectory.trajectory)?.after ?? []));
+  const emitted = emittedGroups(trajectory.steps, stepGroups, (_step, groups) => groups);
 
-  return rows;
+  return [
+    ...emitted.flatMap((group) => group.entries.flatMap((entry) => entry.before)),
+    ...(recordOfTrajectory(trajectory.trajectory)?.after ?? []),
+  ];
 }
 
 function checkEnvironment(

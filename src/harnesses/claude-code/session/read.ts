@@ -25,6 +25,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../atif/document/records.ts";
+import { deriveEnd } from "../../../atif/v2/hydrate.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
@@ -36,6 +37,7 @@ import {
   type AttachmentRow,
   type Block,
   type ChainRow,
+  COMPACT_BOUNDARY,
   COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
   isChainRow,
@@ -355,11 +357,9 @@ class Builder {
     if (draft === undefined)
       throw new StoreError(where, `tool result for unknown call ${block.tool_use_id}`);
 
-    const content = block.content;
+    const content = block.content as string | readonly Block[] | undefined;
     const output =
-      typeof content === "string" || Array.isArray(content)
-        ? (this.#take(partsOfContent(content as string | readonly Block[])) as OutputContentPart[])
-        : [];
+      content === undefined ? [] : (this.#take(partsOfContent(content)) as OutputContentPart[]);
     if (draft.results.has(block.tool_use_id)) {
       throw new StoreError(where, `a second result for call ${block.tool_use_id}`);
     }
@@ -429,7 +429,22 @@ class Builder {
     );
   }
 
+  // A notice (a system row of a subtype beside the boundary) rides whole. Where its subtype carries a text, the
+  // text is the harness's own in the user's voice (a local command's output reached the next request as user
+  // text, measured at 2.1.353), so it is the step's one text part, marked meta, and the row keeps it too.
   #addSystem(row: SystemRow, line: number): void {
+    if (row.subtype !== COMPACT_BOUNDARY) {
+      const parts =
+        typeof row.content === "string" ? this.#take(partsOfContent(row.content, META_KIND)) : [];
+      this.#pushStep({
+        source: "system",
+        start_time: row.timestamp,
+        ...(parts.length === 0 ? {} : { content: parts }),
+        extensions: recordExtension({ entries: [this.#entry(row, line)] }),
+      });
+      return;
+    }
+
     const { trigger, preTokens, postTokens } = row.compactMetadata;
     this.#pushStep({
       source: "system",
@@ -503,7 +518,7 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
     ...(source.parent?.meta === undefined ? {} : { meta: source.parent.meta }),
   };
   const first = built.steps[0];
-  const last = built.steps.at(-1);
+  const end = deriveEnd(built.steps);
 
   return {
     ...(source.parent === undefined
@@ -517,7 +532,7 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
           ...(source.parent.stepId === undefined ? {} : { parent_step_id: source.parent.stepId }),
         }),
     ...(first?.start_time === undefined ? {} : { start_time: first.start_time }),
-    ...(last === undefined ? {} : { end_time: last.end_time ?? last.start_time }),
+    ...(end === undefined ? {} : { end_time: end }),
     first_step_id: 1,
     agent: {
       name: HARNESS_NAME,
@@ -641,13 +656,13 @@ function agentIdOf(file: string, lines: readonly Line[]): string {
   return basename(file).replace(SESSION_FILE_SUFFIX, "");
 }
 
-function sidechainTrajectory(
+async function sidechainTrajectory(
   file: string,
   sessionPath: string,
   main: TrajectoryWithSteps,
   sessionVersion: string,
-): ReadTrajectory {
-  const lines = readRows(file);
+): Promise<ReadTrajectory> {
+  const lines = await readRows(file);
   const version = firstChainRow(lines)?.version ?? sessionVersion;
   const meta = metaOf(file, version);
   const spawning = spawningStep(main, meta?.toolUseId);
@@ -670,8 +685,8 @@ function sidechainTrajectory(
  *
  * @throws {StoreError} a row is out of its kind's shape, or a result answers no call
  */
-export function readSession(path: string): SessionDocument {
-  const lines = readRows(path);
+export async function readSession(path: string): Promise<SessionDocument> {
+  const lines = await readRows(path);
   const first = firstChainRow(lines);
   if (first === undefined) {
     throw new StoreError({ file: path, line: 1 }, "session file has no chain rows");
@@ -682,9 +697,10 @@ export function readSession(path: string): SessionDocument {
     { file: basename(path), path, sessionId, trajectoryId: sessionId, version: first.version },
     lines,
   );
-  const sidechains = sidechainFiles(join(dirname(path), sessionId, SUBAGENTS_DIR)).map((file) =>
-    sidechainTrajectory(file, path, main.trajectory, first.version),
-  );
+  const sidechains: ReadTrajectory[] = [];
+  for (const file of sidechainFiles(join(dirname(path), sessionId, SUBAGENTS_DIR))) {
+    sidechains.push(await sidechainTrajectory(file, path, main.trajectory, first.version));
+  }
   // The session record declares nothing the file derives: its start, end, and rollup come from the trajectories
   // that name the session, the sidechains included; this plug-in's rows carry no field of it.
   const { start_time } = main.trajectory.trajectory;
@@ -716,5 +732,5 @@ export function readSession(path: string): SessionDocument {
 export async function readById(home: string, id: string): Promise<SessionDocument | undefined> {
   const path = locate(home, id);
 
-  return path === undefined ? undefined : readSession(path);
+  return path === undefined ? undefined : await readSession(path);
 }

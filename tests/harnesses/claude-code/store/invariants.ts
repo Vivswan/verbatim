@@ -9,6 +9,7 @@ import { getInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import type { ReferenceField } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
+  COMPACT_BOUNDARY,
   isChainKind,
   RESULT_CALL_FIELD,
   RESULT_SOURCE_FIELD,
@@ -40,11 +41,20 @@ interface Block extends Json {
   readonly text?: string;
 }
 
-function rowsOf(path: string): Row[] {
-  return readFileSync(path, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as Row);
+// The file's lines, each its own row; a blank line is named, since the store never writes one and a writer that
+// did would be the defect. Bun.JSONL.parseChunk parses such a file too, but skips an interior blank line, which
+// is the one input this checker exists to name, so the lines are split here.
+function rowsOf(path: string): { readonly rows: Row[]; readonly blank: string[] } {
+  const rows: Row[] = [];
+  const blank: string[] = [];
+  const lines = readFileSync(path, "utf8").split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === "") blank.push(`line ${index + 1}: blank line`);
+    else rows.push(JSON.parse(line) as Row);
+  }
+
+  return { rows, blank };
 }
 
 function blocksOf(row: Row): readonly Block[] {
@@ -66,31 +76,50 @@ function callIdsOf(rows: readonly Row[]): string[] {
     .flatMap((block) => (block.id === undefined ? [] : [block.id]));
 }
 
-// A boundary starts a new chain off its logical parent; every other row hangs off the row before it.
-function linkViolation(row: Row, previous: string | null): string | undefined {
-  if (row.type !== "system") {
-    return row.parentUuid === previous ? undefined : "parentUuid is not the row before it";
-  }
+function isBoundary(row: Row): boolean {
+  return row.type === "system" && row.subtype === COMPACT_BOUNDARY;
+}
+
+// A boundary starts a new chain off its logical parent; every other row hangs off the row before it. Either may
+// instead hang past the notices right before it, off the parent those notices hang from (`skipped`), as the store
+// does at times.
+function linkViolation(
+  row: Row,
+  previous: string | null,
+  skipped: string | null,
+): string | undefined {
+  const link = isBoundary(row) ? (row.logicalParentUuid ?? null) : row.parentUuid;
+  const linked = link === previous || (skipped !== null && link === skipped);
+  if (!isBoundary(row)) return linked ? undefined : "parentUuid is not the row before it";
 
   if (row.parentUuid !== null) return "boundary parentUuid is not null";
 
-  return (row.logicalParentUuid ?? null) === previous
-    ? undefined
-    : "boundary logicalParentUuid is not the row before it";
+  return linked ? undefined : "boundary logicalParentUuid is not the row before it";
+}
+
+// The parent a chain row may hang from past the notices before it: a notice hanging where the notice before it
+// hangs extends the run, another starts one at its own parent, and any other row ends it.
+function skippedAfter(row: Row, previous: string | null, skipped: string | null): string | null {
+  if (row.type !== "system" || isBoundary(row)) return null;
+  if (skipped !== null && row.parentUuid === skipped) return skipped;
+
+  return previous;
 }
 
 function linkViolations(rows: readonly Row[]): string[] {
   const violations: string[] = [];
   const seen = new Set<string>();
   let previous: string | null = null;
+  let skipped: string | null = null;
   for (const [index, row] of rows.entries()) {
     if (!isChainKind(row.type)) continue;
 
     if (typeof row.uuid !== "string") violations.push(`row ${index + 1}: no uuid`);
     if (seen.has(row.uuid ?? "")) violations.push(`row ${index + 1}: duplicate uuid ${row.uuid}`);
     seen.add(row.uuid ?? "");
-    const violation = linkViolation(row, previous);
+    const violation = linkViolation(row, previous, skipped);
     if (violation !== undefined) violations.push(`row ${index + 1}: ${violation}`);
+    skipped = skippedAfter(row, previous, skipped);
 
     previous = row.uuid ?? null;
   }
@@ -211,7 +240,7 @@ function resultViolations(rows: readonly Row[]): string[] {
   const calls: CallSites = new Map();
   let boundaries = 0;
   for (const [index, row] of rows.entries()) {
-    if (row.type === "system") boundaries += 1;
+    if (isBoundary(row)) boundaries += 1;
     for (const call of chainBlocksOf(row, "tool_use")) {
       if (call.id !== undefined) calls.set(call.id, boundaries);
     }
@@ -256,13 +285,15 @@ function metaViolations(path: string, mainRows: readonly Row[]): string[] {
  * checked against `mainPath`, the session it belongs to.
  */
 export function violationsOf(path: string, mainPath?: string): string[] {
-  const rows = rowsOf(path);
+  const { rows, blank } = rowsOf(path);
   const sidechain = path.includes("/subagents/");
   if (sidechain && mainPath !== undefined) {
-    return [...violationsOfRows(rows, true), ...metaViolations(path, rowsOf(mainPath))];
+    const meta = metaViolations(path, rowsOf(mainPath).rows);
+
+    return [...blank, ...violationsOfRows(rows, true), ...meta];
   }
 
-  return violationsOfRows(rows, sidechain);
+  return [...blank, ...violationsOfRows(rows, sidechain)];
 }
 
 function violationsOfRows(rows: readonly Row[], sidechain: boolean): string[] {
@@ -345,5 +376,5 @@ function contentViolations(steps: readonly Step[], rows: readonly Row[]): string
 export function contentViolationsOf(document: AtifTrajectory, path: string): string[] {
   const steps = document.trajectories[0]?.steps ?? [];
 
-  return contentViolations(steps, rowsOf(path));
+  return contentViolations(steps, rowsOf(path).rows);
 }

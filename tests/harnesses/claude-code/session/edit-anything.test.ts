@@ -49,11 +49,11 @@ type Outcome =
   | { readonly kind: "unsupported"; readonly error: UnsupportedFieldsError }
   | { readonly kind: "error"; readonly error: Error };
 
-function attempt(document: SessionDocument, home: string): Outcome {
+async function attempt(document: SessionDocument, home: string): Promise<Outcome> {
   try {
     return {
       kind: "written",
-      paths: writeChecked(document, profile(), { home, workspace: WORKSPACE }).paths,
+      paths: (await writeChecked(document, profile(), { home, workspace: WORKSPACE })).paths,
     };
   } catch (error) {
     if (error instanceof UnsupportedFieldsError) return { kind: "unsupported", error };
@@ -65,12 +65,12 @@ function attempt(document: SessionDocument, home: string): Outcome {
 // A typed refusal names exactly what the mutation called for and what the walk's rules refuse beside it, else
 // only header fields the mutation left no row to answer for; the document without those paths is then written,
 // and a second typed refusal is a defect.
-function stripped(
+async function stripped(
   document: SessionDocument,
   outcome: Outcome,
   mutation: Mutation,
   home: string,
-): { readonly document: SessionDocument; readonly outcome: Outcome } {
+): Promise<{ readonly document: SessionDocument; readonly outcome: Outcome }> {
   const due = foldedPaths(document.trajectory, ruleRefusals(document, mutation.unsupported ?? []));
   if (outcome.kind !== "unsupported") {
     expect(due, "written, though the store has no place for a field of it").toEqual([]);
@@ -91,7 +91,7 @@ function stripped(
   expect(own, "the walk named a path twice").toEqual([...new Set(own)]);
   expect(own.toSorted()).toEqual([...paths].toSorted());
   const dropped = { ...document, trajectory: reduced };
-  const again = attempt(dropped, join(home, "again"));
+  const again = await attempt(dropped, join(home, "again"));
   expect(
     again.kind,
     `not written after dropping what it named: ${String((again as { error?: Error }).error?.message)}`,
@@ -103,9 +103,14 @@ function stripped(
 test.each(cases.map((item) => [item.name, item] as const))(
   "%s: written from the ATIF and read back equal",
   async (_name, { mutation, base }) => {
-    await withScratch((home) => {
+    await withScratch(async (home) => {
       const first = mutation.apply(base);
-      const { document, outcome } = stripped(first, attempt(first, home), mutation, home);
+      const { document, outcome } = await stripped(
+        first,
+        await attempt(first, home),
+        mutation,
+        home,
+      );
       const expected = mutation.expected?.(document, base) ?? document;
       if (mutation.refusal !== undefined) {
         expect(outcome.kind === "error" ? outcome.error.message : outcome.kind).toMatch(
@@ -116,7 +121,7 @@ test.each(cases.map((item) => [item.name, item] as const))(
 
       if (outcome.kind === "error") throw outcome.error;
 
-      const back = readSession(outcome.kind === "written" ? (outcome.paths[0] ?? "") : "");
+      const back = await readSession(outcome.kind === "written" ? (outcome.paths[0] ?? "") : "");
       const read = exposedOf(back);
       const given = exposedOf(expected);
       expect(read).toEqual(

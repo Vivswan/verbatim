@@ -45,24 +45,26 @@ import {
 } from "../harness/records.ts";
 import {
   BUILT_KEYS,
-  blockIdentities,
   type FragmentSlot,
   fitsFragments,
   fragmentSlots,
-  identityBlocksOf,
   injectedKindOf,
   injectedOf,
   partKindOf,
 } from "../store/parts.ts";
 import {
+  inFileOrder,
+  isNoticeStep,
   partRecordFault,
   type RecordKind,
   recordFault,
   recordKeys,
+  responseGroups,
   rowKindOf,
   trajectoryRecordFault,
   turnRowOf,
 } from "../store/retained.ts";
+import { faultOf } from "../store/schema.ts";
 import { DUPLICATE_ROWS, type FileUuids } from "./identities.ts";
 import {
   ACTION_ORDER,
@@ -98,6 +100,8 @@ import {
   NO_FIELD,
   NO_NAMED_ACTION,
   NOT_HARNESS,
+  NOTICE_ONLY,
+  NOTICE_TEXT,
   ONE_ROW_END,
   ONE_TIME,
   OUTPUT_MARKER,
@@ -108,6 +112,7 @@ import {
   RENDERED_UNFILLED,
   RESPONSE_ONLY,
   RESULT_BLOCK,
+  RESULT_CONTENT,
   RESULT_END,
   RESULT_FIELDS,
   RESULT_LINE,
@@ -324,6 +329,13 @@ function checkData(
       `its payload is a block the reader gives back as a ${kind} part; give it as one`,
     );
     return false;
+  }
+
+  // A result block's content is text or blocks on read (the schema's rule), so a content past that would never
+  // read back: it goes by its own path (the one the document holds; the validator names a missing property under
+  // it), and the block stands without it, as a result without a content reads.
+  if (part.data.type === RESULT_BLOCK && faultOf("toolResultBlock", part.data) !== undefined) {
+    refuseField(out, [...at, "data", "content"], RESULT_CONTENT);
   }
 
   refuseKeys(out, part, KEPT.data, at, NO_FIELD);
@@ -609,7 +621,7 @@ function checkAction(
     }
     const { output: _output, errored: _errored, end_time: _end, ...unanswered } = action;
 
-    return { action: unanswered, line: Number.POSITIVE_INFINITY };
+    return { action: unanswered, entries: [] };
   }
 
   const trusted = retained(
@@ -621,10 +633,9 @@ function checkAction(
     (result) => resultLineFault(action, result, response),
   );
   const record = claimed(out, trusted, at, walk);
-  const lines = (record?.entries ?? []).map((entry) => entry.line);
   if (action.errored === false) refuseField(out, [...at, "errored"], FALSE_FLAG);
 
-  return { action, line: lines.length === 0 ? Number.POSITIVE_INFINITY : Math.max(...lines) };
+  return { action, entries: record?.entries ?? [] };
 }
 
 // The call a recorded response row holds, by the id of its one tool_use block.
@@ -764,13 +775,25 @@ function wholeStepRefusal(
   return [];
 }
 
-// A boundary step holds neither content nor calls; another person's step holds no calls. Their markers go with
-// them where the content is checked (checkContent), under no content refused whole.
-function checkTurnCalls(out: Out, step: Step, at: readonly FieldKey[]): void {
+// A boundary step holds neither content nor calls; a notice step makes no calls and carries content only where its
+// row has a text; another person's step holds no calls. Their markers go with them where the content is checked
+// (checkContent), under no content refused whole.
+function checkTurnCalls(
+  out: Out,
+  step: Step,
+  at: readonly FieldKey[],
+  record: RowRecord | undefined,
+): void {
   if (step.source === "system" && step.compaction !== undefined) {
     for (const key of ["content", "actions"] as const) {
       if (step[key] !== undefined) refuseField(out, [...at, key], BOUNDARY_ONLY);
     }
+    return;
+  }
+  if (isNoticeStep(step, record)) {
+    const texted = typeof record?.entries[0]?.row.content === "string";
+    if (step.actions !== undefined) refuseField(out, [...at, "actions"], NOTICE_ONLY);
+    if (!texted && step.content !== undefined) refuseField(out, [...at, "content"], NOTICE_ONLY);
     return;
   }
   if (step.actions !== undefined) refuseField(out, [...at, "actions"], RESPONSE_ONLY);
@@ -779,11 +802,16 @@ function checkTurnCalls(out: Out, step: Step, at: readonly FieldKey[]): void {
 // A person's or the harness's step: a response row alone holds a model, a stop reason, usage, and calls; its one
 // row carries one time, the step's start; a compaction is the harness's boundary row, which a person's step never
 // is, and the boundary row with its summary row hold the summary alone.
-function checkTurnStep(out: Out, step: Step, at: readonly FieldKey[]): void {
+function checkTurnStep(
+  out: Out,
+  step: Step,
+  at: readonly FieldKey[],
+  record: RowRecord | undefined,
+): void {
   if (step.source === "user" && step.compaction !== undefined) {
     refuseField(out, [...at, "compaction"], NOT_HARNESS);
   }
-  checkTurnCalls(out, step, at);
+  checkTurnCalls(out, step, at, record);
   for (const key of ["model", "stop_reason", "metrics"] as const) {
     if (step[key] !== undefined) refuseField(out, [...at, key], RESPONSE_ONLY);
   }
@@ -940,11 +968,32 @@ function checkAttachmentContent(
   refuseField(out, [...recordKeys(at), "entries", 0, "row", "rendered"], RENDERED_UNFILLED);
 }
 
+// Whether a notice's content stands to be judged as a turn's text rendered as a bare string: a notice without a
+// text had its content refused whole (checkTurnCalls); one with a text holds one text part, whose extras the bare
+// string drops (checkPartPayload), any other content going whole; with no content at all (the part dropped) the
+// row keeps its own string.
+function noticeTextStands(
+  out: Out,
+  step: Step,
+  at: readonly FieldKey[],
+  record: RowRecord | undefined,
+): boolean {
+  if (typeof record?.entries[0]?.row.content !== "string") return false;
+
+  const parts = step.content;
+  if (parts === undefined) return false;
+  if (parts.length === 1 && parts[0]?.type === "text") return true;
+
+  refuseField(out, [...at, "content"], NOTICE_TEXT);
+
+  return false;
+}
+
 // The parts of a step that is no response, checked as its row holds them, and the ones that survive: a boundary
 // row holds none (its content went whole with its calls), an attachment row's fill its fragments
-// (checkAttachmentContent), a person's row every part with the markers of its calls going as the calls do. An
-// empty content is a list the row cannot tell from none, and a person's row opening with a result block is read as
-// a result.
+// (checkAttachmentContent), a notice row's one text is its bare string, a person's row every part with the markers
+// of its calls going as the calls do. An empty content is a list the row cannot tell from none, and a person's row
+// opening with a result block is read as a result.
 function checkTurnContent(
   out: Out,
   step: Step,
@@ -954,6 +1003,8 @@ function checkTurnContent(
 ): void {
   const parts = step.content ?? [];
   if (step.source === "system" && step.compaction !== undefined) return;
+  const notice = isNoticeStep(step, record);
+  if (notice && !noticeTextStands(out, step, at, record)) return;
 
   const attachment = attachmentRowOf(step, record);
   if (attachment !== undefined) {
@@ -965,7 +1016,7 @@ function checkTurnContent(
     return;
   }
 
-  const { judged, openers } = judgedParts(step, [...parts.keys()], at, walk.blobs, true);
+  const { judged, openers } = judgedParts(step, [...parts.keys()], at, walk.blobs, true, notice);
   const standing = judged.filter(({ index, stands }) => stands && !openers.includes(index));
   refuseUncarriedMarks(
     out,
@@ -990,19 +1041,21 @@ interface JudgedPart {
   readonly stands: boolean;
 }
 
-// The parts of a turn at `checked`, each judged (turnPart), and among the ones standing the result blocks at the
-// head (`opening` where the row is a person's), which open result rows and go whole in turn.
+// The parts of a turn at `checked`, each judged (turnPart; `asString` where the row renders its text as a bare
+// string), and among the ones standing the result blocks at the head (`opening` where the row is a person's), which
+// open result rows and go whole in turn.
 export function judgedParts(
   step: Step,
   checked: readonly number[],
   at: readonly FieldKey[],
   blobs: Blobs,
   opening: boolean,
+  asString = false,
 ): { readonly judged: JudgedPart[]; readonly openers: number[] } {
   const parts = step.content ?? [];
   const judged = checked.map((index) => ({
     index,
-    ...turnPart(step, parts[index] as ContentPart, [...at, "content", index], blobs),
+    ...turnPart(step, parts[index] as ContentPart, [...at, "content", index], blobs, asString),
   }));
   const standing = judged.filter(({ stands }) => stands).map(({ index }) => index);
 
@@ -1028,15 +1081,16 @@ function turnPartStanding(
   return partStanding(part, partAt, { actions: step.actions ?? [], named: new Set(), blobs });
 }
 
-// A part of a turn whose row renders blocks, its payload judged as such.
+// A part of a turn, its payload judged by the form its row renders in: blocks, or a bare string (`asString`).
 function turnPart(
   step: Step,
   part: ContentPart,
   partAt: readonly FieldKey[],
   blobs: Blobs,
+  asString: boolean,
 ): { readonly own: Out; readonly stands: boolean } {
   const standing = turnPartStanding(step, part, partAt, blobs);
-  if (standing.payload) checkPartPayload(standing.own, part, partAt, false);
+  if (standing.payload) checkPartPayload(standing.own, part, partAt, asString);
 
   return { own: standing.own, stands: standing.stands };
 }
@@ -1051,50 +1105,35 @@ function openingResults(parts: readonly ContentPart[], standing: readonly number
   });
 }
 
-// Whether the record's rows would be restored in place: as many as the step's blocks, with the same identities in
-// the same order, as the writer decides it.
-function restoredInPlace(parts: readonly ContentPart[], record: RowRecord | undefined): boolean {
-  if (record === undefined) return false;
-
-  const live = blockIdentities(identityBlocksOf(parts));
-  const ordered = record.entries.toSorted(
-    (a, b) => Number(a.row.apiBlockIndex ?? 0) - Number(b.row.apiBlockIndex ?? 0),
-  );
-  const recorded = blockIdentities(
-    ordered.map((entry) => {
-      const message = isJsonObject(entry.row.message) ? entry.row.message : {};
-      const [block] = Array.isArray(message.content) ? (message.content as Block[]) : [];
-
-      return block ?? { type: "" };
-    }),
-  );
-
-  return isDeepStrictEqual(live, recorded);
-}
-
 // The end a response reads back with (EndSource): its start, when its one row is all there is; the time of the
-// result that stands last in the file, when a result row does; its own, when a response row stands last after
-// every result, which carries the step's end as given.
+// result row that stands last in the file, when one does (the rows placed as the writer places them,
+// responseGroups, a result without an end at the end of the result before it in call order, or the start); its
+// own, when a response row stands last after every result, which carries the step's end as given.
 function endReadBack(step: Step, left: Surviving, record: RowRecord | undefined): EndSource {
   const answered = left.calls.filter(({ action }) => action.output !== undefined);
   if (answered.length === 0) {
     return left.parts.length > 1 ? { carried: true } : { carried: false, time: step.start_time };
   }
 
-  let last = step.start_time;
-  const results = answered.map(({ action, line }, sequence) => {
-    last = action.end_time ?? last;
-
-    return { line, sequence, time: last };
-  });
-  const responseLast = restoredInPlace(left.parts, record)
-    ? Math.max(...(record as RowRecord).entries.map((entry) => entry.line))
+  const { restored, response, results } = responseGroups(left.parts, record, answered);
+  const last = inFileOrder(results).at(-1);
+  const responseLast = restored
+    ? Math.max(...response.map((group) => group.line ?? Number.NEGATIVE_INFINITY))
     : Number.NEGATIVE_INFINITY;
-  if (responseLast > Math.max(...results.map((result) => result.line))) return { carried: true };
+  if (last === undefined || responseLast > (last.line ?? Number.NEGATIVE_INFINITY)) {
+    return { carried: true };
+  }
 
-  const standing = results.toSorted((a, b) => a.line - b.line || a.sequence - b.sequence).at(-1);
+  let time = step.start_time;
+  const times = new Map(
+    results.map(({ action }) => {
+      time = action.end_time ?? time;
 
-  return { carried: false, time: standing?.time };
+      return [action, time] as const;
+    }),
+  );
+
+  return { carried: false, time: times.get(last.action) };
 }
 
 // A response's end stands only where a row of its own carries it; elsewhere it reads back as another time (one
@@ -1245,7 +1284,7 @@ export function checkStep(out: Out, step: Step, at: readonly FieldKey[], walk: W
   refuseNamespaces(own, step, at);
   refuseNamespaceKeys(own, step, at, NAMESPACE_KEYS.record, NAMESPACE_WORDS);
   if (step.source !== "agent") {
-    checkTurnStep(own, step, at);
+    checkTurnStep(own, step, at, record);
     if (step.compaction !== undefined && step.source === "system") {
       refuseKeys(own, step.compaction, KEPT.compaction, [...at, "compaction"], NO_FIELD);
       refuseNamespaces(own, step.compaction, [...at, "compaction"]);

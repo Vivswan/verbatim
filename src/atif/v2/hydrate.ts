@@ -81,7 +81,8 @@ function deriveStart(steps: readonly Step[]): Timestamp | undefined {
   );
 }
 
-function deriveEnd(steps: readonly Step[]): Timestamp | undefined {
+/** The latest time among the steps' and their actions' starts and ends, as a trajectory's end derives. */
+export function deriveEnd(steps: readonly Step[]): Timestamp | undefined {
   const times = steps.flatMap((step) => [
     step.start_time,
     step.end_time,

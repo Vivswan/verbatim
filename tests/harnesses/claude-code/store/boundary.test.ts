@@ -4,11 +4,18 @@
 // these through would surface as a wrong document far from its cause; one that refused by version alone turned
 // away every real session written before or after the pin.
 import { expect, test } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
-import { STORE_VERSION } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import {
+  COMPACT_BOUNDARY,
+  NOTICE_SUBTYPES,
+  STORE_VERSION,
+  type StoreRow,
+} from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import {
   files,
   locate,
@@ -16,14 +23,20 @@ import {
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import { recordOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { versionNotice } from "../../../../src/harnesses/contract/records.ts";
 import {
   FULL_HOME,
   FULL_SESSION,
+  profile,
+  rowsOf,
   SESSION_ID,
   WORKSPACE,
   withScratch,
+  writeChecked,
 } from "../harness/fixtures.ts";
+import { without, withStep, withTrajectory } from "../harness/refusal-cases.ts";
 
 const OTHER_ID = "33333333-3333-4333-8333-333333333333";
 
@@ -45,13 +58,16 @@ function row(over: Record<string, unknown>): string {
   });
 }
 
-async function withSession(lines: readonly string[], body: (path: string) => void): Promise<void> {
-  await withScratch((home) => {
+async function withSession(
+  lines: readonly string[],
+  body: (path: string) => void | Promise<void>,
+): Promise<void> {
+  await withScratch(async (home) => {
     const dir = join(home, "projects", projectSlug("/home/example/project"));
     mkdirSync(dir, { recursive: true });
     const path = join(dir, `${OTHER_ID}.jsonl`);
     writeFileSync(path, `${lines.join("\n")}\n`);
-    body(path);
+    await body(path);
   });
 }
 
@@ -59,8 +75,8 @@ async function withSession(lines: readonly string[], body: (path: string) => voi
 // were written by rides on the trajectory and its mark, where `from` names it against the verified one and the
 // writer's walk takes it back as the rows' own.
 test("a session written by another version reads, carries that version, is named once, and walks clean", async () => {
-  await withSession([row({ version: "2.1.300" })], (path) => {
-    const document = readSession(path);
+  await withSession([row({ version: "2.1.300" })], async (path) => {
+    const document = await readSession(path);
     const header = document.trajectory.trajectories[0]?.trajectory;
 
     expect(header?.agent.version).toBe("2.1.300");
@@ -86,8 +102,8 @@ test("a session resumed by another version carries its first row's version and i
     parentUuid: "00000000-0000-4000-8000-000000000001",
     version: "2.1.301",
   });
-  await withSession([row({}), resumed], (path) => {
-    const document = readSession(path);
+  await withSession([row({}), resumed], async (path) => {
+    const document = await readSession(path);
 
     expect(document.trajectory.trajectories[0]?.trajectory.agent.version).toBe(STORE_VERSION);
     expect(document.writtenBy).toEqual([STORE_VERSION, "2.1.301"]);
@@ -98,8 +114,8 @@ test("a session resumed by another version carries its first row's version and i
 });
 
 test("a row whose type is no string still names the version it says it was written by", async () => {
-  await withSession([row({}), JSON.stringify({ type: 42, version: "2.1.300" })], (path) => {
-    expect(() => readSession(path)).toThrow(
+  await withSession([row({}), JSON.stringify({ type: 42, version: "2.1.300" })], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
       new RegExp(
         `a line is not an object with a string type; written by ${RegExp.escape("2.1.300")}; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
       ),
@@ -108,8 +124,8 @@ test("a row whose type is no string still names the version it says it was writt
 });
 
 test("a row of another version out of shape refuses naming the field, that version, and the verified one", async () => {
-  await withSession([row({ version: "2.1.300", message: "hello" })], (path) => {
-    expect(() => readSession(path)).toThrow(
+  await withSession([row({ version: "2.1.300", message: "hello" })], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
       new RegExp(
         `row type user lacks a valid message.*; written by ${RegExp.escape("2.1.300")}; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
       ),
@@ -118,12 +134,49 @@ test("a row of another version out of shape refuses naming the field, that versi
 });
 
 test("an unknown row kind is refused by name, the verified version beside it", async () => {
-  await withSession([row({}), JSON.stringify({ type: "mystery", sessionId: OTHER_ID })], (path) => {
-    expect(() => readSession(path)).toThrow(
-      new RegExp(
-        `unknown row type mystery; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
-      ),
-    );
+  await withSession(
+    [row({}), JSON.stringify({ type: "mystery", sessionId: OTHER_ID })],
+    async (path) => {
+      await expect(readSession(path)).rejects.toThrow(
+        new RegExp(
+          `unknown row type mystery; this plug-in is verified at ${RegExp.escape(STORE_VERSION)}$`,
+        ),
+      );
+    },
+  );
+});
+
+// The Messages API gives a result's content as text or blocks, or leaves it out; a reader that read any other
+// shape as no output would drop the result from the retained row with nothing named, and a block that is no
+// block would throw past the row.
+test.each([
+  [{ text: "kept" }, "message.content[0].content: must be string"],
+  [[null], "message.content[0].content[0]: must be object"],
+  [[{}], "message.content[0].content[0].type: a required property"],
+])("a tool result whose content is %j is refused at its row", async (content, fault) => {
+  const result = row({
+    uuid: "00000000-0000-4000-8000-000000000003",
+    parentUuid: "00000000-0000-4000-8000-000000000002",
+    message: {
+      role: "user",
+      content: [{ tool_use_id: "toolu_dup", type: "tool_result", content }],
+    },
+  });
+  const call = response({
+    message: {
+      id: "msg_c1",
+      type: "message",
+      role: "assistant",
+      model: "example-model",
+      content: [{ type: "tool_use", id: "toolu_dup", name: "Read", input: {} }],
+      stop_reason: "tool_use",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+    apiBlockIndex: 0,
+  });
+  await withSession([row({}), call, result], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(`:3: row type user lacks a valid ${fault}`);
   });
 });
 
@@ -136,8 +189,8 @@ test("a tool result that answers no call is refused with the call id", async () 
       content: [{ tool_use_id: "toolu_404", type: "tool_result", content: "x" }],
     },
   });
-  await withSession([row({}), result], (path) => {
-    expect(() => readSession(path)).toThrow(/unknown call toolu_404/);
+  await withSession([row({}), result], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(/unknown call toolu_404/);
   });
 });
 
@@ -150,8 +203,8 @@ test("an attachment whose rendered field is not a fragment list is refused", asy
     rendered: "Today's date is 2026-03-04.",
     renderedRole: "system",
   });
-  await withSession([row({}), attachment], (path) => {
-    expect(() => readSession(path)).toThrow(/row type attachment lacks a valid rendered/);
+  await withSession([row({}), attachment], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(/row type attachment lacks a valid rendered/);
   });
 });
 
@@ -164,8 +217,8 @@ test("an attachment fragment with a key beside its content is refused", async ()
     rendered: [{ content: "Today's date is 2026-03-04.", extra: 1 }],
     renderedRole: "system",
   });
-  await withSession([row({}), attachment], (path) => {
-    expect(() => readSession(path)).toThrow(
+  await withSession([row({}), attachment], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
       /row type attachment lacks a valid rendered\[0\]\.extra: not a field of the record/,
     );
   });
@@ -180,8 +233,8 @@ test("a blob row whose wire message is a plain string reads, and rides on the tr
     hash: "0000000000000000000000000000000000000000000000000000000000000000",
     message: { role: "user", content: "Summary of the session so far." },
   });
-  await withSession([row({}), blob], (path) => {
-    const main = readSession(path).trajectory.trajectories[0];
+  await withSession([row({}), blob], async (path) => {
+    const main = (await readSession(path)).trajectory.trajectories[0];
     const record = verbatimExtension(
       "trajectory",
       main?.trajectory ?? { agent: { name: "" } },
@@ -251,8 +304,8 @@ function response(over: Record<string, unknown>): string {
 }
 
 test("a response the harness made up, which carries no apiBlockIndex, reads as one agent step", async () => {
-  await withSession([row({}), response({})], (path) => {
-    const [main] = readSession(path).trajectory.trajectories;
+  await withSession([row({}), response({})], async (path) => {
+    const [main] = (await readSession(path)).trajectory.trajectories;
     expect(main?.steps.map((step) => step.source)).toEqual(["user", "agent"]);
     expect(main?.steps[1]).toMatchObject({
       model: { name: "<synthetic>" },
@@ -267,8 +320,8 @@ test("two rows of one response for the same block are refused with the response 
     parentUuid: "00000000-0000-4000-8000-000000000002",
     apiBlockIndex: 0,
   });
-  await withSession([row({}), response({ apiBlockIndex: 0 }), second], (path) => {
-    expect(() => readSession(path)).toThrow(/response msg_s1 has two rows for block 0/);
+  await withSession([row({}), response({ apiBlockIndex: 0 }), second], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(/response msg_s1 has two rows for block 0/);
   });
 });
 
@@ -310,22 +363,22 @@ test("a second result row for one call is refused at that row", async () => {
     "00000000-0000-4000-8000-000000000004",
     "00000000-0000-4000-8000-000000000003",
   );
-  await withSession([row({}), call, first, second], (path) => {
-    expect(() => readSession(path)).toThrow(/:4: a second result for call toolu_dup/);
+  await withSession([row({}), call, first, second], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(/:4: a second result for call toolu_dup/);
   });
 });
 
 test("a dangling symlink under subagents/ is passed over, not read", async () => {
-  await withSession([row({})], (path) => {
+  await withSession([row({})], async (path) => {
     const subagents = join(path.replace(".jsonl", ""), "subagents");
     mkdirSync(subagents, { recursive: true });
     symlinkSync(join(subagents, "missing-target"), join(subagents, "ghost"));
-    expect(readSession(path).trajectory.trajectories).toHaveLength(1);
+    expect((await readSession(path)).trajectory.trajectories).toHaveLength(1);
   });
 });
 
 test("a sidechain meta file that is not JSON is refused with its path", async () => {
-  await withSession([row({})], (path) => {
+  await withSession([row({})], async (path) => {
     const subagents = join(path.replace(".jsonl", ""), "subagents");
     mkdirSync(subagents, { recursive: true });
     writeFileSync(
@@ -333,6 +386,644 @@ test("a sidechain meta file that is not JSON is refused with its path", async ()
       `${row({ isSidechain: true, agentId: "x" })}\n`,
     );
     writeFileSync(join(subagents, "agent-x.meta.json"), "{not json");
-    expect(() => readSession(path)).toThrow(/agent-x\.meta\.json:1: not JSON/);
+    await expect(readSession(path)).rejects.toThrow(/agent-x\.meta\.json:1: not JSON/);
+  });
+});
+
+// The notice rows the fenced probe of 2.1.353 drew (a Stop hook, a 529 answered once, `/rename`), in its key order.
+function notice(
+  subtype: string,
+  uuid: string,
+  parentUuid: string | null,
+  own: Record<string, unknown>,
+  timestamp = "2026-03-04T09:00:01.000Z",
+): string {
+  return JSON.stringify({
+    parentUuid,
+    isSidechain: false,
+    type: "system",
+    subtype,
+    ...own,
+    timestamp,
+    uuid,
+    userType: "external",
+    entrypoint: "cli",
+    cwd: "/home/example/project",
+    sessionId: OTHER_ID,
+    version: STORE_VERSION,
+    gitBranch: "main",
+  });
+}
+const HOOK_SUMMARY = {
+  hookCount: 1,
+  hookInfos: [{ command: "echo done", durationMs: 3 }],
+  hookErrors: [],
+  failedHookErrorIndexes: [],
+  hookAdditionalContext: [],
+  preventedContinuation: false,
+  stopReason: "",
+  hasOutput: true,
+  level: "suggestion",
+};
+const API_ERROR = {
+  level: "error",
+  error: {
+    message: "529 Overloaded",
+    status: 529,
+    formatted: "529 Overloaded",
+    connection: null,
+    isNetworkDown: false,
+    rateLimits: null,
+    noResponse: null,
+  },
+  retryInMs: 1000,
+  retryAttempt: 1,
+  maxRetries: 10,
+  source: "request_retry",
+};
+const LOCAL_COMMAND = {
+  content: "<local-command-stdout>Session renamed to: example</local-command-stdout>",
+  level: "info",
+};
+const UUIDS = [1, 2, 3, 4, 5].map((n) => `00000000-0000-4000-8000-00000000000${n}`) as [
+  string,
+  string,
+  string,
+  string,
+  string,
+];
+
+// The reader of a real store meets these rows between the turns; a reader that stopped at them, or sent their
+// text, would lose the session or change its request.
+test("a notice row reads as a system step with its whole row retained, a text only where its subtype carries one, the next row linked through it, and writes back byte for byte", async () => {
+  const [first, hook, second, failure, command] = UUIDS;
+  const lines = [
+    row({ uuid: first }),
+    notice("stop_hook_summary", hook, first, { ...HOOK_SUMMARY, toolUseID: UUIDS[4] }),
+    row({ uuid: second, parentUuid: hook, message: { role: "user", content: "again" } }),
+    notice("api_error", failure, second, API_ERROR),
+    notice("local_command", command, failure, {
+      ...LOCAL_COMMAND,
+      isMeta: false,
+      commandRun: { command: "rename", args: "example", form: "note" },
+    }),
+  ];
+  await withSession(lines, async (path) => {
+    const document = await readSession(path);
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    expect(steps.map((step) => [step.source, step.content, step.compaction])).toEqual([
+      ["user", [{ type: "text", text: "hello" }], undefined],
+      ["system", undefined, undefined],
+      ["user", [{ type: "text", text: "again" }], undefined],
+      ["system", undefined, undefined],
+      [
+        "system",
+        [expect.objectContaining({ type: "text", text: LOCAL_COMMAND.content })],
+        undefined,
+      ],
+    ]);
+    // A local command's output reached the next request as the user's text (measured at 2.1.353), so the notice
+    // composes as the user's text, merged with the adjacent user rows into one message that awaits no response;
+    // the two notices without a text compose as nothing.
+    const main = document.trajectory.trajectories[0];
+    if (main === undefined) throw new Error("no main trajectory");
+
+    const { messages, awaited } = composeMessages(main, document.blobs, "system-turns");
+    const texts = messages.map((message) =>
+      message.content.flatMap((block) =>
+        block.type === "text" ? [String(block.text).trimEnd()] : [],
+      ),
+    );
+    expect(texts).toEqual([["hello", "again", LOCAL_COMMAND.content]]);
+    expect(awaited).toBe(false);
+    const retained = steps.map((step) => recordOf(step)?.entries[0]?.row);
+    expect(retained.map((kept) => [kept?.subtype, kept?.content])).toEqual([
+      [undefined, undefined],
+      ["stop_hook_summary", undefined],
+      [undefined, undefined],
+      ["api_error", undefined],
+      ["local_command", LOCAL_COMMAND.content],
+    ]);
+
+    await withScratch(async (home) => {
+      const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+    });
+  });
+});
+
+// The schema's subtype list and the roster records.ts declares are two declarations of one set; the refusal
+// spells the schema's, so the message pins them to each other.
+test("a system row of a subtype the store has not is refused naming every subtype, the roster's own", async () => {
+  await withSession([row({}), notice("mystery", UUIDS[1], UUIDS[0], {})], async (path) => {
+    let refusal = "";
+    try {
+      await readSession(path);
+    } catch (error) {
+      refusal = (error as Error).message;
+    }
+    const listed = /:2: row type system lacks a valid subtype: must be one of (\[.*\])/.exec(
+      refusal,
+    );
+    expect(JSON.parse(listed?.[1] ?? "null")).toEqual([COMPACT_BOUNDARY, ...NOTICE_SUBTYPES]);
+  });
+});
+
+// The header reads its prompt and tools off the last request shape in the file; a notice placed back among a
+// response's rows takes its side rows with it, so the shape after the notice stays the last on write, or an
+// unchanged session would refuse its own header.
+// A request shape row whose one system text is `text`, which the header's instructions read back from.
+function shape(text: string): string {
+  return JSON.stringify({
+    type: "api-request-shape",
+    sessionId: OTHER_ID,
+    shapeHash: text,
+    shape: { system: [{ type: "text", text }], tools: [] },
+  });
+}
+
+/** A text part an edit appends to a response. */
+const APPENDED: ContentPart = { type: "text", text: "Appended." };
+
+// The message of one example response's row holding `block`, in the store's key order.
+function responseMessage(block: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: "msg_e1",
+    type: "message",
+    role: "assistant",
+    model: "example-model",
+    content: [block],
+    stop_reason: "tool_use",
+    stop_sequence: null,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  };
+}
+
+test("a request shape after a notice placed back among a response's rows stays the file's last on write", async () => {
+  const [first, call, note, result] = UUIDS;
+  const lines = [
+    row({ uuid: first }),
+    response({
+      uuid: call,
+      parentUuid: first,
+      message: {
+        id: "msg_n1",
+        type: "message",
+        role: "assistant",
+        model: "example-model",
+        content: [{ type: "tool_use", id: "toolu_n1", name: "Bash", input: { command: "true" } }],
+        stop_reason: "tool_use",
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      apiBlockIndex: 0,
+    }),
+    shape("First prompt."),
+    notice("informational", note, call, { content: "A note.", level: "info", isMeta: false }),
+    shape("Second prompt."),
+    row({
+      uuid: result,
+      parentUuid: note,
+      message: {
+        role: "user",
+        content: [{ tool_use_id: "toolu_n1", type: "tool_result", content: "ok" }],
+      },
+      sourceToolAssistantUUID: call,
+    }),
+  ];
+  await withSession(lines, async (path) => {
+    const document = await readSession(path);
+    expect(document.trajectory.trajectories[0]?.trajectory.agent.system_instructions).toBe(
+      "Second prompt.",
+    );
+    await withScratch(async (home) => {
+      const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+    });
+  });
+});
+
+// A response whose blocks changed (a text appended) is rendered, its recorded rows no longer standing for blocks;
+// the side rows that stood before each row stay at its line all the same, and the writer and the header's read-back
+// order (sideRowsOf) place the notice among them by one grouping (agentGroups), so the shapes keep their order and
+// the instructions read back as the document says. A writer that gathered the rows' side rows into one run put
+// the second shape before the first here, the instructions then reading back as the first.
+test("an edited response keeps the request shapes around a notice in their order, the instructions reading back as given", async () => {
+  const [first, text, note, call, result] = UUIDS;
+  const lines = [
+    row({ uuid: first }),
+    response({
+      uuid: text,
+      parentUuid: first,
+      message: responseMessage({ type: "text", text: "Looking." }),
+      apiBlockIndex: 0,
+    }),
+    shape("First prompt."),
+    notice("informational", note, text, { content: "A note.", level: "info", isMeta: false }),
+    shape("Second prompt."),
+    response({
+      uuid: call,
+      parentUuid: note,
+      message: responseMessage({
+        type: "tool_use",
+        id: "toolu_e1",
+        name: "Bash",
+        input: { command: "true" },
+      }),
+      apiBlockIndex: 1,
+    }),
+    row({
+      uuid: result,
+      parentUuid: call,
+      message: {
+        role: "user",
+        content: [{ tool_use_id: "toolu_e1", type: "tool_result", content: "ok" }],
+      },
+      sourceToolAssistantUUID: call,
+    }),
+  ];
+  await withSession(lines, async (path) => {
+    const document = await readSession(path);
+    const instructions = (read: typeof document) =>
+      read.trajectory.trajectories[0]?.trajectory.agent.system_instructions;
+    expect(instructions(document)).toBe("Second prompt.");
+    const edited = withStep(document, 1, (step) => ({
+      ...step,
+      content: [...(step.content ?? []), APPENDED],
+    }));
+    await withScratch(async (home) => {
+      const control = await writeChecked(document, profile(), {
+        home: join(home, "control"),
+        workspace: WORKSPACE,
+      });
+      expect(readFileSync(control.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+      const written = await writeChecked(edited, profile(), {
+        home: join(home, "edited"),
+        workspace: WORKSPACE,
+      });
+      const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
+      expect(
+        rows.map((kept) => (kept.type === "api-request-shape" ? kept.shapeHash : kept.type)),
+      ).toEqual([
+        "user",
+        "assistant",
+        "assistant",
+        "assistant",
+        "First prompt.",
+        "system",
+        "Second prompt.",
+        "user",
+      ]);
+      expect(instructions(await readSession(written.paths[0] ?? ""))).toBe("Second prompt.");
+    });
+  });
+});
+
+// The chain row a placed notice takes its time from is the last one written before it, whatever groups sit
+// between: a rendered response's later recorded rows keep their side rows at their lines as groups holding no
+// row, and a writer reading the time off the group right before the notice found none there and fell back to
+// the clock, the result's time one row later.
+test("an untimed notice placed back after a rendered response takes the time of the chain row before it, not the result's", async () => {
+  const [first, text, call, note, result] = UUIDS;
+  const at = (second: number) => `2026-03-04T09:00:0${second}.000Z`;
+  const lines = [
+    row({ uuid: first, timestamp: at(0) }),
+    response({
+      uuid: text,
+      parentUuid: first,
+      message: responseMessage({ type: "text", text: "Looking." }),
+      apiBlockIndex: 0,
+      timestamp: at(1),
+    }),
+    response({
+      uuid: call,
+      parentUuid: text,
+      message: responseMessage({
+        type: "tool_use",
+        id: "toolu_e1",
+        name: "Bash",
+        input: { command: "true" },
+      }),
+      apiBlockIndex: 1,
+      timestamp: at(2),
+    }),
+    notice(
+      "informational",
+      note,
+      call,
+      { content: "A note.", level: "info", isMeta: false },
+      at(3),
+    ),
+    row({
+      uuid: result,
+      parentUuid: note,
+      message: {
+        role: "user",
+        content: [{ tool_use_id: "toolu_e1", type: "tool_result", content: "ok" }],
+      },
+      sourceToolAssistantUUID: call,
+      timestamp: at(4),
+    }),
+  ];
+  await withSession(lines, async (path) => {
+    const untimed = withStep(
+      await readSession(path),
+      2,
+      (step) => without(step, "start_time") as Step,
+    );
+    const edited = withStep(untimed, 1, (step) => ({
+      ...step,
+      content: [...(step.content ?? []), APPENDED],
+    }));
+    await withScratch(async (home) => {
+      const times = async (document: typeof untimed, name: string) => {
+        const written = await writeChecked(document, profile(), {
+          home: join(home, name),
+          workspace: WORKSPACE,
+        });
+        const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
+        const index = rows.findIndex((kept) => kept.type === "system");
+
+        return [rows[index - 1]?.timestamp, rows[index]?.timestamp, rows.at(-1)?.timestamp];
+      };
+      // The control: the response restored as recorded, the notice taking the call row's time.
+      expect(await times(untimed, "control")).toEqual([at(2), at(2), at(4)]);
+      const [before, own, last] = await times(edited, "edited");
+      expect(own).toBe(before);
+      expect(own).not.toBe(last);
+    });
+  });
+});
+
+// The real store's census showed the chain hanging past a turn_duration row at times (the next row's parent the
+// notice's own parent); a writer that linked through it would rewrite an unchanged session's links.
+test("a notice the next row's parent skips stays skipped on write", async () => {
+  const [first, duration, second] = UUIDS;
+  const lines = [
+    row({ uuid: first }),
+    notice("turn_duration", duration, first, { durationMs: 1200, messageCount: 2, isMeta: true }),
+    row({ uuid: second, parentUuid: first, message: { role: "user", content: "again" } }),
+  ];
+  await withSession(lines, async (path) => {
+    const document = await readSession(path);
+    await withScratch(async (home) => {
+      const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+    });
+  });
+});
+
+// The reader folds a result into its response, so a notice the file held between the call and the result becomes
+// the step after the response: the trajectory still ends at the result (the latest time, not the last step's), the
+// writer puts the notice's row back at its line, or the rows and their links would move, and a step appended after
+// takes the result's time, not the notice's.
+test("a notice between a call and its result keeps its place and its links on write; the trajectory ends at the result and a step appended after takes its time", async () => {
+  const [first, call, note, result] = UUIDS;
+  const at = (second: number) => `2026-03-04T09:00:0${second}.000Z`;
+  const lines = [
+    row({ uuid: first }),
+    response({
+      uuid: call,
+      parentUuid: first,
+      timestamp: at(1),
+      message: {
+        id: "msg_n1",
+        type: "message",
+        role: "assistant",
+        model: "example-model",
+        content: [{ type: "tool_use", id: "toolu_n1", name: "Bash", input: { command: "true" } }],
+        stop_reason: "tool_use",
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      apiBlockIndex: 0,
+    }),
+    notice(
+      "informational",
+      note,
+      call,
+      { content: "A note.", level: "info", isMeta: false },
+      at(2),
+    ),
+    row({
+      uuid: result,
+      parentUuid: note,
+      timestamp: at(3),
+      message: {
+        role: "user",
+        content: [{ tool_use_id: "toolu_n1", type: "tool_result", content: "ok" }],
+      },
+      sourceToolAssistantUUID: call,
+    }),
+  ];
+  await withSession(lines, async (path) => {
+    const document = await readSession(path);
+    const main = document.trajectory.trajectories[0];
+    expect(main?.steps.map((step) => step.source)).toEqual(["user", "agent", "system"]);
+    expect(main?.trajectory.end_time).toBe(at(3));
+    await withScratch(async (home) => {
+      const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+    });
+
+    const asked = { source: "user" as const, content: [{ type: "text" as const, text: "And?" }] };
+    const appended = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        trajectories: document.trajectory.trajectories.map((trajectory) => ({
+          ...trajectory,
+          steps: [...trajectory.steps, asked],
+        })),
+      },
+    };
+    await withScratch(async (home) => {
+      const written = await writeChecked(appended, profile(), { home, workspace: WORKSPACE });
+      const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
+      expect(rows.map((kept) => kept.timestamp)).toEqual([at(0), at(1), at(2), at(3), at(3)]);
+    });
+  });
+});
+
+test("a notice of a subtype that carries a text is refused without it", async () => {
+  const bare = notice("local_command", UUIDS[1], UUIDS[0], { level: "info", isMeta: false });
+  await withSession([row({}), bare], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
+      /:2: row type system lacks a valid content: a required property/,
+    );
+  });
+});
+
+// The three subtypes the probe and the census drew without a text (GAPS `notice`): a row of one with a text would
+// read as a texted notice and send that text as the user's, so the schema holds the distinction it states.
+test.each([
+  ["stop_hook_summary", { ...HOOK_SUMMARY, toolUseID: UUIDS[4] }],
+  ["api_error", API_ERROR],
+  ["turn_duration", { durationMs: 1200, messageCount: 2, isMeta: true }],
+])("a %s notice, whose subtype carries no text, is refused with one", async (subtype, own) => {
+  const texted = notice(subtype, UUIDS[1], UUIDS[0], { ...own, content: "example text" });
+  await withSession([row({}), texted], async (path) => {
+    await expect(readSession(path)).rejects.toThrow(
+      /:2: row type system lacks a valid content: not a field of the record here/,
+    );
+  });
+});
+
+// The session's own state rows as the full fixture authors them (four kinds the probe drew: custom-title with its
+// agent-name, pr-link, worktree-state; the rest as the census shaped them), under this file's session id; a reader
+// that refused any of them stops at the first.
+const STATE_KINDS = [
+  "custom-title",
+  "agent-name",
+  "ai-title",
+  "permission-mode",
+  "relocated",
+  "worktree-state",
+  "pr-link",
+  "file-history-snapshot",
+  "file-history-delta",
+];
+const STATE_ROWS: readonly StoreRow[] = (await rowsOf<StoreRow>(FULL_SESSION))
+  .filter((kept) => STATE_KINDS.includes(kept.type))
+  .map((kept) => JSON.parse(JSON.stringify(kept).replaceAll(SESSION_ID, OTHER_ID)) as StoreRow);
+const UNSELECTED = STATE_KINDS.filter((kind) => !STATE_ROWS.some((kept) => kept.type === kind));
+if (UNSELECTED.length > 0) throw new Error(`the fixture holds no ${UNSELECTED.join(", ")} row`);
+
+test("the session's state rows ride before the chain row that follows them and write back byte for byte", async () => {
+  const lines = [
+    row({}),
+    ...STATE_ROWS.map((state) => JSON.stringify(state)),
+    row({ uuid: UUIDS[1], parentUuid: UUIDS[0], message: { role: "user", content: "again" } }),
+  ];
+  await withSession(lines, async (path) => {
+    const document = await readSession(path);
+    const second = document.trajectory.trajectories[0]?.steps[1];
+    if (second === undefined) throw new Error("no second step");
+
+    expect(recordOf(second)?.entries[0]?.before.map((kept) => kept.type)).toEqual(
+      STATE_ROWS.map((state) => state.type),
+    );
+
+    await withScratch(async (home) => {
+      const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
+      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(path, "utf8"));
+    });
+  });
+});
+
+// A session file can outgrow one string, so the reader takes the file in pieces: with a piece smaller than any
+// line, every line is still assembled whole, a multi-byte character split across two pieces included.
+test("the rows read in small pieces are the rows read whole, a line longer than a piece and a split character included", async () => {
+  const accented = row({ message: { role: "user", content: "Z\u00fcrich \u00e0 la carte" } });
+  const lines = [
+    accented,
+    row({ uuid: UUIDS[1], parentUuid: UUIDS[0], message: { role: "user", content: "again" } }),
+  ];
+  await withSession(lines, async (path) => {
+    const whole = await readRows(path);
+    const pieces = await readRows(path, 7);
+    expect(whole.length).toBe(2);
+    expect(pieces).toEqual(whole);
+    expect(pieces.map((line) => line.line)).toEqual([1, 2]);
+  });
+});
+
+// A notice the store's next row skipped stays skipped on write, but never as the file's first chain row: a prefix
+// cut before it (a normal edit) leaves it the root, and the next row hangs from it, else the file would carry two
+// roots; a session opening with a notice gets the same when a fresh step follows it. A writer that skipped either
+// wrote a second root row the store's own link rule names.
+test("a skipped notice left first by a prefix cut, or opening the file before a fresh step, is the row the next hangs from", async () => {
+  const [first, duration, second] = UUIDS;
+  // The notice at the first row's time, so the cut moves no trajectory start.
+  const at = "2026-03-04T09:00:00.000Z";
+  const cut = [
+    row({ uuid: first }),
+    notice(
+      "turn_duration",
+      duration,
+      first,
+      { durationMs: 1200, messageCount: 2, isMeta: true },
+      at,
+    ),
+    row({ uuid: second, parentUuid: first, message: { role: "user", content: "again" } }),
+  ];
+  await withSession(cut, async (path) => {
+    const document = await readSession(path);
+    const trimmed = withTrajectory(document, 0, (trajectory) => ({
+      ...trajectory,
+      steps: trajectory.steps.slice(1),
+    }));
+    await withScratch(async (home) => {
+      const written = await writeChecked(trimmed, profile(), { home, workspace: WORKSPACE });
+      const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
+      expect(rows.map((kept) => [kept.type, kept.parentUuid])).toEqual([
+        ["system", null],
+        ["user", duration],
+      ]);
+    });
+  });
+  const opening = [
+    notice("informational", first, null, { content: "A note.", level: "info", isMeta: false }),
+  ];
+  await withSession(opening, async (path) => {
+    const document = await readSession(path);
+    const asked: Step = { source: "user", content: [{ type: "text", text: "hi" }] };
+    const appended = withTrajectory(document, 0, (trajectory) => ({
+      ...trajectory,
+      steps: [...trajectory.steps, asked],
+    }));
+    await withScratch(async (home) => {
+      const written = await writeChecked(appended, profile(), { home, workspace: WORKSPACE });
+      const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
+      expect(rows.map((kept) => [kept.type, kept.parentUuid])).toEqual([
+        ["system", null],
+        ["user", first],
+      ]);
+    });
+  });
+});
+
+// The reader walks a file line by line, so its memory follows the rows, not the file: a 50 MB file of rows padded
+// with whitespace outside their strings (which the parse drops) grows a fresh process by less than the file, where
+// the whole-file read (the control) grows it by the file at least. Each read runs in its own process, so the
+// measure is the read's and not this suite's heap. The shipped runtime on a file past its string limit is
+// tests/scripts/read-large-session.test.ts.
+const PADDED_LINES = 500;
+const PADDED_LINE_BYTES = 100 * 1024;
+const RSS_PROBE = `
+  const [, file, mode] = process.argv;
+  const before = process.memoryUsage().rss;
+  const held = mode === "whole"
+    ? require("node:fs").readFileSync(file, "utf8")
+    : await (await import(${JSON.stringify(resolve(import.meta.dir, "../../../../src/harnesses/claude-code/store/rows.ts"))})).readRows(file);
+  Bun.gc(true);
+  const after = process.memoryUsage().rss;
+  process.stdout.write(JSON.stringify({ rows: held.length, growth: after - before }));
+`;
+
+function rssGrowth(file: string, mode: "rows" | "whole"): { rows: number; growth: number } {
+  const child = Bun.spawnSync([process.execPath, "-e", RSS_PROBE, file, mode], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (child.exitCode !== 0) throw new Error(child.stderr.toString());
+
+  return JSON.parse(child.stdout.toString()) as { rows: number; growth: number };
+}
+
+test("the reader's memory follows the rows, not the file: a 50 MB file read line by line grows a process by less than the file", async () => {
+  await withScratch(async (home) => {
+    const path = join(home, `${OTHER_ID}.jsonl`);
+    const head = `{"type":"mode","sessionId":"${OTHER_ID}"`;
+    const line = `${head}${" ".repeat(PADDED_LINE_BYTES - head.length - 2)}}\n`;
+    writeFileSync(path, line.repeat(PADDED_LINES));
+    const { size } = statSync(path);
+    expect(size).toBe(PADDED_LINES * PADDED_LINE_BYTES);
+
+    const whole = rssGrowth(path, "whole");
+    expect(whole.growth).toBeGreaterThanOrEqual(size);
+    const streamed = rssGrowth(path, "rows");
+    expect(streamed.rows).toBe(PADDED_LINES);
+    expect(streamed.growth).toBeLessThan(size);
   });
 });

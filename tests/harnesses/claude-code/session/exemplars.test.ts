@@ -5,13 +5,18 @@ import { expect, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
+import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { catalogGaps, exemplars } from "../../../../src/harnesses/claude-code/session/exemplars.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import type { Exemplars } from "../../../../src/profile/store/records.ts";
 import {
   FULL_SESSION,
   FULL_SIDECHAIN,
   foreignDocument,
   profile,
+  rowsOf,
   SESSION_ID,
   WORKSPACE,
   withScratch,
@@ -58,16 +63,77 @@ test("identity and content are blanked, the harness's other fields kept, the res
   }
 });
 
+// The fixture's rows with `change` applied, written under a scratch home and read for their exemplars.
+async function exemplarsOf(
+  home: string,
+  change: (rows: StoreRow[]) => StoreRow[],
+): Promise<Exemplars> {
+  const path = join(home, `${SESSION_ID}.jsonl`);
+  writeRows(path, change(await rowsOf<StoreRow>(FULL_SESSION)));
+
+  return exemplars({ sessionId: SESSION_ID, paths: [path] });
+}
+
+// A profile's two builds must agree, and the writer clones the boundary exemplar into a fresh boundary: a run's own
+// duration, the uuids its boundary preserved, and the request shape's prompt text (the run's cwd inside it) differ
+// between runs, so none of them may stay in an exemplar; a tool definition under the shape is the version's own,
+// so its description and its schema stay as they are (a property named `message` is no transcript message).
+test("a boundary's duration and preserved uuids and a shape's texts are blanked by path; a tool definition stays", async () => {
+  const note = { type: "string", description: "A note" };
+  const withNote = (rows: StoreRow[]) =>
+    rows.map((row) =>
+      row.type === "api-request-shape"
+        ? (setInUnsafe(
+            row,
+            ["shape", "tools", 0, "input_schema", "properties", "message"],
+            note,
+          ) as StoreRow)
+        : row,
+    );
+  await withScratch(async (home) => {
+    const got = await exemplarsOf(home, withNote);
+    expect(got.system?.compactMetadata).toMatchObject({
+      durationMs: 0,
+      preservedMessages: { uuids: [], allUuids: [], anchorUuid: "" },
+    });
+    const shape = got["api-request-shape"]?.shape as {
+      system: { text: string }[];
+      tools: { description: string; input_schema: { properties: Record<string, unknown> } }[];
+    };
+    expect(shape.system.length).toBeGreaterThan(0);
+    expect(shape.system.map((block) => block.text)).toEqual(shape.system.map(() => ""));
+    expect(shape.tools[0]?.description).toBe("Reads a file from the local filesystem.");
+    expect(shape.tools[0]?.input_schema.properties.message).toEqual(note);
+  });
+});
+
+// The writer clones the system exemplar into a fresh compaction's boundary row; a notice ahead of the boundary in
+// the probe's session must not stand in for it, or the written boundary reads back as a notice.
+test("the system exemplar is the compaction boundary, not a notice that came before it", async () => {
+  const isNotice = (row: StoreRow) => row.type === "system" && row.subtype !== "compact_boundary";
+  const noticesFirst = (rows: StoreRow[]) => {
+    const rest = rows.filter((row) => !isNotice(row));
+    const boundary = rest.findIndex((row) => row.type === "system");
+
+    return [...rest.slice(0, boundary), ...rows.filter(isNotice), ...rest.slice(boundary)];
+  };
+  await withScratch(async (home) => {
+    const got = await exemplarsOf(home, noticesFirst);
+    expect(got.system?.subtype).toBe("compact_boundary");
+    expect(got["system:stop_hook_summary"]).toBeUndefined();
+  });
+});
+
 test("the extracted exemplars are enough to write a document from another harness, which reads back whole", async () => {
   const got = await exemplars(files);
   const document = foreignDocument();
-  await withScratch((home) => {
-    const written = writeChecked(
+  await withScratch(async (home) => {
+    const written = await writeChecked(
       document,
       { ...profile(), exemplars: got },
       { home, workspace: WORKSPACE },
     );
-    const back = readSession(written.paths[0] ?? "").trajectory;
+    const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(
       document.trajectory.trajectories[0]?.steps.map((step) => step.source),
     );

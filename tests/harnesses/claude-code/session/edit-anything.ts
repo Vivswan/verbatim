@@ -5,9 +5,6 @@
 // list comes from the read step itself, so a field the reader starts exposing is covered the day it appears, and
 // the refused list from the schema, so a field ATIF gains is classified the day it appears. edit-anything.test.ts
 // writes each case and reads it back; atif-fields.test.ts holds the GAPS census to them.
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateIn } from "@thi.ng/paths";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
@@ -41,6 +38,7 @@ import {
   FULL_SIDECHAIN,
   rowsOf,
   withoutNamespace,
+  withScratch,
 } from "../harness/fixtures.ts";
 
 type Json = Record<string, unknown>;
@@ -541,6 +539,43 @@ function fieldMutations(step: Step, at: number, index: number): Mutation[] {
   ];
 }
 
+// A text part appended to a step. A rendered attachment's record keeps its fragments' layout, which a part past it
+// does not fill: the content goes whole and the layout with it, the row writing unrendered. A notice's text is its
+// row's one string, so a second part has no place: the content goes whole and the row keeps its own string, which
+// reads back as the step's one text as before the edit.
+function appendedText(step: Step, at: number, index: number): Mutation {
+  const own = at === 0 ? `steps[${index}]` : `trajectories[${at}].steps[${index}]`;
+  const recordAt = `${own}.extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`;
+  const row = recordBehind(step)?.entries[0]?.row as
+    | { type?: unknown; rendered?: unknown; subtype?: unknown }
+    | undefined;
+  const laidOut =
+    step.source === "system" && row?.type === "attachment" && Array.isArray(row.rendered);
+  const notice =
+    step.source === "system" && row?.type === "system" && row.subtype !== "compact_boundary";
+  const refused = laidOut ? [`${own}.content`, `${recordAt}.entries[0].row.rendered`] : [];
+
+  return {
+    name: `trajectory ${at + 1} step ${index + 1}: append a text part`,
+    apply: (document) =>
+      withStep(document, at, index, (target) => ({
+        ...target,
+        content: [...(target.content ?? []), { type: "text", text: "Appended." }],
+      })),
+    ...(laidOut ? { unsupported: refused } : {}),
+    ...(notice
+      ? {
+          unsupported: [`${own}.content`],
+          expected: (mutated, original) =>
+            withStep(mutated, at, index, (target) => ({
+              ...target,
+              content: original.trajectory.trajectories[at]?.steps[index]?.content,
+            })),
+        }
+      : {}),
+  };
+}
+
 function structuralMutations(step: Step, at: number, index: number): Mutation[] {
   const where = `trajectory ${at + 1} step ${index + 1}`;
   const content = step.content ?? [];
@@ -554,26 +589,7 @@ function structuralMutations(step: Step, at: number, index: number): Mutation[] 
   const own = at === 0 ? `steps[${index}]` : `trajectories[${at}].steps[${index}]`;
   const recordAt = `${own}.extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record`;
   if (step.compaction === undefined && (step.source !== "system" || content.length > 0)) {
-    // A rendered attachment's record keeps its fragments' layout, which a part past it does not fill: the content
-    // goes whole and the layout with it, the row writing unrendered.
-    const row = recordBehind(step)?.entries[0]?.row as
-      | { type?: unknown; rendered?: unknown }
-      | undefined;
-    const laidOut =
-      step.source === "system" && row?.type === "attachment" && Array.isArray(row.rendered);
-    mutations.push({
-      name: `${where}: append a text part`,
-      apply: (document) =>
-        withStep(document, at, index, (target) => ({
-          ...target,
-          content: [...(target.content ?? []), { type: "text", text: "Appended." }],
-        })),
-      ...(laidOut
-        ? {
-            unsupported: [`${own}.content`, `${recordAt}.entries[0].row.rendered`],
-          }
-        : {}),
-    });
+    mutations.push(appendedText(step, at, index));
   }
 
   if (content.length > 1) {
@@ -884,9 +900,21 @@ function restoredAsRecorded(step: Step, record: RecordLike): boolean {
   return live.length === recorded.length && live.every((identity, at) => identity === recorded[at]);
 }
 
-// Where a result's row sits in the file: its recorded line, or past every recorded line where the writer adds it.
-function resultLine(action: Action): number {
-  return Math.max(...(recordBehind(action)?.entries.map((entry) => entry.line) ?? [Infinity]));
+// Where a result's row sits in the file: its recorded line, or, where the writer adds it, the last line the step's
+// rows and recorded results reach (after a recorded result at that line only by call order), past everything
+// where the step has no recorded row at all.
+function resultLine(step: Step, action: Action): number {
+  const own = recordBehind(action)?.entries.map((entry) => entry.line) ?? [];
+  if (own.length > 0) return Math.max(...own);
+
+  const lines = [
+    ...(recordBehind(step)?.entries.map((entry) => entry.line) ?? []),
+    ...(step.actions ?? []).flatMap(
+      (other) => recordBehind(other)?.entries.map((entry) => entry.line) ?? [],
+    ),
+  ];
+
+  return lines.length === 0 ? Infinity : Math.max(...lines);
 }
 
 // Whether a response row of the step's own stands last in the file and carries the step's end: with no result,
@@ -900,7 +928,8 @@ function endCarried(step: Step): boolean {
   if (record === undefined || !restoredAsRecorded(step, record)) return false;
 
   return (
-    Math.max(...record.entries.map((entry) => entry.line)) > Math.max(...answered.map(resultLine))
+    Math.max(...record.entries.map((entry) => entry.line)) >
+    Math.max(...answered.map((action) => resultLine(step, action)))
   );
 }
 
@@ -914,7 +943,7 @@ function readBackEnd(step: Step): string | undefined {
   const timed = answered.map((action, sequence) => {
     last = action.end_time ?? last;
 
-    return { line: resultLine(action), sequence, time: last };
+    return { line: resultLine(step, action), sequence, time: last };
   });
 
   return timed.toSorted((a, b) => a.line - b.line || a.sequence - b.sequence).at(-1)?.time;
@@ -1224,10 +1253,10 @@ function changedTrajectories(document: SessionDocument, base: SessionDocument): 
 
 // A sidechain derived from the fixture's, with the two-call response's rows laid out by `layout`; the derived home
 // is read into memory and removed at once.
-function derivedDocument(
+async function derivedDocument(
   layout: (response: TwoCallResponse) => readonly SideRow[],
-): SessionDocument {
-  const rows = rowsOf<SideRow>(FULL_SIDECHAIN);
+): Promise<SessionDocument> {
+  const rows = await rowsOf<SideRow>(FULL_SIDECHAIN);
   const at = rows.findIndex((row) => row.message?.id === "msg_102");
   const [first, second, firstResult, secondResult] = rows.slice(at, at + 4);
   if (
@@ -1247,12 +1276,7 @@ function derivedDocument(
       after: rows.slice(at + 4),
     }),
   );
-  const home = mkdtempSync(join(tmpdir(), "verbatim-claude-code-derived-"));
-  try {
-    return readSession(derivedSession(home, file as unknown as StoreRow[]));
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  return withScratch((home) => readSession(derivedSession(home, file as unknown as StoreRow[])));
 }
 
 // A text row of the response built from a call row, under the call's uuid unless another is given; the measured
@@ -2058,11 +2082,11 @@ function clearedSecond(action: Action): Action {
 }
 
 // The fixture documents and the case table follow their builders, so the dependencies read top to bottom.
-export const read = readSession(FULL_SESSION);
+export const read = await readSession(FULL_SESSION);
 
 // The second call turned into a text row after the first result, the second result gone: the response's last row
 // follows a result in the file.
-const interleaved = derivedDocument(
+const interleaved = await derivedDocument(
   ({ before, calls: [first, second], results: [firstResult], after }) => [
     ...before,
     first,
@@ -2080,11 +2104,11 @@ const interleavedMutations = interleaved.trajectory.trajectories.flatMap((trajec
 );
 
 // The sidechain cut after its two calls: two actions no result row answers.
-const pending = derivedDocument(({ before, calls }) => [...before, ...calls]);
+const pending = await derivedDocument(({ before, calls }) => [...before, ...calls]);
 
 // A text row between the two results, as the response's third block: a recorded result on each side of the
 // response's last row.
-const straddled = derivedDocument(
+const straddled = await derivedDocument(
   ({ before, calls, results: [firstResult, secondResult], after }) => [
     ...before,
     ...calls,

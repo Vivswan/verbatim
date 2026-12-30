@@ -156,6 +156,22 @@
         }
       }
     },
+    "toolResultBlock": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "if": {
+            "type": "array"
+          },
+          "then": {
+            "$ref": "#/$defs/blocks"
+          },
+          "else": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "userRecordRow": {
       "allOf": [
         {
@@ -209,7 +225,31 @@
           "properties": {
             "message": {
               "type": "object",
-              "required": ["content"]
+              "required": ["content"],
+              "properties": {
+                "content": {
+                  "if": {
+                    "type": "array"
+                  },
+                  "then": {
+                    "type": "array",
+                    "items": {
+                      "if": {
+                        "type": "object",
+                        "required": ["type"],
+                        "properties": {
+                          "type": {
+                            "const": "tool_result"
+                          }
+                        }
+                      },
+                      "then": {
+                        "$ref": "#/$defs/toolResultBlock"
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -321,6 +361,45 @@
         }
       }
     },
+    "boundaryRow": {
+      "type": "object",
+      "required": ["content", "compactMetadata"],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "compactMetadata": {
+          "$ref": "#/$defs/compactMetadata"
+        }
+      }
+    },
+    "noticeRow": {
+      "type": "object",
+      "if": {
+        "type": "object",
+        "required": ["subtype"],
+        "properties": {
+          "subtype": {
+            "enum": ["away_summary", "informational", "local_command", "scheduled_task_fire"]
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "required": ["content"],
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "content": false
+        }
+      }
+    },
     "systemRow": {
       "allOf": [
         {
@@ -328,20 +407,39 @@
         },
         {
           "type": "object",
-          "required": ["subtype", "content", "compactMetadata"],
+          "required": ["subtype"],
           "properties": {
             "type": {
               "const": "system"
             },
             "subtype": {
-              "const": "compact_boundary"
-            },
-            "content": {
-              "type": "string"
-            },
-            "compactMetadata": {
-              "$ref": "#/$defs/compactMetadata"
+              "enum": [
+                "compact_boundary",
+                "api_error",
+                "away_summary",
+                "informational",
+                "local_command",
+                "scheduled_task_fire",
+                "stop_hook_summary",
+                "turn_duration"
+              ]
             }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "subtype": {
+                "const": "compact_boundary"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/boundaryRow"
+          },
+          "else": {
+            "$ref": "#/$defs/noticeRow"
           }
         }
       ]
@@ -486,7 +584,14 @@
               "type": "string"
             },
             "content": {
-              "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/blocks" }]
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/blocks"
+                }
+              ]
             }
           }
         }
@@ -500,6 +605,8 @@
           "properties": {
             "type": {
               "enum": [
+                "agent-name",
+                "ai-title",
                 "api-request",
                 "api-request-shape",
                 "api-request-blob",
@@ -507,10 +614,17 @@
                 "atis-latch",
                 "call-started",
                 "cost-state",
+                "custom-title",
+                "file-history-delta",
+                "file-history-snapshot",
                 "last-prompt",
                 "mode",
+                "permission-mode",
+                "pr-link",
                 "queue-operation",
-                "tools-used"
+                "relocated",
+                "tools-used",
+                "worktree-state"
               ]
             }
           }
@@ -603,7 +717,27 @@
             }
           },
           "then": {
-            "$ref": "#/$defs/systemRow"
+            "allOf": [
+              {
+                "$ref": "#/$defs/systemRow"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "subtype": {
+                    "enum": [
+                      "api_error",
+                      "away_summary",
+                      "informational",
+                      "local_command",
+                      "scheduled_task_fire",
+                      "stop_hook_summary",
+                      "turn_duration"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         },
         {
@@ -743,7 +877,19 @@
                   "type": "object",
                   "properties": {
                     "row": {
-                      "$ref": "#/$defs/systemRow"
+                      "allOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "subtype": {
+                              "const": "compact_boundary"
+                            }
+                          }
+                        },
+                        {
+                          "$ref": "#/$defs/systemRow"
+                        }
+                      ]
                     },
                     "digest": false
                   }

@@ -16,6 +16,8 @@ export const STORE_VERSION = verified.version;
 /** The mark the reader gives a text the harness wrote in the user's voice: a compaction's summary, or any other. */
 export const COMPACT_SUMMARY_KIND = "compact_summary";
 export const META_KIND = "meta";
+/** The turn row kind of a notice (a system row beside the boundary), which the writer restores as read. */
+export const NOTICE_KIND = "notice";
 /** The exemplar kind of a sidechain's meta file. */
 export const SUBAGENT_META_KIND = "subagent-meta";
 
@@ -58,8 +60,14 @@ export const SESSION_FILE_SUFFIX = /\.jsonl(\.record)?$/;
 /** The row kinds that carry the transcript and link by `parentUuid`. */
 export const CHAIN_KINDS = ["user", "assistant", "system", "attachment"] as const;
 
-/** The row kinds the harness writes between chain rows: its request index, usage, and queue bookkeeping. */
+/**
+ * The row kinds the harness writes between chain rows: its request index, usage, and queue bookkeeping, and the
+ * session's own state (its titles and agent name, the cwd it moved to, its worktree, its PR, its permission mode,
+ * the file history behind a rewind), each carried as read.
+ */
 export const SIDE_KINDS = [
+  "agent-name",
+  "ai-title",
   "api-request",
   "api-request-shape",
   "api-request-blob",
@@ -67,14 +75,36 @@ export const SIDE_KINDS = [
   "atis-latch",
   "call-started",
   "cost-state",
+  "custom-title",
+  "file-history-delta",
+  "file-history-snapshot",
   "last-prompt",
   "mode",
+  "permission-mode",
+  "pr-link",
   "queue-operation",
+  "relocated",
   "tools-used",
+  "worktree-state",
 ] as const;
 
 /** The system row subtype that marks a compaction. */
 export const COMPACT_BOUNDARY = "compact_boundary";
+
+/**
+ * The system row subtypes beside the boundary: notices the harness shows beside the transcript, each a chain row.
+ * Four carry a `content` text (away_summary, informational, local_command, scheduled_task_fire), which goes to the
+ * model as the user's (a local command's output did); the other three carry none, as the schema holds them.
+ */
+export const NOTICE_SUBTYPES = [
+  "api_error",
+  "away_summary",
+  "informational",
+  "local_command",
+  "scheduled_task_fire",
+  "stop_hook_summary",
+  "turn_duration",
+] as const;
 
 // The link every chain row carries to the row before it.
 const CHAIN_LINKS: readonly ReferenceField[] = [{ path: "parentUuid", target: "row" }];
@@ -147,6 +177,16 @@ export const ROW_REFERENCES: Readonly<Record<ChainKind | SideKind, readonly Refe
   mode: [],
   "queue-operation": [],
   "tools-used": [],
+  "agent-name": [],
+  "ai-title": [],
+  "custom-title": [],
+  // The file history's `messageId` fields are carried as written: whether they name a row is unmeasured (GAPS).
+  "file-history-delta": [],
+  "file-history-snapshot": [],
+  "permission-mode": [],
+  "pr-link": [],
+  relocated: [],
+  "worktree-state": [],
 };
 
 /** A row kind that links by `parentUuid`. */
@@ -232,12 +272,28 @@ export interface CompactMetadata {
 }
 
 /** The compaction boundary: a new chain root whose `logicalParentUuid` points at the row it follows. */
-export interface SystemRow extends ChainFields {
+export interface BoundaryRow extends ChainFields {
   readonly type: "system";
   readonly subtype: typeof COMPACT_BOUNDARY;
   readonly content: string;
   readonly compactMetadata: CompactMetadata;
 }
+
+/** A system row subtype beside the boundary. */
+export type NoticeSubtype = (typeof NOTICE_SUBTYPES)[number];
+
+/**
+ * A notice in the chain: a hook summary, a turn's duration, an API error, a fired schedule, an away summary, a
+ * local command, or a note; its text, where it has one, stays in the row.
+ */
+export interface NoticeRow extends ChainFields {
+  readonly type: "system";
+  readonly subtype: NoticeSubtype;
+  readonly content?: string;
+}
+
+/** A system row: the compaction boundary, or a notice. */
+export type SystemRow = BoundaryRow | NoticeRow;
 
 /** Which message a rendered attachment joins: the user's, the system turn, or none when it is not sent. */
 export type RenderedRole = "user" | "system" | null;
