@@ -1,11 +1,14 @@
 // What read, write, and locate share: a session location, the store opened on a copy of the database file and its
-// WAL sidecars, the schema check that refuses another version's tables by name, and the model a row's JSON names.
+// WAL sidecars, the schema check that refuses tables other than the verified ones by name, and the model a row's
+// JSON names.
 
 import { copyFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { isPresent } from "../../../shared/fs.ts";
 import { tempRoot } from "../../../shared/temp.ts";
+import { verifiedAt } from "../../contract/records.ts";
 import {
   DATA_DIR,
   DATABASE_FILE,
@@ -72,23 +75,21 @@ export function parseLocation(path: string): SessionLocation {
 }
 
 /**
- * Refuse a store whose tables are not this plug-in's version.
+ * Refuse a store whose tables are not the ones this plug-in is verified at; the version its rows carry is no shape.
  *
- * @throws {Error} a table is missing or its columns differ, naming the version this plug-in reads
+ * @throws {Error} a table is missing or its columns differ, naming the version this plug-in is verified at
  */
 export function checkSchema(db: DatabaseSync): void {
   for (const table of Object.keys(TABLE_COLUMNS) as Table[]) {
     const expected: readonly string[] = TABLE_COLUMNS[table];
     const actual = columnsOf(db, table);
     if (actual.length === 0) {
-      throw new Error(
-        `OpenCode store has no table ${table}; this plug-in reads the ${OPENCODE_VERSION} store only`,
-      );
+      throw new Error(`OpenCode store has no table ${table}; ${verifiedAt(OPENCODE_VERSION)}`);
     }
 
-    if (actual.join(",") !== expected.join(",")) {
+    if (!isDeepStrictEqual(actual, expected)) {
       throw new Error(
-        `OpenCode table ${table} has columns [${actual.join(", ")}], not the ${OPENCODE_VERSION} set [${expected.join(", ")}]; this plug-in reads the ${OPENCODE_VERSION} store only`,
+        `OpenCode table ${table} has columns [${actual.join(", ")}], not the verified set [${expected.join(", ")}]; ${verifiedAt(OPENCODE_VERSION)}`,
       );
     }
   }
@@ -99,7 +100,7 @@ export function checkSchema(db: DatabaseSync): void {
  * seen and the live file is never locked. The copy is removed when the result is disposed, or at once when the
  * schema check refuses it.
  *
- * @throws {Error} the file is missing, or the schema is another version's
+ * @throws {Error} the file is missing, or its tables are not the verified ones
  */
 export function openStoreCopy(database: string): StoreCopy {
   if (!isPresent(database)) {

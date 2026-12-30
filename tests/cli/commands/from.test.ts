@@ -90,7 +90,13 @@ test("--out writes the file and prints its path; --tar writes an archive the rea
     "--tar",
   );
 
-  expect(plain).toEqual({ code: 0, stdout: `${out}\n`, stderr: "" });
+  // The suite's agent is stamped "0" and the example plug-in is verified at 1.0.0, so the one notice line is the
+  // whole of stderr.
+  expect(plain).toEqual({
+    code: 0,
+    stdout: `${out}\n`,
+    stderr: "verbatim: example session written by 0; this plug-in is verified at 1.0.0\n",
+  });
   expect(await readFile(out, "utf8")).toBe(await readFile(fx.atif("long"), "utf8"));
   expect(archived.code).toBe(0);
   expect(readAtifFile(tar).document.trajectories[0]?.steps.length).toBe(7);

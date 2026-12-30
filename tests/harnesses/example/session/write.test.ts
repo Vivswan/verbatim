@@ -45,6 +45,7 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
   expect(await read(written.paths[0] ?? "")).toEqual({
     trajectory: asWritten(document.trajectory),
     blobs,
+    writtenBy: [],
   });
   const stored = JSON.parse(readFileSync(written.paths[0] ?? "", "utf8"));
   expect(stored.home).toBe(target.home);

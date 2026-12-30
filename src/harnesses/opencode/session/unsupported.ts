@@ -35,7 +35,7 @@ import {
 } from "../../contract/paths.ts";
 import {
   allRefused,
-  checkMark,
+  checkHarnessMark,
   DERIVED_HEADER,
   EMPTY_EXTENSIONS,
   OTHER_NAMESPACE,
@@ -73,7 +73,6 @@ import {
   METRIC_COLUMNS,
   metricsAsRecorded,
   modelSpelling,
-  OPENCODE_VERSION,
   partIdentityOf,
   partPlacements,
   ROOT_WITH_PARENT,
@@ -236,14 +235,14 @@ const NATIVE_OBJECT = "a reasoning row's native replay data is an object (2.6.7)
 // and a call; the harness beside the record on a trajectory header; nothing anywhere else.
 const RECORD_ONLY = ["record"] as const;
 const HEADER_PAYLOAD = ["harness", "record"] as const;
-// The header payload's harness is the reader's record of the store that wrote the row, its name and this
-// plug-in's one version, which the writer sets again: a key past the two would vanish, and a record that is not
-// the reader's (a key missing, a value of another type or another word) has nothing to stand in.
+// The header payload's harness is the reader's record of the store that wrote the row, its name and the version
+// the session row says, which the writer sets again from the profile: a key past the two would vanish, and a
+// record that is not the reader's (a key missing, another name, a version that is no string) has nothing to stand in.
 const HARNESS_KEY_GOES =
   "the reader writes the harness as its name and version, which the writer sets from the profile; a key past them would vanish";
 const HARNESS_SHAPE =
   "the reader writes the harness as a record of its name and version; this value is no such record";
-const HARNESS_RECORD = `the reader writes the harness as {name: ${JSON.stringify(HARNESS_NAME)}, version: ${JSON.stringify(OPENCODE_VERSION)}}, the store that wrote the row; this record is another, and the writer gives the reader's back`;
+const HARNESS_RECORD = `the reader writes the harness as {name: ${JSON.stringify(HARNESS_NAME)}, version: <the session row's>}; another name, or a version that is no string, is no such record, and the reader gives the row's own back`;
 const NO_KEYS = [] as const;
 // The keys a reasoning row carries (2.6.7 AssistantReasoning).
 const REASONING_KEYS = ["type", "text", "native", "time"];
@@ -928,14 +927,13 @@ function knownStep(
 
 // The store names the harness itself and the version that wrote the row, and gives a session one directory, which
 // the placement decides.
-// The header payload's harness value: the reader's record of its name and version, both required and the
-// reader's own words, else the harness goes whole (the shared mark rule).
-const READER = { name: HARNESS_NAME, version: OPENCODE_VERSION };
+// The header payload's harness value: the reader's record of its name and the row's version, both required (the
+// shared harness mark rule), else the harness goes whole.
 const HARNESS_WORDS = { value: HARNESS_RECORD, shape: HARNESS_SHAPE, key: HARNESS_KEY_GOES };
 
 function knownHeader(out: Out, header: Trajectory, at: FieldKey[]): void {
   knownRecord(out, header, KNOWN.trajectory, at, HEADER_PAYLOAD);
-  checkMark(out, header, at, "harness", READER, HARNESS_WORDS);
+  checkHarnessMark(out, header, at, HARNESS_NAME, HARNESS_WORDS);
   knownRecord(out, header.agent, KNOWN.agent, [...at, "agent"]);
   knownModel(out, header.agent.model, [...at, "agent", "model"]);
   for (const [index, environment] of (header.environments ?? []).entries()) {

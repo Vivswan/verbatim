@@ -9,11 +9,12 @@ import { files, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
 import { mint, write } from "../session/write.ts";
-import { HARNESS_NAME } from "./records.ts";
+import { CODEX_VERSION, HARNESS_NAME } from "./records.ts";
 
 /** codex-cli, speaking the Responses dialect. */
 export const harness: Harness = {
   name: HARNESS_NAME,
+  verifiedVersion: CODEX_VERSION,
   dialect: "openai-responses",
   launch,
   session: { mint, pick, read: readSession, files, walk, write, exemplars },

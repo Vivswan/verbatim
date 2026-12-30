@@ -1,12 +1,24 @@
-// A store of another OpenCode version refuses by name instead of being read by guess: a missing table or a
-// column set that drifted would otherwise map rows to the wrong fields without a word.
+// A store whose tables are not the ones this plug-in is verified at refuses by name instead of being read by
+// guess: a missing table or a column set that drifted would otherwise map rows to the wrong fields without a
+// word. The version column of a session row is no shape: rows another OpenCode wrote read, and the version they
+// carry rides on the trajectory, named against the verified one and taken back by the writer's walk.
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { verbatimExtension } from "../../../../src/atif/document/records.ts";
+import { versionNotice } from "../../../../src/harnesses/contract/records.ts";
+import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { OPENCODE_VERSION } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { buildStore, fixture, type SchemaFixture } from "../harness/store.ts";
+import { walk } from "../../../../src/harnesses/opencode/session/unsupported.ts";
+import {
+  buildStore,
+  fixture,
+  fixtureDocument,
+  type RowsFixture,
+  type SchemaFixture,
+} from "../harness/store.ts";
 
 const CASES: readonly {
   readonly name: string;
@@ -31,18 +43,41 @@ const CASES: readonly {
 ];
 
 for (const { name, edit, says } of CASES) {
-  test(`${name} refuses and names the version this plug-in reads`, () => {
+  test(`${name} refuses and names the version this plug-in is verified at`, () => {
     const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-schema-"));
     try {
       const schema = fixture<SchemaFixture>("schema.json");
       buildStore(home, { ...schema, statements: schema.statements.map(edit) }, {});
       expect(() => locate(home)).toThrow(says);
-      expect(() => locate(home)).toThrow(OPENCODE_VERSION);
+      expect(() => locate(home)).toThrow(`this plug-in is verified at ${OPENCODE_VERSION}`);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
 }
+
+test("rows other versions wrote read, each trajectory carrying its row's, named once in the store's order, and walk clean", async () => {
+  const rows = fixture<RowsFixture>("session.json");
+  const document = await fixtureDocument({
+    ...rows,
+    session_v2: (rows.session_v2 ?? []).map((row) => ({
+      ...row,
+      version: row.parent_id === null ? "2.6.8" : "2.6.9",
+    })),
+  });
+  const headers = document.trajectory.trajectories.map(({ trajectory }) => trajectory);
+
+  expect(headers.map((header) => header.agent.version)).toEqual(["2.6.8", "2.6.9"]);
+  expect(headers.map((header) => verbatimExtension("trajectory", header)?.harness)).toEqual([
+    { name: "opencode", version: "2.6.8" },
+    { name: "opencode", version: "2.6.9" },
+  ]);
+  expect(document.writtenBy).toEqual(["2.6.8", "2.6.9"]);
+  expect(versionNotice(harness, document)).toBe(
+    "opencode session written by 2.6.8, 2.6.9; this plug-in is verified at 2.6.7",
+  );
+  expect(walk(document, { home: "/home/example", workspace: "/home/example/project" })).toEqual([]);
+});
 
 test("a home without a store refuses with the path it looked at", () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-schema-"));

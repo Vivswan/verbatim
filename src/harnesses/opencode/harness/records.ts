@@ -1,6 +1,7 @@
-// The OpenCode store at the one version this plug-in reads and writes: the three tables a session lives in, the
-// JSON each row's `data` column carries, and the file layout under a home. One shape per record; a store whose
-// tables differ is refused by name, never read by guess.
+// The OpenCode store as the version this plug-in is verified at writes it: the three tables a session lives in,
+// the JSON each row's `data` column carries, and the file layout under a home. One shape per record; a store
+// whose tables differ is refused by name, never read by guess, and one whose tables agree reads whatever version
+// its rows say.
 
 import { isDeepStrictEqual } from "node:util";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
@@ -31,7 +32,7 @@ import {
 /** The name this harness goes by in the registry and in the extension payloads. */
 export const HARNESS_NAME = "opencode";
 
-/** The OpenCode version whose store these shapes describe. */
+/** The OpenCode version these shapes were measured at; a store with these tables reads whatever version its rows say, and a refusal names this one. */
 export const OPENCODE_VERSION = "2.6.7";
 
 /** The provider entry the plug-in's config pins every model under; a trajectory naming no provider gets it. */
@@ -154,7 +155,7 @@ export const DATABASE_FILE = "opencode.db";
 /** The sidecar suffixes a WAL-mode database keeps beside the file; a live writer's rows sit in the first. */
 export const DATABASE_SIDECARS = ["-wal", "-shm"] as const;
 
-/** The columns of each table the plug-in touches, in the store's order; a table that differs is another version. */
+/** The columns of each table the plug-in touches, in the store's order; a table that differs is a shape not measured. */
 export const TABLE_COLUMNS = {
   migration: ["id", "time_completed"],
   project: [

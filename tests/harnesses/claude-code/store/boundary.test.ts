@@ -1,17 +1,28 @@
-// The store boundary: a row from another version, an unknown row kind, a result for no call, and a bad rendered
-// list are each refused by name, and the one session in a home is found with or without its id. A boundary that
-// let one of these through would surface as a wrong document far from its cause.
+// The store boundary: a session another Claude Code wrote reads and keeps that version, while an unknown row kind,
+// a row out of shape, a result for no call, and a bad rendered list are each refused by name with the row's version
+// beside the plug-in's, and the one session in a home is found with or without its id. A boundary that let one of
+// these through would surface as a wrong document far from its cause; one that refused by version alone turned
+// away every real session written before or after the pin.
 import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
+import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   files,
   locate,
   projectSlug,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { FULL_HOME, FULL_SESSION, SESSION_ID, withScratch } from "../harness/fixtures.ts";
+import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import { versionNotice } from "../../../../src/harnesses/contract/records.ts";
+import {
+  FULL_HOME,
+  FULL_SESSION,
+  SESSION_ID,
+  WORKSPACE,
+  withScratch,
+} from "../harness/fixtures.ts";
 
 const OTHER_ID = "33333333-3333-4333-8333-333333333333";
 
@@ -43,15 +54,69 @@ async function withSession(lines: readonly string[], body: (path: string) => voi
   });
 }
 
-test("a row from another store version is refused with both versions named", async () => {
+// A version stamp is not a shape: the rows of another version are held to the one row shape, and the version they
+// were written by rides on the trajectory and its mark, where `from` names it against the verified one and the
+// writer's walk takes it back as the rows' own.
+test("a session written by another version reads, carries that version, is named once, and walks clean", async () => {
   await withSession([row({ version: "2.1.300" })], (path) => {
-    expect(() => readSession(path)).toThrow(/version 2\.1\.300.*2\.1\.353/);
+    const document = readSession(path);
+    const header = document.trajectory.trajectories[0]?.trajectory;
+
+    expect(header?.agent.version).toBe("2.1.300");
+    expect(
+      header === undefined ? undefined : verbatimExtension("trajectory", header)?.harness,
+    ).toEqual({
+      name: "claude-code",
+      version: "2.1.300",
+    });
+    expect(document.writtenBy).toEqual(["2.1.300"]);
+    expect(versionNotice(harness, document)).toBe(
+      "claude-code session written by 2.1.300; this plug-in is verified at 2.1.353",
+    );
+    expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
   });
 });
 
-test("an unknown row kind is refused by name", async () => {
+// A session resumed by another binary holds rows of both: the trajectory carries its first row's version, and
+// the line names every other version the rows carry, so a later row's version is never silent.
+test("a session resumed by another version carries its first row's version and is named by the other", async () => {
+  const resumed = row({
+    uuid: "00000000-0000-4000-8000-000000000002",
+    parentUuid: "00000000-0000-4000-8000-000000000001",
+    version: "2.1.354",
+  });
+  await withSession([row({}), resumed], (path) => {
+    const document = readSession(path);
+
+    expect(document.trajectory.trajectories[0]?.trajectory.agent.version).toBe("2.1.353");
+    expect(document.writtenBy).toEqual(["2.1.353", "2.1.354"]);
+    expect(versionNotice(harness, document)).toBe(
+      "claude-code session written by 2.1.354; this plug-in is verified at 2.1.353",
+    );
+  });
+});
+
+test("a row whose type is no string still names the version it says it was written by", async () => {
+  await withSession([row({}), JSON.stringify({ type: 42, version: "2.1.300" })], (path) => {
+    expect(() => readSession(path)).toThrow(
+      /a line is not an object with a string type; written by 2\.1\.300; this plug-in is verified at 2\.1\.353$/,
+    );
+  });
+});
+
+test("a row of another version out of shape refuses naming the field, that version, and the verified one", async () => {
+  await withSession([row({ version: "2.1.300", message: "hello" })], (path) => {
+    expect(() => readSession(path)).toThrow(
+      /row type user lacks a valid message.*; written by 2\.1\.300; this plug-in is verified at 2\.1\.353$/,
+    );
+  });
+});
+
+test("an unknown row kind is refused by name, the verified version beside it", async () => {
   await withSession([row({}), JSON.stringify({ type: "mystery", sessionId: OTHER_ID })], (path) => {
-    expect(() => readSession(path)).toThrow(/unknown row type mystery/);
+    expect(() => readSession(path)).toThrow(
+      /unknown row type mystery; this plug-in is verified at 2\.1\.353$/,
+    );
   });
 });
 

@@ -9,7 +9,7 @@ import {
   writeAtif,
 } from "../../api/index.ts";
 import { EXIT_OK } from "../app/records.ts";
-import { action, type FlagsOf } from "../app/util.ts";
+import { action, type FlagsOf, notice } from "../app/util.ts";
 
 const ARCHIVE_SUFFIX = ".atif.tar.zst";
 
@@ -58,6 +58,7 @@ async function runFrom(text: string, flags: FlagsOf<typeof line>): Promise<numbe
     harness: parseHarnessRef(text),
     home: flags.home,
     id: flags.id,
+    notice,
   });
   emit(flags.out, flags.tar === true, document);
 

@@ -162,7 +162,7 @@ function metaExemplar(files: SessionFiles): JsonObject | undefined {
 /**
  * One blanked row per kind across the probe's session files, the first of each kind in file order.
  *
- * @throws {StoreError} a file is not of this store version
+ * @throws {StoreError} a row of a file is out of its kind's shape
  */
 export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   const exemplars = new Map<string, JsonObject>();
@@ -184,7 +184,7 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
  * lays a catalog it fetches from the network over the rows its binary carries, so a model the binary has no row
  * for (its model attachment naming no marketing name) got the no-row shape here and may get another live.
  *
- * @throws {StoreError} a file is not of this store version
+ * @throws {StoreError} a row of a file is out of its kind's shape
  */
 export async function catalogGaps(files: SessionFiles): Promise<readonly Gap[]> {
   const row = sessionRows(files).find(

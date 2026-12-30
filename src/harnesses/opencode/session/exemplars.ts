@@ -81,7 +81,7 @@ function schemaExemplar(db: DatabaseSync): JsonObject {
  *
  * @param files - what the probe's writer or resume left: the session id and the database file
  * @returns `schema`, `project`, `session`, one `message.<type>` per message kind found, one `part.<type>` per part kind found
- * @throws {Error} the store is missing, another version's, or has no such session
+ * @throws {Error} the store is missing, its tables are not the verified ones, or it has no such session
  */
 export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   const database = files.paths[0];

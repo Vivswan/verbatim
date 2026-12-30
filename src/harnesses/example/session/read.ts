@@ -77,9 +77,15 @@ function blobsOf(table: Readonly<Record<string, string>>, path: string): Blobs {
  */
 export function parseSessionFile(text: string, path: string): SessionFile {
   const { home, atif, blobs } = splitSessionFile(text, path);
+  const trajectory = storedTrajectory(parseAtifV2(atif).document);
+  // The store is the document itself, so the versions it was written by are its trajectories' agent versions.
+  const versions = trajectory.trajectories.flatMap(({ trajectory: header }) =>
+    header.agent.version === undefined ? [] : [header.agent.version],
+  );
   const document: SessionDocument = {
-    trajectory: storedTrajectory(parseAtifV2(atif).document),
+    trajectory,
     blobs: blobsOf(blobs, path),
+    writtenBy: [...new Set(versions)],
   };
 
   return { home, document };

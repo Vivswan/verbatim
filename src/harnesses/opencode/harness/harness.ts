@@ -9,11 +9,12 @@ import { files, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
 import { mint, write } from "../session/write.ts";
-import { HARNESS_NAME } from "./records.ts";
+import { HARNESS_NAME, OPENCODE_VERSION } from "./records.ts";
 
 /** OpenCode: Messages dialect, one SQLite store under the home, headless through `run` and `serve`. */
 export const harness: Harness = {
   name: HARNESS_NAME,
+  verifiedVersion: OPENCODE_VERSION,
   dialect: "anthropic",
   launch,
   session: { mint, pick, read: readSession, files, walk, write, exemplars },

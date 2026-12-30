@@ -48,6 +48,7 @@ import {
   UnsupportedFieldsError,
   underLimit,
   unlimited,
+  versionNotice,
   WriteAfterDropError,
   withDropped,
   writeLessRefused,
@@ -1777,4 +1778,19 @@ test("claimedPath names a tree file under the workspace, a home's file inside th
   expect(claimedPath(spelled, "/usr")).toBe("/bin/..");
   const slashed = { ...spelled, workspace: "/from/atif/" };
   expect(claimedPath(slashed, "/usr/CLAUDE.md")).toBe("/from/atif/CLAUDE.md");
+});
+
+// The line `from` prints is built here from what the store said: each version but the verified one, once, in the
+// store's own order (never sorted), and nothing when the store said no other or stamps none.
+test("versionNotice names each other version in the store's order, and is silent with none", () => {
+  const trajectory = twoTrajectories();
+  const plugin = (verifiedVersion: string) => ({ ...example, verifiedVersion });
+
+  expect(
+    versionNotice(plugin("2"), { trajectory, blobs: new Map(), writtenBy: ["3", "2", "1"] }),
+  ).toBe("example session written by 3, 1; this plug-in is verified at 2");
+  expect(
+    versionNotice(plugin("1"), { trajectory, blobs: new Map(), writtenBy: ["1"] }),
+  ).toBeUndefined();
+  expect(versionNotice(plugin("1"), { trajectory, blobs: new Map() })).toBeUndefined();
 });

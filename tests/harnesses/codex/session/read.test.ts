@@ -1,13 +1,15 @@
 // What the Codex reader would lose silently: a harness-written block read as the person's words, a tool's
 // output or failure detached from its call, a second response folded into the first step, an image's bytes
 // left inline instead of in the blobs, a reasoning item dropped, usage left off the step, a context line missing
-// from the extension, or a rollout of another version or shape read as this version's instead of refused by name.
+// from the extension, a rollout refused for its version alone, or a line out of shape read as if it fit instead of
+// refused by name.
 import { expect, test } from "bun:test";
 import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { MediaPart, Step, TextPart } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   ActionExtension,
   CompactionExtension,
@@ -17,8 +19,9 @@ import type {
   TurnContextLine,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { walk } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { type SessionDocument, versionNotice } from "../../../../src/harnesses/contract/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { PROFILE, WORKSPACE } from "../harness/fixtures.ts";
 
@@ -503,14 +506,9 @@ const REFUSALS: readonly {
     why: "a second session_meta line",
   },
   {
-    name: "a rollout of another codex-cli version",
-    lines: [META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.180.0"')],
-    why: "written by codex-cli 0.180.0",
-  },
-  {
     name: "a session_meta without a version",
     lines: [META_LINE.replace(',"cli_version":"0.179.0"', "")],
-    why: "session_meta has no cli_version",
+    why: 'payload lacks "cli_version"',
   },
   {
     name: "a model provenance without its model name, which Codex's variant requires",
@@ -525,12 +523,12 @@ const REFUSALS: readonly {
   {
     name: "a provenance of a type Codex does not write, the shape the binary refuses the file for",
     lines: [metaWithProvenance({ type: "default" })],
-    why: 'payload.base_instructions.provenance has a type this version does not write: "default"',
+    why: 'payload.base_instructions.provenance has a type this plug-in has no shape for: "default"',
   },
   {
-    name: "a line type this version does not write",
+    name: "a line type this plug-in has no shape for",
     lines: [META_LINE, '{"timestamp":"t","ordinal":1,"type":"window_closed","payload":{}}'],
-    why: 'the line has a type this version does not write: "window_closed"',
+    why: 'the line has a type this plug-in has no shape for: "window_closed"',
   },
   {
     name: "a compaction whose kept history holds an item of an unknown kind",
@@ -538,15 +536,15 @@ const REFUSALS: readonly {
       META_LINE,
       '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"m","window_id":"w","window_number":1,"replacement_history":[{"type":"web_search_call"}]}}',
     ],
-    why: 'payload.replacement_history.0 has a type this version does not write: "web_search_call"',
+    why: 'payload.replacement_history.0 has a type this plug-in has no shape for: "web_search_call"',
   },
   {
-    name: "an item type this version does not write",
+    name: "an item type this plug-in has no shape for",
     lines: [
       META_LINE,
       USER_LINE.replace('"type":"message","role":"user"', '"type":"web_search_call"'),
     ],
-    why: 'payload has a type this version does not write: "web_search_call"',
+    why: 'payload has a type this plug-in has no shape for: "web_search_call"',
   },
   {
     name: "a message whose content is not a list",
@@ -623,12 +621,12 @@ const REFUSALS: readonly {
     why: 'payload lacks "thread_id"',
   },
   {
-    name: "another version's rollout, named before anything past its header is read",
+    name: "another version's line out of shape, that version and the verified one named",
     lines: [
       META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.180.0"'),
       USER_LINE.replace('"type":"message","role":"user"', '"type":"web_search_call"'),
     ],
-    why: "written by codex-cli 0.180.0",
+    why: 'payload has a type this plug-in has no shape for: "web_search_call"; written by 0.180.0; this plug-in is verified at 0.179.0',
   },
   {
     name: "a turn context without a model",
@@ -712,11 +710,11 @@ async function readFixture(name: string) {
   };
 }
 
-test.each(REFUSALS)("refuses $name and names the version it knows", async ({ lines, why }) => {
+test.each(REFUSALS)("refuses $name and names the verified version", async ({ lines, why }) => {
   const message = await refusalOf(lines);
 
   expect(message).toContain(why);
-  expect(message).toContain("codex-cli 0.179.0");
+  expect(message).toContain("this plug-in is verified at 0.179.0");
 });
 
 // The pinned serializer writes a response_item line without `metadata` when the harness has none (rollout_payload.rs
@@ -797,4 +795,60 @@ test("metadata on a line other than a response item is no line this version writ
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// A version stamp is not a shape: a rollout another codex-cli wrote reads, its lines held to the one line shapes,
+// and the version it was written by rides on the trajectory, where `from` names it against the verified one.
+test("a rollout written by another version reads, carries that version, and is named once", async () => {
+  const [head, ...rest] = readFileSync(join(FIXTURES, "text-turn.jsonl"), "utf8")
+    .trim()
+    .split("\n");
+  const document = await readLines([
+    (head ?? "").replace('"cli_version":"0.179.0"', '"cli_version":"0.180.0"'),
+    ...rest,
+  ]);
+  const header = document.trajectory.trajectories[0]?.trajectory;
+  const data = document.trajectory.extensions[0]?.extension.data as unknown as TrajectoryExtension;
+
+  expect(header?.agent.version).toBe("0.180.0");
+  expect(data.harness).toEqual({ name: "codex", version: "0.180.0" });
+  expect(document.writtenBy).toEqual(["0.180.0"]);
+  expect(versionNotice(harness, document)).toBe(
+    "codex session written by 0.180.0; this plug-in is verified at 0.179.0",
+  );
+  expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
+});
+
+test("a header out of shape names its own version, and a second header its own", async () => {
+  const noCwd = META_LINE.replace('"cwd":"/home/example/project",', "").replace(
+    '"cli_version":"0.179.0"',
+    '"cli_version":"0.180.0"',
+  );
+  const second = META_LINE.replace('"cli_version":"0.179.0"', '"cli_version":"0.181.0"').replace(
+    '"ordinal":0',
+    '"ordinal":1',
+  );
+
+  expect(await refusalOf([noCwd])).toContain(
+    'payload lacks "cwd"; written by 0.180.0; this plug-in is verified at 0.179.0',
+  );
+  expect(await refusalOf([META_LINE, second])).toContain(
+    "a second session_meta line; written by 0.181.0; this plug-in is verified at 0.179.0",
+  );
+  expect(
+    await refusalOf([META_LINE, second.replace('"cwd":"/home/example/project",', "")]),
+  ).toContain('payload lacks "cwd"; written by 0.181.0; this plug-in is verified at 0.179.0');
+  expect(
+    await refusalOf([
+      META_LINE.replace('"type":"session_meta"', '"type":42').replace(
+        '"cli_version":"0.179.0"',
+        '"cli_version":"0.180.0"',
+      ),
+    ]),
+  ).toContain(
+    "the first line is not session_meta; written by 0.180.0; this plug-in is verified at 0.179.0",
+  );
+  expect(await refusalOf([META_LINE, second.replace(',"cli_version":"0.181.0"', "")])).toContain(
+    'payload lacks "cli_version"; this plug-in is verified at 0.179.0',
+  );
 });

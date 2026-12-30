@@ -91,7 +91,7 @@ function blankedTrajectory(metadata: TrajectoryMetadata): JsonObject {
  * The exemplars of a probe conversation: the first step of each kind, and the trajectory metadata, identity
  * blanked.
  *
- * @throws {Error} the conversation is not a store of the version this plug-in reads
+ * @throws {Error} the conversation is not a store with the tables this plug-in is verified at
  */
 export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   const [path] = files.paths;

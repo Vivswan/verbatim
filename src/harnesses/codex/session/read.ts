@@ -327,10 +327,15 @@ function attachOutput(
   line: ResponseItemLine,
   item: OutputItem,
   blobs: Map<Sha256Urn, Uint8Array>,
+  writtenBy: string,
 ): void {
   const call = open?.actions.find((candidate) => candidate.action.action_id === item.call_id);
   if (open === undefined || call === undefined) {
-    throw refusal(where, `an output for call "${item.call_id}", which no open response made`);
+    throw refusal(
+      where,
+      `an output for call "${item.call_id}", which no open response made`,
+      writtenBy,
+    );
   }
 
   call.action.output = outputParts(item.output, blobs);
@@ -347,12 +352,14 @@ class Walk {
   readonly blobs = new Map<Sha256Urn, Uint8Array>();
   readonly #path: string;
   readonly #baseText: string | undefined;
+  readonly #writtenBy: string;
   #lineNumber = 1;
   #open: OpenStep | undefined;
 
   constructor(rollout: Rollout) {
     this.#path = rollout.path;
     this.#baseText = rollout.meta.payload.base_instructions?.text;
+    this.#writtenBy = rollout.meta.payload.cli_version;
   }
 
   close(): void {
@@ -375,7 +382,14 @@ class Walk {
 
     const item = line.payload;
     if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
-      attachOutput(`${this.#path}:${this.#lineNumber}`, this.#open, line, item, this.blobs);
+      attachOutput(
+        `${this.#path}:${this.#lineNumber}`,
+        this.#open,
+        line,
+        item,
+        this.blobs,
+        this.#writtenBy,
+      );
     } else if (item.type === "message" && item.role !== "assistant") {
       this.close();
       this.steps.push(messageStep(line, item, this.#baseText, this.blobs));
@@ -426,7 +440,7 @@ class Walk {
  * Read a rollout file into a session document: one session, one trajectory, one extension record, and the bytes
  * of every image the rollout carried inline, by digest.
  *
- * @throws {Error} the file cannot be read, or a line is not a rollout line this version writes
+ * @throws {Error} the file cannot be read, or a line is not one the verified codex-cli writes, in that line's shape
  */
 export async function read(path: string): Promise<SessionDocument> {
   const rollout = await readRollout(path);
@@ -479,13 +493,13 @@ export async function read(path: string): Promise<SessionDocument> {
     ],
   };
 
-  return { trajectory: document, blobs: walk.blobs as Blobs };
+  return { trajectory: document, blobs: walk.blobs as Blobs, writtenBy: [meta.cli_version] };
 }
 
 /**
  * The thread under `home` with `id` as one document, or nothing when the home holds no rollout for it yet.
  *
- * @throws {Error} the sessions directory cannot be read, or the rollout is not one this version writes
+ * @throws {Error} the sessions directory cannot be read, or a line of the rollout is out of its shape
  */
 export async function readSession(home: string, id: string): Promise<SessionDocument | undefined> {
   const [path] = files(home, id);

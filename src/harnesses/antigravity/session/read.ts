@@ -25,9 +25,11 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
+import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, parsedObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
+import { verifiedAt } from "../../contract/records.ts";
 import type {
   Conversation,
   ConversationHeader,
@@ -44,6 +46,7 @@ import {
   STEP_STATUS,
   STEP_TYPE,
   STORE_VERSION,
+  type TrajectoryMetadata,
 } from "../harness/records.ts";
 import { readConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
@@ -65,11 +68,25 @@ function recordOf(step: StoredStep): Extensions {
   return { [VERBATIM_EXTENSION_NAMESPACE]: { record: step as unknown as JsonObject } };
 }
 
-function timesOf(payload: StepPayload): Timed {
+// The conversation's own start, its field named where the timestamp is outside its second.
+function startOf(created_at: NonNullable<TrajectoryMetadata["created_at"]>): string {
+  try {
+    return timestampToIso(created_at);
+  } catch (error) {
+    throw new Error(`the trajectory metadata's created_at: ${messageOf(error)}`, { cause: error });
+  }
+}
+
+// A timestamp outside its second refuses naming the step it sits on; the conversion's clause adds the version.
+function timesOf(step: StoredStep): Timed {
   const timed: Mutable<Timed> = {};
-  const { created_at, completed_at } = payload.metadata ?? {};
-  if (created_at !== undefined) timed.start_time = timestampToIso(created_at);
-  if (completed_at !== undefined) timed.end_time = timestampToIso(completed_at);
+  const { created_at, completed_at } = step.payload.metadata ?? {};
+  try {
+    if (created_at !== undefined) timed.start_time = timestampToIso(created_at);
+    if (completed_at !== undefined) timed.end_time = timestampToIso(completed_at);
+  } catch (error) {
+    throw new Error(`step ${step.columns.idx}: ${messageOf(error)}`, { cause: error });
+  }
 
   return timed;
 }
@@ -101,7 +118,7 @@ function actionOf(call: StoredToolCall, result: StoredStep | undefined): Action 
   if (parsed !== undefined) action.arguments = parsed;
   if (result === undefined) return action;
 
-  const answered: Mutable<Action> = { ...action, ...timesOf(result.payload) };
+  const answered: Mutable<Action> = { ...action, ...timesOf(result) };
   // proto3 drops an empty string, so an answered call's empty output is a result with no text.
   const outcome = result.payload.generic?.result;
   if (outcome !== undefined) answered.output = [textPart(outcome.result ?? "")];
@@ -158,7 +175,7 @@ function modelFields(step: StoredStep): Pick<Step, "model" | "metrics"> {
 // What every stored step gives its ATIF step besides its body: times, model and usage, the step's own error, and
 // its record.
 function envelopeOf(step: StoredStep, source: StepSource): Mutable<Step> {
-  const atif: Mutable<Step> = { source, ...timesOf(step.payload), ...modelFields(step) };
+  const atif: Mutable<Step> = { source, ...timesOf(step), ...modelFields(step) };
   if (step.payload.type !== STEP_TYPE.errorMessage && step.payload.type !== STEP_TYPE.generic) {
     const error = errorInfo(step.payload);
     if (error !== undefined) atif.error = error;
@@ -359,7 +376,7 @@ export function trajectoryHeader(conversation: ConversationHeader, path: string)
   const workspace = metadata.workspace_uris?.[0];
   const environments = workspace === undefined ? [] : [{ cwd: workspaceOf(workspace, path) }];
   const start =
-    metadata.created_at === undefined ? {} : { start_time: timestampToIso(metadata.created_at) };
+    metadata.created_at === undefined ? {} : { start_time: startOf(metadata.created_at) };
 
   return {
     agent: { name: HARNESS_NAME, version: STORE_VERSION },
@@ -384,15 +401,25 @@ function trajectoryOf(conversation: Conversation, path: string): TrajectoryWithS
   };
 }
 
+// A decoded value the conversion cannot take (a timestamp outside its second, named by its step or field; a
+// workspace that is no file URL, named by the database) refuses at the conversion with the verified version.
+function convertedTrajectory(conversation: Conversation, path: string): TrajectoryWithSteps {
+  try {
+    return trajectoryOf(conversation, path);
+  } catch (error) {
+    throw new Error(`${messageOf(error)}; ${verifiedAt(STORE_VERSION)}`, { cause: error });
+  }
+}
+
 /**
  * Read one conversation database into an ATIF document: one session, named by the conversation id, holding one
  * trajectory, named by agy's trajectory id. agy's store holds no media bytes, so the blobs are empty.
  *
- * @throws {Error} the file is not a conversation store of the version this plug-in reads
+ * @throws {Error} the file is not a conversation store with the tables this plug-in is verified at
  */
 export async function readTrajectory(path: string): Promise<SessionDocument> {
   const conversation = readConversation(path);
-  const trajectory = trajectoryOf(conversation, path);
+  const trajectory = convertedTrajectory(conversation, path);
   const document: AtifTrajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
     // The session record declares nothing the file derives (its times and rollup), and the store has no field
@@ -408,8 +435,8 @@ export async function readTrajectory(path: string): Promise<SessionDocument> {
 /**
  * The conversation under `home` with `id` as one document, or nothing when its database is not written yet.
  *
- * @throws {Error} the id is not one plain path segment, or the database is not a store of the version this
- *   plug-in reads
+ * @throws {Error} the id is not one plain path segment, or the database is not a store with the tables this
+ *   plug-in is verified at
  */
 export async function readSession(home: string, id: string): Promise<SessionDocument | undefined> {
   const path = locate(home, id);

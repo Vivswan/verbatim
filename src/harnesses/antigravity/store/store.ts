@@ -1,13 +1,15 @@
 // The SQLite side of the conversation store: the tables agy 1.6.5 creates (unchanged since 1.6.4), a conversation read whole from one
 // database, side tables included, and one written as one. The tables are compared with that DDL before a row is read, so a database
-// from another agy refuses and names the version this plug-in knows; a payload whose type or status disagrees
-// with its row's columns refuses too, since the two are written together and differ only in a store this code
-// does not understand.
+// whose tables differ refuses and names the version this plug-in is verified at, while the user_version stamp is
+// read past, since a stamp is no shape; a payload whose type or status disagrees with its row's columns refuses
+// too, since the two are written together and differ only in a store this code does not understand.
 
 import { closeSync, openSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Mutable } from "../../../atif/document/util.ts";
+import { messageOf } from "../../../shared/error.ts";
+import { verifiedAt } from "../../contract/records.ts";
 import type {
   Conversation,
   SideRow,
@@ -77,7 +79,17 @@ function stepStatusNumber(name: string): number {
 }
 
 function refuse(path: string, detail: string): never {
-  throw new Error(`${path}: ${detail}; this plug-in reads the store of agy ${STORE_VERSION}`);
+  throw new Error(`${path}: ${detail}; ${verifiedAt(STORE_VERSION)}`);
+}
+
+// A blob the recovered `.proto` cannot decode, or an enum number it has no name for, is a shape this plug-in has
+// not measured, refused as one.
+function decoded<T>(path: string, what: string, read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    return refuse(path, `${what} cannot be read: ${messageOf(error)}`);
+  }
 }
 
 function checkSchema(db: DatabaseSync, path: string): void {
@@ -86,13 +98,8 @@ function checkSchema(db: DatabaseSync, path: string): void {
     .all() as { readonly sql: string }[];
   const found = rows.map((row) => row.sql);
   const expected = [...TABLES].sort();
-  if (JSON.stringify(found) !== JSON.stringify(expected)) {
+  if (!isDeepStrictEqual(found, expected)) {
     refuse(path, `the tables are not the ones agy ${STORE_VERSION} creates`);
-  }
-
-  const version = db.prepare("PRAGMA user_version").get() as { readonly user_version: number };
-  if (version.user_version !== USER_VERSION) {
-    refuse(path, `user_version is ${version.user_version}, not ${USER_VERSION}`);
   }
 }
 
@@ -119,19 +126,26 @@ function disagreement(row: RawStepRow, payload: StepPayload): string | undefined
 function decodeStep(row: RawStepRow, path: string): StoredStep {
   if (row.step_payload === null) refuse(path, `step ${row.idx}: the payload column is NULL`);
 
-  const decoded = STEP.decode(row.step_payload);
-  const { type, status } = decoded;
+  const bytes = row.step_payload;
+  const step = decoded(path, `step ${row.idx}'s payload`, () => STEP.decode(bytes));
+  const { type, status } = step;
   if (type === undefined || status === undefined) {
     refuse(path, `step ${row.idx}: payload names no type or status (the unspecified value)`);
   }
 
-  const payload: StepPayload = { ...decoded, type, status };
-  const column = row.metadata === null ? undefined : STEP_METADATA.decode(row.metadata);
+  const payload: StepPayload = { ...step, type, status };
+  const metadata = row.metadata;
+  const column =
+    metadata === null
+      ? undefined
+      : decoded(path, `step ${row.idx}'s metadata column`, () => STEP_METADATA.decode(metadata));
   if (!isDeepStrictEqual(column, payload.metadata)) {
     refuse(path, `step ${row.idx}: the metadata column disagrees with the payload's metadata`);
   }
 
-  const problem = disagreement(row, payload);
+  const problem = decoded(path, `step ${row.idx}'s type and status`, () =>
+    disagreement(row, payload),
+  );
   if (problem !== undefined) refuse(path, `step ${row.idx}: payload ${problem}`);
 
   const blobs = BLOB_COLUMNS.flatMap((name) => {
@@ -235,7 +249,7 @@ function insertAll(db: DatabaseSync, conversation: Conversation): void {
 /**
  * Read one conversation database whole.
  *
- * @throws {Error} the file is not a conversation store of the version this plug-in reads
+ * @throws {Error} the file is not a conversation store with the tables this plug-in is verified at
  */
 export function readConversation(path: string): Conversation {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -252,9 +266,11 @@ export function readConversation(path: string): Conversation {
 
     const rows = db.prepare("SELECT * FROM steps ORDER BY idx").all() as unknown as RawStepRow[];
 
+    const data = blob.data;
+
     return {
       trajectory,
-      metadata: TRAJECTORY_METADATA.decode(blob.data),
+      metadata: decoded(path, "the trajectory metadata", () => TRAJECTORY_METADATA.decode(data)),
       tables: readSideTables(db),
       steps: rows.map((row) => decodeStep(row, path)),
     };

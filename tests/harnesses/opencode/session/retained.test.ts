@@ -846,14 +846,14 @@ test("a key inside the header's harness goes by its path, and a harness that is 
     });
   });
   expect(onePass(withHarness("bad"), "harness no record").paths).toEqual([`${namespace}.harness`]);
-  // A record that is not the reader's goes whole: a key missing, a value of another type, or another word, since
-  // a key dropped alone would leave a record the reader never writes.
+  // A record that is not the reader's goes whole: a key missing, a value of another type, or another name, since
+  // a key dropped alone would leave a record the reader never writes; another version string is the row's own.
   const others: JsonValue[] = [
     {},
     { name: "opencode" },
     { name: { extra: 1 }, version: "2.6.7" },
     { name: "opencode", version: 2 },
-    { name: "opencode", version: "2.6.6" },
+    { name: "other", version: "2.6.7" },
   ];
   for (const harness of others) {
     expect(onePass(withHarness(harness), JSON.stringify(harness)).paths).toEqual([

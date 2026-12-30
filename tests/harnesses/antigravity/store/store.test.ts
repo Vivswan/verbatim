@@ -1,7 +1,9 @@
 // The store refuses what it does not understand instead of reading garbage: another program's SQLite file, a
-// database from an agy whose schema differs, and a row whose columns disagree with its payload. Without these a
-// foreign file would decode into an empty or wrong trajectory with no error. The column numbers are the SQLite
-// side of the contract, pinned against the values two independent recoveries of agy's store agree on.
+// database from an agy whose tables differ, and a row whose columns disagree with its payload, each naming the
+// version this plug-in is verified at; a database whose tables agree reads whatever its user_version stamp says,
+// since the stamp is no shape. Without these a foreign file would decode into an empty or wrong trajectory with no
+// error. The column numbers are the SQLite side of the contract, pinned against the values two independent
+// recoveries of agy's store agree on.
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -53,21 +55,47 @@ test("the step_type and status columns carry the numbers agy's store uses for ea
   });
 });
 
-test("a SQLite file with other tables refuses and names the agy version this plug-in reads", async () => {
+test("a SQLite file with other tables refuses and names the version this plug-in is verified at", async () => {
   await withScratch((dir) => {
     const path = join(dir, "other.db");
     alter(path, "CREATE TABLE notes (id integer primary key, body text)");
 
-    expect(() => readConversation(path)).toThrow("agy 1.6.5");
+    expect(() => readConversation(path)).toThrow(
+      "the tables are not the ones agy 1.6.5 creates; this plug-in is verified at 1.6.5",
+    );
   });
 });
 
-test("a conversation with another user_version refuses", async () => {
+test("a payload the recovered proto cannot decode refuses naming the step and the verified version", async () => {
+  await withScratch((dir) => {
+    const path = fixtureDb(dir);
+    alter(path, "UPDATE steps SET step_payload = X'80' WHERE idx = 0");
+
+    expect(() => readConversation(path)).toThrow(
+      /step 0's payload cannot be read: .*; this plug-in is verified at 1\.6\.5$/,
+    );
+  });
+});
+
+// protobufjs keeps an enum number it has no name for as the number, so the payload decodes and the name lookup
+// is where an unmeasured step type shows.
+test("a step type number the proto has no name for refuses naming the step and the verified version", async () => {
+  await withScratch((dir) => {
+    const path = fixtureDb(dir);
+    alter(path, "UPDATE steps SET step_payload = X'08804e2003', metadata = NULL WHERE idx = 0");
+
+    expect(() => readConversation(path)).toThrow(
+      /step 0's type and status cannot be read: .*9984.*; this plug-in is verified at 1\.6\.5$/,
+    );
+  });
+});
+
+test("a conversation under another user_version stamp reads as the conversation it was built from", async () => {
   await withScratch((dir) => {
     const path = fixtureDb(dir);
     alter(path, "PRAGMA user_version = 2");
 
-    expect(() => readConversation(path)).toThrow("user_version is 2");
+    expect(readConversation(path)).toEqual(readFixture(CONVERSATION));
   });
 });
 

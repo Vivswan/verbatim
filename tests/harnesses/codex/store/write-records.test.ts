@@ -164,9 +164,9 @@ test("a retained rollout name on a leap second or an impossible day is refused b
 
 // The writer reads a retained record through the schema of what the reader wrote, so one not of it is refused
 // whole with the schema's first fault (the root's rollout record, a step's, an action's, a part's): a line or
-// item out of shape, a value JSON gives back changed, an item of a kind the step's kind does not keep, another
-// CLI version; a kept item id or response id another holder of the document carries goes by its path, since
-// the rollout indexes by them. Each reduced document writes and reads back.
+// item out of shape, a value JSON gives back changed, an item of a kind the step's kind does not keep; a kept
+// item id or response id another holder of the document carries goes by its path, since the rollout indexes by
+// them. Each reduced document writes and reads back.
 test("a retained record not of the reader's shape is refused whole, and a repeated item id or response id by its path", async () => {
   const document = await read(join(FIXTURES, "tool-calls.jsonl"));
   const id = rootTrajectory(document.trajectory).trajectory_id;
@@ -324,18 +324,6 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
         ...r,
         lines: lines.map((line, j) => (j === lastLine ? { ...line, type: "response_item" } : line)),
       })),
-      [record],
-    ],
-    [
-      "another CLI version",
-      withRollout((r) => {
-        const meta = r.meta as JsonObject;
-
-        return {
-          ...r,
-          meta: { ...meta, payload: { ...(meta.payload as JsonObject), cli_version: "0.1.0" } },
-        };
-      }),
       [record],
     ],
     ["file no text", withRollout((r) => ({ ...r, file: 1 })), [record]],

@@ -67,6 +67,8 @@ const HEADER_EXTENSION = "no store writes an extension on the document header";
 const DOCUMENT_RECORD = "an extension record the store does not read";
 const SECOND_SESSION = "a second session record; a store holds one session, the first record's";
 const SESSION_FIELD = "a session record's field the writer carries nowhere in the store";
+const HARNESS_MARK = "harness";
+const HARNESS_MARK_KEYS = ["name", "version"];
 
 /**
  * The header fields the ATIF layer derives on every written file and every read root (the end from the steps,
@@ -382,6 +384,9 @@ export interface Launch {
 export interface SessionDocument {
   readonly trajectory: AtifTrajectory;
   readonly blobs: Blobs;
+
+  /** The versions the store says its rows were written by, each once in the order first seen; none, or absent, for a store that stamps none. */
+  readonly writtenBy?: readonly string[];
 }
 
 /**
@@ -429,9 +434,13 @@ export interface SessionStore {
   unverified?(files: SessionFiles): Promise<readonly Gap[]>;
 }
 
-/** One harness plug-in; `name` is the CLI's name for it and its folder under `src/harnesses/`. */
+/**
+ * One harness plug-in; `name` is the CLI's name for it and its folder under `src/harnesses/`, `verifiedVersion` the
+ * harness version its shapes were measured at, which a session it reads need not match.
+ */
 export interface Harness {
   readonly name: string;
+  readonly verifiedVersion: string;
   readonly dialect: DialectName;
   readonly launch: Launch;
   readonly session: SessionStore;
@@ -538,6 +547,28 @@ export function installedVersion(ref: HarnessRef, installed: Binary | undefined)
   }
 
   return installed.version;
+}
+
+/**
+ * The clause a store's refusal and the version notice end with: the version the store says the rows were written
+ * by, where it says one, and the version the plug-in is verified at, always: `written by 1.2.0; this plug-in is
+ * verified at 1.3.0`.
+ */
+export function verifiedAt(verified: string, writtenBy?: string): string {
+  const clause = `this plug-in is verified at ${verified}`;
+
+  return writtenBy === undefined ? clause : `written by ${writtenBy}; ${clause}`;
+}
+
+/**
+ * The one line naming the versions a read session's store says but the plug-in's verified one, in the store's
+ * order, or nothing when it says no other: `<name> session written by 1.2.0; this plug-in is verified at 1.3.0`.
+ */
+export function versionNotice(plugin: Harness, document: SessionDocument): string | undefined {
+  const others = (document.writtenBy ?? []).filter((version) => version !== plugin.verifiedVersion);
+  if (others.length === 0) return undefined;
+
+  return `${plugin.name} session ${verifiedAt(plugin.verifiedVersion, others.join(", "))}`;
 }
 
 function wholeTokens(tokens: number): TokensBeforeCompact {
@@ -702,6 +733,32 @@ export interface MarkWords {
   readonly key: string;
 }
 
+/** A mark's value as a record, with its path; nothing where the owner carries no such mark, or where the value is no record, which is refused whole. */
+interface MarkValue {
+  readonly value: JsonObject;
+  readonly here: readonly FieldKey[];
+}
+
+function markValue(
+  out: UnsupportedField[],
+  owner: NamespaceOwner,
+  at: readonly FieldKey[],
+  name: string,
+  words: MarkWords,
+): MarkValue | undefined {
+  const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
+  if (!isJsonObject(payload) || !Object.hasOwn(payload, name)) return undefined;
+
+  const value = payload[name];
+  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, name];
+  if (!isJsonObject(value)) {
+    refuseField(out, here, words.shape ?? words.value);
+    return undefined;
+  }
+
+  return { value, here };
+}
+
 /**
  * A mark under verbatim's namespace that the reader writes with a value of its own (a header's harness, a block's
  * injected kind): the reader gives its own back either way, so a value naming the reader's keys with a key beside
@@ -715,20 +772,36 @@ export function checkMark(
   own: JsonObject,
   words: MarkWords,
 ): void {
-  const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
-  if (!isJsonObject(payload) || !Object.hasOwn(payload, name)) return;
+  const mark = markValue(out, owner, at, name, words);
+  if (mark === undefined) return;
 
-  const value = payload[name];
-  const here = [...at, "extensions", VERBATIM_EXTENSION_NAMESPACE, name];
-  if (!isJsonObject(value)) {
-    refuseField(out, here, words.shape ?? words.value);
+  if (Object.keys(own).some((key) => !isDeepStrictEqual(mark.value[key], own[key]))) {
+    refuseField(out, mark.here, words.value);
     return;
   }
-  if (Object.keys(own).some((key) => !isDeepStrictEqual(value[key], own[key]))) {
-    refuseField(out, here, words.value);
+  refuseKeys(out, mark.value, Object.keys(own), mark.here, words.key);
+}
+
+/**
+ * The header's harness mark as a reader whose store stamps its rows writes it: the plug-in's name and the version
+ * the rows say, any string. Another name, or no version string, is no reader's record and goes whole; a key beside
+ * the two goes by its path.
+ */
+export function checkHarnessMark(
+  out: UnsupportedField[],
+  owner: NamespaceOwner,
+  at: readonly FieldKey[],
+  name: string,
+  words: MarkWords,
+): void {
+  const mark = markValue(out, owner, at, HARNESS_MARK, words);
+  if (mark === undefined) return;
+
+  if (mark.value.name !== name || typeof mark.value.version !== "string") {
+    refuseField(out, mark.here, words.value);
     return;
   }
-  refuseKeys(out, value, Object.keys(own), here, words.key);
+  refuseKeys(out, mark.value, HARNESS_MARK_KEYS, mark.here, words.key);
 }
 
 /**

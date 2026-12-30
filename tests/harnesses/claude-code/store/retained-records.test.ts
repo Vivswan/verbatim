@@ -17,7 +17,6 @@ import {
   type Refusal,
   recordOf,
   recordPath,
-  STORE_VERSION,
   wholeRecord,
   withAction,
   withEntry,
@@ -208,12 +207,6 @@ const RECORD_CASES: RecordCase[] = [
     owner: PERSON,
     change: (record) => withRow(record, (row) => ({ ...row, type: "note" })),
     fault: `entries[0].row.type: must be one of ${ROW_KINDS}`,
-  },
-  {
-    name: "a row of another store version",
-    owner: PERSON,
-    change: (record) => withRow(record, (row) => ({ ...row, version: "1.0.0" })),
-    fault: `entries[0].row.version: must be ${JSON.stringify(STORE_VERSION)}`,
   },
   {
     name: "a row without its uuid",

@@ -8,11 +8,12 @@ import { exemplars } from "../session/exemplars.ts";
 import { files, mint, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk, write } from "../session/write.ts";
-import { EXAMPLE_NAME } from "./records.ts";
+import { EXAMPLE_NAME, EXAMPLE_VERSION } from "./records.ts";
 
 /** The example harness. */
 export const harness: Harness = {
   name: EXAMPLE_NAME,
+  verifiedVersion: EXAMPLE_VERSION,
   dialect: "anthropic",
   launch,
   session: { mint, pick, read: readSession, files, walk, write, exemplars },

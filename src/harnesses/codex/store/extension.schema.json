@@ -172,14 +172,6 @@
       "properties": {
         "type": {
           "const": "session_meta"
-        },
-        "payload": {
-          "type": "object",
-          "properties": {
-            "cli_version": {
-              "const": "0.179.0"
-            }
-          }
         }
       }
     },
@@ -195,7 +187,7 @@
               "const": "codex"
             },
             "version": {
-              "const": "0.179.0"
+              "type": "string"
             }
           },
           "additionalProperties": false

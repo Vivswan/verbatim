@@ -90,7 +90,7 @@ function authored(line: RolloutLine): boolean {
 /**
  * One blanked line of each kind across the given rollouts.
  *
- * @throws {Error} a file cannot be read, or is not a rollout this version writes
+ * @throws {Error} a file cannot be read, or a line of it is out of its shape
  */
 export async function exemplars(files: SessionFiles): Promise<Exemplars> {
   const chosen = new Map<string, RolloutLine>();

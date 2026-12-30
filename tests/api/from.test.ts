@@ -57,3 +57,33 @@ test("writeAtif writes the text at a .atif.jsonl path and the archive at a .atif
   expect(Buffer.from(serializeAtif({ document, archive: true }))).toEqual(readFileSync(archive));
   expect(readAtifFile(archive).document).toEqual(document.trajectory);
 });
+
+// `from` is where a reader's version stamp meets the plug-in's verified one: the line goes to `notice` once per
+// read, and a session at the verified version draws none. Both arms are written through `to` from one document,
+// its agent version set by hand, since the example store carries the version as given.
+test("from gives notice one line naming a session's version against the verified one, and none at the verified version", async () => {
+  const read = readAtifFile(fx.atif("fresh"));
+  const example = await resolveHarness({ harness: EXAMPLE });
+  const linesAt = async (version: string): Promise<string[]> => {
+    const document = {
+      ...read.document,
+      trajectories: read.document.trajectories.map((record) => ({
+        ...record,
+        trajectory: { ...record.trajectory, agent: { ...record.trajectory.agent, version } },
+      })),
+    };
+    const path = join(fx.work, `at-${version}.atif.jsonl`);
+    const versionHome = join(fx.work, `home-at-${version}`);
+    writeAtif({ document: { trajectory: document, blobs: new Map() }, path });
+    await to({ harness: example, atif: path, home: versionHome });
+    const lines: string[] = [];
+    await from({ harness: EXAMPLE, home: versionHome, notice: (line) => lines.push(line) });
+
+    return lines;
+  };
+
+  expect(await linesAt("1.0.0")).toEqual([]);
+  expect(await linesAt("0.9.0")).toEqual([
+    "example session written by 0.9.0; this plug-in is verified at 1.0.0",
+  ]);
+});

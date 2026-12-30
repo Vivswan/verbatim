@@ -1,4 +1,4 @@
-// The conversation store's record shapes at the one agy version this plug-in reads and writes: a step as the
+// The conversation store's record shapes as the agy version this plug-in is verified at writes them: a step as the
 // SQLite `steps` table holds it and its payload as the recovered `.proto` decodes it, with the names the reader,
 // the writer, and the exemplars share.
 
@@ -9,7 +9,7 @@ import type { Roots } from "../../contract/records.ts";
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "antigravity";
 
-/** The agy version whose store this plug-in reads and writes; its `.proto` closure, recovered from 1.6.4, 1.6.5 kept unchanged. */
+/** The agy version these shapes were measured at (the `.proto` closure recovered from 1.6.4, kept by 1.6.5); the store carries no version stamp, so a database with these tables reads whichever agy wrote it. */
 export const STORE_VERSION = "1.6.5";
 
 /** The conversation directory under a home, as agy lays it out; `HOME` is the only knob that moves it. */

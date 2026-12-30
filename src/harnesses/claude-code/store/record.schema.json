@@ -121,7 +121,7 @@
           "type": "string"
         },
         "version": {
-          "const": "2.1.353"
+          "type": "string"
         },
         "gitBranch": {
           "type": "string"

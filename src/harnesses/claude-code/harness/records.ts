@@ -1,4 +1,5 @@
-// The Claude Code session store at the one version this plug-in reads and writes. A session is one NDJSON file of
+// The Claude Code session store, its shapes as the version this plug-in is verified at writes them; a file of
+// another version is read through the same shapes. A session is one NDJSON file of
 // rows; the chain rows link by `parentUuid` and carry the transcript, the side rows are the harness's own
 // bookkeeping between them. Every row keeps keys this file does not name, so each shape is open-ended.
 
@@ -9,7 +10,7 @@ import { type HomePath, isDefaultLayout, type Placement } from "../../contract/r
 /** The harness's name in the CLI and the registry. */
 export const HARNESS_NAME = "claude-code";
 
-/** The store version these shapes describe; a file from another version is refused by name. */
+/** The version these shapes were measured at; a row of another version is held to them, and a refusal names both. */
 export const STORE_VERSION = "2.1.353";
 /** The mark the reader gives a text the harness wrote in the user's voice: a compaction's summary, or any other. */
 export const COMPACT_SUMMARY_KIND = "compact_summary";

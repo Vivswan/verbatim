@@ -35,6 +35,7 @@ import {
   type Attachment,
   type AttachmentRow,
   type Block,
+  type ChainRow,
   COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
   isChainRow,
@@ -44,7 +45,6 @@ import {
   type RowRecord,
   SESSION_FILE_SUFFIX,
   type SideRow,
-  STORE_VERSION,
   type StoreRow,
   SUBAGENT_META_SUFFIX,
   SUBAGENTS_DIR,
@@ -56,17 +56,21 @@ import {
 
 import { resultDigest } from "../store/hash.ts";
 import { fragmentFormsOf, identityOf, partsOfContent, type ReadPart } from "../store/parts.ts";
-import { type Line, readRows, StoreError } from "../store/rows.ts";
+import { type Line, readRows, StoreError, whereOf } from "../store/rows.ts";
 import { locate } from "./locate.ts";
 
 const SUBAGENT_REASON = "subagent";
 
-/** Where a trajectory's rows came from and what it is to the document. */
+/**
+ * Where a trajectory's rows came from and what it is to the document; `version` is the one the file's rows say
+ * they were written by (the first chain row's), a sidechain file with no chain row taking the session's.
+ */
 interface Source {
   readonly file: string;
   readonly path: string;
   readonly sessionId: string;
   readonly trajectoryId: string;
+  readonly version: string;
   readonly parent?: {
     readonly action: Action | undefined;
     readonly stepId: number | undefined;
@@ -338,13 +342,10 @@ class Builder {
   }
 
   #addResults(row: UserRow, blocks: readonly Block[], line: number): void {
-    const where = { file: this.#file, line };
+    const where = whereOf(this.#file, line, row);
     const [block] = blocks;
     if (blocks.length !== 1 || block === undefined) {
-      throw new StoreError(
-        where,
-        `a tool result row with ${blocks.length} results; the ${STORE_VERSION} store writes one per row`,
-      );
+      throw new StoreError(where, `a tool result row with ${blocks.length} results, not one`);
     }
 
     if (typeof block.tool_use_id !== "string")
@@ -384,12 +385,12 @@ class Builder {
 
   #addAssistant(row: AssistantRow, line: number): void {
     this.#model = row.message.model;
-    const where = { file: this.#file, line };
+    const where = whereOf(this.#file, line, row);
     const [block] = row.message.content;
     if (row.message.content.length !== 1 || block === undefined) {
       throw new StoreError(
         where,
-        `an assistant row with ${row.message.content.length} blocks; the ${STORE_VERSION} store writes one per row`,
+        `an assistant row with ${row.message.content.length} blocks, not one`,
       );
     }
 
@@ -520,7 +521,7 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
     first_step_id: 1,
     agent: {
       name: HARNESS_NAME,
-      version: STORE_VERSION,
+      version: source.version,
       ...(built.model === undefined ? {} : { model: { name: built.model } }),
       ...(built.shape === undefined
         ? {}
@@ -532,17 +533,26 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
     ...(environment === undefined ? {} : { environments: [environment] }),
     extensions: {
       [VERBATIM_EXTENSION_NAMESPACE]: {
-        harness: { name: HARNESS_NAME, version: STORE_VERSION },
+        harness: { name: HARNESS_NAME, version: source.version },
         record,
       } satisfies Record<NamespaceKey<"trajectory">, unknown> as unknown as JsonObject,
     },
   };
 }
 
-/** One file's trajectory with the bytes its parts name. */
+/** One file's trajectory with the bytes its parts name, and the versions its chain rows say they were written by. */
 interface ReadTrajectory {
   readonly trajectory: TrajectoryWithSteps;
   readonly blobs: ReadonlyMap<Sha256Urn, Uint8Array>;
+  readonly versions: readonly string[];
+}
+
+// The versions a file's chain rows say they were written by, each once, in the order first seen: a session
+// resumed by another binary holds rows of both.
+function versionsOf(lines: readonly Line[]): string[] {
+  const stamps = lines.flatMap(({ row }) => (isChainRow(row) ? [row.version] : []));
+
+  return [...new Set(stamps)];
 }
 
 function trajectoryOf(source: Source, lines: readonly Line[]): ReadTrajectory {
@@ -560,15 +570,17 @@ function trajectoryOf(source: Source, lines: readonly Line[]): ReadTrajectory {
       steps: built.steps,
     },
     blobs: built.blobs,
+    versions: versionsOf(lines),
   };
 }
 
-function sessionIdOf(path: string, lines: readonly Line[]): string {
+// The first chain row names the session and the version its rows were written by.
+function firstChainRow(lines: readonly Line[]): ChainRow | undefined {
   for (const { row } of lines) {
-    if (isChainRow(row)) return row.sessionId;
+    if (isChainRow(row)) return row;
   }
 
-  throw new StoreError({ file: path, line: 1 }, "session file has no chain rows");
+  return undefined;
 }
 
 function sidechainFiles(dir: string): string[] {
@@ -587,11 +599,12 @@ function sidechainFiles(dir: string): string[] {
   return files;
 }
 
-function metaOf(file: string): SubagentMeta | undefined {
+// The meta file stamps no version of its own; its refusal names the one the sidechain's rows say.
+function metaOf(file: string, version: string): SubagentMeta | undefined {
   const metaPath = file.replace(SESSION_FILE_SUFFIX, SUBAGENT_META_SUFFIX);
   if (!existsSync(metaPath)) return undefined;
 
-  const where = { file: metaPath, line: 1 };
+  const where = { file: metaPath, line: 1, version };
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(metaPath, "utf8"));
@@ -632,9 +645,11 @@ function sidechainTrajectory(
   file: string,
   sessionPath: string,
   main: TrajectoryWithSteps,
+  sessionVersion: string,
 ): ReadTrajectory {
   const lines = readRows(file);
-  const meta = metaOf(file);
+  const version = firstChainRow(lines)?.version ?? sessionVersion;
+  const meta = metaOf(file, version);
   const spawning = spawningStep(main, meta?.toolUseId);
 
   return trajectoryOf(
@@ -643,6 +658,7 @@ function sidechainTrajectory(
       path: file,
       sessionId: main.trajectory_id,
       trajectoryId: agentIdOf(file, lines),
+      version,
       parent: { action: spawning?.action, stepId: spawning?.stepId, meta },
     },
     lines,
@@ -652,23 +668,29 @@ function sidechainTrajectory(
 /**
  * The session file at `path`, with its sidechains, as one ATIF document with the bytes its images name.
  *
- * @throws {StoreError} a row is not of this store version, or a result answers no call
+ * @throws {StoreError} a row is out of its kind's shape, or a result answers no call
  */
 export function readSession(path: string): SessionDocument {
   const lines = readRows(path);
-  const sessionId = sessionIdOf(path, lines);
+  const first = firstChainRow(lines);
+  if (first === undefined) {
+    throw new StoreError({ file: path, line: 1 }, "session file has no chain rows");
+  }
+
+  const sessionId = first.sessionId;
   const main = trajectoryOf(
-    { file: basename(path), path, sessionId, trajectoryId: sessionId },
+    { file: basename(path), path, sessionId, trajectoryId: sessionId, version: first.version },
     lines,
   );
   const sidechains = sidechainFiles(join(dirname(path), sessionId, SUBAGENTS_DIR)).map((file) =>
-    sidechainTrajectory(file, path, main.trajectory),
+    sidechainTrajectory(file, path, main.trajectory, first.version),
   );
   // The session record declares nothing the file derives: its start, end, and rollup come from the trajectories
   // that name the session, the sidechains included; this plug-in's rows carry no field of it.
   const { start_time } = main.trajectory.trajectory;
   const session: SessionRecord = { type: "session", session_id: sessionId, session: {} };
   const blobs: Blobs = new Map([main, ...sidechains].flatMap((read) => [...read.blobs]));
+  const writtenBy = [...new Set([main, ...sidechains].flatMap((read) => read.versions))];
 
   return {
     trajectory: {
@@ -682,13 +704,14 @@ export function readSession(path: string): SessionDocument {
       extensions: [],
     },
     blobs,
+    writtenBy,
   };
 }
 
 /**
  * The session under `home` with `id` as one document, or nothing when the harness has not written its file yet.
  *
- * @throws {Error} the id is not a UUID, or the file is there and is not a session this version writes
+ * @throws {Error} the id is not a UUID, or the file is there and a row of it is out of its kind's shape
  */
 export async function readById(home: string, id: string): Promise<SessionDocument | undefined> {
   const path = locate(home, id);

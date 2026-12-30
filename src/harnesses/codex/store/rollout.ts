@@ -1,6 +1,7 @@
-// A rollout file taken apart at the boundary: the first line checked and its version compared before anything
-// else is read, then each line held to the schema of what codex-cli 0.179.0 writes, and anything outside it
-// refused with the file, the line, and the version named. Nothing past the shape is interpreted here.
+// A rollout file taken apart at the boundary: the first line checked to be the header, which says the version
+// that wrote the file, then each line held to the schema of what the verified codex-cli writes, and anything
+// outside it refused with the file, the line, that version, and the verified one named. Nothing past the shape is
+// interpreted here.
 
 import { readFile } from "node:fs/promises";
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
@@ -8,11 +9,13 @@ import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { verifiedAt } from "../../contract/records.ts";
 import {
   type BodyLine,
   CODEX_VERSION,
   type Rollout,
   type RolloutLine,
+  type SessionMetaLine,
 } from "../harness/records.ts";
 import schema from "./rollout.schema.json" with { type: "json" };
 
@@ -24,17 +27,23 @@ const ajv = new Ajv2020({
   discriminator: true,
 });
 const validateLine = ajv.compile(schema);
-
-/** The one refusal: where in the file, why, and which version this reader knows. */
-export function refusal(where: string, why: string): Error {
-  return new Error(`${where}: ${why}; this reader knows the rollout of codex-cli ${CODEX_VERSION}`);
-}
+const NOT_HEADER = "the first line is not session_meta";
+const LINE_WORDS: FaultWords = {
+  root: "the line",
+  unknownType: "has a type this plug-in has no shape for",
+  fallback: "is not as the schema has it",
+};
 
 /** The words a validator's fault is said in: what it validates, and how it names a type it never writes and a fault with no message. */
 export interface FaultWords {
   readonly root: string;
   readonly unknownType: string;
   readonly fallback: string;
+}
+
+/** The one refusal: where in the file, why, the version that wrote the file where the header said, and the verified one. */
+export function refusal(where: string, why: string, writtenBy?: string): Error {
+  return new Error(`${where}: ${why}; ${verifiedAt(CODEX_VERSION, writtenBy)}`);
 }
 
 /** ajv's error, said the way the refusals are: the place (dotted, the root where it is the whole), then what is wrong there. */
@@ -52,73 +61,79 @@ export function describeFault(error: ErrorObject, words: FaultWords): string {
   return `${at} ${error.message ?? words.fallback}`;
 }
 
-const LINE_WORDS: FaultWords = {
-  root: "the line",
-  unknownType: "has a type this version does not write",
-  fallback: "is not as the schema has it",
-};
-
-// The version is read before the header is held to the schema, so another version's file is named as such
-// whatever else it lacks.
-function parseJson(where: string, text: string): unknown {
+function parseJson(where: string, text: string, writtenBy?: string): unknown {
   try {
     return JSON.parse(text);
   } catch (error) {
-    throw refusal(where, `not JSON (${messageOf(error)})`);
+    throw refusal(where, `not JSON (${messageOf(error)})`, writtenBy);
   }
 }
 
-function checkHeader(where: string, value: unknown): void {
-  const payload = isJsonObject(value) && isJsonObject(value.payload) ? value.payload : undefined;
-  if (!isJsonObject(value) || value.type !== "session_meta" || payload === undefined) {
-    throw refusal(where, "the first line is not session_meta");
-  }
+// The version a line says it was written by, where it says one, whatever else is wrong with the line.
+function stampOf(value: unknown): string | undefined {
+  if (!isJsonObject(value) || !isJsonObject(value.payload)) return undefined;
 
-  if (typeof payload.cli_version !== "string")
-    throw refusal(where, "session_meta has no cli_version");
-
-  if (payload.cli_version !== CODEX_VERSION) {
-    throw refusal(where, `the rollout was written by codex-cli ${payload.cli_version}`);
-  }
+  return typeof value.payload.cli_version === "string" ? value.payload.cli_version : undefined;
 }
 
-function checkLine(where: string, value: unknown): RolloutLine {
+function checkLine(where: string, value: unknown, writtenBy?: string): RolloutLine {
   if (!isJsonObject(value))
-    throw refusal(where, "not a rollout line {timestamp, ordinal, type, payload}");
+    throw refusal(where, "not a rollout line {timestamp, ordinal, type, payload}", writtenBy);
 
   if (!validateLine(value)) {
     const error = deepestError(validateLine.errors);
     throw refusal(
       where,
       error === undefined ? "not a rollout line" : describeFault(error, LINE_WORDS),
+      writtenBy,
     );
   }
 
   return value as unknown as RolloutLine;
 }
 
+// The version a body line's refusal names: a header-shaped line (a fork's history carries one) says its own or
+// none, since the file's header did not write it; any other line says the file's.
+function bodyStamp(value: unknown, fileStamp: string): string | undefined {
+  const header = isJsonObject(value) && value.type === "session_meta";
+
+  return header ? stampOf(value) : fileStamp;
+}
+
+// The header is named as such before it is held to the schema, so a file that is no rollout says so first, and
+// its refusals say the version it says, whatever else is wrong with it.
+function checkedHeader(where: string, value: unknown): SessionMetaLine {
+  const stamp = stampOf(value);
+  if (!isJsonObject(value) || value.type !== "session_meta" || !isJsonObject(value.payload)) {
+    throw refusal(where, NOT_HEADER, stamp);
+  }
+
+  const line = checkLine(where, value, stamp);
+  if (line.type !== "session_meta") throw refusal(where, NOT_HEADER, stamp);
+
+  return line;
+}
+
 /**
  * Read a rollout file into its lines, the header first.
  *
- * @throws {Error} the file cannot be read, another codex-cli version wrote it, or a line is not one this
- * version writes
+ * @throws {Error} the file cannot be read, or a line is not one the verified codex-cli writes, in that line's shape
  */
 export async function readRollout(path: string): Promise<Rollout> {
   const rows = (await readFile(path, "utf8")).split("\n");
   if (rows.at(-1) === "") rows.pop();
 
   const [head, ...rest] = rows;
-  const first = parseJson(`${path}:1`, head ?? "");
-  checkHeader(`${path}:1`, first);
-  const meta = checkLine(`${path}:1`, first);
-  if (meta.type !== "session_meta")
-    throw refusal(`${path}:1`, "the first line is not session_meta");
-
+  const meta = checkedHeader(`${path}:1`, parseJson(`${path}:1`, head ?? ""));
+  const writtenBy = meta.payload.cli_version;
   const lines: BodyLine[] = [];
   for (const [index, row] of rest.entries()) {
     const where = `${path}:${index + 2}`;
-    const line = checkLine(where, parseJson(where, row));
-    if (line.type === "session_meta") throw refusal(where, "a second session_meta line");
+    const parsed = parseJson(where, row, writtenBy);
+    const line = checkLine(where, parsed, bodyStamp(parsed, writtenBy));
+    if (line.type === "session_meta") {
+      throw refusal(where, "a second session_meta line", line.payload.cli_version);
+    }
 
     lines.push(line);
   }

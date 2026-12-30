@@ -5,7 +5,6 @@
 import type { Action, ContentPart } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/records.ts";
-import { HARNESS_NAME, STORE_VERSION } from "../harness/records.ts";
 import { BUILT_KEYS } from "../store/parts.ts";
 
 export const SUBAGENT_REASON = "subagent";
@@ -125,9 +124,9 @@ export const STRING_FRAGMENT =
 export const META_UNLINKED =
   "the meta file names the call that spawned the sidechain; with no such call standing the sidechain writes none, so its retained meta would be lost";
 export const HARNESS_KEY =
-  "the namespace's harness names the reader by name and version alone, and no row has a field for this key";
+  "the namespace's harness names the store that wrote the record by name and version alone, and no row has a field for this key";
 export const HARNESS_VALUE =
-  "the namespace's harness names the reader that wrote the record, claude-code at its store version; the reader gives its own back, so another is refused";
+  "the namespace's harness names the store that wrote the record, claude-code and the version its rows say; another name, or a version that is no string, is no reader's record, and the reader gives the rows' own back";
 export const EMPTY_EXTRAS =
   "the reader never writes empty extras: a block with no key beyond the part's own gives none";
 export const TEXT_EXTRAS_TYPE =
@@ -218,8 +217,6 @@ export const WRITTEN_HOLDERS: ReadonlySet<string> = new Set([
   "steps.#.actions.#",
   "steps.#.actions.#.output.#",
 ]);
-/** The harness the reader names under the namespace on every trajectory, which no document may name otherwise. */
-export const READER = { name: HARNESS_NAME, version: STORE_VERSION };
 /** The environment fields the attachment's snapshot answers for, beside the cwd, which a document may not contradict. */
 export const ENVIRONMENT_FIELDS = ["cwd", "os", "os_version", "shell"] as const;
 /** The counts a response row always writes, so a response's metrics carry both or none. */

@@ -1,4 +1,5 @@
-// Codex's rollout store as codex-cli 0.179.0 writes it: one JSONL file per thread under `sessions/YYYY/MM/DD/`,
+// Codex's rollout store as the verified codex-cli writes it, a rollout of another version read through the same
+// shapes: one JSONL file per thread under `sessions/YYYY/MM/DD/`,
 // every line `{timestamp, ordinal, type, payload}`, and a response_item line carrying a Responses API item verbatim
 // plus the thread's own `metadata`. The named keys are the ones a conversion reads; the harness adds more by
 // configuration (git state, reasoning effort, collaboration mode), and the reader carries a line whole.
@@ -8,7 +9,7 @@ import type { JsonObject } from "../../../shared/json.ts";
 /** The CLI's name for this plug-in and its folder name. */
 export const HARNESS_NAME = "codex";
 
-/** The codex-cli version whose store these shapes describe; a rollout from another version is refused by name. */
+/** The codex-cli version these shapes were measured at; a rollout of another version is held to them, and a refusal names both. */
 export const CODEX_VERSION = "0.179.0";
 
 /** The provider name the launcher writes into config.toml and the writer into a fresh session_meta. */

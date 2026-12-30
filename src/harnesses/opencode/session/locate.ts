@@ -69,7 +69,7 @@ function onlyRoot(database: string, db: DatabaseSync): string {
  *
  * @param id - the session id; absent means the home's only top-level session
  * @returns `<database>#<session id>`
- * @throws {Error} no id was given and the store is missing, another version's, or holds no or several top-level
+ * @throws {Error} no id was given and the store is missing, its tables not the verified ones, or holds no or several top-level
  *   sessions
  */
 export function locate(home: string, id?: string): string {

@@ -117,9 +117,9 @@ const RESULT_UNHELD =
 const META_UNLINKED =
   "the meta file names the call that spawned the sidechain; with no such call standing the sidechain writes none, so its retained meta would be lost";
 const HARNESS_KEY =
-  "the namespace's harness names the reader by name and version alone, and no row has a field for this key";
+  "the namespace's harness names the store that wrote the record by name and version alone, and no row has a field for this key";
 const HARNESS_VALUE =
-  "the namespace's harness names the reader that wrote the record, claude-code at its store version; the reader gives its own back, so another is refused";
+  "the namespace's harness names the store that wrote the record, claude-code and the version its rows say; another name, or a version that is no string, is no reader's record, and the reader gives the rows' own back";
 const EMPTY_EXTRAS =
   "the reader never writes empty extras: a block with no key beyond the part's own gives none";
 const TEXT_EXTRAS_TYPE =

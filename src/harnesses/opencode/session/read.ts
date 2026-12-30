@@ -21,9 +21,11 @@ import {
   ATIF_SCHEMA_VERSION,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
+import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records.ts";
+import { verifiedAt } from "../../contract/records.ts";
 import {
   type AssistantMessageData,
   attachmentKindOf,
@@ -36,6 +38,7 @@ import {
   type MessageRow,
   type MessageTokens,
   metricsOf,
+  OPENCODE_VERSION,
   type PartRow,
   type ProjectRow,
   RESOLVED_DIGEST,
@@ -514,12 +517,28 @@ function descendants(store: StoreReader, root: SessionRow): SessionRow[] {
   return rows;
 }
 
+// A session's rows out of shape refuse at its conversion, the version its row says and the verified one named.
+function convertedTrajectory(
+  rows: StoreReader,
+  row: SessionRow,
+  rootId: string,
+  blobs: Map<Sha256Urn, Uint8Array>,
+): TrajectoryWithSteps {
+  try {
+    return trajectoryOf(rows, row, rootId, rows.project(row.project_id), blobs);
+  } catch (error) {
+    throw new Error(`${messageOf(error)}; ${verifiedAt(OPENCODE_VERSION, row.version)}`, {
+      cause: error,
+    });
+  }
+}
+
 // The root session and every session under it, as one document, off one open store.
 function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
   const blobs = new Map<Sha256Urn, Uint8Array>();
-  const trajectories = descendants(rows, root).map((row) =>
-    trajectoryOf(rows, row, root.id, rows.project(row.project_id), blobs),
-  );
+  const sessions = descendants(rows, root);
+  const trajectories = sessions.map((row) => convertedTrajectory(rows, row, root.id, blobs));
+  const writtenBy = [...new Set(sessions.map((row) => row.version))];
   const trajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
     // The row's title is the session's as it is the root trajectory's; the times and the rollup are the file's
@@ -535,7 +554,7 @@ function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
     extensions: [],
   } as const;
 
-  return { trajectory, blobs: blobs as Blobs };
+  return { trajectory, blobs: blobs as Blobs, writtenBy };
 }
 
 /**
@@ -544,7 +563,7 @@ function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
  * @param path - the location `locate` printed: `<database>#<session id>`
  * @returns the root session as a trajectory, each subagent session as a sibling trajectory, and the attachments'
  *   bytes as blobs by digest
- * @throws {Error} the store is missing, another version's, or has no such session
+ * @throws {Error} the store is missing, its tables are not the verified ones, or it has no such session
  */
 export async function read(path: string): Promise<SessionDocument> {
   const location = parseLocation(path);
@@ -561,7 +580,7 @@ export async function read(path: string): Promise<SessionDocument> {
 /**
  * The session under `home` with `id` as one document, or nothing when the store does not hold it yet.
  *
- * @throws {Error} the store is another version's, or the session's rows cannot be read
+ * @throws {Error} the store's tables are not the verified ones, or the session's rows cannot be read
  */
 export async function readSession(home: string, id: string): Promise<SessionDocument | undefined> {
   const database = databasePath(home);

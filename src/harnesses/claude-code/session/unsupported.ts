@@ -30,7 +30,7 @@ import {
   withoutFields,
 } from "../../contract/paths.ts";
 import {
-  checkMark,
+  checkHarnessMark,
   foldEmptied,
   refuseDerived,
   refuseDocumentRecords,
@@ -91,7 +91,6 @@ import {
   NOT_SIDECHAIN,
   ONE_ENVIRONMENT,
   type Out,
-  READER,
   SHAPE_ROW,
   SIDECHAIN_REASON,
   SUBAGENT_REASON,
@@ -251,7 +250,7 @@ function stopsSummaryWalk(step: Step): boolean {
   return step.source !== "system" || step.compaction !== undefined;
 }
 
-// The harness the namespace names on a header is the reader's own, name and version both (the shared mark rule).
+// The harness the namespace names on a header: the plug-in's name and the version its rows say (the shared harness mark rule).
 const HARNESS_WORDS = { value: HARNESS_VALUE, key: HARNESS_KEY };
 
 // A trajectory's fields and steps; a sidechain left with no step has no file the reader takes, so it goes whole
@@ -269,7 +268,7 @@ function checkTrajectory(
   refuseKeys(own, header, kept, at, NO_FIELD);
   refuseNamespaces(own, header, at);
   refuseNamespaceKeys(own, header, at, NAMESPACE_KEYS.trajectory, NAMESPACE_WORDS);
-  checkMark(own, header, at, "harness", READER, HARNESS_WORDS);
+  checkHarnessMark(own, header, at, HARNESS_NAME, HARNESS_WORDS);
   const record = retainedOfTrajectory(own, header, at, sidechain, walk.faults);
   if (!sidechain && record?.meta !== undefined) {
     refuseField(own, [...recordKeys(at), "meta"], MAIN_META);
