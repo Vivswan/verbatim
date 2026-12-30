@@ -5,7 +5,7 @@
 // (an extra key by its own path too), else it must come back on read as planted, key by key and nothing beside
 // what the pristine object held, since the store's own rows, their usage and meta, and a part's extras are carried
 // as read. Anything else is a silent drop. One pass at every mutation.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
@@ -18,6 +18,7 @@ import schema from "../../../../src/harnesses/claude-code/store/record.schema.js
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
@@ -31,6 +32,10 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
+
+// Each census writes a session home for every mutation the walk lets stand and reads it back, so the file runs under
+// the store cap.
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 const EXTRA_KEY = RECORD_MUTATIONS[0]?.[0];
@@ -234,7 +239,7 @@ test("every object of every retained record is held: a mutation is named on pass
 
   expect(silent).toEqual([]);
   expect([holders.length, census]).toEqual([46, 370]);
-}, 60_000);
+});
 
 // The several-block home carries the one object the full fixture cannot: the `tail` of the turn read from a result
 // row's trailing blocks, written beside no record (GAPS several-block-result-row). Its other records are outside
@@ -286,7 +291,7 @@ test("every record of the own-rows fixture's harness steps is held: a mutation i
   });
 
   expect(silent).toEqual([]);
-}, 60_000);
+});
 
 test("every object the schema declares is reached by some retained record of the four fixtures", async () => {
   const documents = [
