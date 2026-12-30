@@ -7,6 +7,7 @@
 
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
 import protobuf from "protobufjs";
+import { deepestError } from "../../../shared/ajv.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { encodable } from "../../contract/records.ts";
 import { BLOB_COLUMNS, SIDE_TABLES, SIZED_TABLE } from "../harness/records.ts";
@@ -230,15 +231,15 @@ function validators(): Validators {
   return compiled;
 }
 
-// The first error as the reason the refusal carries: the field within the record, and what the schema says of it.
+// The deepest error as the reason the refusal carries: the field within the record, and what the schema says of it.
 function reasonOf(errors: readonly ErrorObject[] | null | undefined): string | undefined {
-  const [first] = errors ?? [];
-  if (first === undefined) return undefined;
+  const error = deepestError(errors);
+  if (error === undefined) return undefined;
 
-  const extra = first.params.additionalProperty;
-  const where = `${first.instancePath}${typeof extra === "string" ? `/${extra}` : ""}`;
+  const extra = error.params.additionalProperty;
+  const where = `${error.instancePath}${typeof extra === "string" ? `/${extra}` : ""}`;
 
-  return `record${where}: ${first.message ?? first.keyword}`;
+  return `record${where}: ${error.message ?? error.keyword}`;
 }
 
 /** The kinds of retained record, by the holder the reader hung it on. */

@@ -384,7 +384,7 @@ function ownPayloadOf(part: ContentPart): JsonObject | undefined {
   return Object.fromEntries(Object.entries(payload).filter(([key]) => keys.includes(key)));
 }
 
-// The first field of a part's retained payload out of the reader's shape, among the keys its kind carries back,
+// A field of a part's retained payload out of the reader's shape, among the keys its kind carries back,
 // or nothing where it fits or there is none.
 function payloadFaultOf(part: ContentPart): string | undefined {
   const payload = part.extensions?.[NAMESPACE];

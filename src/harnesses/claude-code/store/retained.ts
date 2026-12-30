@@ -1,5 +1,5 @@
 // What the writer takes on trust from a retained record once the walk let it through, held to the shape the
-// reader wrote (record.schema.json, the first field out of shape named) and then to what only code can judge
+// reader wrote (record.schema.json, the deepest reported field out of shape named) and then to what only code can judge
 // across rows: a sidechain's rows carry its id, a response's rows one block index each, a compaction's summary
 // row after its boundary. A sidechain's transcript path is resolved here for the walk and the writer alike.
 
@@ -78,7 +78,7 @@ export function turnRowOf(
 const PART_RECORD = "partRecord";
 const ROOT = "/session";
 
-/** The first field of a record out of shape, as `entries[0].row.uuid: must be string`, or nothing when it fits. */
+/** The deepest reported field of a record out of shape, as `entries[0].row.uuid: must be string`, or nothing when it fits. */
 export type Fault = string | undefined;
 
 /** The rows a step was read from, as its extension record holds them. */
@@ -122,7 +122,7 @@ function acrossRows(record: RowRecord, kind: RecordKind, agentId: string | undef
 }
 
 /**
- * The first field of a step's or an action's retained record out of the shape the reader wrote for a record of
+ * The deepest reported field of a step's or an action's retained record out of the shape the reader wrote for a record of
  * `kind`, or nothing when the writer may restore it; `agentId` is the sidechain's id its rows carry, none on the
  * main trajectory.
  */
@@ -130,7 +130,7 @@ export function recordFault(kind: RecordKind, record: unknown, agentId: string |
   return faultOf(RECORD_SHAPES[kind], record) ?? acrossRows(record as RowRecord, kind, agentId);
 }
 
-/** The first field of a part's retained payload (its block's extras, its injected kind) out of shape, or nothing. */
+/** The deepest reported field of a part's retained payload (its block's extras, its injected kind) out of shape, or nothing. */
 export function partRecordFault(payload: unknown): Fault {
   return faultOf(PART_RECORD, payload);
 }
@@ -168,7 +168,7 @@ export function sidechainDestination(
 }
 
 /**
- * The first field of a trajectory's retained record out of shape, or nothing: the file it came from (a transcript
+ * The deepest reported field of a trajectory's retained record out of shape, or nothing: the file it came from (a transcript
  * under the session folder, for a sidechain), the rows that trailed it, and its meta where it has one.
  */
 export function trajectoryRecordFault(record: unknown, sidechain: boolean): Fault {

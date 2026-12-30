@@ -4,7 +4,8 @@
 
 import { readFile } from "node:fs/promises";
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
-import { deepestError, pointerSegments } from "../../../atif/schema/validate.ts";
+import { pointerSegments } from "../../../atif/schema/validate.ts";
+import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import {
@@ -86,10 +87,10 @@ function checkLine(where: string, value: unknown): RolloutLine {
     throw refusal(where, "not a rollout line {timestamp, ordinal, type, payload}");
 
   if (!validateLine(value)) {
-    const first = deepestError(validateLine.errors);
+    const error = deepestError(validateLine.errors);
     throw refusal(
       where,
-      first === undefined ? "not a rollout line" : describeFault(first, LINE_WORDS),
+      error === undefined ? "not a rollout line" : describeFault(error, LINE_WORDS),
     );
   }
 

@@ -1,11 +1,12 @@
 // The one shape of what this plug-in reads and takes back on trust: record.schema.json beside this module describes
 // the rows rows.ts reads and the extension records read.ts emits (the rows behind a step, an action, a part, and a
 // trajectory), so the reader's row rule and the walk's record rule are one schema, and a record a hand edited into
-// another shape is named by its first field out of shape.
+// another shape is named by its field out of shape deepest in it.
 
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import { pointerSegments } from "../../../atif/schema/validate.ts";
+import { deepestError } from "../../../shared/ajv.ts";
 import { fieldPath } from "../../contract/paths.ts";
 import schema from "./record.schema.json" with { type: "json" };
 
@@ -53,14 +54,14 @@ function said(error: ErrorObject): string {
 }
 
 /**
- * The first field of `value` out of the shape of `definition`, by its name under the schema's `$defs`, as
+ * The deepest reported field of `value` out of the shape of `definition`, by its name under the schema's `$defs`, as
  * `entries[0].row.uuid: must be string`, or `must be object` of the value itself; nothing when it fits.
  */
 export function faultOf(definition: string, value: unknown): string | undefined {
   const validate = validatorOf(definition);
   if (validate(value)) return undefined;
 
-  const [error] = validate.errors ?? [];
+  const error = deepestError(validate.errors);
   if (error === undefined) throw new Error("the validator refused and named no error");
 
   const field = spelled(error);

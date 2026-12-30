@@ -1,5 +1,5 @@
 // A retained record out of the shape the reader wrote, one case per field the writer reads off it: the record goes
-// whole at its path with the schema's first fault as the reason, and the step writes fresh.
+// whole at its path with the schema's deepest fault as the reason, and the step writes fresh.
 import { test } from "bun:test";
 import { CHAIN_KINDS, SIDE_KINDS } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";

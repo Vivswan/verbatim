@@ -2,10 +2,10 @@
 // and its `data` as the reader emits them, each definition the type of the same name in ../harness/records.ts (the row
 // shapes 2.6.7 declares). The walk validates every retained record against it before anything dereferences one,
 // so a record that is not the reader's shape is refused whole at its path, its error nearest the value's own shape
-// (deepestError) the reason.
+// (src/shared/ajv.ts) the reason.
 
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
-import { deepestError } from "../../../atif/schema/validate.ts";
+import { deepestError } from "../../../shared/ajv.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { refuseLeaves, type UnsupportedField } from "../../contract/records.ts";
 import { ENCODING, type MessageModel } from "../harness/records.ts";

@@ -286,9 +286,10 @@
       }
     },
     "tool": {
+      "type": "object",
+      "discriminator": { "propertyName": "type" },
       "oneOf": [
         {
-          "type": "object",
           "additionalProperties": false,
           "required": ["type", "name"],
           "properties": {
@@ -310,7 +311,6 @@
           }
         },
         {
-          "type": "object",
           "additionalProperties": false,
           "required": ["type", "body"],
           "properties": {

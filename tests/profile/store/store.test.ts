@@ -80,9 +80,14 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     /is not a profile at \/tools/,
   ],
   [
-    "a profile whose tool has no name",
-    JSON.stringify({ ...exampleProfile(), tools: [{ type: "function" }] }),
-    /is not a profile at \/tools\/0/,
+    "a profile whose tool is null: the tag tells the branches apart for an object alone",
+    JSON.stringify({ ...exampleProfile(), tools: [null] }),
+    /is not a profile at \/tools\/0: must be object/,
+  ],
+  [
+    "a profile whose function tool has no name and carries an opaque tool's body: the function branch's fault is named",
+    JSON.stringify({ ...exampleProfile(), tools: [{ type: "function", body: {} }] }),
+    /is not a profile at \/tools\/0: must have required property 'name'/,
   ],
   [
     "a profile whose compaction body has no session",

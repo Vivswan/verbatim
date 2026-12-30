@@ -14,6 +14,7 @@ import {
   printHarnessRef,
 } from "../../harnesses/contract/records.ts";
 import type { HarnessId } from "../../request/records.ts";
+import { deepestError } from "../../shared/ajv.ts";
 import { isMissing } from "../../shared/fs.ts";
 import profileSchema from "./profile.schema.json" with { type: "json" };
 import {
@@ -30,7 +31,8 @@ import {
 // The cache directories come from the contracts' path functions, asked for a key that names no file.
 const ANY_KEY: ProfileKey = { harness: { name: "any", version: "0" }, model: "any" };
 const PROFILE_SUFFIX = ".json";
-const validateShape = new Ajv2020({ allErrors: false }).compile(profileSchema);
+// The tool union is told apart by its tag, so a refusal names the fault inside the branch the value meant.
+const validateShape = new Ajv2020({ allErrors: false, discriminator: true }).compile(profileSchema);
 
 /** The command that creates or rebuilds the profile of a harness version under a model string. */
 export function prefetchCommand(key: ProfileKey, rebuild = false): string {
@@ -71,9 +73,9 @@ function spansInOrder(profile: Profile): boolean {
 // A profile is this tool's own output: the schema holds its shape, and the rules below reach across fields.
 function invalidity(value: unknown, key: ProfileKey): string | undefined {
   if (!validateShape(value)) {
-    const [first] = validateShape.errors ?? [];
-    const where = first?.instancePath === "" ? "" : ` at ${first?.instancePath}`;
-    return `is not a profile${where}: ${first?.message ?? "schema"}`;
+    const error = deepestError(validateShape.errors);
+    const where = error?.instancePath === "" ? "" : ` at ${error?.instancePath}`;
+    return `is not a profile${where}: ${error?.message ?? "schema"}`;
   }
 
   const profile = value as unknown as Profile;
