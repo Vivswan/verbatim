@@ -1970,3 +1970,37 @@ test("a call whose result step became a background task replays as the task noti
     expect(() => resultOf(standalone)).toThrow(`background task ${task.id} was canceled`);
   });
 });
+
+// agy prints the local time to the second from the step's creation, so a start the store keeps to the nanosecond
+// prints the second its digits name: a count of milliseconds summed in binary64 carried `.999999999` over to the
+// next second, where the `.999` control stayed.
+test("a start finer than a millisecond prints the local time of the second its digits name", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const document = await readTrajectory(fixtureDb(dir));
+    const [trajectory] = document.trajectory.trajectories;
+    const index = trajectory?.steps.findIndex((step) => step.source === "user") ?? -1;
+    if (trajectory === undefined || index < 0) throw new Error("the fixture has no user step");
+
+    const fixture = profileFixture();
+    const lineFor = (start: string): string | undefined => {
+      const steps = trajectory.steps.map((step, at) =>
+        at === index ? { ...step, start_time: start } : step,
+      );
+      const session = {
+        ...document,
+        trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
+      };
+      const { profile, values } = filledFor(fixture, session, placement);
+      const part = deriveRequest(session, profile, SAY_HELLO, placement, values).messages?.[0]
+        ?.parts[0];
+      const text = part?.type === "text" ? part.text : "";
+
+      return /The current local time is: ([^.]+)\./.exec(text)?.[1];
+    };
+
+    const control = lineFor("2026-03-04T14:00:02.999Z");
+    expect(control).toMatch(/:02[+-]\d{2}:\d{2}$/);
+    expect(lineFor("2026-03-04T14:00:02.999999999Z")).toBe(control);
+  });
+});

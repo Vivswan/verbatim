@@ -126,8 +126,11 @@ export const SESSION_USAGE_COLUMNS = [
  */
 export const MESSAGES_USAGE = "messages_usage";
 
-/** What the store's columns keep of a string: JSON text in UTF-8, so a string must be well formed to come back as given. */
-export const ENCODING: EncodingLimits = { strings: "wellFormed" };
+/**
+ * What the store's columns keep of a string: JSON text in UTF-8, so a string must be well formed to come back as
+ * given; and of a time: an integer of milliseconds, in a time column and in a row's `time` fields alike.
+ */
+export const ENCODING: EncodingLimits = { strings: "wellFormed", times: "milliseconds" };
 
 /**
  * The key a part's record carries in place of a row ordinal when the reader took the part from the assistant

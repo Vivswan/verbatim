@@ -1298,6 +1298,16 @@ test("a first workspace entry naming another URI than the first workspace URI is
       refused: [RECORD],
       written: [{ workspace_folder_absolute_uri: cwd, repository: {} }],
     },
+    {
+      name: "a start the wire would not keep beside a record naming no created time: the start goes by its path first, and the record stands",
+      metadata: ({ created_at: _none, ...metadata }) => ({
+        ...metadata,
+        workspaces: [{ workspace_folder_absolute_uri: cwd, repository: {} }],
+      }),
+      header: (header) => ({ ...header, start_time: "2026-01-01T00:00:00.1234567899Z" }),
+      refused: ["start_time"],
+      written: [{ workspace_folder_absolute_uri: cwd, repository: {} }],
+    },
   ];
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));

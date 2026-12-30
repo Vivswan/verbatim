@@ -4,15 +4,9 @@
 // metrics.
 
 import type { Action, ContentPart, StepMetrics } from "../../../atif/document/records.ts";
-import {
-  compareTimestamps,
-  elapsedMs,
-  type Mutable,
-  parseTimestamp,
-} from "../../../atif/document/util.ts";
+import { type Mutable, parseTimestamp } from "../../../atif/document/util.ts";
 import type { ProtoTimestamp, UsageCounts } from "../harness/records.ts";
 
-const EPOCH = "1970-01-01T00:00:00Z";
 // The seconds RFC 3339 can spell: years 0000 through 9999.
 const MIN_SECONDS = -62167219200;
 const MAX_SECONDS = 253402300799;
@@ -38,20 +32,6 @@ export function timestampToIso(timestamp: ProtoTimestamp): string {
   const whole = new Date(seconds * 1000).toISOString().slice(0, 19);
 
   return `${whole}.${String(nanos).padStart(9, "0")}Z`;
-}
-
-/**
- * The milliseconds since the epoch of an RFC 3339 text, any offset or separator, through the ATIF module's
- * parser; undefined when the text is not one.
- */
-export function instantOf(text: string): number | undefined {
-  const order = compareTimestamps(text, EPOCH);
-  if (order === undefined) return undefined;
-
-  const distance = order < 0 ? elapsedMs(text, EPOCH) : elapsedMs(EPOCH, text);
-  if (distance === undefined) return undefined;
-
-  return order < 0 ? -distance : distance;
 }
 
 /**

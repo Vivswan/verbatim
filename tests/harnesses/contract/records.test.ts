@@ -673,7 +673,7 @@ test("refuseEncoding names a negative zero, an unsafe integer, a non-finite numb
     trajectories: [document.trajectories[0] as TrajectoryWithSteps, { ...root, steps: [bad, bad] }],
   };
   const out: UnsupportedField[] = [{ path: "steps[1]", why: "elsewhere" }];
-  refuseEncoding(out, given, { strings: "wellFormed" });
+  refuseEncoding(out, given, { strings: "wellFormed", times: "text" });
   expect(out.map((field) => field.path)).toEqual([
     "steps[1]",
     "steps[0].content[0].text",
@@ -688,11 +688,11 @@ test("refuseEncoding names a negative zero, an unsafe integer, a non-finite numb
     "not well formed",
   );
   const clean: UnsupportedField[] = [];
-  refuseEncoding(clean, document, { strings: "wellFormed" });
+  refuseEncoding(clean, document, { strings: "wellFormed", times: "text" });
   expect(clean).toEqual([]);
   // A store whose JSON keeps a lone surrogate as its escape refuses the numbers alone.
   const kept: UnsupportedField[] = [];
-  refuseEncoding(kept, given, { strings: "any" });
+  refuseEncoding(kept, given, { strings: "any", times: "text" });
   expect(kept.map((field) => field.path)).toEqual([
     "steps[0].actions[0].arguments.x",
     "steps[0].actions[0].arguments.nested[0]",
@@ -705,6 +705,82 @@ test("refuseEncoding names a negative zero, an unsafe integer, a non-finite numb
     "steps[1].metrics.output_tokens",
     "steps[1].metrics.cache_read_tokens",
   ]);
+});
+
+// A time field is held to what the store keeps of one, found by the ATIF schema's positions: as text every
+// spelling comes back; as a count, a digit past the count's, a leap second, and a UTC year an offset folds outside
+// 0000 to 9999 do not. An ISO text inside a tool's arguments is the tool's data, never a time, and the header's own
+// end time, which every store derives on read, is nobody's to encode.
+test("refuseEncoding holds every time field to the store's count by path, the header's own end and a tool's data aside, and passes them all as text", () => {
+  const document = twoTrajectories();
+  const root = document.trajectories[1] as TrajectoryWithSteps;
+  const finer: Step = {
+    source: "agent",
+    start_time: "2026-01-01T23:59:60Z",
+    end_time: "9999-12-31T23:00:00-02:00",
+    content: [{ type: "text", text: "hi" }],
+    actions: [
+      {
+        action_id: "c1",
+        name: "t",
+        arguments: { at: "2026-01-01T00:00:00.1234567891Z" },
+        start_time: "2026-01-01T00:00:00.123456789Z",
+        end_time: "2026-01-01T00:00:00.1234567891Z",
+      },
+    ],
+  };
+  const counted: Step = {
+    source: "user",
+    start_time: "0000-01-01T00:00:00Z",
+    end_time: "9999-12-31T23:59:59.250000000+00:00",
+    content: [{ type: "text", text: "ok" }],
+  };
+  const given: AtifTrajectory = {
+    ...document,
+    sessions: [
+      {
+        type: "session",
+        session_id: "s",
+        session: {
+          start_time: "0000-01-01T00:00:00+01:00",
+          end_time: "2026-01-01T01:00:00.250+01:00",
+        },
+      },
+    ],
+    trajectories: [
+      document.trajectories[0] as TrajectoryWithSteps,
+      {
+        ...root,
+        trajectory: {
+          ...root.trajectory,
+          start_time: "2026-01-01T00:00:00.2505Z",
+          end_time: "2026-01-01T00:00:00.2505Z",
+        },
+        steps: [finer, counted],
+      },
+    ],
+  };
+  const under = (times: "text" | "milliseconds" | "nanoseconds"): UnsupportedField[] => {
+    const out: UnsupportedField[] = [];
+    refuseEncoding(out, given, { strings: "any", times });
+
+    return out;
+  };
+  expect(under("milliseconds").map((field) => field.path)).toEqual([
+    "start_time",
+    "steps[0].start_time",
+    "steps[0].end_time",
+    "steps[0].actions[0].start_time",
+    "steps[0].actions[0].end_time",
+    "sessions[0].session.start_time",
+  ]);
+  expect(under("nanoseconds").map((field) => field.path)).toEqual([
+    "steps[0].start_time",
+    "steps[0].end_time",
+    "steps[0].actions[0].end_time",
+    "sessions[0].session.start_time",
+  ]);
+  expect(under("text")).toEqual([]);
 });
 
 // A tool's arguments may carry the keys a prototype answers for; the drop and the walk treat them as data.
@@ -725,7 +801,7 @@ test.each(["constructor", "prototype", "__proto__"])(
     expect(JSON.stringify(left)).toBe(`{${JSON.stringify(name)}:{"keep":1}}`);
     const walk = (current: AtifTrajectory): UnsupportedField[] => {
       const out: UnsupportedField[] = [];
-      refuseEncoding(out, current, { strings: "wellFormed" });
+      refuseEncoding(out, current, { strings: "wellFormed", times: "text" });
 
       return out;
     };
@@ -922,7 +998,7 @@ test("refuseEncoding leaves a key its caller already named alone", () => {
   };
   const path = 'steps[0].extensions["com.example"]["k\\udc00"]';
   const out: UnsupportedField[] = [{ path, why: "named by the writer" }];
-  refuseEncoding(out, given, { strings: "wellFormed" });
+  refuseEncoding(out, given, { strings: "wellFormed", times: "text" });
   expect(out).toEqual([{ path, why: "named by the writer" }]);
 });
 
@@ -1001,7 +1077,7 @@ test("an empty extensions map is named by path at all ten places and the meta, a
   };
   const out: UnsupportedField[] = [];
   refuseDocumentRecords(out, given, { extension: () => true });
-  refuseEncoding(out, given, { strings: "any" });
+  refuseEncoding(out, given, { strings: "any", times: "text" });
   expect(out.map((field) => field.path).toSorted()).toEqual(
     [
       "meta.extensions",
@@ -1027,7 +1103,7 @@ test("an empty extensions map is named by path at all ten places and the meta, a
     {
       skip: () => false,
       spell: (keys) => fieldPath(...keys),
-      limits: { strings: "any" },
+      limits: { strings: "any", times: "text" },
       root: "payload",
     },
   );
@@ -1040,7 +1116,7 @@ test("an empty extensions map is named by path at all ten places and the meta, a
       named.push({ path: "steps[0].compaction.summary", why: "an empty summary" });
     }
     refuseDocumentRecords(named, current, { extension: () => true });
-    refuseEncoding(named, current, { strings: "any" });
+    refuseEncoding(named, current, { strings: "any", times: "text" });
 
     return named;
   };
@@ -1154,7 +1230,7 @@ test("an empty namespace payload is refused by its path at every document record
     ],
   };
   const out: UnsupportedField[] = [];
-  refuseEncoding(out, given, { strings: "any" });
+  refuseEncoding(out, given, { strings: "any", times: "text" });
   expect(out.map((field) => field.path).toSorted()).toEqual(
     [
       'extensions["com.example"]',
@@ -1170,7 +1246,7 @@ test("an empty namespace payload is refused by its path at every document record
   // The drop takes the namespace and the map it empties, so the second pass names nothing.
   const refusal = refusalOf("example", given, (current) => {
     const named: UnsupportedField[] = [];
-    refuseEncoding(named, current, { strings: "any" });
+    refuseEncoding(named, current, { strings: "any", times: "text" });
 
     return named;
   });
@@ -1183,7 +1259,7 @@ test("an empty namespace payload is refused by its path at every document record
   refuseLeaves(payload, { extensions: { "com.github.vivswan.verbatim": {} } }, [], {
     skip: () => false,
     spell: (keys) => fieldPath(...keys),
-    limits: { strings: "any" },
+    limits: { strings: "any", times: "text" },
     root: "payload",
   });
   expect(payload).toEqual([]);
@@ -1265,7 +1341,7 @@ test("refuseDerived takes the leaves named beneath a derived field it refuses wh
     ],
   };
   const out: UnsupportedField[] = [];
-  refuseEncoding(out, given, { strings: "any" });
+  refuseEncoding(out, given, { strings: "any", times: "text" });
   expect(out.map((field) => field.path)).toEqual([
     'final_metrics.extensions["com.github.vivswan.verbatim"]',
   ]);
@@ -1327,6 +1403,13 @@ const SCHEMA_READINGS: readonly (readonly [path: string, kind: SchemaKind])[] = 
   ["meta.extensions", "namespaces"],
   ["steps[0].content", "list"],
   ["steps[0].source", "scalar"],
+  ["steps[0].start_time", "timestamp"],
+  ["steps[0].actions[0].end_time", "timestamp"],
+  ["steps[0].actions[0].approval.decision_time", "timestamp"],
+  ["trajectories[1].trajectory.end_time", "timestamp"],
+  ["sessions[0].session.start_time", "timestamp"],
+  ["meta.create_time", "timestamp"],
+  ["steps[0].actions[0].arguments.start_time", "free"],
   ["steps[0].nothing", "none"],
   ["steps[0].nothing.extensions", "none"],
 ];
@@ -1408,7 +1491,7 @@ test("an extensions map under a modified_fields entry named after a free field, 
     ],
   };
   const out: UnsupportedField[] = [];
-  refuseEncoding(out, given, { strings: "any" });
+  refuseEncoding(out, given, { strings: "any", times: "text" });
   expect(out.map((field) => [field.path, field.why])).toEqual([
     ["steps[0].content[0].modified_fields.data.redactions[0].extensions", EMPTY_EXTENSIONS],
     ["steps[0].actions[0].modified_fields.arguments.truncation.extensions", EMPTY_EXTENSIONS],
@@ -1798,13 +1881,13 @@ test("refuseEncoding names a session record's fields by path and leaves its id a
     ],
   };
   const out: UnsupportedField[] = [];
-  refuseEncoding(out, document, { strings: "wellFormed" });
+  refuseEncoding(out, document, { strings: "wellFormed", times: "text" });
   expect(out.map((field) => field.path)).toEqual([
     "sessions[0].session.title",
     "sessions[0].session.final_metrics.total_steps",
   ]);
   const named: UnsupportedField[] = [{ path: "sessions[0].session.title", why: "named" }];
-  refuseEncoding(named, document, { strings: "wellFormed" });
+  refuseEncoding(named, document, { strings: "wellFormed", times: "text" });
   expect(named.map((field) => field.path)).toEqual([
     "sessions[0].session.title",
     "sessions[0].session.final_metrics.total_steps",

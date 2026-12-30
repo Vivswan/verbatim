@@ -48,7 +48,7 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { refusedFields } from "../harness/refusal-cases.ts";
+import { fixture, refusedFields, withStep } from "../harness/refusal-cases.ts";
 
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])]);
@@ -1538,5 +1538,24 @@ test("a response's rows restore byte for byte, each with its own time, in every 
         timedModels(file).map(([uuid, time]) => [uuid, time, "other-model"]),
       );
     }
+  });
+});
+
+// The rows keep a time as the text written, so a fraction finer than a millisecond reads back as given; a writer
+// that passed it through Date would truncate it in silence and pass every other test here. The step is a person's
+// after the first, so the trajectory's start and the session's derivation stand.
+test("a time finer than a millisecond reads back as the text written", async () => {
+  const document = fixture();
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const index = steps.findIndex((step, at) => at > 0 && step.source === "user");
+  const start = steps[index]?.start_time ?? "";
+  if (!/\.\d{3}Z$/.test(start)) throw new Error(`the fixture's step ${index} start is ${start}`);
+
+  const given = `${start.slice(0, -1)}4567Z`;
+  const edited = withStep(document, index, (step) => ({ ...step, start_time: given }));
+  await withScratch(async (home) => {
+    const written = await writeChecked(edited, profile(), { home, workspace: WORKSPACE });
+    const back = await readSession(written.paths[0] ?? "");
+    expect(back.trajectory.trajectories[0]?.steps[index]?.start_time).toBe(given);
   });
 });

@@ -40,6 +40,7 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
+import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, withoutKeys } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
@@ -221,11 +222,13 @@ export function mintSlug(): string {
   return `${SLUG_PREFIX}${tail}`;
 }
 
+// The instant the columns count, by the text's digits through the ATIF parser: Date.parse reads a fraction past three
+// digits by rules of its own (V8 makes `.0010000000Z` ten milliseconds), and the walk admits only what the count
+// gives back.
 function ms(time: Timestamp | undefined, fallback: number): number {
   if (time === undefined) return fallback;
-  const parsed = Date.parse(time);
 
-  return Number.isNaN(parsed) ? fallback : parsed;
+  return instantOf(time) ?? fallback;
 }
 
 function recordOf(owner: Extensible): JsonObject {

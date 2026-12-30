@@ -41,6 +41,7 @@ import {
   dataOf,
   editStep,
   fixture,
+  fixtureDocument,
   MEDIA_HASH,
   MENTION,
   mediaRows,
@@ -826,3 +827,66 @@ test(
   },
   STORE_CAP,
 );
+
+// The store's time columns and a row's `time` fields are integers of milliseconds (`instantOf` on write,
+// `toISOString` on read), so a finer fraction counted as the column's own instant and a leap second as no instant
+// (the writer fell back to the session's creation): either passed the writer unnamed and read back as another time.
+// The walk names each by its path under the store's count; a time at the millisecond reads back as given.
+test.each([
+  ["a fraction past the millisecond", (start: string) => `${start.slice(0, -1)}5Z`],
+  ["a leap second", (start: string) => `${start.slice(0, 11)}23:59:60Z`],
+])(
+  "%s on a step's start is refused by its path, and a start at the millisecond reads back as given",
+  async (_name, finer) => {
+    using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-time-precision-"));
+    const document = await fixtureDocument();
+    const steps = document.trajectory.trajectories[0]?.steps ?? [];
+    const index = steps.findIndex(stepWithId(A1));
+    const start = steps[index]?.start_time;
+    if (start === undefined) throw new Error("the fixture's step A1 names no start");
+
+    const retimed = (time: string): SessionDocument =>
+      editStep(document, stepWithId(A1), (step) => ({ ...step, start_time: time }));
+    const fields = unsupportedFields(retimed(finer(start)).trajectory, document.blobs);
+    expect(fields.map((field) => field.path)).toEqual([fieldPath("steps", index, "start_time")]);
+    expect(fields[0]?.why).toContain("count of milliseconds");
+
+    const moved = `${start.slice(0, -2)}${start.at(-2) === "9" ? "0" : "9"}Z`;
+    const written = await write(retimed(moved), PROFILE, {
+      home: join(root.path, "target"),
+      workspace: WORKSPACE,
+    });
+    const back = await read(locate(join(root.path, "target")));
+    expect(written.paths.length).toBeGreaterThan(0);
+    expect(back.trajectory.trajectories[0]?.steps[index]?.start_time).toBe(moved);
+  },
+);
+
+// The columns count a time by its digits, through the ATIF parser: a millisecond spelled wide (`.0010000000Z`,
+// every digit past the third a zero) is the millisecond its digits say, where Date.parse reads such a width by
+// rules of its own (V8 gives `.010Z`).
+test("a millisecond spelled with ten fraction digits writes the column its digits say and reads back at three", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-wide-fraction-"));
+  const document = await fixtureDocument();
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const index = steps.findIndex(stepWithId(A1));
+  const start = steps[index]?.start_time;
+  if (start === undefined || !/\.000Z$/.test(start)) {
+    throw new Error(`the fixture's step A1 starts at ${start}, not on a whole second`);
+  }
+
+  const whole = start.slice(0, -5);
+  const edited = editStep(document, stepWithId(A1), (step) => ({
+    ...step,
+    start_time: `${whole}.0010000000Z`,
+  }));
+  expect(unsupportedFields(edited.trajectory, document.blobs)).toEqual([]);
+  const home = join(root.path, "target");
+  const written = await write(edited, PROFILE, { home, workspace: WORKSPACE });
+  const row = tableRows(written.paths[0] ?? "", "session_message", "seq").find(messageRow(A1));
+  const back = await read(locate(home));
+  expect([row?.time_created, back.trajectory.trajectories[0]?.steps[index]?.start_time]).toEqual([
+    Date.parse(start) + 1,
+    `${whole}.001Z`,
+  ]);
+});

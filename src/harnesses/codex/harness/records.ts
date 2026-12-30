@@ -5,6 +5,7 @@
 // configuration (git state, reasoning effort, collaboration mode), and the reader carries a line whole.
 
 import type { JsonObject } from "../../../shared/json.ts";
+import type { EncodingLimits } from "../../contract/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
 /** The CLI's name for this plug-in and its folder name. */
@@ -17,6 +18,9 @@ export const CODEX_VERSION = verified.version;
 export const MODEL_PROVIDER = "verbatim";
 /** Codex's built-in provider id, which keeps its own request shape (`is_openai` in `client.rs`). */
 export const OPENAI_PROVIDER = "openai";
+
+// Codex reads the rollout in Rust, whose JSON refuses a lone surrogate, and keeps a line's timestamp as the text written.
+export const ENCODING: EncodingLimits = { strings: "wellFormed", times: "text" };
 
 /** The text of the resumed turn that stands for a compaction: Codex compacts only at the start of a turn, so `compact` is one more turn under this text. */
 export const COMPACTION_TURN_TEXT = "Continue.";

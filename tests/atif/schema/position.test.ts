@@ -17,6 +17,7 @@ test("a composition reads as the inventory of its branches: free when one is, th
     node: {
       allOf: [
         { properties: { a: { type: "string" } } },
+        { properties: { c: { $ref: "common-defs.schema.json#/$defs/Timestamp" } } },
         { properties: { b: { $ref: "common-defs.schema.json#/$defs/Extensions" } } },
         { $ref: "#/$defs/DocumentManifest" },
       ],
@@ -24,6 +25,7 @@ test("a composition reads as the inventory of its branches: free when one is, th
   };
   expect(typedAt(mixed, [])).toBe("fields");
   expect(typedAt(mixed, ["a"])).toBe("scalar");
+  expect(typedAt(mixed, ["c"])).toBe("timestamp");
   expect(typedAt(mixed, ["b"])).toBe("namespaces");
   expect(typedAt(mixed, ["b", "com.example"])).toBe("free");
   expect(typedAt(mixed, ["sessions"])).toBe("list");

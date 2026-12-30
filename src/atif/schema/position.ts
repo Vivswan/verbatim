@@ -75,20 +75,24 @@ export interface Placed {
   readonly from: string;
 }
 
-// What a node is, through its references and branches: free JSON, a list's items, a map's values, named fields.
+// What a node is, through its references and branches: free JSON, a list's items, a map's values, named fields,
+// a date-time string.
 interface Shape {
   readonly free: boolean;
   readonly items: Placed | undefined;
   readonly values: Placed | undefined;
   readonly fields: boolean;
+  readonly timestamp: boolean;
 }
 
 /**
  * What the schema types at a path: a record of named fields, a list, a map of free payloads under any key (an
  * `Extensions` map), a map of records under any key (a `modified_fields` map), free JSON (which everything beneath
- * it is too), a scalar, or nothing (a name no record declares, and everything beneath it).
+ * it is too), a timestamp (a string the schema formats as a date-time), any other scalar, or nothing (a name no
+ * record declares, and everything beneath it).
  */
-export type SchemaKind = "fields" | "list" | "namespaces" | "keyed" | "free" | "scalar" | "none";
+export type SchemaKind =
+  "fields" | "list" | "namespaces" | "keyed" | "free" | "timestamp" | "scalar" | "none";
 
 /**
  * The definition a reference names, `file#/$defs/Name` or `#/$defs/Name` in the file `from`; read over own
@@ -161,6 +165,8 @@ function shapeOf(placed: Placed): Shape {
     ),
     fields:
       picked(placed, (node) => (node.properties === undefined ? undefined : node)) !== undefined,
+    timestamp:
+      picked(placed, (node) => (node.format === "date-time" ? node : undefined)) !== undefined,
   };
   SHAPES.set(placed.node, shape);
 
@@ -185,12 +191,13 @@ function property(placed: Placed, name: string): Placed | undefined {
 }
 
 function kindOf(placed: Placed): SchemaKind {
-  const { free, items, values, fields } = shapeOf(placed);
+  const { free, items, values, fields, timestamp } = shapeOf(placed);
   if (free) return "free";
   if (values !== undefined) return shapeOf(values).free ? "namespaces" : "keyed";
   if (items !== undefined) return "list";
+  if (fields) return "fields";
 
-  return fields ? "fields" : "scalar";
+  return timestamp ? "timestamp" : "scalar";
 }
 
 // The node a key leads to from `at`: a list's items by an index, a record's property or a map's value by a name.

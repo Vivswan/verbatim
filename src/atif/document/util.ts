@@ -249,3 +249,17 @@ export function elapsedMs(start: string, end: string): number | undefined {
     (secondSeconds - firstSeconds) * 1000 + fractionDifferenceMs(first.fraction, second.fraction)
   );
 }
+
+/**
+ * The milliseconds since the epoch of an RFC 3339 text, any offset or separator, to the millisecond its digits
+ * name: a finer fraction is cut, never rounded (a binary sum of `.999999999` would land on the next second), and a
+ * leap second counts as the next second, as `elapsedMs` counts it; undefined when the text is not one.
+ */
+export function instantOf(text: string): number | undefined {
+  const parsed = parseTimestamp(text);
+  if (parsed === undefined) return undefined;
+
+  const seconds = parsed.seconds + (parsed.leap ? 1 : 0);
+
+  return seconds * 1000 + Number(parsed.fraction.padEnd(3, "0").slice(0, 3));
+}

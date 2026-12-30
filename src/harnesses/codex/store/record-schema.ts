@@ -6,6 +6,7 @@
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import { deepestError } from "../../../shared/ajv.ts";
 import { type LeafWalk, refuseLeaves, type UnsupportedField } from "../../contract/records.ts";
+import { ENCODING } from "../harness/records.ts";
 import extension from "./extension.schema.json" with { type: "json" };
 import rollout from "./rollout.schema.json" with { type: "json" };
 import { describeFault, type FaultWords } from "./rollout.ts";
@@ -15,7 +16,7 @@ import { describeFault, type FaultWords } from "./rollout.ts";
 const LEAF_WALK: LeafWalk = {
   skip: () => false,
   spell: (keys) => keys.join("."),
-  limits: { strings: "wellFormed" },
+  limits: ENCODING,
   root: "payload",
 };
 

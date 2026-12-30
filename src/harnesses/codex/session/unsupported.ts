@@ -20,6 +20,7 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
+import { instantOf } from "../../../atif/document/util.ts";
 import {
   atOrUnder,
   type FieldKey,
@@ -49,7 +50,7 @@ import type {
   StepExtension,
   TrajectoryExtension,
 } from "../harness/records.ts";
-import { HARNESS_NAME } from "../harness/records.ts";
+import { ENCODING, HARNESS_NAME } from "../harness/records.ts";
 import { keptSummaryOf } from "../store/items.ts";
 import {
   attachedUsageLines,
@@ -167,9 +168,10 @@ function checkMirror(
 
 // Why a start cannot be the thread's: the file's name cannot spell it, or Codex's resume cannot read it back.
 function startRefusal(start: string): string | undefined {
-  if (rolloutStamp(start) === undefined) return UNNAMEABLE_START;
+  const instant = instantOf(start);
+  if (instant === undefined || rolloutStamp(start) === undefined) return UNNAMEABLE_START;
 
-  return Date.parse(start) < EARLIEST_RESUMED_START_MS ? UNRESUMABLE_START : undefined;
+  return instant < EARLIEST_RESUMED_START_MS ? UNRESUMABLE_START : undefined;
 }
 
 // The thread's start is the trajectory's, else the first step's on the document the drops leave (`first`, the
@@ -843,7 +845,7 @@ export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
   if (rollout !== undefined) checkUsageLines(out, rollout, body);
   checkUsageBeforeTurn(out, rollout, body);
   checkRemovedLines(out, rollout, body);
-  refuseEncoding(out, document, { strings: "wellFormed" });
+  refuseEncoding(out, document, ENCODING);
   refuseUnwrittenNamespace(out, document, recordWritten(document));
   // A step's times are judged last, on the start and end the other drops leave it.
   checkTimes(out, reduced(document, out), kept, at);

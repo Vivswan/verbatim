@@ -143,8 +143,9 @@ export const META_LINK =
   "the meta file names the call that spawned the sidechain from parent_action_id, which the reader takes the link back from; this record names another, so it goes whole";
 export const NO_DESTINATION =
   "no record places its transcript, and its id carries a path separator, so it names none under the session folder's subagents/; the sidechain has no file";
-// Claude Code's JSONL keeps a lone surrogate as its escape, so only numbers are held to the encoding.
-export const LIMITS = { strings: "any" } as const;
+// Claude Code's JSONL keeps a lone surrogate as its escape and a row's timestamp as the text written, so only
+// numbers are held to the encoding.
+export const LIMITS = { strings: "any", times: "text" } as const;
 
 /** What the rows have a place for, per record kind; `extensions` means verbatim's namespace alone. */
 export const KEPT = {

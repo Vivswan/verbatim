@@ -1,7 +1,7 @@
 // What agy's store has no home for, by path, found over the whole document before anything is built: a key the
 // reader never exposes, a value a field cannot hold (a zero or unsafe count, a cache count no input covers, an error code outside 32 bits, a stop
 // reason outside agy's enum or at its zero, a second, empty, or non-base64 signature, an empty string the wire
-// drops, a time the wire does not keep to the instant), a part with no home or out of the place the reader gives
+// drops, a time the wire does not keep to the nanosecond), a part with no home or out of the place the reader gives
 // it, a call no marker names, an empty list, an extension under a namespace verbatim does not write, a compaction
 // on a person's or the model's step, content on a checkpoint or an error step, calls or a stop reason off the
 // model's step, a second workspace, a retained record that is not the shape the reader wrote (record-schema.ts),
@@ -29,7 +29,6 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
-import { compareTimestamps } from "../../../atif/document/util.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
@@ -37,6 +36,7 @@ import {
   type FieldKey,
   fieldPath,
   keysBefore,
+  pathOfKeys,
   pathUnder,
   rootIndex,
   trajectoryKeys,
@@ -47,6 +47,7 @@ import {
   checkMark,
   DERIVED_HEADER,
   foldEmptied,
+  type LeafWalk,
   NON_RECORD_NAMESPACE,
   OWN_HEADER,
   RECORD_KEYS,
@@ -60,6 +61,7 @@ import {
   refuseNamespaces,
   refuseWhole,
   type SessionWalk,
+  skipNamed,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
 } from "../../contract/records.ts";
@@ -93,7 +95,7 @@ import {
   unchangedSinceRead,
   writesResultStep,
 } from "./retained.ts";
-import { isoToTimestamp, timestampToIso } from "./util.ts";
+import { timestampToIso } from "./util.ts";
 
 /** The enum a stop reason must name. */
 const STOP_REASON_ENUM = "exa.codeium_common_pb.StopReason";
@@ -102,11 +104,12 @@ const STOP_REASON_ENUM = "exa.codeium_common_pb.StopReason";
 const DIGITS = /^\d+$/;
 
 /**
- * The leaf check's limits for agy: numbers alone, since a lone surrogate travels where the wire carries a string
- * raw and survives where it carries escaped JSON (the arguments past their first level), which the rules below
- * tell apart.
+ * The leaf check's limits for agy: numbers, and a time to the nanosecond of the protobuf timestamp it becomes
+ * (`timestampToIso` gives the years 0000 to 9999 back); not strings, since a lone surrogate travels where the wire
+ * carries a string raw and survives where it carries escaped JSON (the arguments past their first level), which
+ * the rules below tell apart.
  */
-const ENCODING = { strings: "any" } as const;
+const ENCODING = { strings: "any", times: "nanoseconds" } as const;
 
 /** What the reader has rendered of the model's step so far: nothing, the thinking, the text, the markers. */
 const THINKING_STAGE = 1;
@@ -126,8 +129,6 @@ const CHECKPOINT_CONTENT =
 const ERROR_CONTENT = "an error step carries no content; agy's error message holds only the error";
 const MODEL_ONLY = "only the model's step carries it";
 const NOT_ERRORED = "the store holds a failed call's error alone, and the action is not errored";
-const NOT_KEPT_TIME =
-  "agy keeps a time to the nanosecond within the years 0000 to 9999, and this one is not";
 const EMPTY_SIGNATURE = "agy drops an empty signature on the wire";
 const ONE_REASONING = "agy holds one thinking per step, and an earlier reasoning part is it";
 const NOT_BASE64 = "agy keeps the signature as bytes, spelled here as canonical base64";
@@ -496,29 +497,6 @@ function knownArguments(out: Out, args: JsonObject | undefined, at: readonly Fie
   }
 }
 
-// A record is refused whole when none of its keys has a home, so the drop leaves no empty record behind.
-// A time has a home while the protobuf timestamp it becomes names the same instant back: a leap second lands on
-// the next second, a tenth non-zero fraction digit is rounded away, an instant before the year 0000 in UTC has no
-// text, and a text that is no RFC 3339 date-time no timestamp.
-function keptInstant(text: string): boolean {
-  try {
-    return compareTimestamps(text, timestampToIso(isoToTimestamp(text))) === 0;
-  } catch {
-    return false;
-  }
-}
-
-function knownTimes(
-  out: Out,
-  owner: { readonly start_time?: string; readonly end_time?: string },
-  at: readonly FieldKey[],
-): void {
-  for (const key of ["start_time", "end_time"] as const) {
-    const text = owner[key];
-    if (text !== undefined && !keptInstant(text)) refuseField(out, [...at, key], NOT_KEPT_TIME);
-  }
-}
-
 // Whether a kept cache count has no kept input at or above the cache sum: agy's input is what remains after the
 // cache (tokensOf), so none, or a negative one, would come back changed.
 function uncoveredCache(metrics: StepMetrics, kept: (field: Count) => boolean): boolean {
@@ -679,7 +657,6 @@ function knownAction(out: Out, action: Action, at: readonly FieldKey[]): void {
   refuseKeys(out, action, KNOWN.action, at, NO_HOME);
   refuseNamespaces(out, action, at);
   refuseVerbatim(out, action, at, READER_MARKS.record);
-  knownTimes(out, action, at);
   knownArguments(out, action.arguments, [...at, "arguments"]);
   if (action.errored === false) refuseField(out, [...at, "errored"], FALSE_FLAG);
   if (action.error !== undefined && action.errored !== true) {
@@ -998,7 +975,6 @@ function stepRules(out: Out, step: Step, at: readonly FieldKey[], document: Atif
   refuseKeys(out, step, KNOWN.step, at, NO_HOME);
   refuseNamespaces(out, step, at);
   refuseVerbatim(out, step, at, READER_MARKS.record);
-  knownTimes(out, step, at);
   const compaction: Out = [];
   const contentGoes = knownKind(out, step, at, checkpointStands(compaction, step, at, document));
   const callsGo = step.source !== "agent" && step.actions !== undefined;
@@ -1217,8 +1193,6 @@ function knownHeader(out: Out, header: Trajectory, at: readonly FieldKey[]): voi
   refuseKeys(out, header, KNOWN.trajectory, at, NO_HOME);
   refuseNamespaces(out, header, at);
   refuseVerbatim(out, header, at, READER_MARKS.header);
-  // The end time is the file's own (OWN_HEADER), derived on every write; the start is the store's.
-  knownTimes(out, { start_time: header.start_time }, at);
   refuseKeys(out, header.agent, KNOWN.agent, [...at, "agent"], NO_HOME);
   refuseNamespaces(out, header.agent, [...at, "agent"]);
   refuseVerbatim(out, header.agent, [...at, "agent"], READER_MARKS.none);
@@ -1293,6 +1267,21 @@ function workspaceTwinRefusal(
   }
 }
 
+// The header's start is judged with its rules and before its record is, by the shared leaf check that would otherwise
+// judge it last: a start the count would not give back goes by its path, and the record is held to the header less
+// it, never refused whole for a start the drop takes. The end is the file's own, which the check passes over.
+function headerStart(out: Out, document: AtifTrajectory, header: Trajectory): void {
+  if (header.start_time === undefined) return;
+
+  const walk: LeafWalk = {
+    skip: skipNamed(out, document),
+    spell: (keys) => pathOfKeys(document, keys),
+    limits: ENCODING,
+    root: "document",
+  };
+  refuseLeaves(out, header.start_time, documentKeys(document, "start_time"), walk);
+}
+
 // The header's record is judged on the header as its own drops leave it. Unchanged since read, the record is
 // written back, so its first workspace entry is held to the first URI, and what that drop leaves must still be a
 // record (a metadata the fold empties is none). Changed, the record renders anew, and one holding an emptied
@@ -1336,6 +1325,7 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
   const defect = record === undefined ? undefined : headerRecordDefect(record);
   if (defect !== undefined) refuseField(out, [...at, ...RECORD_KEYS], `${NOT_A_RECORD}: ${defect}`);
   knownHeader(out, root.trajectory, at);
+  headerStart(out, document, root.trajectory);
   // A faulty record is gone from the header by now, so what follows judges a record the reader could have written.
   headerRecordRefusals(out, document, at);
   const kept = keptOf(document, root, out);

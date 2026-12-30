@@ -15,7 +15,8 @@ import {
   type SessionRecord,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../atif/document/records.ts";
-import { compareTimestamps, isTimestamp } from "../../atif/document/util.ts";
+import { compareTimestamps, isTimestamp, parseTimestamp } from "../../atif/document/util.ts";
+import type { SchemaKind } from "../../atif/schema/position.ts";
 import { hydrate } from "../../atif/v2/hydrate.ts";
 import type { ProbeSuite } from "../../profile/probe/runner/records.ts";
 import type {
@@ -151,6 +152,12 @@ export const EMPTY_EXTENSIONS =
 const ENCODED_TEXT =
   "a string that is not well formed (a lone surrogate), which no encoding gives back as given";
 
+// The fraction digits a store's count of a time keeps.
+const COUNT_DIGITS: Readonly<Record<TimeCount, number>> = { milliseconds: 3, nanoseconds: 9 };
+
+// The last year an RFC 3339 text spells, so the last a count's reader gives back as text.
+const LAST_SPELLED_YEAR = 9999;
+
 /**
  * The input tokens the recorder reports in the last reply before a compact step, held against the context limit
  * the plug-in's env configures by the one of `underLimit`, `pastLimit`, and `unlimited` that fits how the harness
@@ -176,12 +183,18 @@ export type Walk = (document: AtifTrajectory) => UnsupportedField[];
  */
 export type SessionWalk = (document: SessionDocument, target: SessionTarget) => UnsupportedField[];
 
+/** What a store counts a time in, where it keeps one as an epoch count: an integer column, a protobuf timestamp. */
+export type TimeCount = "milliseconds" | "nanoseconds";
+
 /**
  * What a store's encoding keeps of a string: JSON read back by a JavaScript parser keeps a lone surrogate as its
  * escape (`any`); a UTF-8 column, a protobuf string, or JSON read by another language does not (`wellFormed`).
+ * And of a time: the RFC 3339 text as written (`text`), or an epoch count, which gives back no finer fraction, no
+ * leap second, and no UTC year outside 0000 to 9999.
  */
 export interface EncodingLimits {
   readonly strings: "any" | "wellFormed";
+  readonly times: "text" | TimeCount;
 }
 
 /** How a leaf walk spells a field's keys as a path of the grammar. */
@@ -1151,13 +1164,31 @@ export function encodable(value: number): boolean {
   return !Number.isInteger(value) || Number.isSafeInteger(value);
 }
 
+// The RFC 3339 grammar is the read boundary's (checkTimestamp in src/atif/schema/validate.ts, ajv-formats then the
+// stricter regex); this judges only what the count cannot give back, by the digits as written, which a Date
+// library parses to the millisecond and so cannot judge finer. The one exact-time rule, beside `encodable`.
+function counted(text: string, count: TimeCount): boolean {
+  const parsed = parseTimestamp(text);
+  if (parsed === undefined || parsed.leap) return false;
+  if (/[1-9]/.test(parsed.fraction.slice(COUNT_DIGITS[count]))) return false;
+
+  const year = new Date(parsed.seconds * 1000).getUTCFullYear();
+
+  return year >= 0 && year <= LAST_SPELLED_YEAR;
+}
+
+function encodedTime(count: TimeCount): string {
+  return `a time the store's count of ${count} does not give back as given: a finer fraction, a leap second, a UTC year outside 0000 to 9999, or no RFC 3339 date-time`;
+}
+
 function refuseLeaf(
   out: UnsupportedField[],
   value: unknown,
   keys: readonly FieldKey[],
-  spell: Spell,
-  limits: EncodingLimits,
+  walk: LeafWalk,
+  timed: boolean,
 ): void {
+  const { spell, limits } = walk;
   if (typeof value === "number" && !encodable(value)) {
     out.push({ path: spell(keys), why: ENCODED_NUMBER });
   } else if (
@@ -1166,13 +1197,34 @@ function refuseLeaf(
     !value.isWellFormed()
   ) {
     out.push({ path: spell(keys), why: ENCODED_TEXT });
+  } else if (
+    typeof value === "string" &&
+    timed &&
+    limits.times !== "text" &&
+    !counted(value, limits.times)
+  ) {
+    out.push({ path: spell(keys), why: encodedTime(limits.times) });
   }
 }
 
-// Whether `keys` name an extensions map of the document's own records under a document root, where an empty map
-// or an empty namespace payload is a value no reader gives back; the schema says which key is one, by position.
-function extensionsAt(keys: readonly FieldKey[], root: LeafRoot): boolean {
-  return root === "document" && schemaAt(keys) === "namespaces";
+// What the schema types at `keys` under a document root, by position; nothing under a payload root, whose keys
+// are the store's own.
+function kindAt(keys: readonly FieldKey[], root: LeafRoot): SchemaKind | undefined {
+  return root === "document" ? schemaAt(keys) : undefined;
+}
+
+// Whether `keys` name a header field the ATIF layer derives on every read (OWN_HEADER), which no store encodes.
+function ownHeaderAt(keys: readonly FieldKey[]): boolean {
+  const [first, index, section, key, ...rest] = keys;
+
+  return (
+    first === TRAJECTORIES &&
+    typeof index === "number" &&
+    section === HEADER &&
+    typeof key === "string" &&
+    rest.length === 0 &&
+    (OWN_HEADER as readonly string[]).includes(key)
+  );
 }
 
 // A payload under a namespace of such a map that is no record, or an empty one, named by the namespace's path
@@ -1223,7 +1275,11 @@ export function refuseLeaves(
 ): void {
   const { skip, spell, limits, root } = walk;
   if (skip(keys)) return;
-  const extensions = extensionsAt(keys, root);
+  // An extensions map here is where an empty map or an empty namespace payload is a value no reader gives back; a
+  // time field is one the store encodes, the header's own fields aside, which every writer derives on read.
+  const kind = kindAt(keys, root);
+  const extensions = kind === "namespaces";
+  const timed = kind === "timestamp" && !ownHeaderAt(keys);
   if (!spelledKey(keys.at(-1), limits)) {
     out.push({ path: spell(keys), why: ENCODED_TEXT });
   } else if (extensions && isEmptyRecord(value)) {
@@ -1231,7 +1287,7 @@ export function refuseLeaves(
   } else if (Array.isArray(value) || isJsonObject(value)) {
     refuseEntries(out, value, keys, walk, extensions);
   } else {
-    refuseLeaf(out, value, keys, spell, limits);
+    refuseLeaf(out, value, keys, walk, timed);
   }
 }
 
@@ -1299,10 +1355,11 @@ export function skipNamed(out: readonly UnsupportedField[], document: AtifTrajec
 /**
  * Name, by path, every leaf of the trajectory and extension records, and of a session record's fields, whose value
  * the store's encoding would not give back as given: a number that is not finite, a negative zero, or an integer
- * past 2^53 - 1, and, where the store keeps strings well formed alone, a string or key with a lone surrogate.
- * Nothing is named under a path `out` already names, so a writer calls this after its own rules (a retained
- * record's own validation first) and the one-pass law holds; the document header and a session record's own id
- * are identity and not walked.
+ * past 2^53 - 1; where the store keeps strings well formed alone, a string or key with a lone surrogate; and where
+ * it counts a time, a time field the count would not give back as given (the header's own fields aside, which
+ * every reader derives). Nothing is named under a path `out` already names, so a writer calls this after its own
+ * rules (a retained record's own validation first) and the one-pass law holds; the document header and a session
+ * record's own id are identity and not walked.
  */
 export function refuseEncoding(
   out: UnsupportedField[],

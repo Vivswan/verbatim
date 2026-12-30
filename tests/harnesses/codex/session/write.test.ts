@@ -132,6 +132,8 @@ test("a start with an offset across midnight names the file by its UTC day and c
 
     expect(relative(join(home, "edge"), edge.path)).toMatch(/^sessions\/1969\/09\/26\//);
     await runCase(join(home, "early"), started("1969-09-26T12:49:58.771Z"), unnameable);
+    // A leap second before the edge is as early: Date.parse read a 60th second as no instant and let it pass.
+    await runCase(join(home, "leap"), started("1960-06-30T23:59:60Z"), unnameable);
   });
 });
 
@@ -927,5 +929,29 @@ test("a fresh compaction inserted before a kept one takes the chain's first plac
       previous_window_id: early?.window_id,
       window_id: "00000000-0000-4000-8000-0000000000a6",
     });
+  });
+});
+
+// A line keeps its timestamp as the text written, so a fraction finer than a millisecond reads back as given; a
+// writer that passed it through Date would truncate it in silence and pass every other test here. The step is a
+// person's before the last, so the thread's start and the file's end stand; its one line carries its end too.
+test("a time finer than a millisecond reads back as the text written", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const steps = stepsOf(document);
+  const index = steps.findIndex(
+    (step, at) => step.source === "user" && at > 0 && at < steps.length - 1,
+  );
+  const start = steps[index]?.start_time ?? "";
+  if (!/\.\d{3}Z$/.test(start)) throw new Error(`the fixture's step ${index} start is ${start}`);
+
+  const given = `${start.slice(0, -1)}4567Z`;
+  const edited = replacing(document, index, (step) => ({
+    ...step,
+    start_time: given,
+    ...(step.end_time === undefined ? {} : { end_time: given }),
+  }));
+  await withHome(async (home) => {
+    const { path } = await writeInto(home, edited);
+    expect(stepsOf(await read(path))[index]?.start_time).toBe(given);
   });
 });

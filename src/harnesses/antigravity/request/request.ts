@@ -15,6 +15,7 @@ import {
 } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
+import { parseTimestamp } from "../../../atif/document/util.ts";
 import { localDate } from "../../../profile/measure/slots.ts";
 import {
   ISO_TIMESTAMP,
@@ -65,7 +66,7 @@ import {
   resultRecordOf,
   writesResultStep,
 } from "../session/retained.ts";
-import { instantOf, textOf, tokensOf } from "../session/util.ts";
+import { textOf, tokensOf } from "../session/util.ts";
 import { conversationIdOf } from "../session/write.ts";
 import {
   HOME_PATHS,
@@ -641,12 +642,14 @@ function systemBlocks(
   }));
 }
 
+// agy prints the time to the second, so the Date is the whole seconds the text names (a leap second as the next),
+// never a millisecond count a finer fraction could carry over the second.
 function timeOf(field: string, iso: string): Date {
-  const ms = instantOf(iso);
-  if (ms === undefined)
+  const parsed = parseTimestamp(iso);
+  if (parsed === undefined)
     throw new Error(`${field} ${JSON.stringify(iso)} is not an RFC 3339 date-time`);
 
-  return new Date(ms);
+  return new Date((parsed.seconds + (parsed.leap ? 1 : 0)) * 1000);
 }
 
 // agy replays a background task's call with the notice it gave the model when the task left the foreground, not
