@@ -3,9 +3,10 @@
 // rules before its bytes are used, and every blob's bytes are checked against the digest that names them.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { create, entriesSync, WriteEntry } from "tar";
 import { messageOf } from "../../shared/error.ts";
+import { beside } from "../../shared/fs.ts";
 import { AtifError, type AtifText, type Sha256Urn } from "./records.ts";
 import { utf8Lines } from "./util.ts";
 
@@ -90,11 +91,11 @@ function verified(bytes: Uint8Array, digest: Sha256Urn, where: string): Uint8Arr
   return bytes;
 }
 
-/** The store over the blobs/ tree under `root`, the directory holding a .atif.jsonl. */
-export function openBlobDirectory(root: string): BlobStore {
+/** The store over the blobs/ tree beside the .atif.jsonl at `path`, placed as the document is spelled. */
+export function openBlobDirectory(path: string): BlobStore {
   return {
     get(digest) {
-      const file = join(root, blobPath(digest));
+      const file = beside(path, blobPath(digest));
       if (!existsSync(file)) return undefined;
 
       return verified(readFileSync(file), digest, file);
@@ -102,12 +103,15 @@ export function openBlobDirectory(root: string): BlobStore {
   };
 }
 
-/** Stores `blobs` under `root` at their content-addressed paths; nothing is written until every digest holds. */
-export function writeBlobDirectory(root: string, blobs: Blobs): void {
+/**
+ * Stores `blobs` in the blobs/ tree beside the .atif.jsonl at `path`, each at its content-addressed path; nothing is
+ * written until every digest holds.
+ */
+export function writeBlobDirectory(path: string, blobs: Blobs): void {
   for (const [digest, bytes] of blobs) verified(bytes, digest, "the blob to store");
 
   for (const [digest, bytes] of blobs) {
-    const file = join(root, blobPath(digest));
+    const file = beside(path, blobPath(digest));
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, bytes);
   }

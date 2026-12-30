@@ -3,6 +3,7 @@
 // default disposition unwinds nothing, so handlers for SIGINT, SIGTERM, SIGHUP, and exit are on while a root or a
 // staged file is live or a writer registered, and the signal handler stops the writers, removes every live path,
 // and re-raises the signal. SIGKILL cannot be caught, so a path is left behind under it.
+import { isUtf8 } from "node:buffer";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
@@ -23,8 +24,8 @@ const REMOVAL_ATTEMPTS = 5;
 const REMOVAL_PAUSE_MS = 20;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 
-// The roots (by canonical path) and staged files (as given) on disk right now, and the processes writing under the
-// roots.
+// The roots and staged files on disk right now, each by the path it was made under, and the processes writing under
+// the roots.
 const live = new Set<string>();
 const writers = new Set<Writer>();
 
@@ -34,7 +35,7 @@ let epoch = 0;
 
 /** A directory under the OS temp directory; dispose, sync or async, removes it whole. */
 export interface TempRoot extends Disposable, AsyncDisposable {
-  /** The canonical path. */
+  /** The path the root was made under: the OS temp directory as tempDirectory gives it, then the name mkdtemp chose. */
   readonly path: string;
 }
 
@@ -225,14 +226,31 @@ export function stagedFile(path: string): Disposable {
   };
 }
 
+// The OS temp directory as the kernel resolves it, so the root's path holds no link and no `..` for a consumer's
+// join to collapse: node 24's own realpathSync collapses a `..` lexically before it resolves the link ahead of it.
+// A resolved name outside UTF-8 has no text for those consumers, and the given spelling would hold only until a
+// `..` in it collapsed under a join, so it is refused.
+function tempDirectory(): string {
+  const given = tmpdir();
+  const real = realpathSync.native(Buffer.from(given), { encoding: "buffer" });
+  if (!isUtf8(real)) {
+    throw new Error(
+      `the OS temp directory ${given} resolves to a name outside UTF-8, which no path string carries; set TMPDIR to a directory whose resolved path is UTF-8`,
+    );
+  }
+
+  return real.toString();
+}
+
 /**
- * Make a temp root whose name starts with `prefix`, under the OS temp directory. The parent is canonicalized before
- * the root is made, so the root is owned the moment it exists.
+ * Make a temp root whose name starts with `prefix`, under the OS temp directory as the kernel resolves it.
  *
- * @throws {Error} the directory could not be made
+ * @throws {Error} the directory could not be made, or the OS temp directory resolves to a name outside UTF-8
  */
 export function tempRoot(prefix: string): TempRoot {
-  const path = mkdtempSync(join(realpathSync(tmpdir()), prefix));
+  // join over the resolved directory, which holds no `..` to collapse: under `/` itself, a joined prefix spells with
+  // one slash, where a concatenated one spelled `//` and a consumer's within() read the root as another directory.
+  const path = mkdtempSync(join(tempDirectory(), prefix));
   live.add(path);
   watch();
 

@@ -29,6 +29,13 @@ import { refusal } from "../../helpers/atif/refusal.ts";
 import { spelledTwice } from "../../helpers/atif/spelled_twice.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../../helpers/host/child.ts";
+import {
+  byteNamesTaken,
+  listed,
+  needsByteNames,
+  SPELLINGS,
+  spelledDirectory,
+} from "../../helpers/host/fs.ts";
 
 const META = { schema_version: "ATIF-v2.0", document_type: "trajectories" } as const;
 const USER_STEP: Step = {
@@ -166,31 +173,19 @@ const HELD_WRITE = `
   await writeAtifFile(path, spelledTwice(${JSON.stringify(BARE)}, held));
 `;
 
-// The destination's directory: the scratch directory itself, or one named with a byte outside UTF-8 and reached
-// through a link, where a path turned into a string on its way to the kernel names another directory.
+// Each form of the file in each spelling of its directory (tests/helpers/host/fs.ts): the staged sibling and the
+// blobs/ tree must land where the kernel puts the document, whatever the spelling.
 const FORMS = ["run.atif.jsonl", "run.atif.tar.zst"];
-const DIRECTORY_KINDS: readonly DirectoryKind[] = ["plain", "bytes through a link"];
-const DESTINATIONS = FORMS.flatMap((name) => DIRECTORY_KINDS.map((kind) => [name, kind] as const));
-// "parent-" with a byte no UTF-8 decoding keeps.
-const BYTES_DIRECTORY = Buffer.from([0x70, 0x61, 0x72, 0x65, 0x6e, 0x74, 0x2d, 0xff]);
-
-type DirectoryKind = "plain" | "bytes through a link";
+const DESTINATIONS = FORMS.flatMap((name) =>
+  SPELLINGS.map((spelling) => [name, spelling] as const),
+);
+const BYTE_NAMES = byteNamesTaken();
 
 interface HeapGrowth {
   readonly made: number;
   readonly written: number;
   readonly whole: number;
   readonly length: number;
-}
-
-function destinationDirectory(scratch: string, kind: DirectoryKind): string {
-  if (kind === "plain") return scratch;
-
-  const bytes = Buffer.concat([Buffer.from(`${scratch}/`), BYTES_DIRECTORY]);
-  mkdirSync(bytes);
-  symlinkSync(bytes, join(scratch, "linked"));
-
-  return join(scratch, "linked");
 }
 
 function withSteps(entry: TrajectoryWithSteps, steps: readonly Step[]): AtifTrajectory {
@@ -336,6 +331,47 @@ test("a .atif.jsonl with a blobs/ tree and a .atif.tar.zst read back to the same
   }
 });
 
+// The blobs/ tree is the document's sibling, placed by the document's spelling with its last component replaced, as
+// the staged sibling is: a lexical join of the directory and the tree collapsed a `..` after a linked directory into
+// another directory, made it, and put the tree there, while the kernel put the document in the linked one.
+for (const spelling of SPELLINGS) {
+  test.skipIf(needsByteNames(spelling) && !BYTE_NAMES)(
+    `a .atif.jsonl in a ${spelling} directory gets its blobs/ tree where the kernel puts the document, nothing where a lexical spelling would put it, and reads back`,
+    async () => {
+      using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+      const directory = spelledDirectory(scratch.path, spelling);
+      const path = `${directory.spelled}/run.atif.jsonl`;
+      const digest = sha256Urn(PNG);
+
+      await writeAtifFile(path, BARE, new Map([[digest, PNG]]));
+
+      expect(listed(directory.physical)).toEqual(["blobs", "run.atif.jsonl"]);
+      expect(listed(scratch.path)).toEqual([...directory.laid]);
+      expect(readFileSync(`${directory.spelled}/${blobPath(digest)}`)).toEqual(Buffer.from(PNG));
+      expect((await readAtifFile(path)).blobs.get(digest)).toEqual(PNG);
+    },
+  );
+}
+
+// The blob tree went down before the staged write refused a destination that is no file, so a refused one left a
+// blobs/ tree behind where the document never went: beside the directory `out`, under `out/` and `out/.` in out,
+// under `out/..` in out too, the dot segment replaced by the tree's name.
+test.each(["out", "out/", "out/.", "out/.."])(
+  "a destination spelled %s is refused before the blobs/ tree is written, so nothing is left behind",
+  async (ending) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+    mkdirSync(join(scratch.path, "out"));
+
+    await expect(
+      writeAtifFile(`${scratch.path}/${ending}`, BARE, new Map([[sha256Urn(PNG), PNG]])),
+    ).rejects.toThrow(/file to write/);
+    expect([readdirSync(scratch.path), readdirSync(join(scratch.path, "out"))]).toEqual([
+      ["out"],
+      [],
+    ]);
+  },
+);
+
 // JSON.stringify would spell 1e20 as 100000000000000000000, an integer literal the reader refuses as past
 // 2^53 - 1; the writer spells such a float in exponent notation so a read, write, read keeps the value.
 test("a float of 1e20 in an opaque payload and in an extension record survives read, write, read", () => {
@@ -443,22 +479,24 @@ test.each([
 
 // The pass that writes spells every line again, so a value whose spelling breaks there, after the check passed
 // it, fails the write mid-stream: a direct write truncated the destination first and left what it had written.
-test.each(DESTINATIONS)(
-  "a spelling that breaks on the pass that writes %s in a %s directory leaves the destination as it was and no sibling beside it",
-  async (name, kind) => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
-    const directory = destinationDirectory(scratch.path, kind);
-    const path = join(directory, name);
-    writeFileSync(path, "the previous document\n");
-    const document = spelledTwice(BARE, () => {
-      throw new Error("the spelling broke");
-    });
+for (const [name, spelling] of DESTINATIONS) {
+  test.skipIf(needsByteNames(spelling) && !BYTE_NAMES)(
+    `a spelling that breaks on the pass that writes ${name} in a ${spelling} directory leaves the destination as it was and no sibling beside it`,
+    async () => {
+      using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+      const directory = spelledDirectory(scratch.path, spelling).spelled;
+      const path = `${directory}/${name}`;
+      writeFileSync(path, "the previous document\n");
+      const document = spelledTwice(BARE, () => {
+        throw new Error("the spelling broke");
+      });
 
-    await expect(writeAtifFile(path, document)).rejects.toThrow("the spelling broke");
-    expect(readFileSync(path, "utf8")).toBe("the previous document\n");
-    expect(readdirSync(directory)).toEqual([name]);
-  },
-);
+      await expect(writeAtifFile(path, document)).rejects.toThrow("the spelling broke");
+      expect(readFileSync(path, "utf8")).toBe("the previous document\n");
+      expect(readdirSync(directory)).toEqual([name]);
+    },
+  );
+}
 
 // `from --out` may name a FIFO a reader waits on, so both forms reach it as a direct write did, where a rename
 // would replace it with a file: the reader gets the bytes a regular destination gets.
@@ -510,24 +548,26 @@ test.each(["run.atif.jsonl", "run.atif.tar.zst"])(
 
 // The ATIF writer's sibling goes with the temp module's roots on a signal, as the session writers' does; the pause
 // in the last record's spelling holds the write in flight for it.
-test.each(DESTINATIONS)(
-  "a process ended by SIGTERM while writing %s in a %s directory leaves the destination as it was and no sibling beside it",
-  async (name, kind) => {
-    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
-    const path = join(destinationDirectory(scratch.path, kind), name);
-    writeFileSync(path, "the previous document\n");
+for (const [name, spelling] of DESTINATIONS) {
+  test.skipIf(needsByteNames(spelling) && !BYTE_NAMES)(
+    `a process ended by SIGTERM while writing ${name} in a ${spelling} directory leaves the destination as it was and no sibling beside it`,
+    async () => {
+      using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
+      const path = `${spelledDirectory(scratch.path, spelling).spelled}/${name}`;
+      writeFileSync(path, "the previous document\n");
 
-    const left = await interruptedWrite(HELD_WRITE, path);
+      const left = await interruptedWrite(HELD_WRITE, path);
 
-    expect(left.besideAtReady).toHaveLength(2);
-    expect(left).toMatchObject({
-      ready: "ready\n",
-      ended: ["SIGTERM", ""],
-      beside: [name],
-      content: "the previous document\n",
-    });
-  },
-);
+      expect(left.besideAtReady).toHaveLength(2);
+      expect(left).toMatchObject({
+        ready: "ready\n",
+        ended: ["SIGTERM", ""],
+        beside: [name],
+        content: "the previous document\n",
+      });
+    },
+  );
+}
 
 // A document's text can outgrow one string, so the writer gives its lines, one per record with its newline and the
 // same on a second pass, and its byte count is what the second pass writes: tar sizes the document entry by it. A

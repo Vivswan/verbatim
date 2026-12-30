@@ -10,7 +10,9 @@ import {
   mkdtempDisposableSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,8 +21,16 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
 import { isPresent } from "../../src/shared/fs.ts";
-import { isRunning, tempRoot } from "../../src/shared/temp.ts";
-import { pathsUnder } from "../helpers/host/fs.ts";
+import { isRunning, type TempRoot, tempRoot } from "../../src/shared/temp.ts";
+import {
+  byteNamesTaken,
+  listed,
+  needsByteNames,
+  pathsUnder,
+  SPELLINGS,
+  type Spelling,
+  spelledDirectory,
+} from "../helpers/host/fs.ts";
 
 const CHILD = resolve(import.meta.dir, "temp_child.ts");
 const SRC = resolve(import.meta.dir, "..", "..", "src");
@@ -34,6 +44,15 @@ const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const STATES = ["idle", "subprocess", "driver"] as const;
 const POLL = { interval: 20, timeout: 2000 };
 const PIDFILE = "grandchild.pid";
+// What a TMPDIR of each spelling gives: a root under the directory as the kernel resolves it, or a refusal, since a
+// resolved name outside UTF-8 has no text for the consumers that join a root's path.
+const OUTCOMES: Readonly<Record<Spelling, "placed" | "refused">> = {
+  plain: "placed",
+  "bytes through a link": "refused",
+  "linked and `..`": "placed",
+  "linked and `..` into bytes": "refused",
+};
+const BYTE_NAMES = byteNamesTaken();
 
 /** The child started with TMPDIR at `scratch`; its first stdout line is the root it made. */
 function start(
@@ -95,6 +114,29 @@ function pidOf(line: string | undefined): number {
   expect(Number.isInteger(pid) && pid > 0).toBe(true);
 
   return pid;
+}
+
+/** The spellings of TMPDIR that give `outcome`. */
+function spelled(outcome: "placed" | "refused"): Spelling[] {
+  return SPELLINGS.filter((spelling) => OUTCOMES[spelling] === outcome);
+}
+
+/** The path a root under TMPDIR `directory` is made at, or the one the attempt named where the directory refused. */
+function rootPathUnder(directory: string): string {
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = directory;
+  let root: TempRoot;
+  try {
+    root = tempRoot(PREFIX);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).path ?? "";
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+  }
+  using made = root;
+
+  return made.path;
 }
 
 for (const runtime of RUNTIMES) {
@@ -205,6 +247,56 @@ for (const runtime of RUNTIMES) {
     expect(readdirSync(scratch.path)).toEqual([]);
   });
 
+  // Node 24's own realpathSync collapses a `..` lexically before it resolves the link ahead of it, so a TMPDIR
+  // spelled that way named a directory that is not there, or another directory. The scratch is canonical first,
+  // since the root's path is the kernel's and a launcher's own TMPDIR may sit behind a link.
+  for (const spelling of spelled("placed")) {
+    test.skipIf(needsByteNames(spelling) && !BYTE_NAMES)(
+      `under ${runtime}, a TMPDIR ${spelling} puts the root where the kernel puts the OS temp directory, names it by a path a consumer may join, and the signal removes it there`,
+      async () => {
+        using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+        const directory = spelledDirectory(realpathSync.native(scratch.path), spelling);
+        await using child = start(runtime, directory.spelled, "idle");
+        const root = await firstLine(child.stdout);
+
+        expect(root).toStartWith(`${String(directory.physical)}/${PREFIX}`);
+        expect(listed(directory.physical)).toEqual([basename(root)]);
+        expect(listed(scratch.path)).toEqual([...directory.laid]);
+
+        child.kill("SIGTERM");
+        await child.exited;
+
+        expect(child.signalCode).toBe("SIGTERM");
+        expect(listed(directory.physical)).toEqual([]);
+        expect(listed(scratch.path)).toEqual([...directory.laid]);
+      },
+    );
+  }
+
+  // A root's path is text the consumers join, so a resolved name outside UTF-8 is refused by name rather than kept
+  // by its spelling: spelled through `..`, the spelling put the root in one directory and a join of its path the
+  // children in another, which outlived the root.
+  for (const spelling of spelled("refused")) {
+    test.skipIf(needsByteNames(spelling) && !BYTE_NAMES)(
+      `under ${runtime}, a TMPDIR ${spelling} is refused by name before any root is made`,
+      async () => {
+        using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+        const directory = spelledDirectory(realpathSync.native(scratch.path), spelling);
+        await using child = start(runtime, directory.spelled, "idle");
+
+        expect(await child.exited).toBe(1);
+        expect(await new Response(child.stderr).text()).toContain(
+          "resolves to a name outside UTF-8",
+        );
+        expect(await new Response(child.stdout).text()).toBe("");
+        expect([listed(directory.physical), listed(scratch.path)]).toEqual([
+          [],
+          [...directory.laid],
+        ]);
+      },
+    );
+  }
+
   // The control: no handler sees SIGKILL, so the root stays.
   test(`under ${runtime}, SIGKILL reaches no handler and leaves the root: the control`, async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
@@ -251,6 +343,17 @@ for (const runtime of RUNTIMES) {
     expect(readdirSync(scratch.path)).toEqual([]);
   });
 }
+
+// A root under `/` itself: a prefix concatenated to the resolved directory spelled `//verbatim-...`, which mkdtemp
+// kept and a consumer's within() read as another directory. The attempt's path shows the spelling where the root
+// refuses this user, the made root where it does not; the plain scratch is the control.
+test("a TMPDIR resolving to the root gives a root under one slash", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+  symlinkSync("/", join(scratch.path, "root"));
+
+  expect(rootPathUnder(join(scratch.path, "root"))).toStartWith(`/${PREFIX}`);
+  expect(rootPathUnder(scratch.path)).toStartWith(`${realpathSync.native(scratch.path)}/${PREFIX}`);
+});
 
 test("dispose, sync or async, removes the root, a throw inside its scope too; a second root adds no listener", async () => {
   let firstPath = "";

@@ -2,7 +2,7 @@
 // What each plug-in the registry ships refuses per member is pinned here through the store's walk slot, as the
 // file `to` reads it (hydrated); the end-to-end tier drops these paths and round-trips the rest, and the member
 // less them must write. The table is a snapshot against the writers' tables: a change to either moves it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,8 @@ import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { asWritten } from "./derived.ts";
 import { expectOnePass } from "./one-pass.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const WORKSPACE = "/home/example/project";
 
@@ -240,7 +242,6 @@ test.each(SHIPPED)(
       await write({ trajectory: pass.reduced, blobs: new Map() }, profile, target);
     }
   },
-  STORE_CAP,
 );
 
 // The example's file keeps every namespace, the v1 one included, so it alone takes the control whole too.

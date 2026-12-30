@@ -1,13 +1,22 @@
 // The v1 migration as the spec's reference fixes it: each v1 fixture reads to its hand-written v2 twin, byte for
 // byte, and the files a v1 document names resolve beside it and nowhere else.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
+import { spelledDirectory } from "../../helpers/host/fs.ts";
 
 const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
 const V1_FIXTURES = readdirSync(FIXTURES)
@@ -119,6 +128,22 @@ test("a continuation resolves beside the file, BOM and all; a path that leaves t
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+// The continuation is the document's sibling as the kernel places it: resolving the directory lexically collapsed a
+// `..` after a linked directory into another directory, where the continuation is not.
+test("a continuation beside a document spelled through a linked directory and `..` resolves where the kernel puts the document", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-v1-"));
+  const directory = spelledDirectory(scratch.path, "linked and `..`").spelled;
+  writeFileSync(`${directory}/first.json`, segment("seg-1", "second.json"));
+  writeFileSync(`${directory}/second.json`, segment("seg-2", undefined));
+
+  const read = await readAtifFile(`${directory}/first.json`);
+
+  expect(read.warnings).toEqual([]);
+  expect(
+    read.document.trajectories.map((entry) => [entry.trajectory_id, entry.steps.length]),
+  ).toEqual([["seg-1", 2]]);
 });
 
 // The migration reference copies a v1 value into a v2 integer field only when it is a JSON integer; 1e18 is

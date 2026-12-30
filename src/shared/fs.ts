@@ -2,10 +2,12 @@
 // failure is not a missing path and never reads as one, so a broken store never passes as an unwritten session.
 import { existsSync, statSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, format, join, parse, resolve, sep } from "node:path";
 
 // The directory that marks a repository's root.
 const REPOSITORY_MARKER = ".git";
+// What parse reads as the base of a path that names no entry of its own: nothing, or a dot segment.
+const NO_NAME = new Set(["", ".", ".."]);
 
 /** The mode a binary is given once placed: read and run by all, written by its owner. */
 export const EXECUTABLE_MODE = 0o755;
@@ -55,6 +57,26 @@ export function within(ancestor: string, path: string): boolean {
 }
 
 /**
+ * Whether `path` ends in a component a sibling can replace: a name, not `.`, `..`, or a trailing separator (`/`, or
+ * the platform's own). What comes before it is the kernel's to walk.
+ */
+export function hasLastComponent(path: string): boolean {
+  const end = path.at(-1);
+
+  return !NO_NAME.has(parse(path).base) && end !== "/" && end !== sep;
+}
+
+/**
+ * The path of `name` beside `path`: `path` as spelled, its last component replaced, so the kernel reaches one
+ * directory for both. parse and format keep the directory as spelled, so a `..` after a linked directory is walked
+ * by the kernel and a name outside UTF-8 kept, where join would collapse the `..` lexically into another directory.
+ * `path` has a last component (hasLastComponent); a caller refuses one without before calling.
+ */
+export function beside(path: string, name: string): string {
+  return format({ ...parse(path), base: name });
+}
+
+/**
  * The directories from the repository root down to `workspace`, the root being the nearest of `workspace` and its
  * ancestors holding `.git`; `workspace` alone when none does. `existsSync` looks for the marker: a `.git` a
  * permission hides is no root, not a failure.
@@ -77,6 +99,21 @@ export function repositoryDirectories(workspace: string): string[] {
 export async function isFile(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isFile();
+  } catch (error) {
+    if (isMissing(error)) return false;
+
+    throw error;
+  }
+}
+
+/**
+ * Whether a directory is at `path`, a link to one included; a missing path, or a file, is not.
+ *
+ * @throws {Error} the lookup failed for any reason but absence
+ */
+export async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
   } catch (error) {
     if (isMissing(error)) return false;
 

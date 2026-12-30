@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { access, chmod, lstat, open, rename, writeFile } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
-import { isMissing } from "./fs.ts";
+import { beside, hasLastComponent, isMissing } from "./fs.ts";
 import { stagedFile } from "./temp.ts";
 
 /**
@@ -27,13 +27,8 @@ export function* framed<T>(
 
 /** The entry at `path` itself, and how the write reaches it. */
 type Destination =
-  /** A regular file, or none yet: staged in `directory` and renamed into place, in its mode where it has one. */
-  | {
-      readonly kind: "staged";
-      readonly path: string;
-      readonly directory: string;
-      readonly mode: number | undefined;
-    }
+  /** A regular file, or none yet: staged beside it and renamed into place, in its mode where it has one. */
+  | { readonly kind: "staged"; readonly path: string; readonly mode: number | undefined }
   /** A link, a FIFO, a device, a socket, or no name at all: written through, the kernel resolving it. */
   | { readonly kind: "direct"; readonly path: string };
 
@@ -52,18 +47,16 @@ async function entryAt(path: string): Promise<Stats | undefined> {
 // resolving it. Resolving it here would miss what the kernel knows: a relative target counts from the link's own
 // directory, not from a path through a linked one, and a target name is bytes, not text.
 async function destinationOf(path: string): Promise<Destination> {
-  // The directory as spelled, up to the last separator, so the kernel reaches one directory for the sibling and the
-  // destination; dirname and join would collapse a `..` after a linked directory lexically, into another directory.
-  const directory = path.slice(0, path.lastIndexOf("/") + 1);
-  if (directory === path) return { kind: "direct", path };
+  // No last component names nothing a sibling could stand beside.
+  if (!hasLastComponent(path)) return { kind: "direct", path };
 
   const entry = await entryAt(path);
-  if (entry === undefined) return { kind: "staged", path, directory, mode: undefined };
+  if (entry === undefined) return { kind: "staged", path, mode: undefined };
   if (!entry.isFile()) return { kind: "direct", path };
 
   await access(path, constants.W_OK);
 
-  return { kind: "staged", path, directory, mode: entry.mode & 0o7777 };
+  return { kind: "staged", path, mode: entry.mode & 0o7777 };
 }
 
 /**
@@ -85,7 +78,7 @@ export async function writeStaged(
     return;
   }
 
-  const staged = `${destination.directory}.${randomBytes(6).toString("hex")}.part`;
+  const staged = beside(destination.path, `.${randomBytes(6).toString("hex")}.part`);
   using _sibling = stagedFile(staged);
   // Not write-file-atomic: it takes the whole data in memory, the limit the stream removes.
   await writeFile(staged, chunks, { mode: destination.mode });

@@ -5,10 +5,11 @@
 // reader one line at a time, so a file past the runtime's string limit reads.
 import { existsSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import { buffer } from "node:stream/consumers";
 import pointer from "json-pointer";
 import { messageOf } from "../../shared/error.ts";
+import { beside } from "../../shared/fs.ts";
 import { isJsonObject, type JsonObject, ownValue } from "../../shared/json.ts";
 import { lines } from "../../shared/lines.ts";
 import {
@@ -1004,7 +1005,7 @@ export function parseAtifV2(text: string): AtifReadResult {
 
 // A v1 file names its continuation and subagent files by path. They resolve beside it, and only beside it: a
 // trajectory is untrusted input, so an absolute path, a parent segment, or a URL stays unresolved.
-function siblingResolver(directory: string): (ref: string) => string | undefined {
+function siblingResolver(path: string): (ref: string) => string | undefined {
   return (ref) => {
     const outside =
       isAbsolute(ref) ||
@@ -1013,7 +1014,7 @@ function siblingResolver(directory: string): (ref: string) => string | undefined
       ref.length === 0;
     if (outside) return undefined;
 
-    const file = resolve(directory, ref);
+    const file = beside(path, ref);
     return existsSync(file) ? readFileSync(file, "utf8") : undefined;
   };
 }
@@ -1024,7 +1025,7 @@ function parseByFormat(format: AtifFormat, text: string, path: string): AtifRead
       return parseAtifV2(text);
     case "v1-minified":
     case "v1-document":
-      return parseAtifV1(text, { resolve: siblingResolver(dirname(path)) });
+      return parseAtifV1(text, { resolve: siblingResolver(path) });
     case "v2-events":
       throw new AtifError(
         "invalid-record-type",
@@ -1109,5 +1110,5 @@ export async function readAtifFile(path: string): Promise<AtifFile> {
     return { ...parseByFormat(format, archive.text, path), format, blobs: archive.blobs };
   }
 
-  return { ...(await parseLines(lines(bytes), path)), blobs: openBlobDirectory(dirname(path)) };
+  return { ...(await parseLines(lines(bytes), path)), blobs: openBlobDirectory(path) };
 }

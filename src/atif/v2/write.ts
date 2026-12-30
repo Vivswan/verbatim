@@ -2,7 +2,7 @@
 // manifest rebuilt from the body, and every line read back through the reader before any byte leaves, so the whole
 // text passed the record schema and every cross-line rule. The text is given line by line, spelled once to check it
 // and again as it is written, so no string ever holds a document whole. Same document, same bytes.
-import { dirname } from "node:path";
+import { hasLastComponent, isDirectory } from "../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../shared/json.ts";
 import { framed, writeStaged } from "../../shared/lines.ts";
 import { type Blobs, writeArchive, writeBlobDirectory } from "../document/blobs.ts";
@@ -250,6 +250,7 @@ export function writeAtifV2(document: AtifTrajectory): AtifText {
  * so a refusal, a failure mid-stream, or a signal leaves whatever was at `path` as it was. A link or a FIFO there is
  * written through directly. A regular file reached through a link is truncated first; a FIFO is not.
  *
+ * @throws {Error} `path` names no file (empty, ending in a separator, `.`, or `..`, or a directory), before any write
  * @throws {AtifError} the document would not read back as valid ATIF, or a blob does not hash to its digest
  */
 export async function writeAtifFile(
@@ -257,6 +258,15 @@ export async function writeAtifFile(
   document: AtifTrajectory,
   blobs: Blobs = new Map(),
 ): Promise<void> {
+  if (!hasLastComponent(path)) {
+    throw new Error(
+      `${JSON.stringify(path)} names no file to write: it is empty, or ends in a separator, \`.\`, or \`..\``,
+    );
+  }
+  if (await isDirectory(path)) {
+    throw new Error(`${JSON.stringify(path)} is a directory, not a file to write`);
+  }
+
   const text = writeAtifV2(document);
 
   if (path.endsWith(ARCHIVE_SUFFIX)) {
@@ -264,6 +274,6 @@ export async function writeAtifFile(
     return;
   }
 
-  if (blobs.size > 0) writeBlobDirectory(dirname(path), blobs);
+  if (blobs.size > 0) writeBlobDirectory(path, blobs);
   await writeStaged(path, text);
 }
