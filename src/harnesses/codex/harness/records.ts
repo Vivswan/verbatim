@@ -78,13 +78,26 @@ export interface SessionMeta {
   readonly base_instructions?: BaseInstructions;
 }
 
+/** The approval flows a turn allows one by one, as the pinned `GranularApprovalConfig` serializes them; the two the struct defaults on read are written all the same. */
+export interface GranularApprovalConfig {
+  readonly sandbox_approval: boolean;
+  readonly rules: boolean;
+  readonly skill_approval?: boolean;
+  readonly request_permissions?: boolean;
+  readonly mcp_elicitations: boolean;
+}
+
+/** The turn's policy for requesting approvals (a sandbox escalation, a rule, a skill, the permissions tool, an MCP elicitation), as the pinned `AskForApproval` serializes it: a plain variant, or the granular flows under their tag. */
+export type ApprovalPolicy =
+  "untrusted" | "on-request" | "never" | { readonly granular: GranularApprovalConfig };
+
 /** The settings one turn ran under, written before the turn's first item. */
 export interface TurnContext {
   readonly turn_id: string;
   readonly root_turn_id: string;
   readonly cwd: string;
   readonly model: string;
-  readonly approval_policy: string;
+  readonly approval_policy: ApprovalPolicy;
   readonly sandbox_policy: JsonObject;
   readonly permission_profile: JsonObject;
   readonly summary: string;

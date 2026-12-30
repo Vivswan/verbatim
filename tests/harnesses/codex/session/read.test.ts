@@ -3,7 +3,7 @@
 // left inline instead of in the blobs, a reasoning item dropped, usage left off the step, a context line missing
 // from the extension, or a rollout of another version or shape read as this version's instead of refused by name.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { MediaPart, Step, TextPart } from "../../../../src/atif/document/records.ts";
@@ -14,6 +14,7 @@ import type {
   PartExtension,
   StepExtension,
   TrajectoryExtension,
+  TurnContextLine,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
@@ -98,18 +99,14 @@ const LIST_OUTPUT_ROLLOUT = [
 ].map((row) => JSON.stringify(row));
 
 async function readLines(lines: readonly string[]): Promise<SessionDocument> {
-  const dir = mkdtempSync(join(tmpdir(), "verbatim-codex-read-"));
-  try {
-    const path = join(
-      dir,
-      "rollout-2026-03-04T09-00-00-00000000-0000-4000-8000-000000000009.jsonl",
-    );
-    writeFileSync(path, `${lines.join("\n")}\n`);
+  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-read-"));
+  const path = join(
+    dir.path,
+    "rollout-2026-03-04T09-00-00-00000000-0000-4000-8000-000000000009.jsonl",
+  );
+  writeFileSync(path, `${lines.join("\n")}\n`);
 
-    return await read(path);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  return await read(path);
 }
 
 test("a header's base instructions provenance in either of Codex's two variants, custom or model with its name, reads", async () => {
@@ -364,6 +361,53 @@ test("a second turn keeps both turn contexts and names the model of the last, th
   expect(trajectory.trajectory.agent.model?.name).toBe("example-model-2");
 });
 
+// The four forms the pinned `AskForApproval` serializes (protocol.rs at rust-v0.179.0, line 1165); a reader that
+// took the string alone refused a thread run under fine-grained approvals whole.
+const APPROVAL_POLICIES = [
+  { name: "untrusted", policy: "untrusted" },
+  { name: "on-request", policy: "on-request" },
+  { name: "never", policy: "never" },
+  {
+    name: "the granular object",
+    policy: {
+      granular: {
+        sandbox_approval: true,
+        rules: false,
+        skill_approval: false,
+        request_permissions: true,
+        mcp_elicitations: false,
+      },
+    },
+  },
+] as const;
+
+test.each(APPROVAL_POLICIES)(
+  "a turn context whose approval policy is $name reads and rides on the trajectory as written",
+  async ({ policy }) => {
+    const context: TurnContextLine = {
+      timestamp: "2026-03-04T09:00:00.050Z",
+      ordinal: 1,
+      type: "turn_context",
+      payload: {
+        turn_id: "t1",
+        root_turn_id: "t1",
+        cwd: "/home/example/project",
+        model: "example-model",
+        approval_policy: policy,
+        sandbox_policy: { type: "read-only" },
+        permission_profile: { type: "disabled" },
+        summary: "none",
+      },
+    };
+    const user = USER_LINE.replace('"ordinal":1', '"ordinal":2');
+    const document = await readLines([META_LINE, JSON.stringify(context), user]);
+    const data = document.trajectory.extensions[0]?.extension
+      .data as unknown as TrajectoryExtension;
+
+    expect(data.rollout.lines).toEqual([context]);
+  },
+);
+
 test("a seeded session has no base instructions anywhere: the first developer item is the skills block, not the prompt", async () => {
   const { steps, trajectory } = await readFixture("seeded.jsonl");
 
@@ -601,6 +645,30 @@ const REFUSALS: readonly {
       '{"timestamp":"t","ordinal":1,"type":"turn_context","payload":{"turn_id":"t","cwd":"/home/example/project","model":5}}',
     ],
     why: "payload.model must be string",
+  },
+  {
+    name: "an approval policy string the pinned enum does not write",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"turn_context","payload":{"turn_id":"t","cwd":"/home/example/project","model":"m","approval_policy":"always"}}',
+    ],
+    why: "payload.approval_policy must be equal to one of the allowed values",
+  },
+  {
+    name: "a granular approval policy beside a second variant, which Codex's externally tagged enum refuses",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"turn_context","payload":{"turn_id":"t","cwd":"/home/example/project","model":"m","approval_policy":{"granular":{"sandbox_approval":true,"rules":true,"mcp_elicitations":true},"never":true}}}',
+    ],
+    why: "payload.approval_policy must NOT have additional properties",
+  },
+  {
+    name: "a granular approval policy lacking a flag Codex's struct has no default for",
+    lines: [
+      META_LINE,
+      '{"timestamp":"t","ordinal":1,"type":"turn_context","payload":{"turn_id":"t","cwd":"/home/example/project","model":"m","approval_policy":{"granular":{"sandbox_approval":true,"mcp_elicitations":true}}}}',
+    ],
+    why: 'payload.approval_policy.granular lacks "rules"',
   },
   {
     name: "an output whose call no response made",

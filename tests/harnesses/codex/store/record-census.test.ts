@@ -214,7 +214,7 @@ const ROLLOUTS: readonly (readonly [rollout: string, holders: number, objects: n
   ["text-turn.jsonl", 11, 90],
   ["tool-calls.jsonl", 19, 158],
   ["reasoning-and-custom-tool.jsonl", 15, 102],
-  ["compaction.jsonl", 16, 141],
+  ["compaction.jsonl", 16, 143],
 ];
 
 test.each(ROLLOUTS)(
@@ -387,7 +387,7 @@ const PLANTED: readonly (readonly [
     16,
     113,
   ],
-  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext), 16, 148],
+  ["compaction.jsonl", withSource({ internal: "guardian" }, plantCompactionContext), 16, 150],
   [
     "text-turn.jsonl",
     withSource(

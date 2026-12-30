@@ -248,7 +248,40 @@
               "type": "string"
             },
             "approval_policy": {
-              "type": "string"
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": ["untrusted", "on-request", "never"]
+                },
+                {
+                  "type": "object",
+                  "required": ["granular"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "granular": {
+                      "type": "object",
+                      "required": ["sandbox_approval", "rules", "mcp_elicitations"],
+                      "properties": {
+                        "sandbox_approval": {
+                          "type": "boolean"
+                        },
+                        "rules": {
+                          "type": "boolean"
+                        },
+                        "skill_approval": {
+                          "type": "boolean"
+                        },
+                        "request_permissions": {
+                          "type": "boolean"
+                        },
+                        "mcp_elicitations": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
             },
             "approvals_reviewer": {
               "type": "string"
