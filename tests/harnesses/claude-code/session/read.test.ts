@@ -9,6 +9,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
+import { readBack } from "../../../../src/atif/v2/write.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { lay, locate } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -30,6 +31,7 @@ import {
   AGENT_ID,
   FORKED_SESSION,
   FULL_SESSION,
+  fullHomeWith,
   OWN_ROWS_SESSION,
   oneBlockSession,
   SESSION_ID,
@@ -219,6 +221,19 @@ test("a sidechain is a sibling trajectory under the call that spawned it, with i
   expect(record?.record).toMatchObject({
     file: `${SESSION_ID}/subagents/agent-${AGENT_ID}.jsonl`,
     meta: { toolUseId: "toolu_004" },
+  });
+});
+
+// A sidechain whose transcript holds no rows is a trajectory with no steps; one declaring first_step_id would be
+// refused by the reader's own rule once read back as given, where the writer leaves the field off a file.
+test("a sidechain with no rows is a trajectory with no steps and no first step id, and the document reads back as given", async () => {
+  await withScratch(async (home) => {
+    const read = await readSession(await fullHomeWith(home, "sidechain", []));
+    const empty = read.trajectory.trajectories[1];
+
+    expect(empty?.steps).toEqual([]);
+    expect(empty?.trajectory.first_step_id).toBeUndefined();
+    expect(readBack(read.trajectory).document.trajectories[1]?.steps).toEqual([]);
   });
 });
 

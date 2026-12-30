@@ -28,6 +28,8 @@ The library offers one function per command, `request` taking `live: true` for `
 
 A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/index.ts` is the whole surface.
 
+`to`, `request`, `requestCheck`, and `requestMap` take `atif` as a file's path or as the document `from` returns, read as a file written from it would be, so a malformed document is refused as a malformed file is, and a `from` to `request` loop needs no ATIF file between the two.
+
 | Command                                                                | In                               | Out                                                                                    |
 | ---------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
 | `verbatim to <harness> --atif run.atif.jsonl --home H`                 | ATIF                             | the session, in a home the harness resumes                                             |

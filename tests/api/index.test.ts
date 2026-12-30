@@ -70,19 +70,24 @@ const SURFACE = [
 ];
 const TURN = { type: "user", text: "continue" } as const;
 
-// The consumer's one module, typed by tsc with declaration emit and run on the built entry: a wrapper per
-// operation naming its options type, helpers returning nested fields (the profile's prompt, tool-result framing,
-// and live requests; a request's reasoning params and a message's role; a document's meta and a step; a field of
-// each error type), helpers naming every exported result record directly, so a type the entry forgot to export on one
-// of those paths fails the emit, and one request on the fixture and placement named on its command line, the result
-// printed for the comparison. The run is node's, the one a consumer has, which the unit job installs at the
-// engines floor.
+// The consumer's one module, typed by tsc with declaration emit and run on the built entry.
+//
+// Typed, so a type the entry forgot to export on one of these paths fails the emit: a wrapper per operation naming
+// its options type, helpers returning nested fields (the profile's prompt, tool-result framing, and live requests;
+// a request's reasoning params and a message's role; a document's meta and a step; a field of each error type).
+//
+// Typed too: helpers naming every exported result record directly, and the four operations that take a document in
+// memory as `atif` given one.
+//
+// Run: one request on the fixture and placement named on its command line, the result printed for the comparison.
+// The run is node's, the one a consumer has, which the unit job installs at the engines floor.
 const CONSUMER_MODULE = `
 import {
   type AtifError,
   type Binary,
   type CalendarDayError,
   type BinaryState,
+  type DerivedRequestOptions,
   type DiffEntry,
   type Drift,
   from,
@@ -111,11 +116,13 @@ import {
   type RequestMapOptions,
   type RequestMapResult,
   type RequestOptions,
+  type RequestResult,
   type ResolvedHarness,
   resolveHarness,
   type ResolveHarnessOptions,
   serializeAtif,
   type SerializeAtifOptions,
+  type SessionDocument,
   to,
   type ToOptions,
   type ToResult,
@@ -188,6 +195,17 @@ export const records = {
   verdict: async (options: VerifyOptions): Promise<Verdict<"lay">> => (await verify(options)).steps.lay,
   verdicts: async (options: VerifyOptions): Promise<VerifySteps> => (await verify(options)).steps,
   layout: async (options: VerifyOptions): Promise<VerifyLayout> => (await verify(options)).layout,
+};
+
+export const inMemory = {
+  written: (document: SessionDocument, options: ToOptions): Promise<ToResult> =>
+    to({ ...options, atif: document }),
+  derived: (document: SessionDocument, options: DerivedRequestOptions): Promise<RequestResult> =>
+    request({ ...options, atif: document }),
+  checked: async (read: FromOptions, options: RequestCheckOptions): Promise<Remainder> =>
+    requestCheck({ ...options, atif: await from(read) }),
+  mapped: (document: SessionDocument, options: RequestMapOptions): Promise<RequestMapResult> =>
+    requestMap({ ...options, atif: document }),
 };
 
 const [atif, home, workspace] = process.argv.slice(2) as [string, string, string];

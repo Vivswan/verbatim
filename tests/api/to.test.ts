@@ -1,16 +1,25 @@
 // `to` through the library: the result names the version it settled on, the session's files, and the workspace with
-// its source (the trajectory's first environment, else the caller's, else the process's cwd); a store that cannot
-// carry a field refuses by type before anything is written, `dropUnsupported` lists what it dropped, and a write that
-// fails after the drop still names it. The command tests pin the printed lines; this pins the records a caller gets
-// and the errors it catches.
+// its source (the trajectory's first environment, else the caller's, else the process's cwd). A store that cannot
+// carry a field refuses by type before anything is written, `dropUnsupported` lists what it dropped, and a write
+// that fails after the drop still names it.
+//
+// A document in memory writes what its file writes, and a malformed one is refused with the file's own error. The
+// command tests pin the printed lines; this pins the records a caller gets and the errors it catches.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
+import { pick } from "es-toolkit";
+import { jsonl } from "js-jsonl";
 import {
+  type AtifTrajectory,
+  from,
   type ResolvedHarness,
   resolveHarness,
+  type SessionDocument,
+  type Step,
+  type TrajectoryWithSteps,
   to,
   UnsupportedFieldsError,
   WriteAfterDropError,
@@ -20,7 +29,9 @@ import { harness as codex } from "../../src/harnesses/codex/harness/harness.ts";
 import { FRESH } from "../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot } from "../../src/profile/store/records.ts";
 import { writeProfile } from "../../src/profile/store/store.ts";
+import type { JsonObject } from "../../src/shared/json.ts";
 import { withRecordedCwd } from "../harnesses/example/harness/fixtures.ts";
+import { rejection } from "../helpers/atif/refusal.ts";
 import { atifText } from "../helpers/atif/text.ts";
 import { BUILD_CAP } from "../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../helpers/profile/example.ts";
@@ -31,6 +42,173 @@ import { fixtureProfile } from "../helpers/profile/fixtures.ts";
 const CODEX_ID = { name: "codex", version: "0.179.0" };
 const CODEX: ResolvedHarness = { ...CODEX_ID, binary: undefined };
 const CODEX_REFUSES = ["status", "steps[1].stop_reason"];
+// The suite's fresh trajectory as `from` hands a document over: in memory, with no blobs.
+const FRESH_DOCUMENT: SessionDocument = { trajectory: FRESH.trajectory, blobs: new Map() };
+
+// The fields of a refusal a caller reads, compared whole between the two inputs.
+const SHOWN = ["name", "rule", "detail", "line", "message"] as const;
+
+/**
+ * One malformed shape, made on the document in memory and on the records of the file written from it alike; a hole
+ * among the file's records is an empty line.
+ */
+interface Malformed {
+  readonly name: string;
+  readonly object: (document: AtifTrajectory) => AtifTrajectory;
+  readonly file: (records: JsonObject[]) => (JsonObject | undefined)[];
+}
+
+/** A list of `length` holes with `items` at their indexes: what `new Array(n)` and an assignment make. */
+function sparse<T>(length: number, items: Readonly<Record<number, T>>): T[] {
+  return Object.assign(new Array<T>(length), items);
+}
+
+/** The records with the one of the step numbered `stepId` changed by `change`; undefined is an empty line. */
+function onStep(
+  records: JsonObject[],
+  stepId: number,
+  change: (record: JsonObject) => JsonObject | undefined,
+): (JsonObject | undefined)[] {
+  return records.map((record) =>
+    record.type === "step" && (record.step as JsonObject).step_id === stepId
+      ? change(record)
+      : record,
+  );
+}
+
+/** The records with the meta line's `meta` replaced by `meta`. */
+function withMeta(records: JsonObject[], meta: JsonObject | undefined): JsonObject[] {
+  const [header, ...rest] = records;
+  const { meta: _meta, ...bare } = header as JsonObject;
+
+  return [meta === undefined ? bare : { ...bare, meta }, ...rest];
+}
+
+// One fault per case, so the first error Ajv names is the same from either spelling; Ajv promises no order among
+// several.
+const MALFORMED: readonly Malformed[] = [
+  {
+    name: "no meta",
+    object: ({ meta: _meta, ...rest }) => rest as unknown as AtifTrajectory,
+    file: (records) => withMeta(records, undefined),
+  },
+  {
+    name: "another schema version",
+    object: (document) => setInUnsafe(document, ["meta", "schema_version"], "ATIF-v1.0"),
+    file: ([header, ...rest]) => [
+      setInUnsafe(header as JsonObject, ["meta", "schema_version"], "ATIF-v1.0"),
+      ...rest,
+    ],
+  },
+  {
+    name: "an events document",
+    object: (document) => setInUnsafe(document, ["meta", "document_type"], "events"),
+    file: ([header, ...rest]) => [
+      setInUnsafe(header as JsonObject, ["meta", "document_type"], "events"),
+      ...rest,
+    ],
+  },
+  {
+    name: "an events document with no schema version",
+    object: ({ meta: _meta, ...rest }) =>
+      ({ ...rest, meta: { document_type: "events" } }) as unknown as AtifTrajectory,
+    file: (records) => withMeta(records, { document_type: "events" }),
+  },
+  {
+    name: "a session that is not an object",
+    object: (document) => ({
+      ...document,
+      sessions: [{ type: "session", session_id: "probe-fresh", session: [] }],
+    }),
+    file: ([header, ...rest]) => [
+      header,
+      { type: "session", session_id: "probe-fresh", session: [] },
+      ...rest,
+    ],
+  },
+  {
+    name: "an unknown key beside the trajectory",
+    object: (document) => setInUnsafe(document, ["trajectories", 0, "extra"], 1),
+    file: (records) =>
+      records.map((record) =>
+        record.type === "trajectory" ? setInUnsafe(record, ["extra"], 1) : record,
+      ),
+  },
+  {
+    name: "a hole among the steps",
+    object: (document) => ({
+      ...document,
+      trajectories: document.trajectories.map((entry) => ({
+        ...entry,
+        steps: sparse(entry.steps.length, { 1: entry.steps[1] as Step }),
+      })),
+    }),
+    file: (records) => onStep(records, 1, () => undefined),
+  },
+  {
+    name: "a hole among the sessions",
+    object: (document) => ({ ...document, sessions: sparse(1, {}) }),
+    file: ([header, ...rest]) => [header, undefined, ...rest],
+  },
+  {
+    name: "a hole among the trajectories",
+    object: (document) => ({
+      ...document,
+      trajectories: sparse(2, { 0: document.trajectories[0] as TrajectoryWithSteps }),
+    }),
+    file: (records) => [...records, undefined],
+  },
+  {
+    name: "a hole among the extensions",
+    object: (document) => ({ ...document, extensions: sparse(1, {}) }),
+    file: (records) => [...records, undefined],
+  },
+  {
+    name: "a first step id with no steps",
+    object: (document) => ({
+      ...document,
+      trajectories: document.trajectories.map((entry) => ({
+        ...entry,
+        trajectory: { ...entry.trajectory, first_step_id: 1 },
+        steps: [],
+      })),
+    }),
+    // The file as the document spells it: no manifest, no step count, and no step lines.
+    file: (records) =>
+      withMeta(records, { schema_version: "ATIF-v2.0", document_type: "trajectories" })
+        .filter((record) => record.type !== "step")
+        .map((record) =>
+          record.type === "trajectory"
+            ? setInUnsafe(
+                setInUnsafe(record, ["trajectory", "first_step_id"], 1),
+                ["trajectory", "step_count"],
+                undefined,
+              )
+            : record,
+        ),
+  },
+  {
+    name: "an unknown key on a step",
+    object: (document) => setInUnsafe(document, ["trajectories", 0, "steps", 0, "extra"], 1),
+    file: (records) => onStep(records, 1, (record) => setInUnsafe(record, ["step", "extra"], 1)),
+  },
+  {
+    name: "a trajectory without its agent",
+    object: (document) =>
+      setInUnsafe(document, ["trajectories", 0, "trajectory", "agent"], undefined),
+    file: (records) =>
+      records.map((record) =>
+        record.type === "trajectory"
+          ? setInUnsafe(record, ["trajectory", "agent"], undefined)
+          : record,
+      ),
+  },
+  {
+    name: "a step whose actions are not a list",
+    object: (document) => setInUnsafe(document, ["trajectories", 0, "steps", 1, "actions"], {}),
+    file: (records) => onStep(records, 2, (record) => setInUnsafe(record, ["step", "actions"], {})),
+  },
+];
 
 let fx: SuiteFixture;
 let example: ResolvedHarness;
@@ -77,6 +255,49 @@ test("the result names the settled version, the session's files, and the workspa
   expect(slashed.workspace).toEqual({ path: "/w/", source: "given" });
   expect(existsSync(given.paths[0] ?? "")).toBe(true);
 });
+
+test("a document in memory writes the session its file writes: the same result, and the same document read back from the home", async () => {
+  const fromFile = join(fx.work, "home-from-file");
+  const fromMemory = join(fx.work, "home-from-memory");
+
+  const file = await to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home: fromFile,
+    workspace: "/w",
+  });
+  const object = await to({
+    harness: example,
+    atif: FRESH_DOCUMENT,
+    home: fromMemory,
+    workspace: "/w",
+  });
+
+  expect(object).toEqual({
+    ...file,
+    paths: [join(fromMemory, ".example", "sessions", "probe-fresh.json")],
+  });
+  expect(await from({ harness: { name: "example" }, home: fromMemory })).toEqual(
+    await from({ harness: { name: "example" }, home: fromFile }),
+  );
+});
+
+test.each(MALFORMED)(
+  "a malformed document in memory ($name) is refused with the error its file gets",
+  async ({ name, object, file }) => {
+    const path = join(fx.work, `malformed-${name.replaceAll(" ", "-")}.atif.jsonl`);
+    const records = jsonl.parse<JsonObject>(atifText(FRESH.trajectory));
+    await writeFile(path, `${jsonl.stringify(file(records))}\n`);
+    const home = join(fx.work, "home-malformed");
+    const document: SessionDocument = { trajectory: object(FRESH.trajectory), blobs: new Map() };
+
+    const fromObject = await rejection(to({ harness: example, atif: document, home }));
+    const fromFile = await rejection(to({ harness: example, atif: path, home }));
+
+    expect(pick(fromObject, SHOWN)).toEqual(pick(fromFile, SHOWN));
+    expect(existsSync(home)).toBe(false);
+  },
+);
 
 test("a store that cannot carry a field refuses by type with every path and writes nothing; dropUnsupported drops exactly those and lists them", async () => {
   await writeProfile(cacheRoot(process.env), fixtureProfile(codex));

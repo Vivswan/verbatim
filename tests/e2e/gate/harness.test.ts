@@ -530,8 +530,7 @@ async function crossConversion(
   const back = await cli("from", ref, "--home", home, "--out", second);
   const outcome = verdict(
     label,
-    refusal("from", back) ??
-      conversionDefects(given, dropped, sessionOf(await readAtifFile(second)), run.own),
+    refusal("from", back) ?? conversionDefects(given, dropped, await sessionOf(second), run.own),
   );
 
   return {
@@ -576,7 +575,7 @@ async function capturedSource(
   const read = refusal("from", await cli("from", name, "--home", capture.home, "--out", first));
   if (read !== undefined) return { failure: read };
 
-  const given = sessionOf(await readAtifFile(first));
+  const given = await sessionOf(first);
   const incomplete = incompleteSession(given.trajectory);
 
   return incomplete === undefined ? { first, given } : { failure: incomplete };

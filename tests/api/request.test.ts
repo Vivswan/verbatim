@@ -1,7 +1,7 @@
 // `request` through the library: the model defaults to the trajectory's and a caller's wins, the body is the request
 // rendered through the plug-in's dialect, `requestCheck` names the version beside the remainder, every path refuses
-// what the store refuses as `to` does or drops and lists it when asked, and a date exists only as `calendarDay`
-// parses it.
+// what the store refuses as `to` does or drops and lists it when asked, a document in memory gives its file's
+// request on every path, and a date exists only as `calendarDay` parses it.
 import {
   afterAll,
   beforeAll,
@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import {
   calendarDay,
+  from,
   InexactProfileError,
   MissingModelError,
   NoFenceError,
@@ -30,6 +31,7 @@ import {
   to,
   UnsupportedFieldsError,
   UnwritableDocumentError,
+  writeAtif,
 } from "../../src/api/index.ts";
 import { callerAlignmentOf, callerOrigin, callerRefusal } from "../../src/api/request.ts";
 import { rootTrajectory, stepIdAt } from "../../src/atif/document/model.ts";
@@ -163,6 +165,35 @@ test("requestMap names the version beside the typed alignment and the printed ro
   expect(mapped.alignment.messages.at(-1)).toEqual({ from: "turn" });
   expect(mapped.report.trimEnd().split("\n").at(-1)).toMatch(/^messages\[\d+\] +the turn$/);
 });
+
+test(
+  "a document in memory gives its file's request, remainder, and map",
+  async () => {
+    const workspace = join(fx.work, "in-memory-workspace");
+    await mkdir(workspace);
+    // The document as `from` gives it, off the session `to` wrote, and the file `writeAtif` writes from it.
+    const home = join(fx.work, "in-memory-home");
+    await to({ harness: example, atif: fx.atif("fresh"), home, workspace });
+    const object = await from({ harness: { name: "example" }, home });
+    const file = join(fx.work, "in-memory.atif.jsonl");
+    await writeAtif({ document: object, path: file });
+    const inputs = { harness: example, turn: TURN };
+    // The derived paths read the one workspace, so the two requests spell the same cwd; the live check takes no
+    // workspace, since a directory named is a claim the fence must show, and its remainder names no path.
+    const derived = { ...inputs, workspace, date: calendarDay("2026-01-02") };
+
+    expect(await request({ ...derived, atif: object })).toEqual(
+      await request({ ...derived, atif: file }),
+    );
+    expect(await requestMap({ ...derived, atif: object })).toEqual(
+      await requestMap({ ...derived, atif: file }),
+    );
+    expect(await requestCheck({ ...inputs, atif: object })).toEqual(
+      await requestCheck({ ...inputs, atif: file }),
+    );
+  },
+  BUILD_CAP,
+);
 
 test("calendarDay, the one source of a request's date, takes a leap day and refuses a day the calendar lacks", () => {
   expect<string>(calendarDay("2024-02-29")).toBe("2024-02-29");

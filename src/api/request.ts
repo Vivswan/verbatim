@@ -16,7 +16,6 @@ import {
   UnwritableDocumentError,
 } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
-import { readAtifFile } from "../atif/v2/read.ts";
 import type { FieldKey, Removed } from "../harnesses/contract/paths.ts";
 import {
   documentKeys,
@@ -95,16 +94,21 @@ declare const CALENDAR_DAY: unique symbol;
 export type CalendarDay = string & { readonly [CALENDAR_DAY]: true };
 
 /**
- * What every request runs with: the settled harness, the ATIF file, the turn, and the placement and slots the
- * caller fixes. `home` is the harness's own home, `osHome` the HOME it reads its `~/...` paths by, and `workspace`
- * where the workspace's files come from, the session's cwd being the trajectory's recorded one, else that
- * directory: each read as it is when named; absent, `osHome` and `workspace` are empty temp directories and `home`
- * sits where the plug-in lays it under `osHome`. `model` defaults to the trajectory's. `dropUnsupported`
- * drops the fields the harness's store cannot carry, as `to` does; without it such a field is refused by path.
+ * What every request runs with: the settled harness, the trajectory, the turn, and the placement and slots the
+ * caller fixes. `atif` is the trajectory as an ATIF file's path, or as the document `from` gives, read as a file
+ * written from it would be.
+ *
+ * `home` is the harness's own home, `osHome` the HOME it reads its `~/...` paths by, and `workspace` where the
+ * workspace's files come from, the session's cwd being the trajectory's recorded one, else that directory: each
+ * read as it is when named; absent, `osHome` and `workspace` are empty temp directories and `home` sits where the
+ * plug-in lays it under `osHome`.
+ *
+ * `model` defaults to the trajectory's. `dropUnsupported` drops the fields the harness's store cannot carry, as
+ * `to` does; without it such a field is refused by path.
  */
 export interface RequestInputs {
   readonly harness: ResolvedHarness;
-  readonly atif: string;
+  readonly atif: string | SessionDocument;
   readonly turn: Turn;
   readonly home?: string;
   readonly osHome?: string;
@@ -279,7 +283,7 @@ async function settingsOf(
   date: CalendarDay | undefined,
 ): Promise<Settings> {
   const day = date ?? calendarDay(localDate());
-  const session = sessionOf(await readAtifFile(options.atif));
+  const session = await sessionOf(options.atif);
   // The root is asked for before the model, which a given `model` would pass over; an empty name is none.
   rootTrajectory(session.trajectory);
   const model = (options.model || undefined) ?? modelOf(session.trajectory);
@@ -328,7 +332,7 @@ function writtenProvider(plugin: Plugin, settings: Settings): string | undefined
 }
 
 // The plug-in is looked up first, then the inputs are read, then the profile: an unknown harness is named before a
-// fault in the file, and a fault in the file before a missing profile.
+// fault in the file or the document, and that before a missing profile.
 async function prepare(options: RequestInputs, date?: CalendarDay): Promise<Prepared> {
   const notice = options.notice ?? SILENT;
   const resolved = options.harness;
@@ -608,6 +612,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
 
 /** The request the harness sends at the turn, derived from the profile or, with `live`, captured from the real binary.
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
+ * @throws {AtifError} the file or the document breaks a rule of ATIF, or a blob does not hash to its digest
  * @throws {MissingModelError} the trajectory names no model and `model` was not given
  * @throws {UnsupportedFieldsError} the store cannot carry a field and `dropUnsupported` is not set; no request is built
  * @throws {InexactProfileError} derived, and the profile's derivation is inexact

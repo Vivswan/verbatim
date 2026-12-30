@@ -19,12 +19,14 @@ import { dirname, join, resolve } from "node:path";
 import { blobPath, sha256Urn } from "../../../src/atif/document/blobs.ts";
 import type {
   AtifTrajectory,
+  DocumentMeta,
   Step,
   TrajectoryWithSteps,
 } from "../../../src/atif/document/records.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
-import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { readBack, writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { deltaGrandchild } from "../../helpers/atif/lineage.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { spelledTwice } from "../../helpers/atif/spelled_twice.ts";
 import { atifText } from "../../helpers/atif/text.ts";
@@ -620,35 +622,7 @@ test("the writer holds the records' shells, not the text: a 32 MB document spell
 // grandchild resolving through it needs the hydrated child, or the first write lacks the grandchild's
 // parent_step_id and the next write adds it.
 test("a Delta grandchild through an empty Delta child gets its parent step on the first write", () => {
-  const delta = (
-    id: string,
-    parent: string,
-    steps: readonly Step[],
-    firstStepId?: number,
-  ): TrajectoryWithSteps => ({
-    type: "trajectory",
-    session_id: "sess-1",
-    trajectory_id: id,
-    trajectory: {
-      parent_trajectory_id: parent,
-      parent_reason: "subagent",
-      parent_action_id: "call-1",
-      parent_steps_excluded: true,
-      ...(firstStepId === undefined ? {} : { first_step_id: firstStepId }),
-      agent: { name: "helper-agent" },
-    },
-    steps,
-  });
-  const document: AtifTrajectory = {
-    ...BARE,
-    trajectories: [
-      ...BARE.trajectories.slice(0, 1),
-      delta("child", "root", []),
-      delta("grandchild", "child", [CHILD_STEP], 3),
-    ],
-  };
-
-  const first = atifText(document);
+  const first = atifText(deltaGrandchild());
   const read = parseAtifV2(first);
   const grandchild = read.document.trajectories.find(
     (entry) => entry.trajectory_id === "grandchild",
@@ -656,6 +630,21 @@ test("a Delta grandchild through an empty Delta child gets its parent step on th
 
   expect(grandchild?.trajectory.parent_step_id).toBe(2);
   expect(atifText(read.document)).toBe(first);
+});
+
+// The writer's manifest is its own, rebuilt from the body: a manifest a caller left in the meta is replaced for a
+// file, an empty body getting none, where a document read back as given keeps it for the reader to judge.
+test("a manifest given in the meta is replaced by the writer's own, none for an empty body, and judged as given on a read back", () => {
+  const stale = { sessions: [{ type: "session", session_id: "s", session: {} }] };
+  const document: AtifTrajectory = {
+    meta: { ...META, manifest: stale } as DocumentMeta,
+    sessions: [],
+    trajectories: [],
+    extensions: [],
+  };
+
+  expect([...writeAtifV2(document)][0]).toBe(`${JSON.stringify({ type: "meta", meta: META })}\n`);
+  expect(refusal(() => readBack(document)).rule).toBe("invalid-manifest");
 });
 
 // A fraction of 320 digits is still a fraction; converting its remainder through doubles overflowed to NaN,

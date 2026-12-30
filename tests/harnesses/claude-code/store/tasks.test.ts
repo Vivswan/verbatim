@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { sessionOf } from "../../../../src/api/atif.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
-import { readAtifFile } from "../../../../src/atif/v2/read.ts";
 import { files, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import {
   replayTasks,
@@ -180,7 +179,7 @@ function shapesDocument(): SessionDocument {
 
 test("the fixture's calls replay to the list 2.1.353's reminder showed and the store it kept under tasks/<session id>/, no .lock, which files() lists", async () => {
   await withScratch(async (home) => {
-    const document = sessionOf(await readAtifFile(TASKS_ATIF));
+    const document = await sessionOf(TASKS_ATIF);
     expect(taskList(replayTasks(rootTrajectory(document.trajectory)))).toBe(LIST);
 
     const written = await writeChecked(document, profile(), { home, workspace: WORKSPACE });
@@ -257,7 +256,7 @@ test("the replay applies the update rules 2.1.353 showed: defaults, repaired spe
 // home that holds its earlier folder gets the new replay, the earlier files gone.
 test("a rewrite of the session into the same home replaces its task folder, gone when the trajectory has no task calls", async () => {
   await withScratch(async (home) => {
-    await writeChecked(sessionOf(await readAtifFile(TASKS_ATIF)), profile(), {
+    await writeChecked(await sessionOf(TASKS_ATIF), profile(), {
       home,
       workspace: WORKSPACE,
     });

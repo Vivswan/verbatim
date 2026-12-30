@@ -237,15 +237,30 @@ function warnChronology(state: ReaderState, owner: Timed, what: string, line: nu
   });
 }
 
+// An events document is refused by its kind, not at a line: a file's first line tells it before the reader runs,
+// and a document in memory's meta tells it here, so the two name one refusal.
+function eventsDocument(documentType: string): AtifError {
+  return new AtifError(
+    "invalid-record-type",
+    `an ATIF events document (meta.document_type "${documentType}"); verbatim reads trajectories documents, so consolidate it first`,
+  );
+}
+
+// The two events formats, refused by name from the first line.
+function eventsRefusal(format: "v2-events" | "v2-events-headerless"): AtifError {
+  if (format === "v2-events") return eventsDocument("events");
+
+  return new AtifError(
+    "invalid-meta-header",
+    "line 1 is an event record, a headerless ATIF events stream; verbatim reads trajectories documents",
+  );
+}
+
 function takeMeta(state: ReaderState, record: MetaRecord, line: number): void {
   if (line !== 1) throw new AtifError("invalid-meta-header", "a second meta record", line);
 
   if (record.meta.document_type !== "trajectories") {
-    throw new AtifError(
-      "invalid-record-type",
-      `an ATIF events document (meta.document_type "${record.meta.document_type}"); verbatim reads trajectories documents, so consolidate it first`,
-      line,
-    );
+    throw eventsDocument(record.meta.document_type);
   }
 
   const { manifest, ...meta } = record.meta;
@@ -928,6 +943,36 @@ function finish(state: ReaderState): AtifTrajectory {
   };
 }
 
+// A line to its record: parsed, the meta header taken on line 1, and held to the record rules.
+function recordOf(text: string, line: number, warnings: Finding[]): AtifRecord {
+  const parsed = parseLine(text, line);
+  const record = line === 1 ? metaHeader(parsed, warnings) : parsed;
+  validateRecord(record, line);
+
+  return record;
+}
+
+/**
+ * Holds each line to what the reader asks of it alone: the first line's format, then every record's schema and
+ * single-record rules. The rules over the whole document (the steps a Delta child inherits, a compaction's range)
+ * read what hydration derives, so a document in memory is held to these as given, and to the rest once hydrated.
+ *
+ * @throws {AtifError} the first line's format, or the first rule a record breaks
+ */
+export function validateLines(lines: Iterable<string>): void {
+  const warnings: Finding[] = [];
+  let line = 0;
+  for (const raw of lines) {
+    line += 1;
+    if (line === 1) {
+      const format = detectAtifFormat(raw);
+      if (format === "v2-events" || format === "v2-events-headerless") throw eventsRefusal(format);
+    }
+
+    recordOf(raw, line, warnings);
+  }
+}
+
 /** A reader fed one line at a time, in order; `finish` gives the document once the last line is in. */
 export interface LineReader {
   /**
@@ -975,11 +1020,7 @@ export function lineReader(): LineReader {
         return;
       }
 
-      const parsed = parseLine(text, line);
-      const record = line === 1 ? metaHeader(parsed, state.warnings) : parsed;
-
-      validateRecord(record, line);
-      route(state, record, line);
+      route(state, recordOf(text, line, state.warnings), line);
     },
     finish() {
       if (line === 0 || markAlone) {
@@ -1027,15 +1068,8 @@ function parseByFormat(format: AtifFormat, text: string, path: string): AtifRead
     case "v1-document":
       return parseAtifV1(text, { resolve: siblingResolver(path) });
     case "v2-events":
-      throw new AtifError(
-        "invalid-record-type",
-        'an ATIF events document (meta.document_type "events"); verbatim reads trajectories documents, so consolidate it first',
-      );
     case "v2-events-headerless":
-      throw new AtifError(
-        "invalid-meta-header",
-        "line 1 is an event record, a headerless ATIF events stream; verbatim reads trajectories documents",
-      );
+      throw eventsRefusal(format);
   }
 }
 

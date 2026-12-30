@@ -631,7 +631,7 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
         }),
     ...(first?.start_time === undefined ? {} : { start_time: first.start_time }),
     ...(end === undefined ? {} : { end_time: end }),
-    first_step_id: 1,
+    ...(built.steps.length === 0 ? {} : { first_step_id: 1 }),
     agent: {
       name: HARNESS_NAME,
       version: source.version,
