@@ -13,6 +13,7 @@ import {
   droppedBefore,
   InexactProfileError,
   MissingModelError,
+  MissingToolsError,
   parseHarnessRef,
   type RequestOptions,
   type RequestResult,
@@ -166,11 +167,11 @@ function render(
 }
 
 // A live turn that fails is reported under the command's own label, under --check as under --live; a refusal after
-// a drop keeps the dropped fields, which the action lists first. The way out of an inexact profile is --live, which
-// a dated line cannot take as it stands.
+// a drop keeps the dropped fields, which the action lists first. The way out of an inexact profile, or of a derived
+// request that omits a tool the trajectory's agent declares, is --live, which a dated line cannot take as it stands.
 function withFlag(error: unknown, dated: boolean): unknown {
   if (error instanceof MissingModelError) return new Error(`${error.message}; pass --model <id>`);
-  if (error instanceof InexactProfileError) {
+  if (error instanceof InexactProfileError || error instanceof MissingToolsError) {
     const hint = dated ? "run with --live, without --date" : "run with --live";
 
     return withDropped(new Error(`${error.message}; ${hint}`), droppedBefore(error));

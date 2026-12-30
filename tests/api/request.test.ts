@@ -23,6 +23,7 @@ import {
   from,
   InexactProfileError,
   MissingModelError,
+  MissingToolsError,
   NoFenceError,
   prefetch,
   type ResolvedHarness,
@@ -61,7 +62,7 @@ import {
 } from "../../src/profile/probe/suite/util.ts";
 import { binaryDir, type Profile } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
-import { type Origin, type Request, systemText } from "../../src/request/records.ts";
+import { type Origin, type Request, systemText, toolNames } from "../../src/request/records.ts";
 import { messageOf } from "../../src/shared/error.ts";
 import { isPresent, pathsUnder } from "../../src/shared/fs.ts";
 import * as temp from "../../src/shared/temp.ts";
@@ -79,6 +80,7 @@ import {
   builtExample,
   builtProfile,
   datedBinary,
+  declaringTools,
   EXAMPLE_KEY,
   exampleBinary,
   exampleProfile,
@@ -603,6 +605,42 @@ test("with no workspace named, request judges the write against the trajectory's
   expect(mapped.dropped).toEqual([]);
   expect(mapped.alignment.messages).toContainEqual({ from: "turn" });
 });
+
+// A derived request that omits a tool the trajectory's agent declares is refused by name on the derived paths: the
+// history may reference such a tool with nothing defining it (the Messages API expands a tool_reference from `tools`
+// alone), and the live binary with its own list is the way. The check keeps deriving, its comparison being where a
+// tool-list difference is measured. The control declares the one tool the example offers.
+test(
+  "a trajectory declaring a tool the derived request does not offer is refused by name on the derived paths, the check still runs, and one declaring offered tools alone derives",
+  async () => {
+    const planted = await declaringTools(fx, "declared-more", [
+      "read_file",
+      "run_shell",
+      "spawn_subagent",
+    ]);
+    const control = await declaringTools(fx, "declared-offered", ["read_file"]);
+
+    for (const run of [
+      () => request({ harness: example, atif: planted, turn: TURN }),
+      () => requestMap({ harness: example, atif: planted, turn: TURN }),
+    ]) {
+      const refusal = run();
+      await expect(refusal).rejects.toBeInstanceOf(MissingToolsError);
+      await expect(refusal).rejects.toMatchObject({
+        tools: ["run_shell", "spawn_subagent"],
+        source: "profile",
+      });
+      await expect(refusal).rejects.toThrow(
+        "the profile for example@1.0.0 under probe-model lacks 2 tools the trajectory's agent declares, so the derived request omits them: run_shell, spawn_subagent",
+      );
+    }
+    const checked = await requestCheck({ harness: example, atif: planted, turn: TURN });
+    expect(checked.entries).toEqual([]);
+    const derived = await request({ harness: example, atif: control, turn: TURN });
+    expect(toolNames(derived.request.tools)).toEqual(["read_file"]);
+  },
+  BUILD_CAP,
+);
 
 // The alignment the map and the check share reads a request with no origins (a live one with no derived reference)
 // by its calls and its order on the document as written, so every place must come back at the caller's step: with

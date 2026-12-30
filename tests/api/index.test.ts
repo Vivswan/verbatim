@@ -69,6 +69,8 @@ import {
   type Inventory,
   inventory,
   type MissingModelError,
+  type MissingToolsError,
+  type MissingToolsSource,
   prefetch,
   type BuiltOutcome,
   type PrefetchOptions,
@@ -147,6 +149,8 @@ export const nested = {
   refused: (error: ConcurrencyError) => error.message,
   stale: (error: StaleProfileError) => error.changed,
   detail: (error: TurnExitError) => error.detail,
+  tools: (error: MissingToolsError): readonly string[] => error.tools,
+  source: (error: MissingToolsError): MissingToolsSource => error.source,
 };
 
 export const records = {

@@ -1,9 +1,10 @@
 // `request`: the request a harness sends at the next turn. Every path takes the trajectory as the store writes it,
 // a field the store cannot carry refused by path, or dropped and listed with `dropUnsupported`, as `to` does.
 //
-// Derived clones the profile and fills the slots, under an exact profile alone; `live` runs the real binary in the
-// sandbox on the written session; `requestCheck` runs both and returns what remains between them; `requestMap`
-// returns where every block and message of either request came from.
+// Derived clones the profile and fills the slots, under an exact profile alone, and is served only when it offers
+// every tool the trajectory's agent declares; `live` runs the real binary in the sandbox on the written session;
+// `requestCheck` runs both and returns what remains between them; `requestMap` returns where every block and
+// message of either request came from.
 //
 // The derive numbers steps and parts on the document as written; every coordinate a caller reads, a refusal's path
 // included, is mapped back to the caller's document.
@@ -11,6 +12,7 @@ import { cp } from "node:fs/promises";
 import { join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import { difference, uniq, xor } from "es-toolkit";
 import {
   modelOf,
   rootTrajectory,
@@ -69,6 +71,7 @@ import {
   type Origin,
   originsOf,
   type Request,
+  toolNames,
   withOrigins,
 } from "../request/records.ts";
 import { translate } from "../request/translate.ts";
@@ -291,6 +294,37 @@ export class InexactProfileError extends Error {
       `the derived request is off for ${printHarnessRef(harness)}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${verified === undefined ? "" : `; ${verified}`}`,
     );
     this.name = "InexactProfileError";
+  }
+}
+
+/** Which list a derived request that omits declared tools served: the profile's own under the model string (`profile`), or one the derive built apart from it (`derive`: the session's own, or a list less a tool the placement's settings deny). */
+export type MissingToolsSource = "profile" | "derive";
+
+/**
+ * The derived request omits tools the trajectory's agent declares, so a reference to one would reach the provider
+ * with nothing defining it; no request is served. `source` says whether the omitting list is the profile's own under
+ * the model string or one the derive built apart from it. `live` runs the real binary with its own tool list.
+ */
+export class MissingToolsError extends Error {
+  readonly tools: readonly string[];
+  readonly source: MissingToolsSource;
+
+  constructor(
+    harness: string,
+    model: string,
+    tools: readonly string[],
+    source: MissingToolsSource,
+  ) {
+    const count = tools.length === 1 ? "a tool" : `${tools.length} tools`;
+    const names = tools.join(", ");
+    super(
+      source === "profile"
+        ? `the profile for ${harness} under ${model} lacks ${count} the trajectory's agent declares, so the derived request omits ${tools.length === 1 ? "it" : "them"}: ${names}`
+        : `the derived request for ${harness} under ${model} omits ${count} the trajectory's agent declares: ${names}`,
+    );
+    this.name = "MissingToolsError";
+    this.tools = tools;
+    this.source = source;
   }
 }
 
@@ -590,6 +624,22 @@ function refuseInexact(run: Prepared): void {
   );
 }
 
+// The derived request is refused by name when it omits a tool the root trajectory's agent declares: the history may
+// reference such a tool (a ToolSearch result's tool_reference) with nothing defining it, since the Messages API
+// expands one from `tools` alone. The attribution follows the list the derive served: the profile's own, built
+// under the model string without the tool (a home offering more than the probe's), or one of the derive's making
+// (the session's own, or a list less a tool the placement's settings deny). Only the served request refuses;
+// `requestCheck` keeps deriving, its comparison being where a tool-list difference is measured.
+function refuseMissingTools(run: Prepared, document: AtifTrajectory, request: Request): void {
+  const declared = rootTrajectory(document).trajectory.agent.tools ?? [];
+  const missing = difference(uniq(declared.map((tool) => tool.name)), toolNames(request.tools));
+  if (missing.length === 0) return;
+
+  const clone = xor(toolNames(request.tools), toolNames(run.profile.tools)).length === 0;
+  const source = clone ? "profile" : "derive";
+  throw new MissingToolsError(printHarnessRef(run.resolved), run.profile.model, missing, source);
+}
+
 // Work after a write that dropped fields: a failure in it carries the drop, as the write's own failure would, so a
 // command lists what was dropped before the error.
 async function afterDrop<T>(
@@ -735,8 +785,10 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
   );
   const request = await afterDrop(reduced.dropped, async () => {
     refuseInexact(run);
+    const derived = derive(run, reduced, placement, valuesIn(run, placement, process.env));
+    refuseMissingTools(run, reduced.document.trajectory, derived);
 
-    return derive(run, reduced, placement, valuesIn(run, placement, process.env));
+    return derived;
   });
 
   return { request, reduced };
@@ -762,6 +814,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {MissingModelError} the trajectory names no model and `model` was not given
  * @throws {UnsupportedFieldsError} the store cannot carry a field and `dropUnsupported` is not set; no request is built
  * @throws {InexactProfileError} derived, and the profile's derivation is inexact
+ * @throws {MissingToolsError} derived, and the derived request omits a tool the trajectory's agent declares
  * @throws {UnwritableDocumentError} the document holds no trajectory, no drop makes it writable for the store, or the derive gives no request for a field of it, named by its path on the caller's document
  * @throws {WriteAfterDropError} the write less the fields the writer refused failed
  * @throws {TurnExitError | NoFenceError} live: the turn exited non-zero, or, under `auto`, no fence shows the workspace at the cwd the session claims (the refusal carries every fence's probe, each failed by kind)

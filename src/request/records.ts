@@ -285,6 +285,15 @@ export function systemText(request: Request): string {
   return (request.system ?? []).map((block) => block.text).join(BLOCK_SEPARATOR);
 }
 
+/** The names a tool list offers: a function tool's own, and an opaque tool's where its body carries one (a custom tool, a namespace, a server tool). */
+export function toolNames(tools: readonly Tool[] | undefined): string[] {
+  return (tools ?? []).flatMap((tool) => {
+    const name = tool.type === "function" ? tool.name : tool.body.name;
+
+    return typeof name === "string" ? [name] : [];
+  });
+}
+
 /**
  * What a message of step `step` renders, by the one rule: the action, where the message is exactly one call or
  * exactly one result (`calls` names the calls its parts make or answer, `others` counts its other parts); else

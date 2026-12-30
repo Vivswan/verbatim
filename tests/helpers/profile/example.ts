@@ -6,7 +6,9 @@ import { mkdirSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import { prefetch } from "../../../src/api/index.ts";
+import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
@@ -192,4 +194,21 @@ export function builtExample(): Promise<SuiteFixture> {
 /** The example's profile as the run's cache holds it, once `builtExample` or the command built it. */
 export function builtProfile(): Promise<Profile> {
   return readProfile(cacheRoot(process.env), EXAMPLE_KEY);
+}
+
+/** The fresh member with `tools` declared on its agent, written under the fixture's work directory as `<name>.atif.jsonl`. */
+export async function declaringTools(
+  fx: SuiteFixture,
+  name: string,
+  tools: readonly string[],
+): Promise<string> {
+  const path = join(fx.work, `${name}.atif.jsonl`);
+  const declared = tools.map((tool) => ({ name: tool }));
+  const given = (await readAtifFile(fx.atif("fresh"))).document;
+  await writeAtifFile(
+    path,
+    setInUnsafe(given, ["trajectories", 0, "trajectory", "agent", "tools"], declared),
+  );
+
+  return path;
 }
