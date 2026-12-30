@@ -5,6 +5,8 @@
 // two records read, so a key one side lacks is absent there and never the prototype's answer.
 // The walks: the children a value holds, which every tree walk reads, and the one over a value's string leaves,
 // which the slot marker, the slot filler, and the probe's placement substitution map a wire body through.
+// The order Go's encoding/json and serde_json write an object's keys in, UTF-8 byte order, is one comparator here.
+import { Buffer } from "node:buffer";
 import { isNumber, isSafeNumber } from "lossless-json";
 import { transform, visit as visitNodes } from "neotraverse/safe";
 import { visit } from "tree-visit";
@@ -147,6 +149,14 @@ export function losslessJson(text: string): JsonValue {
 /** A record's own value at `key`: a key the record lacks is absent, whatever its prototype answers (`__proto__`). */
 export function ownValue(record: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/**
+ * UTF-8 byte order of two strings, as Go's encoding/json and serde_json write an object's keys and Rust's BTreeMap
+ * orders strings. JS's own order is by UTF-16 code unit, which puts an astral character before U+E000 and above.
+ */
+export function byUtf8Bytes(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 
 /** The keys from a value's root down to one of its leaves: an object's key, a list's index. */

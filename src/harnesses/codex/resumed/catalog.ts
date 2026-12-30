@@ -7,7 +7,13 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Schema } from "effect";
 import stableStringify from "json-stable-stringify";
-import { isJsonObject, type JsonObject, type JsonValue, ownValue } from "../../../shared/json.ts";
+import {
+  byUtf8Bytes,
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+  ownValue,
+} from "../../../shared/json.ts";
 
 // The wording Codex ships for the catalog items (`ResolvedIncrementalToolMessages::new` in
 // `prompts/src/model_messages/incremental_tools.rs`); no entry of the bundled catalog overrides it at 0.179.0.
@@ -66,11 +72,6 @@ export type CatalogBlockKind = Exclude<CatalogUpdate["kind"], "additional_tools"
 
 /** The catalog a world records: each declaration's hash under its name, a member under `namespace.member`. */
 type StoredHashes = ReadonlyMap<string, string>;
-
-/** UTF-8 byte order, as Codex's BTreeMap orders names and paths. */
-export function byUtf8Bytes(a: string, b: string): number {
-  return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
-}
 
 // A namespace or a built-in is named by its `name`, a built-in without one by its `type`
 // (`definition_name` in `top_level_tools.rs`).

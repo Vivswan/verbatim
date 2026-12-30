@@ -34,6 +34,7 @@ import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { withVariable } from "../../../helpers/host/env.ts";
 
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
@@ -321,6 +322,17 @@ function placesOf(request: Request, text: string): { blocks: number[]; turn: num
     ),
     turn: texts.findIndex((body) => body.includes(text)),
   };
+}
+
+/** The settings-change blocks of a request's user messages, each as `from -> to`. */
+function settingsChanges(request: Request): string[] {
+  return (request.messages ?? []).flatMap((message) =>
+    message.parts.flatMap((part) => {
+      const match = part.type === "text" ? /from (.*?) to (.*?)\. No need/.exec(part.text) : null;
+
+      return match === null ? [] : [`${match[1]} -> ${match[2]}`];
+    }),
+  );
 }
 
 // One trajectory file goes to every harness: a document naming its model on `agent.model` alone, as the other
@@ -1303,17 +1315,6 @@ function underRowModel(fixture: Conversation, model: RowModel): Conversation {
   return { ...fixture, steps, tables: { ...fixture.tables, gen_metadata: rows } };
 }
 
-/** The settings-change blocks of a request's user messages, each as `from -> to`. */
-function settingsChanges(request: Request): string[] {
-  return (request.messages ?? []).flatMap((message) =>
-    message.parts.flatMap((part) => {
-      const match = part.type === "text" ? /from (.*?) to (.*?)\. No need/.exec(part.text) : null;
-
-      return match === null ? [] : [`${match[1]} -> ${match[2]}`];
-    }),
-  );
-}
-
 // Measured on agy 1.6.5 in the fence, one turn per id handed to the gateway list (GAPS `model-labels`): agy stores
 // its catalog label as the configured name of gemini-4-neon (`Gemini 4 Neon (High)`), prints the label in the
 // settings blocks, and sends the id as the body's model, which the gateway answers with. The reader serves the
@@ -1971,24 +1972,17 @@ test("a retained gen_metadata row that is not agy's protobuf refuses the derive 
   });
 });
 
-test("a step time that is not RFC 3339 refuses by name, and the turn's time is midnight of the date slot", async () => {
+test("a step time that is not RFC 3339 refuses by name, and the turn's time is midnight of the date slot: an ordinary year, a year under 100, and a day that itself skipped the epoch's local hour", async () => {
   const fixture = profileFixture();
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const [trajectory] = document.trajectory.trajectories;
-    const [first, ...rest] = trajectory?.steps ?? [];
-    if (trajectory === undefined || first === undefined)
-      throw new Error("the fixture changed shape");
-
-    const broken = {
-      ...document,
-      trajectory: {
-        ...document.trajectory,
-        trajectories: [{ ...trajectory, steps: [{ ...first, start_time: "yesterday" }, ...rest] }],
-      },
-    };
     const filled = filledFor(fixture, document, placement);
+    const broken = setInUnsafe(
+      document,
+      ["trajectory", "trajectories", 0, "steps", 0, "start_time"],
+      "yesterday",
+    ) as SessionDocument;
     expect(() =>
       deriveRequest(
         broken,
@@ -1999,16 +1993,80 @@ test("a step time that is not RFC 3339 refuses by name, and the turn's time is m
       ),
     ).toThrow('start_time "yesterday"');
 
-    const dated = filledFor(fixture, document, placement, { date: "2030-05-06" });
-    const request = deriveRequest(
-      document,
-      dated.profile,
-      { type: "user", text: "Hi." },
-      placement,
-      dated.values,
-    );
-    expect(request.messages?.at(-2)?.parts[0]).toMatchObject({
-      text: expect.stringContaining("The current local time is: 2030-05-06T00:00:00"),
+    const turnLine = (date: string): string => {
+      const dated = filledFor(fixture, document, placement, { date });
+      const request = deriveRequest(
+        document,
+        dated.profile,
+        { type: "user", text: "Hi." },
+        placement,
+        dated.values,
+      );
+      const part = request.messages?.at(-2)?.parts[0];
+
+      return part?.type === "text" ? part.text : "";
+    };
+
+    // The Date constructor reads a year 0 to 99 as 1900 to 1999 (ECMAScript MakeFullYear), so the slot's year is set apart.
+    for (const date of ["2030-05-06", "0099-01-02"]) {
+      expect(turnLine(date)).toContain(`The current local time is: ${date}T00:00:00`);
+    }
+
+    // The epoch's local hour is cleared before the day is set: Atlantic/Azores skipped 23:00 on 1916-06-17, the hour
+    // the epoch falls on there, so that day set on the hour first rolled over to June 18; its neighbours are the controls.
+    await withVariable("TZ", "Atlantic/Azores", async () => {
+      for (const date of ["1916-06-16", "1916-06-17", "1916-06-18"]) {
+        expect(turnLine(date)).toContain(`The current local time is: ${date}T00:00:00`);
+      }
+    });
+  });
+});
+
+// agy's timestamps spell four-digit years, and two conversions cross into the year -1 and would render malformed: the
+// slot 0000-01-01 at local midnight east of UTC is the UTC year -1 (`-000001` in the restart notice), and a step at
+// 0000-01-01T00:00:00Z west of UTC is the local year -1 (`00-1` under a four-digit pad), so each refuses at its read.
+// The upper edge is the same guard: a step late on 9999-12-31 UTC is the local year 10000 east of UTC.
+test("a date slot or step time whose local or UTC year leaves 0000 to 9999, at either edge, refuses by name under the zone that moves it out; the controls inside the range render four digits", async () => {
+  const fixture = profileFixture();
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const document = await readTrajectory(fixtureDb(dir));
+    const [trajectory] = document.trajectory.trajectories;
+    const at = trajectory?.steps.findIndex((step) => step.source === "user") ?? -1;
+    if (trajectory === undefined || at === -1) throw new Error("the fixture changed shape");
+    const startingAt = (iso: string): SessionDocument =>
+      setInUnsafe(
+        document,
+        ["trajectory", "trajectories", 0, "steps", at, "start_time"],
+        iso,
+      ) as SessionDocument;
+    const derived = (given: SessionDocument, slots: { date?: string } = {}): Request => {
+      const filled = filledFor(fixture, given, placement, slots);
+      return deriveRequest(given, filled.profile, SAY_HELLO, placement, filled.values);
+    };
+    const texts = (request: Request): string => JSON.stringify(request.messages);
+
+    // East of UTC the slot's local midnight is the day before in UTC, which the restart notice spells.
+    await withVariable("TZ", "Etc/GMT-1", async () => {
+      expect(() => derived(document, { date: "0000-01-01" })).toThrow(
+        'date "0000-01-01" falls outside the years 0000 to 9999 in local or UTC time',
+      );
+      const inside = texts(derived(document, { date: "0099-01-02" }));
+      expect(inside).toContain("The current local time is: 0099-01-02T00:00:00+01:00.");
+      expect(inside).toContain("timestamp=0099-01-01T23:00:00Z");
+      expect(() => derived(startingAt("9999-12-31T23:30:00Z"))).toThrow(
+        'start_time "9999-12-31T23:30:00Z" falls outside the years 0000 to 9999 in local or UTC time',
+      );
+    });
+
+    // West of UTC a step's UTC midnight is the evening before in local time, which its time line spells.
+    await withVariable("TZ", "Etc/GMT+1", async () => {
+      expect(() => derived(startingAt("0000-01-01T00:00:00Z"))).toThrow(
+        'start_time "0000-01-01T00:00:00Z" falls outside the years 0000 to 9999 in local or UTC time',
+      );
+      expect(texts(derived(startingAt("0001-01-01T00:00:00Z")))).toContain(
+        "The current local time is: 0000-12-31T23:00:00-01:00.",
+      );
     });
   });
 });

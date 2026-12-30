@@ -6,6 +6,7 @@
 // taken from the profile's compaction body.
 
 import { resolve, sep } from "node:path";
+import { sortBy } from "es-toolkit";
 import { modelOf, rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import { localDate } from "../../../profile/measure/slots.ts";
 import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
@@ -49,6 +50,7 @@ import {
 } from "./customizations.ts";
 import {
   type CallExtras,
+  fourDigitYears,
   type Generation,
   type Generations,
   type History,
@@ -177,13 +179,6 @@ function exemplarPlaceholder(profile: Profile): string | undefined {
   return placeholderOf(input?.user_config);
 }
 
-function byName(a: Skill, b: Skill): number {
-  if (a.name < b.name) return -1;
-  if (a.name > b.name) return 1;
-
-  return 0;
-}
-
 function skillLine(skill: Skill): string {
   return `- ${skill.name} (${skill.path}): ${skill.description}`;
 }
@@ -226,7 +221,7 @@ export function withSkills(
       });
     }
   }
-  const sorted = [...listed, ...skills].sort(byName).map(skillLine);
+  const sorted = sortBy([...listed, ...skills], ["name"]).map(skillLine);
 
   return `${prompt.slice(0, listStart)}${[...sorted, ...rest].join("\n")}${prompt.slice(close)}`;
 }
@@ -336,12 +331,16 @@ function turnTime(date: string): Date {
     number,
     number,
   ];
-  const time = new Date(year, month - 1, day, 0, 0, 0, 0);
+  // The year is set after construction: the Date constructor reads 0 to 99 as 1900 to 1999.
+  // The epoch's local hour is cleared first: a day set on that hour rolls over where the day skipped it.
+  const time = new Date(0);
+  time.setHours(0, 0, 0, 0);
+  time.setFullYear(year, month - 1, day);
   if (time.getFullYear() !== year || time.getMonth() !== month - 1 || time.getDate() !== day) {
     throw new Error(`date ${JSON.stringify(date)} is not a calendar date`);
   }
 
-  return time;
+  return fourDigitYears(time, `date ${JSON.stringify(date)}`);
 }
 
 // The `Continue` a compaction body opens with where the probe's history was trimmed before a tool-calling assistant
@@ -453,10 +452,11 @@ function baseOf(bodies: LiveBodies, turn: Turn): Request {
  * @throws {UnwritableDocumentError} the document holds more than one trajectory, or a kept user step's record
  *   holds a scope item that is no slash command, named by the item's path
  * @throws {Error} the placement's harness home is not its OS home, the trajectory names no model and the slots give
- *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, the profile holds no
- *   compaction request for a compaction turn, the last reply reported more input tokens than the build measured
- *   under a model whose context bound is unmeasured, the generator rows naming the model answer with two gateway
- *   models, or a background task of the conversation was canceled, whose queued message the store does not carry
+ *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, either renders a year
+ *   outside 0000 to 9999 in local or UTC time, the profile holds no compaction request for a compaction turn, the
+ *   last reply reported more input tokens than the build measured under a model whose context bound is unmeasured,
+ *   the generator rows naming the model answer with two gateway models, or a background task of the conversation
+ *   was canceled, whose queued message the store does not carry
  */
 export function deriveRequest(
   document: SessionDocument,

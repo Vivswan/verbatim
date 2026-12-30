@@ -64,7 +64,7 @@ import {
 } from "../../../request/records.ts";
 import { repositoryDirectories, within } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import {
   claimedPath,
   type HomePath,
@@ -80,7 +80,6 @@ import {
 } from "../harness/records.ts";
 import { launchedProvider } from "../launch/launch.ts";
 import {
-  byUtf8Bytes,
   type CatalogUpdate,
   catalogUpdates,
   namespacesListing,

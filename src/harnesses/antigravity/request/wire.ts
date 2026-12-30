@@ -5,7 +5,7 @@
 // the context summary that replaces everything before it, an injected system message wrapped as one. Every message
 // names the step it renders.
 
-import { Buffer } from "node:buffer";
+import { uniqBy } from "es-toolkit";
 import stableStringify from "json-stable-stringify";
 import { stepIdAt, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
@@ -21,7 +21,7 @@ import {
   withExtras,
 } from "../../../request/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import { fieldPath } from "../../contract/paths.ts";
 import { RECORD_KEYS } from "../../contract/records.ts";
 import {
@@ -57,7 +57,7 @@ const CONTEXT_SUMMARY_TAIL =
 // agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
 const CAPTURED_REQUESTS = 10;
 
-// The display of a model that is not the one the gateway serves now: agy prints the name only for the current one.
+/** The display of a model that is not the one the gateway serves now: agy prints the name only for the current one. */
 export const OTHER_MODEL = "";
 
 // What agy opens a failed call's replayed result with, the stored `short_error` after it (`unanswered-call`).
@@ -182,15 +182,16 @@ function pad(value: number): string {
   return String(value).padStart(2, "0");
 }
 
-// agy prints the local wall-clock time with the machine's offset and no fraction.
+// agy prints the local wall-clock time with the machine's offset and no fraction; the year takes four digits.
 function localTime(date: Date): string {
   const offset = -date.getTimezoneOffset();
   const sign = offset < 0 ? "-" : "+";
   const hours = pad(Math.floor(Math.abs(offset) / 60));
   const minutes = pad(Math.abs(offset) % 60);
+  const year = String(date.getFullYear()).padStart(4, "0");
 
   return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `${year}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
     `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${hours}:${minutes}`
   );
 }
@@ -199,9 +200,11 @@ function utcSeconds(date: Date): string {
   return `${date.toISOString().slice(0, 19)}Z`;
 }
 
-// agy prints the local time of a user step from the step's own creation time: a step written without one, as a
-// document from elsewhere may give it, is replayed without the line (measured on 1.6.5). The mentions follow the
-// time line, and stand alone without one; neither leaves no metadata block.
+/**
+ * A user request as agy wraps it: the text, then the local time line where `time` is given and the `mentions` after
+ * it. agy prints the time from the step's own creation time: a step written without one, as a document from
+ * elsewhere may give it, is replayed without the line (measured on 1.6.5). Neither leaves no metadata block.
+ */
 export function userRequest(
   text: string,
   time: Date | undefined,
@@ -263,6 +266,7 @@ function mentionsOf(input: UserInput | undefined, index: number): string[] {
   return mentions;
 }
 
+/** The settings-change block agy renders for a model selection moved `from` one display name `to` another. */
 export function settingsChange(from: string, to: string): string {
   return (
     "\n<USER_SETTINGS_CHANGE>\n" +
@@ -271,13 +275,16 @@ export function settingsChange(from: string, to: string): string {
   );
 }
 
-// The model calls agy itself made in the conversation, from the `gen_metadata` rows the writer keeps: the retained
-// ones while the header is unchanged since read, none otherwise, as for a document from elsewhere, which agy treats
-// as a conversation it never generated in. The name is the configured one agy prints (`model_display_name`);
-// `response_model` is the gateway's own answer, the body's model as agy sent it (gemini-3.1-pro-high rewritten to
-// gemini-3.1-pro-preview, a labeled id under its label, on 1.6.5). The steps are placed as the writer places them (the one operation,
-// `storedStepsOf`), so a row's indices are written rows and each step's retention is the writer's, whether or not
-// the header changed; the conversation read back after a write derives the same.
+/**
+ * The model calls agy made in the conversation, from the `gen_metadata` rows the writer keeps: the retained ones
+ * while the header is unchanged since read, none otherwise (a document from elsewhere, one agy never generated in).
+ *
+ * The name is the configured one agy prints (`model_display_name`); `response_model` is the gateway's answer, the
+ * body's model as agy sent it (on 1.6.5 gemini-3.1-pro-high went as gemini-3.1-pro-preview, a label's id).
+ *
+ * The steps are placed as the writer places them (`storedStepsOf`). A row's indices are written rows. Each step's
+ * retention is the writer's, whether or not the header changed. A conversation read back after a write derives the same.
+ */
 export function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profile): Generations {
   const stored = storedStepsOf(
     trajectory.steps,
@@ -316,7 +323,7 @@ function modelNamesOf(generations: readonly Generation[]): Map<string, string> {
   return names;
 }
 
-// The placeholder a configuration snapshot names, as agy keeps it under `planner_config.plan_model`.
+/** The placeholder a configuration snapshot names, as agy keeps it under `planner_config.plan_model`, or none without one. */
 export function placeholderOf(config: JsonObject | undefined): string | undefined {
   const planner = isJsonObject(config?.planner_config) ? config.planner_config : undefined;
 
@@ -356,17 +363,8 @@ function storedCallIds(records: readonly StoredStep[] | undefined): string[] {
 // written as its actions name their calls, each id its own.
 function sentActions(step: Step, records: readonly StoredStep[] | undefined): Action[] {
   const stored = storedCallIds(records);
-  const seen = new Set<string>();
-  const sent: Action[] = [];
-  for (const [index, action] of (step.actions ?? []).entries()) {
-    const id = stored[index] || action.action_id;
-    if (seen.has(id)) continue;
 
-    seen.add(id);
-    sent.push(action);
-  }
-
-  return sent;
+  return uniqBy(step.actions ?? [], (action, index) => stored[index] || action.action_id);
 }
 
 // Each step as the writer writes it, from the writer's one placement of it (`place`: its retained records where
@@ -387,10 +385,12 @@ function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
   };
 }
 
+/** `text` wrapped as the system message agy injects into a user turn, its preamble before it. */
 export function systemMessage(text: string): string {
   return `${SYSTEM_MESSAGE_PREAMBLE}<SYSTEM_MESSAGE>\n${text}\n</SYSTEM_MESSAGE>`;
 }
 
+/** The restart notice agy sends on a resumed conversation, stamped with `time` in UTC seconds. */
 export function resumeNotice(time: Date): string {
   return `[Message] timestamp=${utcSeconds(time)} sender=system priority=MESSAGE_PRIORITY_LOW content=${RESUME_NOTICE}`;
 }
@@ -410,8 +410,22 @@ function contextSummary(step: Step, requests: readonly string[], time: Date): st
   );
 }
 
+/** A user message of one text part, `content`, naming `origin` as what it renders. */
 export function text(content: string, origin: Origin): Message {
   return { role: "user", parts: [{ type: "text", text: content }], origin };
+}
+
+/**
+ * `date` when agy can spell it: its timestamps carry four-digit years, in local time and in UTC alike, so an instant
+ * either rendering puts outside the years 0000 to 9999 (an expanded ISO year) is refused as `what`.
+ */
+export function fourDigitYears(date: Date, what: string): Date {
+  const years = [date.getFullYear(), date.getUTCFullYear()];
+  if (years.every((year) => year >= 0 && year <= 9999)) return date;
+
+  throw new Error(
+    `${what} falls outside the years 0000 to 9999 in local or UTC time, which agy's timestamps cannot spell`,
+  );
 }
 
 // agy prints the time to the second, so the Date is the whole seconds the text names (a leap second as the next),
@@ -421,7 +435,10 @@ function timeOf(field: string, iso: string): Date {
   if (parsed === undefined)
     throw new Error(`${field} ${JSON.stringify(iso)} is not an RFC 3339 date-time`);
 
-  return new Date((parsed.seconds + (parsed.leap ? 1 : 0)) * 1000);
+  return fourDigitYears(
+    new Date((parsed.seconds + (parsed.leap ? 1 : 0)) * 1000),
+    `${field} ${JSON.stringify(iso)}`,
+  );
 }
 
 // agy replays a background task's call with the notice it gave the model when the task left the foreground, not
@@ -441,11 +458,6 @@ function refuseCanceled(written: WrittenStep): void {
   throw new Error(
     `background task ${task.id} was canceled, and agy delivers its queued cancel message on the next turn from the brain folder's queue, which the store does not carry; neither the derive nor a live run of the written conversation sends it`,
   );
-}
-
-// Go's encoding/json writes a map's keys in byte order; the comparator hands that order to json-stable-stringify.
-function byUtf8Bytes(a: { readonly key: string }, b: { readonly key: string }): number {
-  return Buffer.compare(Buffer.from(a.key), Buffer.from(b.key));
 }
 
 // Go's Unmarshal reads an escaped lone surrogate as U+FFFD, in a key as in a value, and Marshal writes that rune
@@ -471,7 +483,7 @@ function toWellFormedJson(value: JsonValue): JsonValue {
 // it would spell as the object `{"rawJSON":"..."}`; the values arrive through JSON.parse and the store alone, so
 // none reaches it.
 function goMarshaled(wellFormed: JsonObject): string {
-  const text = stableStringify(wellFormed, { cmp: byUtf8Bytes }) ?? "{}";
+  const text = stableStringify(wellFormed, { cmp: (a, b) => byUtf8Bytes(a.key, b.key) }) ?? "{}";
 
   // @tanstack/router-core's escapeHtml makes the same five replacements on serialized text, as a router's helper
   // for embedding JSON in its own HTML, a contract that follows its rendering. This pass follows Go's encode.go,
@@ -646,6 +658,12 @@ function addStep(history: History, step: Step, stepId: number, now: Date, index:
   history.messages.push(...added);
 }
 
+/**
+ * The messages of the whole history, each step as the writer writes it (its place among `generations.places`) and
+ * rendered as agy spells it: `display` is the name agy prints for the current model, `now` stands in for a
+ * compaction's time the document lacks, `callExtras` is what rides beside a replayed call, and `exemplar` the
+ * placeholder a rendered user step carries.
+ */
 export function historyMessages(
   trajectory: TrajectoryWithSteps,
   generations: Generations,
