@@ -28,8 +28,9 @@ const DEPTHS: readonly Depth[] = [
 
 // One statement per line and the rule that names it, or none, spelled from one depth. Named by noRestrictedImports:
 // every form that reaches tests/e2e/ (a static import, a type-only import, a re-export, an export-star, a
-// side-effect import, a dynamic import, a dot-normalized path, a detour through a child folder). Named by noCommonJs: require(), whatever it names. Named by neither: a
-// helper both tiers read, a source module, a sibling whose name only contains e2e, and a package.
+// side-effect import, a dynamic import, a dot-normalized path, a detour through a child folder). Named by noCommonJs:
+// require(), whatever it names. Named by neither: a helper both tiers read, a source module, a sibling whose name
+// only contains e2e, and a package.
 function rows({ up }: Depth): readonly PlantedRow[] {
   return [
     [`import { onPath } from "${up}e2e/helpers/binary.ts";`, RESTRICTED],
@@ -45,11 +46,16 @@ function rows({ up }: Depth): readonly PlantedRow[] {
     [`import { to } from "${up}../src/api/index.ts";`, undefined],
     ['import { alike } from "./e2e_alike.ts";', undefined],
     ['import { test } from "bun:test";', undefined],
+    // Reaching tests/e2e/ with no diagnostic from biome 2.6.11's rule, which reads a string literal alone for a
+    // dynamic import and never queries an inline import type: the rows hold that gap.
+    [`const templated = await import(\`${up}e2e/helpers/binary.ts\`);`, undefined],
+    [`type Inline = import("${up}e2e/helpers/report.ts").Verdict;`, undefined],
+    [`let shaped: typeof import("${up}e2e/helpers/cross.ts");`, undefined],
     [
-      "console.log(onPath, lazy, detoured, roundabout, required, withVariable, to, alike, test);",
+      "console.log(onPath, lazy, detoured, roundabout, required, withVariable, to, alike, test, templated, shaped);",
       undefined,
     ],
-    ["export type { Verdict };", undefined],
+    ["export type { Verdict, Inline };", undefined],
   ];
 }
 
@@ -71,7 +77,7 @@ const INSIDE: Readonly<Record<string, string>> = {
   ].join("\n"),
 };
 
-test("biome names as an error every import and require() that reaches tests/e2e/ from a test outside it, at each of three depths, and none of the tier's own", () => {
+test("biome names as an error every import and require() that reaches tests/e2e/ from a test outside it, at each of three depths, less a template specifier and an inline import type it does not report, and none of the tier's own", () => {
   const files = {
     ...Object.fromEntries(DEPTHS.map((depth) => [depth.module, plantedSource(rows(depth))])),
     ...INSIDE,
