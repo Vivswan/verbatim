@@ -64,7 +64,9 @@ const LOCAL_COMMAND = 17;
 
 const LAST_RESPONSE_TEXT = "The folder is missing; the count is delegated.";
 
-// The third request row of the fixture, one an edit of the second prompt prunes.
+// The second request row of the fixture, whose tail names the first call's result message, and the third, one an
+// edit of the second prompt prunes.
+const SECOND_REQUEST = "rrrrrrrr-0000-4000-8000-000000000002";
 const THIRD_REQUEST = "rrrrrrrr-0000-4000-8000-000000000003";
 
 // A leaf the writer owns on read back: a valid value planted there conflicts with what the writer derives, passes
@@ -373,13 +375,47 @@ test("main-record-file: the main record's file is ignored unnamed: the written f
     expect(at(back, keys)).toBe(`${SESSION_ID}.jsonl`);
   });
 });
+// The harness hashes a ToolSearch result's message with the `Tool loaded.` text it appends after the result (GAPS
+// `tool-reference-result`), so a request row naming that message by hash stays only while the writer composes the
+// session's own run with every reference standing; the second request's tail is that one message.
+test("a request row whose tail names a ToolSearch result's message, its loaded text included, survives the write", async () => {
+  const reference = { type: "tool_reference", tool_name: "WebFetch" };
+  const searched = withStep(fixture(), FIRST_CALL, (step) => ({
+    ...step,
+    actions: (step.actions ?? []).map((action) => ({
+      ...action,
+      name: "ToolSearch",
+      arguments: { query: "select:WebFetch" },
+      output: [{ type: "data", data: reference }],
+    })),
+  }));
+  const named = messageHash({
+    role: "user",
+    content: [
+      { tool_use_id: "toolu_001", type: "tool_result", content: [reference] },
+      { type: "text", text: "Tool loaded." },
+    ],
+  });
+  const second = stepKeys(RESPONSE, "entries", 0, "before", 0);
+  expect((at(searched, second) as ApiRequestRow).id).toBe(SECOND_REQUEST);
+  const document = planted(searched, [...second, "tail"], [named]);
+
+  await withScratch(async (home) => {
+    const { rows } = await roundTrip(document, home);
+    const kept = rowsOfKind(rows, "api-request").map((row) => String(row.id));
+    expect(kept).toContain(SECOND_REQUEST);
+  });
+});
+
 // A request row the written conversation can no longer answer for, hash by hash or through its base, is
 // dropped; every kept row still resolves against the written session.
 test("pruned-requests: an edited prompt drops exactly the request rows the edited conversation cannot answer, and every kept row still resolves", async () => {
   await withScratch(async (home) => {
     const { back, kept, dropped } = await prunedByPromptEdit(home);
     const main = rootTrajectory(back.trajectory);
-    const seen = new Set(composeMessages(main, back.blobs, "system-turns").seen.map(messageHash));
+    const seen = new Set(
+      composeMessages(main, back.blobs, "system-turns", "all").seen.map(messageHash),
+    );
     const was = rowsOfKind(await rowsOf<StoreRow>(FULL_SESSION), "api-request");
 
     expect([kept.length, dropped.length]).toEqual([2, 4]);
@@ -542,7 +578,7 @@ test("a summary, the user row after it, and a local command's notice compose as 
   const output = textOf(main.steps[LOCAL_COMMAND]?.content?.[0]);
   expect(output).toStartWith("<local-command-stdout>");
 
-  const { messages } = composeMessages(main, document.blobs, "system-turns");
+  const { messages } = composeMessages(main, document.blobs, "system-turns", "all");
   const from = messages.findIndex((message) => message.content[0]?.text === `${summary}\n`);
   expect(from).toBeGreaterThan(-1);
   expect(messages.slice(from).map(({ role, content }) => ({ role, content }))).toEqual([

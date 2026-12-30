@@ -2603,7 +2603,7 @@ test("a notice row reads as a system step with its whole row retained, a text on
     const main = document.trajectory.trajectories[0];
     if (main === undefined) throw new Error("no main trajectory");
 
-    const { messages, awaited } = composeMessages(main, document.blobs, "system-turns");
+    const { messages, awaited } = composeMessages(main, document.blobs, "system-turns", "all");
     const texts = messages.map((message) =>
       message.content.flatMap((block) =>
         block.type === "text" ? [String(block.text).trimEnd()] : [],

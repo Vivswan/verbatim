@@ -1288,11 +1288,11 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): StoreR
 
   const record = recordOfTrajectory(trajectory.trajectory);
   const renamed = new Map(emitted.flatMap((group) => group.renamed ?? []));
-  // A retained request was made under its own model's layout, which may not be the profile's: the messages the
-  // history composes to under any layout answer its tail.
+  // A retained request was made under its own model's layout, which may not be the profile's, with every tool its
+  // results reference at hand: the messages the history composes to under any layout answer its tail.
   const composed = new Set(
     LAYOUTS.flatMap((layout) =>
-      composeMessages(trajectory, context.blobs, layout).seen.map(messageHash),
+      composeMessages(trajectory, context.blobs, layout, "all").seen.map(messageHash),
     ),
   );
 

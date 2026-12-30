@@ -1237,7 +1237,7 @@ export function conversationOf(document: SessionDocument, live = false): unknown
 
   const steps = live ? main.steps.map(withLiveRecords) : main.steps;
 
-  return composeMessages({ ...main, steps }, document.blobs, "system-turns").messages;
+  return composeMessages({ ...main, steps }, document.blobs, "system-turns", "all").messages;
 }
 
 // The positions of the trajectories `document` differs from `base` in.

@@ -7,10 +7,11 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type ContentPart,
+  type OutputContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
@@ -1692,8 +1693,10 @@ function afterBoundary(responses: number, after = 1): SessionDocument {
   return suiteDocument("boundary-doc", steps);
 }
 
-// A session the harness wrote: the call answered, the budget row it persisted after the result, then its response.
-function withBudgetRow(): SessionDocument {
+// A session the harness wrote: `call` answered, the budget row it persisted after the result, then its response.
+function withBudgetRow(
+  call: Action = toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t"),
+): SessionDocument {
   const budgetRow = {
     type: "attachment",
     uuid: "b1",
@@ -1703,7 +1706,7 @@ function withBudgetRow(): SessionDocument {
   } as unknown as StoreRow;
   const steps: Step[] = [
     userStep("Read it."),
-    agentStep("Reading.", [toolAction("call_1", "Read", { file_path: "/w/a" }, "line\t")]),
+    agentStep("Reading.", [call]),
     {
       source: "system",
       content: [{ type: "text", text: wrapped(PIECES.budget) }],
@@ -1742,7 +1745,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
     ],
   });
 
-  const reminders = composeMessages(main, new Map(), "reminders", turnOf).messages;
+  const reminders = composeMessages(main, new Map(), "reminders", "all", turnOf).messages;
   expect(reminders.map((message) => message.role)).toEqual([
     "user",
     "assistant",
@@ -1760,7 +1763,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
     "Next.",
   ]);
 
-  const systemTurns = composeMessages(main, new Map(), "system-turns", turnOf).messages;
+  const systemTurns = composeMessages(main, new Map(), "system-turns", "all", turnOf).messages;
   expect(systemTurns.map((message) => message.role)).toEqual([
     "user",
     "assistant",
@@ -1781,7 +1784,13 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
   ]);
 
   // The wrapped system turns (measured under claude-sonnet-5) carry the same pieces, each in a reminder.
-  const wrappedTurns = composeMessages(main, new Map(), "wrapped-system-turns", turnOf).messages;
+  const wrappedTurns = composeMessages(
+    main,
+    new Map(),
+    "wrapped-system-turns",
+    "all",
+    turnOf,
+  ).messages;
   expect(wrappedTurns.map((message) => message.role)).toEqual(
     systemTurns.map((message) => message.role),
   );
@@ -1794,6 +1803,196 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
   expect(blockTexts(wrappedTurns[6] as ComposedMessage)).toEqual([
     `${wrapped(PIECES.budget)}\n\n${wrapped(PIECES.date)}`,
   ]);
+});
+
+// A ToolSearch result as the harness sends it on resume, measured in the fence on hand-authored sessions at
+// 2.1.353 (fable, the three 5-5 strings, sonnet-4-5) and on a real session by the field tier: each reference
+// naming a tool the run lacks goes, `Tool loaded.` follows the message's results once per result still referencing
+// a tool, and a result emptied that way says so in one text; the session's own run had every tool it referenced.
+const TOOL_LOADED = "Tool loaded.";
+const REFERENCES_REMOVED = "[Tool references removed - tools no longer available]";
+const RUN_TOOLS: ReadonlySet<string> = new Set(["WebFetch", "WebSearch", "Read"]);
+
+function reference(name: string): OutputContentPart {
+  return { type: "data", data: { type: "tool_reference", tool_name: name } };
+}
+
+function search(id: string, output: readonly OutputContentPart[]): Action {
+  return toolAction(id, "ToolSearch", { query: "select:WebFetch" }, output);
+}
+
+function resultOf(id: string, content: JsonValue): Block {
+  return { type: "tool_result", tool_use_id: id, content } as Block;
+}
+
+function referenceBlock(name: string): JsonObject {
+  return { type: "tool_reference", tool_name: name };
+}
+
+test("a ToolSearch result goes out with the references the run has and `Tool loaded.` after the message's results, one per result still referencing a tool; an emptied result says so; the session's own run keeps every reference", () => {
+  const read = toolAction("read_1", "Read", { file_path: "/w/a" }, "line");
+  const cases: readonly [string, readonly Action[], readonly Block[]][] = [
+    [
+      "one reference",
+      [search("s1", [reference("WebFetch")])],
+      [resultOf("s1", [referenceBlock("WebFetch")]), textBlock(TOOL_LOADED) as Block],
+    ],
+    [
+      "two references, one text",
+      [search("s1", [reference("WebFetch"), reference("WebSearch")])],
+      [
+        resultOf("s1", [referenceBlock("WebFetch"), referenceBlock("WebSearch")]),
+        textBlock(TOOL_LOADED) as Block,
+      ],
+    ],
+    [
+      "an unknown name goes, the known stays",
+      [search("s1", [reference("WebFetch"), reference("NoSuchTool")])],
+      [resultOf("s1", [referenceBlock("WebFetch")]), textBlock(TOOL_LOADED) as Block],
+    ],
+    [
+      "every reference gone: the removal text, no loaded text",
+      [search("s1", [reference("NoSuchTool")])],
+      [resultOf("s1", [textBlock(REFERENCES_REMOVED)])],
+    ],
+    [
+      "every reference gone beside a text: the text stands alone",
+      [search("s1", [reference("NoSuchTool"), { type: "text", text: "Loaded one." }])],
+      [resultOf("s1", [textBlock("Loaded one.")])],
+    ],
+    [
+      "a batch with a Read: the text after both results",
+      [search("s1", [reference("WebFetch")]), read],
+      [
+        resultOf("s1", [referenceBlock("WebFetch")]),
+        resultOf("read_1", "line"),
+        textBlock(TOOL_LOADED) as Block,
+      ],
+    ],
+    [
+      "two searches in a batch: two texts after both results",
+      [search("s1", [reference("WebFetch")]), search("s2", [reference("WebSearch")])],
+      [
+        resultOf("s1", [referenceBlock("WebFetch")]),
+        resultOf("s2", [referenceBlock("WebSearch")]),
+        textBlock(TOOL_LOADED) as Block,
+        textBlock(TOOL_LOADED) as Block,
+      ],
+    ],
+  ];
+  for (const [name, actions, content] of cases) {
+    const steps = [userStep("Load it."), agentStep("Searching.", actions), agentStep("Done.")];
+    const main = rootTrajectory(suiteDocument("search-doc", steps).trajectory);
+    const [, , results] = composeMessages(main, new Map(), "system-turns", RUN_TOOLS).messages;
+    expect(results?.content, name).toEqual(content);
+    // The message renders the step once a text rides beside its one result, as the wire's own rule reads it.
+    const step = stepIdAt(main, 1);
+    expect(results?.origin, name).toEqual(
+      content.length === 1 ? { from: "action", step, action: "s1" } : { from: "step", step },
+    );
+    expect(results?.blockOrigins, name).toEqual(
+      content.map((block) =>
+        block.type === "text" ? { from: "injected", kind: "tool-loaded" } : undefined,
+      ),
+    );
+  }
+
+  // The session's own run, which wrote its request index, had every tool its results reference.
+  const steps = [
+    userStep("Load it."),
+    agentStep("Searching.", [search("s1", [reference("NoSuchTool")])]),
+    agentStep("Done."),
+  ];
+  const main = rootTrajectory(suiteDocument("search-doc", steps).trajectory);
+  const [, , own] = composeMessages(main, new Map(), "system-turns", "all").messages;
+  expect(own?.content).toEqual([
+    resultOf("s1", [referenceBlock("NoSuchTool")]),
+    textBlock(TOOL_LOADED) as Block,
+  ]);
+
+  // Under the reminders layout a budget row after such a result rides as a wrapped block after the loaded text,
+  // not inside the result (sonnet-4-5); under system turns it is the system turn after the message.
+  const withBudget = rootTrajectory(
+    withBudgetRow(search("s1", [reference("WebFetch")])).trajectory,
+  );
+  const [, , folded] = composeMessages(withBudget, new Map(), "reminders", RUN_TOOLS).messages;
+  expect(folded?.content).toEqual([
+    resultOf("s1", [referenceBlock("WebFetch")]),
+    textBlock(TOOL_LOADED) as Block,
+    textBlock(wrapped(PIECES.budget)) as Block,
+  ]);
+  const [, , , turn] = composeMessages(withBudget, new Map(), "system-turns", RUN_TOOLS).messages;
+  expect(turn?.role).toBe("system");
+  expect(turn?.content).toEqual([textBlock(PIECES.budget) as Block]);
+});
+
+// The derive holds a stored reference to the string's own tools: the fixture profile's inline Read and Bash and
+// its deferred WebFetch stand, a name none of them has goes, and the text the composer adds names its kind.
+test("a derived ToolSearch result keeps the references to the profile's inline and deferred tools, drops the rest, and names the loaded text as injected", async () => {
+  const steps = [
+    userStep("Load it."),
+    agentStep("Searching.", [
+      search("s1", [reference("WebFetch"), reference("Bash"), reference("TaskCreate")]),
+    ]),
+    agentStep("Done."),
+  ];
+  const document = suiteDocument("search-derive-doc", steps);
+  await withScratch((scratch) => {
+    const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
+    const request = derive(document, { type: "user", text: "Next." }, placement, {});
+    const results = request.messages?.find((message) => message.parts[0]?.type === "tool_result");
+    const [result, text] = results?.parts ?? [];
+
+    expect(results?.origin).toEqual({
+      from: "step",
+      step: stepIdAt(rootTrajectory(document.trajectory), 1),
+    });
+    expect(result?.type === "tool_result" ? result.parts : undefined).toEqual([
+      { type: "opaque", body: referenceBlock("WebFetch") },
+      { type: "opaque", body: referenceBlock("Bash") },
+    ]);
+    expect(text).toEqual({
+      type: "text",
+      text: TOOL_LOADED,
+      origin: { from: "injected", kind: "tool-loaded" },
+      extras: { type: "text" },
+    });
+  });
+});
+
+// The tool set a stored reference is held to follows the settings as the tools and the listing do: a bare deny rule
+// on an inline tool (Bash) and on a deferred one (WebFetch) drops their references and keeps WebSearch's.
+test("a bare deny rule drops a stored reference to its tool, inline or deferred, and an undenied deferred tool's reference stays with the loaded text", async () => {
+  const document = suiteDocument("search-deny-doc", [
+    userStep("Load it."),
+    agentStep("Searching.", [
+      search("s1", [reference("Bash"), reference("WebFetch"), reference("WebSearch")]),
+    ]),
+    agentStep("Done."),
+  ]);
+  const referenced = (request: Request): JsonObject[] => {
+    const results = request.messages?.find((message) => message.parts[0]?.type === "tool_result");
+    const [result] = results?.parts ?? [];
+
+    return (
+      (result?.type === "tool_result" ? result.parts : [])?.flatMap((part) =>
+        part.type === "opaque" ? [part.body] : [],
+      ) ?? []
+    );
+  };
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
+    expect(referenced(lab.at(document))).toEqual(
+      ["Bash", "WebFetch", "WebSearch"].map(referenceBlock),
+    );
+
+    lab.set(lab.files.project, { permissions: { deny: ["WebFetch", "Bash"] } });
+    const denied = lab.at(document);
+    expect(referenced(denied)).toEqual([referenceBlock("WebSearch")]);
+    expect(
+      texts(denied.messages?.find((message) => message.parts[0]?.type === "tool_result")),
+    ).toEqual([TOOL_LOADED]);
+  });
 });
 
 // A profile whose turn body shows the reminders layout opens a document from elsewhere with the pieces as wrapped

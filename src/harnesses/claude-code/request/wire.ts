@@ -6,8 +6,9 @@
 // body shows which): under the system turns it stands apart and the system turn goes after the user message, its
 // pieces bare or each in a reminder; under the reminders layout a turn's reminders of both sides form one list of
 // wrapped blocks before the row's text, with no newline among them, and one after a tool result rides inside that
-// result's content. Each message names the step it renders, and a block another step or the derive holds names
-// that step and part.
+// result's content. A tool result holding tool references goes with the references the run has and the harness's
+// loaded text after the message's results, a reminder after it then a block of its own after the text. Each message
+// names the step it renders, and a block another step or the derive holds names that step and part.
 
 import { constants } from "node:buffer";
 import { partition } from "es-toolkit";
@@ -74,6 +75,13 @@ const COMMAND_ROWS = [
   rowPattern(["command-name", "command-message", "command-args"]),
   rowPattern(["local-command-stdout"]),
 ];
+// A tool result holding tool references (ToolSearch's), as the harness sends it (GAPS `tool-reference-result`): a
+// reference naming a tool the run lacks goes, a result emptied that way says so in one text, and the loaded text
+// follows the message's results, one per result still referencing a tool.
+const TOOL_REFERENCE = "tool_reference";
+const TOOL_LOADED = "Tool loaded.";
+const REFERENCES_REMOVED = "[Tool references removed - tools no longer available]";
+const TOOL_LOADED_ORIGIN: Origin = { from: "injected", kind: "tool-loaded" };
 
 /**
  * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it bare in a
@@ -85,6 +93,13 @@ export const LAYOUTS = ["system-turns", "wrapped-system-turns", "reminders"] as 
 
 /** One of the three layouts, the roster above being the one list a reader covering them all walks. */
 export type Layout = (typeof LAYOUTS)[number];
+
+/**
+ * The tools the harness has when it composes, which a result's tool references are held to: the names a resume
+ * has under the model string and the settings, or `all`, every tool the session's results reference, which its own
+ * run had when it wrote its request index.
+ */
+export type Tools = ReadonlySet<string> | "all";
 
 /** The layout a captured turn body's messages show: a `system` message among them means the harness sends system turns under that model, and the first one's first text opening as a reminder means it wraps each piece there. */
 export function layoutOf(messages: readonly WireMessage[]): Layout {
@@ -366,7 +381,8 @@ function asReminderPiece(item: Item): Item {
 }
 
 // How a piece joins the user message before it under the reminders layout: a reminder of either side as blocks
-// with no newline, a system-side one after a tool result inside that result, a row's text with the newline at the seam.
+// with no newline, a system-side one after a tool result inside that result, after a result's loaded text a block of
+// its own (the budget under sonnet-4-5), a row's text with the newline at the seam.
 function joinedAsReminder(last: Composed, piece: Item): Composed {
   if (piece.kind !== "attachment") return mergedUser(last, composedOf(piece, "user"), true);
   if (piece.side === "system" && last.message.content.at(-1)?.type === TOOL_RESULT) {
@@ -512,8 +528,66 @@ function paired(items: readonly Item[]): Item[] {
   });
 }
 
-function compose(items: readonly Item[], layout: Layout): Composed[] {
-  const ordered = reordered(paired(items));
+function isReference(part: unknown): part is JsonObject {
+  return isJsonObject(part) && part.type === TOOL_REFERENCE;
+}
+
+/** A result block as the harness sends it, and whether a tool reference still stands in it. */
+interface LoadedResult {
+  readonly block: Block;
+  readonly loaded: boolean;
+}
+
+// A result's block with the references naming a tool the run lacks gone (measured: an unknown name, and a tool
+// another string lists); the removal text stands in for a content left with no block at all, a text beside the
+// references keeping the content as it is.
+function loadedResult(block: Block, tools: Tools): LoadedResult {
+  const { content } = block;
+  if (!Array.isArray(content)) return { block, loaded: false };
+
+  const kept = content.filter(
+    (part) =>
+      !isReference(part) ||
+      tools === "all" ||
+      (typeof part.tool_name === "string" && tools.has(part.tool_name)),
+  );
+  const loaded = kept.some(isReference);
+  if (kept.length === content.length) return { block, loaded };
+
+  const replaced = kept.length === 0 ? [{ type: TEXT, text: REFERENCES_REMOVED }] : kept;
+
+  return { block: { ...block, content: replaced }, loaded };
+}
+
+// A results piece as the harness sends it: each result's references resolved against the run's tools, and the
+// loaded text after the results, one per result still referencing a tool (two searches in one batch drew two,
+// after both results; a batch with a Read drew the text last). The pairing comes first, so a result it dropped
+// draws no text.
+function withLoadedReferences(items: readonly Item[], tools: Tools): Item[] {
+  return items.map((item) => {
+    if (item.kind !== "results") return item;
+
+    const results = item.blocks.map((block) => loadedResult(block, tools));
+    const loaded = results.filter((result) => result.loaded);
+    const unchanged = results.every((result, at) => result.block === item.blocks[at]);
+    if (loaded.length === 0 && unchanged) return item;
+
+    const blocks = [
+      ...results.map((result) => result.block),
+      ...loaded.map((): Block => ({ type: TEXT, text: TOOL_LOADED })),
+    ];
+
+    return {
+      ...item,
+      blocks,
+      blockOrigins: [...item.blockOrigins, ...loaded.map(() => TOOL_LOADED_ORIGIN)],
+      origin: "step" in item.origin ? responseOrigin(item.origin.step, blocks) : item.origin,
+    };
+  });
+}
+
+function compose(items: readonly Item[], layout: Layout, tools: Tools): Composed[] {
+  const ordered = reordered(withLoadedReferences(paired(items), tools));
   if (layout === "reminders") return walkedAsReminders(ordered);
 
   return collapsed(walked(ordered), layout === "wrapped-system-turns");
@@ -600,13 +674,15 @@ class Composer {
   readonly #blobs: Blobs;
   readonly #trajectory: TrajectoryWithSteps;
   readonly #layout: Layout;
+  readonly #tools: Tools;
   #dropped: Composed[] = [];
   #items: Item[] = [];
 
-  constructor(blobs: Blobs, trajectory: TrajectoryWithSteps, layout: Layout) {
+  constructor(blobs: Blobs, trajectory: TrajectoryWithSteps, layout: Layout, tools: Tools) {
     this.#blobs = blobs;
     this.#trajectory = trajectory;
     this.#layout = layout;
+    this.#tools = tools;
   }
 
   add(step: Step, index: number): void {
@@ -646,7 +722,7 @@ class Composer {
   finish(turn: TurnItems | undefined): Composition {
     const awaited = this.#awaited;
     const items = turn === undefined ? this.#items : this.#withTurn(turn, awaited);
-    const composed = compose(items, this.#layout);
+    const composed = compose(items, this.#layout, this.#tools);
 
     return {
       messages: composed.map((item) => item.message),
@@ -845,7 +921,7 @@ class Composer {
   // summary, else before it), and the turn the harness had not answered yet after them.
   #addCompaction(step: Step, stepId: number): void {
     const { preserved, anchor } = compactMetadataOf(step);
-    this.#dropped.push(...compose(this.#items, this.#layout));
+    this.#dropped.push(...compose(this.#items, this.#layout, this.#tools));
     const lastAssistant = this.#items.findLastIndex((item) => item.kind === "assistant");
     const kept = this.#items.filter((item) => item.rows.some((uuid) => preserved.has(uuid)));
     // A result the boundary did not keep stays behind with its response, and the turn read from its row's other
@@ -954,14 +1030,15 @@ export interface HistoryFacts {
   readonly prompts: number;
 }
 
-/** The messages a trajectory's steps compose under `layout`, with the turn `turnOf` builds from what the history shows, added as the harness adds a turn; the history alone without it. */
+/** The messages a trajectory's steps compose under `layout` with `tools` at hand, with the turn `turnOf` builds from what the history shows, added as the harness adds a turn; the history alone without it. */
 export function composeMessages(
   trajectory: TrajectoryWithSteps,
   blobs: Blobs,
   layout: Layout,
+  tools: Tools,
   turnOf?: (history: HistoryFacts) => TurnItems,
 ): Composition {
-  const composer = new Composer(blobs, trajectory, layout);
+  const composer = new Composer(blobs, trajectory, layout, tools);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   return composer.finish(turnOf?.({ prompts: composer.prompts }));

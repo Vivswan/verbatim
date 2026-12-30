@@ -221,7 +221,7 @@ interface SystemPiece {
   readonly text: string;
 }
 
-/** What a turn's items are composed from: the turn, the document and its main trajectory, the profile's bodies, the placement, and the settings read from it. */
+/** What a turn's items are composed from: the turn, the document and its main trajectory, the profile's bodies, the opening's pieces with the deferred listing the settings leave, the placement, and the settings read from it. */
 interface TurnInputs {
   readonly turn: Turn;
   readonly model: string;
@@ -235,6 +235,10 @@ interface TurnInputs {
   /** The probe's turn body as wire messages, read once for every reader, and the layout they show. */
   readonly messages: readonly WireMessage[];
   readonly layout: Layout;
+
+  /** The opening's pieces that body carries under its layout, and the deferred listing the settings leave. */
+  readonly pieces: readonly SystemPiece[];
+  readonly deferred: DeferredListing;
 }
 
 /** The profile's deferred-tools listing and what the settings make of it: the names the profile lists, the task tools a switch adds, and the listing as it goes out (the added joined in name order, a bare deny rule's tool gone). */
@@ -962,10 +966,9 @@ function refuseUnmeasured(
 // alone, the date and the auto-mode note where the model draws one (the e2e's written members), nothing on one it
 // wrote.
 function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
-  const { turn, document, trajectory, exemplars, messages, layout, placement, settings } = inputs;
+  const { turn, document, trajectory, exemplars, messages, placement, settings, pieces, deferred } =
+    inputs;
   const situation = situationOf(trajectory);
-  const pieces = openingPieces(messages, layout);
-  const deferred = deferredListingOf(pieces, settings);
 
   refuseUnmeasured(settings, situation, turn, deferred);
 
@@ -1334,6 +1337,23 @@ function effectiveEffort(
   };
 }
 
+// The tools the harness has under the string and the settings, which a stored tool reference is held to (GAPS
+// `tool-reference-result`): the body's own as they go out, the deferred-tool placeholder among them being no
+// tool, and the deferred listing as the settings leave it.
+function toolSetOf(tools: JsonValue | undefined, deferred: DeferredListing): ReadonlySet<string> {
+  const inline = Array.isArray(tools)
+    ? tools.flatMap((tool) =>
+        isJsonObject(tool) &&
+        typeof tool.name === "string" &&
+        tool.name !== DEFERRED_TOOL_PLACEHOLDER
+          ? [tool.name]
+          : [],
+      )
+    : [];
+
+  return new Set([...inline, ...deferred.listing]);
+}
+
 function metadataOf(values: Values, sessionId: string): JsonObject {
   return {
     user_id: JSON.stringify({
@@ -1481,6 +1501,10 @@ export function deriveRequest(
   };
   const turnMessages = messagesOf(exemplars.turn);
   const layout: Layout = layoutOf(turnMessages);
+  // The probe's turn body is read once here for every reader: the opening's pieces under its layout, and the
+  // deferred listing as the settings leave it.
+  const pieces = openingPieces(turnMessages, layout);
+  const deferred = deferredListingOf(pieces, settings);
   const inputs: TurnInputs = {
     turn,
     model,
@@ -1489,23 +1513,15 @@ export function deriveRequest(
     exemplars,
     messages: turnMessages,
     layout,
+    pieces,
+    deferred,
     placement,
     slots,
     settings,
   };
-  const composition = composeMessages(main, document.blobs, layout, (history) =>
-    turnItemsOf(inputs, history.prompts),
-  );
   const control = turnControlOf(body);
   const efforts = stepEffortsOf(main, profile, document.blobs);
   const effort = effectiveEffort(settings, efforts, lastPerTurnEffort(written), body, control);
-  const messages = withTurnControls(
-    withTurnBreakpoint(composition.messages, turn),
-    control,
-    main,
-    efforts,
-    effort.fallback,
-  );
   // The body's own control follows the new turn's effort (a session at xhigh under the fence's high drew xhigh
   // there); the clone's stands where neither the session nor a settings file names one.
   const own: JsonObject =
@@ -1513,8 +1529,19 @@ export function deriveRequest(
       ? { [CONTROL_KEY]: { ...body[CONTROL_KEY], effort: effort.body } }
       : {};
   const shaped: JsonObject = { ...body, ...own };
-  const system = withPrompt(withBillingSuffix(shaped.system, composition.firstText), snapshot);
   const tools = toolsOf(withSnapshotTools(shaped.tools, snapshot), settings);
+  const available = toolSetOf(tools, deferred);
+  const composition = composeMessages(main, document.blobs, layout, available, (history) =>
+    turnItemsOf(inputs, history.prompts),
+  );
+  const messages = withTurnControls(
+    withTurnBreakpoint(composition.messages, turn),
+    control,
+    main,
+    efforts,
+    effort.fallback,
+  );
+  const system = withPrompt(withBillingSuffix(shaped.system, composition.firstText), snapshot);
   const wire: JsonObject = {
     ...shaped,
     ...(system === undefined ? {} : { system }),

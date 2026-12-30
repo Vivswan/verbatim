@@ -591,7 +591,7 @@ test("the forked home reads as the last row's chain, the parallel call's first r
   expect(unsupportedFields(forked, WORKSPACE, forkedBlobs)).toEqual([]);
   if (session === undefined) throw new Error("no session trajectory");
 
-  const { messages } = composeMessages(session, forkedBlobs, "system-turns");
+  const { messages } = composeMessages(session, forkedBlobs, "system-turns", "all");
   expect(
     messages.map((message) => [
       message.role,
