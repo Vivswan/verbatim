@@ -37,6 +37,7 @@
     "typecheck": "bun node_modules/.bin/tsc -p . && bun node_modules/.bin/tsc -p tsconfig.node-floor.json",
     "test": "bun scripts/run_tests.ts",
     "test:e2e": "bun scripts/run_tests.ts --e2e",
+    "test:field": "bun scripts/test_field.ts",
     "build": "bun scripts/build.ts",
     "driver": "bun scripts/run_driver.ts",
     "knip": "bun node_modules/.bin/knip --treat-config-hints-as-errors",

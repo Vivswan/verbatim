@@ -28,11 +28,25 @@ The library offers one function per command, `request` taking `live: true` for `
 
 A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/index.ts` is the whole surface.
 
-| Command                                                                | In                          | Out                                                                                    |
-| ---------------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------- |
-| `verbatim to <harness> --atif run.atif.jsonl --home H`                 | ATIF                        | the session, in a home the harness resumes                                             |
-| `verbatim from <harness> --home H --out run.atif.jsonl`                | a session in a harness home | ATIF, its blobs in a `blobs/` directory beside it, or one `.atif.tar.zst` with `--tar` |
-| `verbatim request <harness> --atif run.atif.jsonl --turn "..." --live` | ATIF and a turn             | the next request, as JSON                                                              |
+| Command                                                                | In                               | Out                                                                                    |
+| ---------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
+| `verbatim to <harness> --atif run.atif.jsonl --home H`                 | ATIF                             | the session, in a home the harness resumes                                             |
+| `verbatim from <harness> --home H --out run.atif.jsonl`                | a session in a harness home      | ATIF, its blobs in a `blobs/` directory beside it, or one `.atif.tar.zst` with `--tar` |
+| `verbatim request <harness> --atif run.atif.jsonl --turn "..." --live` | ATIF and a turn                  | the next request, as JSON                                                              |
+| `verbatim verify <harness> session.jsonl`                              | a session file the harness wrote | one verdict table per file: lay, from, to, derived, check                              |
+
+`verify` takes a session file as the harness itself wrote it and runs the whole chain on it: the file laid into a scratch home where that harness's store expects it, `from`, `to` into a second scratch home, `request` derived, and `request --check` in the fence.
+
+The table carries counts and classes only, never the session's content: a step that fails is a row naming the error's class, and the exit is 1 when any row failed. `verify --json` adds each failed step's reason, the first line the reader gave.
+
+`--out-dir` keeps the homes and the ATIF file, one empty folder per file name; `--id` names the session where one file holds several; `--home` hands the request a copy of the harness's own home, since a check against a scratch home differs by that home's listings, tools, and device id.
+
+| Harness       | The file                                                                                       | Laid at                                                                                                                                                                               |
+| ------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | one projects jsonl, with the sibling `<session id>/` folder of its subagents when it has one   | `projects/<the recorded cwd as a slug>/<session id>.jsonl`                                                                                                                            |
+| `codex`       | one rollout jsonl                                                                              | `sessions/YYYY/MM/DD/rollout-<stamp>-<id>.jsonl`: its own name under its own day when that name is one codex lists for the thread, else a fresh name under its session_meta's UTC day |
+| `antigravity` | one conversation database, `<id>.db`, with `brain/<id>/` beside it when given                  | `conversations/<id>.db` and `brain/<id>/` under the store                                                                                                                             |
+| `opencode`    | one database, with its `-wal` and `-shm` sidecars and the `blobs/` folder beside it when there | the store's database path under the data directory                                                                                                                                    |
 
 `request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--os-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files.
 

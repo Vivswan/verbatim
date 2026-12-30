@@ -921,7 +921,7 @@ test.each(CROSS_LINE_RULES)("$rule: $name", (row) => {
 // The reader walks a file line by line, so its memory follows the records, not the file: a 50 MB file of records
 // padded with whitespace outside their strings peaks a process below the file, where the whole-file read (the
 // control) peaks at the file or more. Each read runs in its own process, so the measure is the read's and not this
-// suite's; a file past the runtime's string limit is tests/scripts/large-session.test.ts.
+// suite's; a file past the runtime's string limit is tests/scripts/build/large-session.test.ts.
 test("the reader's memory follows the records, not the file: a 50 MB padded file read line by line peaks below the file, read whole at the file or more", () => {
   const step: Step = {
     source: "user",

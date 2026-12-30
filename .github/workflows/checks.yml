@@ -41,7 +41,7 @@ jobs:
 
   # One unit job per group, scripts/run_tests.ts's GROUPS: core, the folders whose example-harness builds would hold the
   # gate alone (cli, profile), and one per harness the registry names but the example, whose tests are core's.
-  # tests/scripts/run_tests.test.ts pins the two lists to each other.
+  # tests/scripts/tiers/run_tests.test.ts pins the two lists to each other.
   unit:
     strategy:
       fail-fast: false

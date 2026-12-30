@@ -30,6 +30,7 @@ const CONSUMER_DEPENDENCIES = ["typescript", join("@types", "node")];
 const SURFACE = [
   "AtifError",
   "CalendarDayError",
+  "DEFAULT_TURN",
   "InexactProfileError",
   "MismatchedHarnessError",
   "MissingModelError",
@@ -40,6 +41,7 @@ const SURFACE = [
   "TurnExitError",
   "UnsupportedFieldsError",
   "UnwritableDocumentError",
+  "VERIFY_STEPS",
   "WriteAfterDropError",
   "calendarDay",
   "droppedBefore",
@@ -62,6 +64,7 @@ const SURFACE = [
   "resolveHarness",
   "serializeAtif",
   "to",
+  "verify",
   "withDropped",
   "writeAtif",
 ];
@@ -118,6 +121,12 @@ import {
   type ToResult,
   type TurnExitError,
   type UnsupportedField,
+  verify,
+  type VerifyLayout,
+  type Verdict,
+  type VerifyOptions,
+  type VerifyResult,
+  type VerifySteps,
   type Workspace,
   writeAtif,
   type WriteAtifOptions,
@@ -138,6 +147,7 @@ export const wrapped = {
   inventory: () => inventory(),
   serializeAtif: (options: SerializeAtifOptions) => serializeAtif(options),
   writeAtif: (options: WriteAtifOptions) => writeAtif(options),
+  verify: (options: VerifyOptions) => verify(options),
 };
 
 export const nested = {
@@ -174,6 +184,10 @@ export const records = {
   workspace: async (options: ToOptions): Promise<Workspace> => (await to(options)).workspace,
   dropped: async (options: ToOptions): Promise<UnsupportedField | undefined> =>
     (await to(options)).dropped[0],
+  verified: (options: VerifyOptions): Promise<VerifyResult> => verify(options),
+  verdict: async (options: VerifyOptions): Promise<Verdict<"lay">> => (await verify(options)).steps.lay,
+  verdicts: async (options: VerifyOptions): Promise<VerifySteps> => (await verify(options)).steps,
+  layout: async (options: VerifyOptions): Promise<VerifyLayout> => (await verify(options)).layout,
 };
 
 const [atif, home, workspace] = process.argv.slice(2) as [string, string, string];

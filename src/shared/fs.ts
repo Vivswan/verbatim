@@ -1,7 +1,9 @@
 // What absence is on the file system: ENOENT alone. A parent that is a file, a permission refused, or any other
 // failure is not a missing path and never reads as one, so a broken store never passes as an unwritten session.
-import { existsSync, statSync } from "node:fs";
-import { stat } from "node:fs/promises";
+// The one directory predicate adds one case: a file standing where a directory was asked for (ENOTDIR) is no
+// directory there, since the callers that take a folder's contents take none from a file.
+import { constants, existsSync, statSync } from "node:fs";
+import { copyFile, mkdir, stat } from "node:fs/promises";
 import { dirname, format, join, parse, resolve, sep } from "node:path";
 
 // The directory that marks a repository's root.
@@ -11,6 +13,9 @@ const NO_NAME = new Set(["", ".", ".."]);
 
 /** The mode a binary is given once placed: read and run by all, written by its owner. */
 export const EXECUTABLE_MODE = 0o755;
+
+/** The sidecars a WAL-mode SQLite database keeps beside its file, where the newest committed rows may still sit. */
+export const SQLITE_SIDECARS = ["-wal", "-shm"] as const;
 
 /** Whether an error says the path is not there, and nothing else. */
 export function isMissing(error: unknown): boolean {
@@ -35,6 +40,26 @@ export function isPresent(path: string): boolean {
 }
 
 /**
+ * Whether `path` is a directory: false when nothing is there, or when a parent on the way is a file.
+ *
+ * @throws {Error} the lookup failed for any reason but those
+ */
+export function isDirectorySync(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch (error) {
+    if (
+      isMissing(error) ||
+      (error instanceof Error && "code" in error && error.code === "ENOTDIR")
+    ) {
+      return false;
+    }
+
+    throw error;
+  }
+}
+
+/**
  * Whether a regular file is at `path`; a missing one, or a directory, is not.
  *
  * @throws {Error} the lookup failed for any reason but absence
@@ -42,21 +67,6 @@ export function isPresent(path: string): boolean {
 export function isFileSync(path: string): boolean {
   try {
     return statSync(path).isFile();
-  } catch (error) {
-    if (isMissing(error)) return false;
-
-    throw error;
-  }
-}
-
-/**
- * Whether a directory is at `path`; a missing one, or a file, is not.
- *
- * @throws {Error} the lookup failed for any reason but absence
- */
-export function isDirectorySync(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
   } catch (error) {
     if (isMissing(error)) return false;
 
@@ -133,5 +143,21 @@ export async function isDirectory(path: string): Promise<boolean> {
     if (isMissing(error)) return false;
 
     throw error;
+  }
+}
+
+/**
+ * Copy a SQLite database file to `target`, its parent made, with the WAL sidecars beside it when they are there;
+ * nothing at the target is overwritten.
+ *
+ * @throws {Error} a file is already at `target` or at a sidecar's place, or the copy failed
+ */
+export async function copySqlite(file: string, target: string): Promise<void> {
+  await mkdir(dirname(target), { recursive: true });
+  await copyFile(file, target, constants.COPYFILE_EXCL);
+  for (const suffix of SQLITE_SIDECARS) {
+    if (isPresent(file + suffix)) {
+      await copyFile(file + suffix, target + suffix, constants.COPYFILE_EXCL);
+    }
   }
 }

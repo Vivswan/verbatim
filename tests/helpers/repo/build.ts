@@ -4,9 +4,9 @@
 // is a safety net far over the seconds that takes, never a fact a test pins.
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { scaled } from "../helpers/host/constants.ts";
+import { scaled } from "../host/constants.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 
 /** The build script, the one entry every built package comes from. */
 export const BUILD = join(REPO_ROOT, "scripts", "build.ts");

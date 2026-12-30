@@ -5,7 +5,7 @@
 // on, and each input under a node_modules/ mapped to its package, so a transitive package is listed like a direct
 // one, and one the bundler resolved and then shook out is listed too, since a notice too many costs nothing. The
 // spliced document goes through the repository's biome, so the region reads as `biome ci` wants it, the table's
-// padding included. tests/scripts/third_party_notices.test.ts fails when the region is stale.
+// padding included. tests/scripts/build/third_party_notices.test.ts fails when the region is stale.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "parse-package-name";

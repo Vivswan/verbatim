@@ -19,7 +19,7 @@ const PRELOAD = resolve(import.meta.dir, "preload.ts");
 const PRINT = [
   `import * as host from ${JSON.stringify(resolve(import.meta.dir, "constants.ts"))};`,
   `import * as profile from ${JSON.stringify(resolve(import.meta.dir, "../profile/constants.ts"))};`,
-  `import { PACKAGE_BUILD_CAP } from ${JSON.stringify(resolve(import.meta.dir, "../../scripts/fixtures.ts"))};`,
+  `import { PACKAGE_BUILD_CAP } from ${JSON.stringify(resolve(import.meta.dir, "../repo/build.ts"))};`,
   "const { CAP_SCALE: scale, SCALE_VARIABLE, scaled, ...caps } = host;",
   "console.log(JSON.stringify({ scale, caps: { host: caps, profile, scripts: { PACKAGE_BUILD_CAP } } }));",
 ].join("\n");

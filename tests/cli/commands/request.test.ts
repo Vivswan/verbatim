@@ -40,8 +40,8 @@ import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { builtProfile, exampleBinary, exampleProfile } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { CLAIM, claimingAtif, measuredClaim } from "../../sandbox/process/fixtures.ts";
+import { fixture, nestedRootFile } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
-import { fixture, nestedRootFile } from "./commands.ts";
 
 // The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
 // test's own cache: a real store whose refusal the with-image suite member meets, at the image's path.

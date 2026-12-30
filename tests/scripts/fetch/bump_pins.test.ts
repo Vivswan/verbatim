@@ -15,12 +15,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { Harness } from "../../src/harnesses/contract/records.ts";
-import { harnessNamed } from "../../src/harnesses/contract/registry.ts";
-import { verifiedVersion } from "../helpers/repo/gaps_rows.ts";
-import { pinsOf } from "../helpers/repo/pins.ts";
+import type { Harness } from "../../../src/harnesses/contract/records.ts";
+import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
+import { verifiedVersion } from "../../helpers/repo/gaps_rows.ts";
+import { pinsOf } from "../../helpers/repo/pins.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "bump_pins.ts");
 const PINS_PATH = "tests/e2e/gate/pins.json";
 const GAPS_PATH = "GAPS.md";

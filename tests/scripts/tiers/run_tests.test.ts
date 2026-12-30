@@ -22,10 +22,15 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
-import { FOLDER_GROUPS, GROUPS, HARNESS_GROUPS, sweepStaleHomes } from "../../scripts/run_tests.ts";
-import { byteNamesTaken, pathsUnder, spelledDirectory } from "../helpers/host/fs.ts";
+import {
+  FOLDER_GROUPS,
+  GROUPS,
+  HARNESS_GROUPS,
+  sweepStaleHomes,
+} from "../../../scripts/run_tests.ts";
+import { byteNamesTaken, pathsUnder, spelledDirectory } from "../../helpers/host/fs.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const LAUNCHER = join("scripts", "run_tests.ts");
 const CAPS = join("tests", "helpers", "host", "constants.ts");
 const CHECKS_WORKFLOW = join(".github", "workflows", "checks.yml");

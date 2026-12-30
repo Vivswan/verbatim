@@ -108,6 +108,7 @@ A profile is built under the exact model string a request names (`request --mode
 - `beta-header` the `anthropic-beta` header follows the model (five betas under `claude-sonnet-4-5`, six under `claude-opus-4-5-20251101`, seven under the probe name and `claude-opus-5`, eight under `claude-fable-5-1` and the three 5-5 strings, haiku's in another order), which no profile keeps and `request --check` does not compare: exact means the body
 - `sidechain-agent-id` the writer gives every restored sidechain row its `agentId`, as it gives every row the session's id and cwd, so a sidechain reads back under its id whatever its retained rows carried; a row naming another sidechain's id still goes with its record; whether the harness writes rows without one is unmeasured
 - `subagent-write` whether the harness's resume reads a sidechain verbatim wrote is unmeasured; the probe showed only the harness's own `subagents/agent-<id>.jsonl` with its `.meta.json`
+- `lay-identity` `lay` takes the session's id and cwd from the file's first chain row, as every measured row carried them (`sidechain-agent-id`), and refuses a file whose first line is no JSON row or that holds no chain row; a file whose first chain row names another session's id is unmeasured, and goes under that id
 - `store-serialization` the rows' key order is reproduced as the probe showed it; a row shape the probe did not exercise (a user message with an image, a redacted thinking block) is carried whole, its exact bytes unverified
 - `after-compaction-order` an automatic compaction's next request was measured once by hand: the summary with its reminders, its system turn, then the preserved rows; the derivation splices the preserved rows right after the summary and puts the reminders on the next turn, as the manual compaction showed (`opening` under settled), so an automatic one may differ in that order
 - `skill-listing-text` a skill directory reached twice through links, and a name with a character the skills page forbids (refused, the page says, not renamed), are unmeasured; the listing takes each directory as it stands
@@ -390,6 +391,7 @@ Codex sends no system prompt, so the two runs' comparison has no prompt text; wh
   - the compaction fires before any turn once the counted context reaches the limit (`auto-compaction`), so a profile built under `openai`, which holds no compaction body, refuses a thread past its limit by name on a user turn and on `--compact` alike; a live run under the fence meets the same failure, the recorder answering the compaction route for no provider
   - the writer suite's `after-compaction` member is written less its compaction, the refusal settled (`compaction`)
 - `writer` a member the writer refuses by path is written less those paths, which settle under `atif-fields` once per member, and its turns run on what was written, so the open list carries what the turns measured; a throw that is no refusal by path (a document no drop makes writable) stays the member's open gap of this kind
+- `reverted-sessions` a reverted session's rollout, `rollout-<stamp>-<thread id>_<rollout id>.jsonl` with `session_meta.history_base` naming the retained rollout its history continues from, is refused by `lay` on either mark; following the lineage into the retained file is not built, and the reader takes one rollout's own lines alone
 
 ### unverified
 
@@ -732,6 +734,7 @@ The two runs' prompts agreed to the byte: none of these reaches the request.
 - `session-deny` a session rule denying another action whole (a universal resource, no later allow or ask) drops that action's direct tool from the request and its code-mode entries from the catalog (tool.ts snapshot), which the derivation renders for `browser` and `skill` alone; a narrower deny leaves them; no probe carried one
 - `session-allow-origin` which client or setting writes a session-wide `*`/`*` allow into a row is unmeasured: the desktop's browser attachment writes and revokes the two browser grants alone (plugin-browser/src/machine.ts `reconcileBrowserPermissions`)
 - `guidance-boundary` with every skill denied the derivation cuts from the guidance's opening line to the instruction files, which assumes no other instruction source sits between them, as none does in the measured prompt; a prompt whose guidance lacks that line is refused by the column's path
+- `prompt-separator` the field script runs `opencode run ... -- <text>` as the field pass ran it; whether a prompt starting with a dash survives the separator under the harness's parser is unmeasured
 
 ### settled
 
@@ -881,6 +884,8 @@ The 1.6.4 build of 2026-12-27 fetched the binary (the manifest named 1.6.4 and i
 - `media` agy's store carries images through `Media` on a result step or a user step and its media store, which no probe reached: on 1.6.5 `read_file` on a PNG through the gateway model answered `binary file type "image/png" is not supported by the current model`, and headless `-p` takes no attachment; a document's blobs are not written
   - the proto carries a result's image as `GenericStepResult.media` (inline bytes, a blob reference, or a URI; store/schema.test.ts holds the field), so the with-image member's output refusal is the plug-in's until a probe produces agy's own record
 - `rule-locations` the derive reads every rule and skill location measured (`rule-files`, `skills`); unread, since no probe laid them: `.agents/rules.json` and `.agents/skills.json` registrations, versioned skill folders, and plugin rules and skills under `~/.gemini/config/plugins`; a rule or skill at one of those is in the live prompt and not the derived one
+- `gateway-url` agy appends `/v1/chat/completions` to `AGY_LLM_GATEWAY_URL` whatever path it carries, as the field pass measured, so the field script ends the URL with `#` and the suffix lands in the fragment while the provider's `/chat/completions` route is hit as given; the fragment rule is one gateway's measurement, documented by no page
+- `laid-mirror` `lay` copies the transcript mirror `brain/<id>/` beside the laid database when the file has one; whether agy resumes a laid conversation without the mirror, or rewrites it, is unmeasured
 
 ### settled
 
@@ -1027,6 +1032,7 @@ Rows the fenced probes of 1.6.4 and 1.6.5 or the plug-in's own tests settled, ea
   - from claude-code: 33 extensions; whole: `trajectory` (1); fields: `agent.system_instructions` (1), `agent.tools` (1), `environments.os` (1), `environments.os_version` (1), `environments.shell` (1), `sessions.session.final_metrics` (1), `step.action.output` (1), `step.compaction.tokens_after` (1), `step.compaction.tokens_before` (1), `step.compaction.trigger` (1), `step.stop_reason` (6)
   - from opencode: 18 extensions; whole: `step.part` (1), `trajectory` (1); fields: `agent.model.provider` (1), `sessions.session.final_metrics` (1), `sessions.session.title` (1), `step.action.error.code` (1), `step.agent_name` (5), `step.compaction` (1), `step.compaction.trigger` (1), `step.error.code` (1), `step.model.provider` (5), `step.stop_reason` (5), `title` (1)
 - `symlink-out` a file symlink pointing out of the workspace or a listed home directory is laid in the sandbox as the file it points at, and Antigravity's rule and skill reads skip any symlink, so a rule or SKILL.md that is such a link is absent live, present in the sandbox (the placement's measurement at the plug-ins' read sites; Claude Code, OpenCode and the example stat through and agree)
+- `prompt-separator` measured on 1.6.4 against a loopback stub: `-p` is a bare flag and the prompt a positional, so `-p --help` printed agy's usage and sent no request, and `-p -- '-hello probe'` exited 2 with `flags provided but not defined`; a turn starting with a dash has no line, so the field script refuses one by name. Control: `-p 'hello there probe'` sent one request carrying the text
 
 ## example
 

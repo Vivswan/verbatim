@@ -43,6 +43,7 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
@@ -56,7 +57,6 @@ import {
   attachmentBytes,
   attachmentPlacements,
   compactionOutcome,
-  DATABASE_SIDECARS,
   HARNESS_NAME,
   INLINE_PART,
   MESSAGE_ID_PREFIX,
@@ -1144,7 +1144,7 @@ function missingDirectories(database: string): string[] {
 
 // The file, its sidecars, and the directories this write made for it go; what stood before the write stays.
 function removeStore(database: string, created: readonly string[]): void {
-  for (const suffix of ["", ...DATABASE_SIDECARS]) rmSync(database + suffix, { force: true });
+  for (const suffix of ["", ...SQLITE_SIDECARS]) rmSync(database + suffix, { force: true });
   for (const dir of created) {
     if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir);
   }

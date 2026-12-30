@@ -601,7 +601,7 @@ test("the writer gives one line per record, the same lines on a second pass, and
 // The writer spells a line as it is pulled and keeps none: what writeAtifV2 holds is the records' shells, a fraction
 // of the text, and a write to a file leaves no more behind, where the text held whole (the control) is the file's
 // size at least. Each reading follows a forced collection in a fresh process, so it is what is held and not what is
-// yet to be collected; a document past the runtime's string limit is tests/scripts/large-session.test.ts.
+// yet to be collected; a document past the runtime's string limit is tests/scripts/build/large-session.test.ts.
 test("the writer holds the records' shells, not the text: a 32 MB document spelled and written grows the heap by a fraction of the file, held whole by the file or more", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-atif-write-"));
   const path = join(scratch.path, "probe.atif.jsonl");

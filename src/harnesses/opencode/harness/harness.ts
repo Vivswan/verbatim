@@ -5,7 +5,7 @@ import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
-import { files, pick } from "../session/locate.ts";
+import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
 import { mint, write } from "../session/write.ts";
@@ -17,7 +17,7 @@ export const harness: Harness = {
   verifiedVersion: OPENCODE_VERSION,
   dialect: "anthropic",
   launch,
-  session: { mint, pick, read: readSession, files, walk, write, exemplars },
+  session: { mint, pick, read: readSession, files, lay, walk, write, exemplars },
   probe: PROBE,
   slots: [
     "cwd",

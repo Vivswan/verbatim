@@ -122,7 +122,8 @@ function parseReply(body: unknown): Reply {
 }
 
 async function post(endpoint: string, body: JsonObject): Promise<Reply> {
-  const response = await fetch(new URL(anthropic.path, endpoint), {
+  // The route goes after the endpoint as given, path and all, as a harness appends its own.
+  const response = await fetch(`${endpoint.replace(/\/+$/, "")}${anthropic.path}`, {
     method: "POST",
     headers: {
       "content-type": anthropic.contentType,

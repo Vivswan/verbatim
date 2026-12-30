@@ -1,7 +1,7 @@
 // The command tree, built by concept: what a reader has in hand is the group, a command is a branch, a flag a leaf.
 // Commander parses the whole line before a command's action runs, so a wrong flag is named before any harness is
 // looked up or any binary probed; the action settles the harness, then reads, builds, or runs.
-import { Command, type CommandUnknownOpts, InvalidArgumentError } from "commander";
+import { Command, type CommandUnknownOpts } from "commander";
 import { VERSION } from "../../shared/version.ts";
 import { fromCommand } from "../commands/from.ts";
 import { harnessesCommand } from "../commands/harnesses.ts";
@@ -10,7 +10,9 @@ import { profileCheckCommand } from "../commands/profile-check.ts";
 import { profileShowCommand } from "../commands/profile-show.ts";
 import { requestCommand } from "../commands/request.ts";
 import { toCommand } from "../commands/to.ts";
+import { verifyCommand } from "../commands/verify.ts";
 import { helpConfiguration, labelOf, pagesBelow, title, tree } from "./help.ts";
+import { refuseFlagValues } from "./util.ts";
 
 const DESCRIPTION =
   "Agent trajectories (ATIF) to and from a coding agent's own session, and the request that agent would send to the model next. No model is called: where the harness runs, a recorder plays the model.";
@@ -18,29 +20,9 @@ const AFTER = [
   "",
   title("Exit codes:"),
   "  0  done",
-  "  1  a check found drift or a remainder, or the store cannot write the document",
+  "  1  a check found drift or a remainder, the store cannot write the document, or a verify row failed",
   "  2  a usage error or a refusal, the reason on stderr",
 ].join("\n");
-
-// Commander hands a valued option whatever word follows it, so `--home --tar` would name a file "--tar" and
-// `--turn --compact` would make a turn of a flag: a value that is one of the command's own flags is refused.
-// A value that merely starts with a dash (a turn text) stays a value.
-function refuseFlagValues(command: CommandUnknownOpts): void {
-  const flags = new Set(
-    command
-      .createHelp()
-      .visibleOptions(command)
-      .flatMap((o) => [o.short, o.long]),
-  );
-  for (const option of command.options.filter((o) => o.required || o.optional)) {
-    const inner = option.parseArg;
-    option.argParser((value: string, previous: unknown) => {
-      if (flags.has(value)) throw new InvalidArgumentError("a flag of this command, not a value");
-
-      return inner === undefined ? value : inner(value, previous);
-    });
-  }
-}
 
 function profileBranch(): CommandUnknownOpts {
   return new Command("profile")
@@ -68,6 +50,7 @@ export function program(): CommandUnknownOpts {
     .commandsGroup("Session:")
     .addCommand(toCommand())
     .addCommand(fromCommand())
+    .addCommand(verifyCommand())
     .commandsGroup("Request:")
     .addCommand(requestCommand())
     .commandsGroup("Profile:")

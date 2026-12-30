@@ -17,15 +17,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import manifest from "../../package.json" with { type: "json" };
-import { dependencyDrift, externalImports } from "../../scripts/build.ts";
-import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../src/harnesses/example/harness/records.ts";
-import { parseNetworkCheck } from "../../src/sandbox/fence/control/network.ts";
-import { SANDBOX_SCRIPTS } from "../../src/sandbox/process/util.ts";
-import { pathsUnder } from "../helpers/host/fs.ts";
-import { BUILD, buildPackage, PACKAGE_BUILD_CAP } from "./fixtures.ts";
+import manifest from "../../../package.json" with { type: "json" };
+import { dependencyDrift, externalImports } from "../../../scripts/build.ts";
+import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.ts";
+import { parseNetworkCheck } from "../../../src/sandbox/fence/control/network.ts";
+import { SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
+import { pathsUnder } from "../../helpers/host/fs.ts";
+import { BUILD, buildPackage, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const TSC = join(REPO_ROOT, "node_modules", ".bin", "tsc");
 const SHEBANG = "#!/usr/bin/env node\n";
 const VERSION = "0.0.0-built";

@@ -21,20 +21,20 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { sha256Urn } from "../../src/atif/document/blobs.ts";
+import { sha256Urn } from "../../../src/atif/document/blobs.ts";
 import {
   ATIF_SCHEMA_VERSION,
   type AtifTrajectory,
   type Step,
-} from "../../src/atif/document/records.ts";
-import { writeAtifFile } from "../../src/atif/v2/write.ts";
-import { projectSlug } from "../../src/harnesses/claude-code/session/locate.ts";
-import { HARNESSES, harnessNamed } from "../../src/harnesses/contract/registry.ts";
-import { cacheRoot, PROBE_MODEL } from "../../src/profile/store/records.ts";
-import { writeProfile } from "../../src/profile/store/store.ts";
-import { scaled } from "../helpers/host/constants.ts";
-import { fixtureProfile } from "../helpers/profile/fixtures.ts";
-import { buildPackage, PACKAGE_BUILD_CAP, PACKAGE_BUILD_MS } from "./fixtures.ts";
+} from "../../../src/atif/document/records.ts";
+import { writeAtifFile } from "../../../src/atif/v2/write.ts";
+import { projectSlug } from "../../../src/harnesses/claude-code/session/locate.ts";
+import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
+import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
+import { writeProfile } from "../../../src/profile/store/store.ts";
+import { scaled } from "../../helpers/host/constants.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import { buildPackage, PACKAGE_BUILD_CAP, PACKAGE_BUILD_MS } from "../../helpers/repo/build.ts";
 
 const V8_MAX_STRING_LENGTH = 0x1fffffe8;
 const READ_SESSION_ID = "33333333-3333-4333-8333-333333333333";
@@ -49,7 +49,7 @@ const TOO_LONG = "Cannot create a string longer than 0x1fffffe8 characters";
 // The read-back of the written document through the reader, by the source under node: no shipped operation reads an
 // ATIF file back without a session writer or a profile.
 const READ_BACK = `
-  const { readAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/atif/v2/read.ts"))});
+  const { readAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/read.ts"))});
   const { document } = await readAtifFile(process.argv[1]);
   process.stdout.write(JSON.stringify(document.trajectories.map((entry) => entry.steps.map((step) => step.content?.[0]?.text?.length))));
 `;
@@ -79,7 +79,7 @@ const EXAMPLE = "example";
 // and its digest.
 const STEPS_BACK = `
   const { createHash } = await import("node:crypto");
-  const { readAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/atif/v2/read.ts"))});
+  const { readAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/read.ts"))});
   const { document } = await readAtifFile(process.argv[1]);
   const digest = (text) => createHash("sha256").update(text).digest("hex");
   process.stdout.write(JSON.stringify(document.trajectories.flatMap((entry) => entry.steps.map((step) => {

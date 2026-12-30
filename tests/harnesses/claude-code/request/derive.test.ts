@@ -6,7 +6,6 @@ import { expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { placementLayout } from "../../../../src/api/placement.ts";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
@@ -58,6 +57,7 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
+import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {

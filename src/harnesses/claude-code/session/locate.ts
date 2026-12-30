@@ -4,14 +4,23 @@
 // A name over 200 characters is cut there and given a dash and a hash of the whole path, as the probe showed: the
 // Java-style 32-bit string hash of the path, its absolute value in base 36. The store's identity is here too: the
 // id it mints, the session a home means with none named, and the files that hold one, the session file, the
-// subagent files under the folder of its name, and its task store under tasks/.
+// subagent files under the folder of its name, and its task store under tasks/. `lay` is locate's inverse: a
+// session file the harness wrote, put where locate finds it, with that folder.
 
 import { randomUUID } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { constants, readdirSync } from "node:fs";
+import { copyFile, cp, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { v5 } from "uuid";
 import { isDirectorySync, isPresent } from "../../../shared/fs.ts";
-import { PROJECTS_DIR, SESSION_ID_GRAMMAR, SESSION_SUFFIX } from "../harness/records.ts";
+import { isJsonObject } from "../../../shared/json.ts";
+import { fileLines } from "../../../shared/lines.ts";
+import {
+  isChainKind,
+  PROJECTS_DIR,
+  SESSION_ID_GRAMMAR,
+  SESSION_SUFFIX,
+} from "../harness/records.ts";
 import { taskDirectory } from "../store/tasks.ts";
 
 const NOT_ALPHANUMERIC = /[^A-Za-z0-9]/g;
@@ -117,7 +126,7 @@ export function pick(home: string): string {
   return basename(locate(home), SESSION_SUFFIX);
 }
 
-// Every file under `dir`, sorted; none where there is no such directory.
+// Every file under `dir`, sorted; none where no directory is there, a file in its place included.
 function filesUnder(dir: string): string[] {
   if (!isDirectorySync(dir)) return [];
 
@@ -140,4 +149,64 @@ export function files(home: string, id: string): readonly string[] {
   if (path === undefined) return [];
 
   return [path, ...filesUnder(join(dirname(path), id)), ...filesUnder(taskDirectory(home, id))];
+}
+
+// The first chain row's identity, the two fields that place a session file, read no further than that row; a
+// line that is no JSON refuses the whole file, since the reader would read nothing after it either.
+async function identityOf(
+  file: string,
+): Promise<{ readonly sessionId: string; readonly cwd: string }> {
+  let index = 0;
+  for await (const text of fileLines(file)) {
+    index += 1;
+    if (text.trim() === "") continue;
+
+    let row: unknown;
+    try {
+      row = JSON.parse(text);
+    } catch {
+      throw new Error(`${file}:${index}: not JSON, so the file is no session file`);
+    }
+    if (!isJsonObject(row) || typeof row.type !== "string" || !isChainKind(row.type)) continue;
+    if (typeof row.sessionId !== "string" || typeof row.cwd !== "string") {
+      throw new Error(
+        `${file}:${index}: the first chain row names no sessionId and cwd, which place a session file`,
+      );
+    }
+
+    return { sessionId: row.sessionId, cwd: row.cwd };
+  }
+
+  throw new Error(
+    `${file}: no chain row names a session id and a cwd, so the file is no session file`,
+  );
+}
+
+/**
+ * Lay a session file the harness wrote where `locate` finds it: under the projects folder of the cwd its first
+ * chain row records, named by that row's session id, with the folder of its subagents beside the file when there
+ * is one; nothing under `home` is overwritten.
+ *
+ * @throws {Error} no chain row names a session id and a cwd, the id is not a UUID, or the place is taken
+ */
+export async function lay(file: string, home: string): Promise<void> {
+  const { sessionId, cwd } = await identityOf(file);
+  if (!SESSION_ID_GRAMMAR.test(sessionId)) {
+    throw new Error(
+      `${file}: session id ${JSON.stringify(sessionId)} is not a UUID, the one name the harness gives a session`,
+    );
+  }
+
+  const target = sessionPath(home, cwd, sessionId);
+  await mkdir(dirname(target), { recursive: true });
+  await copyFile(file, target, constants.COPYFILE_EXCL);
+
+  const beside = join(dirname(file), sessionId);
+  if (isDirectorySync(beside)) {
+    await cp(beside, join(dirname(target), sessionId), {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+    });
+  }
 }

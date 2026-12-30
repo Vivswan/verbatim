@@ -16,11 +16,11 @@ import {
   ATTEMPTS,
   FETCH_COMMAND,
   fetchSuite,
-} from "../../scripts/fetch_atif_conformance.ts";
-import { pathsUnder } from "../helpers/host/fs.ts";
+} from "../../../scripts/fetch_atif_conformance.ts";
+import { pathsUnder } from "../../helpers/host/fs.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
-const SCRIPT = fileURLToPath(import.meta.resolve("../../scripts/fetch_atif_conformance.ts"));
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
+const SCRIPT = fileURLToPath(import.meta.resolve("../../../scripts/fetch_atif_conformance.ts"));
 const CHECKS_WORKFLOW = join(".github", "workflows", "checks.yml");
 const PREFIX = "verbatim-conformance-test-";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";

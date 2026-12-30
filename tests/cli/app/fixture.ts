@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { type SuiteFixture, suiteFixture } from "../../helpers/profile/example.ts";
-import { verbatimWith } from "../app/run.ts";
+import { verbatim, verbatimWith } from "./run.ts";
 
 /**
  * Make the fixture; the profile build is a no-op once an earlier file built it.
@@ -41,4 +41,18 @@ export async function nestedRootFile(
   await writeFile(path, atifText(nested));
 
   return path;
+}
+
+/**
+ * The example's own session file: the fresh suite member written by `to` into `raw-home` under the fixture's work
+ * directory, at the path the example's store names it by, for the tests that hand a harness's file back to it.
+ *
+ * @throws {Error} the write failed
+ */
+export async function exampleSessionFile(fx: SuiteFixture): Promise<string> {
+  const home = join(fx.work, "raw-home");
+  const written = await verbatim("to", "example", "--atif", fx.atif("fresh"), "--home", home);
+  if (written.code !== 0) throw new Error(`to failed: ${written.stderr}`);
+
+  return join(home, ".example", "sessions", "probe-fresh.json");
 }

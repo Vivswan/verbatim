@@ -22,15 +22,15 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { layoutOf, placementLayout, placementOf } from "../../src/api/placement.ts";
-import type { HomePath, Placement, Turn } from "../../src/harnesses/contract/records.ts";
-import { harness as example } from "../../src/harnesses/example/harness/harness.ts";
-import { EXAMPLE_PROMPT } from "../../src/harnesses/example/harness/records.ts";
-import { systemText } from "../../src/request/records.ts";
-import { makeHome } from "../../src/sandbox/process/home.ts";
-import type { Laid } from "../../src/sandbox/process/records.ts";
-import { exampleProfile, sessionWith } from "../harnesses/example/harness/fixtures.ts";
-import { tmpdirScope } from "../helpers/host/env.ts";
+import type { HomePath, Placement, Turn } from "../../../src/harnesses/contract/records.ts";
+import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
+import { systemText } from "../../../src/request/records.ts";
+import { makeHome } from "../../../src/sandbox/process/home.ts";
+import { layoutOf, placementLayout, placementOf } from "../../../src/sandbox/process/placement.ts";
+import type { Laid } from "../../../src/sandbox/process/records.ts";
+import { exampleProfile, sessionWith } from "../../harnesses/example/harness/fixtures.ts";
+import { tmpdirScope } from "../../helpers/host/env.ts";
 
 const HI: Turn = { type: "user", text: "Hi." };
 const BLOB = Buffer.from([0x89, 0x50, 0xff, 0xfe]);

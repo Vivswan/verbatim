@@ -154,8 +154,8 @@ export const DATA_DIR = [".local", "share", "opencode"] as const;
 /** The database file in the data directory. */
 export const DATABASE_FILE = "opencode.db";
 
-/** The sidecar suffixes a WAL-mode database keeps beside the file; a live writer's rows sit in the first. */
-export const DATABASE_SIDECARS = ["-wal", "-shm"] as const;
+/** The folder beside the database holding attachment bytes by their sha256 hex, which a media reference names (2.6.7). */
+export const BLOBS_DIR = "blobs";
 
 /** The columns of each table the plug-in touches, in the store's order; a table that differs is a shape not measured. */
 export const TABLE_COLUMNS = {

@@ -249,13 +249,20 @@ test.each(HARNESSES.map((plugin) => [plugin.name, plugin] as const))(
   },
 );
 
-test("the control for none yet: a session the example wrote reads back and names its file", async () => {
+test("the control for none yet: a session the example wrote reads back and names its file, and laid into another home it is the session that home means", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-written-"));
   const target = { home: join(root.path, "home"), workspace: join(root.path, "workspace") };
   const written = await example.session.write(sessionWith([]), exampleProfile(), target);
+  const laid = join(root.path, "laid");
 
   expect(await example.session.read(target.home, written.sessionId)).toBeDefined();
   expect(example.session.files(target.home, written.sessionId)).toEqual(written.paths);
+
+  await example.session.lay(written.paths[0] ?? "", laid);
+  expect(example.session.pick(laid)).toBe(written.sessionId);
+  expect(await example.session.read(laid, written.sessionId)).toEqual(
+    await example.session.read(target.home, written.sessionId),
+  );
 });
 
 test("every shipped plug-in has its row in the README's harness table, its section in GAPS.md, and its pin", () => {

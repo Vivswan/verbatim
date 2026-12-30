@@ -453,6 +453,15 @@ export interface SessionStore {
   /** The files under `home` that hold the session with `id`, as they are now; none when it is not written yet. */
   files(home: string, id: string): readonly string[];
 
+  /**
+   * Lays a session file the harness itself wrote at `file` into `home`, where `read`, `pick`, and the harness's own
+   * resume find it, with what belongs to the session beside the file (a folder of subagents, a brain mirror, a
+   * database's sidecars and blobs); nothing already under `home` is overwritten.
+   *
+   * @throws {Error} the file is no session file this store lays, by its name or its first lines, or its place is taken
+   */
+  lay(file: string, home: string): Promise<void>;
+
   /** One pass of this store's walk: every field of the document it has no place for, by path, from which `write` builds its refusal. */
   walk: SessionWalk;
 

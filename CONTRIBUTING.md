@@ -43,11 +43,21 @@ A string enters a list when it shows a request shape no listed string covers, or
 
 The version a pin names is the one the plug-in's record is verified at (`verifiedVersion`, read from `verified-version.json` in its `harness/` folder) and its `verified-version` row in GAPS.md names, held equal by the registry census; `bun run pins:bump <artifact directory> <repository root>`, the nightly's step after a green run at the newest release, moves the three together.
 
+The field tier runs session files a harness itself wrote, on a real account when an endpoint is given:
+
+| Tier  | Runs                                                                                                                                                            | What                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| field | `bun run --silent test:field -- <harness> <file...>`, by hand on a session file, and by a periodic field run over the drop folder `~/verbatim-field/<harness>/` | `verbatim verify` on each file (lay, from, to, derived, check); with `--base-url <url>` and `--api-key <key>` the real harness then resumes the written session against that endpoint with its permissions narrowed, and the derived request is posted to it with a one-reply budget, `--header 'Name: value'` repeatable; the key appears in no line, the endpoint is named by its host |
+
+The drop folder is read, never written: a file there is laid into a scratch home as `verify` lays it (the README's table says where). `--silent` matters: without it bun echoes the command line, key included.
+
+The endpoint is the base URL each harness appends its own route to, kept as given; the key is a value on the command line, read from no file and no variable, and `scripts/test_field.ts` maps both onto the harness's own provider knobs.
+
 `checks.yml` has a third job, `build`: the bundle, then each built program once under Node 24.
 
 The bundles inline every package they import, so `package.json`'s `dependencies` lists only what they leave to run time, nothing today, and every package the code imports is a devDependency. `scripts/build.ts` reads the import records each output keeps and refuses a build whose two lists differ.
 
-`THIRD_PARTY_NOTICES.md` lists each package the bundles inline with its license: `bun run notices` rewrites that list from the installed packages, and `tests/scripts/third_party_notices.test.ts` fails until a dependency bump has run it.
+`THIRD_PARTY_NOTICES.md` lists each package the bundles inline with its license: `bun run notices` rewrites that list from the installed packages, and `tests/scripts/build/third_party_notices.test.ts` fails until a dependency bump has run it.
 
 The managed `ci.yml` also runs the fleet's checks (typography, file size, typos, shell complexity, among others), which `bun run check` does not, so a landing green here can still fail one there.
 
@@ -55,7 +65,7 @@ The managed `ci.yml` also runs the fleet's checks (typography, file size, typos,
 
 The launcher's reserved first argument is `--e2e` (what `bun run test:e2e` passes), which selects `bunfig.e2e.toml`, or `--group <name>` (also `--group=<name>`), which runs one group of the unit tier: `cli` and `profile` run the files under `tests/cli/` and `tests/profile/`, a shipped harness's name those under `tests/harnesses/<name>/`, and `core` every other file. Any other name is refused with the list. The example's tests are core's.
 
-A group's files reach `bun test` as a list, so an empty group fails and a filter beside it is refused. `cli` and `profile` are jobs of their own because the example-harness builds under each cost more than the rest of core together. The unit matrix in `checks.yml` names the same groups, and `tests/scripts/run_tests.test.ts` pins the two lists to each other.
+A group's files reach `bun test` as a list, so an empty group fails and a filter beside it is refused. `cli` and `profile` are jobs of their own because the example-harness builds under each cost more than the rest of core together. The unit matrix in `checks.yml` names the same groups, and `tests/scripts/tiers/run_tests.test.ts` pins the two lists to each other.
 
 Everything after the reserved argument goes to `bun test` unchanged: one file is `bun run test ./tests/cli/app/main.test.ts`, one test is `bun run test -t "<name pattern>"`, and `bun run test --group core --parallel` runs core's files across worker processes.
 
@@ -79,7 +89,7 @@ A harness is one folder under `src/harnesses/`, its mirror under `tests/harnesse
 2. Add one import and one entry to `src/harnesses/contract/registry.ts`: `import { harness as <name> } from "../<name>/harness/harness.ts"`. A guard test fails on the harness's name in any `.ts` file under `src/` outside its own folder and the registry, comments included.
 3. Add its section to [GAPS.md](GAPS.md) in the introduction's row grammar, with only the lists it has rows for, settled `gated-models` ("none beyond the probe name") and `verified-version` (the version its record is verified at) rows among them; the end-to-end tier holds every kind the built profile reports to a row in the matching list. Add its row to the README's harness table, its `models` cell "probe name only".
 4. Add its store to `tests/harnesses/contract/cross-harness.test.ts`, which then holds its `cross-harness` row and a `from <name>` bullet in each other harness's to the measurement, the failure showing the measured bullets with their code spans marked.
-5. Add the harness's name to the unit matrix in `.github/workflows/checks.yml`, so its tests run as their own job (`tests/scripts/run_tests.test.ts` fails until the matrix and the launcher's groups agree), and pin its version in `tests/e2e/gate/pins.json` with an empty `models` list, so the end-to-end tier in the checks table above runs it there, as its own job. Then `bun run check`.
+5. Add the harness's name to the unit matrix in `.github/workflows/checks.yml`, so its tests run as their own job (`tests/scripts/tiers/run_tests.test.ts` fails until the matrix and the launcher's groups agree), and pin its version in `tests/e2e/gate/pins.json` with an empty `models` list, so the end-to-end tier in the checks table above runs it there, as its own job. Then `bun run check`.
 
 The layout test holds the shape:
 

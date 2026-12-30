@@ -29,6 +29,7 @@ import { verifiedAt } from "../../contract/records.ts";
 import {
   type AssistantMessageData,
   attachmentKindOf,
+  BLOBS_DIR,
   type CompactionMessageData,
   type EventSequenceRow,
   HARNESS_NAME,
@@ -53,8 +54,6 @@ import {
 } from "../harness/records.ts";
 import { inlineItemFault } from "../store/record-schema.ts";
 import { databasePath, openStoreCopy, parseLocation } from "./util.ts";
-
-const BLOBS_DIR = "blobs";
 
 // The rows of one open store, by the key each is looked up by; blobFile is the file the store keeps a blob's
 // bytes in, by the hex hash a media reference names.

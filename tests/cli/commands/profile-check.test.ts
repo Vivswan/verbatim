@@ -6,8 +6,8 @@ import { writeProfile } from "../../../src/profile/store/store.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
+import { fixture } from "../app/fixture.ts";
 import { verbatim } from "../app/run.ts";
-import { fixture } from "./commands.ts";
 
 let fx: SuiteFixture;
 let exact: Profile;

@@ -9,10 +9,10 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { BUNDLES } from "../../scripts/bundle_entries.ts";
-import { BEGIN, bundledPackages, END, withNotices } from "../../scripts/third_party_notices.ts";
+import { BUNDLES } from "../../../scripts/bundle_entries.ts";
+import { BEGIN, bundledPackages, END, withNotices } from "../../../scripts/third_party_notices.ts";
 
-const NOTICES = join(resolve(import.meta.dir, "..", ".."), "THIRD_PARTY_NOTICES.md");
+const NOTICES = join(resolve(import.meta.dir, "..", "..", ".."), "THIRD_PARTY_NOTICES.md");
 const PLANTED: Readonly<Record<string, string>> = {
   "src/entry.ts": 'import "plain";\nimport "@scope/scoped";\nimport "bare";\nimport "terms";\n',
   "src/object.ts": 'import "object-license";\n',

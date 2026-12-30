@@ -6,12 +6,12 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { EXAMPLE_SCRIPT } from "../../src/harnesses/example/harness/records.ts";
-import { runCollected, SANDBOX_SCRIPTS } from "../../src/sandbox/process/util.ts";
-import { tmpdirScope } from "../helpers/host/env.ts";
-import { buildPackage, PACKAGE_BUILD_CAP } from "./fixtures.ts";
+import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
+import { runCollected, SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
+import { tmpdirScope } from "../../helpers/host/env.ts";
+import { buildPackage, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "run_driver.ts");
 const FAILING_SCRIPT = "process.exit(2);\n";
 

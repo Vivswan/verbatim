@@ -270,7 +270,7 @@ SOFTWARE.
 
 ## Bundled packages
 
-The built programs and library inline every runtime dependency, so a copy of this package carries the packages below, direct dependencies and what they pull in. Each entry is read from the installed package: `package.json` for its name, version, and license identifier, and the license files at its root, reproduced whole. `bun run notices` rewrites the region between the markers, and `tests/scripts/third_party_notices.test.ts` fails when it is stale.
+The built programs and library inline every runtime dependency, so a copy of this package carries the packages below, direct dependencies and what they pull in. Each entry is read from the installed package: `package.json` for its name, version, and license identifier, and the license files at its root, reproduced whole. `bun run notices` rewrites the region between the markers, and `tests/scripts/build/third_party_notices.test.ts` fails when it is stale.
 
 <!-- BEGIN GENERATED: scripts/third_party_notices.ts writes this region from the installed packages, and `bun run notices` rewrites it -->
 

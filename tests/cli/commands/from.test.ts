@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
+import { fixture } from "../app/fixture.ts";
 import { verbatim, verbatimUnread } from "../app/run.ts";
-import { fixture } from "./commands.ts";
 
 let fx: SuiteFixture;
 let home: string;

@@ -12,10 +12,10 @@ import {
   type Placement,
   type PlacementRoot,
   type Harness as Plugin,
-} from "../harnesses/contract/records.ts";
-import type { HomeLayout, Laid, LaidFile } from "../sandbox/process/records.ts";
-import { isMissing, within } from "../shared/fs.ts";
-import { tempRoot } from "../shared/temp.ts";
+} from "../../harnesses/contract/records.ts";
+import { isMissing, within } from "../../shared/fs.ts";
+import { tempRoot } from "../../shared/temp.ts";
+import type { HomeLayout, Laid, LaidFile } from "./records.ts";
 
 const ROOT_NAMES: Readonly<Record<PlacementRoot, string>> = {
   home: "harness home",

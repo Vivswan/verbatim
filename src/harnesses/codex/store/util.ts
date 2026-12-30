@@ -168,8 +168,9 @@ export function imageSourceOf(url: string): ImageSource {
 
 /**
  * The UTC day and clock of an RFC 3339 date-time as the rollout file name spells them: the offset taken off and
- * each part read from the Date's own UTC fields (a leap second as the 59th the instant holds, since Codex's name
- * parser takes no 60th); nothing when the UTC year is outside the four digits the name spells.
+ * the Date's own UTC rendering cut at the day and the clock (a leap second as the 59th the instant holds, since
+ * Codex's name parser takes no 60th); nothing when the UTC year is outside the four digits the name spells, the
+ * years the rendering spells in four digits too.
  */
 export function rolloutStamp(
   text: string,

@@ -211,3 +211,19 @@ export {
   type Workspace,
   type WorkspaceSource,
 } from "./to.ts";
+export {
+  DEFAULT_TURN,
+  type FailedVerdict,
+  type HomePair,
+  type OkVerdict,
+  type SkippedVerdict,
+  type ToVerdict,
+  VERIFY_STEPS,
+  type Verdict,
+  type VerifyLayout,
+  type VerifyOptions,
+  type VerifyResult,
+  type VerifyStep,
+  type VerifySteps,
+  verify,
+} from "./verify.ts";

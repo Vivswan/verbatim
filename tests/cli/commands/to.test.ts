@@ -25,8 +25,8 @@ import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+import { fixture, nestedRootFile } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
-import { fixture, nestedRootFile } from "./commands.ts";
 
 // Fixture profiles are planted in the launcher's cache so `to codex@0.179.0` and `to opencode@2.6.7` need no binary:
 // codex's store cannot carry what the suite's trajectories say, and opencode's keys a session by an id it must spell.

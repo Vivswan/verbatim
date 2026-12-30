@@ -2,7 +2,13 @@
 // a command lists what its write dropped by, the notice line an operation reports while it runs, the `<harness>`
 // argument and the `--isolate` and `--drop-unsupported` options as every command spells them, and the spelling of
 // a failed probe.
-import { Argument, CommanderError, type CommandUnknownOpts, Option } from "commander";
+import {
+  Argument,
+  CommanderError,
+  type CommandUnknownOpts,
+  InvalidArgumentError,
+  Option,
+} from "commander";
 import {
   droppedBefore,
   type FenceChoice,
@@ -25,6 +31,15 @@ const FENCES: readonly FenceChoice[] = ["auto", "bwrap", "unshare", "container",
 /** The flags a command's line declares, as its action receives them. */
 export type FlagsOf<Line extends () => CommandUnknownOpts> = ReturnType<ReturnType<Line>["opts"]>;
 
+/** What a command dropped, or what a shape carried otherwise than given, as `<label>: <kind> <path>: <why>` lines. */
+export function reportLines(
+  label: string,
+  kind: "dropped" | "mapped",
+  fields: readonly UnsupportedField[],
+): string[] {
+  return fields.map((field) => `${label}: ${kind} ${field.path}: ${field.why}`);
+}
+
 /**
  * Print what a command dropped, or what a shape carried otherwise than given, one `<kind> <path>: <why>` line each
  * on stderr.
@@ -34,8 +49,26 @@ export function report(
   kind: "dropped" | "mapped",
   fields: readonly UnsupportedField[],
 ): void {
-  for (const field of fields) {
-    process.stderr.write(`${label}: ${kind} ${field.path}: ${field.why}\n`);
+  for (const line of reportLines(label, kind, fields)) process.stderr.write(`${line}\n`);
+}
+
+// Commander hands a valued option whatever word follows it, so `--home --tar` would name a file "--tar" and
+// `--turn --compact` would make a turn of a flag: a value that is one of the command's own flags is refused.
+// A value that merely starts with a dash (a turn text) stays a value.
+export function refuseFlagValues(command: CommandUnknownOpts): void {
+  const flags = new Set(
+    command
+      .createHelp()
+      .visibleOptions(command)
+      .flatMap((o) => [o.short, o.long]),
+  );
+  for (const option of command.options.filter((o) => o.required || o.optional)) {
+    const inner = option.parseArg;
+    option.argParser((value: string, previous: unknown) => {
+      if (flags.has(value)) throw new InvalidArgumentError("a flag of this command, not a value");
+
+      return inner === undefined ? value : inner(value, previous);
+    });
   }
 }
 
@@ -109,13 +142,28 @@ export function providerOption(verb: string): Option<"--provider <id>"> {
   );
 }
 
-/** The `--isolate <fence>` option every runner takes; commander admits the fence names alone and defaults to auto. */
-export function isolateOption(
-  around: string,
-): Option<"--isolate <fence>", undefined, "auto", undefined, false, FenceChoice> {
-  return new Option("--isolate <fence>", `the fence around ${around}`)
-    .choices(FENCES)
-    .default("auto");
+/** The fence flag under one of its spellings: the names admitted are the fence names alone, the default auto. */
+type FenceOption<Flag extends string> = Option<
+  Flag,
+  undefined,
+  "auto",
+  undefined,
+  false,
+  FenceChoice
+>;
+
+function fenceChoice<Flag extends string>(flags: Flag, around: string): FenceOption<Flag> {
+  return new Option(flags, `the fence around ${around}`).choices(FENCES).default("auto");
+}
+
+/** The `--isolate <fence>` option the runners take today; `verify` already takes it as `--fence`, the name every runner moves to. */
+export function isolateOption(around: string): FenceOption<"--isolate <fence>"> {
+  return fenceChoice("--isolate <fence>", around);
+}
+
+/** The `--fence <fence>` option a runner takes: commander admits the fence names alone and defaults to auto. */
+export function fenceOption(around: string): FenceOption<"--fence <fence>"> {
+  return fenceChoice("--fence <fence>", around);
 }
 
 /**

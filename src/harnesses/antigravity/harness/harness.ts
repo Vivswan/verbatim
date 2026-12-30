@@ -5,7 +5,7 @@ import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
-import { files, pick } from "../session/locate.ts";
+import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
 import { walk } from "../session/unsupported.ts";
 import { mint, writeTrajectory } from "../session/write.ts";
@@ -17,7 +17,16 @@ export const harness: Harness = {
   verifiedVersion: STORE_VERSION,
   dialect: "openai-chat",
   launch,
-  session: { mint, pick, read: readSession, files, walk, write: writeTrajectory, exemplars },
+  session: {
+    mint,
+    pick,
+    read: readSession,
+    files,
+    lay,
+    walk,
+    write: writeTrajectory,
+    exemplars,
+  },
   probe: PROBE,
   // No git state: agy writes none into a request, and two tool descriptions spell the word `false` as prose.
   slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "token-budget", "timezone"],

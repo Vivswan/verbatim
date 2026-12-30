@@ -69,6 +69,7 @@ import {
 import { translate } from "../request/translate.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../sandbox/process/home.ts";
+import { layoutOf, placementLayout, placementOf } from "../sandbox/process/placement.ts";
 import { openSandbox } from "../sandbox/process/run.ts";
 import { messageOf } from "../shared/error.ts";
 import type { JsonObject } from "../shared/json.ts";
@@ -84,7 +85,6 @@ import {
   type ResolvedHarness,
   SILENT,
 } from "./harnesses.ts";
-import { layoutOf, placementLayout, placementOf } from "./placement.ts";
 import { workspaceOf } from "./to.ts";
 
 // ajv-formats' full date format: four-digit year, the month's length, leap years.

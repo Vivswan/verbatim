@@ -4,7 +4,14 @@ import { expect, test } from "bun:test";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
-import { hasLastComponent, isFile, isFileSync, isMissing, isPresent } from "../../src/shared/fs.ts";
+import {
+  hasLastComponent,
+  isDirectorySync,
+  isFile,
+  isFileSync,
+  isMissing,
+  isPresent,
+} from "../../src/shared/fs.ts";
 
 test("a missing path is absent, a present one present, and a path under a file is neither: its lookup is raised; a regular file is a file, a directory or a missing path is not", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
@@ -58,4 +65,18 @@ test.each([
 // dots is a name, not a dot segment.
 test("hasLastComponent reads an empty path and the root as no name, and a name of leading dots as a name", () => {
   expect(["", "/", "..x"].map(hasLastComponent)).toEqual([false, false, true]);
+});
+
+// The directory predicate's one case beyond absence: a file where a directory was asked for is no directory there,
+// so a caller that takes a folder's contents takes none; any other failure is still raised.
+test("a directory is a directory, a file or a missing path is not, and a path under a file is not either, while a refused lookup is raised", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-dir-"));
+  const file = join(scratch.path, "file");
+  writeFileSync(file, "");
+
+  expect(isDirectorySync(scratch.path)).toBe(true);
+  expect(isDirectorySync(file)).toBe(false);
+  expect(isDirectorySync(join(scratch.path, "missing"))).toBe(false);
+  expect(isDirectorySync(join(file, "below"))).toBe(false);
+  expect(() => isDirectorySync("\0")).toThrow();
 });

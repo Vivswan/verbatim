@@ -2,12 +2,15 @@
 // read as text, an image without its bytes, a sidechain detached from the call that spawned it) would still produce
 // a valid document.
 import { expect, test } from "bun:test";
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
-import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { lay, locate } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import {
   blockOfPart,
@@ -489,5 +492,30 @@ test("a text part's own text and kind win over the keys its block carried", () =
     type: "text",
     text: "edited",
     cache_control: { type: "ephemeral" },
+  });
+});
+
+// A dropped session file may carry any name: its place is the projects folder of the cwd its first chain row
+// records and its session id, and the folder of subagents beside it travels with it, so the document read from the
+// laid home is the fixture's own.
+test("lay puts a raw session file under the projects folder of its first chain row's cwd, named by its session id, with the sibling folder of subagents, and read gives the full fixture back; a file with no chain row is refused", async () => {
+  await withScratch(async (dir) => {
+    const drop = join(dir, "drop");
+    mkdirSync(drop);
+    const dropped = join(drop, "renamed.jsonl");
+    copyFileSync(FULL_SESSION, dropped);
+    cpSync(join(dirname(FULL_SESSION), SESSION_ID), join(drop, SESSION_ID), { recursive: true });
+    const home = join(dir, "home");
+
+    await lay(dropped, home);
+
+    expect(locate(home)).toBe(
+      join(home, "projects", "-home-example-project", `${SESSION_ID}.jsonl`),
+    );
+    expect(await readById(home, SESSION_ID)).toEqual(await readSession(FULL_SESSION));
+
+    const sideOnly = join(drop, "side-only.jsonl");
+    writeFileSync(sideOnly, '{"type":"api-request-shape","shapeHash":"x","shape":{}}\n');
+    await expect(lay(sideOnly, join(dir, "other"))).rejects.toThrow("chain row");
   });
 });

@@ -47,6 +47,13 @@ export function writtenProvider(trajectory: Pick<Trajectory, "agent">): string {
   return trajectory.agent.model?.provider ?? MODEL_PROVIDER;
 }
 
+/**
+ * A reverted session's rollout name: the thread's UUID, an underscore, and the rollout's own UUID; its
+ * `session_meta.history_base` names the retained rollout the history continues from.
+ */
+export const REVERTED_ROLLOUT_NAME =
+  /^rollout-.*_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i;
+
 /** Where a thread's base instructions came from, as Codex's `BaseInstructionsProvenance` serializes it. */
 export type BaseInstructionsProvenance =
   { readonly type: "custom" } | { readonly type: "model"; readonly model: string };

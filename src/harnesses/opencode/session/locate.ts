@@ -2,11 +2,14 @@
 // string the reader takes back apart. With an id the location is computed alone, whether or not the harness has
 // written the session yet; without one the store is searched for the home's only top-level session. The session a
 // home means when none is named, and the files that hold one, the database and whichever WAL sidecars are beside
-// it, are here too.
+// it, are here too, and `lay`, the inverse: a database the harness wrote, put where locate finds it, its sidecars
+// and blobs with it.
 
+import { cp } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { isPresent } from "../../../shared/fs.ts";
-import { DATABASE_SIDECARS, type MessageModel } from "../harness/records.ts";
+import { copySqlite, isDirectorySync, isPresent, SQLITE_SIDECARS } from "../../../shared/fs.ts";
+import { BLOBS_DIR, type MessageModel } from "../harness/records.ts";
 import { databasePath, openStoreCopy, printLocation, sessionModelOf } from "./util.ts";
 
 const SESSION_BY_ID = "SELECT model FROM session_v2 WHERE id = ?";
@@ -99,7 +102,27 @@ export function files(home: string, id: string): readonly string[] {
 
   const database = databasePath(home);
 
-  return [database, ...DATABASE_SIDECARS.map((suffix) => database + suffix)].filter((path) =>
+  return [database, ...SQLITE_SIDECARS.map((suffix) => database + suffix)].filter((path) =>
     isPresent(path),
   );
+}
+
+/**
+ * Lay a database the harness wrote at the data directory's database path under `home`, with the `-wal` and `-shm`
+ * sidecars and the `blobs/` folder beside the file when they are there; nothing under `home` is overwritten.
+ *
+ * @throws {Error} the place is taken
+ */
+export async function lay(file: string, home: string): Promise<void> {
+  const target = databasePath(home);
+  await copySqlite(file, target);
+
+  const blobs = join(dirname(file), BLOBS_DIR);
+  if (isDirectorySync(blobs)) {
+    await cp(blobs, join(dirname(target), BLOBS_DIR), {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+    });
+  }
 }
