@@ -23,8 +23,7 @@
 
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import { difference, union, uniq } from "es-toolkit";
+import { difference, union, uniq, uniqBy } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type {
@@ -56,16 +55,20 @@ import {
   type Block,
   configFileOf,
   PROJECTS_DIR,
-  type Row,
   SETTINGS_FILE,
   type StoreRow,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
 import { mainFileRows, responseRowTemplates } from "../session/write.ts";
-import { deadLines } from "../store/chain.ts";
-import { headResultsOf, responseBlocks } from "../store/parts.ts";
-import { callIdsOf, recordOf, recordOfAction, resultPlanOf, rowKindOf } from "../store/retained.ts";
+import { responseBlocks } from "../store/parts.ts";
+import {
+  recordOf,
+  recordOfAction,
+  resultBlocksOf,
+  resultPlanOf,
+  rowKindOf,
+} from "../store/retained.ts";
 import { lastPerTurnEffort } from "../store/rows.ts";
 import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "./agents.ts";
@@ -1755,73 +1758,14 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
   ];
 }
 
-/** A result row's answer for a call as the written file holds it: the block, the row's line, and whether the chain the reader takes leaves the row out. */
-interface WrittenAnswer {
-  readonly block: Block;
-  readonly line: number;
-  readonly dead: boolean;
-}
-
-// Whether two result blocks answer alike as the harness reads them: the same content as spelled (one omitted is
-// not an empty list) and the same error flag.
-function answersAlike(a: Block, b: Block): boolean {
-  return isDeepStrictEqual(a.content, b.content) && (a.is_error === true) === (b.is_error === true);
-}
-
-/** What the written file says of its calls: the calls the chain's rows make, the first answer in the file per call, and the first answer on the chain per call. */
-interface WrittenAnswers {
-  readonly calls: ReadonlySet<string>;
-  readonly first: ReadonlyMap<string, WrittenAnswer>;
-  readonly own: ReadonlyMap<string, WrittenAnswer>;
-}
-
-// The answers a written row holds, by the call each names: a result row's head run of results.
-function answersOf(row: Row, line: number, dead: boolean): (readonly [string, WrittenAnswer])[] {
-  if (row.type !== "user") return [];
-
-  return headResultsOf(row.message.content).flatMap((block) =>
-    typeof block.tool_use_id === "string"
-      ? [[block.tool_use_id, { block, line, dead }] as const]
-      : [],
+// The block the harness answers each call with on resume: the first result row in the written file for the call,
+// on the chain or off (GAPS forked-chain), read off the rows the writer emits as the harness reads the file.
+function firstAnswers(rows: readonly StoreRow[]): ReadonlyMap<string, Block> {
+  return new Map(
+    uniqBy(rows.flatMap(resultBlocksOf), (block) => block.tool_use_id).flatMap((block) =>
+      typeof block.tool_use_id === "string" ? [[block.tool_use_id, block] as const] : [],
+    ),
   );
-}
-
-// The written file's calls and answers, read off the rows the writer emits as the launcher reads them, the chain
-// the reader takes told apart by the reader's own rule.
-function writtenAnswers(rows: readonly StoreRow[]): WrittenAnswers {
-  const lines = rows.map((row, index) => ({ row: row as Row, line: index + 1 }));
-  const dead = deadLines(lines);
-  const calls = new Set<string>();
-  const first = new Map<string, WrittenAnswer>();
-  const own = new Map<string, WrittenAnswer>();
-  for (const { row, line } of lines) {
-    if (!dead.has(line)) for (const id of callIdsOf(row)) calls.add(id);
-
-    for (const [id, answer] of answersOf(row, line, dead.has(line))) {
-      if (!first.has(id)) first.set(id, answer);
-      if (!answer.dead && !own.has(id)) own.set(id, answer);
-    }
-  }
-
-  return { calls, first, own };
-}
-
-// Why the derive refuses the trajectory, or nothing: on resume the harness answers each call on the chain with
-// the first result row in the written file for it (GAPS forked-chain), so a call whose first row the reader's
-// chain leaves out, answering otherwise than the chain's own row, would be answered otherwise than the request
-// composed here says.
-function answeredOffChain(rows: readonly StoreRow[]): string | undefined {
-  const { calls, first, own } = writtenAnswers(rows);
-  for (const id of calls) {
-    const sent = first.get(id);
-    const read = own.get(id);
-    if (sent === undefined || read === undefined || !sent.dead) continue;
-    if (answersAlike(sent.block, read.block)) continue;
-
-    return `the harness answers call ${id} on resume with the first result row in the file for it (line ${sent.line}), which the chain leaves out and which says otherwise than the chain's own at line ${read.line} (GAPS forked-chain); run with --live`;
-  }
-
-  return undefined;
 }
 
 /**
@@ -1850,8 +1794,7 @@ export function deriveRequest(
   }
 
   const written = mainFileRows(document, profile, placement);
-  const superseded = answeredOffChain(written);
-  if (superseded !== undefined) throw new Error(superseded);
+  const answers = firstAnswers(written);
 
   const settings = requestSettings(placement);
   if (settings.betasOff !== undefined) {
@@ -1910,6 +1853,7 @@ export function deriveRequest(
     layout,
     available,
     (history) => turnItemsOf(inputs, history.prompts),
+    answers,
   );
   const messages = withTurnControls(
     withTurnBreakpoint(composition.messages, turn),

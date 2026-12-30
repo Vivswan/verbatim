@@ -343,19 +343,45 @@ test("the derive reads a turn's effort off the harness's own response row as the
   });
 });
 
-// The harness answers a call on resume with the first result row in the file for it (GAPS forked-chain): where
-// that row rides off the chain and differs from the chain's own, a request composed from the chain's own would say
-// otherwise, so the derive refuses by name. The control is the same trajectory with the branch off the chain taken
-// off the record: it derives, the parallel call's two results and the rerun's in their messages.
-test("the derive refuses a call whose first result row in the file rides off the chain and differs, by name; without that row it derives", async () => {
+// The answers the request carries for `id`: each tool_result part naming the call, as its text or kind per part and
+// its error flag.
+function answersTo(
+  request: Request,
+  id: string,
+): { texts: string[] | undefined; errored: boolean }[] {
+  return (request.messages ?? [])
+    .flatMap((message) => message.parts)
+    .flatMap((part) =>
+      part.type === "tool_result" && part.call_id === id
+        ? [
+            {
+              texts: part.parts?.map((inner) => (inner.type === "text" ? inner.text : inner.type)),
+              errored: part.is_error === true,
+            },
+          ]
+        : [],
+    );
+}
+
+// On resume the harness answers a call with the first result row in the file for it, on the chain or off (GAPS
+// forked-chain): on the forked home the denial, carried off the chain, answers toolu_703 at the place the chain
+// holds the rerun, with its text and error flag. The control takes the branch off the record: the chain's own answers.
+test("the derive answers a call with the first result row in the file for it: the forked home's denial, carried off the chain, at the place the chain holds the rerun; with that row off the record, the chain's own", async () => {
   await withScratch(async (home) => {
     const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
       deriveRequest(document, filledProfile(placement), TURN, placement, {});
     const forked = await readSession(FORKED_SESSION);
-    expect(() => derive(forked)).toThrow(
-      "the harness answers call toolu_703 on resume with the first result row in the file for it (line 8), which the chain leaves out and which says otherwise than the chain's own at line 14 (GAPS forked-chain); run with --live",
-    );
+    const sent = derive(forked);
+    expect(resultMessages(sent)).toEqual([["toolu_701", "toolu_702"], ["toolu_703"]]);
+    expect(answersTo(sent, "toolu_703")).toEqual([
+      {
+        texts: [
+          "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
+        ],
+        errored: true,
+      },
+    ]);
 
     const control = withStep(forked, 2, (step) =>
       withAction(step, 0, (action) => {
@@ -368,15 +394,17 @@ test("the derive refuses a call whose first result row in the file rides off the
       }),
     );
     expect(resultMessages(derive(control))).toEqual([["toolu_701", "toolu_702"], ["toolu_703"]]);
+    expect(answersTo(derive(control), "toolu_703")).toEqual([
+      { texts: ["removed build"], errored: false },
+    ]);
   });
 });
 
-// The derive reads the rows the writer would write, as the launcher reads the file: a carried row answering alike
-// derives; a fresh result (its record gone, its output kept) is laid where the writer lays a row the step gained,
-// at the last line the step's rows reach, so a carried sibling riding before an earlier result row of the step
-// stays the first in the file for the call and the derive refuses naming it, while one riding after the step's
-// rows (on the next response's record) comes after the fresh row and the request derives.
-test("a carried row answering alike derives; a carried row whose content is omitted where the chain's own is an empty list refuses; a fresh result derives or refuses by where the writer lays it against the carried sibling", async () => {
+// The derive reads the rows the writer would write, as the harness reads the file, and the first result row for a
+// call answers it: a carried row's block as spelled, omitted content included. A fresh result (its record gone, its
+// output kept) is laid at the last line the step's rows reach, so a carried sibling riding before that line is the
+// first row and answers, while one riding after the step's rows comes after the fresh row, which answers.
+test("the first result row in the written file answers its call: a carried row's block as spelled, omitted content included; a fresh result or the carried sibling by where the writer lays the fresh row", async () => {
   await withScratch(async (home) => {
     const placement: Placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const derive = (document: SessionDocument) =>
@@ -460,15 +488,14 @@ test("a carried row answering alike derives; a carried row whose content is omit
       return readSession(path);
     };
 
-    // Omitted against an empty list: the harness sends the first row's block as spelled, so they differ.
+    // Omitted against an empty list: the first row's block goes as spelled, its content omitted.
     const omitted = await session("omitted", rows({}, { content: [] }));
-    expect(() => derive(omitted)).toThrow(
-      /the harness answers call toolu_e1 on resume with the first result row in the file for it \(line 3\)/,
-    );
+    expect(answersTo(derive(omitted), "toolu_e1")).toEqual([{ texts: undefined, errored: false }]);
 
-    // Alike: the first row off the chain answers as the chain's own does, so the request derives.
+    // Alike: the first row off the chain answers as the chain's own does.
     const alike = await session("alike", rows({ content: "ok" }, { content: "ok" }));
     expect(resultMessages(derive(alike))).toEqual([["toolu_e1"]]);
+    expect(answersTo(derive(alike), "toolu_e1")).toEqual([{ texts: ["ok"], errored: false }]);
 
     // A parallel call whose second call's row the edit leaves recordless: the carried sibling answering that call
     // rides before the first call's result row, or on the response after the step.
@@ -550,9 +577,8 @@ test("a carried row answering alike derives; a carried row whose content is omit
       ["toolu_pa", "one"],
       ["toolu_pb", "yes"],
     ]);
-    expect(() => derive(before)).toThrow(
-      /the harness answers call toolu_pb on resume with the first result row in the file for it \(line 4\), which the chain leaves out and which says otherwise than the chain's own at line 6/,
-    );
+    expect(resultMessages(derive(before))).toEqual([["toolu_pa", "toolu_pb"]]);
+    expect(answersTo(derive(before), "toolu_pb")).toEqual([{ texts: ["no"], errored: false }]);
 
     const after = freshPb(await session("after", [...head, ownPa, ownPb, twinPb, done]));
     expect(laidOut(after)).toEqual([
@@ -561,6 +587,7 @@ test("a carried row answering alike derives; a carried row whose content is omit
       ["toolu_pb", "no"],
     ]);
     expect(resultMessages(derive(after))).toEqual([["toolu_pa", "toolu_pb"]]);
+    expect(answersTo(derive(after), "toolu_pb")).toEqual([{ texts: ["yes"], errored: false }]);
   });
 });
 

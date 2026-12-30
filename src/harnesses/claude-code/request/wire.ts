@@ -797,14 +797,22 @@ class Composer {
   readonly #trajectory: TrajectoryWithSteps;
   readonly #layout: Layout;
   readonly #tools: Tools;
+  readonly #answers: ReadonlyMap<string, Block>;
   #dropped: Composed[] = [];
   #items: Item[] = [];
 
-  constructor(blobs: Blobs, trajectory: TrajectoryWithSteps, layout: Layout, tools: Tools) {
+  constructor(
+    blobs: Blobs,
+    trajectory: TrajectoryWithSteps,
+    layout: Layout,
+    tools: Tools,
+    answers: ReadonlyMap<string, Block>,
+  ) {
     this.#blobs = blobs;
     this.#trajectory = trajectory;
     this.#layout = layout;
     this.#tools = tools;
+    this.#answers = answers;
   }
 
   add(step: Step, index: number): void {
@@ -1002,9 +1010,12 @@ class Composer {
     });
     if (answered.length === 0) return;
 
-    // Each result over the block its row's record kept for it, the plan the writer writes by (resultPlanOf).
-    const results = answered.map((action) =>
-      resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs),
+    // Each result as the harness answers its call on resume, the first result row in the written file for it, else
+    // over the block its row's record kept for it, the plan the writer writes by (resultPlanOf).
+    const results = answered.map(
+      (action) =>
+        this.#answers.get(action.action_id) ??
+        resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs),
     );
     this.#items.push({
       kind: "results",
@@ -1201,15 +1212,21 @@ export interface HistoryFacts {
   readonly prompts: number;
 }
 
-/** The messages a trajectory's steps compose under `layout` with `tools` at hand, with the turn `turnOf` builds from what the history shows, added as the harness adds a turn; the history alone without it. */
+/**
+ * The messages a trajectory's steps compose under `layout` with `tools` at hand, with the turn `turnOf` builds from
+ * what the history shows, added as the harness adds a turn; the history alone without it. `answers` holds, by call
+ * id, the block the harness answers a call with on resume, the first result row in the written file for it (GAPS
+ * forked-chain); the derive alone has any, and the writer composes each step's own.
+ */
 export function composeMessages(
   trajectory: TrajectoryWithSteps,
   blobs: Blobs,
   layout: Layout,
   tools: Tools,
   turnOf?: (history: HistoryFacts) => TurnItems,
+  answers: ReadonlyMap<string, Block> = new Map(),
 ): Composition {
-  const composer = new Composer(blobs, trajectory, layout, tools);
+  const composer = new Composer(blobs, trajectory, layout, tools, answers);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   return composer.finish(turnOf?.({ prompts: composer.prompts }));

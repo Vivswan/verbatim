@@ -257,14 +257,18 @@ export function callIdsOf(row: StoreRow): string[] {
   );
 }
 
-/** The calls a result row answers, by the `tool_use_id` of each block in its head run of results (headResultsOf); none for a row of another kind. */
-export function resultIdsOf(row: StoreRow): string[] {
+/** The results a result row holds, its head run of `tool_result` blocks (headResultsOf); none for a row of another kind. */
+export function resultBlocksOf(row: StoreRow): Block[] {
   if (row.type !== "user") return [];
 
   const message = isJsonObject(row.message) ? row.message : {};
-  const content = Array.isArray(message.content) ? (message.content as Block[]) : [];
 
-  return headResultsOf(content).flatMap((block) =>
+  return headResultsOf(Array.isArray(message.content) ? (message.content as Block[]) : []);
+}
+
+/** The calls a result row answers, by the `tool_use_id` of each of its results (resultBlocksOf); none for a row of another kind. */
+export function resultIdsOf(row: StoreRow): string[] {
+  return resultBlocksOf(row).flatMap((block) =>
     typeof block.tool_use_id === "string" ? [block.tool_use_id] : [],
   );
 }
