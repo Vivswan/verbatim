@@ -95,7 +95,8 @@ function isStatus(value: unknown): value is TaskStatus {
   return typeof value === "string" && (TASK_STATUSES as readonly string[]).includes(value);
 }
 
-function strings(value: unknown): string[] {
+/** The strings among `value`'s items; none for anything but an array. */
+export function strings(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];

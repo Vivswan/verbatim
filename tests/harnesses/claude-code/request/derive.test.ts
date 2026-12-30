@@ -27,6 +27,7 @@ import {
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import {
+  attachmentOf,
   type ComposedMessage,
   composeMessages,
   type TurnAttachment,
@@ -37,10 +38,12 @@ import { writeRows } from "../../../../src/harnesses/claude-code/session/write.t
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { lastPerTurnEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
-import type {
-  Placement,
-  SessionDocument,
-  Turn,
+import type { FieldKey } from "../../../../src/harnesses/contract/paths.ts";
+import {
+  type Placement,
+  RECORD_KEYS,
+  type SessionDocument,
+  type Turn,
 } from "../../../../src/harnesses/contract/records.ts";
 import { localDate } from "../../../../src/profile/measure/slots.ts";
 import { LONG_STEPS } from "../../../../src/profile/probe/suite/long.ts";
@@ -56,6 +59,7 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request, TextPart } from "../../../../src/request/records.ts";
 import { wire } from "../../../../src/request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
   FULL_SESSION,
   filledProfile,
@@ -83,6 +87,7 @@ function derive(
 // The fixture's compaction prompt as the probe's two-turn compaction carries it, and as a one-turn history gets it:
 // without the sentence on the summarization request itself, which the harness adds at two user turns or more.
 const SESSION_MODEL = "example-model";
+const RECORD_PATHS = keysTo(RECORD_KEYS);
 const COMPACTION_PROMPT =
   "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user.";
 const COMPACTION_PROMPT_ONE_TURN =
@@ -119,7 +124,7 @@ async function beforeCompaction(home: string, efforts: readonly string[] = []): 
   return path;
 }
 
-test("a session the store wrote: its messages composed from the store's rows in order, then the new turn", async () => {
+test("a session the store wrote: its messages composed from the store's rows in order, then the new turn, then the announcement its model row draws under the profile's model", async () => {
   await withScratch(async (home) => {
     const document = await readSession(await beforeCompaction(home));
     const request = derive(
@@ -129,7 +134,8 @@ test("a session the store wrote: its messages composed from the store's rows in 
       {},
     );
     const messages = request.messages ?? [];
-    // The profile's own model: the session named example-model, the profile is keyed by probe-model.
+    // The profile's own model: the session's model row names example-model, the profile is keyed by probe-model, so
+    // the turn announces the model piece and the deferred listing the session's rows never listed (GAPS `model-switch`).
     expect(request.model).toBe("probe-model");
     expect(texts(messages[0])[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(texts(messages[0]).at(-1)).toBe("Read notes.txt and summarize it.");
@@ -148,17 +154,22 @@ test("a session the store wrote: its messages composed from the store's rows in 
       "user",
     ]);
     expect(texts(messages[12])).toEqual(["The folder is missing; the count is delegated."]);
-    expect(messages.at(-1)).toEqual({
-      role: "user",
-      parts: [
-        {
-          type: "text",
-          text: "And now?",
-          extras: { type: "text", cache_control: { type: "ephemeral" } },
-        },
-      ],
-      origin: { from: "turn" },
+    expect(messages.at(-2)).toMatchObject({ role: "user", origin: { from: "turn" } });
+    expect(texts(messages.at(-2))[0]).toStartWith("<system-reminder>\nAttribution");
+    expect(messages.at(-2)?.parts.at(-1)).toEqual({
+      type: "text",
+      text: "And now?",
+      extras: { type: "text" },
     });
+    // The cache mark sits on the last block of the last message, the announcement's.
+    expect(messages.at(-1)).toMatchObject({
+      extras: { role: "system" },
+      origin: { from: "injected", kind: "system-turn" },
+      parts: [{ extras: { cache_control: { type: "ephemeral" } } }],
+    });
+    expect(texts(messages.at(-1))).toEqual([
+      "You are powered by the model probe-model.\n\nThe following deferred tools are now available via ToolSearch:\nWebFetch",
+    ]);
   });
 });
 
@@ -175,7 +186,7 @@ test("every message and system block names what it renders: a written session's 
     expect(request.system?.map((block) => block.origin)).toEqual([
       { from: "prompt" },
       { from: "prompt" },
-      { from: "prompt" },
+      { from: "injected", kind: "prompt_snapshot" },
     ]);
     expect(messages.every((message) => message.origin !== undefined)).toBe(true);
     expect(messages[0]?.origin).toMatchObject({ from: "step" });
@@ -186,7 +197,8 @@ test("every message and system block names what it renders: a written session's 
     });
     expect(messages[1]?.origin).toMatchObject({ from: "step" });
     expect(messages[3]?.origin).toMatchObject({ from: "action" });
-    expect(messages.at(-1)?.origin).toEqual({ from: "turn" });
+    expect(messages.at(-2)?.origin).toEqual({ from: "turn" });
+    expect(messages.at(-1)?.origin).toEqual({ from: "injected", kind: "system-turn" });
   });
   const foreign = foreignDocument();
   await withScratch((scratch) => {
@@ -215,55 +227,175 @@ test("every message and system block names what it renders: a written session's 
   });
 });
 
-// The prompt and the tools follow the model, so a session's own last shape stands in for the clone's only under
-// the model the session ran; a profile built under another model keeps its own.
-test("the system blocks and tools of a written session come from its own last shape, behind the billing header, under the session's model; under another model the profile's own stand", async () => {
+// The prompt_snapshot steps of the main trajectory, by index: the rows the harness writes at each prompt with the
+// system prompt's sections, which the reader keeps under their steps.
+function snapshotSteps(document: SessionDocument): number[] {
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+
+  return steps.flatMap((step, index) =>
+    attachmentOf(step)?.type === "prompt_snapshot" ? [index] : [],
+  );
+}
+
+// The keys of the attachment the reader keeps under the prompt_snapshot step at `index`, and of `rest` inside it.
+function snapshotKeys(index: number, ...rest: FieldKey[]): readonly FieldKey[] {
+  return RECORD_PATHS.step(index, "entries", 0, "row", "attachment", ...rest);
+}
+
+// `document` with the `systemPrompt` of its prompt_snapshot step at `index` replaced by `sections`.
+function withSnapshot(
+  document: SessionDocument,
+  index: number,
+  sections: JsonValue,
+): SessionDocument {
+  return planted(document, snapshotKeys(index, "systemPrompt"), sections);
+}
+
+// A profile built under another model, its preamble and its prompt marked so the source of each block shows.
+function otherModelProfile(placement: Placement): Profile {
+  const filled = filledProfile(placement, { model: "other-model" });
+  const marks = [undefined, " Other preamble.", " Other model."];
+  const system = (filled.request.turn.system as JsonObject[]).map((block, at) =>
+    marks[at] === undefined ? block : { ...block, text: `${String(block.text)}${marks[at]}` },
+  );
+
+  return {
+    ...filled,
+    model: "other-model",
+    request: { ...filled.request, turn: { ...filled.request.turn, system } },
+  };
+}
+
+// Measured on 2.1.353 by fenced resumes of hand-authored sessions and of the harness's own under the string they
+// were written under and under another (GAPS `prompt-snapshot`): the prompt block is the latest prompt_snapshot
+// row's sections joined by a blank line, verbatim, on a user turn and a compaction alike; the preamble is the
+// string's own; the tools are the row's definitions by name where it carries them, else the string's own; a row
+// before the harness's own compaction counts for nothing on the turn after it, which draws the string's own.
+// A snapshot row's tool as the harness writes it from its second row at a prompt on: the wire definition under
+// `schema`, the name and description repeated outside it.
+function snapshotTool(name: string, description: string, properties: JsonObject = {}): JsonObject {
+  return {
+    name,
+    description: `${description} (outer)`,
+    schema: { name, description, input_schema: { type: "object", properties } },
+  };
+}
+
+test("the prompt block and the named tools come from the latest prompt_snapshot row since the last compaction under any model string, the preamble from the string; no row since, the profile's; a row that does not read as one refuses", async () => {
   await withScratch(async (home) => {
-    const document = await readSession(await beforeCompaction(home));
+    const read = await readSession(await beforeCompaction(home));
     const placement = { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE };
     const turn = { type: "user", text: "And now?" } as const;
+    const [first, latest] = snapshotSteps(read);
+    if (first === undefined || latest === undefined)
+      throw new Error("the fixture lost its snapshot rows");
+    const sections = ["\nSection one, as the latest snapshot row says.", "# Second\nSection two."];
+    const document = withSnapshot(read, latest, sections);
+    const ownProfile = {
+      ...filledProfile(placement, { model: SESSION_MODEL }),
+      model: SESSION_MODEL,
+    };
+    const texts = (request: Request): string[] => request.system?.map((block) => block.text) ?? [];
     const names = (request: Request): (string | undefined)[] =>
       (request.tools ?? []).map((tool) => (tool.type === "function" ? tool.name : tool.type));
 
-    const own = deriveRequest(
-      document,
-      { ...filledProfile(placement, { model: SESSION_MODEL }), model: SESSION_MODEL },
-      turn,
-      placement,
-      {},
-    );
-    expect(own.system?.map((block) => block.text.slice(0, 30))).toEqual([
-      "x-anthropic-billing-header: cc",
-      "You are a Claude agent, built ",
-      "\nYou are an agent working with",
+    const own = deriveRequest(document, ownProfile, turn, placement, {});
+    expect(texts(own)[0]).toStartWith("x-anthropic-billing-header: cc");
+    expect(texts(own).slice(1)).toEqual([
+      "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+      sections.join("\n\n"),
     ]);
     expect(own.system?.map((block) => block.extras?.cache_control)).toEqual([
       undefined,
       { type: "ephemeral" },
       { type: "ephemeral" },
     ]);
-    expect(names(own)).toEqual(["Read", "Bash", "Agent"]);
+    expect(own.system?.map((block) => block.origin)).toEqual([
+      { from: "prompt" },
+      { from: "prompt" },
+      { from: "injected", kind: "prompt_snapshot" },
+    ]);
+    expect(names(own)).toEqual(["Read", "Bash"]);
     expect(own.params).toMatchObject({ max_tokens: 32000, stream: true });
 
-    // A profile built under another model, its own prompt marked so the source of the system blocks shows.
-    const filled = filledProfile(placement, { model: "other-model" });
-    const system = (filled.request.turn.system as JsonObject[]).map((block, at) =>
-      at === 2 ? { ...block, text: `${String(block.text)} Other model.` } : block,
-    );
-    const otherProfile: Profile = {
-      ...filled,
-      model: "other-model",
-      request: { ...filled.request, turn: { ...filled.request.turn, system } },
-    };
-    const other = deriveRequest(document, otherProfile, turn, placement, {});
-    expect(other.system?.map((block) => block.text.slice(0, 30))).toEqual([
-      "x-anthropic-billing-header: cc",
-      "You are a Claude agent, built ",
-      "\nYou are an agent working with",
+    const other = deriveRequest(document, otherModelProfile(placement), turn, placement, {});
+    expect(texts(other).slice(1)).toEqual([
+      "You are a Claude agent, built on Anthropic's Claude Agent SDK. Other preamble.",
+      sections.join("\n\n"),
     ]);
-    expect(other.system?.[2]?.text).toEndWith(" Other model.");
-    expect(own.system?.[2]?.text).not.toEndWith(" Other model.");
     expect(names(other)).toEqual(["Read", "Bash"]);
+    const compact = deriveRequest(
+      document,
+      otherModelProfile(placement),
+      { type: "compact" },
+      placement,
+      {},
+    );
+    expect(texts(compact).at(-1)).toBe(sections.join("\n\n"));
+
+    const earlier = deriveRequest(
+      withSnapshot(read, first, ["Not this one."]),
+      otherModelProfile(placement),
+      turn,
+      placement,
+      {},
+    );
+    expect(texts(earlier).at(-1)).toBe(
+      "\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",
+    );
+
+    for (const noRow of [foreignDocument(), await readSession(FULL_SESSION)]) {
+      const fresh = deriveRequest(noRow, otherModelProfile(placement), turn, placement, {});
+      expect(texts(fresh).at(-1)).toEndWith(" Other model.");
+      expect(fresh.system?.at(-1)?.origin).toEqual({ from: "prompt" });
+      expect(names(fresh)).toEqual(["Read", "Bash"]);
+    }
+
+    // The row's tools replace the string's own definitions by name, the inner definition and not the outer text,
+    // in the string's own order (a reversed row drew the string's order); a name the string lacks refuses.
+    const descriptions = (request: Request): (string | undefined)[] =>
+      (request.tools ?? []).map((tool) =>
+        tool.type === "function" ? tool.description : undefined,
+      );
+    const toolRow = (tools: JsonObject[]): SessionDocument =>
+      edited(document, snapshotKeys(latest), (row: JsonObject) => ({ ...row, tools }));
+    const named = toolRow([
+      snapshotTool("Bash", "Runs, as the snapshot says.", { command: { type: "string" } }),
+      snapshotTool("Read", "Reads, as the snapshot says."),
+    ]);
+    const swapped = deriveRequest(named, otherModelProfile(placement), turn, placement, {});
+    expect(names(swapped)).toEqual(["Read", "Bash"]);
+    expect(descriptions(swapped)).toEqual([
+      "Reads, as the snapshot says.",
+      "Runs, as the snapshot says.",
+    ]);
+    expect(swapped.tools?.[1]).toMatchObject({
+      type: "function",
+      parameters: { type: "object", properties: { command: { type: "string" } } },
+    });
+    expect(descriptions(deriveRequest(named, ownProfile, turn, placement, {}))).toEqual([
+      "Reads, as the snapshot says.",
+      "Runs, as the snapshot says.",
+    ]);
+    expect(() =>
+      deriveRequest(
+        toolRow([snapshotTool("Grep", "Searches.")]),
+        otherModelProfile(placement),
+        turn,
+        placement,
+        {},
+      ),
+    ).toThrow("Read, Bash, Grep");
+    const partials: JsonObject[] = [{ name: "Read" }, { name: "Read", schema: { name: "Read" } }];
+    for (const partial of partials) {
+      expect(() =>
+        deriveRequest(toolRow([partial]), otherModelProfile(placement), turn, placement, {}),
+      ).toThrow("tools without a whole definition");
+    }
+
+    expect(() =>
+      deriveRequest(withSnapshot(read, latest, "not a list"), ownProfile, turn, placement, {}),
+    ).toThrow("latest prompt_snapshot row");
   });
 });
 
@@ -504,7 +636,7 @@ test("a session whose last request follows the opening attachments gets one syst
       await readSession(path),
       { type: "user", text: "Go on." },
       { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
-      {},
+      { model: SESSION_MODEL },
     );
     const roles = (request.messages ?? []).map((message) => message.extras?.role ?? message.role);
     expect(roles).toEqual(["user", "system", "assistant", "user"]);
@@ -601,7 +733,7 @@ test("after a compaction the conversation restarts with the summary, then the ro
       document,
       { type: "user", text: "And now?" },
       { home, osHome: home, workspace: WORKSPACE, tree: WORKSPACE },
-      {},
+      { model: SESSION_MODEL },
     );
     const messages = request.messages ?? [];
     expect(texts(messages[0])[0]).toStartWith("This session is being continued");
@@ -1293,7 +1425,9 @@ test("a tagged or image-only prompt after the harness's own compaction is a turn
         ...withSteps(document, [...steps, prompt, agentStep("Fixed.")]),
         blobs: new Map([...document.blobs, ...PNG_BLOBS]) as Blobs,
       };
-      const request = derive(continued, { type: "user", text: "Next." }, placement, {});
+      const request = derive(continued, { type: "user", text: "Next." }, placement, {
+        model: SESSION_MODEL,
+      });
       expect(texts(request.messages?.at(-1))).toEqual(["Next."]);
       expect(JSON.stringify(request.messages)).not.toContain("Attribution for git commits");
     }
@@ -1770,6 +1904,14 @@ function systemTurnsProfile(
   return { ...fixture, request: { turn, compact } };
 }
 
+// `profile` with its turn body under the fixture session's own model, so a derive of that session announces nothing.
+function underSessionModel(profile: Profile): Profile {
+  return {
+    ...profile,
+    request: { ...profile.request, turn: { ...profile.request.turn, model: SESSION_MODEL } },
+  };
+}
+
 // The two placements the control and note tests use: one with everything under the scratch dir, and one for the
 // fixture session's workspace, as the file's other tests of that session place it.
 function placementsUnder(scratch: string): {
@@ -1898,7 +2040,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
 
       const reopened = deriveRequest(
         await readSession(FULL_SESSION),
-        noted,
+        underSessionModel(noted),
         { type: "user", text: "And now?" },
         fixturePlacement,
         {},
@@ -1910,7 +2052,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
 
       const continuing = deriveRequest(
         await readSession(await beforeCompaction(scratch)),
-        noted,
+        underSessionModel(noted),
         turn,
         fixturePlacement,
         {},
@@ -1941,7 +2083,7 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
 
     const reopened = deriveRequest(
       await readSession(FULL_SESSION),
-      noteFirst,
+      underSessionModel(noteFirst),
       { type: "user", text: "And now?" },
       fixturePlacement,
       {},
@@ -1950,12 +2092,101 @@ test("the budget and the auto-mode note go out in the profile's order, the note 
 
     const continuing = deriveRequest(
       await readSession(await beforeCompaction(scratch)),
-      noteFirst,
+      underSessionModel(noteFirst),
       turn,
       fixturePlacement,
       {},
     );
     expect(texts(continuing.messages?.at(-1))).toEqual([PIECES.budget]);
+  });
+});
+
+// `document` with `step` inserted before its last step.
+function withStepBeforeLast(document: SessionDocument, step: Step): SessionDocument {
+  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+
+  return withSteps(document, steps.toSpliced(-1, 0, step));
+}
+
+// Measured on 2.1.353 by fenced resumes of the harness's own sessions under another model string (fable under
+// sonnet-5-5 and sonnet-4-5, sonnet-5-5 under fable; GAPS `model-switch`): a turn announces the string's model
+// piece and its deferred listing cut to the names the session's rows never listed, before the task reminder, the
+// auto-mode note where the string draws it and the session has no row of it, the budget as every turn, and the
+// attribution reminder before the text; nothing under the row's own model, and nothing on a compaction.
+test("under another model string than the session's model row names, a turn announces the model piece, the deferred names the rows lack, the note where no row has it, and the attribution; nothing under the row's model or on a compaction", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const switched = systemTurnsProfile([
+      ...CONTEXT_PIECES,
+      PIECES.autoMode,
+      PIECES.budget,
+      PIECES.date,
+    ]);
+    const turn = { type: "user", text: "Next." } as const;
+    const document = await readSession(await beforeCompaction(scratch));
+    const [heading = "", first = "", ...rest] = PIECES.deferred.split("\n");
+    const deferred = PIECES.deferred;
+
+    const announced = deriveRequest(document, switched, turn, fixturePlacement, {});
+    const [user, system] = (announced.messages ?? []).slice(-2);
+    expect(texts(user).at(-2)).toStartWith("<system-reminder>\nAttribution");
+    expect(texts(user).at(-1)).toBe("Next.");
+    expect(texts(system)).toEqual([
+      [PIECES.model, deferred, PIECES.autoMode, PIECES.budget].join("\n\n"),
+    ]);
+
+    const own = deriveRequest(document, underSessionModel(switched), turn, fixturePlacement, {});
+    expect(texts(own.messages?.at(-2))).toEqual(["Next."]);
+    expect(texts(own.messages?.at(-1))).toEqual([PIECES.budget]);
+
+    const listed = withStepBeforeLast(
+      document,
+      attachmentStep("row-delta", {
+        type: "deferred_tools_delta",
+        addedNames: [first],
+        removedNames: [],
+      }),
+    );
+    expect(
+      texts(deriveRequest(listed, switched, turn, fixturePlacement, {}).messages?.at(-1)),
+    ).toEqual([
+      [PIECES.model, [heading, ...rest].join("\n"), PIECES.autoMode, PIECES.budget].join("\n\n"),
+    ]);
+
+    const noted = withStepBeforeLast(
+      document,
+      attachmentStep("row-note", { type: "auto_mode", bypass: true }),
+    );
+    expect(
+      texts(deriveRequest(noted, switched, turn, fixturePlacement, {}).messages?.at(-1)),
+    ).toEqual([[PIECES.model, deferred, PIECES.budget].join("\n\n")]);
+
+    const compact = deriveRequest(document, switched, { type: "compact" }, fixturePlacement, {});
+    expect(JSON.stringify(compact.messages)).not.toContain(PIECES.model);
+    expect(JSON.stringify(compact.messages)).not.toContain("Attribution for git commits");
+
+    // After the harness's own compaction the reopening's date and reminders go out anyway; the model piece and the
+    // listing come first in the system turn.
+    const reopened = deriveRequest(
+      await readSession(FULL_SESSION),
+      switched,
+      turn,
+      fixturePlacement,
+      {},
+    );
+    expect(texts(reopened.messages?.at(-1))).toEqual([
+      [PIECES.model, deferred, PIECES.autoMode, PIECES.budget, PIECES.date].join("\n\n"),
+    ]);
+
+    const dropped = withStepBeforeLast(
+      document,
+      attachmentStep("row-delta", {
+        type: "deferred_tools_delta",
+        addedNames: [first, "Grep"],
+        removedNames: [],
+      }),
+    );
+    expect(() => deriveRequest(dropped, switched, turn, fixturePlacement, {})).toThrow("list Grep");
   });
 });
 

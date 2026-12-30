@@ -6,8 +6,7 @@
 // body shows which): under one layout it stands apart and the system turn goes after the user message; under the
 // other a turn's reminders of both sides form one list of wrapped blocks before the row's text, with no newline
 // among them, and one after a tool result rides inside that result's content. Each message names the step it
-// renders, and a block another step or the derive holds names that step and part. A trajectory that came from this
-// store also carries the harness's own request index, read here for the system blocks and tools its last request named.
+// renders, and a block another step or the derive holds names that step and part.
 
 import { constants } from "node:buffer";
 import { partition } from "es-toolkit";
@@ -22,16 +21,12 @@ import type {
 import { callsOrigin, type Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
-  type ApiRequestRow,
-  type ApiRequestShapeRow,
   type Block,
   HARNESS_NAME,
   NOTICE_KIND,
   type RenderedRole,
-  type StoreRow,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
-import { sideRowsOf } from "../session/unsupported.ts";
 import { resultBlock } from "../session/write.ts";
 import { contentOfParts, injectedOf, responseBlocks } from "../store/parts.ts";
 import {
@@ -111,12 +106,6 @@ export interface WireMessage {
 export interface ComposedMessage extends WireMessage {
   readonly origin: Origin;
   readonly blockOrigins: readonly (Origin | undefined)[];
-}
-
-/** The harness's request index as a trajectory carries it: every request and shape row, in file order. */
-export interface RequestIndex {
-  readonly requests: readonly ApiRequestRow[];
-  readonly shapes: ReadonlyMap<string, ApiRequestShapeRow>;
 }
 
 /** One reminder row the harness attaches to a turn: the fragments it renders, on the side the row would name, each naming the kind the derive put in. */
@@ -551,11 +540,11 @@ function syntheticResponse(): WireMessage {
   return { role: "assistant", content: [{ type: TEXT, text: NO_RESPONSE }] };
 }
 
-// The attachment the step's retained row carries, where it is one.
-function attachmentOf(step: Step): JsonObject | undefined {
+/** The attachment the step's retained row carries, where that row is an attachment row. */
+export function attachmentOf(step: Step): JsonObject | undefined {
   const row = recordOf(step)?.entries[0]?.row;
 
-  return isJsonObject(row?.attachment) ? row.attachment : undefined;
+  return row?.type === "attachment" && isJsonObject(row.attachment) ? row.attachment : undefined;
 }
 
 function attachmentKindOf(step: Step): unknown {
@@ -963,20 +952,4 @@ export function composeMessages(
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   return composer.finish(turnOf?.({ prompts: composer.prompts }));
-}
-
-/** The harness's request index carried by a trajectory read from this store, its rows in file order; empty for any other. */
-export function requestIndexOf(trajectory: TrajectoryWithSteps): RequestIndex {
-  const requests: ApiRequestRow[] = [];
-  const shapes = new Map<string, ApiRequestShapeRow>();
-  const take = (row: StoreRow): void => {
-    if (row.type === "api-request") {
-      requests.push(row as ApiRequestRow);
-    } else if (row.type === "api-request-shape") {
-      shapes.set((row as ApiRequestShapeRow).shapeHash, row as ApiRequestShapeRow);
-    }
-  };
-  for (const row of sideRowsOf(trajectory)) take(row);
-
-  return { requests, shapes };
 }

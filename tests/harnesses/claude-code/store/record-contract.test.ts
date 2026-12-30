@@ -6,14 +6,17 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
-import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import type {
+  ApiRequestRow,
+  StoreRow,
+} from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
-import {
-  composeMessages,
-  requestIndexOf,
-} from "../../../../src/harnesses/claude-code/request/wire.ts";
+import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
+import {
+  sideRowsOf,
+  unsupportedFields,
+} from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -383,13 +386,15 @@ test("pruned-requests: an edited prompt drops exactly the request rows the edite
 
     expect([kept.length, dropped.length]).toEqual([2, 4]);
     // Each kept row is the fixture's own, base, keep, and tail included, before its answers are judged.
-    const index = requestIndexOf(main);
-    expect(index.requests as unknown as StoreRow[]).toEqual(
+    const requests = sideRowsOf(main).filter(
+      (row): row is ApiRequestRow => row.type === "api-request",
+    );
+    expect(requests as unknown as StoreRow[]).toEqual(
       was.filter((row) => kept.includes(String(row.id))),
     );
 
     const accepted = new Set<string>();
-    for (const request of index.requests) {
+    for (const request of requests) {
       const answerable =
         request.tail.every((hash) => seen.has(hash)) &&
         (request.base === undefined || accepted.has(request.base));

@@ -7,8 +7,11 @@
 // budget reminder rides with every turn, whether the task reminder fires, whether an auto-mode note goes out with
 // the date and in which wording, and whether a per-turn control rides on a system message, its value the session's
 // own where its rows carry one; the derive reads each off the profile's own body and copies no table of models. A
-// session this store wrote under the same model names the system blocks and tools of its last request, which stand
-// in for the clone's. Every message names the step it renders, the turn, or the block the harness puts in; the
+// session the harness wrote carries its prompt, and from its second snapshot row its tools, in its latest
+// prompt_snapshot row since its last compaction, which a resume replays whatever the model string; under another
+// model string than its rows name, a turn announces
+// the model piece, the deferred names the rows lack, the auto-mode note where the rows have none, and the
+// attribution reminder. Every message names the step it renders, the turn, or the block the harness puts in; the
 // reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for. The
 // placement's settings files move the request where a capture measured them (the effort variable and its cap, the
 // task switches, the bare deny rules), and a setting whose effect no capture or profile holds refuses by file; a
@@ -17,10 +20,10 @@
 
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { difference, union } from "es-toolkit";
+import { difference, union, xor } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
-import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type {
   LiveRequests,
   Profile,
@@ -30,9 +33,11 @@ import type {
 } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import {
+  type Injected,
   type Origin,
   type PartOrigin,
   type Request,
+  type SystemOrigin,
   withOrigins,
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
@@ -51,7 +56,7 @@ import { responseRowTemplates } from "../session/write.ts";
 import { responseBlocks } from "../store/parts.ts";
 import { recordOf, recordOfAction, rowKindOf } from "../store/retained.ts";
 import { lastPerTurnEffort } from "../store/rows.ts";
-import { replayTasks, TASK_TOOLS, taskList } from "../store/tasks.ts";
+import { replayTasks, strings, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
 import { instructionsText, memoryPath, memoryText, unwrapped, type Values } from "./blocks.ts";
 import {
@@ -65,13 +70,12 @@ import {
 } from "./settings.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
 import {
+  attachmentOf,
   type ComposedMessage,
   composeMessages,
   isPersonsTurn,
   type Layout,
   layoutOf,
-  type RequestIndex,
-  requestIndexOf,
   SYSTEM_ROLE,
   type TurnAttachment,
   type TurnItems,
@@ -85,8 +89,9 @@ const MEMORY_OPENING = "<system-reminder>\nAuto-memory is shown below.";
 
 // The kinds of the blocks the derive puts in: the two reminders it regenerates, by the attachment kind the reader
 // gives their rows, any other reminder cloned from the probe's opening, the system-side pieces, the two the
-// harness adds by the model (the token budget, the task reminder), by their attachment kinds, and the per-turn
-// control's own message, by its key.
+// harness adds by the model (the token budget, the task reminder), by their attachment kinds, the per-turn
+// control's own message, by its key, and the prompt block a resume replays from the session's snapshot row, by
+// that row's attachment kind.
 const INSTRUCTIONS_KIND = "instructions";
 const MEMORY_KIND = "memory";
 const REMINDER_KIND = "reminder";
@@ -94,6 +99,10 @@ const SYSTEM_TURN_KIND = "system-turn";
 const BUDGET_KIND = "total_tokens_reminder";
 const TASK_KIND = "task_reminder";
 const CONTROL_KIND = "output-config";
+const SNAPSHOT_KIND = "prompt_snapshot";
+
+// The tool the harness lists to keep deferred loading on, which it adds beside the tools a snapshot row names.
+const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
 
 // The per-turn control's key on the system message after a user message whose turn's effort differs from the turn's before, the first's always, under the 5-5 strings and fable.
 const CONTROL_KEY = "output_config";
@@ -117,6 +126,9 @@ const PIECE_OPENINGS = {
 const PIECE_KINDS = Object.keys(PIECE_OPENINGS) as PieceKind[];
 const PIECE_SEPARATOR = "\n\n";
 
+// The snapshot row's `systemPrompt` sections join as the prompt block's blank lines (measured on fifteen sections).
+const SECTION_SEPARATOR = "\n\n";
+
 // The pieces a turn carries on its own at the opening and after the harness's compaction, the note before the date.
 const TURN_PIECE_KINDS: ReadonlySet<PieceKind> = new Set(["autoMode", "date"]);
 
@@ -133,6 +145,10 @@ const TASK_TOOL_NAMES = ["TaskCreate", "TaskGet", "TaskList", "TaskUpdate"];
 // The marks of a session in auto mode (GAPS `permission-mode`): a user row's mode, and the note row's flag off.
 const AUTO_MODE = "auto";
 const AUTO_MODE_KIND = "auto_mode";
+
+// The rows a resume reads under another model string: the model it announced, and the deferred tools it listed.
+const MODEL_ROW_KIND = "model";
+const DEFERRED_DELTA_KIND = "deferred_tools_delta";
 
 // The tool whose schema loses its `effort` parameter under the effort variable, and that parameter.
 const AGENT_TOOL = "Agent";
@@ -179,6 +195,7 @@ interface SystemPiece {
 /** What a turn's items are composed from: the turn, the document and its main trajectory, the profile's bodies, the placement, and the settings read from it. */
 interface TurnInputs {
   readonly turn: Turn;
+  readonly model: string;
   readonly document: SessionDocument;
   readonly trajectory: TrajectoryWithSteps;
   readonly exemplars: LiveRequests;
@@ -197,6 +214,25 @@ interface DeferredListing {
 interface TurnEffort {
   readonly body: string | undefined;
   readonly fallback: JsonValue | undefined;
+}
+
+/** What the latest prompt_snapshot row replays on resume: the prompt block's text, and the tool definitions by name where the row carries them. */
+interface Snapshot {
+  readonly prompt: string;
+  readonly tools: ReadonlyMap<string, JsonObject> | undefined;
+}
+
+/** What a turn announces under another model string than the session's latest model row names (GAPS `model-switch`): the deferred names the session's rows never listed, and whether the auto-mode note is due, the session having no row of it. */
+interface Announced {
+  readonly deferred: readonly string[];
+  readonly autoMode: boolean;
+}
+
+/** The turn's own pieces beyond the body's: the task reminder's text where it is due, the deferred listing as the settings leave it, and what another model string announces. */
+interface TurnPieces {
+  readonly task: string | undefined;
+  readonly listing: readonly string[];
+  readonly announced: Announced | undefined;
 }
 
 // A session in auto mode, by its rows: a user row's `permissionMode`, or the auto-mode note row with its `bypass`
@@ -227,6 +263,113 @@ function harnessOpened(trajectory: TrajectoryWithSteps): boolean {
 
     return record?.entries[0]?.row.type === "attachment";
   });
+}
+
+// The attachments of the harness's rows of `kind` under `steps`, in step order.
+function attachmentsOf(steps: readonly Step[], kind: string): JsonObject[] {
+  return steps.flatMap((step) => {
+    const attachment = attachmentOf(step);
+
+    return attachment?.type === kind ? [attachment] : [];
+  });
+}
+
+// The steps since the harness's last compaction boundary, all of them where there is none: the ones it looks in
+// for a snapshot row (after its own compaction with no row since, it built the prompt and tools afresh for the
+// string and the placement, measured under fable and sonnet-5-5 over a compacted fable session), and the ones
+// whose person's turn makes one more turn of a reopening.
+function sinceCompaction(steps: readonly Step[]): readonly Step[] {
+  return steps.slice(steps.findLastIndex((step) => step.compaction !== undefined) + 1);
+}
+
+// A snapshot row's tool, by its name: its wire definition under `schema`, which is what the harness replays (a
+// marked inner description and an added schema property came back; the outer `description` did not). A
+// definition without its `input_schema` would render as a tool with no parameters, so it is none.
+function snapshotToolOf(tool: JsonValue): [string, JsonObject] | undefined {
+  const schema = isJsonObject(tool) ? tool.schema : undefined;
+  if (
+    !isJsonObject(schema) ||
+    typeof schema.name !== "string" ||
+    !isJsonObject(schema.input_schema)
+  ) {
+    return undefined;
+  }
+
+  return [schema.name, schema];
+}
+
+function refuseSnapshotShape(what: string): never {
+  throw new Error(
+    `the session's latest ${SNAPSHOT_KIND} row carries ${what}, so it does not read as one; what the harness sends for such a row is unmeasured (GAPS prompt-snapshot); run with --live`,
+  );
+}
+
+// What the harness replays on resume from the latest prompt_snapshot row since its last compaction, under the
+// session's model string and under another, on a user turn and a compaction alike (GAPS `prompt-snapshot`): the
+// row's sections joined by a blank line as the prompt block, and its `tools`, where the row carries them, as the
+// tool definitions. None for a session without such a row (one verbatim wrote, or the turn after the harness's
+// own compaction), whose prompt and tools the harness builds afresh, as the profile's.
+// A row whose sections are not strings, or whose tools carry no whole definition, is refused: the binary carries
+// a refusal for a row that does not read as one, and what it sends then is unmeasured.
+function snapshotOf(trajectory: TrajectoryWithSteps): Snapshot | undefined {
+  const latest = attachmentsOf(sinceCompaction(trajectory.steps), SNAPSHOT_KIND).at(-1);
+  if (latest === undefined) return undefined;
+
+  const sections = latest.systemPrompt;
+  if (
+    !Array.isArray(sections) ||
+    !sections.every((section): section is string => typeof section === "string")
+  ) {
+    refuseSnapshotShape("no systemPrompt list of strings");
+  }
+
+  const { tools } = latest;
+  if (tools === undefined) return { prompt: sections.join(SECTION_SEPARATOR), tools: undefined };
+
+  const definitions = Array.isArray(tools) ? tools.map(snapshotToolOf) : [];
+  const named = definitions.filter(
+    (definition): definition is [string, JsonObject] => definition !== undefined,
+  );
+  if (!Array.isArray(tools) || named.length !== definitions.length) {
+    refuseSnapshotShape(
+      "tools without a whole definition under schema (a name and an input_schema)",
+    );
+  }
+
+  return { prompt: sections.join(SECTION_SEPARATOR), tools: new Map(named) };
+}
+
+// What the harness announces on a turn whose model string is not the one the session's latest model row names
+// (measured each way between fable and sonnet-5-5, and fable under sonnet-4-5): the string's model piece; its
+// deferred listing cut to the names the session's delta rows never listed (the four Task tools under sonnet-4-5);
+// its auto-mode note where the session has no such row (fable's over a sonnet session); and the attribution
+// reminder before the text. Nothing where the row names the request's model or there is no row. A listed name the
+// string's listing lacks is unmeasured and refuses.
+function announcedOf(
+  trajectory: TrajectoryWithSteps,
+  model: string,
+  listing: readonly string[],
+): Announced | undefined {
+  const identity = attachmentsOf(trajectory.steps, MODEL_ROW_KIND).at(-1)?.identity;
+  const stored = isJsonObject(identity) ? identity.modelId : undefined;
+  if (typeof stored !== "string" || stored === model) return undefined;
+
+  const listed = new Set<string>();
+  for (const delta of attachmentsOf(trajectory.steps, DEFERRED_DELTA_KIND)) {
+    for (const name of strings(delta.addedNames)) listed.add(name);
+    for (const name of strings(delta.removedNames)) listed.delete(name);
+  }
+  const dropped = difference([...listed], listing);
+  if (dropped.length > 0) {
+    throw new Error(
+      `the session's deferred-tool rows list ${dropped.join(", ")}, which the listing under ${model} lacks; what the harness announces for a tool no longer listed is unmeasured (GAPS model-switch); run with --live`,
+    );
+  }
+
+  return {
+    deferred: difference(listing, [...listed]),
+    autoMode: attachmentsOf(trajectory.steps, AUTO_MODE_KIND).length === 0,
+  };
 }
 
 function entrypointOf(trajectory: TrajectoryWithSteps, fallback: string): string {
@@ -329,13 +472,13 @@ function situationOf(trajectory: TrajectoryWithSteps): Situation {
   if (!harnessOpened(trajectory)) return "opening";
 
   const { steps } = trajectory;
-  const compaction = steps.findLastIndex((step) => step.compaction !== undefined);
-  if (compaction === -1) return "continuing";
+  const since = sinceCompaction(steps);
+  if (since.length === steps.length) return "continuing";
 
-  return steps.slice(compaction + 1).some(isPersonsTurn) ? "continuing" : "reopening";
+  return since.some(isPersonsTurn) ? "continuing" : "reopening";
 }
 
-function injected(kind: string): Origin {
+function injected(kind: string): Injected {
   return { from: "injected", kind };
 }
 
@@ -452,20 +595,37 @@ function deferredListingOf(
   return { names, added, listing: difference(merged, [...settings.denied.names]) };
 }
 
+// The context pieces a turn under another model string announces: the model piece, and the deferred listing cut
+// to the names the session never listed, where there are any.
+function announcedPieces(
+  pieces: readonly SystemPiece[],
+  announced: Announced | undefined,
+): SystemPiece[] {
+  if (announced === undefined) return [];
+
+  return pieces.flatMap((piece) => {
+    if (piece.kind === "model") return [piece];
+    if (piece.kind !== "deferred" || announced.deferred.length === 0) return [];
+
+    return [withListedTools(piece, announced.deferred)];
+  });
+}
+
 // The order the harness writes a turn's reminder rows in: the context pieces when the session opens, the task
 // reminder when due, the token budget and the auto-mode note as the profile's system turn orders them (the note
 // first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task's place against the note is
 // unmeasured), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
 // first message carried; a turn on a session the harness wrote gets the task reminder and the budget alone. `task`
 // is the reminder's text when it is due, else nothing; `pieces` are the turn body's, read once per turn; `listing`
-// is the deferred listing as the settings leave it.
+// is the deferred listing as the settings leave it. Under another model string than the session's rows name,
+// `announced` adds the model piece and the deferred names the rows lack before the task reminder, the auto-mode
+// note where it is due, and the user-side reminders again (GAPS `model-switch`).
 function openingAttachments(
   situation: Situation,
   messages: readonly WireMessage[],
   pieces: readonly SystemPiece[],
   placement: Placement,
-  task: string | undefined,
-  listing: readonly string[],
+  { task, listing, announced }: TurnPieces,
 ): TurnAttachment[] {
   const [opening] = messages;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
@@ -485,19 +645,28 @@ function openingAttachments(
           .filter((piece) => piece.kind !== "budget" && !TURN_PIECE_KINDS.has(piece.kind))
           .map(listed)
           .filter((piece) => piece.text !== "")
-      : [];
+      : announcedPieces(pieces, announced);
   const taskRows =
     task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
-  // The budget rides with every turn of the person's, the note with an opening or a reopening alone.
+  // The budget rides with every turn of the person's, the note with an opening or a reopening, or where another
+  // model string announces it over a session with no row of it.
+  const noteDue = situation !== "continuing" || announced?.autoMode === true;
   const perTurnRows = pieces
-    .filter(
-      (piece) =>
-        piece.kind === "budget" || (piece.kind === "autoMode" && situation !== "continuing"),
-    )
+    .filter((piece) => piece.kind === "budget" || (piece.kind === "autoMode" && noteDue))
     .flatMap((piece) =>
       rowsOn("system", asBlocks([piece]), piece.kind === "budget" ? BUDGET_KIND : SYSTEM_TURN_KIND),
     );
-  if (situation === "continuing") return [...taskRows, ...perTurnRows];
+  // The context pieces, the task reminder, and the per-turn rows lead every turn's rows in that order.
+  const lead = [
+    ...rowsOn("system", asBlocks(context), SYSTEM_TURN_KIND),
+    ...taskRows,
+    ...perTurnRows,
+  ];
+  if (situation === "continuing") {
+    return announced === undefined
+      ? lead
+      : [...lead, ...rowsOn("user", otherReminders(opening), REMINDER_KIND)];
+  }
 
   // The instructions row renders the memory reminder as its second fragment, so no newline parts the two.
   const files: Block[] = [];
@@ -512,9 +681,7 @@ function openingAttachments(
   }
 
   return [
-    ...rowsOn("system", asBlocks(context), SYSTEM_TURN_KIND),
-    ...taskRows,
-    ...perTurnRows,
+    ...lead,
     ...(files.length === 0 ? [] : [{ side: "user" as const, blocks: files, origins: kinds }]),
     ...rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND),
     ...rowsOn("user", otherReminders(opening), REMINDER_KIND),
@@ -665,26 +832,18 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
   const task =
     due && text !== undefined ? `${text}${taskList(replayTasks(trajectory))}` : undefined;
 
+  const announced =
+    situation === "opening" ? undefined : announcedOf(trajectory, inputs.model, deferred.listing);
+
   return {
     kind: "user",
     text: turn.text,
-    attachments: openingAttachments(situation, messages, pieces, placement, task, deferred.listing),
+    attachments: openingAttachments(situation, messages, pieces, placement, {
+      task,
+      listing: deferred.listing,
+      announced,
+    }),
   };
-}
-
-// A session this store wrote names the system blocks and tools of its last request, which stand in for the clone's
-// when that request went to the wire model this request goes to (the row's own `params.model`), behind the billing
-// header the clone keeps, with the cache breakpoints the harness puts on every prompt block. A last request under
-// another model keeps the clone's, since the prompt and the tools follow the model.
-function ownShape(index: RequestIndex, body: JsonObject, model: string): JsonObject {
-  const last = index.requests.at(-1);
-  const shape = last === undefined ? undefined : index.shapes.get(last.shapeHash);
-  if (shape === undefined || last?.params.model !== model) return {};
-
-  const [header] = Array.isArray(body.system) ? body.system : [];
-  const system = [...(header === undefined ? [] : [header]), ...shape.shape.system.map(withCache)];
-
-  return { system: system as unknown as JsonObject[], tools: shape.shape.tools };
 }
 
 // A character the first message lacks hashes as the pad, so a three-letter message has its suffix too (measured).
@@ -712,6 +871,43 @@ function withBillingSuffix(
   );
 
   return [{ ...header, text }, ...rest];
+}
+
+// The prompt block is the last system block (the billing header and the SDK preamble stand before it in the
+// profile's bodies): the snapshot's text replaces it where the session has one, its cache mark kept.
+function withPrompt(
+  system: JsonValue | undefined,
+  snapshot: Snapshot | undefined,
+): JsonValue | undefined {
+  const last = Array.isArray(system) ? system.at(-1) : undefined;
+  if (snapshot === undefined || !Array.isArray(system) || !isJsonObject(last)) return system;
+
+  return [...system.slice(0, -1), { ...last, text: snapshot.prompt }];
+}
+
+// The definitions a snapshot row names replace the string's own of the same names, in the own list's order (a row
+// with its eleven reversed drew the string's order), the deferred-tool placeholder the harness adds beside them
+// kept. A row naming three of its eleven drew every tool inline with no placeholder (21 for the string's twelve),
+// a list no profile holds; a name the list lacks is unmeasured; both refuse.
+function withSnapshotTools(
+  tools: JsonValue | undefined,
+  snapshot: Snapshot | undefined,
+): JsonValue | undefined {
+  const named = snapshot?.tools;
+  if (named === undefined || !Array.isArray(tools)) return tools;
+
+  const own = tools.filter(isJsonObject);
+  const names = own.flatMap((tool) =>
+    typeof tool.name === "string" && tool.name !== DEFERRED_TOOL_PLACEHOLDER ? [tool.name] : [],
+  );
+  const unmatched = xor(names, [...named.keys()]);
+  if (unmatched.length > 0) {
+    throw new Error(
+      `the session's latest ${SNAPSHOT_KIND} row names tools other than the model string's own (${unmatched.join(", ")}); a subset drew every tool inline, a list no profile holds, and an extra name is unmeasured (GAPS prompt-snapshot); run with --live`,
+    );
+  }
+
+  return own.map((tool) => (typeof tool.name === "string" && named.get(tool.name)) || tool);
 }
 
 function withoutCache(block: Block): Block {
@@ -884,13 +1080,17 @@ function withTurnBreakpoint(composed: readonly ComposedMessage[], turn: Turn): C
 }
 
 // The origins the composed messages name, in the shape the parsed request takes them back in: every system block
-// is the profile's prompt (its header included), each message its own, each block with one of its own by index.
+// is the profile's prompt (its header included) but the prompt block a snapshot stood in, each message its own,
+// each block with one of its own by index.
 function composedOrigins(
   messages: readonly ComposedMessage[],
   system: number,
+  snapshot: boolean,
 ): Parameters<typeof withOrigins>[1] {
+  const blocks = Array.from({ length: system }, (): SystemOrigin => ({ from: "prompt" }));
+
   return {
-    system: Array.from({ length: system }, () => ({ from: "prompt" }) as const),
+    system: snapshot && system > 0 ? [...blocks.slice(0, -1), injected(SNAPSHOT_KIND)] : blocks,
     messages: messages.map((message) => message.origin),
     parts: messages.flatMap((message, at) =>
       message.blockOrigins.flatMap((origin, part): PartOrigin[] =>
@@ -1009,9 +1209,9 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
  * carries the `model` the harness sends for that string, the layout the derive composes in, and the per-turn
  * control; `slots` holds the values the caller fixed; an image's bytes come from the document's blobs.
  *
- * @throws {Error} the document has no main trajectory, the profile's compaction request ends in no prompt, an image
- *   names a blob the document lacks, the session's rows record auto mode, or a settings file in the placement is
- *   out of the shape read or sets what no capture measured
+ * @throws {Error} no main trajectory, a compaction request with no prompt, an image naming a blob the document
+ *   lacks, rows recording auto mode, a snapshot or deferred-tool row refused by name, or a settings file out of
+ *   shape or unmeasured
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -1034,7 +1234,7 @@ export function deriveRequest(
     );
   }
 
-  const index = requestIndexOf(main);
+  const snapshot = snapshotOf(main);
   const exemplars = profile.request;
   const body =
     turn.type === "compact" && exemplars.compact !== null ? exemplars.compact : exemplars.turn;
@@ -1044,7 +1244,15 @@ export function deriveRequest(
     entrypoint: entrypointOf(main, entrypointOfBody(body) ?? ""),
   };
   const layout: Layout = layoutOf(exemplars.turn);
-  const inputs: TurnInputs = { turn, document, trajectory: main, exemplars, placement, settings };
+  const inputs: TurnInputs = {
+    turn,
+    model,
+    document,
+    trajectory: main,
+    exemplars,
+    placement,
+    settings,
+  };
   const composition = composeMessages(main, document.blobs, layout, (history) =>
     turnItemsOf(inputs, history.prompts),
   );
@@ -1064,9 +1272,9 @@ export function deriveRequest(
     isJsonObject(body[CONTROL_KEY]) && effort.body !== undefined
       ? { [CONTROL_KEY]: { ...body[CONTROL_KEY], effort: effort.body } }
       : {};
-  const shaped: JsonObject = { ...body, ...own, ...ownShape(index, body, model) };
-  const system = withBillingSuffix(shaped.system, composition.firstText);
-  const tools = toolsOf(shaped.tools, settings);
+  const shaped: JsonObject = { ...body, ...own };
+  const system = withPrompt(withBillingSuffix(shaped.system, composition.firstText), snapshot);
+  const tools = toolsOf(withSnapshotTools(shaped.tools, snapshot), settings);
   const wire: JsonObject = {
     ...shaped,
     ...(system === undefined ? {} : { system }),
@@ -1077,5 +1285,8 @@ export function deriveRequest(
   };
   const parsed = anthropic.parse(wire, profile.harness);
 
-  return withOrigins(parsed, composedOrigins(messages, parsed.system?.length ?? 0));
+  return withOrigins(
+    parsed,
+    composedOrigins(messages, parsed.system?.length ?? 0, snapshot !== undefined),
+  );
 }
