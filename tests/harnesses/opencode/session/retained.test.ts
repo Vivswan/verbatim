@@ -6,6 +6,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { intersection, omit } from "es-toolkit";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
@@ -38,6 +39,7 @@ import {
 } from "../../census/namespace-census.ts";
 import { placed } from "../../census/placed.ts";
 import { covered } from "../../census/record-census.ts";
+import { edited, planted, withoutNamespace } from "../../census/record-contract.ts";
 import { type AtifShape, atifFields } from "../../contract/atif-schema.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, WORKSPACE } from "../harness/foreign.ts";
@@ -48,7 +50,6 @@ import {
   PROFILE,
   type RowsFixture,
   type SchemaFixture,
-  stripNamespace,
   tableRows,
   withReasoningRow,
 } from "../harness/store.ts";
@@ -182,7 +183,7 @@ function inlineRows(extra: JsonObject = {}): RowsFixture {
 // The first response less its content and calls, its record restated with no part rows and `content` inline.
 function emptiedFirstResponse(document: SessionDocument, content: JsonObject[]): SessionDocument {
   return editStep(document, stepWithId(A1), (step) => {
-    const { content: _content, actions: _actions, ...rest } = step;
+    const rest = omit(step, ["content", "actions"]);
 
     return withRecord(rest, { ...recordOf(step), parts: 0, content });
   });
@@ -327,7 +328,7 @@ test("a usage on a user row, or on a running compaction row, is off the reader's
     withRecord(step, { ...recordOf(step), cost: 3 }),
   );
   const runningWithCost = editStep(document, stepWithId(C1), (step) => {
-    const { model: _model, tokens: _tokens, cost: _cost, ...rest } = recordOf(step);
+    const rest = omit(recordOf(step), ["model", "tokens", "cost"]);
 
     return withRecord(step, { ...rest, status: "running", summary: "", cost: 3 });
   });
@@ -410,18 +411,9 @@ test.each([
   "a failed compaction given %j is refused in one pass at %j",
   async (compaction, expected) => {
     const foreign = foreignDocument();
-    const given = {
-      ...foreign,
-      trajectory: {
-        ...foreign.trajectory,
-        trajectories: foreign.trajectory.trajectories.map((entry) => ({
-          ...entry,
-          steps: entry.steps.map((step, index) =>
-            index === 4 ? { ...step, compaction: { ...compaction } } : step,
-          ),
-        })),
-      },
-    };
+    const given = planted(foreign, ["trajectories", 0, "steps", 4, "compaction"], {
+      ...compaction,
+    });
     expect(given.trajectory.trajectories[0]?.steps[4]?.error).toBeDefined();
     expect(onePass(given, JSON.stringify(compaction)).paths).toEqual([...expected]);
     await inScratch("compaction-empties", async (root) => {
@@ -432,33 +424,20 @@ test.each([
 
 test("a call doomed by its name is no part of the markers' order, so the calls around it stand", () => {
   const foreign = foreignDocument();
-  const given = {
-    ...foreign,
-    trajectory: {
-      ...foreign.trajectory,
-      trajectories: foreign.trajectory.trajectories.map((entry) => ({
-        ...entry,
-        steps: entry.steps.map((step, index) => {
-          if (index !== 1) return step;
+  const given = edited(foreign, ["trajectories", 0, "steps", 1], (step: Step) => {
+    const content = [...(step.content ?? [])];
+    const [second, third] = [content[1], content[2]];
+    if (second === undefined || third === undefined) throw new Error("no markers to swap");
 
-          const content = [...(step.content ?? [])];
-          const [second, third] = [content[1], content[2]];
-          if (second === undefined || third === undefined) throw new Error("no markers to swap");
+    content[1] = third;
+    content[2] = second;
 
-          content[1] = third;
-          content[2] = second;
-
-          return {
-            ...step,
-            content,
-            actions: (step.actions ?? []).map((action, at) =>
-              at === 0 ? { ...action, name: `sh${LONE_SURROGATE}ell` } : action,
-            ),
-          };
-        }),
-      })),
-    },
-  };
+    return setInUnsafe(
+      { ...step, content },
+      ["actions", 0, "name"],
+      `sh${LONE_SURROGATE}ell`,
+    ) as Step;
+  });
   expect(onePass(given, "doomed call out of the order").paths.toSorted()).toEqual([
     "steps[1].actions[0]",
     "steps[1].content[2]",
@@ -515,22 +494,17 @@ test.each([
     "an action's output text",
     (step: Step) => (step.actions ?? []).some((action) => action.output !== undefined),
     "actions[0].output[0]",
-    (step: Step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, index) =>
-        index === 0
-          ? {
-              ...action,
-              output: [
-                {
-                  ...(action.output?.[0] as { type: "text"; text: string }),
-                  extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { note: 1 } },
-                },
-              ],
-            }
-          : action,
-      ),
-    }),
+    (step: Step) =>
+      updateInUnsafe(
+        step,
+        ["actions", 0, "output"],
+        (output: readonly ContentPart[] | undefined) => [
+          {
+            ...(output?.[0] as { type: "text"; text: string }),
+            extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { note: 1 } },
+          },
+        ],
+      ) as Step,
   ],
   [
     "a step's metrics",
@@ -590,16 +564,11 @@ test.each([
 
 test("a verbatim payload on the agent, its model, or an environment goes whole, and a key beside the header's harness and record by its own path", async () => {
   const document = await fixtureDocument();
-  const [entry, ...rest] = document.trajectory.trajectories;
+  const [entry] = document.trajectory.trajectories;
   if (entry === undefined) throw new Error("the fixture has no trajectory");
 
-  const withHeader = (edit: (header: Trajectory) => Trajectory) => ({
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [{ ...entry, trajectory: edit(entry.trajectory) }, ...rest],
-    },
-  });
+  const withHeader = (edit: (header: Trajectory) => Trajectory) =>
+    edited(document, ["trajectories", 0, "trajectory"], edit);
   const payload = { [VERBATIM_EXTENSION_NAMESPACE]: { note: 1 } };
   const onAgent = withHeader((header) => ({
     ...header,
@@ -640,38 +609,19 @@ test.each([
   ["step", (step: Step): Step => ({ ...step, extensions: EMPTY_PAYLOAD }), "steps[1]"],
   [
     "call",
-    (step: Step): Step => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, index) =>
-        index === 0 ? { ...action, extensions: EMPTY_PAYLOAD } : action,
-      ),
-    }),
+    (step: Step): Step => setInUnsafe(step, ["actions", 0, "extensions"], EMPTY_PAYLOAD) as Step,
     "steps[1].actions[0]",
   ],
   [
     "part",
-    (step: Step): Step => ({
-      ...step,
-      content: (step.content ?? []).map((part, index) =>
-        index === 0 ? ({ ...part, extensions: EMPTY_PAYLOAD } as ContentPart) : part,
-      ),
-    }),
+    (step: Step): Step => setInUnsafe(step, ["content", 0, "extensions"], EMPTY_PAYLOAD) as Step,
     "steps[1].content[0]",
   ],
 ] as const)(
   "an empty verbatim payload on a %s goes by the namespace's path in one pass, and the reader's record comes back in its place",
   async (label, edit, owner) => {
     const foreign = foreignDocument();
-    const given = {
-      ...foreign,
-      trajectory: {
-        ...foreign.trajectory,
-        trajectories: foreign.trajectory.trajectories.map((entry) => ({
-          ...entry,
-          steps: entry.steps.map((step, index) => (index === 1 ? edit(step) : step)),
-        })),
-      },
-    };
+    const given = edited(foreign, ["trajectories", 0, "steps", 1], edit);
     const raw = unsupportedFields(given.trajectory, given.blobs).map((field) => field.path);
     expect(raw).toEqual([`${owner}.extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`]);
     const { paths, reduced } = onePass(given, `empty payload on a ${label}`);
@@ -773,7 +723,7 @@ test("a record, a running call's metadata, and a count the store's JSON would no
   const infiniteMetadata = editStep(document, stepWithId(A1), (step) => ({
     ...step,
     actions: (step.actions ?? []).map((action) => {
-      const { output: _output, end_time: _end, ...unanswered } = action;
+      const unanswered = omit(action, ["output", "end_time"]);
       const payload = action.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
       const record = isJsonObject(payload.record) ? payload.record : {};
 
@@ -1006,16 +956,7 @@ test("a child trajectory whose id is not well formed goes whole with the session
 
 test("a failed compaction given an empty compaction stands, its trigger the store's own on read back", async () => {
   const foreign = foreignDocument();
-  const given = {
-    ...foreign,
-    trajectory: {
-      ...foreign.trajectory,
-      trajectories: foreign.trajectory.trajectories.map((entry) => ({
-        ...entry,
-        steps: entry.steps.map((step, index) => (index === 4 ? { ...step, compaction: {} } : step)),
-      })),
-    },
-  };
+  const given = planted(foreign, ["trajectories", 0, "steps", 4, "compaction"], {});
   expect(onePass(given, "empty compaction").paths).toEqual([]);
   await inScratch("empty-compaction", async (root) => {
     const files = await write(given, PROFILE, { home: root, workspace: WORKSPACE });
@@ -1065,12 +1006,12 @@ function withPartRecord(part: ContentPart, edit: (record: JsonObject) => JsonObj
 }
 
 function rowBacked(part: ContentPart): ContentPart {
-  return withPartRecord(part, ({ inline: _inline, ...record }) => ({ ...record, ...ROW_IDENTITY }));
+  return withPartRecord(part, (record) => ({ ...omit(record, ["inline"]), ...ROW_IDENTITY }));
 }
 
 // The inline call left unfinished in the state given, its answer and arguments gone with it.
 function unfinished(action: Action, state: JsonObject): Action {
-  const { output: _output, end_time: _end, arguments: _arguments, ...rest } = action;
+  const rest = omit(action, ["output", "end_time", "arguments"]);
   const payload = action.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
   const record = isJsonObject(payload.record) ? payload.record : {};
 
@@ -1237,9 +1178,12 @@ test("an unedited step mixing one row part with one inline part reads back lossl
         .map((row) => row.type),
     ).toEqual(["text", "tool"]);
     const back = await read(locate(join(root, "target"), files.sessionId));
-    const { extensions: _own, ...exposed } = rootSteps(given)[at] ?? {};
-    const { extensions: _read, ...reread } = rootSteps(back)[at] ?? {};
-    expect(stripNamespace(reread)).toEqual(stripNamespace(exposed));
+    const exposed = rootSteps(given)[at];
+    const reread = rootSteps(back)[at];
+    if (exposed === undefined || reread === undefined) throw new Error("the mixed step is gone");
+    expect(withoutNamespace(omit(reread, ["extensions"]), ["steps", 0])).toEqual(
+      withoutNamespace(omit(exposed, ["extensions"]), ["steps", 0]),
+    );
     // The retained data apart: the message record, its row identity included, comes back with the inline list
     // emptied and the response-bound keys gone, and each part's record less the identity keys that moved comes back as
     // read, the call's state included.
@@ -1279,10 +1223,10 @@ test("a doomed part beside a mixed identity goes alone, and the survivors write 
     const call = await mixedInline(join(root, "call-source"), (step) => ({
       ...step,
       actions: (step.actions ?? []).map((action) => {
-        const { output: _output, end_time: _end, ...rest } = action;
+        const rest = omit(action, ["output", "end_time"]);
 
-        return withPartRecord(rest as unknown as ContentPart, ({ inline: _inline, ...record }) => ({
-          ...record,
+        return withPartRecord(rest as unknown as ContentPart, (record) => ({
+          ...omit(record, ["inline"]),
           ...ROW_IDENTITY,
           ordinal: 1,
         })) as unknown as Action;

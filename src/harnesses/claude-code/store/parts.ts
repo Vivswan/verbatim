@@ -265,7 +265,7 @@ export function partsOfContent(
 
 // A text block's type and text are the part's; the other keys the harness wrote ride along behind them.
 function textBlockOf(text: string, extras: JsonObject | undefined): Block {
-  const { type: _type, text: _text, ...others } = extras ?? {};
+  const others = extras === undefined ? {} : omit(extras, ["type", "text"]);
 
   return { type: "text", text, ...others } as Block;
 }

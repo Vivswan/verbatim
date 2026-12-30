@@ -2,10 +2,15 @@
 // holder edited in place, and the owned-leaf check every file runs over its table.
 import { expect } from "bun:test";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
-import { type FieldKey, fieldPath } from "../../../src/harnesses/contract/paths.ts";
+import { isEmptyObject, omit } from "es-toolkit";
+import { map as mapNodes } from "neotraverse";
+import {
+  type AtifTrajectory,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../src/atif/document/records.ts";
+import { type FieldKey, fieldPath, schemaAt } from "../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
-import type { JsonValue } from "../../../src/shared/json.ts";
+import { isJsonObject, type JsonValue } from "../../../src/shared/json.ts";
 
 /** The keys from a document's trajectory root to a leaf or a holder. */
 export type Keys = readonly FieldKey[];
@@ -105,4 +110,32 @@ export async function expectOwned(
   const read = await roundTrip(document);
   expect(at(read, keys), fieldPath(...keys)).toEqual(expected);
   expect(at(read, keys), fieldPath(...keys)).not.toEqual(plant);
+}
+
+/**
+ * `value` with verbatim's extension namespace removed wherever an ATIF record carries extensions, so what a reader
+ * exposes compares alone; `at` is the value's keys in the document (a step at `["steps", 0]`, the document itself
+ * at none). An emptied map goes, the other namespaces stay as they are, and the JSON a tool owns (an action's
+ * arguments, a part's data) is left whole, an `extensions` key of its own included. The value is a record, a list
+ * of records or the document, never an extensions map itself: that map's holder is where an emptied map goes.
+ */
+export function withoutNamespace<T>(value: T, at: readonly FieldKey[] = []): T {
+  if (schemaAt(at) === "namespaces") {
+    throw new Error(
+      `withoutNamespace takes a record or the document, not the extensions map at ${fieldPath(...at)}`,
+    );
+  }
+
+  return mapNodes(value, (node, inner) => {
+    const kind = schemaAt([...at, ...(node.path as FieldKey[])]);
+    if (kind === "free") {
+      node.update(inner, true);
+      return;
+    }
+    if (kind !== "namespaces" || !isJsonObject(inner)) return;
+
+    const kept = omit(inner, [VERBATIM_EXTENSION_NAMESPACE]);
+    if (isEmptyObject(kept)) node.delete(true);
+    else node.update(kept, true);
+  }) as T;
 }

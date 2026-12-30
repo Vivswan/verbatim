@@ -64,14 +64,6 @@ export function base64ToBlob(text: string): Uint8Array {
   return new Uint8Array(Buffer.from(text, "base64"));
 }
 
-/** The text parts of a step's content, joined. */
-export function textOf(content: readonly ContentPart[] | undefined): string {
-  return (content ?? [])
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join("");
-}
-
 /** The reasoning parts' texts, in order, one text joined by newlines; undefined when there is none. */
 export function reasoningOf(content: readonly ContentPart[] | undefined): string | undefined {
   const texts = (content ?? [])

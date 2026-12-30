@@ -6,6 +6,7 @@
 import { join } from "node:path";
 import type { Action, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
+import { textOf } from "../../../atif/document/util.ts";
 import { isJsonObject, type JsonObject, ownValue } from "../../../shared/json.ts";
 import { TASKS_DIR } from "../harness/records.ts";
 
@@ -102,10 +103,7 @@ function strings(value: unknown): string[] {
 
 // The id a create's result names, or none for a result of another form (a trajectory from elsewhere).
 function reportedId(action: Action): number | undefined {
-  const text = (action.output ?? [])
-    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-    .join("");
-  const digits = CREATED_RESULT.exec(text)?.[1];
+  const digits = CREATED_RESULT.exec(textOf(action.output))?.[1];
 
   return digits === undefined ? undefined : Number(digits);
 }

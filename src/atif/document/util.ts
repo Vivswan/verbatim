@@ -1,6 +1,6 @@
-// Small helpers the ATIF stages share: BOM stripping, the text as bytes, exact JSON parsing, number predicates, and
-// the RFC 3339 clock.
-import { AtifError, type AtifText, type RuleSlug } from "./records.ts";
+// Small helpers the ATIF stages share: BOM stripping, the text as bytes, exact JSON parsing, number predicates, the
+// RFC 3339 clock, and the text of a step's content joined.
+import { AtifError, type AtifText, type ContentPart, type RuleSlug } from "./records.ts";
 
 // RFC 3339 date-time: the spec's Timestamp. The regex is the whole grammar, so Date never guesses a format.
 const RFC3339 =
@@ -262,4 +262,12 @@ export function instantOf(text: string): number | undefined {
   const seconds = parsed.seconds + (parsed.leap ? 1 : 0);
 
   return seconds * 1000 + Number(parsed.fraction.padEnd(3, "0").slice(0, 3));
+}
+
+/** The text parts of a step's content or an action's output, joined; empty where there is none. */
+export function textOf(content: readonly ContentPart[] | undefined): string {
+  return (content ?? [])
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("");
 }

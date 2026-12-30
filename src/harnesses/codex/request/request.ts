@@ -24,6 +24,7 @@ import { type Dirent, readdirSync, readFileSync, realpathSync, statSync } from "
 import { basename, dirname, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { partitionBy, partitionWhen } from "@thi.ng/transducers";
+import { omit } from "es-toolkit";
 import { XMLParser } from "fast-xml-parser";
 import { encode as encodeEntities } from "html-entities";
 import { parse as parseToml, TomlError } from "smol-toml";
@@ -57,7 +58,7 @@ import {
 } from "../../../request/records.ts";
 import { repositoryDirectories, within } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
-import { isJsonObject, parsedObject, withoutKeys } from "../../../shared/json.ts";
+import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import {
   claimedPath,
   type HomePath,
@@ -1360,7 +1361,7 @@ function injectedItem(
   return [
     {
       item: {
-        ...withoutKeys(payload, [PASSTHROUGH_KEY]),
+        ...omit(payload, [PASSTHROUGH_KEY]),
         id: `${MESSAGE_ID}_${v7()}`,
         content: blocks.map((block) => ({ type: "input_text", text: block.text })),
       },
@@ -1596,7 +1597,7 @@ function originatedItems(ids: StepIds, step: Step, items: readonly BuiltItem[]):
   const message = items.findIndex(({ item }) => item.type === "message");
 
   return items.map(({ item }, index) => ({
-    item: withoutKeys(item, [PASSTHROUGH_KEY]) as JsonObject,
+    item: omit(item, [PASSTHROUGH_KEY]) as JsonObject,
     origin: itemOrigin(item, stepId),
     parts: index === message ? blocks : [],
     baseFragment: isBaseFragmentItem(item),
@@ -1631,7 +1632,7 @@ function historyOf(
   }
 
   return items.map((item, index) => ({
-    item: withoutKeys(item, [PASSTHROUGH_KEY]) as JsonObject,
+    item: omit(item, [PASSTHROUGH_KEY]) as JsonObject,
     origin: retained[index]?.origin ?? summary,
     parts: retained[index]?.parts ?? [],
     baseFragment: isBaseFragmentItem(item),

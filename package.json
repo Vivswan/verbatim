@@ -86,6 +86,7 @@
     "json-pointer": "0.6.2",
     "jsonc-parser": "3.3.1",
     "lossless-json": "4.3.4",
+    "neotraverse": "1.0.2",
     "munkres": "2.1.1",
     "package-directory": "8.2.0",
     "protobufjs": "8.8.1",

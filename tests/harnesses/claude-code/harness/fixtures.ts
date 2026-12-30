@@ -7,7 +7,6 @@ import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
@@ -131,24 +130,6 @@ export function filledProfile(placement: Placement, fixed: SlotValues = {}): Pro
   };
 
   return fillProfile(profile(), values, rendererOf(harness));
-}
-
-/** `value` with this plug-in's own extension namespace removed throughout, so what the reader exposes compares alone. */
-export function withoutNamespace<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(withoutNamespace) as T;
-  if (typeof value !== "object" || value === null) return value;
-
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (key === "extensions" && !Array.isArray(item)) {
-      const { [VERBATIM_EXTENSION_NAMESPACE]: _own, ...rest } = item as Record<string, unknown>;
-      if (Object.keys(rest).length > 0) result[key] = rest;
-    } else {
-      result[key] = withoutNamespace(item);
-    }
-  }
-
-  return result as T;
 }
 
 /** Runs `body` with a scratch directory that is removed on every path. */

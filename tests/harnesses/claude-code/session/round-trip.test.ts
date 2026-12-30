@@ -26,6 +26,7 @@ import { unsupportedFields } from "../../../../src/harnesses/claude-code/session
 import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,
@@ -44,14 +45,13 @@ import {
   SEVERAL_BLOCK_SIDECHAIN,
   sidechainPathOf,
   WORKSPACE,
-  withoutNamespace,
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
 import { fixture, refusedFields, withStep } from "../harness/refusal-cases.ts";
 
 function stepsOf(document: AtifTrajectory): Step[] {
-  return withoutNamespace([...(document.trajectories[0]?.steps ?? [])]);
+  return withoutNamespace([...(document.trajectories[0]?.steps ?? [])], ["steps"]);
 }
 
 // A file's rows less the identities the writer mints: a chain row's uuid, its link, and a result's source.
@@ -92,7 +92,7 @@ function reidentified<T>(value: T, id: string): T {
 
 function withMainSteps(
   document: SessionDocument,
-  edit: (steps: readonly Step[]) => Step[],
+  edit: (steps: readonly Step[]) => readonly Step[],
 ): SessionDocument {
   const [main, ...rest] = document.trajectory.trajectories;
   if (main === undefined) throw new Error("no main trajectory");
@@ -126,7 +126,7 @@ test("to(from(s)) writes the session, its sidechain, and the sidechain's meta by
 // exemplar restores it as any profile does; the exemplar is read only where a response has no row of its own.
 test("to(from(s)) under a profile without an assistant exemplar still writes a session whose responses all keep their rows byte for byte", async () => {
   await withScratch(async (home) => {
-    const { assistant: _assistant, ...exemplars } = profile().exemplars;
+    const exemplars = omit(profile().exemplars, ["assistant"]);
     const written = await writeChecked(
       await readSession(FULL_SESSION),
       { ...profile(), exemplars },
@@ -250,7 +250,7 @@ test("a foreign system step with text and no compaction is written as the harnes
     content: [{ type: "text" as const, text: "A note another harness injected." }],
   };
   // No response is left to carry the agent's model, so the document names none.
-  const { model: _model, ...agent } = main.trajectory.agent;
+  const agent = omit(main.trajectory.agent, ["model"]);
   const document = {
     ...foreign,
     trajectory: {
@@ -333,7 +333,7 @@ test("two sidechains with one file name in different folders each write to their
     throw new Error("the fixture lost a trajectory");
 
   // A recorded sidechain without a meta file reads with no parent links, and gets no meta file back.
-  const { parent_action_id: _call, parent_step_id: _step, ...unlinked } = sidechain.trajectory;
+  const unlinked = omit(sidechain.trajectory, ["parent_action_id", "parent_step_id"]);
   const sibling = (folder: string, id: string) =>
     reidentified(
       {
@@ -385,7 +385,7 @@ test("a response with no rows of its own sits ahead of the results that kept the
   if (main === undefined) throw new Error("no main trajectory");
 
   // The step's record carried the shape row, so the header fields it answered for go with it.
-  const { system_instructions: _shape, tools: _tools, ...agent } = main.trajectory.agent;
+  const agent = omit(main.trajectory.agent, ["system_instructions", "tools"]);
   const fresh = withMainSteps(
     {
       ...read,
@@ -394,13 +394,7 @@ test("a response with no rows of its own sits ahead of the results that kept the
         trajectories: [{ ...main, trajectory: { ...main.trajectory, agent } }],
       },
     },
-    (steps) =>
-      steps.map((step, index) => {
-        if (index !== 6) return step;
-
-        const { extensions: _record, ...rest } = step;
-        return rest;
-      }),
+    (steps) => updateIn(steps, [6], (step) => omit(step, ["extensions"])),
   );
   await withScratch(async (home) => {
     const written = await writeChecked(fresh, profile(), { home, workspace: WORKSPACE });
@@ -483,10 +477,9 @@ test("a recorded sidechain path that leaves the session folder, names the folder
 test("a part removed from a read response and an answered call added to it are written from the parts", async () => {
   const read = await readSession(FULL_SESSION);
   const edited = withMainSteps(read, (steps) =>
-    steps.map((step, index) => {
-      if (index !== 6) return step;
-
+    updateIn(steps, [6], (step) => {
       const [, action] = step.content ?? [];
+
       return {
         ...step,
         content: [
@@ -519,21 +512,12 @@ test("a part removed from a read response and an answered call added to it are w
 test("an edited text of a read attachment step is written back into its rendered fragments", async () => {
   const read = await readSession(FULL_SESSION);
   const edited = withMainSteps(read, (steps) =>
-    steps.map((step, index) =>
-      index === 4
-        ? {
-            ...step,
-            content: [
-              {
-                ...(step.content?.[0] as Step["content"] extends readonly (infer P)[] | undefined
-                  ? P
-                  : never),
-                text: "<system-reminder>\nToday's date is 2026-03-05.\n</system-reminder>",
-              },
-            ],
-          }
-        : step,
-    ),
+    updateIn(steps, [4, "content"], (content) => [
+      {
+        ...(content?.[0] as ContentPart),
+        text: "<system-reminder>\nToday's date is 2026-03-05.\n</system-reminder>",
+      },
+    ]),
   );
   await withScratch(async (home) => {
     const written = await writeChecked(edited, profile(), { home, workspace: WORKSPACE });
@@ -653,7 +637,7 @@ test("a response left with no model, its own or its trajectory's, is the unwrita
   const [theirs] = foreign.trajectory.trajectories;
   if (theirs === undefined) throw new Error("no foreign trajectory");
 
-  const { model: _model, ...agent } = theirs.trajectory.agent;
+  const agent = omit(theirs.trajectory.agent, ["model"]);
   const unnamed = {
     ...foreign,
     trajectory: {
@@ -662,7 +646,7 @@ test("a response left with no model, its own or its trajectory's, is the unwrita
         {
           ...theirs,
           trajectory: { ...theirs.trajectory, agent },
-          steps: theirs.steps.map(({ model: _own, ...step }) => step),
+          steps: theirs.steps.map((step) => omit(step, ["model"])),
         },
       ],
     },
@@ -927,12 +911,7 @@ test("cache counts an input count does not cover are refused by their paths on a
     trajectory: {
       ...read.trajectory,
       trajectories: [
-        {
-          ...main,
-          steps: main.steps.map((step, index) =>
-            index === 7 ? { ...step, metrics: { ...step.metrics, input_tokens: 50 } } : step,
-          ),
-        },
+        updateIn(main, ["steps", 7, "metrics"], (metrics) => ({ ...metrics, input_tokens: 50 })),
       ],
     },
   };
@@ -1010,12 +989,7 @@ test.each([
       ...foreign,
       trajectory: {
         ...foreign.trajectory,
-        trajectories: [
-          {
-            ...theirs,
-            steps: theirs.steps.map((step, at) => (at === 1 ? { ...step, metrics } : step)),
-          },
-        ],
+        trajectories: [setIn(theirs, ["steps", 1, "metrics"], metrics)],
       },
     };
     await withScratch(async (home) => {
@@ -1051,9 +1025,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
     ...read,
     trajectory: {
       ...read.trajectory,
-      trajectories: [
-        { ...main, steps: main.steps.map((step, at) => (at === index ? change(step) : step)) },
-      ],
+      trajectories: [updateIn(main, ["steps", index], change)],
     },
   });
   const image = {
@@ -1096,7 +1068,7 @@ test("content added to an unrendered attachment is refused by its path, as is an
     ]);
 
     // The layout the record keeps has no parts to render, so it goes by its path and the row writes unrendered.
-    const bare = edit(4, ({ content: _gone, ...step }) => step);
+    const bare = edit(4, (step) => omit(step, ["content"]));
     const layoutPath = `steps[4].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.entries[0].row.rendered`;
     expect(
       await refusedFields(() => writeSession(bare, profile(), { home, workspace: WORKSPACE })),
@@ -1157,20 +1129,12 @@ test("a result's own structured copy stands while its content is unchanged, and 
     trajectory: {
       ...read.trajectory,
       trajectories: [
-        {
-          ...main,
-          steps: main.steps.map((step, at) =>
-            at === 6
-              ? {
-                  ...step,
-                  actions: (step.actions ?? []).map(({ errored: _flag, ...action }) => ({
-                    ...action,
-                    output: [{ type: "text" as const, text: "ok" }],
-                  })),
-                }
-              : step,
-          ),
-        },
+        updateIn(main, ["steps", 6, "actions"], (actions) =>
+          (actions ?? []).map((action) => ({
+            ...omit(action, ["errored"]),
+            output: [{ type: "text" as const, text: "ok" }],
+          })),
+        ),
       ],
     },
   };
@@ -1198,14 +1162,12 @@ test("the request index survives an edit the composition still answers for and g
   const [main] = read.trajectory.trajectories;
   if (main === undefined) throw new Error("no main trajectory");
 
-  const withSteps = (steps: Step[]) => ({
+  const withSteps = (steps: readonly Step[]) => ({
     ...read,
     trajectory: { ...read.trajectory, trajectories: [{ ...main, steps }] },
   });
   const retitled = (index: number, text: string) =>
-    main.steps.map((step, at) =>
-      at === index ? { ...step, content: [{ type: "text" as const, text }] } : step,
-    );
+    setIn(main.steps, [index, "content"], [{ type: "text" as const, text }]);
   const requestsIn = async (path: string) =>
     (await rowsOf<{ type: string; id?: string; requestRef?: string }>(path)).filter(
       (row) => row.type === "api-request" || row.requestRef !== undefined,
@@ -1280,12 +1242,7 @@ test("an attachment the harness rendered as blocks keeps a block that is not tex
       trajectory: {
         ...read.trajectory,
         trajectories: [
-          {
-            ...main,
-            steps: main.steps.map((step, at) =>
-              at === 3 ? { ...step, content: [...(step.content ?? []), part] } : step,
-            ),
-          },
+          updateIn(main, ["steps", 3, "content"], (content) => [...(content ?? []), part]),
         ],
       },
     };
@@ -1315,10 +1272,7 @@ test("a two-call response rendered anew keeps each recorded row's own fields wit
     ...read,
     trajectory: {
       ...read.trajectory,
-      trajectories: [
-        main,
-        { ...side, steps: side.steps.map((step, at) => (at === 3 ? change(step) : step)) },
-      ],
+      trajectories: [main, updateIn(side, ["steps", 3], change)],
     },
   });
   interface SideRow {
@@ -1413,17 +1367,10 @@ test("a new block of a recorded response takes the response's fields only: a fie
         ...read.trajectory,
         trajectories: [
           main,
-          {
-            ...side,
-            steps: side.steps.map((step, at) =>
-              at === 3
-                ? {
-                    ...step,
-                    content: [...(step.content ?? []), { type: "text" as const, text: "Both." }],
-                  }
-                : step,
-            ),
-          },
+          updateIn(side, ["steps", 3, "content"], (content) => [
+            ...(content ?? []),
+            { type: "text" as const, text: "Both." },
+          ]),
         ],
       },
     };
@@ -1473,7 +1420,7 @@ test("a response's rows restore byte for byte, each with its own time, in every 
     throw new Error("no two-call response followed by a closing one");
   }
 
-  const { toolInputStreamMs: _measured, ...untimed } = one;
+  const untimed = omit(one, ["toolInputStreamMs"]);
   const response: ChainRow[] = [
     {
       ...untimed,

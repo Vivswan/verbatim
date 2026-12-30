@@ -43,6 +43,12 @@ test("mapStrings hands each string leaf with its keys in walk order, keeps the s
   expect(stringLeaves(VALUE)).toEqual(["x", "y", "p", ""]);
   expect(mapStrings("bare", (text) => `${text}!`)).toBe("bare!");
   expect(stringLeaves(7)).toEqual([]);
+  // A kept literal is a leaf the walk hands back by reference, so its raw JSON still renders as the number.
+  const literal = JSON.rawJSON("9007199254740993");
+  if (!isNumberLiteral(literal)) throw new Error("a JSON number is a literal");
+  const kept = mapStrings({ n: literal }, (text) => `${text}!`);
+  expect(isJsonObject(kept) ? kept.n : undefined).toBe(literal);
+  expect(stringLeaves({ n: literal })).toEqual([]);
 });
 
 // Each spelling with what the reader makes of it: kept as written, or the plain number as JSON.stringify spells it.

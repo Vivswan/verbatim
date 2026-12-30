@@ -4,11 +4,13 @@
 // row. Every case asserts the typed refusal, the one-pass contract, and that the document less the refused paths
 // writes and reads back as the rule claims (refusal-cases.ts); the other classes are refusals.test.ts.
 import { expect, test } from "bun:test";
+import { omit } from "es-toolkit";
 import type { Step, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
 import { CHAIN_KINDS } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
   profile,
@@ -16,7 +18,6 @@ import {
   SESSION_ID,
   sidechainPathOf,
   WORKSPACE,
-  withoutNamespace,
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
@@ -40,7 +41,6 @@ import {
   wholeRecord,
   withAction,
   withHeader,
-  without,
   withRecord,
   withRow,
   withStep,
@@ -66,10 +66,10 @@ const THIRD_ID = "aaaa000000000003";
 // without the first's rows it has neither.
 function sidechainAgain(document: SessionDocument, fresh: boolean): TrajectoryWithSteps {
   const side = document.trajectory.trajectories[1] as TrajectoryWithSteps;
-  const { extensions: _record, ...header } = side.trajectory;
-  const { system_instructions: _shape, tools: _tools, ...agent } = header.agent;
+  const header = omit(side.trajectory, ["extensions"]);
+  const agent = omit(header.agent, ["system_instructions", "tools"]);
   const again = { ...side, trajectory_id: SECOND_ID, trajectory: header };
-  const copy = fresh ? withoutNamespace(again) : again;
+  const copy = fresh ? withoutNamespace(again, ["trajectories", 0]) : again;
 
   return {
     ...copy,
@@ -153,7 +153,7 @@ const IDENTITY_CASES: Case[] = [
       [7, 13].reduce(
         (edited, index) =>
           withStep(edited, index, (step) => ({
-            ...withoutNamespace(step),
+            ...withoutNamespace(step, ["steps", 0]),
             metrics: { ...step.metrics, response_id: "msg_same" },
           })),
         document,
@@ -427,7 +427,7 @@ const IDENTITY_CASES: Case[] = [
     name: "a fresh sidechain under the session's id, beside a session agent model other than its last response's",
     edit: (document) => {
       const fresh = freshSidechain(document, SESSION_ID);
-      const { model: _model, ...agent } = fresh.trajectory.agent;
+      const agent = omit(fresh.trajectory.agent, ["model"]);
 
       return withTrajectories(
         withHeader(document, (header) => ({
@@ -630,7 +630,7 @@ test("a record whose rows carry another session id is written under the session'
 // restored row the sidechain's id, as it gives every row the session's id and cwd.
 test("a sidechain whose retained rows lack its id is written with it on every row", async () => {
   const given = withTrajectory(fixture(), 1, (side) =>
-    withRows(side, (row) => without(row, "agentId")),
+    withRows(side, (row) => omit(row, ["agentId"])),
   );
   await withScratch(async (home) => {
     const written = await writeChecked(given, profile(), { home, workspace: WORKSPACE });

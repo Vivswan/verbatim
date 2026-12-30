@@ -11,6 +11,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import { blockOfPart, partsOfContent } from "../../../../src/harnesses/claude-code/store/parts.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
+import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
   FULL_SESSION,
@@ -18,7 +19,6 @@ import {
   SESSION_ID,
   SEVERAL_BLOCK_SESSION,
   WORKSPACE,
-  withoutNamespace,
   withScratch,
 } from "../harness/fixtures.ts";
 

@@ -15,7 +15,7 @@ import {
 } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import { parseTimestamp } from "../../../atif/document/util.ts";
+import { parseTimestamp, textOf } from "../../../atif/document/util.ts";
 import { localDate } from "../../../profile/measure/slots.ts";
 import {
   ISO_TIMESTAMP,
@@ -66,7 +66,7 @@ import {
   resultRecordOf,
   writesResultStep,
 } from "../session/retained.ts";
-import { textOf, tokensOf } from "../session/util.ts";
+import { tokensOf } from "../session/util.ts";
 import { conversationIdOf } from "../session/write.ts";
 import {
   HOME_PATHS,

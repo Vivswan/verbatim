@@ -5,10 +5,11 @@
 import { expect } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { setInUnsafe } from "@thi.ng/paths";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import type {
   Action,
   AtifTrajectory,
+  ContentPart,
   Step,
   TrajectoryWithSteps,
 } from "../../../../src/atif/document/records.ts";
@@ -25,15 +26,9 @@ import {
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { edited, withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
-import {
-  FULL_SESSION,
-  profile,
-  WORKSPACE,
-  withoutNamespace,
-  withScratch,
-  writeChecked,
-} from "./fixtures.ts";
+import { FULL_SESSION, profile, WORKSPACE, withScratch, writeChecked } from "./fixtures.ts";
 
 export const NS = VERBATIM_EXTENSION_NAMESPACE;
 /** The version the fixture session's chain rows are stamped with, the rows the reader consults for the version it hands back as the harness's. */
@@ -108,15 +103,7 @@ export function withTrajectory(
   index: number,
   change: Edit<TrajectoryWithSteps>,
 ): SessionDocument {
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: document.trajectory.trajectories.map((trajectory, at) =>
-        at === index ? change(trajectory) : trajectory,
-      ),
-    },
-  };
+  return edited(document, ["trajectories", index], change);
 }
 
 export function withStep(
@@ -125,10 +112,7 @@ export function withStep(
   change: Edit<Step>,
   trajectory = 0,
 ): SessionDocument {
-  return withTrajectory(document, trajectory, (entry) => ({
-    ...entry,
-    steps: entry.steps.map((step, at) => (at === index ? change(step) : step)),
-  }));
+  return edited(document, ["trajectories", trajectory, "steps", index], change);
 }
 
 export function withHeader(
@@ -136,17 +120,15 @@ export function withHeader(
   change: Edit<Header>,
   trajectory = 0,
 ): SessionDocument {
-  return withTrajectory(document, trajectory, (entry) => ({
-    ...entry,
-    trajectory: change(entry.trajectory),
-  }));
+  return edited(document, ["trajectories", trajectory, "trajectory"], change);
 }
 
 export function withAction(step: Step, index: number, change: Edit<Action>): Step {
-  return {
-    ...step,
-    actions: (step.actions ?? []).map((action, at) => (at === index ? change(action) : action)),
-  };
+  return updateInUnsafe(step, ["actions", index], change) as Step;
+}
+
+export function withPart(step: Step, index: number, change: Edit<ContentPart>): Step {
+  return updateInUnsafe(step, ["content", index], change) as Step;
 }
 
 export function stepOf(
@@ -253,17 +235,8 @@ export function withRecord<T extends Extended>(owner: T, record: unknown): T {
   return setInUnsafe(owner, ["extensions", NS, "record"], record) as T;
 }
 
-export function without<T extends object>(object: T, key: keyof T): Omit<T, keyof T> {
-  const { [key]: _gone, ...rest } = object;
-
-  return rest;
-}
-
 export function withEntry(record: JsonObject, change: Edit<JsonObject>, index = 0): JsonObject {
-  return {
-    ...record,
-    entries: entriesOf(record).map((entry, at) => (at === index ? change(entry) : entry)),
-  };
+  return updateInUnsafe(record, ["entries", index], change) as JsonObject;
 }
 
 export function withRow(record: JsonObject, change: Edit<JsonObject>, index = 0): JsonObject {
@@ -313,8 +286,8 @@ export async function expectRefused({ name, edit, refused, same, back }: Case): 
     });
     const read = (await readSession(written.paths[0] ?? "")).trajectory;
     if (same !== undefined) {
-      expect(withoutNamespace(stepOf(read, same)), name).toEqual(
-        withoutNamespace(withOwn(stepOf(reduced, same), stepOf(read, same))),
+      expect(withoutNamespace(stepOf(read, same), ["steps", 0]), name).toEqual(
+        withoutNamespace(withOwn(stepOf(reduced, same), stepOf(read, same)), ["steps", 0]),
       );
       expect(recordHolders(stepOf(read, same)), `${name}: retained records on read back`).toEqual(
         expect.arrayContaining(recordHolders(stepOf(reduced, same))),

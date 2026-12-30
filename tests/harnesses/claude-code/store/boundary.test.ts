@@ -6,6 +6,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { omit } from "es-toolkit";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
@@ -36,7 +37,7 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { without, withStep, withTrajectory } from "../harness/refusal-cases.ts";
+import { withStep, withTrajectory } from "../harness/refusal-cases.ts";
 
 const OTHER_ID = "33333333-3333-4333-8333-333333333333";
 
@@ -740,11 +741,7 @@ test("an untimed notice placed back after a rendered response takes the time of 
     }),
   ];
   await withSession(lines, async (path) => {
-    const untimed = withStep(
-      await readSession(path),
-      2,
-      (step) => without(step, "start_time") as Step,
-    );
+    const untimed = withStep(await readSession(path), 2, (step) => omit(step, ["start_time"]));
     const edited = withStep(untimed, 1, (step) => ({
       ...step,
       content: [...(step.content ?? []), APPENDED],

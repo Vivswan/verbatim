@@ -5,6 +5,8 @@
 // reader's shape is retained-records.test.ts.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type {
   Action,
@@ -26,13 +28,13 @@ import {
   type SessionDocument,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { withoutNamespace } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   AGENT_ID,
   profile,
   SESSION_ID,
   WORKSPACE,
-  withoutNamespace,
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
@@ -60,7 +62,7 @@ import {
   withAction,
   withEntry,
   withHeader,
-  without,
+  withPart,
   withRecord,
   withRow,
   withStep,
@@ -150,12 +152,9 @@ function withPartExtras(
   index: number,
   extras: JsonObject,
 ): SessionDocument {
-  return withStep(document, step, (target) => ({
-    ...target,
-    content: (target.content ?? []).map((part, at) =>
-      at === index ? { ...part, extensions: { [NS]: { extras } } } : part,
-    ),
-  }));
+  return withStep(document, step, (target) =>
+    withPart(target, index, (part) => ({ ...part, extensions: { [NS]: { extras } } })),
+  );
 }
 
 // A step's attachment record keeping `fragments` as its layout, and the step holding `content` in its place.
@@ -239,14 +238,12 @@ const RECORD_RULE_CASES: Case[] = [
   {
     name: "a mark with a key of its own",
     edit: (document) =>
-      withStep(document, 15, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 0
-            ? { ...part, extensions: { [NS]: { injected: { kind: "meta", extra: 1 } } } }
-            : part,
-        ),
-      })),
+      withStep(document, 15, (step) =>
+        withPart(step, 0, (part) => ({
+          ...part,
+          extensions: { [NS]: { injected: { kind: "meta", extra: 1 } } },
+        })),
+      ),
     refused: [
       {
         path: "steps[15].content[0].extensions",
@@ -258,12 +255,9 @@ const RECORD_RULE_CASES: Case[] = [
   {
     name: "a part payload whose extras are no object",
     edit: (document) =>
-      withStep(document, 7, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 1 ? { ...part, extensions: { [NS]: { extras: "none" } } } : part,
-        ),
-      })),
+      withStep(document, 7, (step) =>
+        withPart(step, 1, (part) => ({ ...part, extensions: { [NS]: { extras: "none" } } })),
+      ),
     refused: [
       {
         path: "steps[7].content[1].extensions",
@@ -343,9 +337,9 @@ function withSplitSummary(
 ): SessionDocument {
   return withTrajectory(document, 0, (main) => {
     const step = main.steps[14] as Step;
-    const { summary: _summary, ...compaction } = step.compaction ?? {};
+    const compaction = step.compaction === undefined ? {} : omit(step.compaction, ["summary"]);
     const summary = {
-      ...without(withoutNamespace(step), "compaction"),
+      ...omit(withoutNamespace(step, ["steps", 0]), ["compaction"]),
       content: [
         {
           type: "text",
@@ -361,7 +355,7 @@ function withSplitSummary(
       ...main,
       steps: [
         ...main.steps.slice(0, 14),
-        { ...withoutNamespace(step), compaction } as Step,
+        { ...withoutNamespace(step, ["steps", 0]), compaction } as Step,
         ...middle,
         summary,
         ...rest,
@@ -388,7 +382,7 @@ const CARRIED_CASES: Case[] = [
     name: "a fresh one-block response whose end is not its start",
     edit: (document) =>
       withStep(document, 13, (step) => ({
-        ...withoutNamespace(step),
+        ...withoutNamespace(step, ["steps", 0]),
         end_time: "2026-03-04T09:00:07.500Z",
       })),
     refused: [
@@ -748,7 +742,7 @@ const CARRIED_CASES: Case[] = [
     edit: (document) =>
       withSplitSummary(document, (main) => [
         {
-          ...withoutNamespace(main.steps[7] as Step),
+          ...withoutNamespace(main.steps[7] as Step, ["steps", 0]),
           content: [{ type: "reasoning", reasoning: { signature: "c2lnbmF0dXJl" } }],
           metrics: { ...main.steps[7]?.metrics, response_id: "msg_blockless" },
         },
@@ -961,9 +955,7 @@ const CARRIED_CASES: Case[] = [
   {
     name: "a call without an output, its result record retained",
     edit: (document) =>
-      withStep(document, 11, (step) =>
-        withAction(step, 0, ({ output: _output, ...action }) => action as Action),
-      ),
+      withStep(document, 11, (step) => withAction(step, 0, (action) => omit(action, ["output"]))),
     refused: [
       wholeRecord("steps[11].actions[0]", UNWRITTEN_RECORD),
       { path: "steps[11].actions[0].errored", why: UNANSWERED },
@@ -1033,12 +1025,9 @@ const CARRIED_CASES: Case[] = [
   {
     name: "a key of its own under verbatim's namespace on a part, beside its extras",
     edit: (document) =>
-      withStep(document, 7, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 1 ? withNamespaceKey(part, "extra", 1) : part,
-        ),
-      })),
+      withStep(document, 7, (step) =>
+        withPart(step, 1, (part) => withNamespaceKey(part, "extra", 1)),
+      ),
     refused: [{ path: `steps[7].content[1].extensions["${NS}"].extra`, why: NAMESPACE_KEY }],
     same: [0, 7],
   },
@@ -1069,14 +1058,12 @@ const CARRIED_CASES: Case[] = [
   {
     name: "extras naming the text of a text part",
     edit: (document) =>
-      withStep(document, 7, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 1
-            ? { ...part, extensions: { [NS]: { extras: { type: "text", text: "gone" } } } }
-            : part,
-        ),
-      })),
+      withStep(document, 7, (step) =>
+        withPart(step, 1, (part) => ({
+          ...part,
+          extensions: { [NS]: { extras: { type: "text", text: "gone" } } },
+        })),
+      ),
     refused: [{ path: `steps[7].content[1].extensions["${NS}"].extras.text`, why: BUILT_KEY }],
     same: [0, 7],
   },
@@ -1085,7 +1072,10 @@ const CARRIED_CASES: Case[] = [
   {
     name: "an empty payload under verbatim's namespace on a step",
     edit: (document) =>
-      withStep(document, 8, (step) => ({ ...withoutNamespace(step), extensions: { [NS]: {} } })),
+      withStep(document, 8, (step) => ({
+        ...withoutNamespace(step, ["steps", 0]),
+        extensions: { [NS]: {} },
+      })),
     refused: [{ path: "steps[8].extensions", why: emptyNamespace() }],
     same: [0, 8],
     back: (_reduced, back) => {
@@ -1097,7 +1087,7 @@ const CARRIED_CASES: Case[] = [
     edit: (document) =>
       withStep(document, 6, (step) =>
         withAction(step, 0, (action) => ({
-          ...withoutNamespace(action),
+          ...withoutNamespace(action, ["steps", 0, "actions", 0]),
           extensions: { [NS]: {} },
         })),
       ),
@@ -1112,7 +1102,10 @@ const CARRIED_CASES: Case[] = [
     edit: (document) =>
       withHeader(
         document,
-        (header) => ({ ...withoutNamespace(header), extensions: { [NS]: {} } }),
+        (header) => ({
+          ...withoutNamespace(header, ["trajectories", 0, "trajectory"]),
+          extensions: { [NS]: {} },
+        }),
         1,
       ),
     refused: [{ path: "trajectories[1].extensions", why: emptyNamespace() }],
@@ -1124,12 +1117,9 @@ const CARRIED_CASES: Case[] = [
   {
     name: "an empty payload under verbatim's namespace on a part",
     edit: (document) =>
-      withStep(document, 7, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 1 ? { ...part, extensions: { [NS]: {} } } : part,
-        ),
-      })),
+      withStep(document, 7, (step) =>
+        withPart(step, 1, (part) => ({ ...part, extensions: { [NS]: {} } })),
+      ),
     refused: [{ path: "steps[7].content[1].extensions", why: emptyNamespace() }],
     same: [0, 7],
     // The record restores the row, so the block's extras come back as the reader's own.
@@ -1211,12 +1201,12 @@ const CARRIED_CASES: Case[] = [
   {
     name: "a mark on a person's text",
     edit: (document) =>
-      withStep(document, 8, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 0 ? { ...part, extensions: { [NS]: { injected: { kind: "meta" } } } } : part,
-        ),
-      })),
+      withStep(document, 8, (step) =>
+        withPart(step, 0, (part) => ({
+          ...part,
+          extensions: { [NS]: { injected: { kind: "meta" } } },
+        })),
+      ),
     refused: [
       {
         path: "steps[8].content[0].extensions",
@@ -1228,12 +1218,9 @@ const CARRIED_CASES: Case[] = [
   {
     name: "a mark on a response's text",
     edit: (document) =>
-      withStep(document, 13, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 0 ? withNamespaceKey(part, "injected", { kind: "meta" }) : part,
-        ),
-      })),
+      withStep(document, 13, (step) =>
+        withPart(step, 0, (part) => withNamespaceKey(part, "injected", { kind: "meta" })),
+      ),
     refused: [{ path: `steps[13].content[0].extensions["${NS}"].injected`, why: MARK_NOT_CARRIED }],
     same: [0, 13],
   },
@@ -1241,12 +1228,12 @@ const CARRIED_CASES: Case[] = [
     name: "a mark on a result's text",
     edit: (document) =>
       withStep(document, 11, (step) =>
-        withAction(step, 0, (action) => ({
-          ...action,
-          output: (action.output ?? []).map((part, index) =>
-            index === 0 ? { ...part, extensions: { [NS]: { injected: { kind: "meta" } } } } : part,
-          ),
-        })),
+        withAction(step, 0, (action) =>
+          updateInUnsafe(action, ["output", 0], (part: ContentPart) => ({
+            ...part,
+            extensions: { [NS]: { injected: { kind: "meta" } } },
+          })),
+        ),
       ),
     refused: [
       {
@@ -1259,12 +1246,12 @@ const CARRIED_CASES: Case[] = [
   {
     name: "a mark of an unknown kind on the harness's text",
     edit: (document) =>
-      withStep(document, 15, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 0 ? { ...part, extensions: { [NS]: { injected: { kind: "nope" } } } } : part,
-        ),
-      })),
+      withStep(document, 15, (step) =>
+        withPart(step, 0, (part) => ({
+          ...part,
+          extensions: { [NS]: { injected: { kind: "nope" } } },
+        })),
+      ),
     refused: [
       {
         path: "steps[15].content[0].extensions",
@@ -1309,12 +1296,9 @@ const CARRIED_CASES: Case[] = [
   {
     name: "extras on the text of an attachment rendered as a string",
     edit: (document) =>
-      withStep(document, 1, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 0 ? withNamespaceKey(part, "extras", { foo: 1 }) : part,
-        ),
-      })),
+      withStep(document, 1, (step) =>
+        withPart(step, 0, (part) => withNamespaceKey(part, "extras", { foo: 1 })),
+      ),
     refused: [{ path: `steps[1].content[0].extensions["${NS}"].extras`, why: STRING_FRAGMENT }],
     same: [0, 1],
   },
@@ -1373,7 +1357,7 @@ const CARRIED_CASES: Case[] = [
     edit: (document) =>
       withStep(document, 3, (step) => ({
         ...step,
-        content: (step.content ?? []).map(({ extensions: _gone, ...part }) => part as ContentPart),
+        content: (step.content ?? []).map((part) => omit(part, ["extensions"]) as ContentPart),
       })),
     refused: [
       { path: "steps[3].content", why: `${NOTHING_LEFT}; [0]: ${BLOCK_TEXT_EXTRAS}` },
@@ -1512,17 +1496,12 @@ const CARRIED_CASES: Case[] = [
   {
     name: "a key of its own beside valid extras on a part",
     edit: (document) =>
-      withStep(document, 8, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 0
-            ? {
-                ...part,
-                extensions: { [NS]: { extras: { type: "text", citations: [1] }, other: 1 } },
-              }
-            : part,
-        ),
-      })),
+      withStep(document, 8, (step) =>
+        withPart(step, 0, (part) => ({
+          ...part,
+          extensions: { [NS]: { extras: { type: "text", citations: [1] }, other: 1 } },
+        })),
+      ),
     refused: [{ path: `steps[8].content[0].extensions["${NS}"].other`, why: NAMESPACE_KEY }],
     same: [0, 8],
   },
@@ -1530,12 +1509,12 @@ const CARRIED_CASES: Case[] = [
   {
     name: "a key of its own beside malformed extras on a part",
     edit: (document) =>
-      withStep(document, 8, (step) => ({
-        ...step,
-        content: (step.content ?? []).map((part, index) =>
-          index === 0 ? { ...part, extensions: { [NS]: { extras: "bad", unknownKey: 1 } } } : part,
-        ),
-      })),
+      withStep(document, 8, (step) =>
+        withPart(step, 0, (part) => ({
+          ...part,
+          extensions: { [NS]: { extras: "bad", unknownKey: 1 } },
+        })),
+      ),
     refused: [
       {
         path: "steps[8].content[0].extensions",
@@ -1567,10 +1546,10 @@ const CARRIED_CASES: Case[] = [
   {
     name: "an end on an answered response whose start and result time are both unknown",
     edit: (document) =>
-      withStep(document, 6, ({ start_time: _start, ...step }) => ({
-        ...step,
+      withStep(document, 6, (step) => ({
+        ...omit(step, ["start_time"]),
         end_time: "2026-03-04T09:59:59.000Z",
-        actions: (step.actions ?? []).map(({ end_time: _end, ...action }) => action),
+        actions: (step.actions ?? []).map((action) => omit(action, ["end_time"])),
       })),
     refused: [{ path: "steps[6].end_time", why: RESULT_END }],
     back: (_reduced, back) => {
@@ -1586,9 +1565,9 @@ const CARRIED_CASES: Case[] = [
     name: "a recorded compaction without its summary, its summary entry retained",
     edit: (document) =>
       withStep(document, 14, (step) => {
-        const { summary: _gone, ...compaction } = step.compaction ?? {};
+        const compaction = step.compaction === undefined ? {} : omit(step.compaction, ["summary"]);
 
-        return { ...step, compaction: compaction as Step["compaction"] };
+        return { ...step, compaction };
       }),
     refused: [{ path: `${recordPath("steps[14]")}.entries[1]`, why: SUMMARY_ROW_UNWRITTEN }],
     same: [0, 14],
@@ -1599,10 +1578,10 @@ const CARRIED_CASES: Case[] = [
     // Step 8's user row, which the file writes first.
     edit: (document) =>
       withStep(document, 14, (step) => {
-        const { summary: _gone, ...compaction } = step.compaction ?? {};
+        const compaction = step.compaction === undefined ? {} : omit(step.compaction, ["summary"]);
 
         return withRecord(
-          { ...step, compaction: compaction as Step["compaction"] },
+          { ...step, compaction },
           withRow(recordOf(step), (row) => ({
             ...row,
             uuid: "00000000-0000-4000-8000-000000000011",
@@ -1788,12 +1767,9 @@ const CARRIED_CASES: Case[] = [
     ([what, extras, why]): Case => ({
       name: `extras ${what}, on the text of an attachment rendered as a string`,
       edit: (document) =>
-        withStep(document, 1, (step) => ({
-          ...step,
-          content: (step.content ?? []).map((part, index) =>
-            index === 0 ? withNamespaceKey(part, "extras", extras) : part,
-          ),
-        })),
+        withStep(document, 1, (step) =>
+          withPart(step, 0, (part) => withNamespaceKey(part, "extras", extras)),
+        ),
       refused: [
         why === undefined
           ? {
@@ -1809,11 +1785,7 @@ const CARRIED_CASES: Case[] = [
   {
     name: "a sidechain record's meta with no parent call",
     edit: (document) =>
-      withHeader(
-        document,
-        ({ parent_action_id: _call, parent_step_id: _step, ...header }) => header,
-        1,
-      ),
+      withHeader(document, (header) => omit(header, ["parent_action_id", "parent_step_id"]), 1),
     refused: [{ path: `${recordPath("trajectories[1]")}.meta`, why: META_UNLINKED }],
     back: expectIds([SESSION_ID, AGENT_ID]),
   },
@@ -1879,7 +1851,7 @@ const ENCODING_CASES: Case[] = [
     name: "a negative zero in a fresh response's counts, which the row writes both of or neither",
     edit: (document) =>
       withStep(document, 13, (step) => ({
-        ...withoutNamespace(step),
+        ...withoutNamespace(step, ["steps", 0]),
         metrics: { ...step.metrics, output_tokens: -0 },
       })),
     refused: [
@@ -2182,7 +2154,7 @@ test("a response whose first result lost its record keeps its end, which the rec
   const given = withStep(
     fixture(),
     3,
-    (step) => withAction(step, 0, (action) => without(action, "extensions") as Action),
+    (step) => withAction(step, 0, (action) => omit(action, ["extensions"])),
     1,
   );
   await withScratch(async (home) => {

@@ -7,6 +7,7 @@
 // spec's values are pinned by hand in tests/harnesses/contract/records.test.ts, which is where a wrong header
 // choice would show.
 import { isDeepStrictEqual } from "node:util";
+import { omit } from "es-toolkit";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
@@ -24,7 +25,6 @@ import {
   SESSION_STORE_FIELDS,
   storeSession,
 } from "../../../src/harnesses/contract/records.ts";
-import { withoutKeys } from "../../../src/shared/json.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 
 const FILLED = [...OWN_HEADER, ...DERIVED_HEADER];
@@ -38,12 +38,12 @@ function derivedFile(document: AtifTrajectory): AtifTrajectory {
     ...document,
     sessions: document.sessions.map((record) => ({
       ...record,
-      session: withoutKeys(record.session, SESSION_DERIVED),
+      session: omit(record.session, SESSION_DERIVED),
     })),
     trajectories: document.trajectories.map((entry) => ({
       ...entry,
       session_id: root.session_id,
-      trajectory: withoutKeys(entry.trajectory, FILLED),
+      trajectory: omit(entry.trajectory, FILLED),
     })),
   });
 }

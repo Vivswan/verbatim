@@ -9,7 +9,10 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempDisposableSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { omit } from "es-toolkit";
 import {
+  type Action,
+  type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
@@ -23,6 +26,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { edited, withoutNamespace } from "../../census/record-contract.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
@@ -40,7 +44,6 @@ import {
   type SchemaFixture,
   seedMessage,
   stepWithId,
-  stripNamespace,
   TABLES,
   tableRows,
   toolRecord,
@@ -145,7 +148,7 @@ test("a document written to an ATIF file and parsed back, the derived fields the
       workspace: WORKSPACE,
     });
     const back = await read(locate(home, files.sessionId));
-    expect(stripNamespace(back.trajectory)).toEqual(stripNamespace(document));
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(document));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -163,8 +166,8 @@ test("from(to(x)) is x plus verbatim's namespace, and the session title the harn
 
     // The session record's declared start equals the file's derivation, so the writer passes it, and the reader
     // leaves it to the file: the record comes back with the title the row got and nothing else.
-    const { start_time: _start, ...declared } = session.session;
-    expect(stripNamespace(back.trajectory)).toEqual({
+    const declared = omit(session.session, ["start_time"]);
+    expect(withoutNamespace(back.trajectory)).toEqual({
       ...FRESH_TRAJECTORY,
       sessions: [{ ...session, session: { ...declared, title: SESSION_TITLE } }],
       trajectories: [{ ...entry, trajectory: { ...entry.trajectory, title: SESSION_TITLE } }],
@@ -194,26 +197,16 @@ test("from(to(x)) is x plus verbatim's namespace, and the session title the harn
 test("a failed call keeps the text it produced beside its error", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-failed-output-"));
   try {
-    const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
-    const edited = steps.map((step, index) =>
-      index === 1
-        ? {
-            ...step,
-            actions: (step.actions ?? []).map((action) => ({
-              ...action,
-              errored: true,
-              error: { code: "tool.execution", message: "exit 1" },
-            })),
-          }
-        : step,
+    const document = edited(
+      FRESH,
+      ["trajectories", 0, "steps", 1, "actions"],
+      (actions: readonly Action[] | undefined) =>
+        (actions ?? []).map((action) => ({
+          ...action,
+          errored: true,
+          error: { code: "tool.execution", message: "exit 1" },
+        })),
     );
-    const document: SessionDocument = {
-      blobs: FRESH.blobs,
-      trajectory: {
-        ...FRESH_TRAJECTORY,
-        trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({ ...entry, steps: edited })),
-      },
-    };
     const files = await write(document, PROFILE, { home, workspace: WORKSPACE });
     const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
       (part) => part.call_id === "call_shell_1",
@@ -240,34 +233,21 @@ test("a failed call keeps the text it produced beside its error", async () => {
 test("a call with neither output nor error is refused with its marker, and one the store read as running is written back running", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-unanswered-"));
   try {
-    const unanswered = (state?: JsonObject): SessionDocument => {
-      const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
-      const edited = steps.map((step, index) =>
-        index === 1
-          ? {
-              ...step,
-              actions: (step.actions ?? []).map(({ output: _output, end_time: _end, ...rest }) =>
-                state === undefined
-                  ? rest
-                  : {
-                      ...rest,
-                      extensions: {
-                        [VERBATIM_EXTENSION_NAMESPACE]: { record: toolRecord(rest, state) },
-                      },
-                    },
-              ),
-            }
-          : step,
-      );
+    const unanswered = (state?: JsonObject): SessionDocument =>
+      edited(
+        FRESH,
+        ["trajectories", 0, "steps", 1, "actions"],
+        (actions: readonly Action[] | undefined) =>
+          (actions ?? []).map((action) => {
+            const rest = omit(action, ["output", "end_time"]);
+            if (state === undefined) return rest;
 
-      return {
-        blobs: FRESH.blobs,
-        trajectory: {
-          ...FRESH_TRAJECTORY,
-          trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({ ...entry, steps: edited })),
-        },
-      };
-    };
+            return {
+              ...rest,
+              extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: toolRecord(rest, state) } },
+            };
+          }),
+      );
     expect(refusedPaths(await refusalOf(unanswered(), home)).toSorted()).toEqual([
       "steps[1].actions",
       "steps[1].content[1]",
@@ -306,35 +286,25 @@ test("a call with neither output nor error is refused with its marker, and one t
 test("a call read while its input streamed is written back streaming with that text, and arguments beside it are refused by their path", async () => {
   const home = mkdtempSync(join(tmpdir(), "verbatim-opencode-rt-streaming-"));
   try {
-    const streaming = (keepArguments: boolean): SessionDocument => {
-      const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
-      const edited = steps.map((step, index) =>
-        index === 1
-          ? {
-              ...step,
-              actions: (step.actions ?? []).map(
-                ({ output: _output, end_time: _end, arguments: given, ...rest }) => ({
-                  ...rest,
-                  ...(keepArguments ? { arguments: given } : {}),
-                  extensions: {
-                    [VERBATIM_EXTENSION_NAMESPACE]: {
-                      record: toolRecord(rest, { status: "streaming", input: '{"comm' }),
-                    },
-                  },
-                }),
-              ),
-            }
-          : step,
-      );
+    const streaming = (keepArguments: boolean): SessionDocument =>
+      edited(
+        FRESH,
+        ["trajectories", 0, "steps", 1, "actions"],
+        (actions: readonly Action[] | undefined) =>
+          (actions ?? []).map((action) => {
+            const rest = omit(action, ["output", "end_time", "arguments"]);
 
-      return {
-        blobs: FRESH.blobs,
-        trajectory: {
-          ...FRESH_TRAJECTORY,
-          trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({ ...entry, steps: edited })),
-        },
-      };
-    };
+            return {
+              ...rest,
+              ...(keepArguments ? { arguments: action.arguments } : {}),
+              extensions: {
+                [VERBATIM_EXTENSION_NAMESPACE]: {
+                  record: toolRecord(rest, { status: "streaming", input: '{"comm' }),
+                },
+              },
+            };
+          }),
+      );
     expect(refusedPaths(await refusalOf(streaming(true), home))).toEqual([
       "steps[1].actions[0].arguments",
     ]);
@@ -367,7 +337,7 @@ test("a row's usage comes back in the shape it had: none for none, a cost withou
   try {
     const rows = fixture<RowsFixture>("session.json");
     const messages = (rows.session_message ?? []).map((row) => {
-      const { tokens: _tokens, cost: _cost, ...rest } = row.data as Record<string, unknown>;
+      const rest = omit(row.data as Record<string, unknown>, ["tokens", "cost"]);
       if (row.id === "msg_example0000000000000000a1") return { ...row, data: rest };
       if (row.id === "msg_example0000000000000000a2")
         return { ...row, data: { ...rest, cost: 0.25 } };
@@ -409,12 +379,7 @@ test("a running compaction row is written back running without usage, its keys i
     const messages = (rows.session_message ?? []).map((row) => {
       if (row.id !== "msg_example0000000000000000c1") return row;
 
-      const {
-        model: _model,
-        tokens: _tokens,
-        cost: _cost,
-        ...rest
-      } = row.data as Record<string, unknown>;
+      const rest = omit(row.data as Record<string, unknown>, ["model", "tokens", "cost"]);
 
       return { ...row, data: { ...rest, status: "running" } };
     });
@@ -438,35 +403,17 @@ test("a running compaction row is written back running without usage, its keys i
     expect(Object.keys(data)).toEqual(["metadata", "time", "status", "reason", "summary"]);
     expect(data.status).toBe("running");
 
-    const queued = {
-      ...document,
-      trajectory: {
-        ...document.trajectory,
-        trajectories: document.trajectory.trajectories.map((entry, index) =>
-          index === 0
-            ? {
-                ...entry,
-                steps: entry.steps.map((step, at) => {
-                  if (at !== compaction) return step;
+    const queued = edited(document, ["trajectories", 0, "steps", compaction], (step: Step) => {
+      const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
+      const record = (payload.record ?? {}) as Record<string, unknown>;
 
-                  const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
-                  const record = (payload.record ?? {}) as Record<string, unknown>;
-
-                  return {
-                    ...step,
-                    extensions: {
-                      [VERBATIM_EXTENSION_NAMESPACE]: {
-                        ...payload,
-                        record: { ...record, status: "queued" },
-                      },
-                    },
-                  };
-                }),
-              }
-            : entry,
-        ),
-      },
-    };
+      return {
+        ...step,
+        extensions: {
+          [VERBATIM_EXTENSION_NAMESPACE]: { ...payload, record: { ...record, status: "queued" } },
+        },
+      };
+    });
     // A state word the record schema lacks takes the record whole, and the map with it (its one namespace).
     expect(refusedPaths(await refusalOf(queued, join(root, "queued")))).toEqual([
       `steps[${compaction}].extensions`,
@@ -490,7 +437,7 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
         const data = dataOf(row);
         switch (row.id) {
           case "msg_example0000000000000000u1": {
-            const { files: _files, ...rest } = data;
+            const rest = omit(data, ["files"]);
 
             return { ...row, data: rest };
           }
@@ -504,12 +451,12 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
             return { ...row, data: { ...data, files } };
           }
           case "msg_example0000000000000000a1": {
-            const { rawFinish: _raw, ...rest } = data;
+            const rest = omit(data, ["rawFinish"]);
 
             return { ...row, data: rest };
           }
           case "msg_example0000000000000000a2": {
-            const { finish: _finish, rawFinish: _raw, ...rest } = data;
+            const rest = omit(data, ["finish", "rawFinish"]);
             const { cost, tokens, ...before } = rest;
 
             return { ...row, data: { ...before, rawFinish: "provider-stop", cost, tokens } };
@@ -517,7 +464,7 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
           case "msg_example0000000000000000c0":
             return { ...row, data: { metadata: { origin: "manual" }, ...data } };
           case "msg_example0000000000000000c1": {
-            const { model: _model, ...rest } = data;
+            const rest = omit(data, ["model"]);
 
             return { ...row, data: rest };
           }
@@ -531,7 +478,7 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
           return { ...row, data: { ...data, native: { signature: "abc" } } };
         }
         if (row.call_id === "call_read_1") {
-          const { executed: _executed, ...rest } = data;
+          const rest = omit(data, ["executed"]);
 
           return { ...row, data: rest };
         }

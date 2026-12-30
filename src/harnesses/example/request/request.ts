@@ -10,10 +10,10 @@ import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.
 import type {
   Action,
   AtifTrajectory,
-  ContentPart,
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
+import { textOf } from "../../../atif/document/util.ts";
 import { spanNamer } from "../../../profile/measure/unstable.ts";
 import type { Profile, SlotValues } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
@@ -54,13 +54,6 @@ function userMessage(text: string, what: string, origin: Origin): Message {
   if (text === "") throw new Error(`${what} has no text`);
 
   return { role: "user", parts: [{ type: "text", text }], origin };
-}
-
-function textOf(parts: readonly ContentPart[] | undefined): string {
-  return (parts ?? [])
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join("");
 }
 
 function resultOf(action: Action): ToolResultPart {

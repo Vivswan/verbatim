@@ -6,6 +6,8 @@
 import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type {
   CompactionExtension,
@@ -25,7 +27,7 @@ import {
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
-import { type JsonObject, withoutKeys } from "../../../../src/shared/json.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
 import { without } from "../../census/record-contract.ts";
 import {
   baseStep,
@@ -74,7 +76,7 @@ function foreignToReshape(): SessionDocument {
   const given = foreign("text-turn.atif.jsonl");
   const sessions = given.trajectory.sessions.map((record) => ({
     ...record,
-    session: withoutKeys(record.session, SESSION_DERIVED),
+    session: omit(record.session, SESSION_DERIVED),
   }));
 
   return { ...given, trajectory: { ...given.trajectory, sessions } };
@@ -232,7 +234,7 @@ test("an edited or emptied message is written from the ATIF under its retained i
       part.type === "text" ? { ...part, text: "Hello from the edit." } : part,
     ),
   }));
-  const emptied = agentEdited(({ content: _content, ...step }) => step);
+  const emptied = agentEdited((step) => omit(step, ["content"]));
   const assistant = (lines: readonly Line[]) =>
     items(lines).find((item) => item.role === "assistant");
   // An element edited in place keeps its own keys (the fixture's annotations) under the new text.
@@ -476,8 +478,7 @@ test("metrics removed from the last response write no usage record; removed from
 
 test("a part the store has no form for is refused by its path, and a profile without the exemplar a step needs by name", async () => {
   const document = foreignToReshape();
-  const { exemplars: _exemplars, ...rest } = PROFILE;
-  const withoutExemplars = { ...rest, exemplars: {} } as Profile;
+  const withoutExemplars = { ...omit(PROFILE, ["exemplars"]), exemplars: {} } as Profile;
   const withData = withSteps(document, (steps) => [
     ...steps,
     {
@@ -572,9 +573,7 @@ test("a kept call that sits after its step's usage line is no longer in file ord
     const usage = own?.usage?.line.ordinal;
     if (own === undefined || usage === undefined) throw new Error("step 3 keeps a usage record");
 
-    const items = own.items.map((kept, i) =>
-      i === own.items.length - 1 ? { ...kept, line: { ...kept.line, ordinal: usage + 1 } } : kept,
-    );
+    const items = setInUnsafe(own.items, [own.items.length - 1, "line", "ordinal"], usage + 1);
 
     return {
       ...step,
@@ -647,7 +646,8 @@ function unretained(step: Step): Step {
   if (record === undefined) throw new Error("no record");
 
   const items = record.items.map((kept) => {
-    const { retained_source: _gone, ...metadata } = kept.line.metadata ?? {};
+    const metadata =
+      kept.line.metadata === undefined ? {} : omit(kept.line.metadata, ["retained_source"]);
 
     return { ...kept, line: { ...kept.line, metadata } };
   });

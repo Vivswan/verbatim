@@ -1,11 +1,12 @@
 // JSON as a type, the reads every module shares, and two walks over a value. The reads: the check that a value is a
 // JSON object (every reader of a document or a wire body narrows through it, so a null, a list, or a kept number
 // literal is refused in one place), the object a text encodes or nothing, the value a wire body encodes with each
-// number spelled outside the safe range kept as its literal, a record less some keys, and a record's own key, which
-// the walks that compare two records read, so a key one side lacks is absent there and never the prototype's answer.
+// number spelled outside the safe range kept as its literal, and a record's own key, which the walks that compare
+// two records read, so a key one side lacks is absent there and never the prototype's answer.
 // The walks: the children a value holds, which every tree walk reads, and the one over a value's string leaves,
 // which the slot marker, the slot filler, and the probe's placement substitution map a wire body through.
 import { isNumber, isSafeNumber } from "lossless-json";
+import { transform, visit as visitNodes } from "neotraverse/safe";
 import { visit } from "tree-visit";
 
 // How deep a wire body may nest. A parse with a reviver meets an engine limit some thousands of levels in (V8
@@ -143,16 +144,6 @@ export function losslessJson(text: string): JsonValue {
   return value;
 }
 
-/** The record less the keys named, the rest shared. */
-export function withoutKeys<T extends object, K extends string>(
-  record: T,
-  keys: readonly K[],
-): Omit<T, K> {
-  return Object.fromEntries(
-    Object.entries(record).filter(([key]) => !(keys as readonly string[]).includes(key)),
-  ) as Omit<T, K>;
-}
-
 /** A record's own value at `key`: a key the record lacks is absent, whatever its prototype answers (`__proto__`). */
 export function ownValue(record: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;
@@ -162,35 +153,34 @@ export function ownValue(record: Record<string, unknown>, key: string): unknown 
 export type JsonKeys = readonly (string | number)[];
 
 /**
- * `value` with every string leaf replaced by `map` of it and its keys from the root; a list, an object and its key
- * order (an own key named `__proto__` included) are kept, every other leaf as it is.
+ * `value` with every string leaf replaced by `map` of it and its keys from the root (an index as a number, a key as
+ * a string), `under` the keys the caller's root sits at; a list, an object and its key order (an own key named
+ * `__proto__` included) are kept, every other leaf as it is, a kept number literal by reference.
  */
-// Hand-written over `traverse`: its paths are string keys, so an array index and an object key "0" read alike, and
-// the refusal paths that tell them apart would be wrong.
+// neotraverse's safe transform hands the visitor the original node and copies on a replace alone, so a kept
+// literal is skipped by reference; its map copies every object before its callback sees it.
 export function mapStrings(
   value: JsonValue,
   map: (text: string, keys: JsonKeys) => string,
-  keys: JsonKeys = [],
+  under: JsonKeys = [],
 ): JsonValue {
-  if (typeof value === "string") return map(value, keys);
-  if (Array.isArray(value))
-    return value.map((item, index) => mapStrings(item, map, [...keys, index]));
-  if (isJsonObject(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, mapStrings(item, map, [...keys, key])]),
-    );
-  }
+  return transform(value, (node, edit) => {
+    if (isNumberLiteral(node.value)) return edit.skip();
+    if (typeof node.value === "string") {
+      return edit.replace(map(node.value, [...under, ...(node.path as JsonKeys)]));
+    }
 
-  return value;
+    return undefined;
+  });
 }
 
-/** Every string leaf of `value` in walk order; the mapped copy is dropped, so one walk serves the readers and the writers. */
+/** Every string leaf of `value` in walk order, a kept number literal's text never among them. */
 export function stringLeaves(value: JsonValue): string[] {
   const leaves: string[] = [];
-  mapStrings(value, (text) => {
-    leaves.push(text);
-    return text;
-  });
+  for (const node of visitNodes(value)) {
+    if (isNumberLiteral(node.value)) node.skip();
+    else if (typeof node.value === "string") leaves.push(node.value);
+  }
 
   return leaves;
 }

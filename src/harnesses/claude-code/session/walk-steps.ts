@@ -4,7 +4,7 @@
 // unsupported.ts. Every path named is one the CLI can drop, and none under a record refused whole.
 
 import { isDeepStrictEqual } from "node:util";
-import { difference, intersection, isEmptyObject, pick, takeWhile } from "es-toolkit";
+import { difference, intersection, isEmptyObject, omit, pick, takeWhile } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
   Action,
@@ -409,17 +409,9 @@ function payloadFaultOf(part: ContentPart): string | undefined {
 // A key of the payload the part's kind never carries back goes by its path, as on a step or a call, the keys the
 // reader wrote standing: a data part's block is written as given, so none of its payload comes back.
 function refusePayloadKeys(out: Out, part: ContentPart, at: readonly FieldKey[]): void {
-  const payload = part.extensions?.[NAMESPACE];
-  if (!isJsonObject(payload)) return;
-
-  const { keys } = PART_PAYLOADS[part.type];
-  for (const key of difference(Object.keys(payload), keys)) {
-    refuseField(
-      out,
-      [...at, "extensions", NAMESPACE, key],
-      part.type === "data" ? BARE_BLOCK : NAMESPACE_KEY,
-    );
-  }
+  refuseNamespaceKeys(out, part, at, PART_PAYLOADS[part.type].keys, {
+    key: part.type === "data" ? BARE_BLOCK : NAMESPACE_KEY,
+  });
 }
 
 /**
@@ -619,7 +611,7 @@ function checkAction(
     if (verbatimExtension("action", action)?.record !== undefined) {
       refuseField(out, recordKeys(at), UNWRITTEN_RECORD);
     }
-    const { output: _output, errored: _errored, end_time: _end, ...unanswered } = action;
+    const unanswered = omit(action, ["output", "errored", "end_time"]);
 
     return { action: unanswered, entries: [] };
   }

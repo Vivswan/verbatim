@@ -5,6 +5,7 @@
 
 import { relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { difference, omit } from "es-toolkit";
 import type { Blobs } from "../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import {
@@ -31,7 +32,7 @@ import type {
 import type { DialectName, Request } from "../../request/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { within } from "../../shared/fs.ts";
-import { isJsonObject, type JsonObject, withoutKeys } from "../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../shared/json.ts";
 import {
   atOrUnder,
   documentKeys,
@@ -698,9 +699,7 @@ export function refuseKeys(
   at: readonly FieldKey[],
   why: string,
 ): void {
-  for (const key of Object.keys(record)) {
-    if (!kept.includes(key)) refuseField(out, [...at, key], why);
-  }
+  for (const key of difference(Object.keys(record), kept)) refuseField(out, [...at, key], why);
 }
 
 /** A record that may carry an `extensions` map: every ATIF record, and a plug-in's own view of one. */
@@ -988,12 +987,12 @@ function derivedDocument(document: AtifTrajectory): AtifTrajectory {
     ...document,
     sessions: document.sessions.map((record) => ({
       ...record,
-      session: withoutKeys(record.session, SESSION_DERIVED),
+      session: omit(record.session, SESSION_DERIVED),
     })),
     trajectories: document.trajectories.map((entry) => ({
       ...entry,
       session_id: root.session_id,
-      trajectory: withoutKeys(entry.trajectory, filled),
+      trajectory: omit(entry.trajectory, filled),
     })),
   });
 }

@@ -8,6 +8,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Action, Step } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
+import { textOf } from "../../../atif/document/util.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type {
   Conversation,
@@ -32,7 +33,7 @@ import {
 import { GENERATOR_METADATA, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import { modelNameOf, stepNamesOf } from "./read.ts";
 import { readRowsOf, unchangedSinceRead } from "./retained.ts";
-import { blobToBase64, isoToTimestamp, ran, reasoningOf, textOf, tokensOf } from "./util.ts";
+import { blobToBase64, isoToTimestamp, ran, reasoningOf, tokensOf } from "./util.ts";
 
 // agy's checkpoint captures the last ten user requests, measured on 1.6.5 with thirteen before a compaction.
 const CAPTURED_REQUESTS = 10;

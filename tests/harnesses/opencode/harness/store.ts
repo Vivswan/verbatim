@@ -8,10 +8,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { omit } from "es-toolkit";
 import {
   type Action,
   type Step,
-  VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -121,29 +121,6 @@ export function tableRows(
   } finally {
     db.close();
   }
-}
-
-/** A document with verbatim's namespace taken out of every `extensions`, so a round trip compares to the edit alone. */
-export function stripNamespace(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripNamespace);
-  if (typeof value !== "object" || value === null) return value;
-
-  const out: Record<string, unknown> = {};
-  for (const [key, inner] of Object.entries(value)) {
-    if (key === "extensions" && !Array.isArray(inner)) {
-      const kept = Object.fromEntries(
-        Object.entries(inner as Record<string, unknown>).filter(
-          ([name]) => name !== VERBATIM_EXTENSION_NAMESPACE,
-        ),
-      );
-      if (Object.keys(kept).length > 0) out[key] = kept;
-      continue;
-    }
-
-    out[key] = stripNamespace(inner);
-  }
-
-  return out;
 }
 
 /**
@@ -313,7 +290,7 @@ export function mediaRows(
 
     const data = dataOf(row);
     const [first] = data.files as Record<string, unknown>[];
-    const { data: _bytes, ...rest } = first ?? {};
+    const rest = first === undefined ? {} : omit(first, ["data"]);
 
     return { ...row, data: { ...data, files: [patch({ ...rest, uri: `media:${MEDIA_HASH}` })] } };
   });

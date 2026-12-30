@@ -3,9 +3,11 @@
 // drops them and writes the rest, which must come back as given. A case the walk passes is written as it is.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
-import { updateInUnsafe } from "@thi.ng/paths";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import type {
   AtifTrajectory,
+  ContentPart,
   Extensible,
   Step,
   TrajectoryWithSteps,
@@ -22,8 +24,12 @@ import {
   readConversation,
   writeConversation,
 } from "../../../../src/harnesses/antigravity/store/store.ts";
-import { type FieldKey, fieldKeys, schemaAt } from "../../../../src/harnesses/contract/paths.ts";
-import { refusalOf, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { type FieldKey, fieldKeys } from "../../../../src/harnesses/contract/paths.ts";
+import {
+  RECORD_KEYS,
+  refusalOf,
+  type SessionDocument,
+} from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
@@ -35,6 +41,7 @@ import {
   plantedKey,
 } from "../../census/namespace-census.ts";
 import { covered } from "../../census/record-census.ts";
+import { edited, keysTo, planted, withoutNamespace } from "../../census/record-contract.ts";
 import { atifFields, shaped } from "../../contract/atif-schema.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
@@ -81,12 +88,10 @@ function withRecord(step: Step, edit: (record: Record<string, unknown>) => unkno
 }
 
 function withArguments(step: Step, more: JsonObject): Step {
-  return {
-    ...step,
-    actions: (step.actions ?? []).map((action, index) =>
-      index === 0 ? { ...action, arguments: { ...action.arguments, ...more } } : action,
-    ),
-  };
+  return updateInUnsafe(step, ["actions", 0, "arguments"], (given: JsonObject | undefined) => ({
+    ...given,
+    ...more,
+  })) as Step;
 }
 
 // The fixture conversation's steps, by what each holds: 0 a user text; 1 the model's thinking, text, and one
@@ -532,26 +537,20 @@ const CASES: readonly Case[] = [
   {
     name: "a call with an empty name goes whole with its marker, the wire dropping the empty string",
     step: CALLS,
-    edit: (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, index) =>
-        index === 0 ? { ...action, name: "" } : action,
-      ),
-    }),
+    edit: (step) => setInUnsafe(step, ["actions", 0, "name"], "") as Step,
     refused: ["steps[8].content[1]", "steps[8].actions[0]"],
   },
   {
     name: "a call with an empty id goes whole with the marker naming it",
     step: CALLS,
-    edit: (step) => ({
-      ...step,
-      content: (step.content ?? []).map((part, index) =>
-        index === 1 && part.type === "action" ? { ...part, action_id: "" } : part,
-      ),
-      actions: (step.actions ?? []).map((action, index) =>
-        index === 0 ? { ...action, action_id: "" } : action,
-      ),
-    }),
+    edit: (step) =>
+      setInUnsafe(
+        updateInUnsafe(step, ["content", 1], (part: ContentPart) =>
+          part.type === "action" ? { ...part, action_id: "" } : part,
+        ),
+        ["actions", 0, "action_id"],
+        "",
+      ) as Step,
     refused: ["steps[8].content[1]", "steps[8].actions[0]"],
   },
   {
@@ -694,15 +693,12 @@ const CASES: readonly Case[] = [
   {
     name: "a call no marker names goes whole, its malformed record with it, named once",
     step: CALLS,
-    edit: (step) => ({
-      ...step,
-      content: (step.content ?? []).slice(0, 2),
-      actions: (step.actions ?? []).map((action, index) =>
-        index === 1
-          ? { ...action, extensions: { [VERBATIM]: { record: { payload: "nope" } } } }
-          : action,
-      ),
-    }),
+    edit: (step) =>
+      setInUnsafe(
+        { ...step, content: (step.content ?? []).slice(0, 2) },
+        ["actions", 1, "extensions"],
+        { [VERBATIM]: { record: { payload: "nope" } } },
+      ) as Step,
     refused: ["steps[8].actions[1]"],
   },
   // What agy's encodings cannot carry is refused by path, never rewritten: JSON spells no negative zero, and
@@ -757,12 +753,7 @@ const CASES: readonly Case[] = [
   {
     name: "a lone surrogate in a call's name goes with its marker",
     step: CALLS,
-    edit: (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, index) =>
-        index === 0 ? { ...action, name: LONE } : action,
-      ),
-    }),
+    edit: (step) => setInUnsafe(step, ["actions", 0, "name"], LONE) as Step,
     refused: ["steps[8].content[1]", "steps[8].actions[0]"],
   },
   {
@@ -817,30 +808,6 @@ const CASES: readonly Case[] = [
   },
 ];
 
-// The value with verbatim's namespace gone wherever an ATIF record carries extensions, so a written step compares
-// to the given one by the fields the document owns: the reader's records and its injected marks are its own. The
-// JSON a tool owns (an action's arguments, a part's data) is left as it is, every byte of it the document's.
-function withoutVerbatim<T>(value: T, keys: readonly FieldKey[] = ["steps"]): T {
-  if (schemaAt(keys) === "free") return value;
-  if (Array.isArray(value)) {
-    return value.map((item, index) => withoutVerbatim(item, [...keys, index])) as T;
-  }
-  if (!isJsonObject(value)) return value;
-
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([key, item]) => {
-      const below = [...keys, key];
-      if (schemaAt(below) !== "namespaces" || !isJsonObject(item)) {
-        return [[key, withoutVerbatim(item, below)]];
-      }
-
-      const { [VERBATIM]: _own, ...others } = item;
-
-      return Object.keys(others).length === 0 ? [] : [[key, withoutVerbatim(others, below)]];
-    }),
-  ) as T;
-}
-
 function withStep(
   document: SessionDocument,
   index: number,
@@ -851,13 +818,7 @@ function withStep(
   if (trajectory === undefined || step === undefined)
     throw new Error(`the fixture has no step ${index}`);
 
-  const steps = [...trajectory.steps];
-  steps[index] = edit(step);
-
-  return {
-    ...document,
-    trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
-  };
+  return edited(document, ["trajectories", 0, "steps", index], edit);
 }
 
 test.each(CASES.map((item) => [item.name, item] as const))(
@@ -875,8 +836,8 @@ test.each(CASES.map((item) => [item.name, item] as const))(
         workspace: WORKSPACE,
       });
       const back = await readTrajectory(written.paths[0] as string);
-      expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps)).toEqual(
-        withoutVerbatim(reduced.trajectories[0]?.steps),
+      expect(withoutNamespace(back.trajectory.trajectories[0]?.steps, ["steps"])).toEqual(
+        withoutNamespace(reduced.trajectories[0]?.steps, ["steps"]),
       );
     });
   },
@@ -891,10 +852,9 @@ test("a header's end time is not held to the wire's clock, its start time is", a
     if (trajectory === undefined) throw new Error("the fixture has no trajectory");
 
     const unkept = "2026-01-01T00:00:00.1234567899Z";
-    const withHeader = (header: Record<string, string>) => ({
-      ...document.trajectory,
-      trajectories: [{ ...trajectory, trajectory: { ...trajectory.trajectory, ...header } }],
-    });
+    const withHeader = (header: Record<string, string>) =>
+      planted(document, ["trajectories", 0, "trajectory"], { ...trajectory.trajectory, ...header })
+        .trajectory;
     expect(unsupportedFields(withHeader({ end_time: unkept })).map((field) => field.path)).toEqual(
       [],
     );
@@ -934,9 +894,9 @@ test("a checkpoint's empty summary takes the compaction with it in one pass, and
       workspace: WORKSPACE,
     });
     const back = await readTrajectory(written.paths[0] as string);
-    const { compaction: _gone, ...plain } = original;
-    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
-      withoutVerbatim(plain, ["steps", 6]),
+    const plain = omit(original, ["compaction"]);
+    expect(withoutNamespace(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
+      withoutNamespace(plain, ["steps", 6]),
     );
     const kinds = (file: string) => readConversation(file).steps.map((step) => step.payload.type);
     expect(kinds(written.paths[0] as string)).toEqual(
@@ -981,9 +941,9 @@ test("a checkpoint's empty summary beside a text takes the compaction alone, and
       workspace: WORKSPACE,
     });
     const back = await readTrajectory(written.paths[0] as string);
-    const { compaction: _gone, ...plain } = original;
-    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
-      withoutVerbatim({ ...plain, content: [...text] }, ["steps", 6]),
+    const plain = omit(original, ["compaction"]);
+    expect(withoutNamespace(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
+      withoutNamespace({ ...plain, content: [...text] }, ["steps", 6]),
     );
     // A compaction on the way out does not make the step a checkpoint for its other rules either: with an error
     // that stays, the plain system step is the error message step, which holds the error alone.
@@ -1034,9 +994,9 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
       workspace: WORKSPACE,
     });
     const back = await readTrajectory(written.paths[0] as string);
-    const { compaction: _gone, ...plain } = original;
-    expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
-      withoutVerbatim({ ...plain, content: [...text] }, ["steps", 6]),
+    const plain = omit(original, ["compaction"]);
+    expect(withoutNamespace(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
+      withoutNamespace({ ...plain, content: [...text] }, ["steps", 6]),
     );
     // The map alone: the leaf check's one refusal empties the compaction, unlike a compaction given keyless.
     const mapOnly = withStep(source, 6, (step) => ({
@@ -1056,8 +1016,8 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
       workspace: WORKSPACE,
     });
     const keptBack = await readTrajectory(kept.paths[0] as string);
-    expect(withoutVerbatim(keptBack.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
-      withoutVerbatim({ ...plain, content: [...text] }, ["steps", 6]),
+    expect(withoutNamespace(keptBack.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
+      withoutNamespace({ ...plain, content: [...text] }, ["steps", 6]),
     );
   });
 });
@@ -1117,70 +1077,31 @@ test("a header record the store could not take back is refused whole, and the he
       throw new Error("the fixture has no header record");
     }
 
-    const withHeaderRecord = (edit: (record: Record<string, unknown>) => void): AtifTrajectory => {
-      const record = structuredClone(own.record) as Record<string, unknown>;
-      edit(record);
-
-      return {
-        ...document.trajectory,
-        trajectories: [
-          {
-            ...trajectory,
-            trajectory: {
-              ...trajectory.trajectory,
-              extensions: { ...trajectory.trajectory.extensions, [VERBATIM]: { ...own, record } },
-            },
-          },
-        ],
-      } as AtifTrajectory;
-    };
-    const edits: readonly [string, (record: Record<string, unknown>) => void][] = [
-      [
-        "a workspace URI that is no file URL",
-        (record) => {
-          (record.metadata as Record<string, unknown>).workspace_uris = ["nota-url"];
-        },
-      ],
+    const withHeader = (keys: readonly FieldKey[], value: unknown): AtifTrajectory =>
+      planted(document, keysTo(RECORD_KEYS).header(...keys), value).trajectory;
+    const [first, second] = readFixture(CONVERSATION).tables.gen_metadata;
+    const edits: readonly [string, readonly FieldKey[], unknown][] = [
+      ["a workspace URI that is no file URL", ["metadata", "workspace_uris"], ["nota-url"]],
       [
         "two side rows under one index",
-        (record) => {
-          const [first, second] = readFixture(CONVERSATION).tables.gen_metadata;
-          (record.tables as Record<string, unknown>).gen_metadata = [
-            { ...first, idx: 0 },
-            { ...second, idx: 0 },
-          ];
-        },
+        ["tables", "gen_metadata"],
+        [
+          { ...first, idx: 0 },
+          { ...second, idx: 0 },
+        ],
       ],
       [
         "a generator row that does not decode",
-        (record) => {
-          (record.tables as Record<string, unknown>).gen_metadata = [
-            { idx: 0, data: "/w==", size: 1 },
-          ];
-        },
+        ["tables", "gen_metadata"],
+        [{ idx: 0, data: "/w==", size: 1 }],
       ],
-      [
-        "a metadata key the wire would drop",
-        (record) => {
-          (record.metadata as Record<string, unknown>).bogus = 1;
-        },
-      ],
-      [
-        "a trajectory type spelled as text",
-        (record) => {
-          (record.trajectory as Record<string, unknown>).trajectory_type = "4";
-        },
-      ],
-      [
-        "a side row of another shape",
-        (record) => {
-          (record.tables as Record<string, unknown>).parent_references = [{ idx: 0, data: 5 }];
-        },
-      ],
+      ["a metadata key the wire would drop", ["metadata", "bogus"], 1],
+      ["a trajectory type spelled as text", ["trajectory", "trajectory_type"], "4"],
+      ["a side row of another shape", ["tables", "parent_references"], [{ idx: 0, data: 5 }]],
     ];
-    expect(unsupportedFields(withHeaderRecord(() => undefined))).toEqual([]);
-    for (const [name, edit] of edits) {
-      const edited = withHeaderRecord(edit);
+    expect(unsupportedFields(document.trajectory)).toEqual([]);
+    for (const [name, keys, value] of edits) {
+      const edited = withHeader(keys, value);
       expect(
         unsupportedFields(edited).map((field) => field.path),
         name,
@@ -1249,8 +1170,8 @@ test("a first workspace entry naming another URI than the first workspace URI is
     },
     {
       name: "a URI with no workspace URI to twin",
-      metadata: ({ workspace_uris: _none, ...metadata }) => ({
-        ...metadata,
+      metadata: (metadata) => ({
+        ...omit(metadata, ["workspace_uris"]),
         workspaces: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
       }),
       refused: [entryPath(0)],
@@ -1284,7 +1205,7 @@ test("a first workspace entry naming another URI than the first workspace URI is
     {
       name: "a metadata of the entry alone, which the fold empties to no record",
       metadata: () => ({ workspaces: [lone] }),
-      header: ({ start_time: _gone, ...header }) => header,
+      header: (header) => omit(header, ["start_time"]),
       refused: [RECORD],
       written: [{ workspace_folder_absolute_uri: cwd, repository: {} }],
     },
@@ -1345,23 +1266,8 @@ test("a header record whose side rows the store could not take back is refused w
       throw new Error("the fixture has no header record");
     }
 
-    const withRows = (rows: readonly JsonObject[]): AtifTrajectory => {
-      const record = structuredClone(own.record) as Record<string, unknown>;
-      (record.tables as Record<string, unknown>).gen_metadata = rows;
-
-      return {
-        ...document.trajectory,
-        trajectories: [
-          {
-            ...trajectory,
-            trajectory: {
-              ...trajectory.trajectory,
-              extensions: { ...trajectory.trajectory.extensions, [VERBATIM]: { ...own, record } },
-            },
-          },
-        ],
-      } as AtifTrajectory;
-    };
+    const withRows = (rows: readonly JsonObject[]): AtifTrajectory =>
+      planted(document, keysTo(RECORD_KEYS).header("tables", "gen_metadata"), rows).trajectory;
     // Two generator rows as the fixture spells them, so a shape or order fault is the one defect of its case.
     const [first, second] = readFixture(CONVERSATION).tables.gen_metadata;
     if (first === undefined || second === undefined) throw new Error("the fixture has one row");
@@ -1491,11 +1397,17 @@ test.each(PAYLOADS)(
         workspace: WORKSPACE,
       });
       const back = await readTrajectory(written.paths[0] as string);
-      expect(withoutVerbatim(back.trajectory.trajectories[0]?.steps)).toEqual(
-        withoutVerbatim(reduced.trajectories[0]?.steps),
+      expect(withoutNamespace(back.trajectory.trajectories[0]?.steps, ["steps"])).toEqual(
+        withoutNamespace(reduced.trajectories[0]?.steps, ["steps"]),
       );
-      expect(withoutVerbatim(back.trajectory.trajectories[0]?.trajectory, [])).toEqual(
-        withoutVerbatim(reduced.trajectories[0]?.trajectory, []),
+      expect(
+        withoutNamespace(back.trajectory.trajectories[0]?.trajectory, [
+          "trajectories",
+          0,
+          "trajectory",
+        ]),
+      ).toEqual(
+        withoutNamespace(reduced.trajectories[0]?.trajectory, ["trajectories", 0, "trajectory"]),
       );
       // The payload went with its path, and the reader's marks come back as the reader's own: nothing of the
       // hand-written values is in the store.
@@ -1610,10 +1522,7 @@ test("a step's emptied record is judged on the step the pass's drops leave: the 
   } as typeof planner;
   await withScratch(async (dir) => {
     const source = join(dir, "emptied.db");
-    writeConversation(source, {
-      ...fixture,
-      steps: fixture.steps.map((step, index) => (index === 1 ? edited : step)),
-    });
+    writeConversation(source, setInUnsafe(fixture, ["steps", 1], edited) as typeof fixture);
     const document = (await readTrajectory(source)).trajectory;
     expect(document.trajectories[0]?.steps[1]?.actions?.[0]?.arguments).toEqual({
       path: "abc",

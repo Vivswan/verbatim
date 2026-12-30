@@ -17,7 +17,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deleteInUnsafe, getInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit, pick } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import {
   type Action,
@@ -46,11 +47,12 @@ import { locate } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { read } from "../../../../src/harnesses/opencode/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import { isJsonObject, type JsonObject, withoutKeys } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { planted, withoutNamespace } from "../../census/record-contract.ts";
 import { derivedOf } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
-import { fixtureDocument, PROFILE, stripNamespace } from "../harness/store.ts";
+import { fixtureDocument, PROFILE } from "../harness/store.ts";
 
 const STORE_OWNED = new Set(["type", "action_id", "source", "extensions", "digest", "size_bytes"]);
 // The session columns the store binds to nothing, named here apart from the writer's own list so a column
@@ -272,13 +274,7 @@ function withStep(
   index: number,
   step: Step,
 ): SessionDocument {
-  const trajectories = document.trajectory.trajectories.map((entry, position) =>
-    position === at
-      ? { ...entry, steps: entry.steps.map((own, own_index) => (own_index === index ? step : own)) }
-      : entry,
-  );
-
-  return { blobs: document.blobs, trajectory: { ...document.trajectory, trajectories } };
+  return planted(document, ["trajectories", at, "steps", index], step);
 }
 
 /** The record's prefix in the writer's grammar: the root bare, a child under `trajectories[k]`. */
@@ -490,10 +486,7 @@ function actionCases(
   const whole = (step.actions ?? []).length === 1 ? `${prefix(at)}steps[${index}].actions` : own;
   const unanswered = [whole, `${prefix(at)}steps[${index}].content[${marker}]`];
   const replace = (edited: Action): SessionDocument =>
-    withStep(document, at, index, {
-      ...step,
-      actions: step.actions?.map((kept, i) => (i === position ? edited : kept)),
-    });
+    planted(document, ["trajectories", at, "steps", index, "actions", position], edited);
   const deleted = (name: string, edited: Action, refused?: readonly string[]): Case => ({
     name: `${label}: action ${action.action_id} ${name}`,
     document: replace(edited),
@@ -503,7 +496,7 @@ function actionCases(
   const stays = action.output === undefined ? unanswered : undefined;
   const cases: Case[] = [];
   if ("error" in action) {
-    const { errored: _errored, ...rest } = action;
+    const rest = omit(action, ["errored"]);
     cases.push(
       deleted("error and errored deleted", deleteInUnsafe(rest, ["error"]) as Action, stays),
     );
@@ -627,7 +620,7 @@ function userCases(document: SessionDocument, at: number, index: number, step: S
       withImage.map((part) => {
         if (part.type !== "image") return part;
 
-        const { filename: _filename, ...source } = part.source;
+        const source = omit(part.source, ["filename"]);
 
         return { ...part, source };
       }),
@@ -727,7 +720,7 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
       refused: [firstCall],
     });
     const left = actions.filter((action) => action.action_id !== firstAction.action_id);
-    const { actions: _actions, ...withoutActions } = step;
+    const withoutActions = omit(step, ["actions"]);
     cases.push({
       name: `${label}: action removed`,
       document: withStep(document, at, index, {
@@ -750,13 +743,15 @@ function withTrajectory(
   trajectory: TrajectoryRecord,
 ): AtifTrajectory {
   const entry = document.trajectory.trajectories[at];
-  const trajectories = document.trajectory.trajectories.map((own, i) =>
-    i === at ? { ...own, trajectory } : own,
+  const trajectories: typeof document.trajectory.trajectories = setInUnsafe(
+    document.trajectory.trajectories,
+    [at, "trajectory"],
+    trajectory,
   );
   const sessions = document.trajectory.sessions.map((session) => {
     if (session.session_id !== entry?.trajectory_id) return session;
 
-    const { title: _title, ...rest } = session.session;
+    const rest = omit(session.session, ["title"]);
     const title = trajectory.title === undefined ? {} : { title: trajectory.title };
 
     return { ...session, session: { ...rest, ...title } };
@@ -782,7 +777,7 @@ function trajectoryDeleted(
   at: number,
   key: (typeof TRAJECTORY_OPTIONAL)[number],
 ): Deleted {
-  const { [key]: _dropped, ...edited } = entry.trajectory;
+  const edited = omit(entry.trajectory, [key]);
   const firstStart = entry.steps[0]?.start_time;
   switch (key) {
     case "title":
@@ -801,7 +796,7 @@ function trajectoryDeleted(
 
 /** An agent field deleted alone: the model column is left empty, the version is the profile's whatever the document says. */
 function agentDeleted(entry: TrajectoryWithSteps, key: (typeof AGENT_OPTIONAL)[number]): Deleted {
-  const { [key]: _dropped, ...agent } = entry.trajectory.agent;
+  const agent = omit(entry.trajectory.agent, [key]);
   const edited = { ...entry.trajectory, agent };
   switch (key) {
     case "version":
@@ -908,10 +903,8 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
   };
   const edited = (index: number, edit: (step: Step) => Step): SessionDocument =>
     withStep(document, 0, index, edit(stepAt(index)));
-  const withFirstAction = (step: Step, edit: (action: Action) => Action): Step => ({
-    ...step,
-    actions: (step.actions ?? []).map((action, i) => (i === 0 ? edit(action) : action)),
-  });
+  const withFirstAction = (step: Step, edit: (action: Action) => Action): Step =>
+    updateInUnsafe(step, ["actions", 0], edit) as Step;
   const header = (edit: (trajectory: TrajectoryRecord) => TrajectoryRecord): SessionDocument => ({
     blobs: document.blobs,
     trajectory: withTrajectory(document, 0, edit(root?.trajectory ?? { agent: { name: "x" } })),
@@ -931,14 +924,12 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
   const firstAction = stepAt(shape.agent).actions?.[0];
   const failedCall = `steps[${shape.failedCall.step}].actions[${shape.failedCall.action}]`;
   const withFailedCall = (edit: (action: Action) => Action): SessionDocument =>
-    edited(shape.failedCall.step, (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, i) =>
-        i === shape.failedCall.action ? edit(action) : action,
-      ),
-    }));
+    edited(
+      shape.failedCall.step,
+      (step) => updateInUnsafe(step, ["actions", shape.failedCall.action], edit) as Step,
+    );
   const unanswered = (action: Action): Action => {
-    const { output: _output, error: _error, errored: _errored, end_time: _end, ...rest } = action;
+    const rest = omit(action, ["output", "error", "errored", "end_time"]);
 
     return rest;
   };
@@ -950,11 +941,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     const payload = action.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
     const record = (payload.record ?? {}) as JsonObject;
     const state = (record.state ?? {}) as JsonObject;
-    const kept = Object.fromEntries(
-      Object.entries({ status: state.status, input: state.input }).filter(
-        ([, value]) => value !== undefined,
-      ),
-    ) as JsonObject;
+    const kept: JsonObject = pick(state, ["status", "input"]);
 
     return {
       ...action,
@@ -986,7 +973,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     };
   };
   const streamingAsRead = (action: Action): Action => {
-    const { arguments: _arguments, ...rest } = unanswered(action);
+    const rest = omit(unanswered(action), ["arguments"]);
 
     return withState(rest, { status: "streaming", input: "{" });
   };
@@ -1009,14 +996,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
   const asRunning = (step: Step): Step => {
     const payload = step.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
     const record = isJsonObject(payload.record) ? payload.record : {};
-    const {
-      model: _model,
-      credentialID: _credential,
-      native: _native,
-      cost: _cost,
-      tokens: _tokens,
-      ...bare
-    } = record;
+    const bare = omit(record, ["model", "credentialID", "native", "cost", "tokens"]);
 
     return {
       ...step,
@@ -1066,8 +1046,8 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     content:
       agentText === -1
         ? [...(step.content ?? []), { type: "text", text }]
-        : (step.content ?? []).map((part, index) =>
-            index === agentText && part.type === "text" ? { ...part, text } : part,
+        : updateInUnsafe(step.content ?? [], [agentText], (part: ContentPart) =>
+            part.type === "text" ? { ...part, text } : part,
           ),
   });
   const textAt = agentText === -1 ? agentContent.length : agentText;
@@ -1324,7 +1304,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     ),
     named(
       `${completed} compaction left running as read`,
-      edited(shape.completed, ({ metrics: _metrics, ...step }) => asRunning(step)),
+      edited(shape.completed, (step) => asRunning(omit(step, ["metrics"]))),
     ),
     named(`${completed} running compaction with usage`, edited(shape.completed, asRunning), [
       `${completed}.metrics`,
@@ -1358,7 +1338,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
           const streaming = streamingAsRead(action);
           const payload = streaming.extensions?.[VERBATIM_EXTENSION_NAMESPACE] ?? {};
           const record = (payload.record ?? {}) as JsonObject;
-          const { input: _input, ...state } = record.state as JsonObject;
+          const state = omit(record.state as JsonObject, ["input"]);
 
           return {
             ...streaming,
@@ -1382,7 +1362,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     ),
     named(
       `${failed} compaction error deleted`,
-      edited(shape.failed, ({ error: _error, ...step }) => step),
+      edited(shape.failed, (step) => omit(step, ["error"])),
       [failed],
     ),
     metrics({ cache_read_tokens: 100 }, "with the cache count alone"),
@@ -1525,7 +1505,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     named(
       `${failed} error.code deleted`,
       edited(shape.failed, (step) => {
-        const { code: _code, ...error } = step.error ?? {};
+        const error = step.error === undefined ? {} : omit(step.error, ["code"]);
 
         return { ...step, error };
       }),
@@ -1556,7 +1536,7 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
       named(
         `steps[${shape.errored}] error.code deleted`,
         edited(shape.errored, (step) => {
-          const { code: _code, ...error } = step.error ?? {};
+          const error = step.error === undefined ? {} : omit(step.error, ["code"]);
 
           return { ...step, error };
         }),
@@ -1652,14 +1632,12 @@ function storeFilled(document: SessionDocument): AtifTrajectory {
 
 // The retained columns the store binds to nothing, by the row they ride on: a session's unbound columns by its
 // id, and a message's metadata, agents, and skills by its id. The round trip compares exposed ATIF
-// (stripNamespace) against the store's fills (storeFilled), so a loss confined to such a column would pass it;
+// (withoutNamespace) against the store's fills (storeFilled), so a loss confined to such a column would pass it;
 // these are held equal to the written document's, a row the writer minted anew (no id, or an edited one) aside.
 // A column bound to a value (a call's metadata, a response's credential) is edited-rows.test.ts's to pin, since an edit
 // may rightly drop it.
 function unboundColumns(trajectory: AtifTrajectory): Map<string, unknown> {
   const columns = new Map<string, unknown>();
-  const pick = (record: JsonObject, keys: readonly string[]): Record<string, unknown> =>
-    Object.fromEntries(keys.flatMap((key) => (key in record ? [[key, record[key]]] : [])));
   for (const entry of trajectory.trajectories) {
     const session = verbatimExtension("trajectory", entry.trajectory)?.record;
     if (isJsonObject(session)) {
@@ -1705,7 +1683,7 @@ function providerCases(document: SessionDocument): Case[] {
     const step = entry.steps[index];
     if (step?.model === undefined) return;
 
-    const { provider: _provider, ...model } = step.model;
+    const model = omit(step.model, ["provider"]);
     const agentProvider = entry.trajectory.agent.model?.provider;
     const label = `${entry.trajectory_id} step ${index + 1}`;
     cases.push({
@@ -1719,7 +1697,7 @@ function providerCases(document: SessionDocument): Case[] {
 
     const agentModel = entry.trajectory.agent.model;
     if (agentModel?.provider !== undefined) {
-      const { provider: _agentProvider, ...agentModelKept } = agentModel;
+      const agentModelKept = omit(agentModel, ["provider"]);
       const edited = {
         ...entry.trajectory,
         agent: { ...entry.trajectory.agent, model: agentModelKept },
@@ -1735,7 +1713,7 @@ function providerCases(document: SessionDocument): Case[] {
       });
     }
 
-    const { model: _agentModel, ...agent } = entry.trajectory.agent;
+    const agent = omit(entry.trajectory.agent, ["model"]);
     const agentless = withStep(document, at, index, { ...step, model });
     cases.push({
       name: `${label}: model.provider deleted, agent.model deleted`,
@@ -1827,7 +1805,7 @@ for (const entry of CASES) {
       expect([...new Set(paths)].toSorted()).toEqual([...entry.refused].toSorted());
       const less = { blobs: entry.document.blobs, trajectory: reduced };
       const back = await roundTrip(less);
-      expect(stripNamespace(back.trajectory)).toEqual(stripNamespace(storeFilled(less)));
+      expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(storeFilled(less)));
       expect([...back.blobs.keys()].sort()).toEqual(referencedBlobs(less));
       expectUnboundColumns(reduced, back.trajectory, entry.name);
       return;
@@ -1835,7 +1813,7 @@ for (const entry of CASES) {
 
     const back = await roundTrip(entry.document);
     const expected = entry.expected ?? entry.document.trajectory;
-    expect(stripNamespace(back.trajectory)).toEqual(stripNamespace(expected));
+    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(expected));
     expect([...back.blobs.keys()].sort()).toEqual(referencedBlobs(entry.document));
     expectUnboundColumns(entry.document.trajectory, back.trajectory, entry.name);
   }, 30_000);
@@ -1848,8 +1826,8 @@ test("a foreign document with every optional field present reads back as itself 
   // none: the file fills the session's start, end, and rollup on `from`.
   const sessions = document.trajectory.sessions.map((record) => ({
     ...record,
-    session: withoutKeys(record.session, SESSION_DERIVED),
+    session: omit(record.session, SESSION_DERIVED),
   }));
-  expect(stripNamespace(back.trajectory)).toEqual({ ...document.trajectory, sessions });
+  expect(withoutNamespace(back.trajectory)).toEqual({ ...document.trajectory, sessions });
   expect([...back.blobs.keys()]).toEqual([...document.blobs.keys()]);
 });

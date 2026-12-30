@@ -108,7 +108,7 @@ type Keys = readonly (string | number)[];
 // A record's extensions without verbatim's namespace, the other namespaces' payloads as they are; nothing when none
 // is left.
 function foreignExtensions(extensions: JsonObject): JsonObject | undefined {
-  const { [VERBATIM_EXTENSION_NAMESPACE]: _own, ...others } = extensions;
+  const others = omit(extensions, [VERBATIM_EXTENSION_NAMESPACE]);
 
   return isEmptyObject(others) ? undefined : others;
 }
@@ -131,7 +131,7 @@ function canonicalSource(source: JsonObject): JsonObject {
   const url = typeof source.uri === "string" ? dataUrlOf(source.uri) : undefined;
   if (url?.bytes === undefined) return source;
 
-  const { uri: _url, ...rest } = source;
+  const rest = omit(source, ["uri"]);
   const declared = compact(rest);
 
   return {
@@ -228,7 +228,7 @@ function underived(document: AtifTrajectory): AtifTrajectory {
   return {
     ...document,
     trajectories: document.trajectories.map((entry) => {
-      const { final_metrics: _rollup, ...header } = entry.trajectory;
+      const header = omit(entry.trajectory, ["final_metrics"]);
 
       return { ...entry, trajectory: header };
     }),

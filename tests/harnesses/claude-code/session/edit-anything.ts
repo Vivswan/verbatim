@@ -6,7 +6,8 @@
 // the refused list from the schema, so a field ATIF gains is classified the day it appears. edit-anything.test.ts
 // writes each case and reads it back; atif-fields.test.ts holds the GAPS census to them.
 import { isDeepStrictEqual } from "node:util";
-import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateIn } from "@thi.ng/paths";
+import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateIn, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type {
   Action,
@@ -23,6 +24,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
+import { withoutNamespace } from "../../census/record-contract.ts";
 import { type AtifShape, atifPaths, shaped } from "../../contract/atif-schema.ts";
 import {
   derivedOf,
@@ -37,7 +39,6 @@ import {
   FULL_SESSION,
   FULL_SIDECHAIN,
   rowsOf,
-  withoutNamespace,
   withScratch,
 } from "../harness/fixtures.ts";
 
@@ -621,9 +622,10 @@ function structuralMutations(step: Step, at: number, index: number): Mutation[] 
     // The new call is listed where its marker stands, since the reader gives the calls back in block order.
     edit("swap a text for a tool use at equal count", (target) => {
       const first = (target.content ?? []).findIndex((part) => part.type === "text");
-      const swapped = (target.content ?? []).map((part, index) =>
-        index === first ? { type: "action" as const, action_id: "toolu_swapped" } : part,
-      );
+      const swapped: readonly ContentPart[] = setInUnsafe(target.content ?? [], [first], {
+        type: "action" as const,
+        action_id: "toolu_swapped",
+      });
       const added = { action_id: "toolu_swapped", name: "Bash", arguments: { command: "true" } };
       const byMarker = swapped.flatMap((part) =>
         part.type === "action"
@@ -656,7 +658,7 @@ function linkMutations(document: SessionDocument): Mutation[] {
     return [
       {
         name: `trajectory ${at + 1}: omit parent_action_id`,
-        apply: (target) => withLink(target, ({ parent_action_id: _gone, ...rest }) => rest),
+        apply: (target) => withLink(target, (link) => omit(link, ["parent_action_id"])),
       },
       {
         name: `trajectory ${at + 1}: set parent_action_id to ${OTHER_CALL}`,
@@ -675,7 +677,7 @@ function linkMutations(document: SessionDocument): Mutation[] {
       },
       {
         name: `trajectory ${at + 1}: omit parent_reason`,
-        apply: (target) => withLink(target, ({ parent_reason: _gone, ...rest }) => rest),
+        apply: (target) => withLink(target, (link) => omit(link, ["parent_reason"])),
       },
     ];
   });
@@ -715,9 +717,7 @@ export function carriedHeaderWithOwn(
 }
 
 function drop(step: Step, key: "start_time" | "end_time"): Step {
-  const { [key]: _gone, ...rest } = step;
-
-  return rest as Step;
+  return omit(step, [key]);
 }
 
 // The step's start moved while the next step's is dropped, and both dropped: the next step reads back from the
@@ -763,13 +763,9 @@ function specimenMutation(at: number, index: number, answered: number): Mutation
           return {
             ...drop(item, "end_time"),
             start_time: changed(item.start_time) as string,
-            actions: (item.actions ?? []).map((action, position) => {
-              if (position !== answered) return action;
-
-              const { end_time: _gone, ...rest } = action;
-
-              return rest;
-            }),
+            actions: updateInUnsafe(item.actions ?? [], [answered], (action: Action) =>
+              omit(action, ["end_time"]),
+            ),
           };
         }),
       ),
@@ -1174,7 +1170,7 @@ export function foldedPaths(trajectory: AtifTrajectory, paths: readonly string[]
 /** What the reader exposed, as it is, the store's records set aside. */
 export function exposedOf(document: SessionDocument): Step[][] {
   return document.trajectory.trajectories.map((trajectory) =>
-    withoutNamespace([...trajectory.steps]),
+    withoutNamespace([...trajectory.steps], ["steps"]),
   );
 }
 
@@ -1289,7 +1285,7 @@ function textRow(
   timestamp: string,
   uuid = call.uuid,
 ): SideRow {
-  const { toolInputStreamMs: _measured, ...row } = call;
+  const row = omit(call, ["toolInputStreamMs"]);
 
   return {
     ...row,
@@ -1313,12 +1309,12 @@ export function withAt(
   }
 
   if (shape === "action") {
-    return withStep(document, 0, index, (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, at) =>
-        at === 0 ? (setInUnsafe(action, keys, value) as Action) : action,
-      ),
-    }));
+    return withStep(
+      document,
+      0,
+      index,
+      (step) => setInUnsafe(step, ["actions", 0, ...keys], value) as Step,
+    );
   }
 
   const [main, ...rest] = document.trajectory.trajectories;
@@ -2078,7 +2074,7 @@ function answeredSecond(action: Action): Action {
 function clearedSecond(action: Action): Action {
   if (action.action_id !== SECOND_CALL) return action;
 
-  const { output: _gone, end_time: _timed, ...rest } = action;
+  const rest = omit(action, ["output", "end_time"]);
 
   return rest;
 }
@@ -2134,8 +2130,12 @@ function headerMutations(document: SessionDocument): Mutation[] {
     {
       name: "set the trajectory's start_time and its first step's alike",
       apply: (target) =>
-        withSteps(withAt(target, "trajectory", 0, ["start_time"], start), 0, (steps) =>
-          steps.map((step, index) => (index === 0 ? { ...step, start_time: start } : step)),
+        withAt(
+          withAt(target, "trajectory", 0, ["start_time"], start),
+          "step",
+          0,
+          ["start_time"],
+          start,
         ),
     },
     {

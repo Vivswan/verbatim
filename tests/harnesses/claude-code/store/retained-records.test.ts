@@ -1,6 +1,7 @@
 // A retained record out of the shape the reader wrote, one case per field the writer reads off it: the record goes
 // whole at its path with the schema's deepest fault as the reason, and the step writes fresh.
 import { test } from "bun:test";
+import { omit } from "es-toolkit";
 import {
   CHAIN_KINDS,
   NOTICE_SUBTYPES,
@@ -25,7 +26,6 @@ import {
   withAction,
   withEntry,
   withHeader,
-  without,
   withRecord,
   withRow,
   withStep,
@@ -229,7 +229,7 @@ const RECORD_CASES: RecordCase[] = [
   {
     name: "a row without its uuid",
     owner: PERSON,
-    change: (record) => withRow(record, (row) => without(row, "uuid")),
+    change: (record) => withRow(record, (row) => omit(row, ["uuid"])),
     fault: "entries[0].row.uuid: a required property",
   },
   {
@@ -247,7 +247,7 @@ const RECORD_CASES: RecordCase[] = [
   {
     name: "a user row without its message",
     owner: PERSON,
-    change: (record) => withRow(record, (row) => without(row, "message")),
+    change: (record) => withRow(record, (row) => omit(row, ["message"])),
     fault: "entries[0].row.message: a required property",
   },
   {
@@ -280,14 +280,14 @@ const RECORD_CASES: RecordCase[] = [
     name: "a response row without its message id",
     owner: RESPONSE,
     change: (record) =>
-      withRow(record, (row) => withMessage(row, (message) => without(message, "id"))),
+      withRow(record, (row) => withMessage(row, (message) => omit(message, ["id"]))),
     fault: "entries[0].row.message.id: a required property",
   },
   {
     name: "a response row without its model",
     owner: RESPONSE,
     change: (record) =>
-      withRow(record, (row) => withMessage(row, (message) => without(message, "model"))),
+      withRow(record, (row) => withMessage(row, (message) => omit(message, ["model"]))),
     fault: "entries[0].row.message.model: a required property",
   },
   {
@@ -345,7 +345,7 @@ const RECORD_CASES: RecordCase[] = [
   {
     name: "a boundary row without its compactMetadata",
     owner: COMPACTION,
-    change: (record) => withRow(record, (row) => without(row, "compactMetadata")),
+    change: (record) => withRow(record, (row) => omit(row, ["compactMetadata"])),
     fault: "entries[0].row.compactMetadata: a required property",
   },
   {
@@ -371,7 +371,7 @@ const RECORD_CASES: RecordCase[] = [
   {
     name: "a compaction's user row that says it is no summary",
     owner: COMPACTION,
-    change: (record) => withRow(record, (row) => without(row, "isCompactSummary"), 1),
+    change: (record) => withRow(record, (row) => omit(row, ["isCompactSummary"]), 1),
     fault: "entries[1].row.isCompactSummary: a required property",
   },
   {
@@ -383,7 +383,7 @@ const RECORD_CASES: RecordCase[] = [
   {
     name: "an attachment row without its attachment",
     owner: ATTACHMENT,
-    change: (record) => withRow(record, (row) => without(row, "attachment")),
+    change: (record) => withRow(record, (row) => omit(row, ["attachment"])),
     fault: "entries[0].row.attachment: a required property",
     also: [markGone("steps[4].content[0]")],
   },
@@ -585,7 +585,7 @@ const RECORD_CASES: RecordCase[] = [
   {
     name: "a response row whose usage lacks its input count",
     owner: RESPONSE,
-    change: (record) => withUsage(record, (usage) => without(usage, "input_tokens")),
+    change: (record) => withUsage(record, (usage) => omit(usage, ["input_tokens"])),
     fault: "entries[0].row.message.usage.input_tokens: a required property",
   },
   {

@@ -25,6 +25,7 @@ import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { omit } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type {
@@ -42,7 +43,7 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { isJsonObject, type JsonObject, withoutKeys } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath, trajectoryKeys } from "../../contract/paths.ts";
 import {
   refusalOf,
@@ -242,11 +243,11 @@ function rawFinishOf(finish: string | undefined): string | undefined {
 }
 
 function rowFields(record: JsonObject): JsonObject {
-  return withoutKeys(record, MESSAGE_KEYS);
+  return omit(record, MESSAGE_KEYS);
 }
 
 function partFields(record: JsonObject): JsonObject {
-  return withoutKeys(record, PART_KEYS);
+  return omit(record, PART_KEYS);
 }
 
 // An object the store held, written over as read: the writer's value takes each stored key's place, and one equal
@@ -817,12 +818,7 @@ function assistantData(
   };
 
   return {
-    data: rowData(
-      asRead ? read : withoutKeys(read, ASSISTANT_BOUND),
-      fresh,
-      ASSISTANT_KEYS,
-      asRead,
-    ),
+    data: rowData(asRead ? read : omit(read, ASSISTANT_BOUND), fresh, ASSISTANT_KEYS, asRead),
     asRead,
   };
 }
@@ -844,7 +840,7 @@ function compactionData(
   const summary = step.compaction?.summary;
   const reason = step.compaction?.trigger ?? "auto";
   // The credential and native data belong to the summary the row recorded; an edited summary takes neither.
-  const stored = summary === read.summary ? read : withoutKeys(read, COMPACTION_BOUND);
+  const stored = summary === read.summary ? read : omit(read, COMPACTION_BOUND);
   const completedOnly = Object.fromEntries(
     Object.entries({ model, credentialID: stored.credentialID, native: stored.native }).filter(
       ([, value]) => value !== undefined,
