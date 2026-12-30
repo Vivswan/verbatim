@@ -13,7 +13,7 @@ import { Option, Schema } from "effect";
 import { partition } from "es-toolkit";
 import { parse as parseYaml } from "yaml";
 import type { Blobs } from "../../../atif/document/blobs.ts";
-import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
+import { markedContent, modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type {
   Action,
   ContentPart,
@@ -800,7 +800,7 @@ function isLocalRun(action: Action): boolean {
  * abort, everything past the last local call that ran goes too.
  */
 function replayedParts(step: Step, actions: ReadonlyMap<string, Action>): readonly ContentPart[] {
-  const parts = step.content ?? [];
+  const parts = markedContent(step);
   const finished =
     step.stop_reason !== undefined &&
     (MESSAGE_FINISHES as readonly string[]).includes(step.stop_reason);
@@ -999,7 +999,7 @@ function assistantText(step: Step, where: string): string {
   const actions = new Map(namedActions(step, where).map((action) => [action.action_id, action]));
   const positions = new Map((step.actions ?? []).map((action, index) => [action.action_id, index]));
   const lines: string[] = [];
-  for (const part of step.content ?? []) {
+  for (const part of markedContent(step)) {
     if (part.type === "text") lines.push(`[Assistant]: ${part.text}`);
     if (part.type !== "action") continue;
 

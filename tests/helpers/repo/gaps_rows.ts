@@ -17,6 +17,7 @@
 // row, and per bullet, read back in the page's order.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { countBy } from "es-toolkit";
 import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
 import type { ModelsReading } from "./pins.ts";
 
@@ -101,6 +102,7 @@ const LIST_NAMES: ReadonlySet<string> = new Set(LISTS);
 // section and the intro have them.
 const ATIF_FIELDS_KIND = "atif-fields";
 const CROSS_HARNESS_KIND = "cross-harness";
+const CONFORMANCE_KIND = "conformance";
 const GATED_MODELS_KIND = "gated-models";
 const MODEL_LABELS_KIND = "model-labels";
 const VERIFIED_VERSION_KIND = "verified-version";
@@ -518,10 +520,7 @@ function shapeOf(keys: readonly (string | number)[]): string {
 }
 
 function counted(names: readonly string[]): (readonly [string, number])[] {
-  const counts = new Map<string, number>();
-  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
-
-  return [...counts].toSorted(([a], [b]) => a.localeCompare(b));
+  return Object.entries(countBy(names, (name) => name)).toSorted(([a], [b]) => a.localeCompare(b));
 }
 
 /** The dropped paths summarized as the page counts them; the one summary the test measures and the page is held to. */
@@ -590,4 +589,91 @@ export function crossHarnessLinesOf(markdown: string, harness: string): string[]
 /** The bullets of the harness's `cross-harness` row in this repository's GAPS.md. */
 export function crossHarnessLines(harness: string): string[] {
   return crossHarnessLinesOf(readFileSync(GAPS, "utf8"), harness);
+}
+
+/** What the spec's conformance suite came to through one store, as its `conformance` row counts it. */
+export interface ConformanceSummary {
+  /** The valid trajectories documents attempted through the store. */
+  readonly members: number;
+  /** The members the store wrote, as given or under the drop, each read back contained. */
+  readonly written: number;
+  /** The written members `to` refuses by path, each written under the drop. */
+  readonly refusedByPath: number;
+  /** The members written as given, by id. */
+  readonly asGiven: readonly string[];
+  /** The paths dropped across the members, as the cross-harness row counts them. */
+  readonly dropped: DroppedSummary;
+  /** The members no drop makes writable, by id, each with the reason its refusal gives (the typed error's why). */
+  readonly refusedWhole: readonly (readonly [id: string, why: string])[];
+}
+
+// The record families a conformance row lists dropped fields by, each by the shape prefix that opens it, the
+// header and session last for every other shape.
+const FIELD_FAMILIES: readonly (readonly [prefix: string, family: string])[] = [
+  ["step.action.", "actions"],
+  ["step.compaction.", "compactions"],
+  ["step.metrics.", "metrics"],
+  ["step.", "steps"],
+  ["", "the header and session"],
+];
+
+// A refusal's reason as the row shows it: its remedy, the clause after the semicolon, left to the refusal itself.
+function reasonOf(why: string): string {
+  return why.split(";")[0] ?? "";
+}
+
+// A list of ids as a bullet spells it, each a code span, or the word for none.
+function renderIds(ids: readonly string[]): string {
+  return ids.length === 0
+    ? "none"
+    : ids.map((id) => `${SPAN_MARK}${id}${SPAN_MARK}`).join(LIST_SEPARATOR);
+}
+
+/**
+ * The bullets of a harness's `conformance` row as the parser reads them, its code spans between span marks: the
+ * counts; what is dropped whole across the members; the fields dropped, one bullet per record family that has
+ * any; and the members no drop makes writable, grouped by the reason their refusal gives.
+ */
+export function conformanceBullets(summary: ConformanceSummary): string[] {
+  const flag = `${SPAN_MARK}--drop-unsupported${SPAN_MARK}`;
+  const { extensions, whole, fields } = summary.dropped;
+  const byFamily = Map.groupBy(
+    fields,
+    (entry) => FIELD_FAMILIES.find(([prefix]) => entry[0].startsWith(prefix))?.[1] ?? "",
+  );
+  const reasons = Map.groupBy(summary.refusedWhole, ([, why]) => reasonOf(why));
+
+  return [
+    [
+      `members ${summary.members}: written ${summary.written}, refused whole ${summary.refusedWhole.length}`,
+      `of the written, refused by path without ${flag} ${summary.refusedByPath}, each then read back contained`,
+      `written as given: ${renderIds(summary.asGiven)}`,
+    ].join("; "),
+    `dropped whole across them: ${extensions} ${EXTENSIONS}${whole.length === 0 ? "" : `; ${renderCounted(whole)}`}`,
+    ...FIELD_FAMILIES.flatMap(([, family]) => {
+      const entries = byFamily.get(family);
+
+      return entries === undefined
+        ? []
+        : [`dropped fields on ${family}: ${renderCounted(entries)}`];
+    }),
+    `refused whole: ${
+      reasons.size === 0
+        ? "none"
+        : [...reasons]
+            .map(([reason, entries]) => `${reason}: ${renderIds(entries.map(([id]) => id))}`)
+            .join("; ")
+    }`,
+  ];
+}
+
+// The bullets of the harness's `conformance` row in a page, each as the parser reads it, in order; a page without
+// the row, or with two, throws.
+function conformanceLinesOf(markdown: string, harness: string): string[] {
+  return settledRowOf(markdown, harness, CONFORMANCE_KIND).bullets.map((bullet) => bullet.text);
+}
+
+/** The bullets of the harness's `conformance` row in this repository's GAPS.md. */
+export function conformanceLines(harness: string): string[] {
+  return conformanceLinesOf(readFileSync(GAPS, "utf8"), harness);
 }

@@ -4,6 +4,7 @@
 // it), and its walk refuses a changed step of a kind the reader never renders. The header likewise: its record,
 // and whether the reader would produce this very header from it.
 
+import { markedStep } from "../../../atif/document/model.ts";
 import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
@@ -85,7 +86,9 @@ export function unchangedSinceRead(step: Step, names: StepNames): StoredStep[] |
   const [produced, ...rest] = stepsOf(records, names);
   if (rest.length > 0) return undefined;
 
-  return firstDifference(step, produced, STEP_POSITION) === undefined ? records : undefined;
+  return firstDifference(markedStep(step), produced, STEP_POSITION) === undefined
+    ? records
+    : undefined;
 }
 
 /**

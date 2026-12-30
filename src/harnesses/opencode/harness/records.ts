@@ -5,7 +5,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
-import { UnwritableDocumentError } from "../../../atif/document/model.ts";
+import { markedContent, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
   type Action,
   type ContentPart,
@@ -87,10 +87,6 @@ const NEITHER_SUMMARY_NOR_ERROR =
 /** Why the root trajectory's parent link has no row. */
 export const ROOT_WITH_PARENT =
   "the session the writer opens for the root names no parent, and this root names one outside the document; without the field the root writes as a session of its own";
-
-/** Why an action no part of its step names has no row. */
-export const UNNAMED_ACTION =
-  "it has no part in the step's content; the store places a call by its part, so an unnamed call has no position";
 
 /** The counts whose zero the store cannot tell from ATIF's absence: the reader gives them back as absent. */
 export const ZERO_AS_ABSENT = [
@@ -699,7 +695,7 @@ export function partPlacements(step: Step): PartPlacement[] {
   const actions = step.actions ?? [];
   const calls = new Map(actions.map((action, index) => [action.action_id, index] as const));
 
-  return (step.content ?? []).map((part, slot): PartPlacement => {
+  return markedContent(step).map((part, slot): PartPlacement => {
     const call = part.type === "action" ? calls.get(part.action_id) : undefined;
     const action = call === undefined ? undefined : actions[call];
     if (call === undefined || action === undefined) {
@@ -1108,16 +1104,15 @@ export function toolOutcome(action: Action, where: string): ToolOutcome {
 }
 
 /**
- * The actions of a step in the order its content names them.
+ * The actions of a step in the order its content names them, a call no part names after them (markedContent).
  *
  * @param where - the step's path in the document, named by the refusal
- * @throws {Error} the content names an action the step does not carry, or the step carries one the content never
- *   names, which the store could place only by guess
+ * @throws {Error} the content names an action the step does not carry
  */
 export function namedActions(step: Step, where: string): Action[] {
   const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
   const named: Action[] = [];
-  for (const [index, part] of (step.content ?? []).entries()) {
+  for (const [index, part] of markedContent(step).entries()) {
     if (part.type !== "action") continue;
 
     const action = actions.get(part.action_id);
@@ -1127,9 +1122,6 @@ export function namedActions(step: Step, where: string): Action[] {
 
     named.push(action);
   }
-
-  const unnamed = (step.actions ?? []).findIndex((action) => !named.includes(action));
-  if (unnamed !== -1) throw refusal(`${where}.actions[${unnamed}]`, UNNAMED_ACTION);
 
   return named;
 }

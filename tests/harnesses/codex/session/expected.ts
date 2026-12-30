@@ -935,9 +935,9 @@ function firstMarkers(step: Step): { readonly position: number; readonly call: n
 }
 
 // A call goes whole with every marker naming it when its id or name JSON would spell otherwise (the item cannot
-// stand without them), when its input is no string (a retained custom call), when no marker names it (the reader
-// gives every call a marker), or when its first marker sits before an earlier call's (the reader places the calls
-// in their markers' order).
+// stand without them), when its input is no string (a retained custom call), or when it sits out of the order the
+// reader gives the calls back in: the markers' calls in content order, then the calls no part names, which the
+// writer lays after the content.
 function callFates(step: Step, custom = true): CallFates {
   const actions = step.actions ?? [];
   const calls = new Map<number, string>();
@@ -946,17 +946,15 @@ function callFates(step: Step, custom = true): CallFates {
 
     return custom && customInputGone(action, step) ? "custom input" : undefined;
   };
-  const named = firstMarkers(step);
+  const named = firstMarkers(step).map((entry) => entry.call);
+  const marked = new Set(named);
+  const unmarked = actions.flatMap((_action, call) => (marked.has(call) ? [] : [call]));
   let last = -1;
-  for (const { call } of named) {
+  for (const call of [...named, ...unmarked]) {
     const reason = whole(actions[call] as Action);
     if (reason !== undefined) calls.set(call, reason);
     else if (call < last) calls.set(call, "order");
     else last = call;
-  }
-  const marked = new Set(named.map((entry) => entry.call));
-  for (const [call, action] of actions.entries()) {
-    if (!marked.has(call)) calls.set(call, whole(action) ?? "unmarked");
   }
   const markers = new Set(
     (step.content ?? []).flatMap((part, position) => {

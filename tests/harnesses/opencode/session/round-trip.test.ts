@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { omit } from "es-toolkit";
 import {
   type Action,
+  type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -192,6 +193,61 @@ test("from(to(x)) is x plus verbatim's namespace, and the session title the harn
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// A caller writing ATIF from the spec alone may name no call's place: ATIF appends such a call's marker to the
+// content, the writer gives the call its part row there, and the reader gives the marker back there (GAPS
+// atif-fields, the filled bullet); a call listed before one a marker names would come back reordered, so it goes.
+test("a call no part names takes a part row after the content and reads back with its marker there; listed before a call a marker names, it goes with its marker", async () => {
+  const call = (id: string): Action => ({
+    action_id: id,
+    name: "shell",
+    arguments: { command: "printf hi" },
+    output: [{ type: "text", text: "hi" }],
+    start_time: "2026-02-01T08:00:05.200Z",
+    end_time: "2026-02-01T08:00:05.400Z",
+  });
+  const calls = [call("call_a"), call("call_b")];
+  const text: ContentPart = { type: "text", text: "Both." };
+  const marker = (id: string): ContentPart => ({ type: "action", action_id: id });
+  const appended = (content: ContentPart[]): SessionDocument => {
+    const [entry] = FRESH_TRAJECTORY.trajectories;
+    if (entry === undefined) throw new Error("the fresh document is short");
+
+    const step: Step = {
+      source: "agent",
+      agent_name: "build",
+      start_time: "2026-02-01T08:00:05.000Z",
+      model: { name: "example-model", provider: "anthropic" },
+      content,
+      actions: calls,
+      metrics: { input_tokens: 530, output_tokens: 4 },
+      end_time: "2026-02-01T08:00:06.000Z",
+      stop_reason: "tool-calls",
+    };
+
+    return {
+      trajectory: {
+        ...FRESH_TRAJECTORY,
+        trajectories: [{ ...entry, steps: [...entry.steps, step] }],
+      },
+      blobs: new Map(),
+    };
+  };
+  for (const content of [[text], [text, marker("call_a")]]) {
+    using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-unmarked-"));
+    const files = await write(appended(content), PROFILE, {
+      home: home.path,
+      workspace: WORKSPACE,
+    });
+    const back = await read(locate(home.path, files.sessionId));
+    const last = withoutNamespace(back.trajectory).trajectories[0]?.steps.at(-1);
+    expect(last?.content).toEqual([text, marker("call_a"), marker("call_b")]);
+    expect(last?.actions?.map((action) => action.action_id)).toEqual(["call_a", "call_b"]);
+  }
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-reversed-"));
+  const error = await refusalOf(appended([text, marker("call_b")]), home.path);
+  expect(refusedPaths(error)).toEqual(["steps[3].actions[0]"]);
 });
 
 test("a failed call keeps the text it produced beside its error", async () => {

@@ -11,7 +11,7 @@ import { basename, join, resolve } from "node:path";
 import { jsonl } from "js-jsonl";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
-import { modelOf, rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { markedStep, modelOf, rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
   type ContentPart,
@@ -550,10 +550,12 @@ export interface Lent {
  */
 export function held(side: Side, step: Step, edited: Step, lent: Lent): Record<string, unknown> {
   const { model, blobs } = lent;
+  // A call no part names comes back with its marker after the content (the store's own where the document names none).
+  const parts = side === "expected" ? markedStep(step).content : step.content;
 
   return {
     source: step.source,
-    content: step.content?.map((part) => ({
+    content: parts?.map((part) => ({
       ...bare(part, blobs),
       extensions: heldExtensions(side, part, part.type === "action" ? false : "part"),
     })),

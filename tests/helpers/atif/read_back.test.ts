@@ -9,6 +9,7 @@ import { sha256Urn } from "../../../src/atif/document/blobs.ts";
 import {
   ATIF_SCHEMA_VERSION,
   type AtifTrajectory,
+  type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
@@ -725,6 +726,75 @@ function withImage(source: Record<string, unknown>): AtifTrajectory {
 function paths(entries: readonly { readonly path: string }[]): string[] {
   return entries.map((leaf) => leaf.path);
 }
+
+// A store whose rows name both marker fields gives a step back with every call marked, so the given is compared
+// as marked: a marker after the content for each call no part names, in the calls' order, beside any other fill;
+// a wrong order, a duplicate, another part, or one marker field alone is a defect, at the leaves that differ.
+test("a reading extends a step's content by the markers the store appends, in the calls' order, only under both marker fields as the store's own", () => {
+  const [entry] = DOCUMENT.trajectories;
+  if (entry === undefined) throw new Error("the covering document has no trajectory");
+
+  const text = { type: "text", text: "Both." } as const;
+  const image = {
+    type: "image",
+    source: { digest: sha256Urn(new Uint8Array([1, 2, 3])), media_type: "image/png" },
+  } as const;
+  const sized = { ...image, source: { ...image.source, size_bytes: 3 } } as const;
+  const marker = (id: string) => ({ type: "action", action_id: id }) as const;
+  const withContent = (content: readonly ContentPart[], calls = ["call_1"]): AtifTrajectory => ({
+    ...DOCUMENT,
+    trajectories: [
+      {
+        ...entry,
+        steps: [
+          {
+            source: "agent",
+            content: [...content],
+            actions: calls.map((action_id) => ({ action_id, name: "shell" })),
+          },
+        ],
+      },
+    ],
+  });
+  const markers = ["step.part.type", "step.part.action_id"];
+  const paths = (given: AtifTrajectory, read: AtifTrajectory, own: string[]) =>
+    readBackDefects(given, read, new Set(own)).map((leaf) => leaf.path);
+  const content = "trajectories[0].steps[0].content";
+  // The leaves of a part compared against one of another kind, in the diff's key order.
+  const part = (index: number) =>
+    ["action_id", "text", "type"].map((key) => `${content}[${index}].${key}`);
+  const two = ["call_1", "call_2"];
+  const one = marker("call_1");
+  expect(paths(withContent([text]), withContent([text, one]), markers)).toEqual([]);
+  expect(paths(withContent([]), withContent([one]), markers)).toEqual([]);
+  expect(
+    paths(withContent([text], two), withContent([text, one, marker("call_2")], two), markers),
+  ).toEqual([]);
+  expect(
+    paths(withContent([text], two), withContent([text, marker("call_2"), one], two), markers),
+  ).toEqual([`${content}[1].action_id`, `${content}[2].action_id`]);
+  expect(paths(withContent([text], two), withContent([text, one, one], two), markers)).toEqual([
+    `${content}[2].action_id`,
+  ]);
+  expect(
+    paths(withContent([image]), withContent([sized, one]), [
+      ...markers,
+      "step.part.source.size_bytes",
+    ]),
+  ).toEqual([]);
+  expect(paths(withContent([text]), withContent([text, one]), ["step.part.type"])).toEqual([
+    content,
+  ]);
+  expect(
+    paths(withContent([text]), withContent([text, { type: "text", text: "more" }]), markers),
+  ).toEqual(part(1));
+  // The marker's id added under the first part is an own addition; its text and type are the defects.
+  expect(paths(withContent([text]), withContent([one, text]), markers)).toEqual([
+    `${content}[0].text`,
+    `${content}[0].type`,
+    ...part(1),
+  ]);
+});
 
 // The links by position, since every id is identity: the parent by its index, the parent step and a compaction's
 // bounds by the steps they name, over a record of two steps so a link moved between standing steps is told from

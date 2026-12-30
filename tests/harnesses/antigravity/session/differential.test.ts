@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { cartesianProduct } from "es-toolkit";
+import { markedStep } from "../../../../src/atif/document/model.ts";
 import type { ContentPart, Step, Trajectory } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
@@ -292,19 +293,12 @@ function edits(leaf: unknown, key: string): Edit[] {
   return [...texts.map((value) => ({ value })), ...held];
 }
 
-// A deletion that would leave an action without its marker, or a marker without its action, is not a document.
-function keepsReferences(step: Step, path: Path): boolean {
+// A deletion that would leave a marker without its action is not a document; one leaving a call without its
+// marker is, the call then standing after the content.
+function keepsReferences(path: Path): boolean {
   const [head] = path;
-  if (head === "content" && path.length === 1) return (step.actions ?? []).length === 0;
-  if (head === "actions" && path.length === 1) return false;
-  if (head === "actions" && path.length === 2) return false;
-  if (head === "content" && path.length === 2) {
-    const part = getInUnsafe(step, path) as ContentPart;
 
-    return part.type !== "action";
-  }
-
-  return true;
+  return !(head === "actions" && (path.length === 1 || path.length === 2));
 }
 
 function fieldOf(path: Path): string {
@@ -332,7 +326,7 @@ function* setMutations(step: Step, chosen: (field: string) => boolean): Generato
 // Every optional key deleted alone.
 function* deletions(step: Step): Generator<Mutation> {
   for (const path of keys(step, [])) {
-    if (keepsReferences(step, path)) {
+    if (keepsReferences(path)) {
       yield { name: `delete ${path.join(".")}`, path, step: withoutKey(step, path) };
     }
   }
@@ -565,8 +559,8 @@ function sameAsGiven(step: Step, given: Step): boolean {
 // The steps as the store gives them back for a document naming `model` on the agent, judged from the input: a
 // model step naming none carries the agent's name where the writer renders it as the model's step (no retained
 // record; a planner response kept as read; a tool step read as a step of its own and changed since the fixture,
-// which renders anew), and a tool step or a kind the reader never renders, kept as read, names none (GAPS
-// `atif-fields`).
+// which renders anew; a change the placement undoes, its marker deleted, is none), and a tool step or a kind the
+// reader never renders, kept as read, names none (GAPS `atif-fields`).
 function filledSteps(
   given: readonly Step[],
   fixture: readonly Step[],
@@ -584,7 +578,7 @@ function filledSteps(
       record.payload.type === STEP_TYPE.plannerResponse ||
       (record.payload.type === STEP_TYPE.generic &&
         original !== undefined &&
-        !sameAsGiven(step, original));
+        !sameAsGiven(markedStep(step), original));
 
     return rendered ? { ...step, model: { name: model } } : step;
   });
@@ -600,7 +594,8 @@ function expectReadBackAsGiven(
   label: string,
 ): void {
   expect(back.length, label).toBe(given.length);
-  const expected = filledSteps(given, fixture, agentModel);
+  // A call no part names comes back with its marker after the content (markedStep, the store's own fill).
+  const expected = filledSteps(given, fixture, agentModel).map(markedStep);
   for (const [index, original] of given.entries()) {
     const step = back[index] as Step;
     expect(signatures(step), `${label}: signatures of step ${index}`).toEqual(signatures(original));

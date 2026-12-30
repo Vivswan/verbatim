@@ -102,7 +102,7 @@ const RESULT_CONTENT =
 const NO_DIGEST =
   "a media block carries its bytes from the document's blob, which only a digest names";
 const ACTION_ORDER =
-  "the reader gives the calls back in the order of their markers in the content, and this list orders them otherwise, so the calls go with their markers";
+  "the reader gives the calls back in the order of their markers in the content, a call no part names after them, and this list orders them otherwise, so the calls go with their markers";
 const RESULT_LINE =
   "its result row's line is not past the row holding its call, and the writer lays the rows out by line";
 const UNWRITTEN_RECORD =
@@ -238,7 +238,6 @@ const CALL: Action = {
   arguments: { command: "true" },
 };
 const MARKER: ContentPart = { type: "action", action_id: "toolu_open" };
-const ANSWERED: Action = { ...CALL, output: [{ type: "text", text: "" }] };
 
 // A record in shape the writer still cannot restore goes whole too, by the rule's own reason.
 const RECORD_RULE_CASES: Case[] = [
@@ -630,33 +629,6 @@ const CARRIED_CASES: Case[] = [
       { path: "trajectories[1].steps[3].end_time", why: ONE_ROW_END },
     ],
     same: [1, 3],
-  },
-  {
-    name: "a call no marker names, beside one a marker names",
-    edit: (document) =>
-      withStep(document, 13, (step) => ({
-        ...step,
-        content: [...(step.content ?? []), MARKER],
-        actions: [ANSWERED, { ...ANSWERED, action_id: "toolu_more" }],
-      })),
-    refused: [
-      {
-        path: "steps[13].actions[1]",
-        why: "no part of the step names it, and the reader gives a part for every block it writes; name it with a marker",
-      },
-    ],
-    same: [0, 13],
-  },
-  {
-    name: "calls no marker names, so the list goes whole",
-    edit: (document) => withStep(document, 13, (step) => ({ ...step, actions: [ANSWERED] })),
-    refused: [
-      {
-        path: "steps[13].actions",
-        why: "no part of the step names any of them, and the reader gives a part for every block it writes; name each with a marker",
-      },
-    ],
-    same: [0, 13],
   },
   {
     name: "an answered call flagged as not errored",

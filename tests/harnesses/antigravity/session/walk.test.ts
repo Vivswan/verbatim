@@ -5,6 +5,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
+import { markedStep } from "../../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
   ContentPart,
@@ -449,20 +450,27 @@ const CASES: readonly Case[] = [
     }),
     refused: ["steps[1].content[3]"],
   },
+  // A call no part names takes its place after the content, where agy's reader gives its marker back.
   {
-    name: "the one call with no marker left leaves the actions whole",
+    name: "the one call with no marker left stands after the content",
     step: CALL,
     edit: (step) => ({
       ...step,
       content: (step.content ?? []).filter((part) => part.type !== "action"),
     }),
-    refused: ["steps[1].actions"],
+    refused: [],
   },
   {
-    name: "one of two calls with no marker goes alone",
+    name: "the second of two calls with no marker stands after the first's",
     step: CALLS,
     edit: (step) => ({ ...step, content: (step.content ?? []).slice(0, 2) }),
-    refused: ["steps[8].actions[1]"],
+    refused: [],
+  },
+  {
+    name: "the first of two calls with no marker, listed before the second's marker, goes",
+    step: CALLS,
+    edit: (step) => ({ ...step, content: (step.content ?? []).filter((_part, at) => at !== 1) }),
+    refused: ["steps[8].actions[0]"],
   },
   {
     name: "a marker before an earlier call's goes with its call",
@@ -691,15 +699,15 @@ const CASES: readonly Case[] = [
   },
   // A record under an owner the rules refuse whole goes with the owner: nothing is named under it.
   {
-    name: "a call no marker names goes whole, its malformed record with it, named once",
+    name: "a call listed out of its place goes whole, its malformed record with it, named once",
     step: CALLS,
     edit: (step) =>
       setInUnsafe(
-        { ...step, content: (step.content ?? []).slice(0, 2) },
-        ["actions", 1, "extensions"],
+        { ...step, content: (step.content ?? []).filter((_part, at) => at !== 1) },
+        ["actions", 0, "extensions"],
         { [VERBATIM]: { record: { payload: "nope" } } },
       ) as Step,
-    refused: ["steps[8].actions[1]"],
+    refused: ["steps[8].actions[0]"],
   },
   // What agy's encodings cannot carry is refused by path, never rewritten: JSON spells no negative zero, and
   // the wire's UTF-8 has no bytes for a lone surrogate.
@@ -849,8 +857,9 @@ test.each(CASES.map((item) => [item.name, item] as const))(
         workspace: WORKSPACE,
       });
       const back = await readTrajectory(written.paths[0] as string);
+      // A call no part names comes back with its marker after the content (markedStep, the store's own fill).
       expect(withoutNamespace(back.trajectory.trajectories[0]?.steps, ["steps"])).toEqual(
-        withoutNamespace(withAgentModel(reduced.trajectories[0]), ["steps"]),
+        withoutNamespace(withAgentModel(reduced.trajectories[0]).map(markedStep), ["steps"]),
       );
     });
   },

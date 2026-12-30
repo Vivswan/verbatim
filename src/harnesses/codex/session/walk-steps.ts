@@ -106,7 +106,6 @@ import {
   START_ON_LINE,
   SURPLUS_METADATA,
   TYPED_URI_IMAGE,
-  UNMARKED_ACTION,
   UNSPELLED,
   URI_IMAGE,
   USAGE_ON_TURN,
@@ -727,9 +726,9 @@ function checkResponse(out: Out, step: Step, at: readonly FieldKey[]): void {
 type CallFates = ReadonlyMap<number, string>;
 
 // A call goes whole, with its markers, when it is a retained custom call with no string input, when its id or
-// name JSON would spell otherwise (the call item cannot stand without them), when no marker names it (the reader
-// gives every call a marker, in its place), or when its first marker sits before an earlier call's (the reader
-// places the calls in their markers' order); a marker naming no call, or a second for one, is checkParts's own.
+// name JSON would spell otherwise (the call item cannot stand without them), or when it sits out of the order the
+// reader gives the calls back in: the markers' calls in content order, then the calls no part names, which the
+// plan lays after the content (markedContent); a marker naming no call, or a second for one, is checkParts's own.
 function callFates(step: Step, custom = true): CallFates {
   const actions = step.actions ?? [];
   const calls = new Map<number, string>();
@@ -746,23 +745,18 @@ function callFates(step: Step, custom = true): CallFates {
 
     return [call];
   });
-  const whole = (call: number, action: Action): string | undefined => {
+  const unmarked = actions.flatMap((_action, call) => (seen.has(call) ? [] : [call]));
+  const whole = (action: Action): string | undefined => {
     if (![action.action_id, action.name].every(isSpelled)) return `the id or name ${UNSPELLED}`;
-    if (custom && customInputGone(action, step)) return NO_CUSTOM_INPUT;
 
-    return seen.has(call) ? undefined : UNMARKED_ACTION;
+    return custom && customInputGone(action, step) ? NO_CUSTOM_INPUT : undefined;
   };
   let last = -1;
-  for (const call of named) {
-    const reason = whole(call, actions[call] as Action);
+  for (const call of [...named, ...unmarked]) {
+    const reason = whole(actions[call] as Action);
     if (reason !== undefined) calls.set(call, reason);
     else if (call < last) calls.set(call, MARKER_ORDER);
     else last = call;
-  }
-  for (const [call, action] of actions.entries()) {
-    if (seen.has(call)) continue;
-
-    calls.set(call, whole(call, action) ?? UNMARKED_ACTION);
   }
 
   return calls;

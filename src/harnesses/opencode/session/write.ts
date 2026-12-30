@@ -588,7 +588,7 @@ function partTimes(
   return { created, updated: Math.max(updated, created) };
 }
 
-// One row per content part in order; every action is named by a part, or the step is refused. A part the
+// One row per content part in order, a call no part names after them (markedContent). A part the
 // message row held inline stays there while the message is as read (`inline`), and takes a row of its own once
 // the message changed, as the harness writes a new message.
 function partRows(
@@ -598,7 +598,7 @@ function partRows(
   where: string,
   inline: boolean,
 ): PartRow[] {
-  // The markers are held to their actions first (namedActions throws for one the walk would have named).
+  // The markers are held to their actions first (namedActions throws for one naming no action, which the walk refused).
   namedActions(step, where);
   const rows: PartRow[] = [];
   for (const { part, slot, action, call, identity: kept } of partPlacements(step)) {

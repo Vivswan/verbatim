@@ -9,6 +9,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { diffArrays } from "diff";
+import { intersection } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import {
@@ -84,7 +85,6 @@ import {
   summaryOutcome,
   switchesWithinModel,
   UNFINISHED_STATES,
-  UNNAMED_ACTION,
   uncarriedValue,
   unfinishedAs,
   WITHIN_MODEL_SWITCH,
@@ -219,7 +219,7 @@ const DATA_UNION =
 const REASONING_TIME =
   "a reasoning row's time holds a created instant in milliseconds and an optional completed one (2.6.7)";
 const CALL_ORDER =
-  "the store places calls in their markers' order, which the reader gives back; this call stands elsewhere in the list, so it goes with its marker";
+  "the store places calls in their markers' order, a call no part names after the content, which the reader gives back; this call stands elsewhere in the list, so it goes with its marker";
 const UNCARRIED_COUNT = "a count the columns would give back changed goes with its record";
 const NO_COMPACTION_LEFT =
   "every key of the compaction goes, and a system step without a compaction has no row";
@@ -632,37 +632,42 @@ function markerGoes(
 
 // The calls the list places out of their markers' order: the store writes a call where its marker stands and the
 // reader gives the calls back in that order, so the longest run of the list that agrees with the markers stands and
-// every other named call goes with its marker; a call that goes on its own account (callDoomed) is no part of the
-// order, since the drops leave it out.
+// every other marked call goes with its marker; a call no part names stands after the content (markedContent), so
+// one listed before a standing marked call goes too; a call that goes on its own account (callDoomed) is no part
+// of the order, since the drops leave it out.
 function misorderedCalls(step: Step): Set<string> {
   const standing = (step.actions ?? []).filter((action) => callDoomed(action) === undefined);
   const ids = new Set(standing.map((action) => action.action_id));
-  const order: string[] = [];
+  // The calls' order as the markers give it, each at its first marker.
+  const order = new Set<string>();
   for (const part of step.content ?? []) {
-    if (part.type === "action" && ids.has(part.action_id) && !order.includes(part.action_id)) {
-      order.push(part.action_id);
-    }
+    if (part.type === "action" && ids.has(part.action_id)) order.add(part.action_id);
   }
-  const named = standing.map((action) => action.action_id).filter((id) => order.includes(id));
+  const named = intersection([...ids], [...order]);
   // The common subsequence of the two orders is the run that stands (the diff's unchanged chunks); any other
   // named call is out of order.
   const kept = new Set(
-    diffArrays(order, named).flatMap((change) =>
+    diffArrays([...order], named).flatMap((change) =>
       change.added || change.removed ? [] : change.value,
     ),
   );
+  const misordered = new Set(named).difference(kept);
+  const last = standing.findLastIndex((action) => kept.has(action.action_id));
+  for (const [index, action] of standing.entries()) {
+    if (!order.has(action.action_id) && index < last) misordered.add(action.action_id);
+  }
 
-  return new Set(named.filter((id) => !kept.has(id)));
+  return misordered;
 }
 
-// The markers in place, each by its own path where it goes; the actions the markers name.
+// The markers in place, each by its own path where it goes.
 function knownMarkers(
   out: Out,
   step: Step,
   at: FieldKey[],
   blobs: Blobs,
   misordered: ReadonlySet<string>,
-): Set<string> {
+): void {
   const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
   const named = new Set<string>();
   for (const [index, part] of (step.content ?? []).entries()) {
@@ -673,8 +678,6 @@ function knownMarkers(
     if (goes === undefined) knownPart(out, part, here, "agent", blobs);
     else refuseField(out, here, goes);
   }
-
-  return named;
 }
 
 // A model is spelled by its name and provider; one with no name, or nothing else carried, goes whole, and an
@@ -770,10 +773,10 @@ function knownResponseFields(out: Out, step: Step, at: FieldKey[]): void {
   }
 }
 
-// The store places a call by the part that names it: a marker naming no action of the step, an action no marker
-// names, a call out of its markers' order, and a call with no text result go whole by their paths, and nothing
-// under them is named; a list every call of which goes, or one given empty, goes whole, since the reader gives no
-// empty list back.
+// The store places a call by the part that names it, a call no part names after the content: a marker naming no
+// action of the step, a call out of its markers' order, and a call with no text result go whole by their paths,
+// and nothing under them is named; a list every call of which goes, or one given empty, goes whole, since the
+// reader gives no empty list back.
 function knownAgentStep(
   out: Out,
   step: Step,
@@ -784,11 +787,9 @@ function knownAgentStep(
   requireModel(step, agent, at);
   knownResponseFields(out, step, at);
   const misordered = misorderedCalls(step);
-  const named = knownMarkers(out, step, at, blobs, misordered);
+  knownMarkers(out, step, at, blobs, misordered);
   const actions = step.actions ?? [];
-  const fates = actions.map((action) =>
-    named.has(action.action_id) ? callWhole(action, misordered) : UNNAMED_ACTION,
-  );
+  const fates = actions.map((action) => callWhole(action, misordered));
   if (step.actions !== undefined && fates.every((fate) => fate !== undefined)) {
     const folded = fates.map((fate, index) => `actions[${index}]: ${fate}`);
     refuseField(

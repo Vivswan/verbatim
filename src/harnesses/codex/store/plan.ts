@@ -7,6 +7,7 @@
 // reader will make of it, and the differential compares against it, so no second model of the placement exists.
 
 import { isDeepStrictEqual } from "node:util";
+import { markedContent } from "../../../atif/document/model.ts";
 import type {
   Action,
   ContentPart,
@@ -379,7 +380,6 @@ function partSlot(
   step: Step,
   kept: readonly KeptItem[],
   part: ReasoningPart | { readonly type: "action"; readonly action_id: string },
-  named: Set<string>,
 ): ItemSlot {
   if (part.type === "reasoning") {
     const index = keptIndexOf(part);
@@ -389,7 +389,6 @@ function partSlot(
       : { kind: "reasoning", part };
   }
 
-  named.add(part.action_id);
   const action = (step.actions ?? []).find((candidate) => candidate.action_id === part.action_id);
   if (action === undefined) {
     throw new Error(
@@ -494,18 +493,17 @@ function retainedOrderOf(
   );
 }
 
-// The items the step's parts express, in part order, then a call for every action no part names, with the kept
-// items they express.
+// The items the step's parts express, in part order, a call for every action no part names after them
+// (markedContent), with the kept items they express.
 function expressedSlots(
   step: Step,
   kept: readonly KeptItem[],
   role: MessageRole,
 ): { readonly items: ItemSlot[]; readonly expressed: Set<number> } {
   const items: ItemSlot[] = [];
-  const named = new Set<string>();
   const expressed = new Set<number>();
   let run: MessagePart[] = [];
-  for (const part of step.content ?? []) {
+  for (const part of markedContent(step)) {
     if (isMessagePart(part)) {
       run.push(part);
       continue;
@@ -518,12 +516,9 @@ function expressedSlots(
         `a "${part.type}" part has no Codex item, which the walk refuses before anything is built`,
       );
     }
-    items.push(partSlot(step, kept, part, named));
+    items.push(partSlot(step, kept, part));
   }
   items.push(...messageSlots(kept, run, role, expressed));
-  for (const action of step.actions ?? []) {
-    if (!named.has(action.action_id)) items.push(callSlot(kept, action));
-  }
   for (const slot of items) {
     const index = keptOf(slot);
     if (index !== undefined) expressed.add(index);
@@ -534,8 +529,8 @@ function expressedSlots(
 
 /**
  * The items of one step that is no compaction, in part order: a run of message parts as the messages it names
- * (each kept identity once), a reasoning part as its item, an action part as its call; then a call for every
- * action no part names; a kept item no part expresses at its kept place; a step with no item at all as one empty
+ * (each kept identity once), a reasoning part as its item, an action part as its call, a call no part names after
+ * them (markedContent); a kept item no part expresses at its kept place; a step with no item at all as one empty
  * message. Then the outputs of its answered calls, and whether its kept lines keep their file order.
  *
  * @throws {Error} a part has no Codex item or names no action, which the walk refuses before anything is built

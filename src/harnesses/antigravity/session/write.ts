@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { rootTrajectory } from "../../../atif/document/model.ts";
+import { markedStep, rootTrajectory } from "../../../atif/document/model.ts";
 import type { Trajectory, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { type FieldKey, fieldPath } from "../../contract/paths.ts";
@@ -74,7 +74,7 @@ function verified(
   const names = stepNamesOf(generationsOf(wired.tables.gen_metadata));
   const model = trajectory.trajectory.agent.model;
   const produced = stepsOf(wired.steps, names);
-  const given = withAgentModel(trajectory.steps, model?.name, kept.names);
+  const given = withAgentModel(trajectory.steps.map(markedStep), model?.name, kept.names);
   const difference =
     firstDifference(contentOf(trajectory.trajectory), header, []) ??
     (model === undefined

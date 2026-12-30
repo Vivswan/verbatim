@@ -197,7 +197,7 @@ test(
     );
     expect(refusedPaths(refused.stderr).toSorted()).toEqual(unsupported.toSorted());
     expect(refused.stderr).toMatch(
-      /\nverbatim to: --drop-unsupported drops them and lists each dropped path\n$/,
+      /\nverbatim to: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n$/,
     );
     expect(existsSync(home)).toBe(false);
 

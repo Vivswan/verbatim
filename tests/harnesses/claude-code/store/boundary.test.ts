@@ -17,7 +17,7 @@ import { join, resolve } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
-import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
+import type { Action, ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -38,10 +38,10 @@ import {
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/session/unsupported.ts";
 import {
+  ACTION_ORDER,
   CARRIED_ANSWER,
   CARRIED_ANSWERS,
   NO_DESTINATION,
-  NO_NAMED_ACTION,
   TRAILING_DUPLICATE,
 } from "../../../../src/harnesses/claude-code/session/walk-reasons.ts";
 import { writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
@@ -1545,32 +1545,39 @@ test("a carried answer riding on a record whose entries the document lists in an
   });
 });
 
-// A list the walk refused whole was never validated member by member, so a record under it is read by no rule:
-// the carried-row walk passes over it as it passes over a record refused whole, and the walk gives back the list's
-// refusal instead of failing on the record's shape.
+// A list the walk refused whole (here against its markers' order: a call no part names, listed before one a
+// marker names) was never validated member by member, so a record under it is read by no rule: the carried-row
+// walk passes over it as it passes over a record refused whole, and the walk gives back the list's refusal
+// instead of failing on the record's shape.
 test("a record out of shape under an actions list refused whole is read by no rule: the list's refusal comes back and the step writes without it", async () => {
   await withSession(FORK_HEAD, async (path) => {
     const document = await readSession(path);
-    const unnamed = withStep(document, 1, (step) => ({
+    const call = (action_id: string): Action => ({
+      action_id,
+      name: "Bash",
+      arguments: { command: "true" },
+      output: [{ type: "text", text: "ok" }],
+    });
+    const misordered = withStep(document, 1, (step) => ({
       ...step,
+      content: [...(step.content ?? []), { type: "action", action_id: "toolu_y" }],
       actions: [
         {
-          action_id: "toolu_x",
-          name: "Bash",
-          arguments: { command: "true" },
-          output: [{ type: "text", text: "ok" }],
+          ...call("toolu_x"),
           extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { entries: "not-an-array" } } },
         },
+        call("toolu_y"),
       ],
     }));
-    const refused = unsupportedFields(unnamed.trajectory, WORKSPACE, unnamed.blobs);
+    const refused = unsupportedFields(misordered.trajectory, WORKSPACE, misordered.blobs);
     expect(refused.map((field) => [field.path, field.why])).toEqual([
-      ["steps[1].actions", NO_NAMED_ACTION],
+      ["steps[1].actions", ACTION_ORDER],
+      ["steps[1].content[1]", ACTION_ORDER],
     ]);
     const reduced = {
-      ...unnamed,
+      ...misordered,
       trajectory: withoutFields(
-        unnamed.trajectory,
+        misordered.trajectory,
         refused.map((field) => field.path),
       ),
     };

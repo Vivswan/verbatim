@@ -456,9 +456,9 @@ test("a kept turn context between two kept items of one step is written, and the
 
 // The lines the writer places are the one plan of the reduced document: a fresh item lands after the cursor, before
 // the step's first kept item; a kept item no part expresses is not written; kept lines out of their file order all
-// land fresh; an action the pass refuses places nothing. The walk and the differential read that plan, so the
+// land fresh; a call no part names lands after the content. The walk and the differential read that plan, so the
 // usage lines the reader would attach and the turn contexts the writer removes are judged on it.
-test("the walk judges usage lines and the model line on the plan: a fresh item before the first kept item, an unexpressed kept call, kept lines out of order, a refused action's kept output, a kept output beside a line", async () => {
+test("the walk judges usage lines and the model line on the plan: a fresh item before the first kept item, an unexpressed kept call, kept lines out of order, an unmarked call's kept output, a kept output beside a line", async () => {
   const textTurn = await readFixtureDocument("text-turn.jsonl");
   const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const response = stepsOf(textTurn).findIndex((step) => step.source === "agent");
@@ -520,9 +520,9 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
     Number(turn.ordinal),
     callAt,
   );
-  // tool-calls, up to the calling response: that one uncounted with its marker gone, so its call goes whole, the call's kept
-  // output at an ordinal before the step; the line right after the message.
-  const [refusedOutput, refusedOutputAt] = withLine(
+  // tool-calls, up to the calling response: that one uncounted with its marker gone, so its call lands after the content,
+  // the call's kept output at an ordinal before the step landing fresh; the line right after the message stands.
+  const [unmarkedOutput] = withLine(
     replacing(
       withSteps(toolCalls, (steps) => steps.slice(0, called + 1)),
       called,
@@ -549,11 +549,7 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
     ]);
     await runCase(join(home, "omitted"), omitted);
     await runCase(join(home, "disordered"), disordered);
-    await runCase(join(home, "refused-output"), refusedOutput, [
-      `steps[${called}].actions`,
-      `steps[${called}].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].items[1]`,
-      refusedOutputAt,
-    ]);
+    await runCase(join(home, "unmarked-output"), unmarkedOutput, []);
     await runCase(join(home, "beside"), beside);
   });
 });

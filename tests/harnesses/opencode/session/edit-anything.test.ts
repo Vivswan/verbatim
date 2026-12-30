@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit, pick } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { markedStep } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -630,6 +631,35 @@ function userCases(document: SessionDocument, at: number, index: number, step: S
   return cases;
 }
 
+// The first call's marker removed: alone, the call stands after the content, where the reader gives its marker
+// back (markedStep); among `calls`, it is listed before a call a marker names and goes with the list's order, at
+// `firstCall`.
+function markerRemovedCase(edit: {
+  readonly label: string;
+  readonly document: SessionDocument;
+  readonly at: number;
+  readonly index: number;
+  readonly unmarked: Step;
+  readonly firstCall: string;
+  readonly calls: number;
+}): Case {
+  const { label, document, at, index, unmarked, firstCall, calls } = edit;
+  const edited = withStep(document, at, index, unmarked);
+  if (calls > 1) {
+    return {
+      name: `${label}: marker removed, the call listed before marked ones`,
+      document: edited,
+      refused: [firstCall],
+    };
+  }
+
+  return {
+    name: `${label}: marker removed, the action standing after the content`,
+    document: edited,
+    expected: withStep(document, at, index, markedStep(unmarked)).trajectory,
+  };
+}
+
 function structuralCases(document: SessionDocument, at: number, index: number, step: Step): Case[] {
   if (step.source === "user") return userCases(document, at, index, step);
   if (step.source !== "agent") return [];
@@ -709,16 +739,15 @@ function structuralCases(document: SessionDocument, at: number, index: number, s
   }
 
   if (firstAction !== undefined) {
-    cases.push({
-      name: `${label}: marker removed, the action kept`,
-      document: withStep(document, at, index, {
-        ...step,
-        content: content.filter(
-          (part) => part.type !== "action" || part.action_id !== firstAction.action_id,
-        ),
-      }),
-      refused: [firstCall],
-    });
+    const unmarked = {
+      ...step,
+      content: content.filter(
+        (part) => part.type !== "action" || part.action_id !== firstAction.action_id,
+      ),
+    };
+    cases.push(
+      markerRemovedCase({ label, document, at, index, unmarked, firstCall, calls: actions.length }),
+    );
     const left = actions.filter((action) => action.action_id !== firstAction.action_id);
     const withoutActions = omit(step, ["actions"]);
     cases.push({

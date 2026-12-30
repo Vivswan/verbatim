@@ -78,18 +78,6 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
     writer: ["actions[0].output"],
   },
   {
-    name: "an action the content never names",
-    edit: (step) => ({
-      ...step,
-      actions: [
-        ...(step.actions ?? []),
-        { action_id: "call_unnamed", name: "glob", arguments: { pattern: "*" } },
-      ],
-    }),
-    path: "actions[1]",
-    why: "it has no part in the step's content; the store places a call by its part, so an unnamed call has no position",
-  },
-  {
     name: "a content part naming an action the step lacks",
     edit: (step) => ({
       ...step,

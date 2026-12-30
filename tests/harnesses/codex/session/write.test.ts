@@ -9,8 +9,8 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { jsonl } from "js-jsonl";
-import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
-import type { Action, Step } from "../../../../src/atif/document/records.ts";
+import { markedStep, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import type { Action, ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   ActionExtension,
@@ -761,9 +761,10 @@ test("a fresh turn context and usage record name the trajectory's model, as the 
   });
 });
 
-// The reader gives every call a marker at its item's place, so a call no marker names would come back with a
-// marker the step never had: it is refused by its path, and the step less the call writes and reads back.
-test("an agent step whose call has no marker in its content is refused by the call's path, and writes without it", async () => {
+// A caller writing ATIF from the spec alone may name no call's place: ATIF appends such a call's marker to the
+// content, the writer lays its item there, and the reader gives the marker back there (GAPS atif-fields, the filled
+// bullet); a call listed before one a marker names would come back reordered, so it goes with its marker.
+test("a call no part names is laid after the content and reads back with its marker there; listed before a call a marker names, it goes", async () => {
   const base = foreign("text-turn.atif.jsonl");
   const call = (id: string): Action => ({
     action_id: id,
@@ -771,34 +772,44 @@ test("an agent step whose call has no marker in its content is refused by the ca
     arguments: { command: "pwd" },
     output: [{ type: "text", text: "/tmp\n" }],
   });
-  const document = withSteps(base, (steps) => [
-    ...steps,
-    {
-      source: "agent",
-      content: [
-        { type: "text", text: "Checking." },
-        { type: "action", action_id: "call-8" },
-      ],
-      actions: [call("call-8"), call("call-9")],
-      metrics: { input_tokens: 3, output_tokens: 1 },
-    },
-  ]);
-  const last = stepsOf(document).length - 1;
-  // The appended response moves the session record's rollup, which the fixture declares, so it goes too.
-  const refused = [`steps[${last}].actions[1]`, "sessions[0].session.final_metrics"];
+  const appended = (content: ContentPart[], actions: Action[]): SessionDocument =>
+    withSteps(base, (steps) => [
+      ...steps,
+      {
+        source: "agent",
+        content,
+        actions,
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+    ]);
+  const text: ContentPart = { type: "text", text: "Checking." };
+  const marker = (id: string): ContentPart => ({ type: "action", action_id: id });
+  const calls = [call("call-8"), call("call-9")];
+  const last = stepsOf(appended([text], calls)).length - 1;
+  // The appended response moves the session record's rollup, which the fixture declares, so it goes.
+  const rollup = "sessions[0].session.final_metrics";
   await withHome(async (home) => {
-    const error = await refusalOf(document, home);
-    expect(error).toBeInstanceOf(UnsupportedFieldsError);
-    expect((error as UnsupportedFieldsError).paths).toEqual(refused);
+    for (const content of [[text], [text, marker("call-8")]]) {
+      const document = appended(content, calls);
+      const error = await refusalOf(document, home);
+      expect((error as UnsupportedFieldsError).paths).toEqual([rollup]);
 
-    const reduced = {
-      ...document,
-      trajectory: withoutFields(document.trajectory, refused),
-    };
-    const written = await writeInto(home, reduced);
-    const calls = items(written.lines).filter((item) => item.type === "function_call");
-    expect(calls.map((item) => item.call_id)).toEqual(["call-8"]);
-    expectReadsBackAs(await read(written.path), reduced);
+      const reduced = { ...document, trajectory: withoutFields(document.trajectory, [rollup]) };
+      const written = await writeInto(home, reduced);
+      const items_ = items(written.lines).filter((item) => item.type === "function_call");
+      expect(items_.map((item) => item.call_id)).toEqual(["call-8", "call-9"]);
+      expectReadsBackAs(
+        await read(written.path),
+        withSteps(reduced, (steps) => steps.map(markedStep)),
+      );
+    }
+
+    const reversed = appended([text, marker("call-9")], calls);
+    const error = await refusalOf(reversed, home);
+    expect((error as UnsupportedFieldsError).fields).toContainEqual({
+      path: `steps[${last}].actions[0]`,
+      why: "the reader places the calls in their markers' order, a call no part names after them; this call and its marker sit out of the calls' order",
+    });
   });
 });
 

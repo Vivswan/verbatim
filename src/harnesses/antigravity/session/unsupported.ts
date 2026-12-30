@@ -2,7 +2,7 @@
 // reader never exposes, a value a field cannot hold (a zero or unsafe count, a cache count no input covers, an error code outside 32 bits, a stop
 // reason outside agy's enum or at its zero, a second, empty, or non-base64 signature, an empty string the wire
 // drops, a time the wire does not keep to the nanosecond), a part with no home or out of the place the reader gives
-// it, a call no marker names, an empty list, an extension under a namespace verbatim does not write, a compaction
+// it, a call out of the calls' order, an empty list, an extension under a namespace verbatim does not write, a compaction
 // on a person's or the model's step, content on a checkpoint or an error step, calls or a stop reason off the
 // model's step, a second workspace, a retained record that is not the shape the reader wrote (record-schema.ts),
 // whose generator rows the reader cannot decode, or that the wire would not give back, a value no encoding gives
@@ -16,7 +16,7 @@
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe } from "@thi.ng/paths";
-import { rootTrajectory } from "../../../atif/document/model.ts";
+import { markedStep, rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -174,9 +174,7 @@ const ONE_MESSAGE = "agy's system message is one text; a second would not come b
 const NO_ACTION = "names no action of its step";
 const SECOND_MARKER = "a second marker for one call; agy's reader gives each call one";
 const MARKER_ORDER =
-  "agy's reader places the calls' markers in the calls' order; this call and its marker sit out of it";
-const NO_MARKER =
-  "no marker in the content names it; agy's reader gives every call a marker after the text, so the content would not come back as given";
+  "agy's reader places the calls' markers in the calls' order, a call no part names after the content; this call and its marker sit out of it";
 const FOREIGN_KIND_CHANGED =
   "a step of a kind agy's reader never renders is kept as read or not at all; this one changed";
 const OUTPUT_WHOLE =
@@ -823,18 +821,27 @@ function emptyCalls(actions: readonly Action[]): Set<number> {
   );
 }
 
-// Every call no marker took goes: one the wire would drop for what it is, the rest for the marker they lack.
-function takeUnmarked(rendering: Rendering, actions: readonly Action[]): void {
+// Every call no marker took takes its place after the content, in the calls' order, where agy's reader gives its
+// marker back: one the wire would drop for what it is goes, and one listed before a call a marker named goes as
+// out of order.
+function placeUnmarked(rendering: Rendering, actions: readonly Action[]): void {
   for (const index of actions.keys()) {
     if (rendering.named.has(index) || rendering.gone.has(index)) continue;
 
-    rendering.gone.set(index, rendering.empty.has(index) ? EMPTY_CALL : NO_MARKER);
+    if (rendering.empty.has(index)) {
+      rendering.gone.set(index, EMPTY_CALL);
+    } else if (index < Math.max(-1, ...rendering.named)) {
+      rendering.gone.set(index, MARKER_ORDER);
+    } else {
+      rendering.named.add(index);
+    }
   }
 }
 
 // The model's step as the reader renders it: its thinking, then its one response text, then one marker per call
 // in the calls' order. A part out of that place is refused where it stands, the first in document order taking
-// the place; a call no marker names, or with no id or name for the wire to keep, goes.
+// the place; a call no marker names stands after the content, and one with no id or name for the wire to keep
+// goes.
 function knownResponse(
   out: Out,
   step: Step,
@@ -850,7 +857,7 @@ function knownResponse(
     else if (part.type === "action") renderedMarker(out, part, here, actions, rendering);
     else refuseField(out, here, `agy's store has no home for a ${part.type} part here`);
   }
-  takeUnmarked(rendering, actions);
+  placeUnmarked(rendering, actions);
 
   return { kept: rendering.kept, gone: rendering.gone };
 }
@@ -1187,7 +1194,7 @@ function readBackRefusals(
   const stored = storedStepsOf(steps, () => undefined, RENDERING_IDENTITY, kept, agentModel);
   const produced = stepsOf(wiredSteps(stored.steps), stepNamesOf(stored.generations));
   const extra: Out = [];
-  const given = withAgentModel(steps, agentModel, kept.names);
+  const given = withAgentModel(steps.map(markedStep), agentModel, kept.names);
   for (const difference of differences(given, produced, ["steps"])) {
     const index = difference[1];
     const entry = typeof index === "number" ? surviving[index] : undefined;

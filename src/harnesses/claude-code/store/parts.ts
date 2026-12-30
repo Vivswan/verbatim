@@ -5,8 +5,9 @@
 // forms they had.
 
 import { isDeepStrictEqual } from "node:util";
-import { differenceBy, isEmptyObject, omit, pickBy, takeWhile } from "es-toolkit";
+import { isEmptyObject, omit, pickBy, takeWhile } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
+import { markedContent } from "../../../atif/document/model.ts";
 import {
   type Action,
   type ContentPart,
@@ -364,22 +365,11 @@ export function injectedOf(step: Step): string | undefined {
     .find((kind) => kind !== undefined);
 }
 
-/** The blocks of one response: the parts in order, then a tool_use for every action no action part named. */
+/** The blocks of one response: the parts in order, then a tool_use for every call no part names (markedContent). */
 export function responseBlocks(step: Step, blobs: Blobs): Block[] {
   const actions = step.actions ?? [];
-  const parts = step.content ?? [];
-  const unnamed = differenceBy(
-    actions,
-    parts.filter((part) => part.type === "action"),
-    (item) => item.action_id,
-  );
 
-  return [
-    ...parts.map((part) => blockOfPart(part, actions, blobs)),
-    ...unnamed.map((action) =>
-      blockOfPart({ type: "action", action_id: action.action_id }, actions, blobs),
-    ),
-  ];
+  return markedContent(step).map((part) => blockOfPart(part, actions, blobs));
 }
 
 /**

@@ -2,7 +2,7 @@
 // the keys each row kind keeps, the payloads a part may carry, and the types the rules share. A leaf of the walk,
 // so the step rules (walk-steps.ts) and the trajectory rules (unsupported.ts) read one declaration.
 
-import type { Action, ContentPart } from "../../../atif/document/records.ts";
+import type { ContentPart } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/records.ts";
 import { BUILT_KEYS } from "../store/parts.ts";
@@ -35,12 +35,8 @@ export const RECORDED_USAGE =
 export const NO_ACTION = "names no action of its step";
 export const SECOND_MARKER =
   "names a call another marker of the step already names; the reader gives one call per block, so a second block is a second call";
-export const UNNAMED_ACTION =
-  "no part of the step names it, and the reader gives a part for every block it writes; name it with a marker";
-export const NO_NAMED_ACTION =
-  "no part of the step names any of them, and the reader gives a part for every block it writes; name each with a marker";
 export const ACTION_ORDER =
-  "the reader gives the calls back in the order of their markers in the content, and this list orders them otherwise, so the calls go with their markers";
+  "the reader gives the calls back in the order of their markers in the content, a call no part names after them, and this list orders them otherwise, so the calls go with their markers";
 export const OUTPUT_MARKER = "a result's content holds no call, so a marker in it has no block";
 export const UNANSWERED_RESULT =
   "a result row carries the flag and the end, and a call without an output writes no result row";
@@ -286,11 +282,10 @@ export const RESULT_FIELDS = ["errored", "end_time"] as const;
 
 export type Out = UnsupportedField[];
 
-/** The step's surviving parts and calls once its rules ran: what the rows will hold, which the end rule reads. */
+/** The step's surviving parts, the markers ATIF appends among them, and its calls once its rules ran: what the rows will hold, which the end rule reads. */
 export interface Surviving {
+  /** The parts that stand, a marker among them for every call that does, where it stands or after the content. */
   readonly parts: readonly ContentPart[];
-  /** The calls the markers name, as given; which of their records stand is the plan's to say. */
-  readonly calls: readonly Action[];
   /** The plan of the answered calls' results (resultPlan), over the records the walk left standing. */
   readonly plan: ResultPlan;
 }

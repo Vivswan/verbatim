@@ -4,10 +4,12 @@
 // unsupported.ts. Every path named is one the CLI can drop, and none under a record refused whole.
 
 import { isDeepStrictEqual } from "node:util";
-import { difference, intersection, isEmptyObject, omit, pick, takeWhile } from "es-toolkit";
+import { difference, isEmptyObject, omit, pick, takeWhile } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
+import { appendedMarkers } from "../../../atif/document/model.ts";
 import type {
   Action,
+  ActionPart,
   ContentPart,
   MediaPart,
   Step,
@@ -113,7 +115,6 @@ import {
   NO_BLOCK_LEFT,
   NO_DIGEST,
   NO_FIELD,
-  NO_NAMED_ACTION,
   NOT_HARNESS,
   NOTICE_BEHIND,
   NOTICE_ONLY,
@@ -158,7 +159,6 @@ import {
   TEXT_EXTRAS_TYPE,
   TYPELESS_DATA,
   UNANSWERED_RESULT,
-  UNNAMED_ACTION,
   UNRENDERED,
   UNWRITTEN_RECORD,
   USAGE_COUNTS,
@@ -1225,29 +1225,28 @@ function checkEnd(out: Out, step: Step, at: readonly FieldKey[], left: Surviving
   }
 }
 
-// The calls the markers name, in marker order, against the list as given: equal, the list stands; else the calls
-// go with their markers, since the reader gives them back in block order.
-function markersInOrder(
+// The calls as the reader gives them back, the markers' in content order and then the ones ATIF appends for the
+// calls no part names (appendedMarkers), against the list as given: equal, the list stands; else the calls go
+// with their markers, since the reader gives them back in block order.
+function callsInOrder(
   parts: readonly ContentPart[],
   markers: readonly number[],
+  appended: readonly ActionPart[],
   actions: readonly Action[],
 ): boolean {
-  const named = markers.map((index) => (parts[index] as { action_id: string }).action_id);
-  const listed = intersection(
+  const named = [
+    ...markers.map((index) => (parts[index] as ActionPart).action_id),
+    ...appended.map((part) => part.action_id),
+  ];
+
+  return isDeepStrictEqual(
     actions.map((action) => action.action_id),
     named,
   );
-
-  return isDeepStrictEqual(listed, named);
 }
 
-// The parts of a response that survive their own rules, and the calls the surviving markers name.
-function survivingParts(
-  out: Out,
-  step: Step,
-  at: readonly FieldKey[],
-  blobs: Blobs,
-): { readonly survivors: number[]; readonly named: Set<string> } {
+// The parts of a response that survive their own rules, by index.
+function survivingParts(out: Out, step: Step, at: readonly FieldKey[], blobs: Blobs): number[] {
   const parts = step.content ?? [];
   const named = new Set<string>();
   const survivors: number[] = [];
@@ -1260,27 +1259,12 @@ function survivingParts(
     }
   }
 
-  return { survivors, named };
+  return survivors;
 }
 
-// A call no surviving marker names goes whole; the list goes whole when none is named, since dropping each
-// would leave an empty list.
-function refuseUnnamed(
-  out: Out,
-  actions: readonly Action[],
-  named: ReadonlySet<string>,
-  at: readonly FieldKey[],
-): void {
-  const unnamed = actions.flatMap((action, index) => (named.has(action.action_id) ? [] : [index]));
-  if (actions.length > 0 && unnamed.length === actions.length) {
-    refuseField(out, [...at, "actions"], NO_NAMED_ACTION);
-    return;
-  }
-  for (const index of unnamed) refuseField(out, [...at, "actions", index], UNNAMED_ACTION);
-}
-
-// A response's parts and calls as the rows will hold them: every part by its block's rule, each call named by one
-// marker and listed in the markers' order, a call no marker names whole, and an empty list of calls as none.
+// A response's parts and calls as the rows will hold them: every part by its block's rule, each call where its
+// marker stands or after the content where no part names it (the markers ATIF appends, which read back there),
+// listed in that order, and an empty list of parts or of calls as none.
 function checkResponseContent(
   out: Out,
   step: Step,
@@ -1294,11 +1278,15 @@ function checkResponseContent(
   if (step.actions !== undefined && actions.length === 0) {
     refuseField(own, [...at, "actions"], EMPTY_LIST);
   }
+  if (step.content !== undefined && parts.length === 0) {
+    refuseField(own, [...at, "content"], EMPTY_LIST);
+  }
 
-  const { survivors, named } = survivingParts(own, step, at, walk.blobs);
+  const survivors = survivingParts(own, step, at, walk.blobs);
   refuseUncarriedMarks(own, parts, survivors, [...at, "content"], undefined);
   const markers = survivors.filter((index) => parts[index]?.type === "action");
-  if (!markersInOrder(parts, markers, actions)) {
+  const appended = appendedMarkers(step);
+  if (!callsInOrder(parts, markers, appended, actions)) {
     // The calls go whole with their markers, so nothing named under either stands.
     const whole = [[...at, "actions"], ...markers.map((index) => [...at, "content", index])];
     out.push(...own.filter((field) => !whole.some((keys) => pathUnder(field.path, keys))));
@@ -1307,28 +1295,22 @@ function checkResponseContent(
 
     const left = difference(survivors, markers).map((index) => parts[index] as ContentPart);
 
-    return { parts: left, calls: [], plan: planned(walk, step, at, left, record, []) };
+    return { parts: left, plan: planned(walk, step, at, left, record, []) };
   }
 
   out.push(...own);
-  refuseUnnamed(out, actions, named, at);
   const answered = new Set(
-    actions.flatMap((action) =>
-      named.has(action.action_id) && action.output !== undefined ? [action.action_id] : [],
-    ),
+    actions.flatMap((action) => (action.output === undefined ? [] : [action.action_id])),
   );
-  const calls: AnsweredCall[] = [];
-  for (const [index, action] of actions.entries()) {
-    if (!named.has(action.action_id)) continue;
-
-    calls.push(checkAction(out, action, [...at, "actions", index], walk, record, answered));
-  }
-  const left = survivors.map((index) => parts[index] as ContentPart);
+  const calls = actions.map((action, index) =>
+    checkAction(out, action, [...at, "actions", index], walk, record, answered),
+  );
+  const left = [...survivors.map((index) => parts[index] as ContentPart), ...appended];
   const answeredCalls = calls.filter(({ action }) => action.output !== undefined);
   const plan = planned(walk, step, at, left, record, answeredCalls);
   refuseSharedRows(out, actions, answeredCalls, plan, at, walk);
 
-  return { parts: left, calls: calls.map(({ action }) => action), plan };
+  return { parts: left, plan };
 }
 
 // The plan of a response's results over what stands, kept by the step's path for the header check after the steps.
@@ -1520,7 +1502,7 @@ function checkResponseStep(
   if (step.model !== undefined) checkModel(own, step.model, [...at, "model"]);
   if (step.metrics !== undefined) checkMetrics(own, step.metrics, [...at, "metrics"], walk.faults);
   const left = checkResponseContent(own, step, at, walk, record);
-  if (left.parts.length + left.calls.length === 0) {
+  if (left.parts.length === 0) {
     refuseField(out, at, NO_BLOCK_LEFT);
     return undefined;
   }

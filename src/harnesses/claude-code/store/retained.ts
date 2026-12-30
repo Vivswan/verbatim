@@ -7,6 +7,7 @@
 import { posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { sortBy } from "es-toolkit";
+import { markedContent } from "../../../atif/document/model.ts";
 import type {
   Action,
   ContentPart,
@@ -301,7 +302,7 @@ export function resultPlanOf(step: Step): ResultPlan {
     .filter((action) => action.output !== undefined)
     .map((action) => ({ action, entries: recordOfAction(action)?.entries ?? [] }));
 
-  return resultPlan(step.content ?? [], recordOf(step), answered, step.start_time);
+  return resultPlan(markedContent(step), recordOf(step), answered, step.start_time);
 }
 
 // Each call's place among the recorded rows, the calls each standing row holds in its order, and the records the

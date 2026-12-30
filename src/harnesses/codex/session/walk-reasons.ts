@@ -102,10 +102,8 @@ export const EMPTY_ARGUMENTS =
   "an empty arguments object reads back as none; the call item's text cannot tell them apart";
 export const NO_SUMMARY =
   "a compacted line holds its summary message, and this compaction names none; an empty one would stand in";
-export const UNMARKED_ACTION =
-  "no marker in the content names it; the reader gives every call a marker, so the content would not come back as given";
 export const MARKER_ORDER =
-  "the reader places the calls in their markers' order; this call and its marker sit out of the calls' order";
+  "the reader places the calls in their markers' order, a call no part names after them; this call and its marker sit out of the calls' order";
 export const SOURCE_BY_TEXT =
   "the rollout tells the harness's message from a person's by the role and the text's opening alone, and this step would read back as the other's";
 export const END_WITHOUT_OUTPUT =

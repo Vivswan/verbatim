@@ -84,7 +84,8 @@ function isDocumentFault(error: Error): boolean {
  * The action of a leaf command: run its body, print any error it throws under the command's own label, after the
  * fields a write dropped before it when the error carries them, and leave the exit code on the process. A usage
  * error the body raises through the command is commander's, printed already and left to the entry; the store's
- * refusal of fields exits 1 and names the flag that drops them, and a document no drop makes writable exits 1
+ * refusal of fields exits 1 and names, in one sentence, why (the store, or the shape asked for, would not give
+ * them back as given) and the flag that drops them, and a document no drop makes writable exits 1
  * too, after a drop as before one, since the input is at fault; any other error exits 2, a refusal.
  */
 export function action<Args extends unknown[]>(
@@ -100,7 +101,9 @@ export function action<Args extends unknown[]>(
       report(label, "dropped", droppedBefore(error));
       process.stderr.write(`${label}: ${error.message}\n`);
       if (error instanceof UnsupportedFieldsError) {
-        process.stderr.write(`${label}: ${DROP_FLAG} drops them and lists each dropped path\n`);
+        process.stderr.write(
+          `${label}: verbatim refuses what the store, or the shape asked for, would not give back as given, and ${DROP_FLAG} drops these fields and lists each dropped path\n`,
+        );
       }
       process.exitCode = isDocumentFault(error) ? EXIT_DRIFT : EXIT_USAGE;
     }

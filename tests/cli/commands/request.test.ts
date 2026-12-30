@@ -868,7 +868,7 @@ test.for(MODES)(
     expect(control.code).toBe(1);
     expect(refusedPaths(control.stderr)).toEqual([COMPACTION_COUNT]);
     expect(control.stderr).toEndWith(
-      "verbatim to: --drop-unsupported drops them and lists each dropped path\n",
+      "verbatim to: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n",
     );
     expect([outcome.code, outcome.stdout]).toEqual([1, ""]);
     expect(ownLines(outcome.stderr)).toBe(
@@ -941,7 +941,7 @@ test("request claude-code --as openai-chat refuses the harness's own keys by pat
   );
   expect(refusedPaths(refused.stderr).length).toBeGreaterThan(0);
   expect(refused.stderr).toEndWith(
-    "verbatim request: --drop-unsupported drops them and lists each dropped path\n",
+    "verbatim request: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n",
   );
   expect(dropped.code).toBe(0);
   expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(refused.stderr));
@@ -1075,7 +1075,7 @@ test("request claude-code on the with-image member refuses the image's path as `
   expect([refused.code, refused.stdout]).toEqual([1, ""]);
   expect(refusedPaths(refused.stderr)).toEqual(refusedPaths(control.stderr));
   expect(refused.stderr).toEndWith(
-    "verbatim request: --drop-unsupported drops them and lists each dropped path\n",
+    "verbatim request: verbatim refuses what the store, or the shape asked for, would not give back as given, and --drop-unsupported drops these fields and lists each dropped path\n",
   );
   expect([dropped.code, dropped.stderr.includes("verbatim request: dropped")]).toEqual([0, true]);
   expect(droppedPaths(dropped.stderr)).toEqual(refusedPaths(control.stderr));

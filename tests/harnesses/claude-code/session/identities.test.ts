@@ -33,7 +33,6 @@ import {
   fixture,
   markGone,
   NS,
-  ONE_ROW_END,
   outOfShape,
   recordOf,
   recordPath,
@@ -552,9 +551,9 @@ const IDENTITY_CASES: Case[] = [
       .concat(markGone("trajectories[2].steps[1].content[0]")),
     back: expectThreeTrajectories,
   },
-  // The calls go whole with their records, so no record under them is counted against the file's uuids.
+  // The call stands after the content, so its record is counted against the file's uuids as the step's is.
   {
-    name: "a response appended without its marker, its calls and their records going whole",
+    name: "a response appended without its marker, its record and its call's going as duplicates of the first copy's rows",
     edit: (document) =>
       withTrajectory(document, 0, (main) => {
         const response = main.steps[6] as Step;
@@ -572,11 +571,7 @@ const IDENTITY_CASES: Case[] = [
       }),
     refused: [
       wholeRecord("steps[18]", DUPLICATE_ROWS),
-      {
-        path: "steps[18].actions",
-        why: "no part of the step names any of them, and the reader gives a part for every block it writes; name each with a marker",
-      },
-      { path: "steps[18].end_time", why: ONE_ROW_END },
+      wholeRecord("steps[18].actions[0]", DUPLICATE_ROWS),
       {
         path: "steps[18].metrics.response_id",
         why: "the reader folds rows into one response by this id, and another response of the file already carries it; without it the writer mints one",

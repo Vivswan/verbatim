@@ -1207,8 +1207,8 @@ function kindCases(document: SessionDocument): Case[] {
       },
       ["steps[0].actions[0].arguments"],
     ),
-    // A call's end rides on its output line; a call no marker names, and a call whose marker sits before an
-    // earlier call's, go whole with their markers, since the reader places every call by its marker.
+    // A call's end rides on its output line; a call whose marker sits before an earlier call's goes whole with
+    // its markers, since the reader places every call by its marker; a call no marker names stands after the content.
     at(
       "insert a call with an end and no output",
       {
@@ -1227,6 +1227,7 @@ function kindCases(document: SessionDocument): Case[] {
       },
       ["steps[0].actions[0].end_time"],
     ),
+    // A call no part names stands after the content, where the reader gives its marker back.
     at(
       "insert a response whose only call no marker names",
       {
@@ -1237,10 +1238,10 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[0].actions"],
+      [],
     ),
     at(
-      "insert a response with a call no marker names beside a marked one",
+      "insert a response with a call no marker names listed after a marked one",
       {
         source: "agent",
         content: [
@@ -1253,7 +1254,23 @@ function kindCases(document: SessionDocument): Case[] {
         ],
         metrics: { input_tokens: 3, output_tokens: 1 },
       },
-      ["steps[0].actions[1]"],
+      [],
+    ),
+    at(
+      "insert a response with a call no marker names listed before a marked one",
+      {
+        source: "agent",
+        content: [
+          { type: "text", text: "Checking." },
+          { type: "action", action_id: "call-m" },
+        ],
+        actions: [
+          { action_id: "call-n", name: "shell", arguments: { command: "ls" }, output: [exited] },
+          { action_id: "call-m", name: "shell", arguments: { command: "pwd" }, output: [exited] },
+        ],
+        metrics: { input_tokens: 3, output_tokens: 1 },
+      },
+      ["steps[0].actions[0]"],
     ),
     at(
       "insert a response whose markers sit out of the calls' order",

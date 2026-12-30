@@ -7,8 +7,9 @@ import { join, relative, resolve } from "node:path";
 import { deleteIn, setIn, updateIn } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import permutations from "just-permutations";
-import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import { markedStep, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type {
+  Action,
   AtifTrajectory,
   ContentPart,
   MediaPart,
@@ -399,6 +400,75 @@ test("from(to(x)) for a document from another harness refuses a session title pl
     for (const step of back.trajectories[0]?.steps ?? []) {
       expect(step.extensions?.[VERBATIM_EXTENSION_NAMESPACE]).toBeDefined();
     }
+  });
+});
+
+// A caller writing ATIF from the spec alone may name no call's place: ATIF appends such a call's marker to the
+// content, the writer lays the call there, and the reader gives the marker back there (GAPS atif-fields, the filled
+// bullet); a call listed before one a marker names would come back reordered, so the calls go with their markers.
+test("a call no part names is laid after the content and reads back with its marker there, in the calls' order; listed before a call a marker names, the calls go with their markers", async () => {
+  const foreign = foreignDocument();
+  const call = (id: string, end: string): Action => ({
+    action_id: id,
+    name: "Bash",
+    arguments: { command: "pwd" },
+    output: [{ type: "text", text: "/home/example/project\n" }],
+    end_time: end,
+  });
+  const calls = [call("call_a", "2026-03-04T10:00:11Z"), call("call_b", "2026-03-04T10:00:12Z")];
+  const text: ContentPart = { type: "text", text: "Checking both." };
+  const marker = (id: string): ContentPart => ({ type: "action", action_id: id });
+  const appended = (content: ContentPart[] | undefined): SessionDocument => {
+    const [main, ...rest] = foreign.trajectory.trajectories;
+    if (main === undefined) throw new Error("no main trajectory");
+
+    const step: Step = {
+      source: "agent",
+      start_time: "2026-03-04T10:00:10Z",
+      end_time: "2026-03-04T10:00:12Z",
+      model: { name: "example-model" },
+      stop_reason: "tool_use",
+      metrics: { input_tokens: 10, output_tokens: 3, response_id: "msg_f004" },
+      ...(content === undefined ? {} : { content }),
+      actions: calls,
+    };
+
+    return {
+      ...foreign,
+      trajectory: {
+        ...foreign.trajectory,
+        trajectories: [{ ...main, steps: [...main.steps, step] }, ...rest],
+      },
+    };
+  };
+  await withScratch(async (home) => {
+    for (const [index, content] of [[text], [text, marker("call_a")], undefined].entries()) {
+      const document = appended(content);
+      const written = await writeChecked(document, profile(), {
+        home: join(home, String(index)),
+        workspace: WORKSPACE,
+      });
+      const back = stepsOf((await readSession(written.paths[0] ?? "")).trajectory);
+      expect(
+        back.at(-1)?.content?.map((part) => (part.type === "action" ? part.action_id : part.type)),
+      ).toEqual(content === undefined ? ["call_a", "call_b"] : ["text", "call_a", "call_b"]);
+      expect(back).toEqual(stepsOf(document.trajectory).map(markedStep));
+    }
+    // An empty list the row cannot tell from none is refused, as the other writers refuse it; dropped, the calls
+    // take their markers as with no content at all (the control above).
+    await expect(
+      writeChecked(appended([]), profile(), { home: join(home, "empty"), workspace: WORKSPACE }),
+    ).rejects.toThrow(
+      "steps[6].content: an empty list the row cannot tell from none; the reader gives none",
+    );
+    await expect(
+      writeChecked(appended([text, marker("call_b")]), profile(), {
+        home: join(home, "reversed"),
+        workspace: WORKSPACE,
+      }),
+    ).rejects.toThrow(
+      "steps[6].actions: the reader gives the calls back in the order of their markers in the content, a call no part names after them, and this list orders them otherwise, so the calls go with their markers",
+    );
   });
 });
 
