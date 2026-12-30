@@ -1458,7 +1458,12 @@ function conversation(responses: number): SessionDocument {
 // A document whose first response makes a task call and then says `after` more things, then one more response: the
 // rows the task reminder counts are `after + 1`, the call's own row excluded.
 function afterTaskCall(after: number): SessionDocument {
-  const call = toolAction("task_1", "TaskCreate", { subject: "Count" }, "created");
+  const call = toolAction(
+    "task_1",
+    "TaskCreate",
+    { subject: "Count", description: "Count the rows" },
+    "Task #1 created successfully: Count",
+  );
   const steps: Step[] = [
     userStep("Track it."),
     {
@@ -1642,17 +1647,19 @@ test("a reminders-layout profile opens a document from elsewhere as wrapped bloc
 
 // The count restarts after a task call's own row (the blocks after it in the same response count) and at a
 // compaction boundary, a written one as the harness's own (measured under claude-sonnet-4-5: ten rows, a written
-// boundary, one row, a turn drew no reminder; the same eleven rows without the boundary drew it).
-test("the task reminder's count restarts after a task call's row, counting the blocks after it, and at a compaction boundary", async () => {
+// boundary, one row, a turn drew no reminder; the same eleven rows without the boundary drew it). With a task on
+// file the reminder carries the list after the cloned text, as 2.1.353 renders it (GAPS `task-list`).
+test("the task reminder's count restarts after a task call's row, counting the blocks after it, and at a compaction boundary; a task on file puts the list after the text", async () => {
   await withScratch((scratch) => {
     const placement = { home: scratch, osHome: scratch, workspace: scratch, tree: scratch };
     const turn = { type: "user", text: "Next." } as const;
     const profile = remindersProfile("claude-sonnet-4-5");
     const lastTexts = (document: SessionDocument): string[] =>
       texts(deriveRequest(document, profile, turn, placement, {}).messages?.at(-1));
+    const listed = wrapped(`${PIECES.task}\n\nHere are the existing tasks:\n\n#1. [pending] Count`);
 
-    expect(lastTexts(afterTaskCall(8))).not.toContain(wrapped(PIECES.task));
-    expect(lastTexts(afterTaskCall(9))).toContain(wrapped(PIECES.task));
+    expect(lastTexts(afterTaskCall(8)).filter((text) => text.includes("task tools"))).toEqual([]);
+    expect(lastTexts(afterTaskCall(9))).toContain(listed);
     expect(lastTexts(afterBoundary(10))).not.toContain(wrapped(PIECES.task));
     expect(lastTexts(afterBoundary(10, 10))).toContain(wrapped(PIECES.task));
     expect(lastTexts(conversation(10))).toContain(wrapped(PIECES.task));

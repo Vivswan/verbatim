@@ -39,6 +39,7 @@ import { type Block, configFileOf, PROJECTS_DIR } from "../harness/records.ts";
 import { projectSlug, sessionIdOf } from "../session/locate.ts";
 import { responseBlocks } from "../store/parts.ts";
 import { recordOf } from "../store/retained.ts";
+import { replayTasks, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { CONFIG_AGENTS_DIR, withAgentListing } from "./agents.ts";
 import { instructionsText, memoryPath, memoryText, unwrapped, type Values } from "./blocks.ts";
 import { CONFIG_SKILLS_DIR, withSkillListing } from "./skills.ts";
@@ -102,7 +103,6 @@ const TURN_PIECE_KINDS: ReadonlySet<PieceKind> = new Set(["autoMode", "date"]);
 // draws it on its second turn under a model whose task tools are on, and from there the derive takes its text.
 const TASK_OPENING = "The task tools haven't been used recently";
 const TASK_REMINDER_ROWS = 10;
-const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate"]);
 
 // The billing header's version suffix: a sha256 over this salt, which the 2.1.353 binary carries, three characters
 // of the conversation's first message, and the version, cut to three hex digits (GAPS `billing-suffix`).
@@ -419,9 +419,13 @@ function turnItemsOf(
     };
   }
 
-  // The count is taken only where the probe drew a task reminder at all.
+  // The count is taken only where the probe drew a task reminder at all; with tasks on file the list follows the
+  // text (GAPS `task-list`).
   const text = taskReminderText(messages);
-  const task = text !== undefined && taskReminderDue(trajectory, document.blobs) ? text : undefined;
+  const task =
+    text !== undefined && taskReminderDue(trajectory, document.blobs)
+      ? `${text}${taskList(replayTasks(trajectory))}`
+      : undefined;
 
   return {
     kind: "user",

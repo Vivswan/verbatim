@@ -3,10 +3,11 @@
 // profile's exemplars show, with the identity fields set for the target. Content goes back where this store keeps
 // it: after `role` in a user message, after `model` in a response, after `type` in a tool result block. What no row
 // has a place for is refused by path, every field at once (unsupported.ts), and every file's rows are built before
-// the first is written, so a refusal leaves the home as it was.
+// the first is written, so a refusal leaves the home as it was. The task store the trajectory's task calls fill is
+// laid beside the session (store/tasks.ts), so a live turn shows the list the derive shows.
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import type { Blobs } from "../../../atif/document/blobs.ts";
@@ -61,6 +62,7 @@ import {
   type TurnRowKind,
   turnRowOf,
 } from "../store/retained.ts";
+import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
 import { isSidechainOf } from "./identities.ts";
 import { sessionIdOf, sessionPath } from "./locate.ts";
 import { walk } from "./unsupported.ts";
@@ -1011,10 +1013,15 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, context: Context): Stor
   );
 }
 
-/** Writes rows as the store's JSONL, one row per line, the directory made as needed. */
-export function writeRows(path: string, rows: readonly StoreRow[]): void {
+// fs-extra's outputFileSync is these two calls behind a name, no input handled differently, so node's own stay.
+function writeText(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  writeFileSync(path, text);
+}
+
+/** Writes `rows` as the store's JSON Lines, one row per line, the directory made. */
+export function writeRows(path: string, rows: readonly StoreRow[]): void {
+  writeText(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
 }
 
 // A recorded sidechain keeps its path under the session's folder, whatever that folder is now named; one from
@@ -1053,19 +1060,19 @@ function sidechainMeta(
 /** One file to write: a session or sidechain transcript's rows, or a sidechain's meta. */
 interface Pending {
   readonly path: string;
-  readonly text: () => void;
+  readonly write: () => void;
 }
 
 // A sidechain's transcript and, where it has one, its meta file, built and not yet written.
 function sidechainFiles(trajectory: TrajectoryWithSteps, dir: string, context: Context): Pending[] {
   const file = sidechainFile(trajectory, dir);
   const rows = trajectoryRows(trajectory, context);
-  const pending: Pending[] = [{ path: file, text: () => writeRows(file, rows) }];
+  const pending: Pending[] = [{ path: file, write: () => writeRows(file, rows) }];
   const meta = sidechainMeta(trajectory, context);
   if (meta === undefined) return pending;
 
   const metaFile = file.replace(SESSION_FILE_SUFFIX, SUBAGENT_META_SUFFIX);
-  pending.push({ path: metaFile, text: () => writeFileSync(metaFile, JSON.stringify(meta)) });
+  pending.push({ path: metaFile, write: () => writeFileSync(metaFile, JSON.stringify(meta)) });
 
   return pending;
 }
@@ -1102,7 +1109,7 @@ export function writeSession(
   };
   const path = sessionPath(target.home, target.workspace, sessionId);
   const rows = trajectoryRows(main, context);
-  const pending: Pending[] = [{ path, text: () => writeRows(path, rows) }];
+  const pending: Pending[] = [{ path, write: () => writeRows(path, rows) }];
   const sidechainDir = join(dirname(path), sessionId);
   for (const trajectory of document.trajectory.trajectories) {
     if (!isSidechainOf(main, trajectory)) continue;
@@ -1116,7 +1123,17 @@ export function writeSession(
     );
   }
 
-  for (const file of pending) file.text();
+  const tasks = taskFiles(target.home, sessionId, replayTasks(main));
 
-  return { sessionId, paths: pending.map((file) => file.path) };
+  for (const file of pending) file.write();
+
+  // The task store is the replay's alone: the folder an earlier write of this session laid goes once the
+  // transcripts are written, then the replay's files are laid.
+  rmSync(taskDirectory(target.home, sessionId), { recursive: true, force: true });
+  for (const file of tasks) writeText(file.path, file.text);
+
+  return {
+    sessionId,
+    paths: [...pending.map((file) => file.path), ...tasks.map((file) => file.path)],
+  };
 }

@@ -32,6 +32,9 @@ export const PROJECTS_DIR = "projects";
 /** The directory beside a session file, under a folder named by the session, that holds its sidechains. */
 export const SUBAGENTS_DIR = "subagents";
 
+/** The directory under the config directory holding the task stores, one folder per session id. */
+export const TASKS_DIR = "tasks";
+
 /** The suffix of a session file and of a sidechain's transcript. */
 export const SESSION_SUFFIX = ".jsonl";
 

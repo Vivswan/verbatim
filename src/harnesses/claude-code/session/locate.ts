@@ -3,8 +3,8 @@
 // named by its UUID: a .jsonl under a project folder with another name is no session.
 // A name over 200 characters is cut there and given a dash and a hash of the whole path, as the probe showed: the
 // Java-style 32-bit string hash of the path, its absolute value in base 36. The store's identity is here too: the
-// id it mints, the session a home means with none named, and the files that hold one, the session file and the
-// subagent files under the folder of its name.
+// id it mints, the session a home means with none named, and the files that hold one, the session file, the
+// subagent files under the folder of its name, and its task store under tasks/.
 
 import { randomUUID } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
@@ -12,6 +12,7 @@ import { basename, dirname, join } from "node:path";
 import { v5 } from "uuid";
 import { isMissing, isPresent } from "../../../shared/fs.ts";
 import { PROJECTS_DIR, SESSION_ID_GRAMMAR, SESSION_SUFFIX } from "../harness/records.ts";
+import { taskDirectory } from "../store/tasks.ts";
 
 const NOT_ALPHANUMERIC = /[^A-Za-z0-9]/g;
 const SLUG_LIMIT = 200;
@@ -127,24 +128,27 @@ function isDirectory(path: string): boolean {
   }
 }
 
+// Every file under `dir`, sorted; none where there is no such directory.
+function filesUnder(dir: string): string[] {
+  if (!isDirectory(dir)) return [];
+
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort();
+}
+
 /**
- * The files that hold the session: its file, and every file under the folder of its name beside it, where the
- * harness keeps its subagents; none when the harness has not written it yet.
+ * The files that hold the session: its file, every file under the folder of its name beside it, where the harness
+ * keeps its subagents, and every file of its task store under tasks/; none when the harness has not written it yet.
  *
  * @throws {Error} the id is not a UUID
- * @throws {Error} the projects directory, a project folder, or the folder of the session's name cannot be read
+ * @throws {Error} the projects directory, a project folder, the folder of the session's name, or its task store
+ *   cannot be read
  */
 export function files(home: string, id: string): readonly string[] {
   const path = locate(home, id);
   if (path === undefined) return [];
 
-  const own = join(dirname(path), id);
-  const beside = isDirectory(own)
-    ? readdirSync(own, { recursive: true, withFileTypes: true })
-        .filter((entry) => entry.isFile())
-        .map((entry) => join(entry.parentPath, entry.name))
-        .sort()
-    : [];
-
-  return [path, ...beside];
+  return [path, ...filesUnder(join(dirname(path), id)), ...filesUnder(taskDirectory(home, id))];
 }

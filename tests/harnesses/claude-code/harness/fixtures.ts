@@ -76,6 +76,9 @@ export function foreignDocument(): SessionDocument {
   return sessionOf(readAtifFile(FOREIGN_ATIF));
 }
 
+/** A hand-authored ATIF document whose model created, updated, and deleted tasks, then read a file past the reminder's count. */
+export const TASKS_ATIF = join(ROOT, "tasks.atif.jsonl");
+
 /** The hand-authored profile for the fixture's store version. */
 export function profile(): Profile {
   return JSON.parse(readFileSync(join(ROOT, "profile.json"), "utf8")) as Profile;
