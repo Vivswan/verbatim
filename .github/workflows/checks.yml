@@ -36,6 +36,8 @@ jobs:
         run: bun run typecheck
       - name: Dead code
         run: bun run knip
+      - name: Lock duplicates
+        run: bun dedupe --check
 
   # One unit job per group, scripts/run_tests.ts's GROUPS: core, the folders whose example-harness builds would hold the
   # gate alone (cli, profile), and one per harness the registry names but the example, whose tests are core's.
