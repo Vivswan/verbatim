@@ -55,6 +55,12 @@ export const harness: Harness = {
   slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "git", "token-budget"],
   slotRules: { shell: shellRule },
   placementPaths,
+  // The list the home's plugins and MCP servers extend, and the user_id metadata whose device and account ids the
+  // config file holds; a system block a real home also moves stays undeclared until the block is known.
+  homeOwned: [
+    { kind: "tools", paths: ["body.tools"] },
+    { kind: "settings", paths: ["body.metadata.user_id"] },
+  ],
   slotSite,
   unstableSpan,
   deriveRequest,

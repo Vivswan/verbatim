@@ -5,7 +5,7 @@
 // and by their text; the cross-harness test reads the `cross-harness` row's bullets as lines and spells them here
 // from its measurement, so the page and the test share one grammar; the registry census reads the `gated-models`
 // row's own code spans as the strings the pins list, and the `verified-version` row's one span as the version the
-// plug-in is verified at; a plug-in's label test reads its `model-labels` row's bullets as the (id, label) pairs its
+// plug-in is verified at, and the `home-owned` row's as the classes the plug-in declares; a plug-in's label test reads its `model-labels` row's bullets as the (id, label) pairs its
 // table holds.
 //
 // The page's grammar: a heading's whole text names a harness or a list, any heading ends the list before it, and
@@ -363,22 +363,34 @@ function settledRowOf(markdown: string, harness: string, kind: string): Row {
   return found.row;
 }
 
+/** The code spans a settled row names past its kind, or why the row could not be read. */
+export type SpansReading =
+  | { readonly spans: readonly string[]; readonly failure?: never }
+  | { readonly spans?: never; readonly failure: string };
+
+/** The code spans of the one row of `kind` in the harness's settled list of a page, past the kind; or why the row could not be read. */
+export function settledSpans(markdown: string, harness: string, kind: string): SpansReading {
+  const found = settledRowIn(markdown, harness, kind);
+
+  return found.failure === undefined ? { spans: found.row.spans } : { failure: found.failure };
+}
+
 /** The strings the harness's `gated-models` row names in its own code spans past the kind, none where it names none; or why the row could not be read. */
 export function gatedModels(markdown: string, harness: string): ModelsReading {
-  const found = settledRowIn(markdown, harness, GATED_MODELS_KIND);
+  const read = settledSpans(markdown, harness, GATED_MODELS_KIND);
 
-  return found.failure === undefined ? { models: found.row.spans } : { failure: found.failure };
+  return read.failure === undefined ? { models: read.spans } : { failure: read.failure };
 }
 
 /** The version the harness's `verified-version` row names in its one code span past the kind; or why none could be read: no row, two, or a row of no span or of several. */
 export function verifiedVersion(markdown: string, harness: string): VersionReading {
-  const found = settledRowIn(markdown, harness, VERIFIED_VERSION_KIND);
-  if (found.failure !== undefined) return { failure: found.failure };
+  const read = settledSpans(markdown, harness, VERIFIED_VERSION_KIND);
+  if (read.failure !== undefined) return { failure: read.failure };
 
-  const [version, ...more] = found.row.spans;
+  const [version, ...more] = read.spans;
   if (version === undefined || more.length > 0) {
     return {
-      failure: `GAPS.md ${harness}'s \`${VERIFIED_VERSION_KIND}\` row has ${found.row.spans.length} code spans past its kind, not one`,
+      failure: `GAPS.md ${harness}'s \`${VERIFIED_VERSION_KIND}\` row has ${read.spans.length} code spans past its kind, not one`,
     };
   }
 

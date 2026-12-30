@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { type DiffEntry, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import {
+  leafCoverage,
   matchesShape,
   ownedThroughout,
   ownedVariation,
@@ -223,4 +224,40 @@ test("a pair is trimmed to its differing characters, so an id whose first group 
   expect(variations("a \u{1F600} b", "a \u{1F601} b")).toEqual([
     { first: { start: 2, end: 4 }, second: { start: 2, end: 4 } },
   ]);
+});
+
+// A pattern taking a longer key by prefix (`tools` taking `tools2`) would class drift as the home's, and a
+// declaration outside the grammar would cover nothing in silence.
+test.each([
+  ["tools", "tools", true],
+  ["tools", "tools[2].description", true],
+  ["tools", "tools2", false],
+  ["tools", "tool", false],
+  ["tools[*].name", "tools[12].name", true],
+  ["tools[*].name", "tools[12].description", false],
+  ["tools[0]", "tools[0].input_schema.properties", true],
+  ["tools[0]", "tools[10]", false],
+  ["metadata.user_id", "metadata.user_id", true],
+  ["metadata.user_id", "metadata.user_identity", false],
+  ["metadata.user_id", "metadata", false],
+  ["client_metadata.x-codex-turn-metadata", "client_metadata.x-codex-turn-metadata", true],
+  ["input[*].content[*].text", "input[3].content[0].text", true],
+])("the pattern %s covers %s: %p", (pattern, path, covered) => {
+  expect(leafCoverage([pattern])(path)).toBe(covered);
+});
+
+test("no pattern covers nothing, and a pattern outside the grammar is refused by name", () => {
+  expect(leafCoverage([])("tools")).toBe(false);
+  for (const bad of [
+    "",
+    "tools[",
+    "tools[a]",
+    "tools[01]",
+    ".tools",
+    "tools..name",
+    "tools[*]x",
+    "system[0].text ",
+  ]) {
+    expect(() => leafCoverage([bad])).toThrow(`malformed leaf pattern ${JSON.stringify(bad)}`);
+  }
 });

@@ -3,7 +3,8 @@
 // failed read not flagged as an error, a read reaching outside the workspace by path or by link, a path the
 // filesystem cannot resolve crashing the script, a session touched after a refused
 // post, or an empty or conflicting flag let through to fail at the endpoint would each show up later as a probe that
-// disagreed with the derivation for no visible reason.
+// disagreed with the derivation for no visible reason. The home's tools file is the one piece the derivation leaves
+// to the live side: a file not offered, or a malformed one posted, would hide the home's tools from a check.
 import { expect, test } from "bun:test";
 import {
   mkdirSync,
@@ -17,20 +18,25 @@ import { join } from "node:path";
 import {
   EXAMPLE_NAME,
   EXAMPLE_PROMPT,
+  EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
 } from "../../../../src/harnesses/example/harness/records.ts";
 import { main, runScript } from "../../../../src/harnesses/example/launch/script.ts";
+import { lay, locate } from "../../../../src/harnesses/example/session/locate.ts";
 import { read } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
+import type { FunctionTool } from "../../../../src/request/records.ts";
 import {
   exampleProfile,
+  HOME_TOOL,
   MODEL,
   readFileTurn,
   scriptedRequests,
   sessionWith,
   textTurn,
+  writeToolsFile,
 } from "../harness/fixtures.ts";
 
 const ASK: { readonly type: "user"; readonly text: string } = {
@@ -38,6 +44,32 @@ const ASK: { readonly type: "user"; readonly text: string } = {
   text: "What is in notes.txt?",
 };
 const ENV = { EXAMPLE_ENDPOINT: "http://127.0.0.1:1" };
+// A tool whose schema reaches a definition through an encoded pointer: a valid URI reference, which the draft passes.
+const REF_TOOL: FunctionTool = {
+  type: "function",
+  name: "find_file",
+  description: "Find a file by its path.",
+  parameters: {
+    type: "object",
+    properties: { file: { $ref: "#/$defs/file%20path" } },
+    $defs: { "file path": { type: "string" } },
+  },
+};
+// A tool whose schema carries data spelled like schema members where the draft takes data (an example, a const, a
+// default), which no URI grammar reads.
+const DATA_TOOL: FunctionTool = {
+  type: "function",
+  name: "place_order",
+  description: "Place an order.",
+  parameters: {
+    type: "object",
+    properties: {
+      order: { const: { $id: "order 1" } },
+      note: { type: "object", default: { $schema: "not a uri" } },
+    },
+    examples: [{ $ref: "file path" }],
+  },
+};
 
 interface Workspace {
   readonly home: string;
@@ -51,6 +83,31 @@ function layout(root: string, files: Readonly<Record<string, string>>): Workspac
   for (const [name, text] of Object.entries(files)) writeFileSync(join(workspace, name), text);
 
   return { home: join(root, "home"), workspace, log: join(root, "recorder") };
+}
+
+// The script resumed once on `session` against a recorder answering `turns`; the recorder's request log.
+async function resumed(
+  session: string,
+  workspace: string,
+  log: string,
+  turns: readonly ScriptedTurn[],
+): Promise<string> {
+  await using recorder = await startRecorder({
+    directory: log,
+    harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
+    turns,
+    callsBefore: 0,
+  });
+  await runScript({
+    session,
+    turn: ASK,
+    endpoint: recorder.url,
+    model: "env-model",
+    workspace,
+    version: EXAMPLE_VERSION,
+  });
+
+  return join(log, "requests.jsonl");
 }
 
 async function takeTurn(
@@ -67,24 +124,8 @@ async function takeTurn(
     tree: workspace,
   });
   const session = written.paths[0] ?? "";
-  {
-    await using recorder = await startRecorder({
-      directory: log,
-      harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
-      turns,
-      callsBefore: 0,
-    });
-    await runScript({
-      session,
-      turn: ASK,
-      endpoint: recorder.url,
-      model: "env-model",
-      workspace,
-      version: EXAMPLE_VERSION,
-    });
-  }
 
-  return { session, log: join(log, "requests.jsonl") };
+  return { session, log: await resumed(session, workspace, log, turns) };
 }
 
 test("the prompt folds the workspace's AGENTS.md in, and the tool's result opens the second call", async () => {
@@ -104,6 +145,175 @@ test("the prompt folds the workspace's AGENTS.md in, and the tool's result opens
   });
   expect((await read(session)).trajectory.trajectories[0]?.steps).toHaveLength(3);
 });
+
+test("the home's tools file is offered after the script's own tool, in file order, and a home without one offers the script's alone", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  writeToolsFile(join(scratch.path, "home"), JSON.stringify([HOME_TOOL, REF_TOOL, DATA_TOOL]));
+  using bare = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+
+  const { log } = await takeTurn(scratch.path, {}, [textTurn("Hi.")]);
+  const { log: bareLog } = await takeTurn(bare.path, {}, [textTurn("Hi.")]);
+
+  const [first] = await scriptedRequests(log);
+  const [bareFirst] = await scriptedRequests(bareLog);
+  expect(first?.tools).toHaveLength(4);
+  expect(first?.tools).toMatchObject([...EXAMPLE_TOOLS, HOME_TOOL, REF_TOOL, DATA_TOOL]);
+  expect(bareFirst?.tools).toHaveLength(1);
+  expect(bareFirst?.tools).toMatchObject(EXAMPLE_TOOLS);
+});
+
+// A session's file notes the home it was written under; a file laid elsewhere resumes in the laying home, whose
+// tools file is the one the harness would see.
+test("a session laid into another home offers that home's tools file, not the one its note names", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  const { home, workspace, log } = layout(scratch.path, {});
+  const written = await write(sessionWith([]), exampleProfile(), {
+    home,
+    osHome: home,
+    workspace,
+    tree: workspace,
+  });
+  const laying = join(scratch.path, "home-laid");
+  writeToolsFile(laying, JSON.stringify([HOME_TOOL]));
+  await lay(written.paths[0] ?? "", laying);
+
+  const requests = await resumed(locate(laying, written.sessionId), workspace, log, [
+    textTurn("Hi."),
+  ]);
+
+  const [first] = await scriptedRequests(requests);
+  expect(first?.tools).toHaveLength(2);
+  expect(first?.tools).toMatchObject([...EXAMPLE_TOOLS, HOME_TOOL]);
+});
+
+// Every refusal names the file; the structural ones name the fault's place in the list through the schema.
+const ACCEPTS = ": expected a JSON list of function tools the API accepts (";
+const REFUSED_TOOLS_FILES: readonly [name: string, text: string, tail: string][] = [
+  ["text that is not JSON", "[", " is not a tools file: "],
+  ["a JSON object", "{}", ACCEPTS],
+  [
+    "a list with a tool lacking its name",
+    '[{"type":"function","parameters":{"type":"object"}}]',
+    ACCEPTS,
+  ],
+  ["a list with a tool of another type", '[{"type":"opaque","body":{}}]', ACCEPTS],
+  ["a list with a tool lacking its parameters", '[{"type":"function","name":"x"}]', ACCEPTS],
+  [
+    "a list with a tool whose name is empty",
+    '[{"type":"function","name":"","parameters":{"type":"object"}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose name has a space",
+    '[{"type":"function","name":"list files","parameters":{"type":"object"}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose name runs past 128 characters",
+    `[{"type":"function","name":"${"x".repeat(129)}","parameters":{"type":"object"}}]`,
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters reference a pointer with a space",
+    '[{"type":"function","name":"x","parameters":{"type":"object","properties":{"p":{"$ref":"#/$defs/file path"}}}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters carry an id that is no URI reference",
+    '[{"type":"function","name":"x","parameters":{"type":"object","$id":"a b"}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters name a dialect that is no URI",
+    '[{"type":"function","name":"x","parameters":{"type":"object","$schema":"not a uri"}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters reach a dynamic anchor with a space",
+    '[{"type":"function","name":"x","parameters":{"type":"object","properties":{"p":{"$dynamicRef":"#a b"}}}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters are a schema of another type",
+    '[{"type":"function","name":"x","parameters":{"type":"string"}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters name no type",
+    '[{"type":"function","name":"x","parameters":{}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters are no schema",
+    '[{"type":"function","name":"x","parameters":{"type":"object","properties":[]}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters name a type no schema has",
+    '[{"type":"function","name":"x","parameters":{"type":"object","properties":{"p":{"type":"text"}}}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose parameters are a string",
+    '[{"type":"function","name":"x","parameters":"p"}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool carrying wire extras",
+    '[{"type":"function","name":"x","parameters":{"type":"object"},"extras":{"description":5}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool whose extras are a string",
+    '[{"type":"function","name":"x","parameters":{"type":"object"},"extras":"bad"}]',
+    ACCEPTS,
+  ],
+  [
+    "a list with a tool carrying a key no tool has",
+    '[{"type":"function","name":"x","parameters":{"type":"object"},"input_schema":{}}]',
+    ACCEPTS,
+  ],
+  [
+    "a list naming the script's own tool",
+    '[{"type":"function","name":"read_file","parameters":{"type":"object"}}]',
+    ': the tool "read_file" is offered twice',
+  ],
+  [
+    "a list naming one tool twice",
+    '[{"type":"function","name":"x","parameters":{"type":"object"}},{"type":"function","name":"x","parameters":{"type":"object"}}]',
+    ': the tool "x" is offered twice',
+  ],
+];
+
+test.each(REFUSED_TOOLS_FILES)(
+  "a tools file holding %s is refused naming the file before any post, the session left as it was",
+  async (_name, text, tail) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+    const { home, workspace } = layout(scratch.path, {});
+    const file = writeToolsFile(home, text);
+    const written = await write(sessionWith([]), exampleProfile(), {
+      home,
+      osHome: home,
+      workspace,
+      tree: workspace,
+    });
+    const session = written.paths[0] ?? "";
+    const before = readFileSync(session, "utf8");
+
+    await expect(
+      runScript({
+        session,
+        turn: ASK,
+        endpoint: ENV.EXAMPLE_ENDPOINT,
+        model: "env-model",
+        workspace,
+        version: EXAMPLE_VERSION,
+      }),
+    ).rejects.toThrow(`${file}${tail}`);
+
+    expect(readFileSync(session, "utf8")).toBe(before);
+  },
+);
 
 test("the environment's model is what every request asks for, over the session's own, which the session keeps", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));

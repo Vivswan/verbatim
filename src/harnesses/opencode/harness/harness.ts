@@ -21,6 +21,9 @@ export const harness: Harness = {
   probe,
   slots: ["cwd", "home", "model", "date", "os", "shell", "git", "temp"],
   placementPaths,
+  // The config's MCP servers and tool switches change the tool list; the skills listing and instruction sections
+  // share their system block with the prompt, undeclared.
+  homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
   slotSite,
   unstableSpan,
   deriveRequest,

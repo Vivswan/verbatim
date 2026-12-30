@@ -33,6 +33,9 @@ export const SESSION_SUFFIX = ".json";
 /** What a session id may be: one path segment of plain characters, so it names a file and nothing beyond it. */
 export const SESSION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+/** The file under a home whose function tools the script offers beside its own, as a harness's plugins add tools; none when absent. */
+export const TOOLS_FILE = join(".example", "tools.json");
+
 /** What a user text the script answers itself opens with, as a harness answers its slash commands: no model call, the session untouched. */
 export const LOCAL_COMMAND_PREFIX = "/";
 
@@ -75,7 +78,7 @@ export const READ_FILE_TOOL: FunctionTool = {
   },
 };
 
-/** Every tool the script offers. */
+/** The tools the script offers on its own, before the home's tools file adds to them. */
 export const EXAMPLE_TOOLS: readonly Tool[] = [READ_FILE_TOOL];
 
 /** One session as the store keeps it: the home it was written under, and the document with its blobs. */

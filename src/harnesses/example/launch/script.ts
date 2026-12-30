@@ -1,13 +1,18 @@
 // The example harness's binary: a script that reads a session file, posts one Anthropic-dialect request per model
-// call to the endpoint its environment names, runs the one tool it offers, appends what happened to the session,
-// and exits. It renders the same assembly the derivation uses, so the two agree by construction.
+// call to the endpoint its environment names, offering its own tool and the home's tools file's and running the
+// one it can (read_file; any other call comes back as an errored result), appends what happened to the session,
+// and exits. It renders the same assembly the derivation uses, so the two agree by construction, but for the tools
+// file under its home, which the script offers as a harness's plugins add tools and the derivation leaves to the
+// live side (the harness record's `homeOwned`).
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import writeFileAtomic from "write-file-atomic";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
 import {
@@ -16,8 +21,12 @@ import {
   type AtifTrajectory,
   type Step,
 } from "../../../atif/document/records.ts";
+import profileSchema from "../../../profile/store/profile.schema.json" with { type: "json" };
 import { anthropic } from "../../../request/anthropic.ts";
-import { realInside } from "../../../shared/fs.ts";
+import type { FunctionTool } from "../../../request/records.ts";
+import { deepestError } from "../../../shared/ajv.ts";
+import { messageOf } from "../../../shared/error.ts";
+import { isPresent, realInside } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { Turn } from "../../contract/records.ts";
@@ -35,6 +44,7 @@ import {
   MODEL_VAR,
   READ_FILE_TOOL,
   type SessionFile,
+  TOOLS_FILE,
 } from "../harness/records.ts";
 import { promptFor, requestOf } from "../request/request.ts";
 import { placedAs } from "../session/locate.ts";
@@ -46,6 +56,67 @@ const TOOL_USE_STOP = "tool_use";
 const COMPACTION_TRIGGER = "manual";
 const COMPACTION_BOUNDARY = "replace";
 const USAGE = `usage: ${EXAMPLE_SCRIPT} --session=<file> (--text=<text> | --compact), or --version`;
+// The tools file's shape: the profile schema's own function tool, held to what the Anthropic API documents of a
+// custom tool (the name's pattern; the parameters a JSON Schema object with an object root, its input schema; the
+// description optional) and to the file's own place (no wire extras, which are the dialect's, so a conflicting
+// wire field never reaches the parser). The parameters are checked as draft 2020-12 schemas, the draft this
+// validator reads, which the API's pages name nowhere. The profile's branch stays the neutral form, which keeps
+// whatever shape a harness sent.
+const PROFILE_SCHEMA_KEY = "profile";
+const META_SCHEMA = "https://json-schema.org/draft/2020-12/schema";
+const TOOL_NAME = "^[a-zA-Z0-9_-]{1,128}$";
+const TOOLS_SCHEMA = {
+  type: "array",
+  items: {
+    allOf: [
+      { $ref: `${PROFILE_SCHEMA_KEY}#/$defs/tool` },
+      {
+        type: "object",
+        required: ["parameters"],
+        properties: {
+          name: { type: "string", pattern: TOOL_NAME },
+          parameters: {
+            type: "object",
+            required: ["type"],
+            properties: { type: { const: "object" } },
+          },
+          extras: false,
+        },
+      },
+    ],
+  },
+} as const;
+// The draft's own schemas, by the ids Ajv registers them under as its meta-schemas.
+const DRAFT_SCHEMA_IDS = [
+  META_SCHEMA,
+  ...[
+    "core",
+    "applicator",
+    "unevaluated",
+    "validation",
+    "meta-data",
+    "format-annotation",
+    "content",
+  ].map((vocabulary) => `https://json-schema.org/draft/2020-12/meta/${vocabulary}`),
+];
+const profileAjv = new Ajv2020({ allErrors: false, discriminator: true }).addSchema(
+  profileSchema,
+  PROFILE_SCHEMA_KEY,
+);
+const validTools = profileAjv.compile<FunctionTool[]>(TOOLS_SCHEMA);
+// The draft's schemas as Ajv ships them, read off the instance that registered them as its meta-schemas; one
+// missing leaves a reference the compile below cannot resolve, which names it.
+const DRAFT_SCHEMAS = DRAFT_SCHEMA_IDS.flatMap((id) => profileAjv.getSchema(id)?.schema ?? []);
+// The draft's schemas on an instance that carries no meta-schema validate as ordinary schemas with ajv-formats: the
+// URI members a parameters schema spells ($ref, $dynamicRef, $id, $schema) are held to their grammars, which Ajv's
+// meta mode asserts nowhere (measured on the installed Ajv 8.x: meta-schema compilation skips format assertions),
+// while the data a schema carries (examples, const, default) stays data. The draft's union types are its own, so
+// strict typing is off for it.
+const validSchema = addFormats(
+  new Ajv2020({ meta: false, validateSchema: false, strictTypes: false, allErrors: false }),
+)
+  .addSchema(DRAFT_SCHEMAS)
+  .compile({ $ref: META_SCHEMA });
 const FLAGS = {
   session: { type: "string" },
   text: { type: "string" },
@@ -101,11 +172,55 @@ function readOptional(path: string): string | undefined {
   }
 }
 
-function framingOf(workspace: string, version: string): Framing {
+// The home's tools file is the user's, so one that is not JSON, not a list of function tools the API accepts
+// (their parameters valid schemas of the draft), or naming a tool twice or one the script offers itself, is
+// refused by its path, before any post.
+function homeTools(home: string): FunctionTool[] {
+  const file = join(home, TOOLS_FILE);
+  if (!isPresent(file)) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${file} is not a tools file: ${messageOf(error)}`);
+  }
+  if (!validTools(parsed)) {
+    const fault = deepestError(validTools.errors);
+    const where =
+      fault === undefined || fault.instancePath === "" ? "the list" : fault.instancePath;
+
+    throw new Error(
+      `${file}: expected a JSON list of function tools the API accepts (${where} ${fault?.message ?? "is not one"})`,
+    );
+  }
+
+  const offered = new Set(
+    EXAMPLE_TOOLS.flatMap((tool) => (tool.type === "function" ? [tool.name] : [])),
+  );
+  for (const [index, tool] of parsed.entries()) {
+    if (!validSchema(tool.parameters)) {
+      const fault = deepestError(validSchema.errors);
+
+      throw new Error(
+        `${file}: expected a JSON list of function tools the API accepts (/${index}/parameters${fault?.instancePath ?? ""} ${fault?.message ?? "is no schema"})`,
+      );
+    }
+    if (offered.has(tool.name)) {
+      throw new Error(`${file}: the tool ${JSON.stringify(tool.name)} is offered twice`);
+    }
+
+    offered.add(tool.name);
+  }
+
+  return parsed;
+}
+
+function framingOf(home: string, workspace: string, version: string): Framing {
   return {
     harness: { name: EXAMPLE_NAME, version },
     prompt: promptFor(EXAMPLE_PROMPT, workspace),
-    tools: EXAMPLE_TOOLS,
+    tools: [...EXAMPLE_TOOLS, ...homeTools(home)],
     compactionPrompt: EXAMPLE_COMPACTION_PROMPT,
   };
 }
@@ -234,8 +349,7 @@ function turnSteps(turn: Turn, reply: Reply, workspace: string): readonly Step[]
 }
 
 // A session the home holds none of starts here: one empty trajectory under the id the path names, no blobs.
-function freshSession(session: string): SessionFile {
-  const { home, id } = placedAs(session);
+function freshSession({ home, id }: ReturnType<typeof placedAs>): SessionFile {
   const trajectory: AtifTrajectory = {
     meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
     sessions: [{ type: "session", session_id: id, session: {} }],
@@ -254,8 +368,9 @@ function freshSession(session: string): SessionFile {
   return { home, document: { trajectory, blobs: new Map() } };
 }
 
-function loadSession(session: string): SessionFile {
-  if (!existsSync(session)) return freshSession(session);
+// A file on disk is read whole, its own home note included; an absent one starts fresh at the placement given.
+function loadSession(session: string, placed: ReturnType<typeof placedAs>): SessionFile {
+  if (!existsSync(session)) return freshSession(placed);
 
   return parseSessionFile(readFileSync(session, "utf8"), session);
 }
@@ -337,8 +452,11 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
     return;
   }
 
-  const file = loadSession(run.session);
-  const framing = framingOf(run.workspace, run.version);
+  // The placement is the session path's; the tools come from its home, the one the session is resumed in, which a
+  // laid file's own home note need not name.
+  const placed = placedAs(run.session);
+  const file = loadSession(run.session, placed);
+  const framing = framingOf(placed.home, run.workspace, run.version);
   const model = modelFor(file.document.trajectory, run.model);
   let document = withModel(file.document.trajectory, model);
 

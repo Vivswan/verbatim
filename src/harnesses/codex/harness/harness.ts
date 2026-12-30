@@ -28,6 +28,9 @@ export const harness: Harness = {
   slots: ["cwd", "home", "model", "date", "shell", "timezone"],
   placementPaths,
   slotSite,
+  // The MCP servers config.toml names extend the tool list; the skills and AGENTS.md items sit at turn-dependent
+  // input indices, undeclared.
+  homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
   unstableSpan,
   deriveRequest,
 };

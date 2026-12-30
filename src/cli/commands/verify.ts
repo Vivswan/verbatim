@@ -8,11 +8,13 @@ import {
   DEFAULT_TURN,
   parseHarnessRef,
   printHarnessRef,
+  printHomeOwned,
   resolveHarness,
   type UnsupportedField,
   VERIFY_STEPS,
   type Verdict,
   type VerifyResult,
+  type VerifySteps,
   verify,
 } from "../../api/index.ts";
 import { labelOf } from "../app/help.ts";
@@ -36,6 +38,9 @@ export interface VerdictRow {
   readonly outcome: string;
   readonly cell: string;
 }
+
+/** A verdict a table prints: one of the five steps' own, or the field script's two real steps. */
+export type RowVerdict = VerifySteps[keyof VerifySteps] | Verdict<"resume" | "shape">;
 
 /**
  * The argument and the options `verify` and the field script share, in their help groups, so the two lines read
@@ -93,15 +98,19 @@ function line() {
 }
 
 /**
- * A verdict as a row: an ok step shows its count line, a failed one its class alone, a skipped one the step it
- * waited on. The reason stays in the JSON, since a reader's message may quote the line it refused.
+ * A verdict as a row: an ok step shows its count line, a failed one its class, with the home's own classes counted
+ * after it where the check set some aside, a skipped one the step it waited on. The reason stays in the JSON, since
+ * a reader's message may quote the line it refused.
  */
-export function rowOf(verdict: Verdict<string>): VerdictRow {
+export function rowOf(verdict: RowVerdict): VerdictRow {
   const { step, outcome } = verdict;
   if (verdict.outcome === "ok") return { step, outcome, cell: verdict.note };
-  if (verdict.outcome === "failed") return { step, outcome, cell: verdict.class };
+  if (verdict.outcome === "skipped") return { step, outcome, cell: `after ${verdict.after}` };
+  if (verdict.step === "check" && verdict.homeOwned.length > 0) {
+    return { step, outcome, cell: `${verdict.class}; ${printHomeOwned(verdict.homeOwned)}` };
+  }
 
-  return { step, outcome, cell: `after ${verdict.after}` };
+  return { step, outcome, cell: verdict.class };
 }
 
 /** The five rows of a result, in the steps' order. */

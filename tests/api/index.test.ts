@@ -54,6 +54,7 @@ import {
   type Binary,
   type CalendarDayError,
   type BinaryState,
+  type CheckVerdict,
   type ConcurrencyError,
   type DerivedRequestOptions,
   type DiffEntry,
@@ -63,6 +64,7 @@ import {
   type FromOptions,
   harnesses,
   type HarnessStatus,
+  type HomeOwnedCount,
   type InexactProfileError,
   type Inventory,
   inventory,
@@ -173,6 +175,12 @@ export const records = {
   verified: (options: VerifyOptions): Promise<VerifyResult> => verify(options),
   verdict: async (options: VerifyOptions): Promise<Verdict<"lay">> => (await verify(options)).steps.lay,
   verdicts: async (options: VerifyOptions): Promise<VerifySteps> => (await verify(options)).steps,
+  check: async (options: VerifyOptions): Promise<CheckVerdict> => (await verify(options)).steps.check,
+  owned: async (options: VerifyOptions): Promise<readonly HomeOwnedCount[]> => {
+    const check = (await verify(options)).steps.check;
+
+    return check.outcome === "skipped" ? [] : check.homeOwned;
+  },
   layout: async (options: VerifyOptions): Promise<VerifyLayout> => (await verify(options)).layout,
 };
 

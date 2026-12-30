@@ -37,11 +37,16 @@ import {
   EXAMPLE_MAX_TOKENS,
   type Framing,
   LOCAL_COMMAND_PREFIX,
+  TOOLS_FILE,
 } from "../harness/records.ts";
 
-/** The example reads nothing under either home: its prompt takes the workspace's AGENTS.md alone. */
+/**
+ * What the example reads under its home: the tools file, which a live run lays and the script offers beside its own
+ * tool; the derive clones the profile's tools instead, so the file's are the home's own (`homeOwned`). The prompt
+ * takes the workspace's AGENTS.md alone.
+ */
 export function placementPaths(): readonly HomePath[] {
-  return [];
+  return [{ root: "home", path: TOOLS_FILE }];
 }
 
 /** Where the example prints a slot: the model in the request body's `model` field alone, the day after its label on the dated prompt's last line, a path wherever it refers to it. */

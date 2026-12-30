@@ -20,19 +20,28 @@
 // claims, a cell or a row behind it would state one it no longer holds, and a fixture profile behind it plants a
 // cache that `to <name>@<verified>` finds empty (the nightly's bump of two pins reddened the large-session test
 // that way).
+// The sixth is each plug-in's declaration of the wire paths its home owns: a path outside the pattern grammar or
+// outside the live request's roots, or a kind declared twice, would misclass a check's differences, and the page's
+// home-owned row must name the declared classes, else the page claims a class verify never counts or hides one it does.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { Harness } from "../../../src/harnesses/contract/records.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { leafCoverage } from "../../../src/profile/measure/unstable.ts";
+import type { LiveRequest } from "../../../src/profile/store/records.ts";
+import { messageOf } from "../../../src/shared/error.ts";
 import { pathsUnder } from "../../helpers/host/fs.ts";
 import { authoredProfilePaths } from "../../helpers/profile/fixtures.ts";
 import {
+  gapsPagePath,
   gapsPagesUnder,
   gatedModels,
   rowKindsUnder,
+  settledSpans,
   type VersionReading,
   verifiedVersion,
 } from "../../helpers/repo/gaps_rows.ts";
@@ -65,6 +74,9 @@ const NAMES = [
 ];
 const SHIPPED = HARNESSES.filter((harness) => harness !== example).map((harness) => harness.name);
 const PINS_FILE = "tests/e2e/gate/pins.json";
+const HOME_OWNED_KIND = "home-owned";
+// Where a wire leaf's path starts: the live request's own keys, which every declared path must open with.
+const WIRE_ROOTS: readonly (keyof LiveRequest)[] = ["body", "headers", "query"];
 
 /** The three places that list the shipped plug-ins, as their text: the README, the gaps pages by harness, and the pins. */
 interface Documents {
@@ -206,6 +218,44 @@ function fixtureDisagreements(root: string, pins: readonly Pin[]): string[] {
       ];
     }),
   );
+}
+
+// A plug-in's declaration against itself and its page: a path the grammar refuses or one starting outside the live
+// request, a kind twice, then the row.
+function homeOwnedDisagreement(plugin: Harness, page: string | undefined): string[] {
+  const name = plugin.name;
+  const kinds = plugin.homeOwned.map((owned) => owned.kind);
+  try {
+    leafCoverage(plugin.homeOwned.flatMap((owned) => owned.paths));
+  } catch (error) {
+    return [`${name}: ${messageOf(error)}`];
+  }
+  const outside = plugin.homeOwned
+    .flatMap((owned) => owned.paths)
+    .find((path) => !WIRE_ROOTS.some((root) => path === root || path.startsWith(`${root}.`)));
+  if (outside !== undefined) {
+    return [
+      `${name}: the home-owned path ${JSON.stringify(outside)} starts outside the live request`,
+    ];
+  }
+  if (new Set(kinds).size !== kinds.length) return [`${name}: a home-owned kind is declared twice`];
+  if (page === undefined) return [`${name}: no ${gapsPagePath(name)}`];
+
+  const read = settledSpans(page, name, HOME_OWNED_KIND);
+  if (read.failure !== undefined) return [`${name}: ${read.failure}`];
+  if (isDeepStrictEqual(read.spans, kinds)) return [];
+
+  return [
+    `${name}: the home-owned row lists ${listed(read.spans)}; the plug-in declares ${listed(kinds)}`,
+  ];
+}
+
+/** Where a plug-in's home-owned declaration disagrees with itself or with its page's row, one line per plug-in, in the plug-ins' order. */
+function homeOwnedDisagreements(
+  plugins: readonly Harness[],
+  gaps: ReadonlyMap<string, string>,
+): string[] {
+  return plugins.flatMap((plugin) => homeOwnedDisagreement(plugin, gaps.get(plugin.name)));
 }
 
 function documentsUnder(root: string): Documents {
@@ -503,5 +553,61 @@ test("the controls: a stem at another version is named by its path, a file that 
 
   expect(fixtureDisagreements(root.path, pins)).toEqual([
     `codex: tests/fixtures/sessions/codex/profile-lite.json names 0.0.1; the plug-in is verified at ${verified}`,
+  ]);
+});
+
+test("every registered plug-in declares the wire paths its home owns in the pattern grammar, each kind once, and its page's home-owned row lists the declared classes", () => {
+  expect(homeOwnedDisagreements(HARNESSES, documentsUnder(REPO_ROOT).gaps)).toEqual([]);
+});
+
+// Hand-written plug-ins over the example and hand-written pages: a path outside the grammar, one starting outside
+// the live request, a kind twice, a row listing another class, a row listing one class fewer, a page without the
+// row, and a plug-in without a page, each named; the one that agrees names nothing, its bullet's spans not read as
+// classes.
+test("the controls: a malformed path, a path outside the live request, a repeated kind, a row that disagrees, a missing row, and a missing page are each named against the declaration", () => {
+  const declaring = (name: string, homeOwned: Harness["homeOwned"]): Harness => ({
+    ...example,
+    name,
+    homeOwned,
+  });
+  const plugins = [
+    declaring("malformed", [{ kind: "tools", paths: ["body.tools["] }]),
+    declaring("bodyless", [{ kind: "tools", paths: ["tools"] }]),
+    declaring("repeated", [
+      { kind: "tools", paths: ["body.tools"] },
+      { kind: "tools", paths: ["body.tools[*].name"] },
+    ]),
+    declaring("other", [{ kind: "tools", paths: ["body.tools"] }]),
+    declaring("fewer", [
+      { kind: "tools", paths: ["body.tools"] },
+      { kind: "settings", paths: ["body.metadata.user_id"] },
+    ]),
+    declaring("rowless", [{ kind: "tools", paths: ["body.tools"] }]),
+    declaring("pageless", [{ kind: "tools", paths: ["body.tools"] }]),
+    declaring("agreeing", [{ kind: "tools", paths: ["body.tools"] }]),
+  ];
+  const page = (name: string, rows: string): string =>
+    [`## ${name}`, "", "### settled", "", rows, ""].join("\n");
+  const gaps = new Map([
+    ["other", page("other", "- `home-owned` `memory`: the wrong class")],
+    ["fewer", page("fewer", "- `home-owned` `tools`: one class short")],
+    ["rowless", page("rowless", "- `gated-models` none beyond the probe name")],
+    [
+      "agreeing",
+      page(
+        "agreeing",
+        "- `home-owned` `tools`: the tool list\n  - `tools` covers the list whole, a `metadata` span here counting for nothing",
+      ),
+    ],
+  ]);
+
+  expect(homeOwnedDisagreements(plugins, gaps)).toEqual([
+    'malformed: malformed leaf pattern "body.tools["',
+    'bodyless: the home-owned path "tools" starts outside the live request',
+    "repeated: a home-owned kind is declared twice",
+    "other: the home-owned row lists memory; the plug-in declares tools",
+    "fewer: the home-owned row lists tools; the plug-in declares tools, settings",
+    "rowless: GAPS.md rowless has 0 - `home-owned` rows under ### settled, not one",
+    "pageless: no gaps/pageless.md",
   ]);
 });

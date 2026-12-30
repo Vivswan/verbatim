@@ -25,6 +25,8 @@ export const harness: Harness = {
   slots: ["cwd", "home", "model", "date"],
   placementPaths,
   slotSite,
+  // The home's tools file extends the live tool list and the derive clones the profile's, so the list is the home's.
+  homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
   unstableSpan,
   deriveRequest,
 };

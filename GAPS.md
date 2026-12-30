@@ -62,6 +62,8 @@ A derive announces the switch as its harness does, or refuses a derived request 
 
 Each shipped harness's `conformance` row counts what this store does with the spec's valid trajectories documents at the pinned commit: the valid inputs, the hydration inputs and goldens, the other goldens, and the example.
 
+Each harness's `home-owned` row names, as code spans, the classes of wire content its home owns (the tool list a home's plugins extend, a field its config file fills), each with the paths it covers; `verify` counts a difference under those paths by class on its check row and fails on the rest alone. The registry census holds the row's classes to the plug-in's declaration.
+
 It gives how many the store writes and how many no drop makes writable; of the written, how many `to` refuses by path (each then written under `--drop-unsupported` and read back contained), which it writes as given, and what it drops in the `cross-harness` summary; cross-harness.test.ts holds every line both ways.
 
 ## Harnesses

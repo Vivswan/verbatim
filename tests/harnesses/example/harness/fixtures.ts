@@ -2,6 +2,8 @@
 // the live bodies a probe of it would have kept; a document with one trajectory; the scripted turns the recorder
 // answers with; and the requests a requests.jsonl holds.
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   ATIF_SCHEMA_VERSION,
@@ -17,6 +19,7 @@ import {
   EXAMPLE_PROMPT,
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
+  TOOLS_FILE,
 } from "../../../../src/harnesses/example/harness/records.ts";
 import { probeDigest } from "../../../../src/profile/build/build.ts";
 import {
@@ -27,7 +30,7 @@ import {
 } from "../../../../src/profile/store/records.ts";
 import { readLog } from "../../../../src/recorder/log.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
-import type { Metrics, Request } from "../../../../src/request/records.ts";
+import type { FunctionTool, Metrics, Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 
 /** The model every test's document names. */
@@ -43,6 +46,23 @@ export const HELLO_STEPS = [
 
 /** The path of the one field the example's file has no place for in the after-compaction member. */
 export const COUNT_PATH = "steps[7].compaction.tokens_before";
+
+/** A tool a home's tools file adds beside the script's own, as a harness's plugins add tools; a profile built in a bare home lacks it. */
+export const HOME_TOOL: FunctionTool = {
+  type: "function",
+  name: "list_files",
+  description: "List the files under the workspace.",
+  parameters: { type: "object", properties: {} },
+};
+
+/** Write `text` as the tools file under `home`, where the script and a live run's laying find it; the file's path. */
+export function writeToolsFile(home: string, text: string): string {
+  const file = join(home, TOOLS_FILE);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+
+  return file;
+}
 
 /** The usage every scripted turn reports; the example's tests do not look at it. */
 export const USAGE: Metrics = {

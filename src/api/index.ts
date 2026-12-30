@@ -75,6 +75,8 @@ export {
   type Compaction,
   droppedBefore,
   type HarnessRef,
+  type HomeOwned,
+  type HomeOwnedKind,
   parseHarnessRef,
   printHarnessRef,
   type SessionDocument,
@@ -226,10 +228,13 @@ export {
   type WorkspaceSource,
 } from "./to.ts";
 export {
+  type CheckVerdict,
   DEFAULT_TURN,
   type FailedVerdict,
+  type HomeOwnedCount,
   type HomePair,
   type OkVerdict,
+  printHomeOwned,
   type SkippedVerdict,
   type ToVerdict,
   VERIFY_STEPS,

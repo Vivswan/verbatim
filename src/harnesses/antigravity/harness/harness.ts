@@ -33,6 +33,9 @@ export const harness: Harness = {
   // No git state: agy writes none into a request, and two tool descriptions spell the word `false` as prose.
   slots: ["cwd", "home", "model", "os", "shell"],
   placementPaths,
+  // Where a tool the home configures would land; the prompt's skills list and rules share one message with the
+  // prompt, undeclared.
+  homeOwned: [{ kind: "tools", paths: ["body.tools"] }],
   slotSite,
   unstableSpan,
   deriveRequest,

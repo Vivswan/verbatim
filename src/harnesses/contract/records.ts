@@ -363,6 +363,24 @@ export interface SlotValueRule {
 }
 
 /**
+ * A kind of wire content a home owns: the tool definitions (`tools`) and a prompt's listing of them (`listing`), the
+ * instruction files (`instructions`), the memory file (`memory`), the skills and agents listings, and a field a
+ * settings file drives (`settings`). GAPS.md's `home-owned` row names a harness's declared kinds in these words.
+ */
+export type HomeOwnedKind =
+  "tools" | "listing" | "instructions" | "memory" | "skills" | "agents" | "settings";
+
+/**
+ * One class of wire content the home owns: its kind, and the wire paths it sits at, each a pattern in the grammar
+ * the profile's `unstable_leaves` use, named from the live request's root (`body.tools[*].description`, an index as
+ * `*`) and covering the path and everything under it, so `body.tools` covers the list whole and every tool's fields.
+ */
+export interface HomeOwned {
+  readonly kind: HomeOwnedKind;
+  readonly paths: readonly string[];
+}
+
+/**
  * One harness plug-in; `name` is the CLI's name for it and its folder under `src/harnesses/`, `verifiedVersion` the
  * harness version its shapes were measured at, which a session it reads need not match.
  */
@@ -410,6 +428,14 @@ export interface Harness {
    * @throws {Error} the configuration names a relative path that walks out of its home, which the sandbox lays nothing of
    */
   placementPaths(placement: Placement): readonly HomePath[];
+
+  /**
+   * The wire paths whose content the home owns, by class: where a real home's tools or settings-driven fields
+   * differ from the probe home's, which `verify` counts by class and never as drift. A path is declared only where
+   * the home's content has a leaf of its own; a leaf shared with the prompt is not, so a prompt drift there still
+   * fails.
+   */
+  readonly homeOwned: readonly HomeOwned[];
 
   /**
    * Where and how this harness prints a declared slot's canonical value: the text as it spells it (a date as

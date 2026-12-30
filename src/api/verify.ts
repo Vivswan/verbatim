@@ -3,17 +3,23 @@
 // request derived, and the derivation checked against the real binary in the fence. One verdict per step, a count
 // or a class with the reason's first line, never the session's content as such: a step's failure is a row, not a
 // thrown error, and a step whose input step failed is skipped. Both homes sit in the plug-in's default layout under
-// one root, the caller's `outDir` kept as it is, else a temp root removed before this returns.
+// one root, the caller's `outDir` kept as it is, else a temp root removed before this returns. A check's differences
+// under a path the plug-in declares the home's own are counted by class on the row and fail nothing; the rest is
+// drift.
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { modelOf } from "../atif/document/model.ts";
 import {
   droppedBefore,
   type Harness,
+  type HomeOwned,
+  type HomeOwnedKind,
   type SessionDocument,
 } from "../harnesses/contract/records.ts";
 import type { UnsupportedField } from "../harnesses/contract/walk.ts";
-import type { Remainder } from "../profile/measure/compare.ts";
+import { type Remainder, wireKind } from "../profile/measure/compare.ts";
+import type { DiffEntry } from "../profile/measure/diff.ts";
+import { leafCoverage } from "../profile/measure/unstable.ts";
 import type { HarnessId } from "../request/records.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { firstLine } from "../sandbox/process/util.ts";
@@ -35,8 +41,11 @@ export const VERIFY_STEPS = ["lay", "from", "to", "derived", "check"] as const;
 const SOURCE_HOME = "source-home";
 const TARGET_HOME = "target-home";
 const ATIF_FILE = "session.atif.jsonl";
-// The class of a check that ran and found a difference, which no error names.
+// The class of a check that ran and found drift, which no error names, and the note of one that found nothing.
 const REMAINDER = "remainder";
+const NO_REMAINDER = "no remainder";
+// What heads the home's own classes on a check's row, the word of GAPS.md's row.
+const HOME_OWNED_LABEL = "home-owned";
 // What a remainder may be when the live side ran in a scratch home: the home's own listings, tools, and device id.
 const SCRATCH_HOME_LINE = "the live side ran in a scratch home; --home lays a copy of yours";
 
@@ -77,13 +86,37 @@ export type Verdict<Step extends string> =
 export type ToVerdict =
   (OkVerdict<"to"> & { readonly written: ToResult }) | FailedVerdict<"to"> | SkippedVerdict<"to">;
 
+/** One class of the home's own content among a check's differences: its kind, and how many differing wire leaves fell under its declared paths. */
+export interface HomeOwnedCount {
+  readonly kind: HomeOwnedKind;
+  readonly entries: number;
+}
+
+/** The `check` step's verdict; one that ran carries the home's own differences by class, which fail nothing. */
+export type CheckVerdict =
+  | (OkVerdict<"check"> & { readonly homeOwned: readonly HomeOwnedCount[] })
+  | (FailedVerdict<"check"> & { readonly homeOwned: readonly HomeOwnedCount[] })
+  | SkippedVerdict<"check">;
+
 /** The five verdicts, one per step. */
 export interface VerifySteps {
   readonly lay: Verdict<"lay">;
   readonly from: Verdict<"from">;
   readonly to: ToVerdict;
   readonly derived: Verdict<"derived">;
-  readonly check: Verdict<"check">;
+  readonly check: CheckVerdict;
+}
+
+/** A declared class with its paths compiled: whether a printed wire path is at or under one of them. */
+interface CoveredClass {
+  readonly kind: HomeOwnedKind;
+  covers(path: string): boolean;
+}
+
+/** A remainder split by the declaration: the home's own entries counted by class, in the declaration's order, and the drift left. */
+interface Partition {
+  readonly homeOwned: readonly HomeOwnedCount[];
+  readonly drift: readonly DiffEntry[];
 }
 
 /** A home as the plug-in lays it out by default: the user's HOME and the harness's own home under it. */
@@ -243,13 +276,71 @@ function restAfter(lay: Verdict<"lay">, from: Verdict<"from">, after: VerifyStep
   };
 }
 
-// A remainder's row: its size, the roots the differences sit under, and, with no home given, where the live side ran.
-function remainderVerdict(remainder: Remainder, home: string | undefined): FailedVerdict<"check"> {
-  const roots = [...new Set(remainder.entries.map((entry) => String(entry.keys[0] ?? entry.path)))];
-  const where = home === undefined ? `; ${SCRATCH_HOME_LINE}` : "";
-  const detail = `${remainder.entries.length} entries under ${roots.join(", ")}${where}`;
+// The plug-in's declaration compiled once per run; a path outside the grammar or a kind declared twice is the
+// plug-in's defect, thrown, since the count would fold the two under one kind in silence.
+function coveredClasses(declared: readonly HomeOwned[]): CoveredClass[] {
+  const kinds = declared.map((owned) => owned.kind);
+  const twice = kinds.find((kind, index) => kinds.indexOf(kind) !== index);
+  if (twice !== undefined) throw new Error(`the home-owned kind ${twice} is declared twice`);
 
-  return { step: "check", outcome: "failed", class: REMAINDER, detail, dropped: [] };
+  return declared.map(({ kind, paths }) => ({ kind, covers: leafCoverage(paths) }));
+}
+
+// An entry is the first declared class's whose paths cover it; one no class covers is drift. A class with no entry
+// is left off the count.
+function partitioned(entries: readonly DiffEntry[], classes: readonly CoveredClass[]): Partition {
+  const counts = new Map<HomeOwnedKind, number>(classes.map((owned) => [owned.kind, 0]));
+  const drift: DiffEntry[] = [];
+  for (const entry of entries) {
+    const owner = classes.find((owned) => owned.covers(entry.path));
+    if (owner === undefined) {
+      drift.push(entry);
+      continue;
+    }
+
+    counts.set(owner.kind, (counts.get(owner.kind) ?? 0) + 1);
+  }
+
+  const homeOwned = [...counts].flatMap(([kind, owned]) =>
+    owned === 0 ? [] : [{ kind, entries: owned }],
+  );
+
+  return { homeOwned, drift };
+}
+
+/** The home's own classes as a check's row prints them, `home-owned: tools 1, settings 2`; the one spelling the ok note and the CLI's failed cell share. */
+export function printHomeOwned(counts: readonly HomeOwnedCount[]): string {
+  const listed = counts.map((count) => `${count.kind} ${count.entries}`).join(", ");
+
+  return `${HOME_OWNED_LABEL}: ${listed}`;
+}
+
+// The check's row once it ran: ok, the home's classes counted, where nothing else differs; else the drift's size and
+// roots, the home's classes after them, and, with no home given, where the live side ran.
+function checkVerdict(
+  remainder: Remainder,
+  classes: readonly CoveredClass[],
+  home: string | undefined,
+): CheckVerdict {
+  const { homeOwned, drift } = partitioned(remainder.entries, classes);
+  if (drift.length === 0) {
+    const note = homeOwned.length === 0 ? NO_REMAINDER : printHomeOwned(homeOwned);
+
+    return { ...ok("check", note), homeOwned };
+  }
+
+  const roots = [...new Set(drift.map((entry) => wireKind(entry.keys)))];
+  const classed = homeOwned.length === 0 ? "" : `; ${printHomeOwned(homeOwned)}`;
+  const where = home === undefined ? `; ${SCRATCH_HOME_LINE}` : "";
+
+  return {
+    step: "check",
+    outcome: "failed",
+    class: REMAINDER,
+    detail: `${drift.length} entries under ${roots.join(", ")}${classed}${where}`,
+    dropped: [],
+    homeOwned,
+  };
 }
 
 function countsOf(document: SessionDocument): string {
@@ -260,12 +351,14 @@ function countsOf(document: SessionDocument): string {
  * Run the five steps on one session file: `lay`, then `from`; the other three each on their own.
  *
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
- * @throws {Error} the harness names no plug-in, or the temp root cannot be made (the machine's temp directory is at
- *   fault for every file); an `outDir` that cannot be made or is not empty, like any step's own failure, is its row
+ * @throws {Error} the harness names no plug-in, its plug-in declares a home-owned path outside the pattern grammar
+ *   or a kind twice, or the temp root cannot be made (the machine's temp directory is at fault for every file); an
+ *   `outDir` that cannot be made or is not empty, like any step's own failure, is its row
  */
 export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const notice = options.notice ?? SILENT;
   const plugin = pluginOf(options.harness);
+  const classes = coveredClasses(plugin.homeOwned);
   // An empty `model` is none, as `request` takes it; the trajectory's stands in once `from` has read it.
   const override = options.model || undefined;
   let model = override;
@@ -335,15 +428,12 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     derived = failedVerdict("derived", error);
   }
 
-  let check: Verdict<"check">;
+  let check: CheckVerdict;
   try {
     const remainder = await requestCheck(inputs);
-    check =
-      remainder.entries.length === 0
-        ? ok("check", "no remainder")
-        : remainderVerdict(remainder, options.home);
+    check = checkVerdict(remainder, classes, options.home);
   } catch (error) {
-    check = failedVerdict("check", error);
+    check = { ...failedVerdict("check", error), homeOwned: [] };
   }
 
   return result({ lay, from: read, to: wrote, derived, check });

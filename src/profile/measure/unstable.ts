@@ -22,6 +22,8 @@ export const ISO_TIMESTAMP: UnstableRule = {
 // An index in a printed path, which a leaf pattern spells as `*`; a pattern may open some indices and fix others.
 const INDEX = /\[\d+\]/g;
 const ANY_INDEX = "[*]";
+// A leaf pattern as a plug-in declares one: keys (no space, dot, or bracket) after dots, indices in brackets, an index its number or `*`.
+const LEAF_PATTERN = /^[^\s.[\]]+(?:\.[^\s.[\]]+|\[(?:0|[1-9]\d*|\*)\])*$/;
 
 // The delimiter around a placement's label where a text's placements are masked; no text spells it.
 const MASK = "\u0000";
@@ -305,16 +307,38 @@ export function leafPattern(path: string): string {
   return path.replaceAll(INDEX, ANY_INDEX);
 }
 
-/** Whether a printed path is one of the patterns, each index of the path its own or under a `*`; compiled once. */
-export function leafMatcher(patterns: readonly string[]): (path: string) => boolean {
+// The matcher of a pattern list: each `[*]` any index, the alternatives anchored at the start and at `ending`; no
+// pattern matches nothing.
+function patternMatcher(patterns: readonly string[], ending: string): (path: string) => boolean {
   if (patterns.length === 0) return () => false;
 
   const sources = patterns.map((pattern) =>
     RegExp.escape(pattern).replaceAll("\\[\\*\\]", "\\[\\d+\\]"),
   );
-  const matcher = new RegExp(`^(?:${sources.join("|")})$`);
+  const matcher = new RegExp(`^(?:${sources.join("|")})${ending}`);
 
   return (path) => matcher.test(path);
+}
+
+/** Whether a printed path is one of the patterns, each index of the path its own or under a `*`; compiled once. */
+export function leafMatcher(patterns: readonly string[]): (path: string) => boolean {
+  return patternMatcher(patterns, "$");
+}
+
+/**
+ * Whether a printed path is one of the patterns or sits under one, each index its own or under a `*`, so `tools`
+ * covers `tools[2].description`; compiled once. Where `leafMatcher` names a leaf exactly, this names a subtree, and
+ * its patterns are a plug-in's declaration, held to the grammar where the measured leaves need no check.
+ *
+ * @throws {Error} a pattern is not in the grammar
+ */
+export function leafCoverage(patterns: readonly string[]): (path: string) => boolean {
+  const malformed = patterns.find((pattern) => !LEAF_PATTERN.test(pattern));
+  if (malformed !== undefined) {
+    throw new Error(`malformed leaf pattern ${JSON.stringify(malformed)}`);
+  }
+
+  return patternMatcher(patterns, "(?=$|\\.|\\[)");
 }
 
 /** Whether every place two texts disagree, given as spans of both, is a token the grammar owns on both sides. */

@@ -7,10 +7,12 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { VERIFY_STEPS, type VerifyResult } from "../../../src/api/index.ts";
+import { rowOf } from "../../../src/cli/commands/verify.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/registry.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";
+import { HOME_TOOL, writeToolsFile } from "../../harnesses/example/harness/fixtures.ts";
 import { listed, spelledDirectory } from "../../helpers/host/fs.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
@@ -127,6 +129,57 @@ test(
   },
   BUILD_CAP,
 );
+
+test(
+  "a --home whose tools file adds a tool the profile lacks is the home's own: the check row is ok and counts the class, the exit is 0, and --json carries the count",
+  async () => {
+    const home = join(fx.work, "home-with-tool");
+    mkdirSync(home, { recursive: true });
+    writeToolsFile(home, JSON.stringify([HOME_TOOL]));
+
+    const table = await verbatim("verify", "example", raw, "--home", home);
+    const json = await verbatim("verify", "example", raw, "--home", home, "--json");
+
+    expect(table.code).toBe(0);
+    expect(table.stdout).toMatch(/\n {2}check {4}ok {7}home-owned: tools 1\n$/);
+    expect(json.code).toBe(0);
+    const [result] = JSON.parse(json.stdout) as VerifyResult[];
+    expect(result?.steps.check).toEqual({
+      step: "check",
+      outcome: "ok",
+      note: "home-owned: tools 1",
+      homeOwned: [{ kind: "tools", entries: 1 }],
+    });
+  },
+  BUILD_CAP,
+);
+
+// The field script prints the same rows, and README promises the count on the row: a failed check that dropped it
+// would hide the home's classes wherever drift also stands.
+test("a failed check row carries the home's own classes after its class, as the ok row does; a failed row with none shows its class alone", () => {
+  const detail = "1 entries under system; home-owned: tools 1";
+
+  expect(
+    rowOf({
+      step: "check",
+      outcome: "failed",
+      class: "remainder",
+      detail,
+      dropped: [],
+      homeOwned: [{ kind: "tools", entries: 1 }],
+    }),
+  ).toEqual({ step: "check", outcome: "failed", cell: "remainder; home-owned: tools 1" });
+  expect(
+    rowOf({
+      step: "check",
+      outcome: "failed",
+      class: "Error",
+      detail: "x",
+      dropped: [],
+      homeOwned: [],
+    }),
+  ).toEqual({ step: "check", outcome: "failed", cell: "Error" });
+});
 
 // A real harness's rollout under its hand-authored profile, with no binary installed or fetchable: the rows up to
 // the check are verdicts of their own, and the check that cannot run is a row with a class, not a crash.

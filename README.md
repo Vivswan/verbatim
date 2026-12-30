@@ -41,6 +41,8 @@ A settled harness from `resolveHarness` is what the operations that run or read 
 
 The table carries counts and classes only, never the session's content: a step that fails is a row naming the error's class, and the exit is 1 when any row failed. `verify --json` adds each failed step's reason, the first line the reader gave.
 
+The check row sets the home's own content aside: a difference under a wire path the harness's `home-owned` row in [GAPS.md](GAPS.md) declares (the tool list a home's plugins extend) is counted by class on the row, `home-owned: tools 1`, and fails nothing; what is left is drift, and fails.
+
 `--out-dir` keeps the homes and the ATIF file, one empty folder per file name; `--id` names the session where one file holds several; `--home` hands the request a copy of the harness's own home, since a check against a scratch home differs by that home's listings, tools, and device id.
 
 | Harness       | The file                                                                                       | Laid at                                                                                                                                                                               |

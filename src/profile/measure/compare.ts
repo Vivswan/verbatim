@@ -258,14 +258,17 @@ function refused(
 
   return {
     entries: [entry],
-    gaps: [{ kind: kindOf(keys), note: `the dialect refused the derived request: ${message}` }],
+    gaps: [{ kind: wireKind(keys), note: `the dialect refused the derived request: ${message}` }],
     report: `${message}\n${renderDiff([entry], { labels: LABELS })}`,
   };
 }
 
-// A leaf's gap kind: the body's top-level wire key, grouped on the key itself, so a key with a dot in it stays one
-// key; the body whole where the refusal named no key; the head's own key (`query`, `headers`) beside the body.
-function kindOf(keys: readonly (string | number)[]): string {
+/**
+ * A leaf's kind: the body's top-level wire key, grouped on the key itself, so a key with a dot in it stays one key;
+ * the body whole where a refusal named no key; the head's own key (`query`, `headers`) beside the body. The one
+ * grouping a check's gaps and verify's drift share.
+ */
+export function wireKind(keys: readonly (string | number)[]): string {
   const [root, key] = keys;
 
   return String(root === BODY && key !== undefined ? key : (root ?? ""));
@@ -280,7 +283,7 @@ function wireOf(head: Head, body: JsonValue): JsonObject {
 function gapsOf(entries: readonly DiffEntry[]): Gap[] {
   const byKind = new Map<string, string[]>();
   for (const entry of entries) {
-    const kind = kindOf(entry.keys);
+    const kind = wireKind(entry.keys);
     const paths = byKind.get(kind) ?? [];
     paths.push(entry.path);
     byKind.set(kind, paths);
