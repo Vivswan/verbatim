@@ -28,6 +28,10 @@ on:
         description: Run one job per model string the pins list instead of one per family's release string.
         type: boolean
         default: false
+      cache:
+        description: Restore each job's built profile from the actions cache under the key `bun run profile:cache-key` prints and save what a miss built, or, off, build every profile from scratch as the nightly does.
+        type: boolean
+        default: true
 
 jobs:
   # The matrix is the pins file read by the script both tiers' reader backs, so a new string is one line there and
@@ -114,6 +118,23 @@ jobs:
           path: ${{ runner.temp }}/harness-binaries
           key: harness-binaries-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.pins }}
           restore-keys: harness-binaries-${{ runner.os }}-${{ runner.arch }}-
+
+      # Each job's profile, restored under the key the script prints: the runner, the fence, the harness and its pin,
+      # the model string and the build's probe digest, so a changed probe source misses and a changed page hits. A
+      # miss builds it in the tier and saves it when the job is green; a hit leaves it for the tier, which judges it
+      # as a built one (the probe name's check builds once more and compares). Never an artifact: the profile holds
+      # the harness's prompt and tools. A latest run has no pin to key by, and the nightly asks for none, so both
+      # build from scratch.
+      - name: What names this job's profile in the cache
+        id: profile
+        if: ${{ inputs.cache && !inputs.latest }}
+        run: XDG_CACHE_HOME="$VERBATIM_E2E_CACHE" bun run --silent profile:cache-key tests/e2e/release/pins.json "$HARNESS" "$VERBATIM_E2E_MODEL" "$VERBATIM_E2E_FENCE" >> "$GITHUB_OUTPUT"
+      - name: The profile under that key, restored, or saved when the job is green
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ inputs.cache && !inputs.latest }}
+        with:
+          path: ${{ steps.profile.outputs.path }}
+          key: ${{ steps.profile.outputs.key }}
 
       # A binary the test cannot have ends the harness by its cause: the plug-in's own refusal fails it, a network
       # failure fails it here and skips it locally, a version the vendor does not serve fails it but for the latest

@@ -6,17 +6,37 @@
 // into a copy of the stored profile, over after-compaction, the one member whose field the example's store refuses,
 // so the run shows the drop line beside the remainder as the CLI prints them, which the exact and the inexact
 // reading must judge apart. The agreeing run and the clean run are outcomes as the CLI collects them.
+//
+// The tier's build keeps a stored profile built in the run's fence and asks for a rebuild of one built in another:
+// the gate's cache is keyed by the fence, so a mismatch is the local cache's case, where a bwrap profile would
+// otherwise serve a run that asked for the container. The build records the rebuild flag and writes the example's
+// profile in the fence asked for.
+//
+// A stored file that is no profile, and a build that exits 0 leaving none, are the build's failure, named: the gate
+// restores the file, so a corrupt one must reach the summary as a verdict rather than end the test in a throw.
 import { expect, test } from "bun:test";
-import { join } from "node:path";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { printHarnessRef, profileShow, resolveHarness, to } from "../../../src/api/entry/index.ts";
 import { EXIT_DRIFT, EXIT_OK } from "../../../src/cli/app/records.ts";
-import { cacheRoot } from "../../../src/profile/store/records.ts";
-import { writeProfile } from "../../../src/profile/store/store.ts";
+import {
+  cacheRoot,
+  type Fence,
+  PROBE_MODEL,
+  printProfileKey,
+  profilePath,
+} from "../../../src/profile/store/records.ts";
+import {
+  buildCommand,
+  MissingProfileError,
+  writeProfile,
+} from "../../../src/profile/store/store.ts";
 import type { Collected } from "../../../src/sandbox/process/util.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import { builtExample } from "../../helpers/profile/example.ts";
-import { checkVerdict, neutralRequest, undroppedSuite } from "./request.ts";
+import { builtExample, EXAMPLE_FIELDS, exampleProfile } from "../../helpers/profile/example.ts";
+import { builtProfile, checkVerdict, neutralRequest, type Run, undroppedSuite } from "./request.ts";
 
 // The one field of the after-compaction member the example's store has no place for.
 const COMPACTION_COUNT = "steps[7].compaction.tokens_before";
@@ -30,6 +50,59 @@ const NEUTRAL = {
   model: "example-model",
   params: { max_tokens: 1024 },
 };
+
+test(
+  "builtProfile builds plainly where nothing is stored, keeps a stored profile of the run's fence, and asks for a rebuild of one built in another fence",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-built-profile-"));
+    const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    const key = { harness: EXAMPLE_FIELDS.harness, model: PROBE_MODEL };
+    const rebuilds: boolean[] = [];
+    const build: Run = async (_command, ...flags) => {
+      rebuilds.push(flags.includes("--rebuild"));
+      await writeProfile(
+        root,
+        exampleProfile({ fence: flags[flags.indexOf("--fence") + 1] as Fence }),
+      );
+
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    for (const fence of ["bwrap", "bwrap", "container"] as const) {
+      await builtProfile(build, key, scratch.path, fence);
+    }
+
+    expect(rebuilds).toEqual([false, false, true]);
+  },
+  BUILD_CAP,
+);
+
+test("builtProfile names a stored file that is no profile, and a build that exits 0 leaving none, as the failure, and runs no build on the former", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-built-profile-"));
+  const key = { harness: EXAMPLE_FIELDS.harness, model: PROBE_MODEL };
+  const corrupt = join(scratch.path, "corrupt");
+  const empty = join(scratch.path, "empty");
+  const path = profilePath(cacheRoot({ XDG_CACHE_HOME: corrupt }), key);
+  const builds: string[] = [];
+  const build: Run = async (command) => {
+    builds.push(command);
+
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "{");
+
+  const built = await builtProfile(build, key, corrupt, "bwrap");
+  const unwritten = await builtProfile(build, key, empty, "bwrap");
+
+  expect(built).toEqual({
+    failure: `the cache's file for ${printProfileKey(key)} is not its profile:\n${path} is not JSON; run \`${buildCommand(key, true)}\``,
+  });
+  expect(unwritten).toEqual({
+    failure: `the build exited 0 and left no profile to read:\n${new MissingProfileError(key, profilePath(cacheRoot({ XDG_CACHE_HOME: empty }), key)).message}`,
+  });
+  expect(builds).toEqual(["profile build"]);
+});
 
 test.each([
   ["the neutral shape", JSON.stringify(NEUTRAL), true],

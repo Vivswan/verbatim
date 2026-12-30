@@ -39,7 +39,7 @@ test(
 
     expect(wrong.code).not.toBe(0);
     expect(wrong.stderr).toContain(
-      "VERBATIM_E2E_HARNESS names nope, which tests/e2e/release/pins.json does not pin",
+      "VERBATIM_E2E_HARNESS: tests/e2e/release/pins.json does not pin nope",
     );
     expect(JSON.parse(named.stdout)).toEqual(["auto", pinned, null]);
     expect(JSON.parse(empty.stdout)).toEqual(["auto", null, null]);
@@ -66,7 +66,7 @@ test(
     expect(JSON.parse(string.stdout)).toEqual(["auto", subject, listed]);
     expect(unlisted.code).not.toBe(0);
     expect(unlisted.stderr).toContain(
-      `VERBATIM_E2E_MODEL names nope-9, which ${subject}'s pin in tests/e2e/release/pins.json does not list`,
+      `VERBATIM_E2E_MODEL: tests/e2e/release/pins.json lists no "nope-9" for ${subject}`,
     );
     expect(orphan.code).not.toBe(0);
     expect(orphan.stderr).toContain(

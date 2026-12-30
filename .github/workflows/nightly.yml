@@ -23,13 +23,15 @@ permissions:
 
 jobs:
   # The release gate's own job definition at latest, every string the pins list: what the next pin bump would test,
-  # and whether the provider still accepts what verbatim renders.
+  # and whether the provider still accepts what verbatim renders. Both calls build every profile from scratch: a
+  # change on the vendor's side at an unchanged pin shows here, where the gate's cache would hide it.
   checks:
     uses: ./.github/workflows/release-gate.yml
     with:
       latest: true
       provider: true
       catalog: true
+      cache: false
     # The called workflow is this repository's own, so it inherits the repository's secrets by design.
     # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
     secrets: inherit # zizmor: ignore[secrets-inherit]
@@ -40,6 +42,7 @@ jobs:
     uses: ./.github/workflows/release-gate.yml
     with:
       catalog: true
+      cache: false
     # The called workflow is this repository's own, so it inherits the repository's secrets by design.
     # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
     secrets: inherit # zizmor: ignore[secrets-inherit]

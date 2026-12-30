@@ -98,7 +98,7 @@ export async function listedModelRun(input: ListedInput): Promise<ListedRun> {
   const profile = build.profile;
   const fence = profile === undefined ? "" : `, fence ${profile.fence}`;
   const verdicts = [
-    verdict(`profile build ${printProfileKey(key)} builds the profile${fence}`, build.failure),
+    verdict(`profile build ${printProfileKey(key)} makes the profile exist${fence}`, build.failure),
   ];
   if (profile === undefined) return { verdicts, profile };
 

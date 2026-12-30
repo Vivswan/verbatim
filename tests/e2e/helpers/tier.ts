@@ -24,7 +24,8 @@ import {
 import { fetchForFence } from "../../../src/profile/build/build.ts";
 import { type Fence, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
-import { type Pin, pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
+import { messageOf } from "../../../src/shared/error.ts";
+import { type Pin, pinForRun, pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
 import { disposition, resolveBinary, unfetchedTest } from "./binary.ts";
 
 const HOME = process.env.HOME ?? "";
@@ -47,11 +48,13 @@ function givenDir(variable: string): string | undefined {
 }
 
 // The subject is held to the pins here, before any fence work, so a misspelled name refuses rather than skipping
-// every proof in silence.
+// every proof in silence; the probe name is every pin's run, so the rule asks for the pin alone.
 function subjectOf(name: string | undefined, pins: readonly Pin[]): string | undefined {
   if (name === undefined || name === "") return undefined;
-  if (!pins.some((pin) => pin.plugin.name === name)) {
-    throw new Error(`VERBATIM_E2E_HARNESS names ${name}, which ${PINS_PATH} does not pin`);
+  try {
+    pinForRun(pins, name, PROBE_MODEL, PINS_PATH);
+  } catch (error) {
+    throw new Error(`VERBATIM_E2E_HARNESS: ${messageOf(error)}`, { cause: error });
   }
 
   return name;
@@ -73,11 +76,10 @@ function modelOf(
     );
   }
 
-  const pin = pins.find((entry) => entry.plugin.name === subject);
-  if (pin === undefined || !pinnedModels(pin).includes(model)) {
-    throw new Error(
-      `VERBATIM_E2E_MODEL names ${model}, which ${subject}'s pin in ${PINS_PATH} does not list`,
-    );
+  try {
+    pinForRun(pins, subject, model, PINS_PATH);
+  } catch (error) {
+    throw new Error(`VERBATIM_E2E_MODEL: ${messageOf(error)}`, { cause: error });
   }
 
   return model;

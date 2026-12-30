@@ -1,5 +1,6 @@
 // The release tier: each harness tests/e2e/release/pins.json names, at the version it pins, against its real binary.
-// Under the probe name, the profile build runs inside a fence, and a second build must agree with it (`profile
+// Under the probe name, `profile build` makes the profile exist inside a fence (built, or kept where the release gate
+// restored one built under the plug-in's probe digest as it is now), and a second build must agree with it (`profile
 // check`); `to --drop-unsupported` then `from` round-trips each probe suite trajectory less the fields the store
 // named (the suite is one set for every harness, so a store meets fields it has no home for; suite-fields.test.ts
 // pins which, per harness, each named in GAPS.md), and `to` then `from` a session the harness itself wrote;
@@ -223,15 +224,16 @@ async function firstRefusal(
   return undefined;
 }
 
-// The profile the build makes from the subject's binary under one model string inside the fence FENCE names,
-// rebuilt even where the cache holds one, since the build is what this tier proves.
+// The profile the build makes exist from the subject's binary under one model string inside the fence FENCE names:
+// built here, or kept where the cache holds one built under the plug-in's probe digest as it is now, which the release
+// gate restores under that digest and the check below builds once more against.
 function built(key: ProfileKey, cli: Run, cache: string): Promise<Built> {
-  return builtProfile(cli, key, cache, FENCE, true);
+  return builtProfile(cli, key, cache, FENCE);
 }
 
 // The profile built once more, under the fence the first build ran in, and compared as `profile check` compares:
-// two back-to-back builds at the pin must agree. Whether the harness still gives an earlier night's profile is not
-// measured here. A rebuild that fails is the verdict's failure, its reason named.
+// two builds at the pin must agree, back to back, or across the runs the gate's cache spans where it restored the
+// first. A rebuild that fails is the verdict's failure, its reason named.
 async function rebuilt(subject: Ready, profile: Profile, timings: Timing[]): Promise<Checked> {
   try {
     const drift = await timed("profile check", timings, () =>
@@ -800,7 +802,9 @@ async function harnessRun(
     const harness = { name: subject.plugin.name, version: subject.binary.version };
     const build = await built({ harness, model: PROBE_MODEL }, cli, CACHE);
     const ref = printHarnessRef(harness);
-    verdicts.push(verdict(`profile build ${ref} builds the profile inside a fence`, build.failure));
+    verdicts.push(
+      verdict(`profile build ${ref} makes the profile exist inside a fence`, build.failure),
+    );
     const profile = build.profile;
     if (profile !== undefined) {
       profiles.push(profile);

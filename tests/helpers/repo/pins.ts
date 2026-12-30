@@ -108,6 +108,23 @@ export function releaseModels(pin: Pin): string[] {
   return pin.families.map((family) => family.release);
 }
 
+/**
+ * The pin of the harness `name` among `pins`, held to a run `model` names: the probe name, which every pin carries,
+ * or a string the pin lists. The tier's subject and the release gate's cache key read a run by this one rule; `file`
+ * names the pins file in a refusal.
+ *
+ * @throws {Error} the file pins no harness `name`, or its pin lists no such string
+ */
+export function pinForRun(pins: readonly Pin[], name: string, model: string, file: string): Pin {
+  const pin = pins.find((entry) => entry.plugin.name === name);
+  if (pin === undefined) throw new Error(`${file} does not pin ${name}`);
+  if (model !== PROBE_MODEL && !pinnedModels(pin).includes(model)) {
+    throw new Error(`${file} lists no ${JSON.stringify(model)} for ${name}`);
+  }
+
+  return pin;
+}
+
 // The first schema error as the file's reader reads it: the probe name's exclusion by the rule, every other at its path.
 function offSchema(): string {
   const [first] = validateShape.errors ?? [];

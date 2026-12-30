@@ -11,9 +11,11 @@ import {
   type Fence,
   type Profile,
   type ProfileKey,
+  printProfileKey,
 } from "../../../src/profile/store/records.ts";
-import { readProfile } from "../../../src/profile/store/store.ts";
+import { readProfile, storedProfile } from "../../../src/profile/store/store.ts";
 import type { Collected } from "../../../src/sandbox/process/util.ts";
+import { messageOf } from "../../../src/shared/error.ts";
 import { isJsonObject, type JsonObject, parsedObject } from "../../../src/shared/json.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
 import { droppedPaths } from "../../helpers/atif/dropped.ts";
@@ -63,30 +65,44 @@ export function neutralRequest(text: string): JsonObject | undefined {
 }
 
 /**
- * The profile `verbatim profile build` makes exist under `key` through `run`, inside the fence `fence` names, built
- * again when `rebuild` even where `cache` holds one, and read back from `cache`: the build's own refusal is the
- * failure, and so is a build that ran with no fence, since the harness could then reach the network.
+ * The profile `verbatim profile build` makes exist under `key` through `run` inside the fence `fence` names, read
+ * back from `cache`.
+ *
+ * A stored profile built in another fence is built again (the gate's cache is keyed by the fence, so that is a local
+ * cache's case); one under the current digest and fence the build itself keeps.
+ *
+ * The failure: a stored file that is no profile of `key`, the build's own refusal, a build that left no profile to
+ * read, or a build that ran with no fence, since the harness could then reach the network.
  */
 export async function builtProfile(
   run: Run,
   key: ProfileKey,
   cache: string,
   fence: Exclude<Fence, "none">,
-  rebuild: boolean,
 ): Promise<Built> {
-  const outcome = await run(
-    "profile build",
-    printHarnessRef(key.harness),
-    "--model",
-    key.model,
-    ...(rebuild ? ["--rebuild"] : []),
-    "--fence",
-    fence,
-  );
+  const root = cacheRoot({ XDG_CACHE_HOME: cache });
+  let stored: Profile | undefined;
+  try {
+    stored = await storedProfile(root, key);
+  } catch (error) {
+    return {
+      failure: `the cache's file for ${printProfileKey(key)} is not its profile:\n${messageOf(error)}`,
+    };
+  }
+
+  const flags = [printHarnessRef(key.harness), "--model", key.model, "--fence", fence];
+  if (stored !== undefined && stored.fence !== fence) flags.push("--rebuild");
+  const outcome = await run("profile build", ...flags);
   const failure = refusal("profile build", outcome);
   if (failure !== undefined) return { failure };
 
-  const profile = await readProfile(cacheRoot({ XDG_CACHE_HOME: cache }), key);
+  let profile: Profile;
+  try {
+    profile = await readProfile(root, key);
+  } catch (error) {
+    return { failure: `the build exited 0 and left no profile to read:\n${messageOf(error)}` };
+  }
+
   if (profile.fence === "none") {
     return {
       failure: `the build ran with no fence, so the harness could reach the network:\n${outcome.stderr}`,

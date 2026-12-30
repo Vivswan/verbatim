@@ -1,8 +1,8 @@
 // README.md's harness table, held to the measurement: the `request` cell of each pinned harness says derived is
 // served exactly when every profile built at that pin is exact (tests/helpers/repo/readme.ts), one per model string
 // the pin lists after the probe name. Each profile is the one harness.test.ts builds into the cache, read back
-// through `profile build` without `--rebuild`, which builds it where this file runs first; a build that ran with no fence
-// is refused, as there.
+// through `profile build`, which builds it where this file runs first; a build that ran with no fence is refused, as
+// there.
 //
 // The cell is judged against the profiles this process built. A run under the probe name, one job of the release
 // gate, holds the probe name's profile alone, which can show a served claim false and nothing else; a whole run holds
@@ -83,7 +83,7 @@ async function cellVerdicts(
   const profiles: Profile[] = [];
   for (const model of models) {
     const key = { harness, model };
-    const built = await builtProfile(verbatimIn(env), key, CACHE, FENCE, false);
+    const built = await builtProfile(verbatimIn(env), key, CACHE, FENCE);
     if (built.profile === undefined) {
       verdicts.push(
         verdict(`profile build ${printProfileKey(key)} makes the profile exist`, built.failure),

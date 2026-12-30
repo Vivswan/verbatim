@@ -57,7 +57,7 @@ test(
     const labels = run.verdicts.map((entry) => entry.label);
     expect(failed(run.verdicts)).toEqual([]);
     expect(labels.slice(0, 4)).toEqual([
-      `profile build ${printProfileKey({ harness, model: LISTED })} builds the profile, fence none`,
+      `profile build ${printProfileKey({ harness, model: LISTED })} makes the profile exist, fence none`,
       `the profile under "${LISTED}" is exact`,
       `to ${LONG.name} under "${LISTED}" writes the session, dropping what the store refuses`,
       `request --check ${LONG.name} --turn under "${LISTED}"`,
@@ -70,7 +70,7 @@ test(
     expect(unbuilt).toEqual({
       verdicts: [
         {
-          label: `profile build ${printProfileKey({ harness, model: LISTED })} builds the profile`,
+          label: `profile build ${printProfileKey({ harness, model: LISTED })} makes the profile exist`,
           ok: false,
           detail: "the fence fell",
         },
