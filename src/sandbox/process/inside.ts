@@ -23,11 +23,12 @@ const TERMINAL = "dumb";
 // under the sandbox's own root would differ between the two runs with no rule to name it.
 const TEMP_VARIABLES = ["TMPDIR", "TMP", "TEMP"] as const;
 
-/** The environment the harness process starts from: the machine's PATH and temp directory, the sandbox's paths with a fixed locale and terminal, then the plug-in's own variables over them. */
+/** The environment the harness process starts from: the machine's PATH and temp directory, the sandbox's paths with a fixed locale and terminal and the zone the outer process resolved, then the plug-in's own variables over them. */
 export function harnessEnvironment(
   machine: Readonly<Record<string, string | undefined>>,
   paths: SandboxPaths,
   own: Readonly<Record<string, string>>,
+  zone: string,
 ): Record<string, string> {
   const temp = TEMP_VARIABLES.flatMap((name) =>
     machine[name] === undefined ? [] : [[name, machine[name]]],
@@ -40,6 +41,7 @@ export function harnessEnvironment(
     XDG_CONFIG_HOME: paths.configDir,
     LANG: LOCALE,
     TERM: TERMINAL,
+    TZ: zone,
     ...own,
   };
 }
@@ -75,7 +77,7 @@ async function drive(
       model: input.model,
       sessionId: input.run.sessionId,
     });
-    replaceEnvironment(harnessEnvironment(process.env, input.paths, env));
+    replaceEnvironment(harnessEnvironment(process.env, input.paths, env, input.zone));
 
     const { turn, sessionId } = input.run;
     const binary = input.binary;

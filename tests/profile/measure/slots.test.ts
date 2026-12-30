@@ -374,9 +374,13 @@ test("a prompt that already holds a marker is refused rather than misfilled", ()
   expect(() => findSlots("literal {cwd} here", VALUES)).toThrow("literal marker {cwd}");
 });
 
-test("localDate prints the local calendar day with two-digit month and day", () => {
+// The day of one instant differs between zones a day apart, so the formatter takes the zone the harness ran in.
+test("localDate prints the calendar day of an instant in a zone with two-digit month and day, this process's zone by default", () => {
   expect(localDate(new Date(2026, 0, 2, 23, 59))).toBe("2026-01-02");
   expect(localDate(new Date(2026, 11, 27))).toBe("2026-12-27");
+  const instant = new Date("2026-01-02T20:00:00Z");
+  expect(localDate(instant, "Pacific/Kiritimati")).toBe("2026-01-03");
+  expect(localDate(instant, "Etc/GMT+12")).toBe("2026-01-02");
 });
 
 test("profileSlots is every slot marked in the prompt or anywhere in the measured fields, in rule order", () => {

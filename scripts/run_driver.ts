@@ -6,6 +6,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { harness as example } from "../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../src/harnesses/example/harness/records.ts";
+import { processZone } from "../src/profile/measure/slots.ts";
 import { readLog } from "../src/recorder/log.ts";
 import { makeHome, type SandboxHome } from "../src/sandbox/process/home.ts";
 import type { InsideInput, InsideResult } from "../src/sandbox/process/records.ts";
@@ -50,6 +51,7 @@ function inputFor(home: SandboxHome, dist: string): InsideInput {
       turns: [textTurn("Hello.")],
     },
     callsBefore: 0,
+    zone: processZone(),
   };
 }
 

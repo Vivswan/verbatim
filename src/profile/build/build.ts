@@ -64,7 +64,7 @@ import {
   sessionPlacements,
   variations,
 } from "../measure/unstable.ts";
-import { wrappingOf } from "../measure/wrapping.ts";
+import { type WrappingReading, wrappingOf } from "../measure/wrapping.ts";
 import type { CapturedTurn, ProbeCapture } from "../probe/runner/run.ts";
 import {
   capturedTurn,
@@ -473,13 +473,20 @@ export function leafLists(leaves: readonly VariedLeaf[]): LeafLists {
   };
 }
 
-function inputsOf(placement: Placement, model: string, env: BuildInput["env"]): SlotInputs {
+// The slot inputs of a live run: the day is the run's own, read from its call's instant, never this process's clock,
+// so a build that straddles local midnight fills the derive with the day the harness printed, as the finder found it.
+function inputsOf(
+  placement: Placement,
+  model: string,
+  env: BuildInput["env"],
+  call: Answered,
+): SlotInputs {
   return {
     workspace: placement.workspace,
     tree: placement.tree,
     home: placement.home,
     model,
-    date: localDate(),
+    date: localDate(new Date(call.time)),
     env,
   };
 }
@@ -524,16 +531,21 @@ async function captureRun(
   return { captures, base };
 }
 
-function firstRequest(capture: ProbeCapture): Request {
-  const request = capture.turns[0]?.first?.request;
-  if (request === undefined) throw new Error(`${capture.suite}: the first turn drew no model call`);
+// The first turn's call, which every capture the build reads has drawn.
+function firstCall(capture: ProbeCapture): Answered {
+  const call = capture.turns[0]?.first;
+  if (call === undefined) throw new Error(`${capture.suite}: the first turn drew no model call`);
 
-  return request;
+  return call;
+}
+
+function firstRequest(capture: ProbeCapture): Request {
+  return firstCall(capture).request;
 }
 
 // The second run's prompt, marked alone, is what the first run's is diffed against for the unstable spans.
 function secondPromptText(second: Run, input: BuildInput, render: SlotRenderer): string {
-  const values = slotValues(inputsOf(second.base, input.model, input.env));
+  const values = slotValues(inputsOf(second.base, input.model, input.env, firstCall(second.base)));
 
   return findSlots(systemText(firstRequest(second.base)), values, render).text;
 }
@@ -554,8 +566,8 @@ function parsedBody(call: Answered): JsonObject {
   return JSON.parse(call.body) as JsonObject;
 }
 
-// The turn whose live body the plug-ins clone from: the base suite's last user turn that drew a call; the slot
-// values are marked with the other measured fields.
+// The turn whose live body the plug-ins clone from: the base suite's last user turn that drew a call. draftFields
+// marks that body apart, with the slot values of this turn's own call.
 function lastUserTurn(base: ProbeCapture): AnsweredTurn {
   const lastUser = base.turns.findLast(
     (turn): turn is AnsweredTurn => turn.turn.type === "user" && answered(turn),
@@ -574,7 +586,9 @@ function markedCompaction(
 ): JsonObject | null {
   if (compaction === undefined) return null;
 
-  const values = slotValues(inputsOf(compaction.capture, input.model, input.env));
+  const values = slotValues(
+    inputsOf(compaction.capture, input.model, input.env, compaction.turn.first),
+  );
 
   return markBody(parsedBody(compaction.turn.first), values, render, "request.compact");
 }
@@ -682,7 +696,7 @@ function turnGaps(
 ): Gap[] {
   if (turn.first === undefined) return [];
   // The requested string, as `request` fills: the wire's model may be the harness's rewriting of it.
-  const values = slotValues(inputsOf(placement, input.model, input.env));
+  const values = slotValues(inputsOf(placement, input.model, input.env, turn.first));
   const render = rendererOf(input.plugin);
   const filled = fillProfile(draft, values, render);
   let derived: Request;
@@ -709,7 +723,7 @@ function turnGaps(
 function runBody(first: Answered, capture: ProbeCapture, input: BuildInput): RunBody {
   return {
     body: JSON.parse(first.body) as JsonValue,
-    values: slotValues(inputsOf(capture, input.model, input.env)),
+    values: slotValues(inputsOf(capture, input.model, input.env, first)),
     sessionId: capture.files.sessionId,
   };
 }
@@ -904,6 +918,80 @@ export async function fetchForFence(
   FENCES_PREPARED.add(fence);
 }
 
+// What a draft's fields are made of: the two runs, the compaction captured, the wrapping read, the paired turns'
+// leaf lists, and the plug-in's slot renderer.
+interface Measurement {
+  readonly input: BuildInput;
+  readonly first: Run;
+  readonly second: Run;
+  readonly compaction: CapturedCompaction | undefined;
+  readonly reading: WrappingReading;
+  readonly lists: LeafLists;
+  readonly render: SlotRenderer;
+}
+
+// A draft's measured fields marked, with the prompt's named spans.
+interface DraftFields {
+  readonly fields: ProfileFields;
+  readonly promptNamed: readonly NamedSpan[];
+}
+
+// The draft's measured fields marked: the prompt and the tools come from the first call, each stored body from its
+// own turn, so each is marked with the day of the call it came from, and a base suite whose turns straddle midnight
+// keeps every day a slot.
+async function draftFields(measured: Measurement): Promise<DraftFields> {
+  const { input, first, second, compaction, reading, lists, render } = measured;
+  const unmarked: ProfileFields = {
+    harness: { name: input.plugin.name, version: input.binary.version },
+    model: input.model,
+    binary: input.binary.path,
+    os: first.base.os,
+    built_at: new Date().toISOString(),
+    probe_digest: probeDigest(input.plugin),
+    fence: first.base.fence,
+    prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
+    tools: firstRequest(first.base).tools ?? [],
+    wrapping: reading.wrapping,
+    request: { turn: {}, compact: null },
+    exemplars: await exemplarsOfRun(input.plugin, first),
+    side_calls: sideCallsOf([...first.captures, ...second.captures]),
+    unstable_leaves: lists.unstable,
+    owned_leaves: lists.owned,
+    sessions: {
+      turn: first.base.files.sessionId,
+      compact: compaction === undefined ? null : compaction.capture.files.sessionId,
+    },
+  };
+  const marked = markMeasured(
+    unmarked,
+    slotValues(inputsOf(first.base, input.model, input.env, firstCall(first.base))),
+    render,
+  );
+  const lastUser = lastUserTurn(first.base);
+  const turnBody = markBody(
+    parsedBody(lastUser.first),
+    slotValues(inputsOf(first.base, input.model, input.env, lastUser.first)),
+    render,
+    "request.turn",
+  );
+  const secondText = secondPromptText(second, input, render);
+  const promptNamed = promptSpans(input.plugin, marked.prompt.text, secondText);
+  const prompt: Prompt = {
+    text: marked.prompt.text,
+    slots: slotsMarkedIn(marked.prompt.text),
+    unstable: mergedSpans(promptNamed),
+  };
+
+  return {
+    fields: {
+      ...marked,
+      prompt,
+      request: { turn: turnBody, compact: markedCompaction(compaction, input, render) },
+    },
+    promptNamed,
+  };
+}
+
 /**
  * Build the profile of the plug-in's binary, with the wire leaves its two runs disagreed in.
  *
@@ -929,44 +1017,16 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
   });
   const paired = pairedTurns(input, first, second);
   const lists = leafLists(paired.flatMap((turn) => turn.leaves));
-  const unmarked: ProfileFields = {
-    harness: { name: input.plugin.name, version: input.binary.version },
-    model: input.model,
-    binary: input.binary.path,
-    os: first.base.os,
-    built_at: new Date().toISOString(),
-    probe_digest: probeDigest(input.plugin),
-    fence: first.base.fence,
-    prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
-    tools: firstRequest(first.base).tools ?? [],
-    wrapping: reading.wrapping,
-    request: { turn: parsedBody(lastUserTurn(first.base).first), compact: null },
-    exemplars: await exemplarsOfRun(input.plugin, first),
-    side_calls: sideCallsOf([...first.captures, ...second.captures]),
-    unstable_leaves: lists.unstable,
-    owned_leaves: lists.owned,
-    sessions: {
-      turn: first.base.files.sessionId,
-      compact: compaction === undefined ? null : compaction.capture.files.sessionId,
-    },
-  };
-  const marked = markMeasured(
-    unmarked,
-    slotValues(inputsOf(first.base, input.model, input.env)),
+  const { fields, promptNamed } = await draftFields({
+    input,
+    first,
+    second,
+    compaction,
+    reading,
+    lists,
     render,
-  );
-  const secondText = secondPromptText(second, input, render);
-  const promptNamed = promptSpans(input.plugin, marked.prompt.text, secondText);
-  const prompt: Prompt = {
-    text: marked.prompt.text,
-    slots: slotsMarkedIn(marked.prompt.text),
-    unstable: mergedSpans(promptNamed),
-  };
-  const fields: ProfileFields = {
-    ...marked,
-    prompt,
-    request: { ...marked.request, compact: markedCompaction(compaction, input, render) },
-  };
+  });
+  const prompt = fields.prompt;
   const known: Gaps = {
     slots: profileSlots(fields).map((name) => ({ kind: name, note: SLOT_RULES[name].note })),
     unstable: [...spanRows(prompt.text, promptNamed, "prompt"), ...leafVariation(paired)],

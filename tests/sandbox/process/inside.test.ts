@@ -8,6 +8,9 @@ import { harness as example } from "../../../src/harnesses/example/harness/harne
 import { runInside } from "../../../src/sandbox/process/inside.ts";
 import { MODEL, textTurn } from "../../harnesses/example/harness/fixtures.ts";
 
+// A zone no machine of the tests sits in, so the harness's TZ is seen to come from the input, never the machine.
+const ZONE = "Pacific/Kiritimati";
+
 test("an unknown harness comes back as a failure result with its reason, never a throw", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-inside-test-"));
   const home = join(scratch.path, "home");
@@ -18,6 +21,7 @@ test("an unknown harness comes back as a failure result with its reason, never a
     model: MODEL,
     fence: "none",
     callsBefore: 0,
+    zone: ZONE,
     paths: {
       root: scratch.path,
       osHome: home,
@@ -40,7 +44,7 @@ test("an unknown harness comes back as a failure result with its reason, never a
 
 // The launchers spawn the harness with process.env, so after an in-process run that object is the environment the
 // harness saw. A variable of the caller's that survived once reached a request's billing header.
-test("the harness starts from the sandbox's environment alone: a caller's variable is gone, the sandbox's paths and the plug-in's own stand", async () => {
+test("the harness starts from the sandbox's environment alone: a caller's variable is gone, the sandbox's paths, the zone handed it, and the plug-in's own stand", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-inside-test-"));
   const home = join(scratch.path, "home");
   const workspace = join(scratch.path, "workspace");
@@ -58,6 +62,7 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
       model: MODEL,
       fence: "none",
       callsBefore: 0,
+      zone: ZONE,
       paths: {
         root: scratch.path,
         osHome: home,
@@ -83,6 +88,7 @@ test("the harness starts from the sandbox's environment alone: a caller's variab
       TMPDIR: before.TMPDIR,
       LANG: "C.UTF-8",
       TERM: "dumb",
+      TZ: ZONE,
     });
   } finally {
     for (const key of Object.keys(process.env)) delete process.env[key];

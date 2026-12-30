@@ -29,7 +29,10 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
   cwd: { note: "the workspace path the session claims", value: (inputs) => inputs.workspace },
   home: { note: "the harness home path", value: (inputs) => inputs.home },
   model: { note: "the model id the harness asks for", value: (inputs) => inputs.model },
-  date: { note: "the day as YYYY-MM-DD", value: (inputs) => inputs.date },
+  date: {
+    note: "the day as YYYY-MM-DD, the live call's instant in the zone the harness ran in",
+    value: (inputs) => inputs.date,
+  },
   os: { note: "the platform name node reports", value: () => platform() },
   "os-version": {
     note: "the kernel name and release node reports, as uname -sr; on Windows its version and release",
@@ -66,7 +69,7 @@ export const SLOT_RULES: Readonly<Record<SlotName, SlotRule>> = {
   },
   timezone: {
     note: "the IANA zone name the runtime resolves, from TZ or the system",
-    value: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+    value: processZone,
   },
 };
 
@@ -275,12 +278,27 @@ function disjoint(matches: readonly SlotMatch[]): SlotMatch[] {
   return kept;
 }
 
-/** The day of `now` as `YYYY-MM-DD` in the local zone, the day a harness prints. */
-export function localDate(now: Date = new Date()): string {
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
+/** The IANA zone this process resolves dates in, from TZ or the system: the one the sandbox hands the harness as TZ. */
+export function processZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
 
-  return `${now.getFullYear()}-${month}-${day}`;
+/**
+ * The day of `instant` in `zone` as `YYYY-MM-DD`, the day a harness running in that zone prints; this process's
+ * zone and the present instant by default. Intl formats an instant in a named zone, which date-fns's formatISO,
+ * the process zone's alone, cannot: a build reads the harness's day from the live call's instant in the zone it
+ * handed the harness.
+ */
+export function localDate(instant: Date = new Date(), zone: string = processZone()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(instant);
+  const part = (type: string): string => parts.find((found) => found.type === type)?.value ?? "";
+
+  return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
 /** Every slot's value for a request, from the rules; a slot whose rule has no value is absent. */

@@ -121,7 +121,10 @@ export interface SandboxRun {
   readonly requestsLog: string;
 }
 
-/** What the outer process hands the inner one, as a JSON file. */
+/**
+ * What the outer process hands the inner one, as a JSON file. The zone is the IANA one the outer process resolved,
+ * handed to the harness as TZ so both print one day.
+ */
 export interface InsideInput {
   readonly harness: string;
   readonly binary: Binary;
@@ -131,6 +134,7 @@ export interface InsideInput {
   readonly logDirectory: string;
   readonly run: RunInput;
   readonly callsBefore: number;
+  readonly zone: string;
 }
 
 /** The recorder as it ran inside: its origin, its log, and the control passed before it started. */

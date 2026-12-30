@@ -5,18 +5,6 @@
 // the leaves the runs measured.
 
 import { randomUUID } from "node:crypto";
-import { main } from "../../../src/harnesses/example/launch/script.ts";
-import type { JsonObject } from "../../../src/shared/json.ts";
+import { runPatched } from "./patched_example.ts";
 
-const post = globalThis.fetch;
-
-globalThis.fetch = ((input, init) => {
-  if (typeof init?.body !== "string") return post(input, init);
-
-  const body = JSON.parse(init.body) as JsonObject;
-  const minted = { ...body, metadata: { user_id: randomUUID() } };
-
-  return post(input, { ...init, body: JSON.stringify(minted) });
-}) as typeof fetch;
-
-await main(process.argv.slice(2), process.env, process.cwd());
+await runPatched((body) => ({ ...body, metadata: { user_id: randomUUID() } }));
