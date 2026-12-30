@@ -23,6 +23,7 @@ import {
 } from "../../contract/records.ts";
 import type {
   Conversation,
+  ConversationHeader,
   SideTables,
   StoredStep,
   TrajectoryMetadata,
@@ -114,8 +115,8 @@ function identityOf(trajectory: TrajectoryWithSteps): Identity {
   };
 }
 
-// The conversation the reader retained on the header, when it holds all three of its parts.
-function trajectoryRecord(header: Trajectory): Conversation | undefined {
+// The header the reader retained on the trajectory record, when it holds all three of its parts.
+function trajectoryRecord(header: Trajectory): ConversationHeader | undefined {
   const record = verbatimExtension("trajectory", header)?.record;
   if (!isJsonObject(record) || !isJsonObject(record.trajectory)) return undefined;
   if (!isJsonObject(record.metadata) || !isJsonObject(record.tables)) return undefined;
@@ -124,7 +125,6 @@ function trajectoryRecord(header: Trajectory): Conversation | undefined {
     trajectory: record.trajectory as unknown as TrajectoryRow,
     metadata: record.metadata as unknown as TrajectoryMetadata,
     tables: record.tables as unknown as SideTables,
-    steps: [],
   };
 }
 

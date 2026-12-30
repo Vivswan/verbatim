@@ -1,7 +1,7 @@
 // Shared by the antigravity tests: the fixture paths, a scratch directory removed on every path, the fixture
 // database built into it, the profile filled as the derive is handed it, and the record extensions stripped from a
 // document so the ATIF fields can be compared on their own.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modelOf } from "../../../../src/atif/document/model.ts";
@@ -27,12 +27,9 @@ export const PROFILE = join(FIXTURES, "profile.json");
 
 /** Run `body` with a scratch directory, removed afterwards whatever happens. */
 export async function withScratch<T>(body: (dir: string) => Promise<T> | T): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), "verbatim-antigravity-"));
-  try {
-    return await body(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-antigravity-"));
+
+  return await body(scratch.path);
 }
 
 /** The fixture conversation built as a database under `dir`, and its path. */

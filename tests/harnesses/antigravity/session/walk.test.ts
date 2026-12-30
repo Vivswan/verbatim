@@ -3,6 +3,7 @@
 // drops them and writes the rest, which must come back as given. A case the walk passes is written as it is.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { updateInUnsafe } from "@thi.ng/paths";
 import type {
   AtifTrajectory,
   Extensible,
@@ -1164,6 +1165,122 @@ test("a header record the store could not take back is refused whole, and the he
         parent_references: [],
         battle_mode_infos: [],
       });
+    }
+  });
+});
+
+// The writer restamps the first workspace entry's folder URI from the placement, so one that is not the first
+// workspace URI was replaced in silence; the walk names it by its path, each entry in turn while the one before
+// folds away under the shared drop. The cases hold what comes back (an entry with another key keeps it, filled;
+// one of the URI alone folds away with its list), the record whole when the fold empties its metadata, and a
+// changed header's record whole by the emptied-message rule with nothing named beneath it.
+test("a first workspace entry naming another URI than the first workspace URI is refused by path, in turn while the one before folds away; equal or absent, it passes and comes back filled from the placement", async () => {
+  const profile = await profileFixture();
+  const cwd = `file://${WORKSPACE}`;
+  const other = "file:///home/user/other";
+  const elsewhere = "file:///home/user/elsewhere";
+  const metadataKeys = [
+    "trajectories",
+    0,
+    "trajectory",
+    "extensions",
+    VERBATIM,
+    "record",
+    "metadata",
+  ];
+  const headerKeys = ["trajectories", 0, "trajectory"];
+  const entryPath = (index: number) =>
+    `${RECORD}.metadata.workspaces[${index}].workspace_folder_absolute_uri`;
+  const lone: JsonObject = { workspace_folder_absolute_uri: elsewhere };
+  const twinned: JsonObject = { workspace_folder_absolute_uri: other, branch_name: "main" };
+  const cases: readonly {
+    name: string;
+    metadata: (metadata: JsonObject) => JsonObject;
+    header?: (header: JsonObject) => JsonObject;
+    refused: string[];
+    written: JsonObject[];
+  }[] = [
+    {
+      name: "another URI than the first workspace URI",
+      metadata: (metadata) => ({
+        ...metadata,
+        workspaces: [{ workspace_folder_absolute_uri: elsewhere, branch_name: "main" }],
+      }),
+      refused: [entryPath(0)],
+      written: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
+    },
+    {
+      name: "a URI with no workspace URI to twin",
+      metadata: ({ workspace_uris: _none, ...metadata }) => ({
+        ...metadata,
+        workspaces: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
+      }),
+      refused: [entryPath(0)],
+      written: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
+    },
+    {
+      name: "the first workspace URI itself",
+      metadata: (metadata) => ({
+        ...metadata,
+        workspaces: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
+      }),
+      refused: [],
+      written: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
+    },
+    {
+      name: "no URI",
+      metadata: (metadata) => ({ ...metadata, workspaces: [{ branch_name: "main" }] }),
+      refused: [],
+      written: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
+    },
+    {
+      name: "an entry of the URI alone, then one twinned to the second URI, which stands first once the drop folds the other away",
+      metadata: (metadata) => ({
+        ...metadata,
+        workspace_uris: [cwd, other],
+        workspaces: [lone, twinned],
+      }),
+      refused: [entryPath(0), entryPath(1)],
+      written: [{ workspace_folder_absolute_uri: cwd, branch_name: "main" }],
+    },
+    {
+      name: "a metadata of the entry alone, which the fold empties to no record",
+      metadata: () => ({ workspaces: [lone] }),
+      header: ({ start_time: _gone, ...header }) => header,
+      refused: [RECORD],
+      written: [{ workspace_folder_absolute_uri: cwd, repository: {} }],
+    },
+    {
+      name: "a changed header, whose record goes whole for its emptied message, the entry named under it by nothing",
+      metadata: (metadata) => ({
+        ...metadata,
+        workspaces: [{ workspace_folder_absolute_uri: elsewhere, repository: {} }],
+      }),
+      header: (header) => ({ ...header, start_time: "2026-01-01T00:00:01Z" }),
+      refused: [RECORD],
+      written: [{ workspace_folder_absolute_uri: cwd, repository: {} }],
+    },
+  ];
+  await withScratch(async (dir) => {
+    const document = await readTrajectory(fixtureDb(dir));
+    for (const { name, metadata, header, refused, written } of cases) {
+      const withMetadata = updateInUnsafe(document.trajectory, metadataKeys, metadata);
+      const edited = (
+        header === undefined ? withMetadata : updateInUnsafe(withMetadata, headerKeys, header)
+      ) as AtifTrajectory;
+      expect(
+        unsupportedFields(edited).map((field) => field.path),
+        name,
+      ).toEqual(refused);
+      const { reduced } = expectOnePass(unsupportedFields, edited, name);
+      const out = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
+        home: join(dir, name.replaceAll(/[^a-z]+/g, "-")),
+        workspace: WORKSPACE,
+      });
+      expect([name, readConversation(out.paths[0] as string).metadata.workspaces]).toEqual([
+        name,
+        written,
+      ]);
     }
   });
 });

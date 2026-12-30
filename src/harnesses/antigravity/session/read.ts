@@ -30,6 +30,7 @@ import { isJsonObject, type JsonObject, parsedObject } from "../../../shared/jso
 import type { SessionDocument } from "../../contract/records.ts";
 import type {
   Conversation,
+  ConversationHeader,
   ErrorDetails,
   StepPayload,
   StoredStep,
@@ -347,7 +348,7 @@ function workspaceOf(uri: string, path: string): string {
 }
 
 /** The trajectory header the store gives: the harness identity, its start, its workspace, and its record. */
-export function trajectoryHeader(conversation: Conversation, path: string): Trajectory {
+export function trajectoryHeader(conversation: ConversationHeader, path: string): Trajectory {
   const { trajectory, metadata, tables } = conversation;
   const workspace = metadata.workspace_uris?.[0];
   const environments = workspace === undefined ? [] : [{ cwd: workspaceOf(workspace, path) }];

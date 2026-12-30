@@ -56,12 +56,13 @@ import {
   refuseLeaves,
   refuseNamespaceKeys,
   refuseNamespaces,
+  refuseWhole,
   type SessionWalk,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
 } from "../../contract/records.ts";
 import {
-  type Conversation,
+  type ConversationHeader,
   HARNESS_NAME,
   INJECTED_SYSTEM_MESSAGE,
   KIND_OF_TYPE,
@@ -167,6 +168,11 @@ const EMPTIED_RECORD =
   "no record agy's reader wrote: a message in it is emptied of every key, which the reader never gives back, and the step renders anew, so the writer would replace the record in silence";
 const EMPTIED_HEADER_RECORD =
   "no record agy's reader wrote: a message in it is emptied of every key, which the reader never gives back, and the header renders anew from the exemplar, so the writer would replace the record in silence";
+const WORKSPACE_TWIN =
+  "agy spells the workspace twice, as the first workspace URI (the cwd the reader gives back; none where the list is absent) and as the first entry's folder URI, both set from the placement on write, " +
+  "so a URI here that is not the first workspace URI would go in silence";
+const NO_RECORD_LEFT =
+  "its first workspace entry names a URI that is not the first workspace URI (none where the list is absent; the writer sets both from the placement), and no record agy's reader wrote is left once that URI goes";
 const READ_BACK =
   "agy's reader would not give it back as given: the wire or the reader's rendering drops or reshapes it";
 const RETAINED_RESULT =
@@ -1198,6 +1204,58 @@ function stepRefusals(
   };
 }
 
+// The reader reads the first workspace URI alone and the writer sets both spellings, so the first entry's folder
+// URI is held to the first URI, its twin. An absent URI is filled from the placement, nothing of the document lost.
+// An entry of that key alone folds away under the shared drop and the next one stands first, so the entries are
+// held in turn until one stays.
+function workspaceTwinRefusal(
+  out: Out,
+  metadata: TrajectoryMetadata,
+  at: readonly FieldKey[],
+): void {
+  const first = metadata.workspace_uris?.[0];
+  for (const [index, entry] of (metadata.workspaces ?? []).entries()) {
+    const uri = entry.workspace_folder_absolute_uri;
+    if (uri === undefined || uri === first) return;
+
+    refuseField(
+      out,
+      [...at, ...RECORD_KEYS, "metadata", "workspaces", index, "workspace_folder_absolute_uri"],
+      WORKSPACE_TWIN,
+    );
+    if (Object.keys(entry).length > 1) return;
+  }
+}
+
+// The header's record is judged on the header as its own drops leave it. Unchanged since read, the record is
+// written back, so its first workspace entry is held to the first URI, and what that drop leaves must still be a
+// record (a metadata the fold empties is none). Changed, the record renders anew, and one holding an emptied
+// message is named.
+function headerRecordRefusals(out: Out, document: AtifTrajectory, at: readonly FieldKey[]): void {
+  const left = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
+  const kept = left === undefined ? undefined : verbatimExtension("trajectory", left)?.record;
+  if (left === undefined || kept === undefined) return;
+
+  // A record past headerRecordDefect has the header's shape.
+  const header = kept as unknown as ConversationHeader;
+  if (!unchangedHeader(left, header)) {
+    if (emptiedMessage(kept)) refuseField(out, [...at, ...RECORD_KEYS], EMPTIED_HEADER_RECORD);
+    return;
+  }
+
+  const named = out.length;
+  workspaceTwinRefusal(out, header.metadata, at);
+  if (out.length === named) return;
+
+  const reduced = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
+  const defect =
+    reduced === undefined
+      ? undefined
+      : headerRecordDefect(verbatimExtension("trajectory", reduced)?.record);
+  if (defect !== undefined)
+    refuseWhole(out, [...at, ...RECORD_KEYS], `${NO_RECORD_LEFT}: ${defect}`);
+}
+
 /**
  * Every field of the document agy's store has no home for, in document order: the root trajectory's header, its
  * steps with their parts and actions, and every other trajectory record whole.
@@ -1212,18 +1270,8 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
   const defect = record === undefined ? undefined : headerRecordDefect(record);
   if (defect !== undefined) refuseField(out, [...at, ...RECORD_KEYS], `${NOT_A_RECORD}: ${defect}`);
   knownHeader(out, root.trajectory, at);
-  // A header the writer renders anew drops its record likewise; one holding an emptied message is named, the
-  // header judged as its own drops leave it (a faulty record is gone from it already).
-  const left = droppedFrom(document, out).trajectories[rootIndex(document)]?.trajectory;
-  const kept = left === undefined ? undefined : verbatimExtension("trajectory", left)?.record;
-  if (
-    left !== undefined &&
-    kept !== undefined &&
-    !unchangedHeader(left, kept as unknown as Conversation) &&
-    emptiedMessage(kept)
-  ) {
-    refuseField(out, [...at, ...RECORD_KEYS], EMPTIED_HEADER_RECORD);
-  }
+  // A faulty record is gone from the header by now, so what follows judges a record the reader could have written.
+  headerRecordRefusals(out, document, at);
   const others: Out = [];
   for (const [index, entry] of document.trajectories.entries()) {
     if (entry !== root) refuseField(others, ["trajectories", index], ONE_CONVERSATION);

@@ -220,9 +220,21 @@ export interface StepPayload extends DecodedStep {
   readonly status: string;
 }
 
+/**
+ * One `exa.cortex_pb.CortexWorkspaceMetadata` entry, the proto's deprecated spelling of a workspace beside
+ * `workspace_uris`: the first entry's folder URI is the first URI's twin, the conversation's workspace, which the
+ * writer sets from the placement; the rest of the entry, and every later entry, rides as read.
+ */
+export interface WorkspaceEntry {
+  readonly workspace_folder_absolute_uri?: string;
+  readonly git_root_absolute_uri?: string;
+  readonly repository?: JsonObject;
+  readonly branch_name?: string;
+}
+
 /** The decoded `exa.cortex_pb.CortexTrajectoryMetadata`: where the conversation ran and when it began. */
 export interface TrajectoryMetadata {
-  readonly workspaces?: readonly JsonObject[];
+  readonly workspaces?: readonly WorkspaceEntry[];
   readonly created_at?: ProtoTimestamp;
   readonly root_conversation_id?: string;
   readonly workspace_uris?: readonly string[];
@@ -287,6 +299,9 @@ export interface Conversation {
   readonly tables: SideTables;
   readonly steps: readonly StoredStep[];
 }
+
+/** A conversation's header, what the reader retains of it on the trajectory record: everything but the steps. */
+export type ConversationHeader = Omit<Conversation, "steps">;
 
 /**
  * The one home agy has: it keeps its store and its app data under HOME alone, so a placement names one directory as

@@ -8,7 +8,7 @@ import { verbatimExtension } from "../../../atif/document/records.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { FieldKey } from "../../contract/paths.ts";
 import { DERIVED_HEADER, OWN_HEADER } from "../../contract/records.ts";
-import { type Conversation, STEP_TYPE, type StoredStep } from "../harness/records.ts";
+import { type ConversationHeader, STEP_TYPE, type StoredStep } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { stepsOf, trajectoryHeader } from "./read.ts";
 import { ran } from "./util.ts";
@@ -80,7 +80,7 @@ export function contentOf(header: Trajectory): Omit<Trajectory, "agent" | "envir
  * owns, times by instant and extensions aside as the read-back compares; the agent and the environments are the
  * writer's, so a change there changes nothing the record holds.
  */
-export function unchangedHeader(header: Trajectory, record: Conversation): boolean {
+export function unchangedHeader(header: Trajectory, record: ConversationHeader): boolean {
   const produced = contentOf(trajectoryHeader(record, "trajectory.extensions"));
 
   return firstDifference(contentOf(header), produced, []) === undefined;

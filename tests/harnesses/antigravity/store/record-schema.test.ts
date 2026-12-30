@@ -5,6 +5,7 @@
 // field within the record.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import type { WorkspaceEntry } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import {
   recordFault,
@@ -48,6 +49,12 @@ const TYPED_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "workspace_uris",
     "project_id",
   ],
+  "exa.cortex_pb.CortexWorkspaceMetadata": Object.keys({
+    workspace_folder_absolute_uri: true,
+    git_root_absolute_uri: true,
+    repository: true,
+    branch_name: true,
+  } satisfies Record<keyof WorkspaceEntry, true>),
   "google.protobuf.Timestamp": ["seconds", "nanos"],
 };
 

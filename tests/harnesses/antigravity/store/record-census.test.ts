@@ -164,8 +164,8 @@ function withRecord(
 /**
  * The keys the writer restamps in every record it writes, planted or not: the conversation's identity on the
  * trajectory row and in each step's source_trajectory_step_info (the document's ids where they are UUIDs, minted
- * where not), with the step's position there (`step-identity`), and the first workspace entry's folder URI
- * (`workspace-stamp`).
+ * where not), with the step's position there (`step-identity`), and the first workspace entry's folder URI, the
+ * first workspace URI's twin (`header-fields`).
  */
 const IDENTITY_KEYS = new Set([
   "trajectory_id",
