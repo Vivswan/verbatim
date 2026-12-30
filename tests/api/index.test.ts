@@ -34,6 +34,7 @@ const SURFACE = [
   "MismatchedHarnessError",
   "MissingModelError",
   "MissingProfileError",
+  "NoFenceError",
   "PROBE_MODEL",
   "StaleProfileError",
   "TurnExitError",
