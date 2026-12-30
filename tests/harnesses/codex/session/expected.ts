@@ -41,6 +41,7 @@ import {
 import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" with {
   type: "json",
 };
+import { threadIdOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
 import {
   type FieldKey,
   fieldKeys,
@@ -376,10 +377,12 @@ const IMAGE_SOURCE_KEPT = ["digest", "uri", "media_type", "size_bytes"];
 const REASONING_KEPT = ["text", "summarized", "signature"];
 const MODEL_KEPT = ["name", "extensions"];
 const AGENT_MODEL_KEPT = ["name", "provider", "extensions"];
-// Codex lists a rollout by its name's stamp, read as a calendar time: a retained name of that shape whose stamp
-// is no calendar time (a 60th second, an impossible day) goes, and the writer names the file afresh.
+// Codex finds a thread's rollout by the thread id in its file name and lists it by the name's stamp, read as a
+// calendar time: a retained name off that form, with a stamp that is no calendar time (a 60th second, an
+// impossible day), or naming a thread that is neither the trajectory's nor the recorded one goes, and the writer
+// names the file afresh.
 const ROLLOUT_NAME =
-  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/;
+  /^rollout-(?<stamp>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 const RESPONSE_ITEM_KINDS: readonly unknown[] = [
   "message",
   "reasoning",
@@ -1658,11 +1661,21 @@ function keptRecordOf(document: AtifTrajectory, index: number): TrajectoryExtens
 }
 
 function keptNamePaths(document: AtifTrajectory, index: number): string[] {
-  const file = keptRecordOf(document, index)?.rollout.file;
-  const stamp = file === undefined ? undefined : ROLLOUT_NAME.exec(file)?.groups?.stamp;
-  if (stamp === undefined) return [];
+  const kept = keptRecordOf(document, index);
+  const file = kept?.rollout.file;
+  if (kept === undefined || file === undefined) return [];
 
-  const parts = stamp.split(/[-T]/).map(Number);
+  const path = fieldPath("extensions", index, "extension", "data", "rollout", "file");
+  const groups = ROLLOUT_NAME.exec(file)?.groups;
+  if (groups?.stamp === undefined) return [path];
+
+  const threads = [
+    threadIdOf(rootTrajectory(document).trajectory_id),
+    uuidSpelled(kept.rollout.meta.payload.id),
+  ];
+  if (!threads.includes(groups.id ?? "")) return [path];
+
+  const parts = groups.stamp.split(/[-T]/).map(Number);
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts;
   const at = new Date(utcMs(year, month, day, hour, minute, second));
   const same = [
@@ -1674,7 +1687,7 @@ function keptNamePaths(document: AtifTrajectory, index: number): string[] {
     at.getUTCSeconds(),
   ].every((part, position) => part === parts[position]);
 
-  return same ? [] : [fieldPath("extensions", index, "extension", "data", "rollout", "file")];
+  return same ? [] : [path];
 }
 
 // The keys the rollout indexes, each written once: a kept item's id (a response_item line's) and a response's id
@@ -1971,9 +1984,9 @@ function dropShiftedRecords(entry: Walked, blobs: Blobs): boolean {
 }
 
 // The base text is settled first; then a step whose role and the text left would read back as the other side's
-// goes whole, a response the store could not tell from the next response left goes whole, a kept
-// additional_tools item beside content left takes its step's record, and a kept call the assignments shift
-// loses its record; the marking runs until nothing goes.
+// goes whole; the record drops run to their fixed point, since a call shifts only once an earlier call's going
+// leaves its item unexpressed; then a response the store could not tell from the next response left goes whole;
+// the marking runs until nothing goes.
 function markWhole(walked: Walked[], root: TrajectoryWithSteps, blobs: Blobs): void {
   const standing = () => walked.filter((entry) => !entry.whole);
   // Mark the standing steps `goes` names whole; whether any went.
@@ -1985,14 +1998,23 @@ function markWhole(walked: Walked[], root: TrajectoryWithSteps, blobs: Blobs): v
 
       return true;
     }, false);
+  // Drop each standing step's records until no reading of it drops one (a step's drops read that step alone);
+  // whether any went.
+  const dropRecords = (): boolean => {
+    let went = false;
+    for (const entry of standing()) {
+      while (dropToolsRecord(entry, blobs) || dropShiftedRecords(entry, blobs)) went = true;
+    }
+
+    return went;
+  };
   let gone = true;
   while (gone) {
     const settled = settleBaseText(walked, root);
     const bySource = mark((entry) => goesBySource(entry, settled.text, true));
+    const byRecord = dropRecords();
     const byNext = mark((entry, index, left) => responsesApart(entry, left[index + 1]));
-    const byRecord = standing().filter((entry) => dropToolsRecord(entry, blobs));
-    const byShift = standing().filter((entry) => dropShiftedRecords(entry, blobs));
-    gone = settled.marked || bySource || byNext || byRecord.length > 0 || byShift.length > 0;
+    gone = settled.marked || bySource || byRecord || byNext;
   }
 }
 

@@ -198,7 +198,7 @@
           "required": ["meta", "lines"],
           "properties": {
             "file": {
-              "description": "The reader always names the file; the walk drops a name Codex cannot list by its path, and the writer names the file afresh.",
+              "description": "The reader always names the file; the walk drops a name the writer does not keep by its path, and the writer names the file afresh.",
               "type": "string"
             },
             "meta": {

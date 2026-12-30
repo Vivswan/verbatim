@@ -39,6 +39,7 @@ import {
   type Line,
   linesOf,
   MIRROR_PATH,
+  readFixtureDocument,
   replacing,
   stepsOf,
   uncounted,
@@ -47,7 +48,7 @@ import {
   without,
   withSteps,
   writeInto,
-  writeLines,
+  writeRollout,
 } from "../harness/fixtures.ts";
 import { runCase } from "./differential.ts";
 
@@ -200,7 +201,7 @@ function withOutputOrdinal(step: Step, ordinal: number): Step {
 const SESSION_MOVED = ["sessions[0].session.end_time", "sessions[0].session.final_metrics"];
 
 test("an output whose every part goes is no output on the first pass: the response before another goes whole, and a call's end has no line", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const steps = stepsOf(document);
   const at = steps.findIndex(
     (step, index) =>
@@ -243,8 +244,8 @@ test("an output whose every part goes is no output on the first pass: the respon
 // A value JSON would give back changed is refused by its leaf, unless the line cannot stand without it: then the
 // holder goes on the same pass, as it would once the leaf were gone.
 test("an unspelled scalar a line cannot stand without takes its holder on the first pass: a retained custom call's input the call and its marker, a compaction's summary the step", async () => {
-  const custom = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
-  const compaction = await read(join(FIXTURES, "compaction.jsonl"));
+  const custom = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
+  const compaction = await readFixtureDocument("compaction.jsonl");
   const call = stepsOf(custom).findIndex((step) => (step.actions ?? []).length > 0);
   const marker = (stepsOf(custom)[call]?.content ?? []).findIndex((part) => part.type === "action");
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
@@ -270,7 +271,7 @@ test("an unspelled scalar a line cannot stand without takes its holder on the fi
 // A part refused whole names nothing beneath it: not a record on a part the store has no form for, and not a key
 // on a text that would read back as the base part.
 test("a part refused whole names nothing under it: a record on a data part, a key on a text that reads back as the base part", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const at = stepsOf(document).length;
   const baseText = baseTextOf(rootTrajectory(document.trajectory)) ?? "";
   const appended = (part: ContentPart): SessionDocument =>
@@ -326,8 +327,8 @@ test("the base text is the surviving steps' own: a marked base part on a step th
 // response's metrics and model: after a kept response made uncounted, or after a fresh response placed before
 // the line (inside the turn before the line's own, where the writer lands a step appended after the kept ones).
 test("a kept usage line that the file would place after an uncounted response is refused by its path; one after a counted response, or after none, stands", async () => {
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
-  const secondTurn = await read(join(FIXTURES, "second-turn.jsonl"));
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
+  const secondTurn = await readFixtureDocument("second-turn.jsonl");
   const fresh: Step = { source: "agent", content: [{ type: "text", text: "Fresh." }] };
   // text-turn: its one response made uncounted, its own usage line left in the record at its place.
   const response = stepsOf(textTurn).findIndex((step) => step.source === "agent");
@@ -370,9 +371,9 @@ test("a kept usage line that the file would place after an uncounted response is
 // response (a context line sorts before a body line at one ordinal), between a counted response's item and its
 // usage record, or between two of its items.
 test("a kept usage line placed inside a response before its usage record is refused by its path: beside the next step's item, between an item and the usage record, between two items", async () => {
-  const secondTurn = await read(join(FIXTURES, "second-turn.jsonl"));
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
-  const toolCalls = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const secondTurn = await readFixtureDocument("second-turn.jsonl");
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
+  const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const ordinalOf = (document: SessionDocument, at: number, item: number): number => {
     const ordinal = extensionOf<StepExtension>(stepsOf(document)[at] as Step)?.items[item]?.line
       .ordinal;
@@ -433,7 +434,7 @@ test("a user step of blocks under a marked base part goes, and the next step, ju
 // that began before it included, so the model line is judged on every kept item, not the step's first: an
 // uncounted kept response opens no turn of its own, and the turn context between its items alone names the model.
 test("a kept turn context between two kept items of one step is written, and the agent's model stands", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const steps = stepsOf(document);
   const response = steps.findIndex((step) => (step.actions ?? []).length > 0);
   const record = extensionOf<StepExtension>(steps[response] as Step);
@@ -464,8 +465,8 @@ test("a kept turn context between two kept items of one step is written, and the
 // land fresh; an action the pass refuses places nothing. The walk and the differential read that plan, so the
 // usage lines the reader would attach and the turn contexts the writer removes are judged on it.
 test("the walk judges usage lines and the model line on the plan: a fresh item before the first kept item, an unexpressed kept call, kept lines out of order, a refused action's kept output, a kept output beside a line", async () => {
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
-  const toolCalls = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
+  const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const response = stepsOf(textTurn).findIndex((step) => step.source === "agent");
   const called = stepsOf(toolCalls).findIndex((step) => (step.actions ?? []).length > 0);
   const calling = stepsOf(toolCalls)[called] as Step;
@@ -589,7 +590,7 @@ test("a marked base step that goes by its own text does not take an earlier step
 // the same uncounted response, or before a counted response's own usage record, is taken too and named on the
 // same pass; only the step's own usage record counts the response.
 test("consecutive kept usage lines inside one response are all refused on the first pass, after an uncounted response and before a counted response's own record", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const own = Number(usageLineOf(document, response).ordinal);
   const twice = (base: SessionDocument): [SessionDocument, string[]] => {
@@ -618,7 +619,7 @@ test("consecutive kept usage lines inside one response are all refused on the fi
 // response id another record carries) is placed afresh, so a kept usage line its kept ordinal shielded is judged
 // where the plan puts it.
 test("a compaction whose record goes is planned afresh, and the kept usage line after the uncounted response before it is refused on the same pass", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const steps = stepsOf(document);
   const compacted = steps.findIndex((step) => step.compaction !== undefined);
   const counted = steps.findIndex((step) => step.metrics?.response_id !== undefined);
@@ -657,7 +658,7 @@ test("a compaction whose record goes is planned afresh, and the kept usage line 
 // A step's line times are judged on the lines the final plan gives it: a text that would read back as the base
 // part goes before the lines are counted, so a step left with its one kept item carries its start alone.
 test("line times are judged after the base-text drops: a harness step whose only text goes keeps one line, and its end has none to ride on", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const steps = stepsOf(document);
   const user = steps.findIndex((step) => step.source === "user");
   const item = extensionOf<StepExtension>(steps[user] as Step)?.items[0];
@@ -793,7 +794,7 @@ test("a marked uncounted response goes by the response that would follow it once
 // An empty extensions map is absence no store carries, refused wherever it sits (the shared law); the
 // expectation model holds the same.
 test("an empty extensions map on a step or on the document's header is refused by its path", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const user = stepsOf(document).findIndex((step) => step.source === "user");
   const emptied = replacing(document, user, (step) => ({ ...step, extensions: {} }));
   const header: SessionDocument = {
@@ -827,8 +828,8 @@ test("a marked base part whose text is not the settled base text is refused by i
 // surrogate, a text the file name cannot spell) goes by its own path, and the end that was judged against it
 // stands; a call's unspelled start goes alone, not the step's start it would have named.
 test("line times are judged after the encoding and start drops: an unspelled or unnameable start goes alone, the times judged against it stand", async () => {
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
-  const toolCalls = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
+  const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const user = stepsOf(textTurn).findIndex((step) => step.source === "user");
   const unspelled = replacing(textTurn, user, (step) => ({ ...step, start_time: UNSPELLED }));
   const [root, ...rest] = textTurn.trajectory.trajectories;
@@ -862,7 +863,7 @@ test("line times are judged after the encoding and start drops: an unspelled or 
 // The plan reads the context lines the drops leave: a kept usage line refused for the id it carries is gone from
 // the plan, and the lines after it keep their own paths.
 test("a kept usage line refused for its id is planned away, and a later kept line after a counted response stands under its own path", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const steps = stepsOf(document);
   const response = steps.findIndex((step) => step.source === "agent");
   const taken = steps[response]?.metrics?.response_id;
@@ -907,7 +908,7 @@ test("a base mark the writer cannot write as the base goes by the mark's path, i
     },
   ]);
   // A kept person's line retaining its source is never marked on read, nor is a part that is no text.
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
   const user = stepsOf(textTurn).findIndex((step) => step.source === "user");
   const baseText = baseTextOf(rootTrajectory(textTurn.trajectory)) ?? "";
   const retained = replacing(textTurn, user, (step) => ({
@@ -930,7 +931,7 @@ test("a base mark the writer cannot write as the base goes by the mark's path, i
     counted,
   ]);
   // A base mark on an action marker: the mark goes, the marker stands and keeps its call.
-  const toolCalls = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const called = stepsOf(toolCalls).findIndex((step) => (step.actions ?? []).length > 0);
   const markerAt = (stepsOf(toolCalls)[called]?.content ?? []).findIndex(
     (part) => part.type === "action",
@@ -975,7 +976,7 @@ test("a base mark the writer cannot write as the base goes by the mark's path, i
 // A checkpoint's one line carries its start, else its end: a start no line can carry goes alone, and the end
 // stands, judged once the encoding drops are made as every other step's times are.
 test("a compaction with an unspelled start keeps its end: the start goes alone", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const compacted = stepsOf(document).findIndex((step) => step.compaction !== undefined);
   const edited = replacing(document, compacted, (step) => ({ ...step, start_time: UNSPELLED }));
   await withHome(async (home) => {
@@ -986,7 +987,7 @@ test("a compaction with an unspelled start keeps its end: the start goes alone",
 // The plan reads the rollout record the drops leave by its identity, not by the index it had: a record refused
 // whole before it moves it, and the attached usage line keeps its given path.
 test("an unsupported extension record before the rollout record moves it, and the usage line the plan names keeps its given path", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const id = rootTrajectory(document.trajectory).trajectory_id;
   const prefixed = replacing(document, response, (step) => ({
@@ -1027,7 +1028,7 @@ test("an unsupported extension record before the rollout record moves it, and th
 // schema names it, on a part the record's fit (a content part's record names its item); each goes by its path on
 // the first pass, the reduced document writes, and the read-back carries the reader's own record in its place.
 test("an empty payload under verbatim's namespace on a fresh step, a part, or an action is refused by its path, and the reader's record takes its place on read back", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const at = stepsOf(document).length;
   const empty = { [VERBATIM_EXTENSION_NAMESPACE]: {} };
   const step = withSteps(document, (steps) => [
@@ -1134,7 +1135,7 @@ test("an injected mark the reader would not give back goes by the mark's path: a
 // An output given as an empty list is an answered call: the writer writes an output item with no parts at the
 // call's end, which reads back as the empty list, so the end stands and the response is told from the next.
 test("an output of no parts answers its call: the end stands, and the response is told apart from the next", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const answered: Step = {
     source: "agent",
     content: [{ type: "action", action_id: "call-empty" }],
@@ -1165,7 +1166,7 @@ test("an output of no parts answers its call: the end stands, and the response i
 // The reader derives a block from an input_text element alone: a kept user-role message whose elements are
 // output_text keeps them as written, so its blocks come back as a person's text, and the harness step goes whole.
 test("a harness step retaining a user-role message of output_text elements reads back as the person's, so it goes whole", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const steps = stepsOf(document);
   const blocks = steps.findIndex((step) => {
     const record = extensionOf<StepExtension>(step);
@@ -1204,9 +1205,7 @@ function withBaseLine(type: "input_text" | "output_text"): Line[] {
 // text, since the writer keeps the element as it is.
 test("a rollout whose developer base message is an output_text element reads and writes again refusing nothing", async () => {
   await withHome(async (home) => {
-    const document = await read(
-      writeLines(join(home, "rollout.jsonl"), withBaseLine("output_text")),
-    );
+    const document = await read(writeRollout(join(home, "rollout"), withBaseLine("output_text")));
     const [first] = stepsOf(document);
 
     // The reader's own reading: the base text stands unmarked on a system step.
@@ -1220,9 +1219,7 @@ test("a rollout whose developer base message is an output_text element reads and
 // on the one pass, and the text stands unmarked under the mirror it matches, no base part read by its text.
 test("a kept developer base message retyped output_text, its part marked: the mark alone goes", async () => {
   await withHome(async (home) => {
-    const document = await read(
-      writeLines(join(home, "rollout.jsonl"), withBaseLine("input_text")),
-    );
+    const document = await read(writeRollout(join(home, "rollout"), withBaseLine("input_text")));
     const edited = replacing(document, 0, (step) => withElementType(step, "output_text"));
     await runCase(join(home, "case"), edited, [
       `steps[0].content[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].injected`,
@@ -1233,7 +1230,7 @@ test("a kept developer base message retyped output_text, its part marked: the ma
 // A person's kept message written as an output_text element reads back as the person's text whatever it says: a
 // base mark on it goes by its path on the one pass, and the text, the base text itself under the mirror, stands.
 test("a user step keeping an output_text of the base text, marked, under the matching mirror: the mark alone goes, the text stands", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const step = keeping(
     document,
     3,
@@ -1265,7 +1262,7 @@ test("a user step keeping an output_text of the base text, marked, under the mat
 // output_text of one block text, both parts marked, keeps the output_text as it is, which the reader reads as the
 // person's text, so the harness step reads back as the person's and goes whole on the one pass.
 test("a harness step keeping an input_text and an output_text of one block text, both marked: the step goes whole", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const mark = {
     [VERBATIM_EXTENSION_NAMESPACE]: { item: 0, injected: { kind: "environment_context" } },
   };
@@ -1293,7 +1290,7 @@ test("a harness step keeping an input_text and an output_text of one block text,
 // assistant-role message of an output_text block reads back as the harness's block, so it goes whole on the one
 // pass.
 test("a user step keeping an assistant-role output_text of a block text, unmarked: the step goes whole", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const step = keeping(
     document,
     3,
@@ -1318,7 +1315,7 @@ test("a user step keeping an assistant-role output_text of a block text, unmarke
 // marked as the base, before a fresh system text marked as the base under the mirror of that text, loses the
 // first mark alone, the fresh text being the base the file carries.
 test("a base mark on an output_text settles no base text: the fresh marked text after it is the base, and the first mark alone goes", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const first = keeping(
     document,
     3,
@@ -1359,7 +1356,7 @@ test("a base mark on an output_text settles no base text: the fresh marked text 
 // The usage record's counts are the six the reader reads: a key beside them has no field, and the writer renders
 // the counts anew without it, so the record is not one the reader wrote and goes whole on the one pass.
 test("an unknown key among the retained usage record's counts: the record is not the reader's and goes whole", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const edited = replacing(document, response, (step) => {
     const record = extensionOf<StepExtension>(step);
@@ -1390,7 +1387,7 @@ test("an unknown key among the retained usage record's counts: the record is not
 // A retained usage record rides on the usage line: a response whose metrics went writes none, so the record
 // goes by its path with them.
 test("a retained usage record on a response that writes no usage line is refused by its path", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const edited = replacing(
     document,
@@ -1408,9 +1405,9 @@ test("a retained usage record on a response that writes no usage line is refused
 // alone name the model: a document whose every kept turn is emptied, and that opens none, writes no turn
 // context, so its agent's model is refused by its path and the file reads back naming none.
 test("every kept turn emptied and none opened: the agent's model is refused by its path, and the file reads back without one", async () => {
-  const secondTurn = await read(join(FIXTURES, "second-turn.jsonl"));
-  const compaction = await read(join(FIXTURES, "compaction.jsonl"));
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
+  const secondTurn = await readFixtureDocument("second-turn.jsonl");
+  const compaction = await readFixtureDocument("compaction.jsonl");
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
   const trimmed: [string, SessionDocument][] = [
     ["blocks", withSteps(secondTurn, (steps) => steps.slice(0, 1))],
@@ -1451,7 +1448,7 @@ test("every kept turn emptied and none opened: the agent's model is refused by i
 // shape on an action neither throws in the placement nor moves the step by its ordinal, so the model line is
 // judged on the records that survive and the reduced document still names its model.
 test("a retained output record of no shape is refused whole and read as none: the step keeps its place in its turn, and the agent's model stands", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const steps = stepsOf(document);
   const response = steps.findIndex((step) =>
     (step.actions ?? []).some((action) => action.output !== undefined),
@@ -1526,7 +1523,7 @@ const REPEATED_BASE: readonly (readonly [
 test.each(REPEATED_BASE)(
   "the base text over an input_text and an output_text, %s, on the one pass",
   async (_name, from, role, secondMarked, refused) => {
-    const document = await read(join(FIXTURES, "text-turn.jsonl"));
+    const document = await readFixtureDocument("text-turn.jsonl");
     const base = baseTextOf(rootTrajectory(document.trajectory)) ?? "";
     const mark: JsonObject = secondMarked ? { injected: { kind: "base_instructions" } } : {};
     const step = keeping(
@@ -1560,7 +1557,7 @@ test.each(REPEATED_BASE)(
 // A reasoning part holds a record under verbatim's namespace alone, as every holder does: another namespace on
 // it is refused by its path.
 test("a namespace beside verbatim's on a reasoning part is refused by its path", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const response = stepsOf(document).findIndex((step) =>
     (step.content ?? []).some((part) => part.type === "reasoning"),
   );
@@ -1584,7 +1581,7 @@ test("a namespace beside verbatim's on a reasoning part is refused by its path",
 // text's index goes first; without it the texts join message 0, where the clone's index stands, and message 2,
 // which no part names any more, goes by its path; the key on it goes with it.
 test("a cloned text naming the first message again: the misplaced index goes, the message no part names goes by its path, on the one pass", async () => {
-  const document = await read(join(FIXTURES, "two-messages.jsonl"));
+  const document = await readFixtureDocument("two-messages.jsonl");
   const response = stepsOf(document).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
   );
@@ -1616,7 +1613,7 @@ test("a cloned text naming the first message again: the misplaced index goes, th
 // A response whose every part goes writes its kept message empty, rendered anew; the kept item's keys ride on it
 // as on every item rendered anew, so nothing beside the content is named, on the one pass.
 test("a response whose one part goes keeps its message's keys: the content alone is named, and the key reads back", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const withNote = replacing(document, response, (step) => {
     const record = extensionOf<StepExtension>(step);
@@ -1654,7 +1651,7 @@ test("a response whose one part goes keeps its message's keys: the content alone
 // A nonempty kept message no surviving part names has no item to go back as: the writer writes none, so it goes
 // by its path (the last kept item, so no index after it shifts).
 test("a kept message no part names goes by its path", async () => {
-  const document = await read(join(FIXTURES, "two-messages.jsonl"));
+  const document = await readFixtureDocument("two-messages.jsonl");
   const response = stepsOf(document).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
   );
@@ -1687,7 +1684,7 @@ test("a kept message no part names goes by its path", async () => {
 // goes alone, and without it both texts join message 0, where the first text's index stands; message 2 goes by
 // its path.
 test("a response's texts reversed: the first misplaced index goes, and the message left unnamed goes by its path", async () => {
-  const document = await read(join(FIXTURES, "two-messages.jsonl"));
+  const document = await readFixtureDocument("two-messages.jsonl");
   const response = stepsOf(document).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
   );
@@ -1706,7 +1703,7 @@ test("a response's texts reversed: the first misplaced index goes, and the messa
 // A kept turn context no item follows goes with the empty turn (the plan's): the line goes by its own path, every
 // key of it.
 test("a kept turn context the plan removes is refused by its line's path", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const kept = keptRecordIndex(document.trajectory);
   const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as
     | JsonObject
@@ -1726,7 +1723,7 @@ test("a kept turn context the plan removes is refused by its line's path", async
 // the very position, so it goes on the one pass, with the kept item no part names; else the item's drop would
 // shift the next kept item under the index and name it on a second pass.
 test("a text naming a kept reasoning item at the position of the message the plan writes it into: the index and the unnamed item go on the one pass", async () => {
-  const document = await read(join(FIXTURES, "two-messages.jsonl"));
+  const document = await readFixtureDocument("two-messages.jsonl");
   const response = stepsOf(document).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
   );
@@ -1770,7 +1767,7 @@ test("a text naming a kept reasoning item at the position of the message the pla
 // keeping no turn context the kept user step opens a fresh turn, which carries the model: the line alone goes,
 // and the reduced document writes.
 test("the sole kept turn context moved past every item goes alone: the user step opens a fresh turn, and the model stands", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const kept = keptRecordIndex(document.trajectory);
   const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as
@@ -1796,7 +1793,7 @@ test("the sole kept turn context moved past every item goes alone: the user step
 // line after that, the copied turn goes as empty, and without it the fresh user step lands after the usage line,
 // which then attaches to the uncounted response: both go on the one pass.
 test("an empty turn copy and the usage line a fresh step would otherwise shield go together on the one pass", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const kept = keptRecordIndex(document.trajectory);
   const rollout = document.trajectory.extensions[kept]?.extension.data.rollout as
@@ -1828,7 +1825,7 @@ test("an empty turn copy and the usage line a fresh step would otherwise shield 
 // fresh response opens its turn after the line (the first turn's tail runs to it), and the line goes; the
 // reduced document writes with the fresh turn standing.
 test("a kept usage line no turn context precedes in the plan goes by its path, with the empty turns, on the one pass", async () => {
-  const document = await read(join(FIXTURES, "second-turn.jsonl"));
+  const document = await readFixtureDocument("second-turn.jsonl");
   const second = stepsOf(document).findLastIndex((step) => step.source === "agent");
   const kept = keptRecordIndex(document.trajectory);
   const blocks = withSteps(document, (steps) => steps.slice(0, 1));
@@ -1869,7 +1866,7 @@ test("a kept usage line no turn context precedes in the plan goes by its path, w
 // (a copy of a's text) names a message another run took, so the plan writes it into c's place and c's text past
 // it; that index alone goes, and with it gone c's text keeps c, nothing else named.
 test("a repeated index among three kept messages: the repeat alone goes, and the later message keeps its identity", async () => {
-  const document = await read(join(FIXTURES, "two-messages.jsonl"));
+  const document = await readFixtureDocument("two-messages.jsonl");
   const response = stepsOf(document).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
   );
@@ -1923,7 +1920,7 @@ test("a repeated index among three kept messages: the repeat alone goes, and the
 // reasoning part gone, the call's record goes, the step's record with it (no kept item is named any more), and
 // the step's start, the reasoning line's, sits on no line left; the extra argument stands, input or none.
 test("a shifted custom call keeps its arguments: the custom rules are judged after the assignments settle, on the one pass", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
   const input = stepsOf(document)[response]?.actions?.[0]?.arguments?.input;
   if (typeof input !== "string") throw new Error("no custom input");
@@ -1947,11 +1944,129 @@ test("a shifted custom call keeps its arguments: the custom rules are judged aft
   });
 });
 
+// The apart rule (GAPS `responses-apart`) is judged on the calls the records' settlement leaves: the same shifted
+// custom call on a response with no metrics, model, or usage record would read as a call the custom rules take,
+// and the response as one the store could not tell from the next, were the apart rule read before the shift; the
+// shift restores the call as a fresh function_call, its output tells the responses apart, and the response stands
+// less the call's record, its own record, and its start. Control: with the call's output gone too, nothing tells
+// the two responses apart, and the response goes whole.
+test("an uncounted response whose retained custom call the shift restores stands, its output telling it from the next response; with that output gone it goes whole", async () => {
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
+  const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
+  const restored = replacing(document, response, (step) => ({
+    ...uncounted(step),
+    content: (step.content ?? []).filter((part) => part.type !== "reasoning"),
+    actions: (step.actions ?? []).map((action, j) =>
+      j === 0 ? { ...action, arguments: { extra: 1 } } : action,
+    ),
+  }));
+  const unanswered = replacing(restored, response, (step) => ({
+    ...step,
+    actions: (step.actions ?? []).map(({ output: _output, end_time: _end, ...action }) => action),
+  }));
+  await withHome(async (home) => {
+    await runCase(join(home, "restored"), restored, [
+      `steps[${response}].actions[0].extensions`,
+      `steps[${response}].extensions`,
+      `steps[${response}].start_time`,
+    ]);
+    await runCase(join(home, "unanswered"), unanswered, [`steps[${response}]`]);
+  });
+});
+
+// The record drops run to their fixed point before the apart rule: kept [custom A, custom B, reasoning, function
+// C], the reasoning part gone, A and B without input (the custom rules take both), B alone answered. The first
+// reading shifts C past the reasoning item; only the next, with A gone, shifts B past A's item and renders it
+// anew with its output, which tells the response from the next. Judged between the two readings, the response
+// went whole. Control: B unanswered too, and the response goes whole.
+test("a response whose answered custom call shifts on the second reading stands: the record drops settle before the apart rule", async () => {
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
+  const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
+  const step = stepsOf(document)[response];
+  const record = extensionOf<StepExtension>(step as Step);
+  const [reasoning, customA] = record?.items ?? [];
+  const [, markerA] = step?.content ?? [];
+  const [callA] = step?.actions ?? [];
+  if (
+    step === undefined ||
+    record === undefined ||
+    reasoning === undefined ||
+    customA === undefined ||
+    markerA === undefined ||
+    callA === undefined
+  )
+    throw new Error("no custom call");
+
+  const customB = {
+    line: { timestamp: "2026-03-04T11:00:01.150Z", ordinal: 8 },
+    item: { ...customA.item, id: "ctc_0002", call_id: "call_b", input: "patch b" },
+  };
+  const functionC = {
+    line: { timestamp: "2026-03-04T11:00:01.250Z", ordinal: 10 },
+    item: {
+      type: "function_call",
+      status: "completed",
+      id: "fc_0009",
+      name: "example_tool",
+      arguments: '{"q":1}',
+      call_id: "call_c",
+    },
+  };
+  const { output: _output, end_time: _end, ...unanswered } = callA;
+  const call = (
+    action_id: string,
+    name: string,
+    item: number,
+    output?: Action["output"],
+  ): Action => ({
+    ...unanswered,
+    action_id,
+    name,
+    arguments: { extra: 1 },
+    ...(output === undefined ? {} : { output, end_time: "2026-03-04T11:00:01.300Z" }),
+    extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item } },
+  });
+  const built = (answered: Action["output"] | undefined) =>
+    replacing(document, response, () =>
+      uncounted({
+        ...step,
+        content: [
+          markerA,
+          { type: "action", action_id: "call_b" },
+          { type: "action", action_id: "call_c" },
+        ],
+        actions: [
+          call("call_1", "apply_patch", 0),
+          call("call_b", "apply_patch", 1, answered),
+          call("call_c", "example_tool", 3),
+        ],
+        extensions: {
+          [VERBATIM_EXTENSION_NAMESPACE]: {
+            ...record,
+            items: [customA, customB, reasoning, functionC],
+          } as unknown as JsonObject,
+        },
+      }),
+    );
+  const at = `steps[${response}]`;
+  await withHome(async (home) => {
+    await runCase(join(home, "restored"), built([{ type: "text", text: "Done." }]), [
+      `${at}.content[0]`,
+      `${at}.actions[0]`,
+      `${at}.actions[1].extensions`,
+      `${at}.actions[2].extensions`,
+      `${at}.extensions`,
+      `${at}.start_time`,
+    ]);
+    await runCase(join(home, "unanswered"), built(undefined), [at]);
+  });
+});
+
 // A kept step a line before it reached is displaced: one whose kept item shares its ordinal with the kept step
 // before it, or sits at ordinal 0 behind a fresh step, is placed by the cursor, after the turn the plan opens for
 // it, so its usage record carries the turn's ids, the steps read back in their order, and nothing is refused.
 test("a kept step whose first kept line a step before it reached is placed by the cursor: nothing is refused", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const steps = stepsOf(document);
   const response = steps.findIndex((step) => step.source === "agent");
   const [first] = steps;
@@ -1984,7 +2099,7 @@ test("a kept step whose first kept line a step before it reached is placed by th
 // call_b inputless. Call_a goes whole with its marker, call_b's record goes and the call renders anew, its
 // arguments whole; the kept items no call names any more go by their paths, the record whole when none is named.
 test("the calls past a custom call the custom rules took shift once those rules settle, on the one pass", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
   const step = stepsOf(document)[response];
   const record = extensionOf<StepExtension>(step as Step);
@@ -2093,7 +2208,7 @@ test("the calls past a custom call the custom rules took shift once those rules 
 // rules take the call with its marker; the later retained call's index then names an item past one no call
 // names, and its record goes on the one pass, the call rendered anew.
 test("a later retained call behind a custom call the custom rules took shifts on the one pass", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const response = stepsOf(document).findIndex((step) => step.actions?.[0]?.action_id === "call_3");
   const edited = replacing(document, response, (step) => {
     const record = extensionOf<StepExtension>(step);
@@ -2155,7 +2270,7 @@ test("a later retained call behind a custom call the custom rules took shifts on
 // beyond its first kept line) is placed by the cursor like a displaced one, after the turn the plan opens for it:
 // the turn precedes its lines whatever the cursor did, its usage record carries the turn's ids, nothing is refused.
 test("a counted kept step the cursor passed is placed after the turn the plan opens for it", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const steps = stepsOf(document);
   const user = steps.findIndex((step) => step.source === "user");
   const first = steps.findIndex((step) => step.actions !== undefined);
@@ -2180,7 +2295,7 @@ test("a counted kept step the cursor passed is placed after the turn the plan op
 // renders anew, and b's marker now sits after c's, so b goes whole for its marker's order: the call whole alone,
 // its shifted record folded under it, never named beside it.
 test("a shifted call that then goes whole for its marker's order is named whole alone, on the one pass", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const response = stepsOf(document).findIndex((step) => step.actions !== undefined);
   const step = stepsOf(document)[response];
   const record = extensionOf<StepExtension>(step as Step);
@@ -2285,7 +2400,7 @@ test("a shifted call that then goes whole for its marker's order is named whole 
 // twice on the model's step (whose texts derive no mark), is two mismarked parts, each named where it stands, both
 // on the one pass.
 test("a marked part object placed twice is judged at both positions on the one pass", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const marked: ContentPart = {
     type: "text",

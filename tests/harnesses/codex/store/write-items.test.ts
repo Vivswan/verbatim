@@ -5,7 +5,7 @@
 // over every edit, and write.test.ts, the rollout's shape, so that each file stays readable at its size.
 import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join, relative } from "node:path";
 import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type {
   CompactionExtension,
@@ -14,10 +14,11 @@ import type {
 import { admittedBase } from "../../../../src/harnesses/codex/session/assignments.ts";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
+import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { messageKeptAcrossCompaction } from "../../../../src/harnesses/codex/store/items.ts";
 import { injectedKinds } from "../../../../src/harnesses/codex/store/plan.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { extensionOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
 import {
   SESSION_DERIVED,
   type SessionDocument,
@@ -37,6 +38,7 @@ import {
   MIRROR_PATH,
   PROFILE,
   ROLLOUTS,
+  readFixtureDocument,
   refusalOf,
   replacing,
   stepsOf,
@@ -44,6 +46,7 @@ import {
   WORKSPACE,
   withElementType,
   withHome,
+  withRolloutFile,
   withSteps,
   writeInto,
 } from "../harness/fixtures.ts";
@@ -65,9 +68,8 @@ function idsOf(lines: readonly Line[], type: string, key: string): string[] {
     });
 }
 
-// The foreign fixture less its session record's start, end, and rollup, which the file derives from the steps.
-// The cases below reshape the steps, so a declared record would move off its derivation.
-// That refusal is the session suites' fact, not these cases', which are about ids and rendering.
+// The cases below reshape the steps, so a declared session start, end, or rollup would move off the file's
+// derivation and be refused, which is the session suites' fact, not these cases'.
 function foreignToReshape(): SessionDocument {
   const given = foreign("text-turn.atif.jsonl");
   const sessions = given.trajectory.sessions.map((record) => ({
@@ -212,7 +214,7 @@ test("a kept usage record no response claimed keeps its response id, and a fresh
 // own keys ride on it (its status, its passthrough), as every item rendered anew keeps its keys, while an
 // untouched message goes back byte for byte.
 test("an edited or emptied message is written from the ATIF under its retained id, its status and passthrough riding on it, while an untouched message keeps its bytes", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const generated = {
     ...PROFILE,
     exemplars: await exemplars({
@@ -275,7 +277,7 @@ test("an edited or emptied message is written from the ATIF under its retained i
 // The compaction's fresh summary is a user message the ATIF decides, like any rendered message: the exemplar's
 // passthrough described the exemplar's own content, and a user exemplar from a live rollout carries one.
 test("a fresh compaction summary message carries no passthrough from the user exemplar, while a kept summary goes back as it was", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const generated = {
     ...PROFILE,
     exemplars: await exemplars({
@@ -313,7 +315,7 @@ test("a fresh compaction summary message carries no passthrough from the user ex
 });
 
 test("one document with a start time written twice gives the same file, and is the same document after", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const edited = inserting(document, 4, {
     source: "agent",
     content: [{ type: "text", text: "Counted first." }],
@@ -335,7 +337,7 @@ test("one document with a start time written twice gives the same file, and is t
 });
 
 test("a base step a trajectory carries writes as a developer item and is the header's base text, over no mirror, a part before it kept in place", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const stepped = inserting(
     without(document, MIRROR_PATH),
     0,
@@ -383,18 +385,51 @@ test("a reasoning part that says nothing about being a summary is the full text:
   });
 });
 
+// Codex's parser takes a thread id in four spellings and matches the `urn:uuid:` prefix's lower-case bytes alone
+// (uuid-rs 1.20 parser.rs), where uuidv7's parser takes that prefix in any case: the writer reads a recorded id or
+// a kept line's thread id through one spelling, and an upper-case URN, a mixed form, or no UUID is none.
+test.each([
+  ["00000000-0000-4000-8000-00000000ABCD", "00000000-0000-4000-8000-00000000abcd"],
+  ["0000000000004000800000000000ABCD", "00000000-0000-4000-8000-00000000abcd"],
+  ["urn:uuid:00000000-0000-4000-8000-00000000ABCD", "00000000-0000-4000-8000-00000000abcd"],
+  ["{00000000-0000-4000-8000-00000000abcd}", "00000000-0000-4000-8000-00000000abcd"],
+  ["URN:UUID:00000000-0000-4000-8000-00000000abcd", undefined],
+  ["{0000000000004000800000000000abcd}", undefined],
+  ["example-thread", undefined],
+])("%s spells the thread id %s", (spelled, canonical) => {
+  expect(uuidSpelled(spelled)).toBe(canonical);
+});
+
+// The retained file name follows the id too, its stamp kept (a stamp other than the start's here), so Codex lists
+// the thread under the day it named and finds it under the new id (GAPS `rollout-file`); a recorded id is read
+// as the UUID it spells in any form Codex parses, so a thread recorded as 32 upper-case hex digits on every line,
+// under a hyphenated lower-case file name, renames whole.
 test("a changed trajectory id reaches the file name, session_meta, and every kept line that names the thread", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const read = await readFixtureDocument("tool-calls.jsonl");
+  const [readRoot] = read.trajectory.trajectories;
+  if (readRoot === undefined) throw new Error("no trajectory");
+
+  const recorded = "0000000000004000800000000000ABCD";
+  const document: SessionDocument = {
+    ...read,
+    trajectory: JSON.parse(
+      JSON.stringify(read.trajectory).replaceAll(readRoot.trajectory_id, recorded),
+    ) as SessionDocument["trajectory"],
+  };
   const [root] = document.trajectory.trajectories;
   if (root === undefined) throw new Error("no trajectory");
 
   const id = "00000000-0000-4000-8000-00000000ffff";
+  const stamped = withRolloutFile(
+    document,
+    "rollout-2016-12-31T23-59-59-00000000-0000-4000-8000-00000000abcd.jsonl",
+  );
   const renamed: SessionDocument = {
-    ...document,
+    ...stamped,
     trajectory: {
-      ...document.trajectory,
+      ...stamped.trajectory,
       trajectories: [{ ...root, trajectory_id: id }],
-      extensions: document.trajectory.extensions.map((entry) => ({ ...entry, trajectory_id: id })),
+      extensions: stamped.trajectory.extensions.map((entry) => ({ ...entry, trajectory_id: id })),
     },
   };
   await withHome(async (home) => {
@@ -408,8 +443,11 @@ test("a changed trajectory id reaches the file name, session_meta, and every kep
       );
     });
 
+    expect(unsupportedFields(renamed.trajectory, renamed.blobs)).toEqual([]);
     expect(written.sessionId).toBe(id);
-    expect(basename(written.path)).toContain(id);
+    expect(relative(home, written.path)).toBe(
+      `sessions/2016/12/31/rollout-2016-12-31T23-59-59-${id}.jsonl`,
+    );
     expect(written.lines[0]?.payload).toMatchObject({ id, session_id: id });
     expect(named.length).toBeGreaterThan(3);
     expect(new Set(named)).toEqual(new Set([id]));
@@ -420,7 +458,7 @@ test("a changed trajectory id reaches the file name, session_meta, and every kep
 // rode on it, and the retained usage record is read from it, so both go with them); a response with neither
 // before another response goes whole, named by its path.
 test("metrics removed from the last response write no usage record; removed from one followed by another response, the step is refused whole", async () => {
-  const document = await read(join(FIXTURES, "two-answers.jsonl"));
+  const document = await readFixtureDocument("two-answers.jsonl");
   const uncountedAt = (at: number) => replacing(document, at, uncounted);
   await withHome(async (home) => {
     const { lines } = await writeInto(home, uncountedAt(3));
@@ -508,7 +546,7 @@ function withBlankSummaryId(step: Step): Step {
 // the lookup keyed on the string alone the summary would inherit the reply's number; keyed on a non-empty id it
 // takes the next.
 test("an empty id retains nothing: a summary entry with an empty id takes a new number, never a blank line's", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const blanked = withSteps(document, (steps) =>
     steps.map((step, index) => {
       // The first reply is the item the history replaced, so its line is one the history retains nothing of.
@@ -528,7 +566,7 @@ test("an empty id retains nothing: a summary entry with an empty id takes a new 
 });
 
 test("a kept call that sits after its step's usage line is no longer in file order: the step writes by the cursor and reads back as one", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const moved = replacing(document, 3, (step) => {
     const own = extensionOf<StepExtension>(step);
     const usage = own?.usage?.line.ordinal;
@@ -567,7 +605,7 @@ function unmarkedParts(step: Step): Step {
 // the reader derives a block from an input_text element alone, so a kept output_text that reads like a block is
 // a text, and the item is not kept (the request derivation reads the AGENTS.md block from the same kinds).
 test("a kept message whose block texts are output_text elements reads as no blocks: its kinds are none, and the developer's is not kept across a compaction", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const [developer, user] = stepsOf(document) as [Step, Step];
   const blocks = [developer, user].map(unmarkedParts);
   expect(blocks.map(injectedKinds)).toEqual([
@@ -628,7 +666,7 @@ function unretained(step: Step): Step {
 // the derivation (admittedBase) nor to the compaction retention (injectedKinds), so a refused mark loses nothing
 // from the history; on a fresh system step it is.
 test("a base mark on a retained user text or on the model's input_text is no base: admittedBase and injectedKinds agree, and the user message stays kept across a compaction", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const steps = stepsOf(document);
   const user = steps.find((step) => step.source === "user");
   const agent = steps.find((step) => step.source === "agent");

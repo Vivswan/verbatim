@@ -5,9 +5,9 @@
 // differential.test.ts (the differential), write.test.ts (the rollout shape), and write-items.test.ts (ids, retained
 // lines, rendering) all read it and none imports another.
 import { expect } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
 import { modelOf, rootTrajectory } from "../../../../src/atif/document/model.ts";
@@ -27,7 +27,12 @@ import type {
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
-import { extensionOf, isKeptRecord } from "../../../../src/harnesses/codex/store/util.ts";
+import {
+  extensionOf,
+  isKeptRecord,
+  keptExtension,
+  rolloutPath,
+} from "../../../../src/harnesses/codex/store/util.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import {
   DERIVED_HEADER,
@@ -36,6 +41,7 @@ import {
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
+import { planted } from "../../census/record-contract.ts";
 import { brokenInvariants } from "../store/invariants.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
@@ -100,16 +106,37 @@ export interface Written {
 }
 
 export async function withHome<T>(run: (home: string) => Promise<T>): Promise<T> {
-  const home = mkdtempSync(join(tmpdir(), "verbatim-codex-write-"));
-  try {
-    return await run(home);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-write-"));
+
+  return await run(home.path);
 }
 
-/** The lines written as a rollout at `path`, one JSON object per line; the path, for reading it back. */
-export function writeLines(path: string, lines: readonly Line[]): string {
+/** A valid rollout file name for a session_meta line: the writer's fresh name for the thread at the line's UTC time (Codex itself names a file by its local clock). */
+export function rolloutFileName(meta: {
+  readonly timestamp: string;
+  readonly payload: { readonly id?: unknown };
+}): string {
+  return basename(rolloutPath("", String(meta.payload.id), meta.timestamp));
+}
+
+/** The document with its kept rollout record naming `file`. */
+export function withRolloutFile(document: SessionDocument, file: string): SessionDocument {
+  const kept = keptRecordIndex(document.trajectory);
+
+  return planted(document, ["extensions", kept, "extension", "data", "rollout", "file"], file);
+}
+
+/**
+ * The lines written as a rollout under `directory`, one JSON object per line, under the name Codex gives a file,
+ * since the reader records the name and the walk refuses one off the grammar (GAPS `rollout-file`); the path,
+ * for reading it back.
+ */
+export function writeRollout(directory: string, lines: readonly Line[]): string {
+  const [meta] = lines;
+  if (meta === undefined) throw new Error("a rollout has a session_meta line");
+
+  const path = join(directory, rolloutFileName(meta));
+  mkdirSync(directory, { recursive: true });
   writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
 
   return path;
@@ -162,8 +189,15 @@ export function outputFailed(parts: readonly ContentPart[] | undefined): boolean
   return code !== undefined && Number(code) !== 0;
 }
 
-export function readFixtureDocument(name: string): Promise<SessionDocument> {
-  return read(join(FIXTURES, name));
+// The fixtures sit under descriptive names, which the reader records as the file, and `to` keeps only a name of
+// Codex's form (GAPS `rollout-file`), so the read document takes a valid name from the fixture's own session_meta
+// line.
+export async function readFixtureDocument(name: string): Promise<SessionDocument> {
+  const document = await read(join(FIXTURES, name));
+  const kept = keptExtension(document, rootTrajectory(document.trajectory).trajectory_id);
+  if (kept === undefined) throw new Error(`${name} kept no rollout record`);
+
+  return withRolloutFile(document, rolloutFileName(kept.rollout.meta));
 }
 
 /** A trajectory from elsewhere, less what the rollout has no place for: what the CLI's --drop-unsupported leaves. */

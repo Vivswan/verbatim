@@ -421,7 +421,7 @@ export type ContextLine = TurnContextLine | WorldStateLine | EventMsgLine | Toke
 export interface TrajectoryExtension {
   readonly harness: { readonly name: string; readonly version: string };
   readonly rollout: {
-    /** The file's name as read; absent once the walk dropped one Codex cannot list. */
+    /** The file's name as read; absent once the walk dropped one the writer does not keep (GAPS `rollout-file`). */
     readonly file?: string;
     readonly meta: SessionMetaLine;
     readonly lines: readonly ContextLine[];

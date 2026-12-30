@@ -96,13 +96,34 @@ import { extensionOf, foldWorld, keptExtension, threadIdOf, usageOf } from "../s
 // What Codex mints anew at every turn, told from what it derives: the turn's id, the injected items' ids, a new
 // context window's id, and a new window's tools declaration and base item (`at_`, `msg_`) are UUIDv7
 // (`thread-context-ids`), where the thread's id, the plain route's base item and a legacy window's pair are v5 by
-// content; the turn's start rides as a millisecond count inside the turn metadata string.
+// content; the turn's start rides as a millisecond count inside the turn metadata string. An item id is owned
+// with the prefix Codex spells its kind under (`id_prefix` in protocol/src/models.rs at the tag), one rule per
+// prefix so the kind must agree on both sides: the word diff keeps the prefix glued to the id's first segment,
+// the timestamp's top 32 bits, so a derived id minted in another 65.536-second window than the live one differs.
+const ITEM_ID_PREFIXES = [
+  "at",
+  "msg",
+  "amsg",
+  "rs",
+  "lsh",
+  "fc",
+  "tsc",
+  "fco",
+  "ctc",
+  "ctco",
+  "tso",
+  "ws",
+  "ig",
+  "cmp",
+] as const;
+const V7_ID = "[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![0-9a-f])";
+const MINTED_ID_KIND = "minted-id";
 const UNSTABLE_RULES: readonly UnstableRule[] = [
-  {
-    pattern:
-      /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![0-9a-f])/g,
-    kind: "minted-id",
-  },
+  ...ITEM_ID_PREFIXES.map((prefix) => ({
+    pattern: new RegExp(`(?<![0-9a-z_])${prefix}_${V7_ID}`, "g"),
+    kind: MINTED_ID_KIND,
+  })),
+  { pattern: new RegExp(`(?<![0-9a-z_])${V7_ID}`, "g"), kind: MINTED_ID_KIND },
   { pattern: /(?<="turn_started_at_unix_ms":)\d+/g, kind: "turn-start" },
 ];
 const MESSAGE_ID = "msg";

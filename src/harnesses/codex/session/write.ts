@@ -36,7 +36,16 @@ import {
 import { type BuiltItem, exemplarOf, ItemBuilder, retainedAcross } from "../store/items.ts";
 import { compareKeys, type Key } from "../store/ordinals.ts";
 import { type Plan, type PlannedLine, planLines, slotLine, slotTime } from "../store/plan.ts";
-import { extensionOf, keptExtension, rolloutPath, threadIdOf, usageOf } from "../store/util.ts";
+import {
+  extensionOf,
+  type KeptName,
+  keptExtension,
+  keptNameFate,
+  rolloutPath,
+  threadIdOf,
+  usageOf,
+  uuidSpelled,
+} from "../store/util.ts";
 import { baseInstructionsOf } from "./assignments.ts";
 import { type Admission, admission } from "./unsupported.ts";
 
@@ -700,6 +709,11 @@ function settleUsage(sorted: readonly Placed[], _pass: FinalPass): void {
   }
 }
 
+// Whether a field names the thread `from`, as the UUID it spells in any form Codex parses.
+function namesThread(value: JsonValue | undefined, from: string): boolean {
+  return typeof value === "string" && uuidSpelled(value) === from;
+}
+
 // Every `thread_id` under a value that names `from`, renamed to `to`, however deep: a compaction's resume metadata
 // and retained context name the thread in typed fields Codex refuses when they do not parse.
 function renameThreadIds(value: JsonValue | undefined, from: string, to: string): void {
@@ -710,21 +724,21 @@ function renameThreadIds(value: JsonValue | undefined, from: string, to: string)
   if (!isJsonObject(value)) return;
 
   const record = value as Record<string, JsonValue>;
-  if (record[THREAD_ID] === from) record[THREAD_ID] = to;
+  if (namesThread(record[THREAD_ID], from)) record[THREAD_ID] = to;
   for (const [key, entry] of Object.entries(record)) {
     if (key !== THREAD_ID) renameThreadIds(entry, from, to);
   }
 }
 
 // The thread's id reaches every line that names it, kept lines included, when the trajectory's id is not the
-// one the rollout was recorded under.
+// one the rollout was recorded under; `from` is that id in its canonical spelling, and a field is read the same way.
 function settleIdentity(sorted: readonly Placed[], pass: FinalPass): void {
   const { from: oldId, to: id } = pass.identity;
   if (oldId === undefined || oldId === id) return;
 
   const rename = (record: Record<string, JsonValue>): void => {
     for (const key of [THREAD_ID, "session_id"]) {
-      if (record[key] === oldId) record[key] = id;
+      if (namesThread(record[key], oldId)) record[key] = id;
     }
   };
   for (const placed of sorted) {
@@ -1342,6 +1356,20 @@ function placeHead(
   }
 }
 
+// The retained name kept under the thread's id; one the writer does not keep is the walk's to refuse first.
+function keptNameOf(kept: TrajectoryExtension | undefined, id: string): KeptName | undefined {
+  if (kept?.rollout.file === undefined) return undefined;
+
+  const fate = keptNameFate(kept.rollout.file, id, kept.rollout.meta.payload.id);
+  if (fate.kind !== "kept") {
+    throw new Error(
+      `the retained rollout name "${kept.rollout.file}" is ${fate.kind}, which the walk refuses first`,
+    );
+  }
+
+  return fate;
+}
+
 /**
  * Write the document's root trajectory as one rollout under `target.home`.
  *
@@ -1384,13 +1412,16 @@ export async function write(
   });
   for (const [index, step] of trajectory.steps.entries()) body.place(step, index);
 
-  const path = rolloutPath(target.home, id, startTime, kept?.rollout.file);
+  const path = rolloutPath(target.home, id, startTime, keptNameOf(kept, id));
   await mkdir(dirname(path), { recursive: true });
   await writeFile(
     path,
     lines.text({
       firstWindowId: windowId,
-      identity: { from: kept?.rollout.meta.payload.id, to: id },
+      identity: {
+        from: kept === undefined ? undefined : uuidSpelled(kept.rollout.meta.payload.id),
+        to: id,
+      },
       model,
     }),
   );

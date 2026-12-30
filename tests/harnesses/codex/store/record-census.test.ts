@@ -31,10 +31,11 @@ import {
   keptRecordIndex,
   type Line,
   linesOf,
+  readFixtureDocument,
   stepsOf,
   withHome,
   writeInto,
-  writeLines,
+  writeRollout,
 } from "../harness/fixtures.ts";
 
 // Every test writes planted fixtures to a scratch home and reads them, so the file runs under the store cap.
@@ -223,7 +224,7 @@ const ROLLOUTS: readonly (readonly [rollout: string, holders: number, objects: n
 test.each(ROLLOUTS)(
   "%s: every object of every retained record is held: a mutation is named on pass one, or it comes back as given",
   async (rollout, holders, objects) => {
-    const document = await read(join(FIXTURES, rollout));
+    const document = await readFixtureDocument(rollout);
     const census = await withHome((home) => censusOf(document, home));
 
     expect(census.silent).toEqual([]);
@@ -418,7 +419,7 @@ async function plantedDocument(
   rollout: string,
   plant: Plant,
 ): Promise<SessionDocument> {
-  return read(writeLines(join(home, rollout), plant(linesOf(join(FIXTURES, rollout)))));
+  return read(writeRollout(home, plant(linesOf(join(FIXTURES, rollout)))));
 }
 
 test.each(PLANTED)(
@@ -437,7 +438,7 @@ test.each(PLANTED)(
 // included: an object none reaches is one no census walks (the shared coverage, schema-objects.ts).
 test("every declared object of the record schemas is reached by a census record", async () => {
   const documents = await withHome(async (home) => [
-    ...(await Promise.all(ROLLOUTS.map(([rollout]) => read(join(FIXTURES, rollout))))),
+    ...(await Promise.all(ROLLOUTS.map(([rollout]) => readFixtureDocument(rollout)))),
     ...(await Promise.all(
       PLANTED.map(([rollout, plant]) => plantedDocument(home, rollout, plant)),
     )),

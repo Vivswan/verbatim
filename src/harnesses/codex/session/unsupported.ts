@@ -64,8 +64,9 @@ import {
   extensionOf,
   isKeptRecord,
   isSpelled,
-  isUnlistableName,
+  keptNameFate,
   rolloutStamp,
+  threadIdOf,
 } from "../store/util.ts";
 import { keptItemsOf, unrecorded, withoutRecordKey } from "./assignments.ts";
 import {
@@ -77,6 +78,7 @@ import {
   DUPLICATE_RESPONSE_ID,
   EARLIEST_RESUMED_START_MS,
   KEPT,
+  KEPT_NAME_REASONS,
   META_PROVIDER,
   MIRROR,
   MISMARKED,
@@ -92,7 +94,6 @@ import {
   TELLS_APART,
   TOKEN_USAGE_RECORD,
   TOOLS_ITEM_PLACE,
-  UNLISTABLE_NAME,
   UNNAMEABLE_START,
   UNRESUMABLE_START,
   UNSPELLED,
@@ -197,8 +198,8 @@ interface KeptRollout {
 }
 
 // The rollout record the writer reads: one the reader wrote (extension.schema.json), else the record goes whole
-// and the writer renders afresh; a retained name of the file's shape whose stamp the binary's parser cannot take
-// goes by its path, and a fresh name follows from the start.
+// and the writer renders afresh; a retained name the writer does not keep (the one-id form alone, GAPS
+// `rollout-file`) goes by its path, and a fresh name follows from the start.
 function checkKeptRecord(out: Out, document: AtifTrajectory, id: string): KeptRollout | undefined {
   const index = document.extensions.findIndex((record) => isKeptRecord(record, id));
   const record: ExtensionRecord | undefined = document.extensions[index];
@@ -212,9 +213,10 @@ function checkKeptRecord(out: Out, document: AtifTrajectory, id: string): KeptRo
   }
 
   const data = record.extension.data as unknown as TrajectoryExtension;
-  const rollout = [...at, "extension", "data", "rollout"];
-  if (data.rollout.file !== undefined && isUnlistableName(data.rollout.file)) {
-    refuseField(out, [...rollout, "file"], UNLISTABLE_NAME);
+  const { file, meta } = data.rollout;
+  const fate = file === undefined ? undefined : keptNameFate(file, threadIdOf(id), meta.payload.id);
+  if (fate !== undefined && fate.kind !== "kept") {
+    refuseField(out, [...at, "extension", "data", "rollout", "file"], KEPT_NAME_REASONS[fate.kind]);
   }
 
   return { index, data };
@@ -606,10 +608,10 @@ function dropToolsRecord(entry: WalkedStep, stepAt: readonly FieldKey[]): boolea
 }
 
 // The base text is settled first; then a step goes whole when its role and the text left would read back as the
-// other side's, a response goes whole when the next step the drops leave is a response the store could not tell
-// it from, a kept additional_tools item beside content left takes its step's record, and a kept call the
-// assignments shift loses its record; a step gone changes what stands, so the marking runs until no step goes
-// and no record goes, and a step gone stays gone.
+// other side's; the record drops run to their fixed point, since a call shifts only once an earlier call's going
+// leaves its item unexpressed; then a response goes whole when the next step the drops leave is a response the
+// store could not tell it from. A step gone changes what stands, so the marking runs until no step goes and no
+// record goes, and a step gone stays gone.
 function markWhole(walked: WalkedStep[], root: TrajectoryWithSteps, at: readonly FieldKey[]): void {
   const standing = () => walked.filter((entry) => entry.whole === undefined);
   // Mark the standing steps `reason` names whole; whether any went.
@@ -624,22 +626,28 @@ function markWhole(walked: WalkedStep[], root: TrajectoryWithSteps, at: readonly
 
       return true;
     }, false);
+  // Drop each standing step's records until no reading of it drops one (a step's drops read that step alone);
+  // whether any went.
+  const dropRecords = (): boolean => {
+    let went = false;
+    for (const entry of standing()) {
+      const stepAt = [...at, "steps", entry.position];
+      while (dropToolsRecord(entry, stepAt) || dropShiftedRecords(entry, stepAt)) went = true;
+    }
+
+    return went;
+  };
   let gone = true;
   while (gone) {
     const settled = settleBaseText(walked, root);
     const bySource = mark((entry) =>
       goesBySource(entry, settled.text, true) ? SOURCE_BY_TEXT : undefined,
     );
+    const byRecord = dropRecords();
     const byNext = mark((entry, index, left) =>
       apart(entry, left[index + 1]) ? TELLS_APART : undefined,
     );
-    const byRecord = standing().filter((entry) =>
-      dropToolsRecord(entry, [...at, "steps", entry.position]),
-    );
-    const byShift = standing().filter((entry) =>
-      dropShiftedRecords(entry, [...at, "steps", entry.position]),
-    );
-    gone = settled.marked || bySource || byNext || byRecord.length > 0 || byShift.length > 0;
+    gone = settled.marked || bySource || byRecord || byNext;
   }
 }
 

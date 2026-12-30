@@ -34,7 +34,6 @@ import {
   slotSite,
   unstableSpan,
 } from "../../../../src/harnesses/codex/request/request.ts";
-import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
@@ -56,13 +55,14 @@ import {
   inserting,
   MIRROR_PATH,
   PROFILE,
+  readFixtureDocument,
   replacing,
   withHome,
   withSteps,
   writeInto,
 } from "../harness/fixtures.ts";
 
-const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
+const _FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 // The profile a build under a catalog model stores: the Responses Lite route, its live body opening on the tools
 // declaration and the model's own base item, the developer blocks item carrying the `<tools>` block.
@@ -207,7 +207,7 @@ async function withPlacement<T>(
 }
 
 test("a user turn at the recorded world: the base item under Codex's derived id, the stored items without passthrough, no injected item, then the turn's item with a fresh id", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const request = deriveRequest(
     document,
     PROFILE,
@@ -280,7 +280,7 @@ test("a user turn at the recorded world: the base item under Codex's derived id,
 });
 
 test("a request read off the wire with a custom tool call is placed by the call id its opaque items carry: the call and its output name the action, the reasoning and the reply their steps", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const root = rootTrajectory(document.trajectory);
   const derived = deriveRequest(
     document,
@@ -312,7 +312,7 @@ test("a request read off the wire with a custom tool call is placed by the call 
 });
 
 test("a request read off the wire after a compaction: the retained items before the summary take their own steps once the compaction names what it replaced, the summary the compaction's, and the rest the steps after it", async () => {
-  const read_ = await read(join(FIXTURES, "compaction.jsonl"));
+  const read_ = await readFixtureDocument("compaction.jsonl");
   // The reader keeps no range on the compaction step; this is the range the rollout's replacement history
   // implies (the first reply alone replaced), as ATIF spells it. A base step stands first so the order-based
   // map, which knows no origins, has a step for the base item Codex rebuilds (the read rollout holds none).
@@ -348,7 +348,7 @@ test("a request read off the wire after a compaction: the retained items before 
 });
 
 test("a request read off the wire that sends one agent step as several items is placed as one run: the step's text, empty, and text items name it, and the next step's lone empty item joins the run, no boundary telling the two steps apart", async () => {
-  const document = await read(join(FIXTURES, "two-messages.jsonl"));
+  const document = await readFixtureDocument("two-messages.jsonl");
   const root = rootTrajectory(document.trajectory);
   const derived = deriveRequest(
     document,
@@ -425,7 +425,7 @@ test.each([
 // home is laid for its config.toml, which moves the system skills root: a compacting turn still carries no block,
 // since the compaction runs before the context updates are recorded; the workspace stays the recorded one.
 test("a compaction turn past the limit: the live compaction body with the prompt item as it is, no tools, no parallel calls", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 128\n" }, (laid) => {
     const placement = { ...PLACEMENT, home: laid.home };
     const request = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
@@ -443,7 +443,7 @@ test("a compaction turn past the limit: the live compaction body with the prompt
 });
 
 test("a compaction turn under the limit runs plain: the turn body with the tools, parallel calls, and the compaction turn's text under a fresh id", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 129\n" }, (laid) => {
     const placement = { ...PLACEMENT, home: laid.home };
     const request = deriveRequest(document, PROFILE, { type: "compact" }, placement, RECORDED);
@@ -498,7 +498,7 @@ test("a fresh last response decides the compact turn by its own count: the compa
 // config.toml the home holds without the key leaves the limit to the model, whose catalog the derivation has no
 // copy of.
 test("a compaction turn in a home with no config.toml is judged at the launcher's limit: the plain turn under it", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const request = deriveRequest(document, PROFILE, { type: "compact" }, PLACEMENT, RECORDED);
 
   expect(firstText(inputOf(request).at(-1))).toBe("Continue.");
@@ -506,7 +506,7 @@ test("a compaction turn in a home with no config.toml is judged at the launcher'
 });
 
 test("a compaction turn in a home whose config.toml sets no limit is refused by name: Codex's limit is the model's, from a catalog the derivation has no copy of", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   await withPlacement({ "home/config.toml": 'model = "example"\n' }, (laid) => {
     const placement = { ...PLACEMENT, home: laid.home };
 
@@ -518,7 +518,7 @@ test("a compaction turn in a home whose config.toml sets no limit is refused by 
 
 // The home's config.toml is the user's own TOML, not the launcher's layout; the fixture's last count is 128.
 test("config.toml is read as TOML: an indented, underscored count with an inline comment is the limit, a key under a table is not, a value that is no integer and a file that is not TOML are refused by name", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const compact = (home: string) =>
     deriveRequest(document, PROFILE, { type: "compact" }, { ...PLACEMENT, home }, RECORDED);
   const cases: [string, (home: string) => void][] = [
@@ -604,7 +604,7 @@ test("a trajectory no Codex session wrote gets every block Codex injects at the 
 });
 
 test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const derive = (placement: Placement, profile: Profile = PROFILE) =>
     inputOf(deriveRequest(document, profile, { type: "user", text: "x" }, placement, RECORDED));
   const injected = (input: JsonObject[]) =>
@@ -643,7 +643,7 @@ test("a moved home re-injects the skills block alone, a moved workspace and anot
 // mergeable fragments under the user role (`agents_md.rs`, `environment.rs`), so with no developer block between
 // them (the skills roots unchanged) they share one item (`merge_world_state_updates`), which no probe measured.
 test("a stored AGENTS.md text gone from the disk is announced first, and a moved environment follows it in the same user item when no developer block comes between", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const [record] = document.trajectory.extensions;
   if (record === undefined) throw new Error("the fixture keeps no record");
 
@@ -1037,7 +1037,7 @@ test("a trajectory id that is no UUID becomes the thread the writer names the fi
 });
 
 test("after a kept compaction, input is the base item, the kept history, what came after, the blocks the stored world draws (the user item first), and the turn", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const request = deriveRequest(
     document,
     PROFILE,
@@ -1115,7 +1115,7 @@ test("after a kept compaction, input is the base item, the kept history, what ca
 });
 
 test("a compaction step the trajectory added, and an edited summary, are honoured the way the writer honours them", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const added = replacing(document, 4, () => ({
     source: "system",
     compaction: { summary: "Fresh summary." },
@@ -1144,7 +1144,7 @@ test("a compaction step the trajectory added, and an edited summary, are honoure
 });
 
 test("a rollout of tool calls derives its calls and outputs in file order, arguments as the model wrote them", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const input = inputOf(
     deriveRequest(document, PROFILE, { type: "user", text: "Next." }, PLACEMENT, RECORDED),
   );
@@ -1191,7 +1191,7 @@ test("a rollout of tool calls derives its calls and outputs in file order, argum
 // served only over a thread written with no turn, and refused by name over a kept turn context, whether the stored
 // world names the model, lacks the key, or is gone.
 test("the caller's model slot sets the request's model over a thread with no turn; over a kept turn context naming another model the switch is refused by name, with the stored world naming it, lacking its key, or gone", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const { path, lines } = keptRollout(document);
   const unstored = planted(
     document,
@@ -1232,7 +1232,7 @@ test("the caller's model slot sets the request's model over a thread with no tur
       }),
     ).toThrow(refusal);
   });
-  const opened = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => [
+  const opened = withSteps(await readFixtureDocument("lite.jsonl"), (steps) => [
     ...steps,
     { source: "system", compaction: { summary: "Summary." } },
   ]);
@@ -1245,7 +1245,7 @@ test("the caller's model slot sets the request's model over a thread with no tur
 });
 
 test("a call whose arguments the model wrote as something other than an object is sent as Codex sent it: the kept text, byte for byte", async () => {
-  const raw = await read(join(FIXTURES, "raw-arguments.jsonl"));
+  const raw = await readFixtureDocument("raw-arguments.jsonl");
   const request = deriveRequest(raw, PROFILE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
   const call = request.messages
     ?.flatMap((message) => message.parts)
@@ -1267,7 +1267,7 @@ test("a call whose arguments the model wrote as something other than an object i
 // it as history, so a base step is sent as written, whatever parts it carries, and the prefix carries the text alone.
 test("a base instructions step is sent as history as written, behind the prefix that carries its text alone", async () => {
   const widened = inserting(
-    await read(join(FIXTURES, "text-turn.jsonl")),
+    await readFixtureDocument("text-turn.jsonl"),
     0,
     baseStep(BASE_TEXT, [{ type: "text", text: "A note before." }]),
   );
@@ -1310,7 +1310,7 @@ function liteTools(): JsonObject[] {
 }
 
 test("under a lite profile a rollout whose window holds the tools declaration sends its kept prefix in place: the declaration and the base item as read, nothing prepended, no block at the recorded world, the turn last", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const request = deriveRequest(
     document,
     PROFILE_LITE,
@@ -1517,7 +1517,7 @@ test("under a lite profile a base step the trajectory carries gives the legacy p
 // no copy of, so a stored state that disagrees with the profile's is refused by name; one that names no
 // deferred namespaces draws the `<tools>` block, as the first turn did.
 test("under a lite profile a stored tool catalog or base hash that differs from the profile's is refused by name, and a stored world naming no deferred namespaces draws the tools block alone", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
   const derive = (edited: SessionDocument) =>
     deriveRequest(edited, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED);
@@ -1563,7 +1563,7 @@ test("under a lite profile a stored tool catalog or base hash that differs from 
 // partial line is a JSON merge patch, so a nested key it names changes alone and a null removes one; a shallow
 // overlay would lose the catalog's other hashes and keep a removed section.
 test("under a lite profile the stored world folds its partial lines as merge patches: a restored hash under one key keeps the rest of the catalog, and a null under tools draws the tools block", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const { path, lines } = keptRollout(document);
   const full = worldStatePath(document, true);
   const catalog = getInUnsafe(document.trajectory, [...full, "top_level_tools"]) as JsonObject;
@@ -1627,7 +1627,7 @@ test("under a lite profile the stored world folds its partial lines as merge pat
 // current model's own under the model provenance, the thread's text under a custom one; a profile whose live base
 // moved on therefore refuses a model-provenance thread, while a custom thread follows its own text.
 test("under a lite profile the stored base hash is judged against the current model's instructions for a model provenance and against the thread's text for a custom one", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const provenance = [
     ...keptRollout(document).path,
     "meta",
@@ -1663,7 +1663,7 @@ test("under a lite profile the stored base hash is judged against the current mo
 // Codex merges adjacent world-state fragments of one role into one item (`merge_world_state_updates`), so the
 // namespaces block joins a developer run it follows and stands apart only behind a user item.
 test("under a lite profile the namespaces block joins the developer item when no user item comes between, and follows it as its own item when one does", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
   const derive = (edited: SessionDocument, profile = PROFILE_LITE) =>
     inputOf(deriveRequest(edited, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED));
@@ -1686,7 +1686,7 @@ test("under a lite profile the namespaces block joins the developer item when no
 // The block's values are read as written, one parse decoding the five entities and trimming nothing, so a path
 // with spaces at its ends is that path, and one without them another.
 test("a stored cwd with spaces at its ends and XML-special characters matches the block spelling it, and one without the spaces draws the environment block", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const odd = "/home/example/ a&b ";
   const cwd = [...worldStatePath(document, false), "environments", "environments", "local", "cwd"];
   const filled = JSON.parse(
@@ -1744,7 +1744,7 @@ test("an empty base text makes no base item on either route, as Codex sends none
 // Codex's `AdditionalTools` item requires its role and its tools (`protocol/src/models.rs`), so a kept declaration
 // lacking either is no record the reader wrote, and goes whole rather than being written back incomplete.
 test("a kept declaration without its role or its tools is refused whole as a record the reader never wrote", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const record = [
     "trajectories",
     0,
@@ -1774,7 +1774,7 @@ test("a kept declaration without its role or its tools is refused whole as a rec
 // Behind a written compaction Codex renders the thread's current instructions into the fresh base item under the
 // model provenance (`render_current_instructions`), the history keeping the text it had.
 test("under a lite profile the pair re-sent behind a written compaction carries the profile's current base text under the model provenance, the history its own", async () => {
-  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => [
+  const document = withSteps(await readFixtureDocument("lite.jsonl"), (steps) => [
     ...steps,
     { source: "system", compaction: { summary: "Summary." } },
   ]);
@@ -1798,7 +1798,7 @@ test("under a lite profile the pair re-sent behind a written compaction carries 
 // the writer writes no header and Codex renders the current model's. The request path derives on the document as
 // admission reduces it.
 test("under a lite profile a seeded thread is judged against agent.system_instructions as the thread's own text, and against the profile's base when it names none", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const header = [...keptRollout(document).path, "meta", "payload", "base_instructions"];
   const mirror = ["trajectories", 0, "trajectory", "agent", "system_instructions"];
   const unmarked = without(without(document, header), [
@@ -1837,7 +1837,7 @@ test("under a lite profile a seeded thread is judged against agent.system_instru
 // A turn after the written compaction restores the turn reference while the baseline stays missing: Codex then
 // re-sends the catalog of an incremental window in items no probe measured, so the derivation refuses by name.
 test("under a lite profile a written compaction behind a later turn of a window holding the declaration is refused by name", async () => {
-  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => [
+  const document = withSteps(await readFixtureDocument("lite.jsonl"), (steps) => [
     ...steps,
     { source: "system", compaction: { summary: "Summary." } },
     { source: "user", content: [{ type: "text", text: "Again." }] },
@@ -1889,7 +1889,7 @@ test("under a lite profile a history holding no declaration behind a written com
 // turn's items) and a `configuration_update` item closed the input, none of which the derivation renders.
 test("a thread naming the built-in openai provider is refused by name, the live path serving it", async () => {
   const document = planted(
-    await read(join(FIXTURES, "lite.jsonl")),
+    await readFixtureDocument("lite.jsonl"),
     ["trajectories", 0, "trajectory", "agent", "model", "provider"],
     "openai",
   );
@@ -1924,9 +1924,7 @@ test("under a lite profile a history of one assistant message restores no turn r
 // The converse: a surviving full snapshot with no turn context behind it restores no reference either, so the
 // kept pair stays as history and a fresh pair and the first context follow, the stored world uncompared.
 test("under a lite profile a surviving snapshot with no turn context behind it still opens the window anew", async () => {
-  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) =>
-    steps.slice(0, 3),
-  );
+  const document = withSteps(await readFixtureDocument("lite.jsonl"), (steps) => steps.slice(0, 3));
   const input = inputOf(
     deriveRequest(document, PROFILE_LITE, { type: "user", text: "x" }, PLACEMENT, RECORDED),
   );
@@ -2024,7 +2022,7 @@ test("under a lite profile an empty user message restores the turn reference and
 // Codex finalizes each replay segment alone (`rollout_reconstruction.rs`): a snapshot in one turn and a turn
 // context in a later turn holding only an assistant message restore no reference between them.
 test("under a lite profile a snapshot in one turn and a turn context in a later assistant-only turn restore no reference, the window opening anew", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const { path, lines } = keptRollout(document);
   // The fixture's lines, then a second turn: its start event, its turn context, and nothing a user said.
   const started = planted(
@@ -2091,7 +2089,7 @@ test("under a lite profile a snapshot in one turn and a turn context in a later 
 // A compaction request whose history holds the persisted base fragment but no declaration: Codex empties the
 // prompt's base instructions at the fragment (`compact.rs`), so the kept base goes once.
 test("under a lite profile a compaction request over a history keeping the base fragment without the declaration carries the base once", async () => {
-  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => [
+  const document = withSteps(await readFixtureDocument("lite.jsonl"), (steps) => [
     ...steps.slice(1, 5),
     {
       source: "agent",
@@ -2110,7 +2108,7 @@ test("under a lite profile a compaction request over a history keeping the base 
 // Codex replays the world from the lines after the newest compaction with a replacement history; a patch before
 // it is never read, so a key the merge-patch library cannot represent there refuses nothing.
 test("a patch Codex never replays, before a compaction a snapshot follows, is folded past and refuses nothing", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const partial = keptRollout(document).lines.find(
     (line) => line.type === "world_state" && line.payload.full === false,
   );
@@ -2151,7 +2149,7 @@ test("under a lite profile a user message carrying an unmarked environment block
 // older segment's may stand (`rollout_reconstruction.rs`); which one Codex takes is unmeasured, so the state is
 // refused by name.
 test("a newer context baseline without a turn context before an older one with it is refused by name", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const { path, lines } = keptRollout(document);
   const full = lines.find((line) => line.type === "world_state" && line.payload.full === true);
   if (full === undefined) throw new Error("the fixture keeps no full world line");
@@ -2178,7 +2176,7 @@ test("a newer context baseline without a turn context before an older one with i
 // Codex drops rolled-back turns and their context updates on resume (`thread_rolled_back`), which the derivation
 // does not model, so the thread is served live.
 test("a rollout holding a thread_rolled_back event is refused by name", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const { path, lines } = keptRollout(document);
   const rolled = planted(
     document,
@@ -2222,7 +2220,7 @@ test("a rollout holding a thread_rolled_back event is refused by name", async ()
 // Codex answers a call no output followed with an aborted output of the call's kind (`normalize.rs`), which the
 // derivation does not render.
 test("a call with no recorded output is refused by name", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const steps = document.trajectory.trajectories[0]?.steps ?? [];
   const called = steps.findIndex((step) => (step.actions?.length ?? 0) > 0);
   const dangling = withSteps(document, (all) =>
@@ -2271,8 +2269,8 @@ test("a call with no recorded output is refused by name", async () => {
 // `compact.rs` empties the compaction prompt's base whenever the raw history holds a tools declaration, whatever
 // route the current profile takes, so a plain profile over a history with one prepends no inherited base either.
 test("under a plain profile a compaction request over a history holding a tools declaration carries no inherited base", async () => {
-  const lite = await read(join(FIXTURES, "lite.jsonl"));
-  const document = withSteps(await read(join(FIXTURES, "text-turn.jsonl")), (steps) => [
+  const lite = await readFixtureDocument("lite.jsonl");
+  const document = withSteps(await readFixtureDocument("text-turn.jsonl"), (steps) => [
     ...(lite.trajectory.trajectories[0]?.steps.slice(0, 1) ?? []),
     ...steps,
     {
@@ -2303,7 +2301,7 @@ test("under a plain profile a compaction request over a history holding a tools 
 // (`BaseInstructionsFragment::text_from_item`); a developer message whose one part is of another type is none,
 // so the inherited base is prepended to the compaction request beside it.
 test("under a lite profile a developer message of one output_text part under the base kind is no base fragment: the compaction request prepends the inherited base", async () => {
-  const document = withSteps(await read(join(FIXTURES, "lite.jsonl")), (steps) => {
+  const document = withSteps(await readFixtureDocument("lite.jsonl"), (steps) => {
     const base = JSON.parse(JSON.stringify(steps[1])) as Step & {
       extensions: Record<string, { items: { item: { content: { type: string }[] } }[] }>;
     };
@@ -2334,7 +2332,7 @@ test("under a lite profile a developer message of one output_text part under the
 });
 
 test("under a lite profile a compaction added to a rollout whose window holds the declaration retains the declaration and the base item in the replacement history, as Codex opens the next window with both", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const compacted = withSteps(document, (steps) => [
     ...steps,
     {
@@ -2407,7 +2405,7 @@ test("under a lite profile a compaction added to a rollout whose window holds th
 });
 
 test("the derived base item carries agent.system_instructions under the id of that text, the live text without one, a base step's text over both; a base step disagreeing with the mirror is refused", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   // A profile whose live request sends another base text than the fixture's header, so the two sources tell apart.
   const profile = setInUnsafe(
     PROFILE,
@@ -2440,7 +2438,7 @@ test("the derived base item carries agent.system_instructions under the id of th
 });
 
 test("an edited retained message reaches the derived request through the rebuilt compaction history", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const edited = replacing(document, 2, (step) => ({
     ...step,
     content: [{ type: "text", text: "Revised question." }],
@@ -2462,7 +2460,7 @@ test("an edited retained message reaches the derived request through the rebuilt
 });
 
 test("a profile whose probe saw no compaction refuses a compaction turn past the limit and points at the live path", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const profile = { ...PROFILE, request: { ...PROFILE.request, compact: null } };
 
   await withPlacement({ "home/config.toml": "model_auto_compact_token_limit = 100\n" }, (laid) => {
@@ -2474,7 +2472,7 @@ test("a profile whose probe saw no compaction refuses a compaction turn past the
 });
 
 test("a second compaction carries forward what the first retained, and the blocks follow the history", async () => {
-  const document = withSteps(await read(join(FIXTURES, "compaction.jsonl")), (steps) => [
+  const document = withSteps(await readFixtureDocument("compaction.jsonl"), (steps) => [
     ...steps,
     { source: "system", compaction: { summary: "Second summary." } },
   ]);
@@ -2501,13 +2499,33 @@ test("a second compaction carries forward what the first retained, and the block
   expect(metadataOf(request)["x-codex-window-id"]).toBe("00000000-0000-4000-8000-000000000005:2");
 });
 
-// What Codex mints at the turn is what varies between two runs: a UUIDv7 is named whole, and the millisecond start
-// inside the turn metadata string; a date, a v4 or v5 id, or an ISO clock is nobody's, the control.
+// What Codex mints at the turn is what varies between two runs: a UUIDv7 is named whole with the prefix Codex
+// spells it under, and the millisecond start inside the turn metadata string; a date, a v4 or v5 id, or an ISO
+// clock is nobody's, the control. The prefix is the token's: the word diff keeps `msg_` glued to the id's first
+// segment, the v7 timestamp's top 32 bits, so a derived id minted in another 65.536-second window than the live one
+// differs in that token, and a rule owning the bare id alone could not hold it (a build of 0.179.0 once reported
+// the notes member's injected ids as derived differences for that reason); a prefix that differs, one side
+// bare, or a prefix Codex spells no item under, is nobody's.
 test.each([
   {
     first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
     second: "msg_019b5c2e-7c1a-7a2b-9f3e-ffffffffffff",
-    named: { start: 4, end: 40, kind: "minted-id" },
+    named: { start: 0, end: 40, kind: "minted-id" },
+  },
+  {
+    first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
+    second: "msg_019b5c2f-0000-7000-8000-000000000000",
+    named: { start: 0, end: 40, kind: "minted-id" },
+  },
+  {
+    first: '"id":"fco_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f"',
+    second: '"id":"fco_019b5c2f-0000-7000-8000-000000000000"',
+    named: { start: 6, end: 46, kind: "minted-id" },
+  },
+  {
+    first: '"turn_id":"019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f"',
+    second: '"turn_id":"019b5c2f-0000-7000-8000-000000000000"',
+    named: { start: 11, end: 47, kind: "minted-id" },
   },
   {
     first: '{"turn_started_at_unix_ms":1798529927199,"model":"m"}',
@@ -2520,6 +2538,18 @@ test.each([
 
 test.each([
   { first: "on Sat Dec 27 2026 the run", second: "on Sat Dec 28 2026 the run" },
+  {
+    first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
+    second: "fco_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
+  },
+  {
+    first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
+    second: "019b5c2f-0000-7000-8000-000000000000",
+  },
+  {
+    first: "external_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
+    second: "external_019b5c2f-7c1a-7a2b-9f3e-0a1b2c3d4e5f",
+  },
   {
     first: "thread 019b5c2e-7c1a-4a2b-9f3e-0a1b2c3d4e5f started",
     second: "thread 019b5c2e-7c1a-4a2b-9f3e-ffffffffffff started",

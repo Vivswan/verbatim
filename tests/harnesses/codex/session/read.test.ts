@@ -21,10 +21,17 @@ import {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { walk } from "../../../../src/harnesses/codex/session/unsupported.ts";
-import { write } from "../../../../src/harnesses/codex/session/write.ts";
 import { type SessionDocument, versionNotice } from "../../../../src/harnesses/contract/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
-import { PROFILE, WORKSPACE } from "../harness/fixtures.ts";
+import { planted } from "../../census/record-contract.ts";
+import {
+  type Line,
+  rolloutFileName,
+  WORKSPACE,
+  withHome,
+  writeInto,
+  writeRollout,
+} from "../harness/fixtures.ts";
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const META_LINE =
@@ -102,12 +109,11 @@ const LIST_OUTPUT_ROLLOUT = [
   },
 ].map((row) => JSON.stringify(row));
 
+// The file takes the name Codex gives a rollout, from its own session_meta line, since the reader records the
+// name and the walk refuses one naming another thread (GAPS `rollout-file`).
 async function readLines(lines: readonly string[]): Promise<SessionDocument> {
   using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-read-"));
-  const path = join(
-    dir.path,
-    "rollout-2026-03-04T09-00-00-00000000-0000-4000-8000-000000000009.jsonl",
-  );
+  const path = join(dir.path, rolloutFileName(JSON.parse(lines[0] ?? "") as Line));
   writeFileSync(path, `${lines.join("\n")}\n`);
 
   return await read(path);
@@ -753,12 +759,11 @@ test.each(REFUSALS)("refuses $name and names the verified version", async ({ lin
 // so the reader reads such a line, its kept envelope carrying no metadata, and the writer writes it back without
 // one; a reasoning item's content holds `text` elements beside `reasoning_text` ones, and the type says so.
 test("an item line without metadata reads, keeps none, and is written back without one", async () => {
-  const lines = [META_LINE, USER_LINE.replace(/,"metadata":\{[^}]*\}/, "")];
-  const home = mkdtempSync(join(tmpdir(), "verbatim-codex-read-"));
-  try {
-    const path = join(home, "rollout.jsonl");
-    writeFileSync(path, `${lines.join("\n")}\n`);
-    const document = await read(path);
+  const lines = [META_LINE, USER_LINE.replace(/,"metadata":\{[^}]*\}/, "")].map(
+    (line) => JSON.parse(line) as Line,
+  );
+  await withHome(async (home) => {
+    const document = await read(writeRollout(home, lines));
     const [step] = document.trajectory.trajectories[0]?.steps ?? [];
     const kept = (step?.extensions?.[VERBATIM_EXTENSION_NAMESPACE] as StepExtension | undefined)
       ?.items[0];
@@ -768,43 +773,17 @@ test("an item line without metadata reads, keeps none, and is written back witho
     expect(kept?.line).not.toHaveProperty("metadata");
 
     // The two-line rollout names no model (its provider alone); the fresh turn the user step opens needs one.
-    const [root, ...rest] = document.trajectory.trajectories;
-    if (root === undefined) throw new Error("no trajectory");
-
-    const named: SessionDocument = {
-      ...document,
-      trajectory: {
-        ...document.trajectory,
-        trajectories: [
-          {
-            ...root,
-            trajectory: {
-              ...root.trajectory,
-              agent: {
-                ...root.trajectory.agent,
-                model: { ...root.trajectory.agent.model, name: "example-model" },
-              },
-            },
-          },
-          ...rest,
-        ],
-      },
-    };
-    const written = await write(named, PROFILE, {
-      home: join(home, "out"),
-      workspace: WORKSPACE,
-    });
-    const back = readFileSync(written.paths[0] ?? "", "utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
-    const item = back.find((line) => line.type === "response_item");
+    const named = planted(
+      document,
+      ["trajectories", 0, "trajectory", "agent", "model", "name"],
+      "example-model",
+    );
+    const written = await writeInto(join(home, "out"), named);
+    const item = written.lines.find((line) => line.type === "response_item");
 
     expect(item).toBeDefined();
     expect(item).not.toHaveProperty("metadata");
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  });
 });
 
 // The pinned wire carries metadata on a response_item line alone (rollout_payload.rs, RolloutItemWire); a file

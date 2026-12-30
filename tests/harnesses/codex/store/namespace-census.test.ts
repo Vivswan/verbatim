@@ -10,7 +10,6 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsupported.ts";
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -25,7 +24,7 @@ import {
 import { placed } from "../../census/placed.ts";
 import { covered } from "../../census/record-census.ts";
 import { type AtifShape, atifFields } from "../../contract/atif-schema.ts";
-import { FIXTURES, replacing, stepsOf, withHome } from "../harness/fixtures.ts";
+import { readFixtureDocument, replacing, stepsOf, withHome } from "../harness/fixtures.ts";
 import { runCase } from "../session/differential.ts";
 
 // Where each shape's holder sits on the fixtures: a step with metrics and a model, the compaction step for a
@@ -106,8 +105,8 @@ function extensionsPath(shape: AtifShape, at: number, keys: readonly FieldKey[])
 
 test("a payload under verbatim's namespace at any holder the schema gives extensions is named on the first pass: a key the reader never wrote, an empty record, no record", async () => {
   const documents = {
-    toolCalls: await read(join(FIXTURES, "tool-calls.jsonl")),
-    compaction: await read(join(FIXTURES, "compaction.jsonl")),
+    toolCalls: await readFixtureDocument("tool-calls.jsonl"),
+    compaction: await readFixtureDocument("compaction.jsonl"),
   };
   const holders = extensionHolders();
   const fields = atifFields().filter((field) => holders.includes(field.path));
@@ -140,7 +139,7 @@ test("a payload under verbatim's namespace at any holder the schema gives extens
 });
 
 test("an empty extensions map under a modified_fields entry named arguments is covered on pass one", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const walk = (reduced: AtifTrajectory) => unsupportedFields(reduced, document.blobs);
   expectCoveredByPosition(walk, document.trajectory);
 });

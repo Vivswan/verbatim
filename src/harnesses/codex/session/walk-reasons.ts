@@ -5,6 +5,7 @@
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
 import { DERIVED_HEADER, OWN_HEADER, type UnsupportedField } from "../../contract/records.ts";
+import type { KeptNameFate } from "../store/util.ts";
 
 // The reason each rule gives, in the words the refusal carries.
 export const NO_FIELD = "no rollout line has a field for it";
@@ -73,8 +74,17 @@ export const UNRESUMABLE_START =
 // The earliest start Codex resumes, in milliseconds since the epoch: the smallest count whose thousandfold its
 // calendar still holds (measured: 1969-09-26T12:49:58.772Z resumes, one millisecond earlier fails).
 export const EARLIEST_RESUMED_START_MS = -8334601228;
-export const UNLISTABLE_NAME =
-  "Codex parses a rollout file's stamp as a calendar time and lists no file named otherwise; this retained name has a 60th second, an impossible day, or an hour past 23";
+
+// Why a retained rollout name goes by its path, by the fate the store gives it (keptNameFate in store/util.ts).
+export const KEPT_NAME_REASONS: Readonly<Record<Exclude<KeptNameFate["kind"], "kept">, string>> = {
+  "off-grammar":
+    "the writer keeps a rollout file name of the one-id form rollout-<stamp>-<thread id>.jsonl, which Codex lists a thread by; this retained name is not of that form (a reverted thread's <thread id>_<rollout id> name among them)",
+  "unlistable-stamp":
+    "Codex parses a rollout file's stamp as a calendar time and lists no file named otherwise; this retained name's stamp is no calendar time (a 60th second, an impossible day, an hour past 23)",
+  "other-thread":
+    "Codex finds a thread's rollout by the thread id in its file name, and this retained name names neither this thread nor the one the rollout was recorded under",
+};
+
 export const COUNTS_MISSING =
   "the usage record writes an input and an output count; this record lacks one, or spells one as a negative zero, and a zero would stand in";
 export const EMPTY_LIST = "an empty list reads back as none; the rollout cannot tell them apart";

@@ -23,7 +23,6 @@ import type {
   PartExtension,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
-import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
@@ -37,7 +36,6 @@ import {
   basePart,
   baseStep,
   type Edit,
-  FIXTURES,
   foreign,
   held,
   heldTrajectory,
@@ -45,6 +43,7 @@ import {
   inserting,
   MIRROR_PATH,
   ROLLOUTS,
+  readFixtureDocument,
   replacing,
   stepsOf,
   withHome,
@@ -1723,9 +1722,7 @@ function casesOf(document: SessionDocument): Record<string, Case[]> {
 }
 
 const DOCUMENTS = new Map(
-  await Promise.all(
-    ROLLOUTS.map(async (name) => [name, await read(join(FIXTURES, name))] as const),
-  ),
+  await Promise.all(ROLLOUTS.map(async (name) => [name, await readFixtureDocument(name)] as const)),
 );
 // Codex 0.179.0 stores no base developer item on its ordinary route, so no fixture carries a base step;
 // one document carries a fresh one, so the families keyed on a marked base part (its deletion, its mirror) keep

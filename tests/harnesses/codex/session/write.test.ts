@@ -58,7 +58,7 @@ import { runCase } from "./differential.ts";
 test.each(ROLLOUTS)(
   "to(from(%s)) is the same bytes when the target workspace is the recorded cwd",
   async (name) => {
-    const document = await read(join(FIXTURES, name));
+    const document = await readFixtureDocument(name);
     await withHome(async (home) => {
       const written = await writeInto(home, document);
 
@@ -69,7 +69,7 @@ test.each(ROLLOUTS)(
 );
 
 test("a rollout read back goes under sessions/YYYY/MM/DD by its start time, named by its stamp and id", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   await withHome(async (home) => {
     const written = await writeInto(home, document);
 
@@ -178,7 +178,7 @@ test("a start the name cannot spell on the first step is judged on the first ste
 });
 
 test("a rollout written for another workspace changes the cwd of session_meta, the root that was it, and every turn_context, nothing else", async () => {
-  const document = await read(join(FIXTURES, "second-turn.jsonl"));
+  const document = await readFixtureDocument("second-turn.jsonl");
   await withHome(async (home) => {
     const { lines } = await writeInto(home, document, "/home/example/elsewhere");
     const original = linesOf(join(FIXTURES, "second-turn.jsonl"));
@@ -197,7 +197,7 @@ test("a rollout written for another workspace changes the cwd of session_meta, t
 // Codex reads a kept item's `internal_chat_message_metadata_passthrough` back (its turn id and create time among
 // the fields, measured under the built-in `openai` provider), so the writer carries it whole, as the reader kept it.
 test("a kept item's passthrough metadata goes back as read, its turn id and create time included", async () => {
-  const document = await read(join(FIXTURES, "lite.jsonl"));
+  const document = await readFixtureDocument("lite.jsonl");
   const profile = JSON.parse(readFileSync(join(FIXTURES, "profile-lite.json"), "utf8")) as Profile;
   const base = extensionOf<StepExtension>(document.trajectory.trajectories[0]?.steps[1] as Step)
     ?.items[0]?.item as Record<string, unknown> | undefined;
@@ -221,7 +221,7 @@ test("a kept item's passthrough metadata goes back as read, its turn id and crea
 
 // Codex resumes in the cwd of the last settings event before session_meta's, so a kept one moves with the session.
 test("a kept thread_settings_applied event moves its cwd and the root that was it to the other workspace, and names the trajectory's provider", async () => {
-  const document = await read(join(FIXTURES, "second-turn.jsonl"));
+  const document = await readFixtureDocument("second-turn.jsonl");
   const [record] = document.trajectory.extensions;
   if (record === undefined) throw new Error("the fixture keeps no record");
 
@@ -407,7 +407,7 @@ test("a fresh file has the lines resume reads, in the order the harness writes t
 });
 
 test("a step inserted between kept steps lands between them: order, sampling, and the usage sums of its turn", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const inserted: Step[] = [
     { source: "user", content: [{ type: "text", text: "Wait, one thing." }] },
     {
@@ -458,7 +458,7 @@ test("a step inserted between kept steps lands between them: order, sampling, an
 });
 
 test("a part appended to a read message changes that message: its identity stays, the kept part keeps its bytes, the new one renders plain", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const appended = replacing(document, 3, (step) => ({
     ...step,
     content: [...(step.content ?? []), { type: "text", text: "And more." }],
@@ -481,7 +481,7 @@ test("a part appended to a read message changes that message: its identity stays
 });
 
 test("an edited reasoning text renders from the text; an unchanged one keeps the summary list as it was", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const edited = replacing(document, 3, (step) => ({
     ...step,
     content: (step.content ?? []).map((part) =>
@@ -503,7 +503,7 @@ test("an edited reasoning text renders from the text; an unchanged one keeps the
 });
 
 test("an edited compaction summary rebuilds the replacement history; a fresh compaction after a kept one continues the window chain", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const edited = withSteps(document, (steps) => [
     ...steps.map((step, index) =>
       index === 4 ? { ...step, compaction: { summary: "New summary." } } : step,
@@ -546,7 +546,7 @@ test("an edited compaction summary rebuilds the replacement history; a fresh com
 });
 
 test("fresh steps appended to a read rollout land after its trailing context lines, so its last step keeps its usage", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const appended = withSteps(document, (steps) => [
     ...steps,
     { source: "user", content: [{ type: "text", text: "One more." }] },
@@ -577,7 +577,7 @@ test("fresh steps appended to a read rollout land after its trailing context lin
 });
 
 test("a fresh step prepended before the first kept step lands first, right after session_meta", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const prepended = withSteps(document, (steps) => [
     { source: "user", content: [{ type: "text", text: "Before anything." }] },
     ...steps,
@@ -649,7 +649,7 @@ test("an agent step whose call has no marker in its content is refused by the ca
 });
 
 test("a fresh compaction carries the thread's first window and its last usage record, not the exemplar's blanks", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const extended = withSteps(document, (steps) => [
     ...steps,
     { source: "system", compaction: { summary: "Second summary." } },
@@ -814,7 +814,7 @@ test("an action output part the store has no form for is refused by its path, no
 // The derivation builds items without the walk, so the builder's own guard says what the walk would have refused
 // instead of writing an empty input in the call's place.
 test("a retained custom call whose input is no string is refused by the item builder when the derivation reaches it without the walk", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const edited = withSteps(document, (steps) =>
     steps.map((step) => ({
       ...step,
@@ -832,7 +832,7 @@ test("a retained custom call whose input is no string is refused by the item bui
 });
 
 test("a fresh user inserted before a kept response renumbers the kept compaction's history after it, with no number twice", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const inserted = inserting(document, 3, {
     source: "user",
     content: [{ type: "text", text: "Inserted." }],
@@ -853,7 +853,7 @@ test("a fresh user inserted before a kept response renumbers the kept compaction
 });
 
 test("a fresh turn prepended to a kept rollout lands whole before the first kept line, its usage under its own turn", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const prepended = withSteps(document, (steps) => [
     { source: "user", content: [{ type: "text", text: "Before anything." }] },
     {
@@ -882,7 +882,7 @@ test("a fresh turn prepended to a kept rollout lands whole before the first kept
 });
 
 test("a fresh agent step inside a kept turn takes that turn's id on its usage record, not the last turn's", async () => {
-  const document = await read(join(FIXTURES, "second-turn.jsonl"));
+  const document = await readFixtureDocument("second-turn.jsonl");
   const inserted = inserting(document, 4, {
     source: "agent",
     content: [{ type: "text", text: "More on the first." }],
@@ -905,7 +905,7 @@ test("a fresh agent step inside a kept turn takes that turn's id on its usage re
 });
 
 test("a fresh compaction inserted before a kept one takes the chain's first place, and the kept one follows it", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const inserted = inserting(document, 4, {
     source: "system",
     compaction: { summary: "Early summary." },

@@ -3,7 +3,6 @@
 // id or response id another holder carries. Apart from differential.test.ts, which holds the differential over
 // every edit, and write.test.ts, the rollout's shape, so that each file stays readable at its size.
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
@@ -28,12 +27,16 @@ import {
   FIXTURES,
   keptRecordIndex,
   type Line,
+  linesOf,
   MIRROR_PATH,
+  readFixtureDocument,
   replacing,
   stepsOf,
   withHome,
+  withRolloutFile,
   withSteps,
   writeInto,
+  writeRollout,
 } from "../harness/fixtures.ts";
 import { runCase } from "../session/differential.ts";
 
@@ -106,57 +109,43 @@ function withCompacted(step: Step, edit: (payload: JsonObject) => JsonObject): S
   };
 }
 
-// A retained rollout name is written back when it names the thread, so one Codex's name parser cannot take (a
-// 60th second, an impossible day) is refused by its path; dropped, a fresh name follows from the start.
+// Codex finds a thread's rollout by the thread id in its file name and lists it by the name's stamp read as a
+// calendar time (rollout_file_name.rs, list.rs at the tag; GAPS `rollout-file`), so a retained name is written
+// back while it is of that form and names this thread or the thread the rollout was recorded under; any other
+// is refused by its path, and dropped, a fresh name follows from the start.
 
-test("a retained rollout name on a leap second or an impossible day is refused by its path and a fresh name follows; one with another stamp Codex parses is kept", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+test("a retained rollout name off the grammar, on a stamp Codex cannot parse, or naming a third thread is refused by its path and a fresh name follows; one of the form naming the thread is kept", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
   const id = rootTrajectory(document.trajectory).trajectory_id;
-  const kept = document.trajectory.extensions.findIndex(
-    (record) =>
-      record.trajectory_id === id &&
-      record.extension.namespace === VERBATIM_EXTENSION_NAMESPACE &&
-      record.extension.data.rollout !== undefined,
-  );
-  const named = (file: string): SessionDocument => ({
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      extensions: document.trajectory.extensions.map((record, index) =>
-        index === kept
-          ? {
-              ...record,
-              extension: {
-                ...record.extension,
-                data: {
-                  ...record.extension.data,
-                  rollout: { ...(record.extension.data.rollout as JsonObject), file },
-                },
-              },
-            }
-          : record,
-      ),
-    },
-  });
-  const path = `extensions[${kept}].extension.data.rollout.file`;
+  const other = "00000000-0000-4000-8000-00000000eeee";
+  const path = `extensions[${keptRecordIndex(document.trajectory)}].extension.data.rollout.file`;
+  const refused: readonly (readonly [string, string])[] = [
+    ["leap", `rollout-2016-12-31T23-59-60-${id}.jsonl`],
+    ["day", `rollout-2016-02-30T00-00-00-${id}.jsonl`],
+    ["hour", `rollout-2016-12-31T24-00-00-${id}.jsonl`],
+    ["descriptive", "text-turn.jsonl"],
+    ["suffix", `rollout-2016-12-31T23-59-59-${id}.json`],
+    ["reverted", `rollout-2016-12-31T23-59-59-${id}_${other}.jsonl`],
+    ["third-thread", `rollout-2016-12-31T23-59-59-${other}.jsonl`],
+  ];
   await withHome(async (home) => {
-    await runCase(join(home, "leap"), named(`rollout-2016-12-31T23-59-60-${id}.jsonl`), [path]);
-    await runCase(join(home, "day"), named(`rollout-2016-02-30T00-00-00-${id}.jsonl`), [path]);
-    const leap = named(`rollout-2016-12-31T23-59-60-${id}.jsonl`);
+    for (const [label, file] of refused) {
+      await runCase(join(home, label), withRolloutFile(document, file), [path]);
+    }
+    const dropped = withRolloutFile(document, `rollout-2016-12-31T23-59-60-${id}.jsonl`);
     const fresh = await writeInto(join(home, "fresh"), {
-      ...leap,
-      trajectory: withoutFields(leap.trajectory, [path]),
+      ...dropped,
+      trajectory: withoutFields(dropped.trajectory, [path]),
     });
     expect(relative(join(home, "fresh"), fresh.path)).toMatch(
       new RegExp(
         `^sessions/\\d{4}/\\d{2}/\\d{2}/rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-[0-5]\\d-[0-5]\\d-${id}\\.jsonl$`,
       ),
     );
-    const other = await writeInto(
-      join(home, "kept"),
-      named(`rollout-2016-12-31T23-59-59-${id}.jsonl`),
-    );
-    expect(relative(join(home, "kept"), other.path)).toBe(
+    const stamped = withRolloutFile(document, `rollout-2016-12-31T23-59-59-${id}.jsonl`);
+    await runCase(join(home, "kept"), stamped, []);
+    const kept = await writeInto(join(home, "kept-again"), stamped);
+    expect(relative(join(home, "kept-again"), kept.path)).toBe(
       `sessions/2016/12/31/rollout-2016-12-31T23-59-59-${id}.jsonl`,
     );
   });
@@ -168,7 +157,7 @@ test("a retained rollout name on a leap second or an impossible day is refused b
 // item id or response id another holder of the document carries goes by its path, since the rollout indexes by
 // them. Each reduced document writes and reads back.
 test("a retained record not of the reader's shape is refused whole, and a repeated item id or response id by its path", async () => {
-  const document = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const document = await readFixtureDocument("tool-calls.jsonl");
   const id = rootTrajectory(document.trajectory).trajectory_id;
   const kept = document.trajectory.extensions.findIndex(
     (record) =>
@@ -645,7 +634,7 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
 // a response naming it goes by its path when it comes after the compaction, and the compaction's record goes
 // whole when the response came first.
 test("a response id a kept compaction's record carries is refused on the later holder, and a usage record beside the compacted line takes the record whole", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const steps = stepsOf(document);
   const compacted = steps.findIndex(
     (step) => extensionOf<CompactionExtension>(step)?.compacted !== undefined,
@@ -686,7 +675,7 @@ test("a response id a kept compaction's record carries is refused on the later h
 // kind is one the writer would not take (the part renders anew), and the reader gives the part the item it is
 // written into, so the index goes by its path.
 test("a reasoning part naming a kept item that is no reasoning item loses the index by its path", async () => {
-  const document = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const response = stepsOf(document).findIndex((step) =>
     (step.content ?? []).some((part) => part.type === "reasoning"),
   );
@@ -714,7 +703,7 @@ test("a reasoning part naming a kept item that is no reasoning item loses the in
 // variant with the field), so the reader rejects it elsewhere and a kept meta or context line carrying one is no
 // line of the reader's: the record goes whole.
 test("metadata on a kept meta line or a kept context line makes the record not the reader's: it goes whole", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const kept = keptRecordIndex(document.trajectory);
   const onMeta = withKeptData(document, (data) => {
     const rollout = data.rollout as JsonObject;
@@ -738,12 +727,35 @@ test("metadata on a kept meta line or a kept context line makes the record not t
   });
 });
 
+// Codex parses the recorded id as a ThreadId and skips a line that fails to decode (recorder.rs at the tag), so
+// the schema's uuid holds it: a recorded id in none of the four spellings is no record of the reader's, and the
+// writer renders afresh instead of renaming the kept lines against an id it cannot read.
+test("a recorded thread id in no spelling Codex parses makes the record not the reader's: it goes whole", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const kept = keptRecordIndex(document.trajectory);
+  const unparsed = withKeptData(document, (data) => {
+    const rollout = data.rollout as JsonObject;
+    const meta = rollout.meta as JsonObject;
+
+    return {
+      ...data,
+      rollout: {
+        ...rollout,
+        meta: { ...meta, payload: { ...(meta.payload as JsonObject), id: "example-thread" } },
+      },
+    };
+  });
+  await withHome(async (home) => {
+    await runCase(home, unparsed, [`extensions[${kept}]`]);
+  });
+});
+
 // Codex's item metadata carries fields past the three the reader reads (CodexHarnessMetadata, 31 at 0.179.0), and
 // the writer spreads a kept line's metadata back, so it is open and a key the reader never read goes back as
 // read; a history metadata entry is any object (Codex writes partial ones), and a compaction's latest usage record
 // may name no model: all three are the reader's.
 test("an unknown key in a kept item line's metadata survives write and read; a history metadata entry of client_authored alone and a latest usage record without a model are the reader's", async () => {
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
   const user = stepsOf(textTurn).findIndex((step) => step.source === "user");
   const withMetadata = replacing(textTurn, user, (step) =>
     withKeptItem(step, (kept) => ({
@@ -754,7 +766,7 @@ test("an unknown key in a kept item line's metadata survives write and read; a h
       },
     })),
   );
-  const compaction = await read(join(FIXTURES, "compaction.jsonl"));
+  const compaction = await readFixtureDocument("compaction.jsonl");
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
   const partialEntry = replacing(compaction, compacted, (step) =>
     withCompacted(step, (payload) => ({
@@ -787,7 +799,7 @@ test("an unknown key in a kept item line's metadata survives write and read; a h
 // naming a kept message whose run another part's group took is written into another item (the plan's assignment
 // is what the reader gives back), so its index goes by its path.
 test("two actions naming one kept call item: the second's record goes whole; a part naming a message another run took: its index goes by its path", async () => {
-  const toolCalls = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const twoCalls = stepsOf(toolCalls).findIndex((step) => (step.actions ?? []).length === 2);
   const sameCall = replacing(toolCalls, twoCalls, (step) => ({
     ...step,
@@ -802,7 +814,7 @@ test("two actions naming one kept call item: the second's record goes whole; a p
         : action,
     ),
   }));
-  const twoMessages = await read(join(FIXTURES, "two-messages.jsonl"));
+  const twoMessages = await readFixtureDocument("two-messages.jsonl");
   const response = stepsOf(twoMessages).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
   );
@@ -828,7 +840,7 @@ test("two actions naming one kept call item: the second's record goes whole; a p
 // The base instructions are the trajectory's: where the trajectory has none, the writer deletes the kept record's,
 // so they go by their path.
 test("the kept record's base instructions go by their path when the trajectory has no base", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const kept = keptRecordIndex(document.trajectory);
   const edited = without(document, MIRROR_PATH);
   await withHome(async (home) => {
@@ -841,7 +853,7 @@ test("the kept record's base instructions go by their path when the trajectory h
 // Codex holds a compaction's history and its metadata to one length, and the writer settles one entry per
 // history item, so an entry past the items is refused by its path.
 test("a history metadata entry past the history's items is refused by its path", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const compacted = stepsOf(document).findIndex((step) => step.compaction !== undefined);
   const entries = (
     extensionOf<CompactionExtension>(stepsOf(document)[compacted] as Step)?.compacted.payload as
@@ -871,7 +883,7 @@ test("a history metadata entry past the history's items is refused by its path",
 // records with it (their indexes name no kept call); a part's index stands where it is the position the reader
 // gives back.
 test("a negative user_input_order on a kept line, and a summary element typed reasoning_text, are not the reader's: the record goes whole", async () => {
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
   const user = stepsOf(textTurn).findIndex((step) => step.source === "user");
   const negative = replacing(textTurn, user, (step) =>
     withKeptItem(step, (kept) => ({
@@ -882,7 +894,7 @@ test("a negative user_input_order on a kept line, and a summary element typed re
       },
     })),
   );
-  const reasoning = await read(join(FIXTURES, "reasoning-and-custom-tool.jsonl"));
+  const reasoning = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const reasoned = stepsOf(reasoning).findIndex((step) =>
     (step.content ?? []).some((part) => part.type === "reasoning"),
   );
@@ -914,7 +926,7 @@ test("a negative user_input_order on a kept line, and a summary element typed re
 // changed), it keeps its keys and takes the content, as every item rendered anew does, so a key the reader never
 // read rides on it either way.
 test("an unknown key of a kept message item is carried while the message stands, and once it is rendered anew", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const user = stepsOf(document).findIndex((step) => step.source === "user");
   const withExtra = replacing(document, user, (step) =>
     withKeptItem(step, (kept) => ({ ...kept, item: { ...kept.item, extra: 1 } })),
@@ -941,7 +953,7 @@ test("an unknown key of a kept message item is carried while the message stands,
 // The mirror checkHeader refuses (a text JSON would spell otherwise) is no base text the file can carry: with no
 // base part either, the kept record's base instructions go with it, on the one pass.
 test("a refused mirror shields no kept base: the mirror and the kept record's base instructions go together", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const kept = keptRecordIndex(document.trajectory);
   const edited = planted(document, MIRROR_PATH, "a\uD800b");
   await withHome(async (home) => {
@@ -956,7 +968,7 @@ test("a refused mirror shields no kept base: the mirror and the kept record's ba
 // history entry alike, so a sequence number the writer cannot number takes the record whole before anything
 // renders; unknown keys stay carried.
 test("a history entry's sequence of another type takes the record whole", async () => {
-  const compaction = await read(join(FIXTURES, "compaction.jsonl"));
+  const compaction = await readFixtureDocument("compaction.jsonl");
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
   const sequence = replacing(compaction, compacted, (step) =>
     withCompacted(step, (payload) => ({
@@ -977,7 +989,7 @@ test("a history entry's sequence of another type takes the record whole", async 
 // key the reader never read, and a kept element's own key all come back once a part beside them, or the element's
 // own text, changed.
 test("a kept message and a kept output rendered anew keep their keys and the elements that still read back, an edited element its own keys", async () => {
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(textTurn).findIndex((step) => step.source === "agent");
   const message = replacing(textTurn, response, (step) => ({
     ...withKeptItem(step, (kept) => ({
@@ -990,7 +1002,7 @@ test("a kept message and a kept output rendered anew keep their keys and the ele
     })),
     content: [...(step.content ?? []), { type: "text", text: "And more." }],
   }));
-  const toolCalls = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const steps = stepsOf(toolCalls);
   const listed = steps.findIndex((step) =>
     (step.actions ?? []).some((action) =>
@@ -1062,7 +1074,7 @@ test("a kept message and a kept output rendered anew keep their keys and the ele
 // The provider is the trajectory's: where the agent's model names none, the writer drops the kept record's, so
 // it goes by its path.
 test("the kept record's model provider goes by its path when the agent's model names none", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const kept = keptRecordIndex(document.trajectory);
   const [root, ...rest] = document.trajectory.trajectories;
   if (root === undefined || root.trajectory.agent.model === undefined) {
@@ -1091,12 +1103,8 @@ test("the kept record's model provider goes by its path when the agent's model n
 // message whose metadata carries a field or two, a usage record naming no model, a reasoning item whose content
 // holds a text element beside the reasoning texts. Each reads, and written again refuses nothing.
 test("a message line with partial metadata, a usage record without a model, and reasoning content with a text element read, and write again refusing nothing", async () => {
-  const retype = (name: string, edit: (line: JsonObject) => JsonObject): string =>
-    readFileSync(join(FIXTURES, name), "utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.stringify(edit(JSON.parse(line) as JsonObject)))
-      .join("\n");
+  const retype = (name: string, edit: (line: Line) => Line): Line[] =>
+    linesOf(join(FIXTURES, name)).map(edit);
   const partial = retype("text-turn.jsonl", (line) => {
     const payload = line.payload as JsonObject;
 
@@ -1135,21 +1143,18 @@ test("a message line with partial metadata, a usage record without a model, and 
       : line,
   );
   await withHome(async (home) => {
-    for (const [name, text] of [
-      ["partial", partial],
-      ["unnamed", unnamed],
-      ["texted", texted],
-      ["tagged", tagged],
-    ] as const) {
-      const path = join(home, `${name}.jsonl`);
-      writeFileSync(path, `${text}\n`);
-      const document = await read(path);
-      await runCase(join(home, `${name}-again`), document, []);
+    const paths = {
+      partial: writeRollout(join(home, "partial"), partial),
+      unnamed: writeRollout(join(home, "unnamed"), unnamed),
+      texted: writeRollout(join(home, "texted"), texted),
+      tagged: writeRollout(join(home, "tagged"), tagged),
+    };
+    for (const [name, path] of Object.entries(paths)) {
+      await runCase(join(home, `${name}-again`), await read(path), []);
     }
     // A usage record naming no model is written as read, no model stamped on it (the pinned protocol permits the
     // omission), so the response reads back naming none twice over.
-    const unnamedPath = join(home, "unnamed.jsonl");
-    const once = await read(unnamedPath);
+    const once = await read(paths.unnamed);
     const response = stepsOf(once).findIndex((step) => step.source === "agent");
     const written = await writeInto(join(home, "unnamed-written"), once);
     const usage = written.lines.find((line) => line.type === "token_usage_record");
@@ -1158,10 +1163,7 @@ test("a message line with partial metadata, a usage record without a model, and 
     expect(usage?.payload).not.toHaveProperty("model");
     expect(stepsOf(await read(written.path))[response]?.model).toBeUndefined();
 
-    const meta = await writeInto(
-      join(home, "tagged-written"),
-      await read(join(home, "tagged.jsonl")),
-    );
+    const meta = await writeInto(join(home, "tagged-written"), await read(paths.tagged));
 
     expect(meta.lines[0]?.payload.source).toEqual({ subagent: "review" });
   });
@@ -1171,7 +1173,7 @@ test("a message line with partial metadata, a usage record without a model, and 
 // text over a kept image element, carries nothing of the old element (no text on an image, no image_url or detail
 // on a text), the element's identity being its kind.
 test("an element replaced by one of another kind renders from the ATIF alone, in a message and in an output", async () => {
-  const textTurn = await read(join(FIXTURES, "text-turn.jsonl"));
+  const textTurn = await readFixtureDocument("text-turn.jsonl");
   const user = stepsOf(textTurn).findIndex((step) => step.source === "user");
   const imaged = replacing(textTurn, user, (step) => ({
     ...step,
@@ -1183,7 +1185,7 @@ test("an element replaced by one of another kind renders from the ATIF alone, in
       },
     ],
   }));
-  const toolCalls = await read(join(FIXTURES, "tool-calls.jsonl"));
+  const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const listed = stepsOf(toolCalls).findIndex((step) =>
     (step.actions ?? []).some((action) =>
       Array.isArray(extensionOf<ActionExtension>(action)?.output?.item.output),
@@ -1221,7 +1223,7 @@ test("an element replaced by one of another kind renders from the ATIF alone, in
 // later line's sampled_through_sequence of 0 (before any item) still follows nothing, and an absent
 // sampled_through_sequence is written back absent, never invented.
 test("a kept line lacking its history sequence redirects no sampling reference, and one lacking its sampled sequence is written without one", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const sampled = (lines: readonly Line[]) =>
     lines
       .filter((line) => line.type === "response_item")
@@ -1260,7 +1262,7 @@ test("a kept line lacking its history sequence redirects no sampling reference, 
 // first edited to B keeps the first element's keys under the new text, and the second keeps its own; binding by
 // content alone would give the first part the second element and drop the first element's keys.
 test("an element edited in place among equals keeps its own keys, the next its own", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const user = stepsOf(document).findIndex((step) => step.source === "user");
   const twoTexts = replacing(document, user, (step) => ({
     ...withKeptItem(step, (kept) => ({
@@ -1300,7 +1302,7 @@ test("an element edited in place among equals keeps its own keys, the next its o
 // An absent sampled point stays absent in every copy: a later history that retains an earlier history's entry
 // carries that entry's metadata, its absence included, as an entry retaining a line does.
 test("a checkpoint deleted from a history entry stays absent in the later history that retains the entry", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const again = withSteps(document, (steps) => [
     ...steps,
     { source: "system", compaction: { summary: "Again" } },
@@ -1347,7 +1349,7 @@ test("a checkpoint deleted from a history entry stays absent in the later histor
 // history's entry carries that entry's metadata (the derivation the reader's numbering follows), so the key comes
 // back from the first copy, which keeps its own value; nothing of the second copy reaches the first.
 test("a checkpoint or authorship deleted from the later history's copy of a retained entry alone comes back from the entry it retains, the first copy unchanged", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const again = withSteps(document, (steps) => [
     ...steps,
     { source: "system", compaction: { summary: "Again" } },
@@ -1404,7 +1406,7 @@ test("a checkpoint or authorship deleted from the later history's copy of a reta
 // One judgment per holder: a compaction's record named whole for the id it carries (a response's, taken before
 // it) takes the surplus history entry under it; the entry's path is not named beside the record's.
 test("a surplus history entry under a compaction record that goes whole for its duplicate id is not named beside it", async () => {
-  const document = await read(join(FIXTURES, "compaction.jsonl"));
+  const document = await readFixtureDocument("compaction.jsonl");
   const steps = stepsOf(document);
   const compacted = steps.findIndex((step) => step.compaction !== undefined);
   const taken = steps.find((step) => step.metrics?.response_id !== undefined)?.metrics?.response_id;
@@ -1434,7 +1436,7 @@ test("a surplus history entry under a compaction record that goes whole for its 
 // written with its metadata as read, the number absent still: absence carried, never defaulted; the line counts
 // among the items by its place.
 test("a kept line's metadata naming no history number is written back without one", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const response = stepsOf(document).findIndex((step) => step.source === "agent");
   const id = extensionOf<StepExtension>(stepsOf(document)[response] as Step)?.items[0]?.item.id;
   if (id === undefined) throw new Error("no kept item");
@@ -1470,7 +1472,7 @@ test("a kept line's metadata naming no history number is written back without on
 // (thread_id.rs 90-98 at the tag), and its depth as an i32 (protocol.rs 3402-3416): a kept meta line saying
 // otherwise is no line the pinned reader reads, so the record goes whole; one within them is carried.
 test("a thread_spawn source with a parent that is no UUID, or a depth past i32, makes the record not the reader's", async () => {
-  const document = await read(join(FIXTURES, "text-turn.jsonl"));
+  const document = await readFixtureDocument("text-turn.jsonl");
   const kept = keptRecordIndex(document.trajectory);
   const spawned = (parent: string, depth: number) =>
     withKeptData(document, (data) => {

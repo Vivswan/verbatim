@@ -63,7 +63,7 @@
           "required": ["id", "timestamp", "cwd", "cli_version"],
           "properties": {
             "id": {
-              "type": "string"
+              "$ref": "#/$defs/uuid"
             },
             "timestamp": {
               "type": "string"
@@ -113,7 +113,7 @@
               }
             },
             "session_id": {
-              "type": "string"
+              "$ref": "#/$defs/uuid"
             },
             "runtime_workspace_roots": {
               "type": "array",

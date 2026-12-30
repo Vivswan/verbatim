@@ -5,6 +5,7 @@
 import { join } from "node:path";
 import { apply as applyMergePatch } from "json-merge-patch";
 import { v5, validate } from "uuid";
+import { UUID } from "uuidv7";
 import { sha256Urn } from "../../../atif/document/blobs.ts";
 import { dataUrlOf, isMediaType } from "../../../atif/document/data-url.ts";
 import type { Sha256Urn, Step } from "../../../atif/document/records.ts";
@@ -12,7 +13,7 @@ import {
   type ExtensionRecord,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
-import { parseTimestamp, utcMs } from "../../../atif/document/util.ts";
+import { parseTimestamp } from "../../../atif/document/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { encodable, type SessionDocument } from "../../contract/records.ts";
 import {
@@ -33,6 +34,16 @@ const THREAD_NAMESPACE = "9b1e4a2c-7d3f-5e8a-9c6b-2f1d0e3a4b5c";
 // The last year the rollout file name's four digits spell.
 const LAST_NAMED_YEAR = 9999;
 
+// The file name's stamp, `YYYY-MM-DDThh-mm-ss`: the day's length before the `T`, and the whole.
+const STAMP_DATE_LENGTH = 10;
+const STAMP_LENGTH = 19;
+
+// Codex's parser (uuid-rs `parse_str`) takes a thread id in four spellings, hyphenated, 32 hex digits, `urn:uuid:`
+// and braced, the hex in either case, and matches the URN prefix's lower-case bytes alone; uuidv7's parser takes
+// the same four and the prefix in any case, so that prefix is held here. The rollout schema's `uuid` admits the
+// same four. The `uuid` library's validate and parse take the hyphenated form alone, so it cannot read them.
+const URN_PREFIX = "urn:uuid:";
+
 /** The holder's data under the verbatim namespace, typed as the caller knows it; absent when it kept none. */
 export function extensionOf<T>(holder: {
   readonly extensions?: Record<string, unknown>;
@@ -49,6 +60,20 @@ export function isSpelled(value: unknown): boolean {
   if (typeof value === "number") return encodable(value);
 
   return typeof value !== "string" || value.isWellFormed();
+}
+
+/**
+ * The hyphenated lower-case spelling of a UUID Codex's parser would take in any of its four forms, the one every
+ * thread id is compared and written in; nothing for a text that is none.
+ */
+export function uuidSpelled(value: string): string | undefined {
+  if (value.toLowerCase().startsWith(URN_PREFIX) && !value.startsWith(URN_PREFIX)) return undefined;
+
+  try {
+    return UUID.parse(value).toString();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -126,10 +151,6 @@ export function imageSourceOf(url: string): ImageSource {
   return { digest: sha256Urn(parsed.bytes), media_type, bytes: parsed.bytes };
 }
 
-function padded(part: number, width = 2): string {
-  return String(part).padStart(width, "0");
-}
-
 /**
  * The UTC day and clock of an RFC 3339 date-time as the rollout file name spells them: the offset taken off and
  * each part read from the Date's own UTC fields (a leap second as the 59th the instant holds, since Codex's name
@@ -145,59 +166,64 @@ export function rolloutStamp(
   const year = at.getUTCFullYear();
   if (year < 0 || year > LAST_NAMED_YEAR) return undefined;
 
+  const iso = at.toISOString();
+
   return {
-    date: `${padded(year, 4)}-${padded(at.getUTCMonth() + 1)}-${padded(at.getUTCDate())}`,
-    clock: `${padded(at.getUTCHours())}:${padded(at.getUTCMinutes())}:${padded(at.getUTCSeconds())}`,
+    date: iso.slice(0, STAMP_DATE_LENGTH),
+    clock: iso.slice(STAMP_DATE_LENGTH + 1, STAMP_LENGTH),
+  };
+}
+
+/** A retained rollout name the writer keeps, under the thread's id, and the UTC day its stamp names, `YYYY-MM-DD`. */
+export interface KeptName {
+  readonly kind: "kept";
+  readonly name: string;
+  readonly day: string;
+}
+
+/** What a retained rollout name is to the writer: the name kept under the thread's id, or why the writer does not keep it. */
+export type KeptNameFate =
+  KeptName | { readonly kind: "off-grammar" | "unlistable-stamp" | "other-thread" };
+
+// Codex parses the stamp as a calendar time (rollout_file_name.rs) and lists no file named otherwise: the
+// repository's RFC 3339 parser refuses the same stamps once the clock is spelled its way, a leap second apart,
+// which it names and Codex's parser takes no 60th of.
+function isUnlistableStamp(stamp: string): boolean {
+  const clock = stamp.slice(STAMP_DATE_LENGTH + 1).replaceAll("-", ":");
+  const parsed = parseTimestamp(`${stamp.slice(0, STAMP_DATE_LENGTH)}T${clock}Z`);
+
+  return parsed === undefined || parsed.leap;
+}
+
+/**
+ * What the writer makes of a retained rollout name for thread `id`, recorded under `recordedId`: the name under
+ * `id` while it is of the one-id form the writer keeps (its UUID hyphenated and lower case, as Codex renders a
+ * name), its stamp one Codex lists, and its id this thread's or the recorded thread's, the recorded id read in
+ * any spelling Codex parses (renamed as every line's is); else why it has no place. Codex finds a thread's rollout by
+ * the thread id in its file name (`find_thread_path_by_id_from_filenames` in list.rs at the tag), a reverted
+ * thread's `<thread id>_<rollout id>` name included, which the writer does not carry.
+ */
+export function keptNameFate(name: string, id: string, recordedId: string): KeptNameFate {
+  const groups = ROLLOUT_FILE_NAME.exec(name)?.groups;
+  if (groups?.stamp === undefined || groups.id === undefined) return { kind: "off-grammar" };
+  if (isUnlistableStamp(groups.stamp)) return { kind: "unlistable-stamp" };
+  if (groups.id !== id && groups.id !== uuidSpelled(recordedId)) return { kind: "other-thread" };
+
+  return {
+    kind: "kept",
+    name: name.replace(groups.id, id),
+    day: groups.stamp.slice(0, STAMP_DATE_LENGTH),
   };
 }
 
 /**
- * Whether `name` has the rollout file's shape with a stamp Codex's name parser cannot take: a 60th second, an
- * impossible day, an hour past 23. The binary parses the stamp as a calendar time (rollout_file_name.rs) and lists
- * no file named otherwise, so a retained name like it is refused before it is written back.
- */
-export function isUnlistableName(name: string): boolean {
-  const stamp = ROLLOUT_FILE_NAME.exec(name)?.groups?.stamp;
-  if (stamp === undefined) return false;
-
-  const [year, month, day, hour, minute, second] = stamp.split(/[-T]/).map(Number) as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
-  const at = new Date(utcMs(year, month, day, hour, minute, second));
-
-  return (
-    at.getUTCFullYear() !== year ||
-    at.getUTCMonth() + 1 !== month ||
-    at.getUTCDate() !== day ||
-    at.getUTCHours() !== hour ||
-    at.getUTCMinutes() !== minute ||
-    at.getUTCSeconds() !== second
-  );
-}
-
-/**
- * The rollout file of thread `id` under `home`: the kept file name under the day its stamp names when it still
- * names the thread, else a fresh name under the UTC day of `startTime`.
+ * The rollout file of thread `id` under `home`: the kept name under the day its stamp names, else a fresh name
+ * under the UTC day of `startTime`.
  *
  * @throws {Error} `startTime` is not a timestamp and no kept name serves
  */
-export function rolloutPath(
-  home: string,
-  id: string,
-  startTime: string,
-  keptName?: string,
-): string {
-  const stamp = ROLLOUT_FILE_NAME.exec(keptName ?? "")?.groups?.stamp;
-  if (stamp !== undefined && keptName?.includes(id)) {
-    const [year, month, day] = stamp.slice(0, 10).split("-");
-
-    return join(home, SESSIONS_DIR, String(year), String(month), String(day), keptName);
-  }
+export function rolloutPath(home: string, id: string, startTime: string, kept?: KeptName): string {
+  if (kept !== undefined) return join(home, SESSIONS_DIR, ...kept.day.split("-"), kept.name);
 
   const at = rolloutStamp(startTime);
   if (at === undefined) {
